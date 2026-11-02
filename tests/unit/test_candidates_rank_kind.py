@@ -46,15 +46,28 @@ def test_req293_ranking_run_drops_spent_pins(monkeypatch):
     assert "candidates: pin of x-3 used up (closed)" in seen.logs
 
 
-def test_ranking_ticket_is_created_at_highest_priority(monkeypatch):
+def test_req145_a_creates_when_none_open(monkeypatch):
     created = []
-    monkeypatch.setattr(candidates, "bd_create", lambda *args: created.append(args) or "sys-1")
+    monkeypatch.setattr(candidates, "bd_create", lambda *a: created.append(a) or "sys-9")
+    monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys", "x"])
     monkeypatch.setattr(candidates.C, "system", "sys", raising=False)
     monkeypatch.setattr(candidates.C, "candidates", {"role": "rank"}, raising=False)
-
-    assert candidates.request({}, "test trigger", datetime(2026, 1, 1, tzinfo=UTC)) == (
-        True,
-        "sys",
-        "sys-1",
-    )
-    assert created[0][4] == 0
+    now = datetime(2026, 10, 19, 12, 0, 0, tzinfo=UTC)
+    stamp = "2026-10-19T12:00:00Z"
+    s: dict = {}
+    assert candidates.request(s, "requested", now) == (True, "sys", "sys-9")
+    assert created == [
+        (
+            "sys",
+            "Rank the open OpenSpec candidates",
+            "orch ranks the open candidates (label openspec-candidate) of this workspace "
+            "and stores the result; see `orch candidates`.\n\nTrigger: requested",
+            ["role:rank"],
+            0,
+            None,
+            "chore",
+        )
+    ]
+    c = s["candidates"]
+    assert c["requested_at"] == stamp and c["v"] == 1
+    assert c["open"] == {"db": "sys", "id": "sys-9", "since": stamp, "trigger": "requested"}
