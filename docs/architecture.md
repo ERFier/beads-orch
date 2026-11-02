@@ -474,7 +474,7 @@ The agent answers with `.orch-result.json` in its working directory. Known field
 - `status`: `done`, `failed`, `defect`, `approved` or `changes_requested`
 - `summary`, `origin`, `created`, `findings`, `defects`, `new_mitigations`, `new_threats`, `requirements`. A `new_threats` entry is a string or an object with `threat` (text), `system` (true routes it to the system repo with `role:system-security-arch` in a multi-repo workspace) and `pre_existing` (optional; only the JSON value `true` marks a pre-existing threat).
 - `decision`, for architect results: one object `{text, adr, areas, supersedes}` (checked by `decisions.check`; see [Result file](reference/result-file.md#decision) and [Decision records](extending.md#decision-records-adr-0074))
-- for answerers: `option`, `answer`, `general`, `escalate`, `reason`
+- for answerers: `option`, `answer`, `general`, `escalate`, `reason`, and the optional `depends_on`, a list of ticket ids (at most 20, same repo, open, same change or epic as the ticket the question blocks) that this ticket waits for; validated like the replan field, ignored when `escalate` is true (ADR-0096)
 - for planners with spec input: `spec_tasks_covered`, `spec_tasks_skipped`, `spec_tasks_withdrawn` (delta plans)
 - for replans: `depends_on`, a list of ticket ids of the same change that the replanned ticket waits for (each id is validated; a rejected one is logged and skipped; `orch-agent result` accepts only a list of strings)
 
