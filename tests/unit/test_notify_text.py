@@ -271,6 +271,7 @@ def test_req352_ranking_sent_once(sent, monkeypatch):
     monkeypatch.setattr(kinds.candidates, "drop_pins", lambda s, spent: [])
     monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "")
     monkeypatch.setattr(kinds.candidates, "validate", lambda res, inp: (ranking, []))
+    monkeypatch.setattr(kinds.candidates, "bug_origins", lambda inp: {})
     monkeypatch.setattr(kinds.candidates, "store", lambda *a: [])
     monkeypatch.setattr(C, "candidates", {"autonomy": 1}, raising=False)
     kinds.process_rank("app", {"id": "app-9"}, "rank", {}, {"candidates": {}})

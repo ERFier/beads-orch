@@ -1,6 +1,6 @@
 # ADR-0025: Candidate ranking and autonomy levels
 
-Status: Accepted · Date: 2026-10-19 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0007 (agent-facing commands, refusal inside an agent run), ADR-0015/ADR-0016 (strategies, failure classes, tool lists), ADR-0017 (`$RESULT_PATH`), ADR-0019 (integration branches, change merge), ADR-0021 (dispatch order, WIP limit, expedite), ADR-0022 (run journal, `orch metrics`), ADR-0023 (doctor, CLI help and completion registry), ADR-0024 (format; a kind with a loop step)
+Status: Accepted · Date: 2026-10-19 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0007 (agent-facing commands, refusal inside an agent run), ADR-0015/ADR-0016 (strategies, failure classes, tool lists), ADR-0017 (`$RESULT_PATH`), ADR-0019 (integration branches, change merge), ADR-0021 (dispatch order, WIP limit, expedite), ADR-0022 (run journal, `orch metrics`), ADR-0023 (doctor, CLI help and completion registry), ADR-0024 (format; a kind with a loop step) · Amended by ADR-0097 (Decisions 3, 4 and 7: bug rows in the input, bug batches and triage in the result, writes to bugs and backlog tickets)
 
 ## Context
 

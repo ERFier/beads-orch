@@ -386,6 +386,20 @@ def label_rm(db, tid, lb):
     bd(db, "label", "remove", tid, lb, check=False)
 
 
+def set_priority(db: str, tid: str, prio: int) -> None:
+    if type(prio) is not int or not 0 <= prio <= 4:
+        raise ValueError(f"priority must be 0-4: {prio!r}")
+    bd(db, "update", tid, "--priority", str(prio))
+
+
+def set_parent(db: str, tid: str, parent: str) -> None:
+    """Reparent a ticket (`bd update <tid> --parent <parent>`); the id stays."""
+    for x in (tid, parent):
+        if not isinstance(x, str) or not x or x.startswith("-") or not re.fullmatch(r"[\w.-]+", x):
+            raise ValueError(f"not a ticket id: {x!r}")
+    bd(db, "update", tid, "--parent", parent)
+
+
 def bd_close(db, tid, reason):
     _held.discard((db, tid))  # a closed ticket is no longer claimed; no extra bd write
     if not reason.startswith(("Merged into ", "Change merged into ")):
