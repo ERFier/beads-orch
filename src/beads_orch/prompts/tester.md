@@ -10,7 +10,7 @@ Prove the change works and keeps working: write tests that would fail if the beh
 4. Out-of-scope findings:
    ```
    $ORCH backlog --from $TICKET <<'EOF'
-   {"title": "...", "details": "..."}
+   {"title": "...", "details": "...", "files": ["optional/path.py"], "affects": ["optional: adr, architecture, setting, contract"]}
    EOF
    ```
 5. Unclear requirement, then stop:

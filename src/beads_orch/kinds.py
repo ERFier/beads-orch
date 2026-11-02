@@ -1280,7 +1280,7 @@ def process_rank(db, i, role, rc, s):
     if ranking is None:
         st["history"].append("Rank failed: no valid batch")
         return _rank_fail(db, tid, "rank failed: no valid batch")
-    for line in candidates.store(s, db, tid, ranking, now):
+    for line in candidates.store(s, db, tid, ranking, now, candidates.bug_origins(inp)):
         log(line)
     save_state(s)
     if C.candidates["autonomy"] >= 2:
