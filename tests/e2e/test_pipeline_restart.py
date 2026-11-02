@@ -112,7 +112,9 @@ def _finish_change(ws):
 
 def _orch(ws, *args):
     cmd = [sys.executable, "-P", "-m", "beads_orch", *args]
-    r = subprocess.run(cmd, cwd=ws.sys, capture_output=True, text=True, encoding="utf-8")
+    r = subprocess.run(
+        cmd, cwd=ws.sys, capture_output=True, text=True, encoding="utf-8", timeout=120
+    )
     assert r.returncode == 0, r.stdout + r.stderr
     return r.stdout + r.stderr
 
@@ -269,3 +271,182 @@ def test_req154_c_a_stop_during_the_install_step_prevents_the_restart(
     assert f"{tid} (csaf-toolkit): starting" not in out
     e = _state(ws)["pipeline"][REPO]
     assert e["index"] == 1 and e["restart"] is None
+
+
+# The pipeline is ticked when a job ends, so these tests run two sleeping agents (fast ends,
+# slow still runs) next to the pipeline (max_parallel = 3): the fast end ticks it past `delay` to
+# the command step while the slow run is under way. Every test ends by a stop signal, never a wait.
+DELAY_PLUGIN = (
+    PLUGIN
+    + """
+import signal
+import threading
+import time
+
+_t0 = time.monotonic()
+if os.environ.get("INT_AFTER"):
+    threading.Timer(
+        float(os.environ["INT_AFTER"]), os.kill, (os.getpid(), signal.SIGINT)
+    ).start()
+
+
+@hooks.step_kind("delay")
+def delay(ctx):
+    if time.monotonic() - _t0 < 1.0:
+        return pipeline.Outcome("wait", "delaying")
+    return pipeline.Outcome("done", "delayed")
+
+
+if os.path.exists(_log):  # the process after the restart ends its run by itself
+    threading.Timer(1.0, os.kill, (os.getpid(), signal.SIGINT)).start()
+"""
+)
+
+# An agent run that began before and ended after 4.5 s sees another installation.
+LATE_FINGERPRINT_PLUGIN = """
+import time
+from beads_orch import agents
+
+_start = time.monotonic()
+_real_fp = agents.install_fingerprint
+
+
+def _late(*a, **kw):
+    fp = _real_fp(*a, **kw)
+    return (*fp, ("version", "changed")) if time.monotonic() - _start > 4.5 else fp
+
+
+agents.install_fingerprint = _late
+"""
+
+WAIT = "command:install waits for running agent runs"
+RESTART = "restarting orch ("
+
+
+def _machine(tmp_path, monkeypatch, jobs):
+    machine = tmp_path / "machine.toml"
+    machine.write_text(
+        f'[schedule]\ndefault_profile = "p"\n[profiles.p]\nmax_parallel = {jobs}\n',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
+
+
+def _sleeper(ws, title, seconds, prio):
+    return ws.bd(
+        REPO,
+        "create",
+        title,
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        f"TEST: true\nFAKE_SLEEP: {seconds}",
+        "-p",
+        str(prio),
+    )["id"]
+
+
+def _line(out, text):
+    return next(i for i, x in enumerate(out.splitlines()) if text in x)
+
+
+def _agents_at_a_command(ws, tmp_path, monkeypatch, steps, plugin, **kw):
+    _machine(tmp_path, monkeypatch, 4)  # three agent runs and a slot for the pipeline job
+    ws_ = ws(plugin_files=["plugins/p.py"])
+    _setup(ws_, steps, plugin=plugin, **kw)
+    _finish_change(ws_)
+    slow = _sleeper(ws_, "Slow", 6, 1)
+    _sleeper(ws_, "Fast", 2, 2)
+    # Ends between the 1 s of `delay` and the end of Fast, so the pipeline is ticked past `delay`
+    # to the command step before any later job end; its tick never depends on a review start.
+    _sleeper(ws_, "Quick", 1.5, 3)
+    return ws_, slow
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_i_a_command_step_waits_for_the_running_agent_and_no_agent_overlaps(
+    workspace, monkeypatch, tmp_path
+):
+    """The command starts after the agent runs ended; no agent start until the restart."""
+    _env(monkeypatch, tmp_path, FP_MODE="change")
+    ws, slow = _agents_at_a_command(
+        workspace,
+        tmp_path,
+        monkeypatch,
+        ["delay", "command:install", "restart-self"],
+        DELAY_PLUGIN,
+    )
+
+    out = _orch(ws, "run")
+
+    lines = out.splitlines()
+    wait, command = _line(out, WAIT), _line(out, "command:install exited 0")
+    restart = _line(out, RESTART)
+    assert _line(out, f"{slow} (csaf-toolkit): starting") < wait < command < restart
+    assert _line(out, f"{slow}: attempt gate passed") < command  # its run ended first
+    assert not [x for x in lines[command:restart] if "): starting" in x]  # no start in between
+    assert out.count(RESTART) == 1 and len(_execs(tmp_path)) == 1
+    assert "restarted (pid" in out
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_i_an_agent_changing_the_installation_while_the_pipeline_waits_stops_the_loop(
+    workspace, monkeypatch, tmp_path
+):
+    marks = tmp_path / "marks.log"
+    _env(monkeypatch, tmp_path)
+    ws, slow = _agents_at_a_command(
+        workspace,
+        tmp_path,
+        monkeypatch,
+        ["delay", "command:install", "restart-self"],
+        DELAY_PLUGIN + LATE_FINGERPRINT_PLUGIN,
+        install=f"echo c >> {marks}",
+    )
+
+    out = _orch(ws, "run")
+
+    assert WAIT in out
+    assert f"installation changed during run of {slow}: changed: version" in out
+    assert "needs-human" in ws.issues(REPO)[slow]["labels"]
+    assert _execs(tmp_path) == [] and not marks.exists() and RESTART not in out
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_i_a_stop_during_the_wait_never_runs_the_command(workspace, monkeypatch, tmp_path):
+    marks = tmp_path / "marks.log"
+    _env(monkeypatch, tmp_path, FP_MODE="change", INT_AFTER="6")
+    ws, _ = _agents_at_a_command(
+        workspace,
+        tmp_path,
+        monkeypatch,
+        ["delay", "command:install", "restart-self"],
+        DELAY_PLUGIN,
+        install=f"echo c >> {marks}",
+    )
+
+    out = _orch(ws, "run")
+
+    assert WAIT in out
+    assert not marks.exists() and _execs(tmp_path) == []
+    assert RESTART not in out and "command:install exited" not in out
+    e = _state(ws)["pipeline"][REPO]
+    assert e["state"] == "waiting" and e["index"] == 1 and e["restart"] is None
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_i_with_one_job_the_flow_is_unchanged(workspace, monkeypatch, tmp_path):
+    _env(monkeypatch, tmp_path, FP_MODE="change")
+    _machine(tmp_path, monkeypatch, 1)
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(ws, ["command:install", "restart-self", "other"])
+    _finish_change(ws)
+    tid = _ticket(ws)
+
+    out = _orch(ws, "run", "--once")
+
+    assert len(_execs(tmp_path)) == 1 and WAIT not in out
+    assert out.index(RESTART) < out.index(f"{tid} (csaf-toolkit): starting")
+    assert "pipeline csaf-toolkit: other done" in out
