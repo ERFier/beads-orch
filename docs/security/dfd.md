@@ -1975,7 +1975,7 @@ flowchart LR
   OP -->|"F570 orch ids PREFIX --count N --repo DB · operator argv (an agent shell can run it too) · CLEAR"| P147
   P2 -->|"F571 cmd_ids(prefix, count, repo=ORCH_DB, owner=ORCH_TICKET)"| P147
   D7 -->|"F575 configured paths and repos · trusted config"| P147
-  D18 -->|"F572 git for-each-ref + git grep -o -w -E -e PREFIX[0-9]+ refs -- paths · integers of 1–6 digits only · CLEAR"| P147
+  D18 -->|"F572 git for-each-ref + git grep -o -E -e CSI?WORD*PREFIX[0-9]+WORD* refs -- paths · boundary-filtered integers of 1–6 digits only · CLEAR (ADR-0051 amended by beads-orch-xz53)"| P147
   D19 -->|"F572"| P147
   D22 -->|"F572 untrusted branch content"| P147
   P147 <-->|"F573 under state_lock: read ids, prune, choose, write ids entries only · CLEAR"| D4

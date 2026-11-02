@@ -1864,12 +1864,19 @@ def checkouts_of(db: str, target: str) -> list[Path]:
 def parse_id_lines(stdout: str, prefix: str) -> dict[str, set[IdNumber]]:
     """Parse grep output into the distinct bounded numbers per ref."""
     found: dict[str, set[IdNumber]] = {}
+    token = re.compile(
+        rf"(?:[A-Za-z0-9_]*\x1b\[[0-?]*[ -/]*[@-~]|\x1b\[[0-?]*[ -/]*[@-~])?"
+        rf"{re.escape(prefix)}(\d+)"
+    )
     for line in stdout.splitlines():
-        location, sep, id_ = line.rpartition(":")
+        location, sep, match = line.rpartition(":")
         ref, ref_sep, _ = location.partition(":")
-        if not sep or not ref_sep or not id_.startswith(prefix):
+        if not sep or not ref_sep:
             continue
-        digits = id_[len(prefix) :]
+        id_match = token.fullmatch(match)
+        if id_match is None:
+            continue
+        digits = id_match[1]
         if re.fullmatch(r"\d{1,6}", digits) is None:
             continue
         found.setdefault(ref, set()).add(IdNumber(int(digits), len(digits)))
@@ -1905,7 +1912,16 @@ def id_scan(db: str, prefix: str) -> dict[str, set[IdNumber]]:
     if not refs:
         return {}
     found = parse_id_lines(
-        read("grep", "-o", "-w", "-E", "-e", f"{prefix}[0-9]+", *refs, "--", *paths),
+        read(
+            "grep",
+            "-o",
+            "-E",
+            "-e",
+            f"(\x1b\\[[0-?]*[ -/]*[@-~])?[A-Za-z0-9_]*{prefix}[0-9]+[A-Za-z0-9_]*",
+            *refs,
+            "--",
+            *paths,
+        ),
         prefix,
     )
     if prefix == "ADR-" and repo.get("adr_dir"):

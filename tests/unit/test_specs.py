@@ -464,6 +464,29 @@ def test_open_plan_naming_a_closed_ticket_is_cleared_and_the_change_proceeds(mon
     assert calls == [("close", ("db", "e", "Change archived; living specs updated"))]
 
 
+def test_unrecorded_closed_archive_child_is_adopted_and_no_ticket_is_created(monkeypatch):
+    def no_create(*a, **k):
+        raise AssertionError("created a second archive ticket")
+
+    monkeypatch.setattr(specs, "bd_create", no_create)
+    monkeypatch.setattr(
+        specs,
+        "all_issues",
+        lambda repo: [
+            {"id": "e.1", "title": "Other", "labels": ["role:worker"], "status": "closed"},
+            {
+                "id": "e.14",
+                "title": "Archive OpenSpec change x",
+                "labels": ["role:spec-archive"],
+                "status": "closed",
+            },
+        ],
+    )
+    rec, _, calls = _finishing(monkeypatch, {"archive_ticket": None})
+    assert rec["archive_ticket"] == "e.14" and rec["done"] is True
+    assert calls == [("close", ("db", "e", "Change archived; living specs updated"))]
+
+
 def test_open_plan_naming_an_open_ticket_still_blocks(monkeypatch):
     monkeypatch.setattr(specs, "_closed", lambda repo, tid: False)
     s = {"specs": {"db:p": {"tickets": ["t"], "open_plan": "p3"}}}
