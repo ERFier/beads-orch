@@ -103,3 +103,26 @@ def test_tick_repo_never_raises(monkeypatch):
     now = datetime.now(UTC)
     assert pipeline.tick_repo({}, "sys", now, started_at=now, halt=lambda: None) is None
     assert logs == ["pipeline sys: tick failed: RuntimeError"]
+
+
+def test_req264_change_merge_is_queued_and_holds_the_integration_key(monkeypatch):
+    """merge_or_hold never merges; the change merge's job keys name base and integration."""
+    from beads_orch import gitops, pool
+
+    labels: list[str] = []
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
+    monkeypatch.setattr(gitops, "hold_for_approval", lambda db, i, s: (False, None))
+    monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: labels.append(lab))
+    monkeypatch.setattr(gitops, "do_merge", lambda *a, **k: pytest.fail("merged inline"))
+    monkeypatch.setattr(
+        gitops,
+        "change_epic",
+        lambda db, tid, s: ("db:specs/x", {"integration_branch": "change/x"}),
+    )
+    gitops.merge_or_hold("db", {"id": "epic"}, {})
+    assert labels == ["ready-to-merge"]
+    assert gitops.merge_keys("db", "epic", "develop", {}) == {
+        pool.target_key("db", "develop"),
+        pool.target_key("db", "change/x"),
+    }

@@ -205,14 +205,21 @@ def test_ticket_base_reads_the_record_not_the_key(env, monkeypatch):
 
 
 def _hooks(monkeypatch, labels):
-    """Record labels and do_merge targets of merge_or_hold."""
-    merged: list[str] = []
+    """Record labels and the approval verdicts of merge_or_hold; it never merges (beads-orch-x6g9:
+    the merge queue merges, so a unit that needs no approval is only marked ready-to-merge)."""
+    verdicts: list[bool] = []
+    real_hold = gitops.hold_for_approval
+
+    def hold(db, i, s):
+        r = real_hold(db, i, s)
+        verdicts.append(r[0])
+        return r
+
     monkeypatch.setattr(gitops, "label_add", lambda db, tid, lb: labels.append((tid, lb)))
     monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
-    monkeypatch.setattr(
-        gitops, "do_merge", lambda db, tid, s, target: merged.append(target) or (True, "", "")
-    )
-    return merged
+    monkeypatch.setattr(gitops, "hold_for_approval", hold)
+    monkeypatch.setattr(gitops, "do_merge", lambda *a, **k: pytest.fail("merged inline"))
+    return verdicts
 
 
 @pytest.mark.parametrize("change", ["done", "no-integration", "blocked"])
@@ -220,38 +227,40 @@ def test_req106_c_member_of_an_ended_record_waits_for_approval(env, monkeypatch,
     s = {"specs": {key("x"): {"integration": True, "epic": EPIC, "tickets": {"db-1.1": []}}}}
     rec = s["specs"][key("x")]
     labels: list = []
-    merged = _hooks(monkeypatch, labels)
+    verdicts = _hooks(monkeypatch, labels)
     gitops.merge_or_hold(DB, {"id": "db-1.1"}, s)
-    assert merged == ["feature/x"]  # the member skip needs the open record
+    assert verdicts == []  # the member skip needs the open record: no approval check
+    assert labels == [("db-1.1", "ready-to-merge")]  # queued for the merge into feature/x
     if change == "done":
         rec["done"] = True
     elif change == "no-integration":
         del rec["integration"]
     else:
         rec["blocked"] = "why"
-    merged.clear()
+    labels.clear()
     gitops.merge_or_hold(DB, {"id": "db-1.1"}, s)
-    assert merged == []
+    assert verdicts == [True]  # held for approval against develop
     assert labels == [("db-1.1", "ready-to-merge")]
 
 
 def test_req106_f_ticket_without_a_change_needs_approval(env, monkeypatch):
     labels: list = []
-    merged = _hooks(monkeypatch, labels)
+    verdicts = _hooks(monkeypatch, labels)
     gitops.merge_or_hold(DB, {"id": "db-9"}, {})
-    assert merged == [] and labels == [("db-9", "ready-to-merge")]
+    assert verdicts == [True] and labels == [("db-9", "ready-to-merge")]
     # unrelated record: a ticket under another epic is not a member
     s = {"specs": {key("x"): {"integration": True, "epic": EPIC, "tickets": {"db-1.1": []}}}}
     gitops.merge_or_hold(DB, {"id": "db-2.1"}, s)
-    assert merged == []
+    assert verdicts == [True, True]
 
 
 def test_req106_f_without_require_approval_the_base_is_merged_automatically(env, monkeypatch):
     monkeypatch.setitem(C.repos[DB], "require_approval", False)
     labels: list = []
-    merged = _hooks(monkeypatch, labels)
+    verdicts = _hooks(monkeypatch, labels)
     gitops.merge_or_hold(DB, {"id": "db-9"}, {})
-    assert merged == ["develop"] and not labels
+    # not held: the unit is queued, and the merge queue merges it without asking anyone
+    assert verdicts == [False] and labels == [("db-9", "ready-to-merge")]
 
 
 # ------------------------------------------------------------------ flow

@@ -15,6 +15,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import partial
 
@@ -74,6 +75,7 @@ from .gitops import (
     ensure_excludes,
     held_change,
     hold_for_approval,
+    merge_keys,
     paths_text,
     rebound_tip,
     route_merge_failure,
@@ -761,7 +763,8 @@ def _merge_approved(s, db, x, e, tried):
         return
     target = ticket_base(db, x, s)
     tried.add(tid)
-    ok, why, kind = do_merge(db, tid, s, target, decided=e["tip"], approved=True)
+    with _merging(s, tid):
+        ok, why, kind = do_merge(db, tid, s, target, decided=e["tip"], approved=True)
     approvals = s["approvals"]
     k = key(db, tid)
     if ok:
@@ -819,12 +822,32 @@ def _merge_queues(s) -> list[tuple[str, str, list[dict]]]:
     return queues
 
 
+@contextmanager
+def _merging(s, tid: str):
+    """Name the merged ticket in the merge job's runs entry while its merge runs (ADR-0021)."""
+    job_id = current_job.get()
+    run = runs(s).get(job_id) if job_id else None
+    if run is not None:
+        run["merging"] = tid
+        run["step"] = "merge"
+        save_state(s)
+    try:
+        yield
+    finally:
+        if run is not None:
+            run["merging"] = None
+            run.pop("step", None)
+            save_state(s)
+
+
 def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
     """Merge the approved units of one target queue, then those the approval mode allows."""
     tried: set[str] = set()
     if isinstance(s.get("approvals"), dict):
-        for x in rows:
-            e = approval_of(s, db, x["id"])
+        # Read the approvals first: the marker saves during a merge adopt later ones, and a unit
+        # approved while the queue merges waits for the next merge job (ADR-0052 fairness).
+        approved = [(x, approval_of(s, db, x["id"])) for x in rows]
+        for x, e in approved:
             if e is not None:
                 _merge_approved(s, db, x, e, tried)
     mode = approval.mode(db)
@@ -851,10 +874,11 @@ def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
             held, decision = hold_for_approval(db, i, s, sticky=True)
             if held:
                 continue
-        if decision is not None:
-            ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
-        else:
-            ok, why, kind = do_merge(db, tid, s, target)
+        with _merging(s, tid):
+            if decision is not None:
+                ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
+            else:
+                ok, why, kind = do_merge(db, tid, s, target)
         if ok and decision is not None:
             log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
         elif not ok:
@@ -1161,8 +1185,23 @@ def _run_merge_job(db: str, target: str, rows: list[dict], job: pool.Job) -> Non
     """Merge one (repo, target) queue with its own state copy."""
     s = load_state()
     try:
+        add_run(
+            s,
+            job.id,
+            {
+                "kind": "merge",
+                "db": db,
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "merging": None,
+            },
+        )
+        save_state(s)
+        current_job.set(job.id)
         _merge_queue(s, db, target, rows)
     finally:
+        current_job.set(None)
+        remove_run(s, job.id)
         save_state(s)
 
 
@@ -1421,6 +1460,8 @@ def run(once=False, max_tickets=None):
                     save_state(s)
                     for db, target, rows in queues:
                         keys = {pool.target_key(db, target)}
+                        for x in rows:
+                            keys |= merge_keys(db, x["id"], target, s)
                         keys.update(pool.ticket_key(db, x["id"]) for x in rows)
                         offer("merge", keys, partial(_run_merge_job, db, target, rows), db=db)
                 _gate_debt(s)
