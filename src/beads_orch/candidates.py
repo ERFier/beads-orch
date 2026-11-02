@@ -66,7 +66,10 @@ CLOSED_MAX = 50
 CHANGES_MAX = 30
 OMITTED_MAX = 300
 OMITTED_TITLE_MAX = 80
-INPUT_MAX = 200_000
+# The rendered rank prompt (template + input, UTF-8 bytes) is one argv element; Linux caps it at
+# MAX_ARG_STRLEN = 131_072, so the cap keeps headroom below that (ADR-0025 Decision 3).
+RANK_PROMPT_MAX = 120_000
+INPUT_MAX = RANK_PROMPT_MAX  # the input alone; kinds.process_rank subtracts the template
 LINK_TITLE_MAX = 300
 REASON_CLOSED_MAX = 300
 CUT_NOTE = " [cut by orch]"
@@ -1317,6 +1320,36 @@ def input_text(inp: RankInput) -> str:
     return json.dumps(inp.doc, ensure_ascii=True, indent=1).replace("`", "\\u0060")
 
 
+def trim_input(inp: RankInput, limit: int) -> None:
+    """Cut the input document to at most `limit` characters (ASCII, so also bytes).
+
+    Order (ADR-0097): bug rows to omitted_bugs, then candidates to omitted, then the omitted
+    lists themselves.
+    """
+    doc = inp.doc
+    bugs, omitted_bugs = doc.get("bugs"), doc.get("omitted_bugs")
+    cands, omitted = doc.get("candidates"), doc.get("omitted")
+    if not (
+        isinstance(bugs, list)
+        and isinstance(omitted_bugs, list)
+        and isinstance(cands, list)
+        and isinstance(omitted, list)
+    ):
+        return
+    while bugs and len(input_text(inp)) > limit:
+        last = bugs.pop()
+        if len(omitted_bugs) < OMITTED_MAX:
+            omitted_bugs.append(_omit(last["db"], last))
+    while cands and len(input_text(inp)) > limit:
+        last = cands.pop()
+        if len(omitted) < OMITTED_MAX:
+            omitted.append(_omit(last["db"], last))
+    while omitted and len(input_text(inp)) > limit:
+        omitted.pop()
+    while omitted_bugs and len(input_text(inp)) > limit:
+        omitted_bugs.pop()
+
+
 def build_input(s: dict, now: datetime) -> RankInput:
     """Gather the ranking input document (ADR-0025 Decision 3)."""
     dbs = list(all_dbs())
@@ -1379,18 +1412,7 @@ def build_input(s: dict, now: datetime) -> RankInput:
         "changes": _changes(s, seed),
     }
     inp = RankInput(doc, spent=tuple(spent))
-    while bugs and len(input_text(inp)) > INPUT_MAX:
-        last = bugs.pop()
-        if len(omitted_bugs) < OMITTED_MAX:
-            omitted_bugs.append(_omit(last["db"], last))
-    while candidates and len(input_text(inp)) > INPUT_MAX:
-        last = candidates.pop()
-        if len(omitted) < OMITTED_MAX:
-            omitted.append(_omit(last["db"], last))
-    while omitted and len(input_text(inp)) > INPUT_MAX:
-        omitted.pop()
-    while omitted_bugs and len(input_text(inp)) > INPUT_MAX:
-        omitted_bugs.pop()
+    trim_input(inp, INPUT_MAX)
     return inp
 
 
