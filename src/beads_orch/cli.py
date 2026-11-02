@@ -985,7 +985,12 @@ def cmd_status(a):
             f"{len(has('needs-human'))} need you, {len(has('human-task'))} human tasks, "
             f"{len(has('backlog'))} backlog"
         )
+        # A ticket with both labels (a pipeline hold) is listed once; counts stay per label.
+        listed: set[str] = set()
         for x in has("needs-human") + has("human-task"):
+            if x["id"] in listed:
+                continue
+            listed.add(x["id"])
             print(f"   {x['id']}: {one_line(x.get('title', ''), 80)}")
         stranded = closed_with_labels(db)
         if stranded:
