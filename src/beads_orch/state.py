@@ -587,17 +587,21 @@ _MISSING = object()
 
 
 def _id_conflicts(base, mine, disk) -> list[str]:
-    """Ids of a mapping-valued id collection that both sides changed to different values: the
-    saver's value wins in `_merge_id_sets` and the disk value is lost. A list has none."""
+    """Ids of a mapping-valued id collection where `_merge_id_sets` drops one side's change: both
+    changed it to different values (the saver's wins), or one side removed an id the other
+    changed (the removal wins). A list has none."""
     if not (isinstance(base, dict) and isinstance(mine, dict) and isinstance(disk, dict)):
         return []
     out = []
-    for i in mine:
-        if i not in disk or mine[i] == disk[i]:
-            continue
+    for i in dict.fromkeys([*mine, *disk]):
         b = base.get(i, _MISSING)
-        if mine[i] != b and disk[i] != b:
-            out.append(f"{i} (kept the saver's {mine[i]!r}, dropped disk's {disk[i]!r})")
+        if i in mine and i in disk:
+            if mine[i] != disk[i] and mine[i] != b and disk[i] != b:
+                out.append(f"{i} (kept the saver's {mine[i]!r}, dropped disk's {disk[i]!r})")
+        elif i in disk and i in base and disk[i] != b:
+            out.append(f"{i} (kept the saver's removal, dropped disk's {disk[i]!r})")
+        elif i in mine and i in base and mine[i] != b:
+            out.append(f"{i} (kept disk's removal, dropped the saver's {mine[i]!r})")
     return out
 
 

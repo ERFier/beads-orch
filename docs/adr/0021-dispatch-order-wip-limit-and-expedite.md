@@ -49,7 +49,7 @@ The pure functions read state with `.get()` only and never call `state.tstate`, 
 
 ### 4. Expedite in state
 
-- **Data:** `s["expedited"]` is a list, in marking order, of `{"db": str, "kind": "ticket" | "change", "id": str, "since": str}`. For a ticket mark, `id` is the ticket id. For a change mark, `id` is the change name (the folder name under `openspec/changes/`). `since` is `datetime.now(UTC).isoformat(timespec="seconds")`. It is a top-level state key, so `save_state` treats it as one value (see Consequences).
+- **Data:** `s["expedited"]` is a list, in marking order, of `{"db": str, "kind": "ticket" | "change", "id": str, "since": str}`. For a ticket mark, `id` is the ticket id. For a change mark, `id` is the change name (the folder name under `openspec/changes/`). `since` is `datetime.now(UTC).isoformat(timespec="seconds")`. It is a top-level list that `save_state` merges per entry against the saver's base (see Consequences).
 - **Rank:** `flow.expedite_rank(c, expedited, s) -> int` is the index of the first mark whose tree contains `c`, else `len(expedited)`. A candidate is in a mark's tree when the mark's `db` equals the candidate's db and:
   - **ticket mark:** `tid == id` or `tid.startswith(id + ".")` (descendant via parent);
   - **change mark:** the record `s["specs"][f"{db}:openspec/changes/{id}"]` exists and `tid` is in its `tickets`, or `tid` starts with its `epic + "."`; or the candidate's `spec_key` (the key of the row's `Spec:` line, set by the loop with `specs.spec_ref`) equals that record key. The last rule expedites the plan, replan and archive tickets of the change, including the plan ticket created before the record exists.

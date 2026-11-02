@@ -99,6 +99,8 @@ def test_concurrent_spec_record_change_keeps_cleared_open_plan(st):
         ({"a": ["1", "2"]}, {"a": ["1"], "c": ["3"]}, {"a": ["1", "2"], "c": ["3"]}),
         (["a", "b"], ["a", "c"], ["a", "b", "c"]),
         ({"a": ["2"]}, {"a": ["3"]}, {"a": ["2"]}),  # same id changed by both: saver wins
+        ({}, {"a": ["3"]}, {}),  # saver removed a, disk changed it: removal wins
+        ({"a": ["2"]}, {}, {}),  # disk removed a, saver changed it: removal wins
     ],
 )
 def test_concurrent_spec_record_tickets_merge_as_union(st, mine, disk, expected, capsys):
@@ -118,6 +120,14 @@ def test_concurrent_spec_record_tickets_merge_as_union(st, mine, disk, expected,
     if mine == {"a": ["2"]} and disk == {"a": ["3"]}:
         line = next(ln for ln in out.splitlines() if "WARNING" in ln)
         assert "tickets: a (kept the saver's ['2'], dropped disk's ['3'])" in line
+        assert "kept both" not in line
+    elif mine == {} and disk == {"a": ["3"]}:
+        line = next(ln for ln in out.splitlines() if "WARNING" in ln)
+        assert "tickets: a (kept the saver's removal, dropped disk's ['3'])" in line
+        assert "kept both" not in line
+    elif mine == {"a": ["2"]} and disk == {}:
+        line = next(ln for ln in out.splitlines() if "WARNING" in ln)
+        assert "tickets: a (kept disk's removal, dropped the saver's ['2'])" in line
         assert "kept both" not in line
     elif disk != ({"a": ["1"]} if isinstance(mine, dict) else ["a"]) and mine != disk:
         assert "merged per entry, kept both: tickets" in out
