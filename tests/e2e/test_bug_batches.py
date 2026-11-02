@@ -85,4 +85,6 @@ def test_req505_req506_bug_batch_merged_once(workspace, monkeypatch, tmp_path):
     assert _git(ws, "rev-list", "--count", "--first-parent", f"{develop}..develop") == "1"
     assert _parents(ws, "develop") == [develop, head]
     assert _git(ws, "rev-parse", "develop^{tree}") == _git(ws, "rev-parse", f"{head}^{{tree}}")
+    for b in bugs:
+        assert _git(ws, "show", f"develop:fake-change-{b}.txt").strip() == b
     assert ws.issues(REPO)[epic]["status"] == "closed"
