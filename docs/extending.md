@@ -930,6 +930,7 @@ A result without a valid batch fails the run: the previous ranking stays, the ra
 - `merge` appends the duplicates' text to the target's notes and closes them; `split` creates new candidates (label `openspec-candidate` only) linked as `related` to the original and closes the original; `close` closes with the covering work in the reason.
 - No write adds a `role:` label. A ranking never creates a dispatchable ticket, and agents inside an agent run cannot trigger writes (`rank`, `accept` and `pin` are refused there).
 - Raising or lowering `autonomy` takes effect at the next stored ranking and the next `accept`. Batch labels already written stay.
+- **`orch candidates` output.** Every row has one state. `applied` (with the word `applied` after the row) is done. `applied automatically at autonomy N (pending until the next pass)` is a batch, a `link`, or an agent-filed bug batch or verdict that levels 2 and 3 apply by themselves; it is pending until the next pass runs. `needs accept` is every other open row, and at level 0 every row. The footer counts the rows that need accept and names their numbers (`Needs accept: rows 4, 5 (2 of 6 rows).`, or `No row needs accept.`), then `Accept with: ...`; at level 0 it says that `accept` is refused. `--json` keeps its fields and adds, per row, `state` (`applied`, `auto` or `needs_accept`), `needs_accept` and `auto` booleans, and at the top level `needs_accept`, the list of row numbers that need accept.
 
 ### Commands and triggers
 

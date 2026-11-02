@@ -37,6 +37,8 @@ The accept keys are `bugs:<name>` for a bug batch and `tr:<n>` for a verdict, sh
 
 A ranking never adds a `role:` label. Every key re-checks its tickets first and logs `skipped` when one no longer qualifies.
 
+`orch candidates` shows each row's state: `applied`; `applied automatically at autonomy N (pending until the next pass)` for a row orch applies by itself at this level; or `needs accept`. Its footer names the rows that need accept, for example `Needs accept: rows 4, 5 (2 of 6 rows).`. At autonomy 0 the footer says that `accept` is refused. `orch candidates --json` gives the same as `state`, `needs_accept` and `auto` on each row.
+
 ## Backlog files and affected contracts
 
 `orch backlog --from <id> --title ... --file <path> --affects <word,word>` records `Files:` and `Affects:` lines in the finding; `--file` can be repeated. `orch-agent backlog` takes the same as the JSON fields `files` and `affects`, both lists of strings. A bad value exits 2 and names the field. These lines feed the `files` and `affects` of a bug row. Without the options the ticket is written as before.
