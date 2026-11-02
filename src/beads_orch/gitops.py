@@ -134,6 +134,40 @@ def is_clean(path):
     return not git("status", "--porcelain", cwd=path).stdout.strip()
 
 
+_MERGE_C = ("-c", "core.hooksPath=/dev/null", "-c", "rerere.enabled=false")
+
+
+def merge_base_into(
+    path: str | Path,
+    ref: str,
+    *,
+    msg: str | None = None,
+    no_commit: bool = False,
+    keep_conflict: bool = False,
+) -> tuple[bool, list[str]]:
+    """The one way orch merges a base ref into the checkout at `path`: (merged, unmerged paths).
+
+    Fixed options: the repo's hooks are off (`core.hooksPath=/dev/null`, so no repo code runs in
+    orch's merges) and rerere is off (no recorded resolution is replayed, no rr-cache written).
+    `msg` sets the merge message, otherwise `--no-edit`. `no_commit` stops before the commit
+    (`--no-ff`). On a conflict the unmerged paths are read and the merge is aborted when
+    MERGE_HEAD exists, unless `keep_conflict` leaves it for the caller. The caller checks that
+    the worktree is clean."""
+    args = ["merge", "--no-edit"]
+    if msg is not None:
+        args += ["-m", msg]
+    if no_commit:
+        args += ["--no-commit", "--no-ff"]
+    if git(*_MERGE_C, *args, ref, cwd=path, check=False).returncode == 0:
+        return True, []
+    paths = unmerged_paths(path)
+    if not keep_conflict:
+        has_head = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False)
+        if has_head.returncode == 0:
+            git("merge", "--abort", cwd=path, check=False)
+    return False, paths
+
+
 def sync_with_base(
     db: str, path: str, *, base: str | None = None, leave_conflict: bool = False
 ) -> bool | str:
@@ -141,14 +175,10 @@ def sync_with_base(
     False: conflict, merge aborted; "conflict": conflict left in progress (leave_conflict only)."""
     if not is_clean(path):
         return True
-    if git(
-        "merge", "--no-edit", f"refs/heads/{base or base_of(db)}", cwd=path, check=False
-    ).returncode:
-        if leave_conflict:
-            return "conflict"
-        git("merge", "--abort", cwd=path, check=False)
-        return False
-    return True
+    ok, _ = merge_base_into(path, f"refs/heads/{base or base_of(db)}", keep_conflict=leave_conflict)
+    if ok:
+        return True
+    return "conflict" if leave_conflict else False
 
 
 def unmerged_paths(path: str | Path) -> list[str]:
@@ -237,12 +267,8 @@ def ensure_base(db: str, path: str | Path, *, base: str | None = None) -> tuple[
     ref = f"refs/heads/{base or base_of(db)}"
     if git("merge-base", "--is-ancestor", ref, "HEAD", cwd=path, check=False).returncode == 0:
         return "ok", []
-    if git("merge", "--no-edit", ref, cwd=path, check=False).returncode == 0:
-        return "merged", []
-    paths = unmerged_paths(path)
-    if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0:
-        git("merge", "--abort", cwd=path, check=False)
-    return "conflict", paths
+    ok, paths = merge_base_into(path, ref)
+    return ("merged", []) if ok else ("conflict", paths)
 
 
 def remove_worktree(db, tid, branch):
@@ -3254,22 +3280,9 @@ def auto_merge(db: str, ours: str, theirs: str) -> tuple[str, list[str]] | None:
         git("worktree", "prune", cwd=rp, check=False)
         path.parent.mkdir(parents=True, exist_ok=True)
         git("worktree", "add", "--detach", str(path), ours, cwd=rp)
-        # rerere would replay a recorded resolution (and write rr-cache in the shared repo);
-        # the review needs the merge without it.
-        r = git(
-            "-c",
-            "rerere.enabled=false",
-            "-c",
-            "rerere.autoUpdate=false",
-            "merge",
-            "--no-commit",
-            "--no-ff",
-            theirs,
-            cwd=path,
-            check=False,
-        )
-        paths = unmerged_paths(path)
-        if r.returncode and not paths:
+        # the review needs the merge with conflict markers left in the files
+        ok, paths = merge_base_into(path, theirs, no_commit=True, keep_conflict=True)
+        if not ok and not paths:
             return None  # a failure other than a conflict
         git("add", "-A", cwd=path)
         return git("write-tree", cwd=path).stdout.strip(), paths
@@ -3421,18 +3434,8 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
             git("worktree", "prune", cwd=rp)
         path.parent.mkdir(parents=True, exist_ok=True)
         git("worktree", "add", "--detach", str(path), name_ref, cwd=rp)
-        r = git(
-            "merge",
-            "--no-edit",
-            "-m",
-            f"Merge branch '{base}' into {name}",
-            base_ref,
-            cwd=path,
-            check=False,
-        )
-        if r.returncode:
-            paths = unmerged_paths(path)
-            git("merge", "--abort", cwd=path, check=False)
+        merged, paths = merge_base_into(path, base_ref, msg=f"Merge branch '{base}' into {name}")
+        if not merged:
             if rec.get("conflict") != paths:
                 rec["conflict"] = paths
                 role = _conflict_role(db)
