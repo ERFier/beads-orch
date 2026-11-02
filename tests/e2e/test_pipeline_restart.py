@@ -587,7 +587,7 @@ def test_req154_i_the_summary_job_starts_only_after_the_command_step(
         "-l",
         "role:impl-simple,security-sensitive",
         "-d",
-        "TEST: true",
+        f"TEST: true\n{hold}",  # held like Slow: it cannot finish before the command hold
         "-p",
         "2",
     )["id"]
