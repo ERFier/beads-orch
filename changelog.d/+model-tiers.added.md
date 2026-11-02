@@ -1,1 +1,0 @@
-Tools can declare a `tier` (`small`, `standard`, `frontier`) and `capabilities`. Roles can request a `tier` and `needs` instead of listing tools, and orch picks a matching tool that is installed and not paused. Reviews of such roles run at the implementer's tier or higher, on another family first with `cross_family`.

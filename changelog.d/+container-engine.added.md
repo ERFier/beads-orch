@@ -1,1 +1,0 @@
-orch can reach a container engine configured in the new `[containers]` table (rootless Podman, remote engines, rootful only with `allow_rootful`), checks it in `orch doctor`, removes its own leftover containers at start, and removes engine objects an agent run leaves behind.
