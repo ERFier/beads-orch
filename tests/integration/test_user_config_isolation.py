@@ -6,17 +6,25 @@ import os
 import subprocess
 import sys
 
+import pytest
+
 from tests.conftest import SRC, TESTS
 
 
-def test_personal_user_toml_does_not_change_config_tests(tmp_path):
-    home = tmp_path / "cfg"
-    (home / "orch").mkdir(parents=True)
-    (home / "orch" / "user.toml").write_text(
+@pytest.mark.parametrize("layout", ["xdg", "home-fallback"])
+def test_personal_user_toml_does_not_change_config_tests(tmp_path, layout):
+    home = tmp_path / "home"
+    cfg = home / ".config" if layout == "home-fallback" else home
+    (cfg / "orch").mkdir(parents=True)
+    (cfg / "orch" / "user.toml").write_text(
         '[notify]\nntfy_url = "secret:ntfy"\n', encoding="utf-8"
     )
     env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST_")}
-    env.update(XDG_CONFIG_HOME=str(home), APPDATA=str(home), PYTHONPATH=str(SRC))
+    env.update(HOME=str(home), APPDATA=str(home), PYTHONPATH=str(SRC))
+    if layout == "xdg":
+        env["XDG_CONFIG_HOME"] = str(home)
+    else:
+        env.pop("XDG_CONFIG_HOME", None)
     env.pop("ORCH_USER_CONFIG", None)
     proc = subprocess.run(
         [

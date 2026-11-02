@@ -572,6 +572,8 @@ def _scrub_orch_env(monkeypatch, tmp_path_factory):
     empty.mkdir(exist_ok=True)
     monkeypatch.setenv("XDG_CONFIG_HOME", str(empty))
     monkeypatch.setenv("APPDATA", str(empty))
+    # Without XDG_CONFIG_HOME (a test may unset it) the lookup falls back to $HOME/.config.
+    monkeypatch.setenv("HOME", str(empty))
 
 
 @pytest.fixture(autouse=True)
