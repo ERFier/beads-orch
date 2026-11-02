@@ -23,7 +23,7 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, beads, containers, gitops, journal, secrets
+from . import __version__, agent_env, beads, containers, gitops, journal, secrets
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
@@ -1551,7 +1551,15 @@ def _live(ctx: Context) -> list[Result]:
     argv = s.command(cmd, LIVE_PROMPT, session=str(uuid.uuid4()), resume=False)
     with tempfile.TemporaryDirectory(prefix="orch-doctor-live-", ignore_cleanup_errors=True) as tmp:
         try:
-            r = sh(argv, cwd=tmp, check=False, timeout=LIVE_TIMEOUT, extra_env=s.env(), group=True)
+            r = sh(
+                argv,
+                cwd=tmp,
+                check=False,
+                timeout=LIVE_TIMEOUT,
+                extra_env=s.env(),
+                group=True,
+                **agent_env.agent_env(_cfg(ctx).data),
+            )
         except subprocess.TimeoutExpired:
             return [Result("fail", f"no answer in {LIVE_TIMEOUT} s")]
         except OSError:
