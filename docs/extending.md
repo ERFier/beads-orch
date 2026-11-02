@@ -1141,6 +1141,7 @@ Migration: none. Before downgrading, remove `follow-up` from a `steps` list that
 - When this process started after the step was reached (a manual restart), the step is done without a restart.
 - Otherwise orch advances past the step and saves state, releases the instance lock and starts `<the same python> -P -m beads_orch <the same arguments>` (POSIX: `exec`, same PID; Windows: a new process, then the old one exits 0). The new process logs `pipeline <db>: restarted (pid <old> → <new>), continuing at <step>`. `--once` and `--max` count from the restart. A failed exec takes the lock again and holds at `restart-self` with `restart failed: <type>`.
 - **Installation changes.** Each command step compares orch's installation before and after. When it changed, a following `restart-self` runs at once in the same pass, so no ticket runs on half-replaced code. When the next step is not `restart-self`, the run holds there (`<step> changed orch's installation; the next step must be restart-self`) and the loop stops, as for an installation change during an agent run; the next `orch run` loads the new code. Put `restart-self` right after an install command.
+- `command:install` must be directly followed by `restart-self`; for other command steps, a change to orch's installation is detected at runtime and holds the run.
 
 ### propose, approve-proposal and plan
 
