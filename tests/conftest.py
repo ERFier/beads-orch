@@ -566,6 +566,12 @@ def _scrub_orch_env(monkeypatch, tmp_path_factory):
     monkeypatch.setenv(
         "ORCH_MACHINE_CONFIG", str(tmp_path_factory.getbasetemp() / "no-machine.toml")
     )
+    # The user layer is found through XDG_CONFIG_HOME / APPDATA / $HOME/.config: point both at an
+    # empty directory so a personal ~/.config/orch/user.toml never changes a result.
+    empty = tmp_path_factory.getbasetemp() / "no-user-config"
+    empty.mkdir(exist_ok=True)
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(empty))
+    monkeypatch.setenv("APPDATA", str(empty))
 
 
 @pytest.fixture(autouse=True)
