@@ -72,6 +72,9 @@ class Pool:
         self._wanted: dict[str, int] = {}
         self._jobs: list[Job] = []
         self._ended: list[Job] = []
+        self._parked: dict[int, int] = {}  # thread ident -> park order
+        self._slot_queue: list[int] = []  # admitted parked starts waiting for a slot, FIFO
+        self._parks = 0
         self.failed: list[Job] = []
         self.interrupted: set[str] = set()
 
@@ -144,11 +147,75 @@ class Pool:
     def counted_running(self) -> list[Job]:
         """The running jobs that take a slot."""
         with self._condition:
-            return [j for j in self.running() if j.kind not in SLOT_FREE_KINDS]
+            return [
+                j
+                for j in self.running()
+                if j.kind not in SLOT_FREE_KINDS and j.thread.ident not in self._parked
+            ]
 
     def free_slots(self) -> int:
         with self._condition:
-            return max(0, self._limit() - len(self.counted_running()))
+            return max(0, self._limit() - len(self.counted_running()) - len(self._slot_queue))
+
+    def _current_job(self) -> Job | None:
+        ident = threading.get_ident()
+        return next(
+            (j for j in self._jobs if j.thread.ident == ident and not j.done.is_set()), None
+        )
+
+    def park(self, *, behind_head: bool = False) -> bool:
+        """Park the job run by the current thread so its slot is free (ADR-0098)."""
+        with self._condition:
+            job = self._current_job()
+            if job is None or job.kind in SLOT_FREE_KINDS or self._limit() < 2:
+                return False
+            ident = threading.get_ident()
+            if ident in self._parked:
+                return True
+            if len(self._parked) >= self._limit() and not behind_head:
+                return False
+            self._parks += 1
+            self._parked[ident] = self._parks
+            self._condition.notify_all()
+            return True
+
+    def unpark(self) -> None:
+        with self._condition:
+            ident = threading.get_ident()
+            if ident in self._parked or ident in self._slot_queue:
+                self._parked.pop(ident, None)
+                if ident in self._slot_queue:
+                    self._slot_queue.remove(ident)
+                self._condition.notify_all()
+
+    def slot_for_parked(self) -> bool:
+        """True when the current parked start may take a slot now (it is then unparked)."""
+        with self._condition:
+            ident = threading.get_ident()
+            if ident not in self._parked:
+                return True
+            if ident not in self._slot_queue:
+                order = self._parked[ident]
+                at = sum(1 for i in self._slot_queue if self._parked.get(i, 0) < order)
+                self._slot_queue.insert(at, ident)
+                self._condition.notify_all()
+            if self._limit() - len(self.counted_running()) > self._slot_queue.index(ident):
+                self._slot_queue.remove(ident)
+                del self._parked[ident]
+                self._condition.notify_all()
+                return True
+            return False
+
+    def release_slot(self) -> None:
+        with self._condition:
+            ident = threading.get_ident()
+            if ident in self._slot_queue:
+                self._slot_queue.remove(ident)
+                self._condition.notify_all()
+
+    def parks(self) -> int:
+        with self._condition:
+            return self._parks
 
     def start(
         self,
@@ -198,7 +265,10 @@ class Pool:
     def wait(self, timeout: float | None) -> list[Job]:
         """Collect completed jobs once, joining their threads before returning."""
         with self._condition:
-            self._condition.wait_for(lambda: bool(self._ended), timeout=timeout)
+            parks = self._parks
+            self._condition.wait_for(
+                lambda: bool(self._ended) or self._parks != parks, timeout=timeout
+            )
             ended, self._ended = self._ended, []
             for job in ended:
                 self._jobs.remove(job)
@@ -370,6 +440,8 @@ class _Start:
     tool_limit: int | None
     thread_id: int
     reason: str = ""
+    parked: bool = False
+    slot_wait: bool = False
 
 
 class Admission:
@@ -470,28 +542,48 @@ class Admission:
                     )
                     self._swap = readings.swap_used_mb
                     reasons = [self._reason(s, limits, readings, swap) for s in self._waiting]
+                    own = reasons[self._waiting.index(start)]
+                    if start.slot_wait and own:
+                        release_slot()  # the checks refuse again: give the reservation back
+                        start.slot_wait = False
                     first = next(
                         (s for s, reason in zip(self._waiting, reasons, strict=True) if not reason),
                         None,
                     )
+                    go = False
+                    if first is start:
+                        if not start.parked or slot_for_parked():
+                            go = True
+                        else:
+                            start.slot_wait = True
                     for s, reason in zip(self._waiting, reasons, strict=True):
-                        if s is not first and not reason:
+                        if s is first and s.slot_wait:
+                            reason = "waiting for a job slot"
+                        elif s is not first and not reason:
                             reason = "waiting for earlier start"
                         if reason and reason != s.reason:
                             util.log(f"{s.label} waits: {reason}")
                         s.reason = reason
-                    if first is start:
+                    if go:
                         self._waiting.remove(start)
                         self._running.append(start)
                         self._write_waiting()
                         self.condition.notify_all()
                         break
+                    if not start.parked:
+                        behind = first is not None and first.slot_wait and not own
+                        if behind or (not waited and own):
+                            start.parked = park(behind_head=behind)
                     self._write_waiting()
                     waited = True
-                    deadline = self.clock() + SAMPLE_INTERVAL_S
+                    deadline = self.clock() + (
+                        CLAIM_SLICE_S if start.slot_wait else SAMPLE_INTERVAL_S
+                    )
                     self.condition.wait(timeout=max(0, deadline - self.clock()))
+            unpark()
             yield
         finally:
+            unpark()
             with self.condition:
                 if start in self._waiting:
                     self._waiting.remove(start)
@@ -572,6 +664,29 @@ def agent_jobs_running() -> int:
     if p is None:
         return 0
     return sum(1 for j in p.running() if j.kind in AGENT_JOB_KINDS)
+
+
+def park(*, behind_head: bool = False) -> bool:
+    """Park the current job in the installed pool; False without one (ADR-0098)."""
+    p = _pool
+    return p.park(behind_head=behind_head) if p is not None else False
+
+
+def unpark() -> None:
+    p = _pool
+    if p is not None:
+        p.unpark()
+
+
+def slot_for_parked() -> bool:
+    p = _pool
+    return p.slot_for_parked() if p is not None else True
+
+
+def release_slot() -> None:
+    p = _pool
+    if p is not None:
+        p.release_slot()
 
 
 def uninstall_pool() -> None:
