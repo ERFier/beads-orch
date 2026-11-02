@@ -321,3 +321,12 @@ def test_req352_gate_flaky_sent_once(sent, monkeypatch):
     (n,) = sent
     assert (n.event, n.db, n.subject) == ("gate-flaky", "app", "app:app-7")
     assert "app-7 Fix login (app)" in n.text and "2 test" in n.text
+
+
+def test_env_fault_hold_emits_needs_human_with_label(sent, monkeypatch):
+    events, labels = [], []
+    monkeypatch.setattr(gitops, "emit", lambda name, **kw: events.append((name, kw)))
+    monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: labels.append(lab))
+    _env_fault()
+    assert [e[0] for e in events] == ["needs_human"] and events[0][1]["tid"] == "app-7"
+    assert labels == ["ready-to-merge", "needs-human"] and len(sent) == 1
