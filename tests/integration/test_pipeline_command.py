@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, hooks, pipeline
+from beads_orch import beads, gitops, hooks, pipeline
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
@@ -74,6 +74,8 @@ def env(tmp_path, monkeypatch):
         out.created.append((title, desc, lbls))
         return f"h-{len(out.created)}"
 
+    for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
+        monkeypatch.setattr(beads, lookup, lambda db: [])
     monkeypatch.setattr(pipeline, "bd_create", bd_create)
     for var, val in (("NAME", "Test"), ("EMAIL", "test@example.invalid")):
         monkeypatch.setenv(f"GIT_AUTHOR_{var}", val)
