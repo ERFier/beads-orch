@@ -124,3 +124,38 @@ def test_req470_too_large():
     old = "extra: " + "x" * openspec.MAX_CONFIG_BYTES + "\n"
     with pytest.raises(ValueError, match="51200"):
         openspec.merge_config(old, GEN, force=False)
+
+
+def test_req470_crlf_without_final_newline_kept_byte_for_byte():
+    old = "schema: custom\r\n# keep\r\nextra: 1"
+    out = openspec.merge_config(old, GEN, force=False)
+    assert out.startswith(old)
+    assert out.count("schema:") == 1
+    assert "\ncontext: |\n  gen\n" in out and "\nrules:\n" in out
+
+
+def test_req470_indented_and_commented_context_are_not_keys():
+    old = "schema: x\nextra:\n  context: nested\n  rules: nested\n# context: comment\n#rules:\n"
+    out = openspec.merge_config(old, GEN, force=False)
+    assert out.startswith(old)
+    assert out.count("\ncontext: |\n") == 1 and out.count("\nrules:\n") == 1
+    forced = openspec.merge_config(old, GEN, force=True)
+    assert forced.startswith(old)
+
+
+def test_req470_flow_style_multiline_key_kept_unchanged():
+    old = "schema: x\nflow: {a: 1,\n  context: 2,\n  rules: [\n    b,\n  ]}\nlist: [\n  a,\n]\n"
+    for force in (False, True):
+        out = openspec.merge_config(old, GEN, force=force)
+        assert out.startswith(old)
+        assert out.count("\ncontext: |\n") == 1
+
+
+def test_req470_size_limit_boundary():
+    base = openspec.merge_config("extra: \n", GEN, force=False)
+    pad = openspec.MAX_CONFIG_BYTES - len(base.encode("utf-8"))
+    assert pad > 0
+    out = openspec.merge_config("extra: " + "x" * pad + "\n", GEN, force=False)
+    assert len(out.encode("utf-8")) == openspec.MAX_CONFIG_BYTES
+    with pytest.raises(ValueError, match="51200"):
+        openspec.merge_config("extra: " + "x" * (pad + 1) + "\n", GEN, force=False)
