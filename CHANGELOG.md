@@ -6,6 +6,44 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.47.0] - 2026-11-02
+
+### Added
+
+- Configuration now has the scopes orch, team, user, machine, workspace, repo and component, in this order. Each key declares the scopes allowed to set it. New: the optional `user.toml`, a pinned team file (`[team]`), a reviewed repo file (`[repos.X] repo_config`), `[layer] unset`/`lock`, and `orch config show`, which prints each effective value with the file and line that set it.
+- Tools can declare a `tier` (`small`, `standard`, `frontier`) and `capabilities`. Roles can request a `tier` and `needs` instead of listing tools, and orch picks a matching tool that is installed and not paused. Reviews of such roles run at the implementer's tier or higher, on another family first with `cross_family`.
+- orch can push a waiting unit's branch and open a pull request (GitHub) or merge request (GitLab) with the review summary, configured per repo in `[repos.<db>.review_requests]`; an approval there by a listed approver at the same commit counts like `orch approve`, and `orch doctor` checks the access (ADR-0090).
+- orch can reach a container engine configured in the new `[containers]` table (rootless Podman, remote engines, rootful only with `allow_rootful`), checks it in `orch doctor`, removes its own leftover containers at start, and removes engine objects an agent run leaves behind.
+
+### Changed
+
+- Agents no longer receive `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `CONTAINER_HOST`, `CONTAINER_CONNECTION` or `CONTAINER_SSHKEY` from orch's environment.
+- Clarify that `orch doctor` loads plugins while its configuration check only recognizes built-in pipeline step kinds.
+- `machine.toml` may now set the keys the catalog allows at machine scope, such as tool commands and `gate_shell`; other unknown tables stay ignored and `orch doctor` warns about them and about `[schedule]`, `[profiles]` or `[host]` in `orch.toml`.
+
+### Fixed
+
+- A file name containing a carriage return is now reported as is in merge conflict messages, instead of with the `
+  ` turned into a line break.
+- A planning ticket that a security measure creates under a change epic now keeps the `test_commands` of the tickets it files next to itself; they were ignored as not created by the run.
+- A release run's own `command:install` step no longer stops agent runs in flight as needs-human: a run that overlapped it is reopened and retried after the restart, without counting an attempt. An installation change at any other time still stops the loop.
+- Archive validation failures now retain the error details needed to identify the failing item.
+- Fixed: a question ticket asked by a merge-resolve ticket no longer waits behind its held change, so the resolution is no longer deadlocked.
+- Merges no longer run inside review, implementation, archive or spec jobs: those jobs only mark the unit ready to merge, and the merge queue job of the target merges it, so two merges into one branch never gate at the same time and a passed merge gate is not made worthless by a concurrent merge; a change merge also holds its integration branch.
+- Team and repo configuration files that are not valid UTF-8 are now rejected (the repo file ignored with a log line) instead of being applied with replacement characters.
+- The bundled architect, system-architect, security-architect, system-security-architect, worker, tester and proposer prompts now state the shape and limits of the optional result field `decision` (one line of at most 600 characters, `adr` null or `ADR-NNNN`, at most 5 `areas` and `supersedes`), so agents no longer fail an attempt on it.
+- The output of `orch config show --json` is one JSON document again when a repo config file is ignored; the log line goes to stderr.
+- The start clean-up of container engine objects now logs a listing that is not JSON instead of silently treating it as empty.
+- The test suite now resets the global config before and after every test, so a test that reads it must load one and no longer passes or fails by the order of the tests in a worker.
+- `orch logs` ticket completion now shows ticket titles in zsh and fish.
+- `orch run` no longer dies when its console reader goes away (for example `tee` killed by Ctrl-C in `orch run 2>&1 | tee log`): the first interrupt still stops gracefully and saves its state. orch now also keeps its console output in `<data_dir>/console.log`, so no `tee` is needed.
+
+### Security
+
+- A `[layer] unset` entry for a key the layer's scope may not set is now a scope violation, so a repo file cannot drop a workspace-only setting such as `gate_backends`, `base` or `approval`.
+- Pipeline command steps now wait for running agent runs and no agent starts until orch restarted, so an agent's reinstall of orch during a release install always stops the loop for a human.
+
+
 ## [0.46.0] - 2026-10-31
 
 ### Added

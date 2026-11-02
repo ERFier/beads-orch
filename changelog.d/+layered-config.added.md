@@ -1,1 +1,0 @@
-Configuration now has the scopes orch, team, user, machine, workspace, repo and component, in this order. Each key declares the scopes allowed to set it. New: the optional `user.toml`, a pinned team file (`[team]`), a reviewed repo file (`[repos.X] repo_config`), `[layer] unset`/`lock`, and `orch config show`, which prints each effective value with the file and line that set it.

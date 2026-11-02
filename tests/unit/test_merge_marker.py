@@ -6,25 +6,16 @@ import copy
 
 import pytest
 
-from beads_orch import kinds, state
+from beads_orch import loop, state
 
-SENTINEL = object()
+ENTRY = {"kind": "merge", "db": "d", "pid": 1, "started": "x", "merging": None}
 
 
 @pytest.fixture
-def calls(monkeypatch):
-    seen = {"saves": 0, "during": None}
-
-    def merge(db, impl, s):
-        seen["during"] = copy.deepcopy(s.get("runs", {}).get("j-1"))
-        return SENTINEL
-
-    monkeypatch.setattr(kinds, "merge_or_hold", merge)
-    monkeypatch.setattr(kinds, "save_state", lambda s: seen.__setitem__("saves", seen["saves"] + 1))
+def saves(monkeypatch):
+    seen = {"saves": 0}
+    monkeypatch.setattr(loop, "save_state", lambda s: seen.__setitem__("saves", seen["saves"] + 1))
     return seen
-
-
-ENTRY = {"kind": "ticket", "db": "d", "tid": "r", "pid": 1, "started": "x", "merging": None}
 
 
 @pytest.fixture(autouse=True)
@@ -38,30 +29,27 @@ def _state():
     return {"runs": {"j-1": dict(ENTRY)}}
 
 
-def test_marker_set_during_merge_and_cleared(calls):
+def test_marker_set_during_merge_and_cleared(saves):
     s = _state()
-    assert kinds._merge_with_marker("d", {"id": "t"}, s) is SENTINEL
-    assert calls["during"]["step"] == "merge"
-    assert calls["during"]["merging"] == "t"
+    with loop._merging(s, "t"):
+        during = copy.deepcopy(s["runs"]["j-1"])
+    assert during["step"] == "merge"
+    assert during["merging"] == "t"
     assert s["runs"]["j-1"] == ENTRY
-    assert calls["saves"] == 2
+    assert saves["saves"] == 2
 
 
-def test_marker_cleared_when_merge_raises(calls, monkeypatch):
-    def boom(db, impl, s):
+def test_marker_cleared_when_merge_raises(saves):
+    s = _state()
+    with pytest.raises(RuntimeError), loop._merging(s, "t"):
         raise RuntimeError("x")
-
-    monkeypatch.setattr(kinds, "merge_or_hold", boom)
-    s = _state()
-    with pytest.raises(RuntimeError):
-        kinds._merge_with_marker("d", {"id": "t"}, s)
     assert s["runs"]["j-1"] == ENTRY
-    assert calls["saves"] == 2
+    assert saves["saves"] == 2
 
 
-def test_without_marker_nothing_added(calls):
+def test_without_marker_nothing_added(saves):
     s = {}
-    assert kinds._merge_with_marker("d", {"id": "t"}, s) is SENTINEL
+    with loop._merging(s, "t"):
+        pass
     assert s == {}
-    assert calls["during"] is None
-    assert calls["saves"] == 0
+    assert saves["saves"] == 0

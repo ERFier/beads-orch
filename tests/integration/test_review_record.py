@@ -64,7 +64,7 @@ def test_send_back_removes_review_tool(monkeypatch):
 
 
 @pytest.mark.req("REQ-166")
-def test_only_the_ticket_merge_passes_trailers():
+def test_only_ticket_and_change_merges_pass_trailers():
     tree = ast.parse(inspect.getsource(gitops))
     owners = {}
     for fn in ast.walk(tree):
@@ -73,7 +73,7 @@ def test_only_the_ticket_merge_passes_trailers():
                 if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "merge_into":
                     owners[(fn.name, node.lineno)] = [k.arg for k in node.keywords]
     passing = {name for (name, _), kws in owners.items() if "trailers" in kws}
-    assert passing == {"do_merge"}
+    assert passing == {"do_merge", "_merge_change"}
     assert {name for name, _ in owners} >= {"do_merge", "_merge_change"}
 
 
@@ -163,7 +163,7 @@ def _run_review(
         monkeypatch.setitem(ns, "notes_append", fake_notes)
     monkeypatch.setitem(
         ns,
-        "_merge_with_marker",
+        "merge_or_hold",
         merge or (lambda *a, **k: calls.append(("merge",))),
     )
     monkeypatch.setitem(ns, "needs_human", lambda *a, **k: calls.append(("human",)))
@@ -460,7 +460,9 @@ def test_req166_d_message_ends_with_one_blank_line_and_the_trailer(env, rtools):
 
 @pytest.mark.req("REQ-166")
 def test_req166_d_trailers_are_one_per_line_after_one_blank_line(env):  # noqa: F811
-    assert gitops.merge_into("db", "feature/x", "develop", trailers=("A: 1", "B: 2")) == (
+    assert gitops.merge_into(
+        "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("A: 1", "B: 2")
+    ) == (
         True,
         "",
         "",
@@ -475,7 +477,9 @@ def test_req166_d_trailers_are_one_per_line_after_one_blank_line(env):  # noqa: 
 def test_req166_d_malformed_trailer_is_dropped_logged_and_the_merge_done(env, monkeypatch, bad):  # noqa: F811
     logs = []
     monkeypatch.setattr(gitops, "log", logs.append)
-    assert gitops.merge_into("db", "feature/x", "develop", trailers=(bad,)) == (True, "", "")
+    assert gitops.merge_into(
+        "db", "feature/x", "develop", allowed=lambda _b: True, trailers=(bad,)
+    ) == (True, "", "")
     assert logs == ["feature/x: dropped a malformed merge trailer"]
     assert g(env.repo, "log", "-1", "--format=%B", "develop") == (
         "Merge branch 'feature/x' into develop"
@@ -486,7 +490,9 @@ def test_req166_d_malformed_trailer_is_dropped_logged_and_the_merge_done(env, mo
 def test_req166_d_a_good_trailer_survives_next_to_a_bad_one(env, monkeypatch):  # noqa: F811
     logs = []
     monkeypatch.setattr(gitops, "log", logs.append)
-    gitops.merge_into("db", "feature/x", "develop", trailers=("a\nb", "Ok: 1"))
+    gitops.merge_into(
+        "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("a\nb", "Ok: 1")
+    )
     assert g(env.repo, "log", "-1", "--format=%B", "develop").endswith("\n\nOk: 1")
     assert len(logs) == 1
 
@@ -500,7 +506,7 @@ def _merge_into_calls(src):
 
 
 @pytest.mark.req("REQ-166")
-def test_req166_e_change_merge_carries_no_trailer(change_env, rtools, monkeypatch):  # noqa: F811
+def test_req166_e_change_merge_carries_the_trailer(change_env, rtools, monkeypatch):  # noqa: F811
     e = change_env
     monkeypatch.setattr(gitops.C, "tools", rtools, raising=False)
     gitops.tstate(e.s, "db", "epic")["review_tool"] = "rev"
@@ -508,14 +514,14 @@ def test_req166_e_change_merge_carries_no_trailer(change_env, rtools, monkeypatc
     real = gitops.merge_into
 
     def spy(db, branch, target, **kw):
-        seen.append(kw)
+        seen.append(set(kw) - {"allowed"})
         return real(db, branch, target, **kw)
 
     monkeypatch.setattr(gitops, "merge_into", spy)
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
-    assert seen == [{}]
+    assert seen == [{"trailers"}]
     msg = g(e.repo, "log", "-1", "--format=%B", "develop")
-    assert "Reviewed-by" not in msg
+    assert "Reviewed-by: " in msg
 
 
 @pytest.mark.req("REQ-166")
@@ -524,13 +530,13 @@ def test_req166_e_release_merges_carry_no_trailer(release_env, monkeypatch):  # 
     real = pipeline.merge_into
 
     def spy(db, branch, target, **kw):
-        seen.append((target, kw))
+        seen.append((target, set(kw) - {"allowed"}))
         return real(db, branch, target, **kw)
 
     monkeypatch.setattr(pipeline, "merge_into", spy)
     e = release_run(release_env)
     assert e["state"] == "done"
-    assert seen == [("main", {}), ("develop", {})]
+    assert seen == [("main", set()), ("develop", set())]
     for ref in ("main", "develop"):
         assert "Reviewed-by" not in g(release_env.repo, "log", "-1", "--format=%B", ref)
     assert all("trailers" not in kws for kws in _merge_into_calls(inspect.getsource(pipeline)))
@@ -543,11 +549,13 @@ def test_req166_f_move_branch_called_once_with_the_old_tip(env, monkeypatch):  #
     real = gitops._move_branch
 
     def spy(db, target, new, old_, **kw):
-        moves.append((db, target, old_, kw))
+        moves.append((db, target, old_, {k: v for k, v in kw.items() if k != "allowed"}))
         return real(db, target, new, old_, **kw)
 
     monkeypatch.setattr(gitops, "_move_branch", spy)
-    assert gitops.merge_into("db", "feature/x", "develop", trailers=("Reviewed-by: R",)) == (
+    assert gitops.merge_into(
+        "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("Reviewed-by: R",)
+    ) == (
         True,
         "",
         "",
@@ -566,7 +574,9 @@ def test_req166_f_return_values_unchanged_for_a_moved_target(env, monkeypatch): 
         return real(db, target, new, old_, **kw)
 
     monkeypatch.setattr(gitops, "_move_branch", race)
-    ok, kind, why = gitops.merge_into("db", "feature/x", "develop", trailers=("Reviewed-by: R",))
+    ok, kind, why = gitops.merge_into(
+        "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("Reviewed-by: R",)
+    )
     assert (ok, kind) == (False, "conflict") and why.startswith("target moved: develop changed")
     assert g(env.repo, "rev-parse", "develop") == env.head
 
@@ -607,3 +617,45 @@ def test_req166_g_without_a_review_tool_the_merge_has_no_reviewed_by(env, rtools
     )
     assert gitops.do_merge("db", "t-1", env.s) == (True, "", "")
     assert "Reviewed-by" not in g(env.repo, "log", "-1", "--format=%B", "develop")
+
+
+@pytest.mark.req("REQ-166")
+def test_review_state_is_saved_before_readiness_and_the_finalizer_keeps_the_merge_job_update(
+    env,  # noqa: F811
+    rtools,
+    monkeypatch,
+    tmp_path,
+):
+    """merge_or_hold saves first: a merge job starting at once sees the reviewer, and the review
+    job's later save keeps what that job wrote (beads-orch-x6g9.6)."""
+    from beads_orch.state import load_state, save_state
+
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
+    monkeypatch.setattr(gitops, "ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr(gitops, "hold_for_approval", lambda *a, **k: (False, ""))
+    _cfg(monkeypatch, {**rtools})
+    s = load_state()
+    st = gitops.tstate(s, "db", "t-1")
+    st["review_tool"] = "old"
+    save_state(s)
+    seen = {}
+
+    def label_add(db, tid, label):
+        if label != "ready-to-merge":
+            return
+        merge_state = load_state()  # the merge job starts at once
+        impl = merge_state["tickets"]["db:t-1"]
+        seen["tool"] = impl.get("review_tool")
+        seen["trailers"] = gitops.review_trailers(impl)
+        impl.setdefault("history", []).append("merge job")
+        save_state(merge_state)
+
+    monkeypatch.setattr(gitops, "label_add", label_add)
+    st["review_tool"] = "rev"  # what process_review sets before merge_or_hold
+    gitops.merge_or_hold("db", {"id": "t-1"}, s)
+    assert seen["tool"] == "rev"
+    assert seen["trailers"] == ("Reviewed-by: R <r@example.com>",)
+    save_state(s)  # the review job's finalizer
+    on_disk = load_state()["tickets"]["db:t-1"]
+    assert on_disk["history"] == ["merge job"] and on_disk["review_tool"] == "rev"

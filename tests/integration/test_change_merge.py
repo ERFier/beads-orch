@@ -93,9 +93,7 @@ def test_success_one_merge_commit(env):
     assert e.closed == [("epic", "Change merged into develop")]
     assert e.rec["done"] is True and e.rec["change_merge"] == "merged"
     assert ("rm", "ready-to-merge") in e.labels and ("rm", "needs-human") in e.labels
-    assert any(
-        isinstance(x, str) and "change feature/x merged into db/develop" in x for x in e.logs
-    )
+    assert any(isinstance(x, str) and "feature/x merged into db/develop" in x for x in e.logs)
     assert any(isinstance(x, tuple) and x[0] == "emit" for x in e.logs)
     assert_no_worktree(e)
 
@@ -162,25 +160,39 @@ def test_target_moves_once_then_succeeds(env, monkeypatch):
     e = env
     real, calls = gitops.merge_into, []
 
-    def flaky(db, branch, target):
+    def flaky(db, branch, target, **kw):
         calls.append(1)
         if len(calls) == 1:
             return False, "conflict", "target moved"
-        return real(db, branch, target)
+        return real(db, branch, target, **kw)
 
     monkeypatch.setattr(gitops, "merge_into", flaky)
     assert gitops.do_merge("db", "epic", e.s)[0] is True and len(calls) == 2
     assert_no_worktree(e)
 
 
+@pytest.mark.parametrize("gate_ok", [True, False])
+def test_change_merge_registers_the_epic_decision(env, monkeypatch, gate_ok):
+    e = env
+    e.gate = (gate_ok, "red", "code")
+    gitops.tstate(e.s, "db", "epic")["decision"] = {"text": "d"}
+    seen = []
+    monkeypatch.setattr(gitops.decisions, "ensure_record", lambda *a: seen.append(("ensure", a[1])))
+    monkeypatch.setattr(
+        gitops.decisions, "register_merged", lambda s, db, tid, st, scope, tgt: seen.append(scope)
+    )
+    assert gitops.do_merge("db", "epic", e.s)[0] is gate_ok
+    assert seen == ([("ensure", "epic"), "base"] if gate_ok else [("ensure", "epic")])
+
+
 def test_target_moves_twice_is_moved(env, monkeypatch):
-    monkeypatch.setattr(gitops, "merge_into", lambda *a: (False, "conflict", "target moved"))
+    monkeypatch.setattr(gitops, "merge_into", lambda *a, **k: (False, "conflict", "target moved"))
     assert gitops.do_merge("db", "epic", env.s)[2] == "moved"
     assert env.gates and not env.closed
 
 
 def test_merge_into_env_kind(env, monkeypatch):
-    monkeypatch.setattr(gitops, "merge_into", lambda *a: (False, "checkout", "dirty"))
+    monkeypatch.setattr(gitops, "merge_into", lambda *a, **k: (False, "checkout", "dirty"))
     assert gitops.do_merge("db", "epic", env.s) == (False, "dirty", "checkout")
 
 
@@ -203,7 +215,7 @@ def test_close_failure_is_logged_and_not_repeated(env):
     e.close_error = subprocess.CalledProcessError(1, "bd")
     assert gitops.do_merge("db", "epic", e.s)[0] is True
     assert "done" not in e.rec and e.rec["change_merge"] == "merged"
-    assert any(isinstance(x, str) and "could not close the epic" in x for x in e.logs)
+    assert any(isinstance(x, str) and "could not close the ticket" in x for x in e.logs)
     after = rev(e, "develop")
     assert gitops.change_epic("db", "epic", e.s) is None
     assert rev(e, "develop") == after and len(e.gates) == 1

@@ -284,7 +284,7 @@ def _defer_notification(db, tid, blocked) -> bool:
         return False
     try:
         st = load_state()["tickets"].get(key(db, tid))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         st = None
     return questions_since_replan(db, tid, st) + 1 >= QUESTION_ROUTE_AT
 
@@ -900,8 +900,6 @@ def _job_lines(s) -> tuple[list[str], set[str]]:
         if where:
             line += ", " + ", ".join(where)
         out.append(line)
-    if not out:
-        return [], tids
     waiting = pool.read_waiting(C.data / "pool.json")
     if waiting:
         out.append("Waiting:")
@@ -1080,11 +1078,13 @@ def cmd_status(a):
         print("\n".join(schedule.describe(st, act, path=path)))
         if "merges" in act.hold:
             print("  merges held by schedule")
-    if job_lines:
+    has_jobs = bool(job_lines) and (job_lines[0] != "Waiting:")
+    if has_jobs:
         print(f"Jobs (max_parallel {act.max_parallel}, max_gates {act.max_gates}):")
-        print("\n".join(job_lines))
     else:
         print("Jobs: none")
+    if job_lines:
+        print("\n".join(job_lines))
     activity_lines = _activity_lines(now)
     if activity_lines:
         print("\n".join(activity_lines))
@@ -2308,6 +2308,7 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
         lines.append(f"In flight ({len(e['in_flight'])} of {maximum}): {shown_changes}")
     if "propose" in steps:
         lines.append("Next batch: " + _pl_next(s, db, e)[1])
+    lines.append("Last tick: " + (_pl_when(e["ticked"]) if e["ticked"] else "never"))
     if e["queue"]:
         queued = ", ".join(_pl_text(q, 120) for q in e["queue"])
         lines.append(f"Queued changes: {queued}")
@@ -2340,6 +2341,7 @@ def _pl_json(s, db: str, configured: bool) -> dict:
         "steps": [{"name": n, "status": _pl_status(e, i)} for i, n in enumerate(steps)],
         **{k: e[k] for k in ("ticket", "hold", "batch", "proposal", "plan", "version", "tag")},
         "next_batch": nxt,
+        "last_tick": e["ticked"],
         "queue": e["queue"],
         "requests": _pl_requests(s, db),
     }
@@ -3893,7 +3895,7 @@ def _complete_prompt_tickets(parsed_args) -> dict[str, str]:
 
 
 @_completer(with_args=True)
-def _complete_run_tickets(parsed_args) -> list[str]:
+def _complete_run_tickets(parsed_args) -> dict[str, str]:
     repos = set(_complete_dbs(parsed_args))
     last: dict[str, str] = {}
     for e in journal.read():
@@ -3902,7 +3904,37 @@ def _complete_run_tickets(parsed_args) -> list[str]:
         if e.get("type") == "agent" and isinstance(t, str) and isinstance(when, str):
             if e.get("repo") in repos and when >= last.get(t, ""):
                 last[t] = when
-    return sorted(last, key=lambda t: last[t], reverse=True)[:COMPLETE_MAX_TICKETS]
+    ids = sorted(last, key=lambda t: last[t], reverse=True)[:COMPLETE_MAX_TICKETS]
+    repo = getattr(parsed_args, "repo", None)
+    cached = _cache_read("run-tickets", repo)
+    titles = cached if cached is not None else {}
+    if cached is None:
+        titles = {}
+        repos_with_ids = {
+            e["repo"]
+            for e in journal.read()
+            if e.get("ticket") in ids and isinstance(e.get("repo"), str)
+        }
+        for db in repos_with_ids & repos:
+            try:
+                rows = bd(db, "list", "--all", "--limit", "0", js=True)
+                if isinstance(rows, dict):
+                    rows = rows.get("issues", [])
+                if not isinstance(rows, list):
+                    continue
+                titles.update(
+                    {
+                        row["id"]: row.get("title")
+                        for row in rows
+                        if isinstance(row, dict) and row.get("id") in ids
+                    }
+                )
+            except Exception as exc:  # noqa: BLE001 - a failed repo still offers its journal ids
+                util.log(f"completion could not read ticket titles from {db}: {exc}")
+                continue
+        titles = _complete_titled({i: titles.get(i) for i in ids})
+        _cache_write("run-tickets", titles, repo)
+    return _complete_titled({i: titles.get(i) for i in ids})
 
 
 def _open_titles(parsed_args) -> dict[str, str | None]:

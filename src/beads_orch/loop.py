@@ -15,6 +15,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import partial
 
@@ -74,6 +75,7 @@ from .gitops import (
     ensure_excludes,
     held_change,
     hold_for_approval,
+    merge_keys,
     paths_text,
     rebound_tip,
     route_merge_failure,
@@ -761,7 +763,8 @@ def _merge_approved(s, db, x, e, tried):
         return
     target = ticket_base(db, x, s)
     tried.add(tid)
-    ok, why, kind = do_merge(db, tid, s, target, decided=e["tip"], approved=True)
+    with _merging(s, tid):
+        ok, why, kind = do_merge(db, tid, s, target, decided=e["tip"], approved=True)
     approvals = s["approvals"]
     k = key(db, tid)
     if ok:
@@ -819,12 +822,32 @@ def _merge_queues(s) -> list[tuple[str, str, list[dict]]]:
     return queues
 
 
+@contextmanager
+def _merging(s, tid: str):
+    """Name the merged ticket in the merge job's runs entry while its merge runs (ADR-0021)."""
+    job_id = current_job.get()
+    run = runs(s).get(job_id) if job_id else None
+    if run is not None:
+        run["merging"] = tid
+        run["step"] = "merge"
+        save_state(s)
+    try:
+        yield
+    finally:
+        if run is not None:
+            run["merging"] = None
+            run.pop("step", None)
+            save_state(s)
+
+
 def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
     """Merge the approved units of one target queue, then those the approval mode allows."""
     tried: set[str] = set()
     if isinstance(s.get("approvals"), dict):
-        for x in rows:
-            e = approval_of(s, db, x["id"])
+        # Read the approvals first: the marker saves during a merge adopt later ones, and a unit
+        # approved while the queue merges waits for the next merge job (ADR-0052 fairness).
+        approved = [(x, approval_of(s, db, x["id"])) for x in rows]
+        for x, e in approved:
             if e is not None:
                 _merge_approved(s, db, x, e, tried)
     mode = approval.mode(db)
@@ -851,10 +874,11 @@ def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
             held, decision = hold_for_approval(db, i, s, sticky=True)
             if held:
                 continue
-        if decision is not None:
-            ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
-        else:
-            ok, why, kind = do_merge(db, tid, s, target)
+        with _merging(s, tid):
+            if decision is not None:
+                ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
+            else:
+                ok, why, kind = do_merge(db, tid, s, target)
         if ok and decision is not None:
             log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
         elif not ok:
@@ -1161,8 +1185,23 @@ def _run_merge_job(db: str, target: str, rows: list[dict], job: pool.Job) -> Non
     """Merge one (repo, target) queue with its own state copy."""
     s = load_state()
     try:
+        add_run(
+            s,
+            job.id,
+            {
+                "kind": "merge",
+                "db": db,
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "merging": None,
+            },
+        )
+        save_state(s)
+        current_job.set(job.id)
         _merge_queue(s, db, target, rows)
     finally:
+        current_job.set(None)
+        remove_run(s, job.id)
         save_state(s)
 
 
@@ -1171,8 +1210,20 @@ def _run_summary_job(
 ) -> None:
     s = load_state()
     try:
+        add_run(
+            s,
+            job.id,
+            {
+                "kind": "summary",
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "merging": None,
+            },
+        )
+        save_state(s)
         _summarize_waiting(s, stop, halt, held=held)
     finally:
+        remove_run(s, job.id)
         save_state(s)
 
 
@@ -1186,8 +1237,30 @@ def _run_pipeline_job(
 ) -> pipeline.Restart | None:
     s = load_state()
     try:
-        return pipeline.tick_repo(s, db, now, started_at=started_at, halt=halt, stopping=stopping)
+        add_run(
+            s,
+            job.id,
+            {
+                "kind": "pipeline",
+                "db": db,
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "merging": None,
+            },
+        )
+        save_state(s)
+        pipeline.note_tick(s, db, datetime.now(UTC))
+        return pipeline.tick_repo(
+            s,
+            db,
+            now,
+            started_at=started_at,
+            halt=halt,
+            stopping=stopping,
+            cheap_only=job.kind == "pipeline",
+        )
     finally:
+        remove_run(s, job.id)
         save_state(s)
 
 
@@ -1326,6 +1399,7 @@ def run(once=False, max_tickets=None):
         pending: list[tuple[str, str, str]] = []
         marks: dict[str, tuple[str, str, str]] = {}  # job id -> (db, tid, mark before)
         restarts: list[pipeline.Restart] = []
+        skipped_ticks: set[str] = set()
         interrupted = False
         failed_exit = False
 
@@ -1367,6 +1441,59 @@ def run(once=False, max_tickets=None):
                 collect(SLICE_S)
             collect(0)
 
+        serial_waiting = [False]
+
+        def offer_pipelines(skipped: set[str]) -> None:
+            """Offer one tick per repo with a pipeline; a tick refused for a slot is logged once."""
+            if "pipeline" in schedule.current().hold:
+                return
+            now = datetime.now(UTC)
+            for db in pipeline.pipeline_repos():
+                if stop_requested[0] or restarts:
+                    break
+                cheap = pipeline.is_cheap(s, db)
+                job = offer(
+                    "pipeline" if cheap else "pipeline-step",
+                    {pool.pipeline_key(db)},
+                    partial(
+                        _run_pipeline_job,
+                        db,
+                        now,
+                        started_at,
+                        lambda: stop_requested.__setitem__(0, True),
+                        lambda: stop_requested[0],
+                    ),
+                    db=db,
+                )
+                if job is not None or cheap or pool.pipeline_key(db) in jobs.owned:
+                    skipped.discard(db)
+                elif db not in skipped:
+                    skipped.add(db)
+                    log(f"pipeline {db}: tick skipped, no free job slot")
+
+        def serial_wait() -> None:
+            """max_parallel 1: wait for the counted job, offering the cheap pipeline ticks."""
+            if serial_waiting[0]:
+                return  # an offer of the tick below: the outer wait collects it
+            serial_waiting[0] = True
+            try:
+                collect(0)
+                last = time.monotonic()
+                skipped: set[str] = set()
+                while jobs.running():
+                    collect(SLICE_S)
+                    if (
+                        jobs.counted_running()
+                        and time.monotonic() - last >= getattr(C, "general", {}).get("poll_s", 30)
+                        and not stop_requested[0]
+                        and not restarts
+                    ):
+                        last = time.monotonic()
+                        offer_pipelines(skipped)
+            finally:
+                serial_waiting[0] = False
+            collect(0)
+
         def idle_wait(limit: float) -> None:
             _wake.clear()
             end = time.monotonic() + limit
@@ -1391,7 +1518,7 @@ def run(once=False, max_tickets=None):
             if mark is not None:
                 marks[job.id] = mark
             if schedule.current().max_parallel == 1:
-                drain()  # one job at a time: today's order
+                serial_wait()  # one job at a time: today's order
             return job
 
         try:
@@ -1421,6 +1548,8 @@ def run(once=False, max_tickets=None):
                     save_state(s)
                     for db, target, rows in queues:
                         keys = {pool.target_key(db, target)}
+                        for x in rows:
+                            keys |= merge_keys(db, x["id"], target, s)
                         keys.update(pool.ticket_key(db, x["id"]) for x in rows)
                         offer("merge", keys, partial(_run_merge_job, db, target, rows), db=db)
                 _gate_debt(s)
@@ -1438,25 +1567,11 @@ def run(once=False, max_tickets=None):
                     )
                 if not stop_requested[0]:
                     _rank_triggers(s, now)
+                    pipeline.prune_agent_holds()
                     if "pipeline" in act.hold:
                         pipeline.release_agent_hold()  # a held pipeline never starves agents
                     else:
-                        for db in pipeline.pipeline_repos():
-                            if stop_requested[0] or restarts:
-                                break
-                            offer(
-                                "pipeline",
-                                {pool.pipeline_key(db)},
-                                partial(
-                                    _run_pipeline_job,
-                                    db,
-                                    now,
-                                    started_at,
-                                    lambda: stop_requested.__setitem__(0, True),
-                                    lambda: stop_requested[0],
-                                ),
-                                db=db,
-                            )
+                        offer_pipelines(skipped_ticks)
                     if restarts:
                         drain()  # an exec would end the other jobs
                         release = _exec_restart(

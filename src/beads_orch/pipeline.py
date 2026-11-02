@@ -47,8 +47,12 @@ from .gitops import (
     _ID_OK,
     CANDIDATES_LINE_RE,  # noqa: F401 - re-exported
     CANDIDATES_MAX,  # noqa: F401 - re-exported
+    _branch_lock,
+    _move_branch,
     change_candidates,
     create_tag,
+    hold_human,
+    merge_base_into,
     merge_into,
     movable,
     parse_candidates_line,  # noqa: F401 - re-exported
@@ -61,7 +65,6 @@ from .gitops import (
     tag_exists,
     test_cmd,
     throwaway_clone,
-    unmerged_paths,
 )
 from .journal import append_pipeline, iso
 from .notify import event as notify_event
@@ -99,6 +102,7 @@ _STR_FIELDS = (
     "plan",
     "version",
     "tag",
+    "ticked",
 )
 _warned_version: set[tuple[str, str]] = set()
 _batch_skips: set[tuple[str, str | None, str]] = set()
@@ -215,6 +219,7 @@ def _defaults() -> dict:
         "index": 0,
         "state": "done",
         "since": None,
+        "ticked": None,
         "message": "",
         "ticket": None,
         "hold": None,
@@ -527,6 +532,36 @@ def _batch_skip(db: str, batch: dict, where: dict, proposed: list, *, live: bool
     return None
 
 
+# Steps that only read and write Beads and the state: their tick needs no job slot
+# (beads-orch-r32a).
+# Every other step (command, release, follow-up, restart-self, plugin kinds) can run long and
+# keeps to the job-slot limit.
+CHEAP_STEPS = frozenset({"close-candidates", "propose", "approve-proposal", "plan", "human:"})
+
+
+def is_cheap(s, db: str) -> bool:
+    """True when the next tick of db would run a cheap step: it may start without a slot.
+
+    A finished or idle pipeline may start a run in the tick, so its first configured step counts.
+    """
+    e = entry(s, db)
+    if e["state"] != "done" and e["index"] < len(e["steps"]):
+        step = e["steps"][e["index"]]
+    else:
+        configured = C.pipelines.get(db, {}).get("steps")
+        if not _is_str_list(configured) or not configured:
+            return True
+        step = configured[0]
+    return _kind_key(step) in CHEAP_STEPS
+
+
+def note_tick(s, db: str, at: datetime) -> None:
+    """Record when the loop last ran a tick for db (shown by `orch pipeline`)."""
+    e = entry(s, db)
+    e["ticked"] = iso(at)
+    _put(s, db, e)
+
+
 def _put(s, db: str, e: dict) -> None:
     if not isinstance(s.get("pipeline"), dict):
         s["pipeline"] = {}
@@ -554,7 +589,7 @@ def _hold_ticket(db: str, e: dict, step: str, message: str, output: str) -> str 
     """Create the hold ticket (once per hold); None, logged, when `bd` fails."""
     text = hold_text(db, step, e["run"], e["name"], message, output)
     try:
-        return bd_create(
+        tid = bd_create(
             db,
             f"Pipeline of {db} held at {step}",
             text,
@@ -566,6 +601,10 @@ def _hold_ticket(db: str, e: dict, step: str, message: str, output: str) -> str 
     except Exception as ex:  # noqa: BLE001 - the next tick tries again
         log(f"pipeline {db}: hold ticket not created: {type(ex).__name__}")
         return None
+    if tid:
+        # Created with the label; notification and event come from the shared hold.
+        hold_human(db, tid, f"pipeline held at {step}: {message}", label=False)
+    return tid
 
 
 def _hold(ctx: StepContext, outcome: Outcome) -> None:
@@ -1204,6 +1243,7 @@ def _after_install(db: str, e: dict, out: Outcome, now: datetime, halt: Callable
 # REQ-154 (i): no agent run overlaps a `command:` step (in-process state only).
 _agent_lock = threading.Lock()
 _agent_hold: set[str] = set()  # repos whose next step is a `command:` step
+_agent_step: set[str] = set()  # repos whose `command:` step is running now
 _install_changed = False  # a command step changed the installation in this process
 _AGENT_WAIT = "waits for running agent runs"
 
@@ -1212,11 +1252,11 @@ _AGENT_WAIT = "waits for running agent runs"
 def agent_start() -> Iterator[bool]:
     """Hold the agent lock for the block; yields whether a new agent job may start."""
     with _agent_lock:
-        yield not (_agent_hold or _install_changed)
+        yield not (_agent_hold or _agent_step or _install_changed)
 
 
 def release_agent_hold(db: str | None = None) -> None:
-    """Drop the hold of one repo, or all pending holds; never clears `_install_changed`."""
+    """Drop the pending hold of one repo, or all; never a running step or `_install_changed`."""
     with _agent_lock:
         if db is None:
             _agent_hold.clear()
@@ -1224,21 +1264,31 @@ def release_agent_hold(db: str | None = None) -> None:
             _agent_hold.discard(db)
 
 
+def prune_agent_holds() -> None:
+    """Drop pending holds of repos that no longer have a pipeline (config reload)."""
+    keep = set(pipeline_repos())
+    with _agent_lock:
+        _agent_hold.intersection_update(keep)
+
+
 def _agent_hold_wait(db: str, e: dict, stopping: Callable[[], bool]) -> bool:
     """Hold agent starts for a command step; True when the step must wait this tick."""
+    stop = stopping()  # before the lock: the decision below is one atomic section
     with _agent_lock:
+        if stop:
+            _agent_hold.discard(db)
+            return True
         _agent_hold.add(db)
         running = pool.agent_jobs_running()
-    if stopping():
-        release_agent_hold(db)
-        return True
-    if running > 0:
-        e["state"] = "waiting"
-        if e.get("message") != _AGENT_WAIT:
-            log(f"pipeline {db}: {e['steps'][e['index']]} {_AGENT_WAIT}")
-        e["message"] = _AGENT_WAIT
-        return True
-    return False
+        if running == 0:  # the step runs now: keep agents out until it ended
+            _agent_step.add(db)
+            _agent_hold.discard(db)
+            return False
+    e["state"] = "waiting"
+    if e.get("message") != _AGENT_WAIT:
+        log(f"pipeline {db}: {e['steps'][e['index']]} {_AGENT_WAIT}")
+    e["message"] = _AGENT_WAIT
+    return True
 
 
 def _after_command_hold(db: str, e: dict) -> None:
@@ -1247,6 +1297,7 @@ def _after_command_hold(db: str, e: dict) -> None:
         if e["installed"]:
             _install_changed = True
         _agent_hold.discard(db)
+        _agent_step.discard(db)
 
 
 def _tick_repo(
@@ -1256,6 +1307,7 @@ def _tick_repo(
     started_at: datetime | None,
     halt: Callable[[], None],
     stopping: Callable[[], bool],
+    cheap_only: bool = False,
 ) -> Restart | None:
     before = entry(s, db)
     e = copy.deepcopy(before)
@@ -1272,6 +1324,8 @@ def _tick_repo(
         if e["index"] >= len(e["steps"]):
             e["state"] = "done"
             release_agent_hold(db)
+            return None
+        if cheap_only and _kind_key(e["steps"][e["index"]]) not in CHEAP_STEPS:
             return None
         is_command = _kind_key(e["steps"][e["index"]]) == "command:"
         if is_command:
@@ -1313,10 +1367,15 @@ def tick_repo(
     started_at: datetime | None,
     halt: Callable[[], None],
     stopping: Callable[[], bool] = lambda: False,
+    cheap_only: bool = False,
 ) -> Restart | None:
-    """One step of the pipeline of db; never raises (REQ-158 (g))."""
+    """One step of the pipeline of db; never raises (REQ-158 (g)).
+
+    With `cheap_only` a tick that would run a step outside CHEAP_STEPS (after applying a
+    pending request) stops before it; the next counted pass runs that step.
+    """
     try:
-        return _tick_repo(s, db, now, started_at, halt, stopping)
+        return _tick_repo(s, db, now, started_at, halt, stopping, cheap_only)
     except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
         log(f"pipeline {db}: tick failed: {type(ex).__name__}")
         return None
@@ -1858,8 +1917,10 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
             return _fail(f"release commit changes {bad} outside the changelog")
         branch = rel["branch"]
         r = git("symbolic-ref", "-q", "HEAD", cwd=path, check=False)
-        if (r.stdout or "").strip() != f"refs/heads/{branch}":
-            return _fail(f"HEAD of the release worktree is not {branch}")
+        if r.returncode == 0:
+            return _fail(f"HEAD of the release worktree is attached to {(r.stdout or '').strip()}")
+        if r.returncode != 1:
+            return _fail(f"git symbolic-ref failed: {(r.stderr or '').strip()[-200:]}")
         r = git("rev-parse", "HEAD", cwd=path, check=False)
         before = (r.stdout or "").strip()
         if before not in reuse:
@@ -1884,10 +1945,20 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
             return _fail("git rev-parse HEAD failed after the release commit")
         bad = _diff_violation(db, e["commit"], head, directory, filename)
         if bad is not None:
-            git("update-ref", f"refs/heads/{branch}", e["commit"], head, cwd=path, check=False)
             if bad.startswith("!"):
                 return _fail(bad[1:])
             return _fail(f"release commit changes {bad} outside the changelog")
+        with _branch_lock(db, branch):
+            ok, kind, why = _move_branch(
+                db,
+                branch,
+                head,
+                before,
+                allowed=lambda b: b == branch,
+                msg=f"orch: release {version} commit",
+            )
+        if not ok:
+            return _fail(f"publishing the release commit to {branch} failed ({kind}): {why}")
         rel["commit"] = head
     return None
 
@@ -1918,7 +1989,7 @@ def _release_merge(
         )
     if not release_movable(db, rb):
         return _fail(f"{rb} is not a branch orch may move")
-    ok, kind, why = merge_into(db, branch, rb)
+    ok, kind, why = merge_into(db, branch, rb, allowed=lambda b: release_movable(db, b))
     if not ok:
         return _fail(f"merge into {rb} failed ({kind}): {why}")
     new = _rev(db, f"refs/heads/{rb}")
@@ -1955,9 +2026,17 @@ def _merge_base_into_release(
             return _moved(ref, rel["back"], tip)
     elif tip == rel["commit"]:
         # a fast-forward: the release commit is a parent of the release merge
-        r = git("update-ref", ref, main_merge, tip, cwd=ref_dir(db), check=False)
-        if r.returncode:
-            return _fail(f"git update-ref failed: {(r.stderr or '').strip()[-200:]}")
+        with _branch_lock(db, branch):
+            ok, kind, why = _move_branch(
+                db,
+                branch,
+                main_merge,
+                rel["commit"],
+                allowed=lambda b: b == branch,
+                msg=f"orch: release {rel['version']}",
+            )
+        if not ok:
+            return _fail(f"moving {branch} to the release merge failed ({kind}): {why}")
         tip = main_merge
     elif tip != main_merge:
         return _moved(ref, rel["commit"], tip)
@@ -1966,18 +2045,8 @@ def _merge_base_into_release(
         return _fail(f"branch {base} not found")
     reuse = tuple(x for x in (main_merge, rel.get("back")) if isinstance(x, str))
     with release_worktree(db, rel["version"], branch, rel["commit"], reuse) as path:
-        r = git(
-            "-c",
-            "core.hooksPath=/dev/null",
-            "merge",
-            "--no-edit",
-            f"refs/heads/{base}",
-            cwd=path,
-            check=False,
-        )
-        if r.returncode:
-            paths = unmerged_paths(path)
-            git("merge", "--abort", cwd=path, check=False)
+        state, paths = merge_base_into(path, f"refs/heads/{base}")
+        if state != "merged":
             shown = one_line(clean(", ".join(paths[:5])), 250)
             return _fail(
                 f"{base} moved since the release and the merge back conflicts in {shown}; "
@@ -1989,10 +2058,22 @@ def _merge_base_into_release(
             return _fail("git rev-parse HEAD failed after the merge back")
         bad = _diff_violation(db, old, head, directory, filename)
         if bad is not None:
-            git("update-ref", ref, tip, head, cwd=path, check=False)
             if bad.startswith("!"):
                 return _fail(bad[1:])
             return _fail(f"merge back changes {bad} outside the changelog")
+        if tip is None:
+            return _fail(f"branch {branch} not found")
+        with _branch_lock(db, branch):
+            ok, kind, why = _move_branch(
+                db,
+                branch,
+                head,
+                tip,
+                allowed=lambda b: b == branch,
+                msg=f"orch: release {rel['version']} merge back",
+            )
+        if not ok:
+            return _fail(f"publishing the merge back to {branch} failed ({kind}): {why}")
         rel["back"] = head
     return None
 
@@ -2010,7 +2091,7 @@ def _release_back(
     base_ref = f"refs/heads/{base}"
     back = rel.get("back")
     if back is None and _is_ancestor(db, base_ref, f"refs/heads/{rb}"):
-        ok, kind, why = merge_into(db, rb, base)
+        ok, kind, why = merge_into(db, rb, base, allowed=lambda b: movable(db, b, ctx.s))
         if ok:
             return None
         if kind == "conflict":
@@ -2026,7 +2107,7 @@ def _release_back(
     tip = _rev(db, f"refs/heads/{branch}")
     if tip != rel["back"]:
         return _moved(f"refs/heads/{branch}", rel["back"], tip)
-    ok, kind, why = merge_into(db, branch, base)
+    ok, kind, why = merge_into(db, branch, base, allowed=lambda b: movable(db, b, ctx.s))
     if ok:
         return None
     if kind == "conflict" and not _is_ancestor(db, base_ref, rel["back"]):

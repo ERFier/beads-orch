@@ -103,3 +103,67 @@ def test_tick_repo_never_raises(monkeypatch):
     now = datetime.now(UTC)
     assert pipeline.tick_repo({}, "sys", now, started_at=now, halt=lambda: None) is None
     assert logs == ["pipeline sys: tick failed: RuntimeError"]
+
+
+def test_req264_change_merge_is_queued_and_holds_the_integration_key(monkeypatch):
+    """merge_or_hold never merges; the change merge's job keys name base and integration."""
+    from beads_orch import gitops, pool
+
+    labels: list[str] = []
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
+    monkeypatch.setattr(gitops, "hold_for_approval", lambda db, i, s: (False, None))
+    monkeypatch.setattr(gitops, "save_state", lambda s: None)
+    monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: labels.append(lab))
+    monkeypatch.setattr(gitops, "do_merge", lambda *a, **k: pytest.fail("merged inline"))
+    monkeypatch.setattr(
+        gitops,
+        "change_epic",
+        lambda db, tid, s: ("db:specs/x", {"integration_branch": "change/x"}),
+    )
+    gitops.merge_or_hold("db", {"id": "epic"}, {})
+    assert labels == ["ready-to-merge"]
+    assert gitops.merge_keys("db", "epic", "develop", {}) == {
+        pool.target_key("db", "develop"),
+        pool.target_key("db", "change/x"),
+    }
+
+
+@pytest.mark.req("REQ-264")
+def test_req264_integration_sync_waits_while_the_change_merge_holds_the_key(monkeypatch):
+    """A change merge's job keys block ticket_worktree's integration sync on the same branch."""
+    from pathlib import Path
+
+    from beads_orch import gitops, pool
+
+    synced: list[str] = []
+    monkeypatch.setattr(gitops, "held_change", lambda db, tid, s: None)
+    monkeypatch.setattr(gitops, "change_of", lambda db, tid, s: ("db:specs/x", {}))
+    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: Path("/nonexistent/wt"))
+    monkeypatch.setattr(gitops, "resolution_of", lambda db, tid, s: None)
+    monkeypatch.setattr(gitops, "ensure_integration", lambda db, k, rec: True)
+    monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "change/x")
+    monkeypatch.setattr(
+        gitops, "sync_integration", lambda db, k, rec: synced.append(k) or ("ok", "")
+    )
+    monkeypatch.setattr(gitops, "worktree", lambda *a, **k: (Path("/wt"), "feature/m"))
+    monkeypatch.setattr(
+        gitops,
+        "change_epic",
+        lambda db, tid, s: ("db:specs/x", {"integration_branch": "change/x"}),
+    )
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    s: dict = {"tickets": {}}
+    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
+    p = pool.Pool(max_parallel=lambda: 2)
+    pool.install_pool(p)
+    try:
+        keys = gitops.merge_keys("db", "epic", "develop", s)
+        with pool.claim(keys, wait=False) as got:
+            assert got
+            assert gitops.ticket_worktree("db", {"id": "m-1"}, s) == (Path("/wt"), "feature/m")
+            assert synced == []  # waited: the merge owns target_key(db, integration branch)
+        gitops.ticket_worktree("db", {"id": "m-1"}, s)
+        assert synced == ["db:specs/x"]  # the key is free again
+    finally:
+        pool.uninstall_pool()
