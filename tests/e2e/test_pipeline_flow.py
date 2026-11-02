@@ -16,7 +16,15 @@ FOLDER = "openspec/changes/x"
 KEY = f"{REPO}:{FOLDER}"
 
 PLUGIN = """
+import json, os
 from beads_orch import hooks, pipeline
+
+
+@hooks.on("needs_human")
+def seen(*args, **kw):
+    log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "needs_human.log")
+    with open(log, "a") as f:
+        f.write(json.dumps({"db": kw["db"], "tid": kw["tid"], "why": kw["why"]}) + "\\n")
 
 
 @hooks.step_kind("flaky")
@@ -196,6 +204,13 @@ def test_req158_a_a_failing_step_makes_one_hold_ticket_and_a_closed_one_retries(
     assert len(holds) == 1
     [(hid, hold)] = holds.items()
     assert hold["labels"] == ["needs-human", "human-task"] and hold["priority"] == 1
+    emitted = [
+        json.loads(x)
+        for x in (ws.sys / "plugins" / "needs_human.log").read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(emitted) == 1  # one event across the repeated held ticks
+    assert emitted[0]["db"] == REPO and emitted[0]["tid"] == hid
+    assert "flaky" in emitted[0]["why"]
     assert "some output" in hold["description"]
     assert "touch pwned" in hold["description"]  # quoted, so it is no gate command line
     assert not any(

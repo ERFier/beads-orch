@@ -509,20 +509,17 @@ def _sha(body: str) -> str:
 
 
 def _fail(db: str, tid: str, title: str, rec: dict, reason: str) -> None:
-    from . import gitops
-    from .notify import ticket_text
+    from .notify import event, ticket_text
 
     log(f"review request: {db}/{approval.clean(tid)}: {reason}")
     if rec.get("error") != reason:
         rec["error_at"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
         rec["error"] = reason
-        gitops.hold_human(
-            db,
-            tid,
-            f"review request failed ({reason})",
-            text=f"{ticket_text(db, tid, title)}: review request failed ({reason}); "
+        event(
+            "needs-human",
+            f"{ticket_text(db, tid, title)}: review request failed ({reason}); "
             "it is retried at the next pass, `orch approve` still works.",
-            label=False,
+            db=db,
             subject=f"{db}:{tid}:review-request",
         )
 
