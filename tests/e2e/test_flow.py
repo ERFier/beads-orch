@@ -1090,8 +1090,13 @@ def _wait_ticket_closed(ws, db, tid, timeout=60):
     raise TimeoutError(f"{db}:{tid} not closed within {timeout}s")
 
 
-def test_sigint_one_finishes_ticket_exits_0(workspace):
-    """First interrupt: the sleeping ticket finishes, orch exits 0, the next ticket is not started."""
+@pytest.mark.parametrize("pipe_lost", [False, True], ids=["pipe", "pipe-reader-gone"])
+def test_sigint_one_finishes_ticket_exits_0(workspace, pipe_lost):
+    """First interrupt: the sleeping ticket finishes, orch exits 0, the next ticket is not started.
+
+    With `pipe_lost` the reader of orch's output exits first (`| tee` dies of Ctrl-C), and the
+    interrupt goes to the whole process group: orch must still stop gracefully.
+    """
     ws = workspace()
     sleeping = ws.bd(
         "csaf-toolkit",
@@ -1122,9 +1127,22 @@ def test_sigint_one_finishes_ticket_exits_0(workspace):
 
     p = _start_orch_bg(ws, "run")
     _wait_running_marker(ws, p)  # orch has dispatched the ticket and the fake agent is running
-    _send_interrupt(p)
-
-    stdout, stderr = p.communicate(timeout=PROC_DEADLINE)
+    if pipe_lost:
+        p.stdout.close()
+        p.stderr.close()
+        if sys.platform == "win32":
+            _send_interrupt(p)
+        else:
+            os.killpg(p.pid, signal.SIGINT)
+        stdout = stderr = ""
+        p.wait(timeout=PROC_DEADLINE)
+        console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
+        assert "] stopping" in console
+        state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
+        assert not state.get("runs")
+    else:
+        _send_interrupt(p)
+        stdout, stderr = p.communicate(timeout=PROC_DEADLINE)
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     # sleeping ticket was processed (awaiting-review label means the agent succeeded)
     assert "awaiting-review" in ws.issues("csaf-toolkit")[sleeping].get("labels", [])
@@ -1183,8 +1201,10 @@ def test_sigint_two_aborts_ticket_exits_130(workspace, tmp_path, monkeypatch, jo
         assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
         st = _state_ticket(ws, "csaf-toolkit", tid)
         assert st is not None and st["attempts"] == 0
+    assert _orch_state_path(ws).exists(), "state.json must exist after abort"
     state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
-    assert not state.get("runs")
+    # a stale entry would cause a spurious recovery log on the next start
+    assert not state.get("runs") and "running" not in state
 
 
 def test_config_reload_merges_pending_ready_to_merge(workspace):
@@ -1454,54 +1474,6 @@ def test_sigint_during_idle_exits_0(workspace):
     _send_interrupt(p)
     stdout, stderr = p.communicate(timeout=PROC_DEADLINE)
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
-
-
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason=(
-        "On Windows, Python signals are not delivered during communicate() — "
-        "thread.join() blocks in SleepConditionVariableCS and multiple "
-        "CTRL_BREAK_EVENTs are coalesced; the abort path requires POSIX signal semantics."
-    ),
-)
-def test_sigint_two_clears_running_marker(workspace):
-    """After exit-130 abort the 'running' key is absent from state.json.
-
-    REQ-9 edge case: the finally block must clear the running marker so a subsequent
-    orch start does not log a spurious 'recovered interrupted run' for the already-open ticket.
-    """
-    ws = workspace()
-    ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Sleep task",
-        "-t",
-        "task",
-        "-l",
-        "role:impl-simple",
-        "-d",
-        "TEST: true\nFAKE_SLEEP: 10",
-        "-p",
-        "0",
-    )
-
-    p = _start_orch_bg(ws, "run")
-    out = _OutputWatcher(p)
-    _wait_running_marker(ws, p)
-    _wait_agent_started(out)  # the marker comes before claim, worktree and agent start
-    _interrupt_twice(p, out)
-
-    _wait_aborted(p, out)
-    stdout, stderr = out.text(), out.err_text()
-    assert p.returncode == 130, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
-
-    state_file = ws.sys / ".orchestra" / "state.json"
-    assert state_file.exists(), "state.json must exist after abort"
-    state = json.loads(state_file.read_text(encoding="utf-8"))
-    assert not state.get("runs") and "running" not in state, (
-        "the runs entry must be cleared from state.json after exit-130 abort; "
-        "a stale entry would cause a spurious recovery log on the next start"
-    )
 
 
 def test_orphaned_in_progress_shown_in_orch_status(workspace):
@@ -3745,11 +3717,15 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # because the bd ready row has no metadata key)
     # 40 and 283 (was 37 and 278): the fake planner hands test_commands, so orch writes the
     # gate command as metadata `test` and every gate run reads it with one more bd show
-    assert names.count("show") <= 40, names.count("show")
+    # 44 (was 40): beads-orch-x6g9, every merge now runs in the merge queue job, which reads the
+    # ticket once more (`bd show`) before it merges
+    assert names.count("show") <= 44, names.count("show")
     # 287 (was 283): the one-time migration of ticket records (REQ-414) reads `bd list` once
     # for open and once for hold-labelled closed tickets in each database without the marker
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
-    assert len(names) <= 287, len(names)
+    # 295 (was 287): beads-orch-x6g9, the merge queue job reads and labels what the review job
+    # used to merge inline
+    assert len(names) <= 295, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
@@ -4036,3 +4012,135 @@ def test_journal_off_writes_no_file_and_the_flow_is_unchanged(workspace, tmp_pat
     out = ws.orch("run", "--max", "1")
     assert f"{tid}: done, review" in out
     assert not (ws.sys / ".orchestra" / "runs.jsonl").exists()
+
+
+# --- only the target's merge job moves a shared branch (REQ-264, ADR-0052) ---
+
+DO_MERGE_RECORDER = """\
+import json, os, threading
+from beads_orch import gitops, state
+
+_real = gitops.do_merge
+
+
+def do_merge(db, tid, *a, **k):
+    job = state.current_job.get()
+    run = (state.runs(state.load_state()).get(job) or {}) if job else {}
+    row = {
+        "tid": tid,
+        "main_thread": threading.current_thread() is threading.main_thread(),
+        "job": job,
+        "kind": run.get("kind"),
+    }
+    with open(os.environ["ORCH_TEST_DO_MERGE_LOG"], "a", encoding="utf-8") as f:
+        f.write(json.dumps(row) + "\\n")
+    return _real(db, tid, *a, **k)
+
+
+gitops.do_merge = do_merge
+"""
+
+
+@pytest.fixture
+def merge_calls(tmp_path, monkeypatch):
+    """Every do_merge call of any orch process of the test: thread, job and the job's kind."""
+    rec = tmp_path / "recorder"
+    rec.mkdir()
+    (rec / "sitecustomize.py").write_text(DO_MERGE_RECORDER, encoding="utf-8")
+    log_file = tmp_path / "do-merge.jsonl"
+    monkeypatch.setenv("ORCH_TEST_DO_MERGE_LOG", str(log_file))
+    monkeypatch.setenv("PYTHONPATH", f"{rec}{os.pathsep}{os.environ['PYTHONPATH']}")
+
+    def calls():
+        if not log_file.exists():
+            return []
+        return [json.loads(x) for x in log_file.read_text(encoding="utf-8").splitlines()]
+
+    return calls
+
+
+def _only_in_merge_jobs(calls):
+    assert calls
+    assert all(c["kind"] == "merge" and not c["main_thread"] for c in calls), calls
+
+
+def _no_approval(ws):
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    toml.write_text(
+        text.replace(
+            'require_approval = true\ntest_command = "true"',
+            'require_approval = false\ntest_command = "true"',
+        ),
+        encoding="utf-8",
+    )
+
+
+def _arch_ticket(ws):
+    return ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+
+
+@pytest.mark.req("REQ-264")
+def test_req264_ticket_without_review_role_is_merged_by_the_merge_job(workspace, merge_calls):
+    ws = workspace()
+    _no_approval(ws)
+    tid = _arch_ticket(ws)  # role:arch has an empty review_role: no review job follows
+    ws.orch("run", "--once")
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+    assert [c["tid"] for c in merge_calls()] == [tid]
+    _only_in_merge_jobs(merge_calls())
+
+
+@pytest.mark.req("REQ-264", "REQ-130")
+def test_req130_held_unit_waits_for_approval_and_merges_the_approved_tip(workspace, merge_calls):
+    ws = workspace()
+    tid = _arch_ticket(ws)
+    ws.orch("run", "--once")
+    toolkit = ws.root / "csaf-toolkit"
+    head = _head(toolkit)
+    assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
+    ws.orch("run", "--once")  # the queue passes over the unit but must not merge it
+    assert _head(toolkit) == head and merge_calls() == []
+
+    ws.orch("approve", tid)
+    state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    tip = state["approvals"][f"csaf-toolkit:{tid}"]["tip"]
+    ws.orch("run", "--once")
+    assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+    _only_in_merge_jobs(merge_calls())
+    parents = log(ws, "csaf-toolkit", "rev-list", "--parents", "-n", "1", "develop").split()
+    assert tip in parents[1:]  # the merge commit has exactly the approved tip as second parent
+
+
+@pytest.mark.req("REQ-264")
+def test_req264_archive_and_change_merge_go_through_the_merge_job(workspace, merge_calls):
+    from tests.e2e.test_flow_change_integration import _configure, _plan
+    from tests.e2e.test_flow_change_integration import _state as spec_state
+
+    ws = workspace()
+    _configure(ws, approval=False)
+    _plan(ws)
+    for _ in range(25):
+        ws.orch("run", "--once")
+        if not ws.open_ids("csaf-toolkit"):
+            break
+    assert not ws.open_ids("csaf-toolkit")
+    calls = merge_calls()
+    _only_in_merge_jobs(calls)
+    issues = ws.issues("csaf-toolkit")
+    archive = [i for i, x in issues.items() if x["title"].startswith("Archive")]
+    rec = next(iter(spec_state(ws)["specs"].values()))
+    assert archive and rec["epic"] in {c["tid"] for c in calls}  # the change merge ran in a job
+    assert set(archive) <= {c["tid"] for c in calls}  # and so did the archive ticket's merge

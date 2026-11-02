@@ -55,6 +55,51 @@ def test_req418_valid_entry_replan(env):
     assert _meta(ws, sub) == "pytest -q"
 
 
+def test_req418_measure_planning_ticket_siblings_keep_commands(workspace):
+    ws = workspace()
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    plan = ws.bd(
+        DB, "create", "Plan measure", "-t", "task", "-l", "role:plan", "--parent", epic, "-p", "1"
+    )["id"]
+    ws.orch("run", "--once")
+    kids = [i for i, x in ws.issues(DB).items() if x["title"].startswith("Add account")]
+    tests = [i for i, x in ws.issues(DB).items() if x["title"].startswith("Test account")]
+    assert kids and tests and all(i.startswith(epic + ".") and i != plan for i in tests)
+    assert ws.issues(DB)[plan]["status"] == "closed"
+    assert _meta(ws, tests[0]) == "true"  # the planner's test_commands entry was written
+
+
+def test_req418_failed_pre_run_listing_is_unavailable_not_empty(env, monkeypatch):
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Measure plan", "--parent", epic)
+    old = _create(ws, "Older", "--parent", epic)
+
+    def boom(db, *a, **k):
+        raise RuntimeError("bd list failed")
+
+    monkeypatch.setattr(kinds, "all_issues", boom)
+    assert kinds._issue_snapshot(DB) is None  # process_meta then turns sibling acceptance off
+    assert kinds._issue_ids(DB) == set()  # replan cleanup keeps its old behaviour
+    # with sibling acceptance off (no epic), an existing sibling gets no command
+    assert kinds._live_created(DB, run, [old], True, "", set()) == set()
+
+
+def test_req418_siblings_only_when_new_open_children_of_the_epic(env):
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Measure plan", "--parent", epic)
+    old = _create(ws, "Older", "--parent", epic)
+    closed = _create(ws, "Closed", "--parent", epic)
+    other = _create(ws, "Other")
+    before = kinds._issue_ids(DB)
+    new = _create(ws, "New", "--parent", epic)
+    ws.bd(DB, "close", closed, "--reason", "x")
+    ids = [run, old, closed, other, new]
+    ok = kinds._live_created(DB, run, ids, True, kinds._change_epic(DB, run), before - {closed})
+    assert ok == {new}
+
+
 def test_req418_foreign_id(env):
     ws = env
     run = _create(ws, "Plan")

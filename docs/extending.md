@@ -52,6 +52,58 @@ is used the shell must be POSIX-compatible. An invalid value stops every `orch` 
 with exit 2 (on reload the previous configuration is kept). Preflight resolves and probes
 the shell and logs `preflight: gate shell is <resolved>`.
 
+## Container engine (`[containers]`, ADR-0083)
+
+Without a `[containers]` table orch never starts an engine program. With it, `containers.py` (the only module that does) reaches one engine for the workspace: `orch doctor` checks it (`container-engine`), `orch run` removes orch's leftover objects at start, and every agent run is bracketed by a snapshot and a sweep.
+
+```toml
+[containers]
+engine = "podman"              # "podman" or "docker"
+endpoint = ""                  # "", "unix://...", "ssh://user@host", "tcp://host:2376"; or { secret = "..." }
+compose = ["podman-compose"]   # argument list; ["docker", "compose"] for docker
+# tls_dir = "/path/certs"      # ca.pem, cert.pem, key.pem; required for tcp://
+# allow_rootful = false
+# agent_objects = "remove"     # or "report"
+```
+
+| Key | Default | Meaning |
+|---|---|---|
+| `engine` | required (no default) | `podman` or `docker`; a present `[containers]` table must select one explicitly |
+| `endpoint` | `""` | empty (the engine's own default), `unix://`, `ssh://` or `tcp://`; a secret reference is allowed ([Secret keys](#secret-keys-adr-0035)). Other schemes are refused |
+| `compose` | `["podman-compose"]` (`["docker", "compose"]` for `docker`) | the compose program as a non-empty argument list, never a string |
+| `tls_dir` | unset | directory with `ca.pem`, `cert.pem`, `key.pem`; used only for `tcp://` |
+| `allow_rootful` | `false` | permit a rootful local engine |
+| `agent_objects` | `"remove"` | `remove` or `report`, see the sweep below |
+
+A wrong type, an unknown key or an unknown value is a configuration error naming `containers.<key>`.
+
+### Variants and their trade-offs
+
+| Variant | Recognised by | Trade-off |
+|---|---|---|
+| `rootless-local` | no endpoint or `unix://`, and `info` reports rootless | the default and the supported case (rootless Podman); no root on the host |
+| `remote` | `ssh://`, or `tcp://` with `engine = "docker"` and `tls_dir` | no host paths exist on the engine's side; needs a reachable host |
+| `rootful-local` | no endpoint or `unix://`, and `info` does not report rootless | only with `allow_rootful = true`, and doctor warns: Docker-outside-of-Docker (socket mount) gives every agent of the operator's uid root on the host; Docker-in-Docker is the same when the user reaches its socket |
+| `refused` | `tcp://` without `tls_dir`, `tcp://` with Podman, any other scheme | never used; doctor fails |
+
+Leases and the start clean-up run only for the first three; for `refused` they log the variant and do nothing.
+
+### The lease API
+
+`containers.lease(repo, compose_path, base_rev, name, keep_volumes=False)` is a context manager for a compose project that later features (such as gate services) use. It takes no configuration argument: it uses the loaded workspace configuration. Its rules:
+
+- **Base revision only.** The compose file is the output of `git show <base_rev>:<compose_path>`, and `base_rev` must be a commit of the repo's base branch. A worktree or agent branch is never read.
+- **No bind mounts.** A container with a bind mount (the engine socket included), `Privileged`, added devices or capabilities, or host network, PID or IPC mode refuses the lease. Use named volumes.
+- **Test data** enters through named volumes filled by init containers or `<engine> cp`, which is the caller's job.
+- **No builds.** Only the one compose file is written, so `build:` has no context and fails; use images.
+- **Named and torn down.** The project is `orch-<workspace id>-<repo>-<name>`; every object is found by its compose project label. Teardown runs on exit, exception, interrupt and timeout (`down`, with `-v` unless `keep_volumes`, then the labelled leftovers).
+
+### Start clean-up and agent sweep
+
+At `orch run` start (also `--once`), once the instance lock is held, orch removes every container, pod, volume and network whose compose project label starts with `orch-<workspace id>-`: what a crash or reboot left behind. A failing clean-up is logged and the loop starts.
+
+Removing the engine variables from an agent's environment does not stop it from running `podman`. So orch lists the engine's containers, pods, volumes and networks before each agent run and, afterwards, handles every new object that no open lease owns: with `agent_objects = "remove"` it removes them and records `Removed <n> engine object(s) the agent run left` in the ticket's history; with `"report"` it only logs and records `Found <n> ...`. The sweep compares ids, not times, so it also catches objects a human creates on the same engine during the run. **Set `agent_objects = "report"` where the engine is shared with interactive use.**
+
 ## Per-run temp dirs (`[workspace] temp_root`, ADR-0042)
 
 Every gate run (attempt, merge and release gates, each rerun, pipeline `command:` steps, the
@@ -209,7 +261,7 @@ escalate_to   = "impl-complex"
 - **Hard cases are questions.** When both sides change behaviour incompatibly, the agent asks with `orch ask`: `--answerer opus` when specs, ADRs or decisions settle it, `--answerer human` for a product decision.
 - **Bounds.** The `[general]` keys `max_attempts`, `max_sendbacks` and `max_review_rounds` and the role's `escalate_to` apply, with `run_tests` and the merge gates as for any ticket. They end in `needs-human` on the resolution ticket, not on the epic. orch adds no new bound.
 - **Review.** The reviewer gets a `## Merge resolution` section: git's automatic merge as a tree, the command `git diff <tree> HEAD`, and the paths as `Conflicted:` and `Beyond the conflict:`. Paths beyond the conflict are logged.
-- **Hold.** Only the resolution ticket and its review run. The other tickets of the change stay held, and the change merge waits. `orch status` shows `held — base conflict in <paths>; resolving in <ticket>`.
+- **Hold.** Only the resolution ticket, its review and a question that blocks the resolution ticket run. The other tickets of the change stay held, and the change merge waits. `orch status` shows `held — base conflict in <paths>; resolving in <ticket>`.
 - **Fallback to you.** If the ticket cannot be created, or you close it without a merge, the epic gets `needs-human` with the usual hand-merge text and no second ticket is created for that conflict. If you merge by hand while the ticket is open, orch closes it as not needed.
 - **Existing holds.** A conflict already held when you set the key stays with you until it is merged by hand.
 - **Rollback.** Remove the key. Close an open resolution ticket by hand; the hold goes back to the hand merge. Older versions ignore `conflict_ticket` and keep an open resolution ticket as an ordinary member of a held change.
@@ -684,6 +736,93 @@ prompt = "summary.md"
 - The summary is untrusted display text: orch cleans terminal escapes, cuts it at 4000 characters, labels it "agent-written, not used for the decision", adds it as a ticket comment and shows it in `orch pending` and the notification. It never decides, never unblocks a merge and never counts as an attempt; a failed, skipped or empty summary only shows the reason. A paused provider skips it.
 - Without a result, with a tool failure or an empty text the status is `failed`; the merge still waits for approval to be recorded with `orch approve`; `orch run` performs the merge.
 
+## Review providers (`[repos.<db>.review_requests]`, ADR-0090)
+
+A repo with `require_approval` other than `false` can let orch publish a waiting unit for review on a git host. For each `ready-to-merge` unit orch pushes the unit's branch, opens a pull request (GitHub) or merge request (GitLab) against the base branch, keeps its title and description in step with the review summary, and reads the host's approvals. The feature `review-requests` is off without the table.
+
+```toml
+[repos.app.review_requests]
+provider = "github"              # or "gitlab", or a plugin's name
+project = "acme/app"             # GitHub owner/name; GitLab path or numeric id
+# remote = "origin"              # the git remote orch pushes to
+# api_url = "https://api.github.com"   # default per provider
+token = { secret = "github-app" }      # a secret reference only
+approvers = ["alice", "bob"]     # logins whose approval counts; empty = only orch approve
+```
+
+```toml
+[repos.app.review_requests]
+provider = "gitlab"
+project = "acme/platform/app"    # the path; a numeric project id works too
+# api_url = "https://gitlab.example.com/api/v4"   # self-hosted GitLab
+token = { secret = "gitlab-token" }
+approvers = ["alice"]
+```
+
+- `token` is a reference table only (see `orch secret`); a literal string fails at load. orch sends it only in the `Authorization` header of provider requests and never to git.
+- `api_url` is `https://…`, or `http://` with host `127.0.0.1` or `localhost` (the offline fakes), without user info or query.
+- `approvers` is a list of at most 50 logins. An empty list means only `orch approve` approves.
+- Errors name the key as `orch.toml: [repos.<db>.review_requests] <key> …`.
+
+### The push
+
+`gitops.push_review_branch` is the only code that runs `git push`. It pushes only a branch of the unit that matches the branch rules (a configured branch prefix; never a base branch, the release branch or a tag), only after the published-base check, and as `git push --porcelain --no-follow-tags --no-verify <remote> <tip>:refs/heads/<branch>`: fast-forward only, never with `+`, `--force`, `--tags`, `--mirror` or `--delete`. The published-base check runs `git ls-remote --heads <remote> refs/heads/<base>`; the remote base must exist locally and contain the merge base of the branch and the base branch, otherwise orch pushes nothing (`base not published`, or `remote base unknown`: fetch it first). So the push contains only the unit's own commits, never local base history you have not pushed. A rejected push (`review branch diverged`) is not retried with force. Credentials are your git configuration (credential helper or SSH key).
+
+### The `Provider` interface
+
+A provider speaks only HTTP; it never pushes and never runs a process.
+
+```python
+class Provider:
+    name: str
+    default_api_url: str
+    approvals_at_head: ClassVar[bool] = True
+
+    def find(self, ctx: Ctx, branch: str) -> Request | None: ...  # an open request from branch
+    def open(self, ctx: Ctx, branch: str, base: str, title: str, body: str) -> Request: ...
+    def update(self, ctx: Ctx, req: Request, title: str, body: str) -> Request: ...
+    def approval(self, ctx: Ctx, req: Request) -> Approval: ...
+    def access(self, ctx: Ctx) -> str | None: ...  # None, or a problem text
+```
+
+`Ctx.call(method, path, body)` is the only way a provider reaches the network: `reviewreq.http_json` with the resolved token in the `Authorization` header, a 30 s timeout, a 1 MiB response cap, JSON only, and no redirects to another host. `Request` is `(number, url, head)`; `Approval` is `(head, approved_by, changes_requested_by)`. Everything a provider returns is untrusted: orch validates the number, the full object ids, the logins and the URL (https, on the host of `api_url`), and drops a field that fails.
+
+`Approval.approved_by` SHALL list only logins that approved at `Approval.head`. For GitHub, this means the latest review per login with `commit_id` equal to the head. A host whose approval list carries no commit cannot establish this, so its provider sets the class attribute `approvals_at_head = False`, as the built-in GitLab provider does.
+
+### Approval
+
+With GitLab, orch stores the logins already approving when it first sees the request at a newly pushed tip and does not count them for that tip. An approver who approved an earlier tip, or approved between orch's push and that read, must unapprove and approve again on the merge request, or the operator can run `orch approve`. GitLab's "reset approvals on push" setting is not needed but is harmless.
+
+orch records an approval, exactly as `orch approve` does, only when the provider's `Approval.head` equals the pushed tip, a listed approver approved, and no listed approver requested changes. It then merges under all the usual rules (approved tip, merge gate, `merge_into`). A recorded approval is never overwritten, and a later "changes requested" does not revoke it. orch never trusts the host's own "approved" flag and does not merge on the host: it merges locally, and the host marks the request merged when you push the base branch. `orch approve` works at any time.
+
+### Failures and `orch doctor`
+
+A failed push or request stores a fixed reason, logs one line, sends one notification and is retried at the next pass; the unit keeps `ready-to-merge` and nothing counts as an approval. `orch status` and `orch pending` show the request URL and the stored error. `orch doctor` checks the provider, the remote, the token and the approvers; `orch doctor --live` also asks the host for push access.
+
+### Registering a plugin provider
+
+A plugin registers a class with `hooks.review_provider`, under the rules of `gate_backend`: the name matches `[a-z][a-z0-9-]{0,39}`, `github` and `gitlab` are reserved, and a second plugin registration replaces the first with a log line.
+
+```python
+from beads_orch import hooks, reviewreq
+
+
+@hooks.review_provider("gitea")
+class Gitea(reviewreq.Provider):
+    name = "gitea"
+    default_api_url = "https://gitea.example.com/api/v1"
+
+    def find(self, ctx, branch): ...
+    def open(self, ctx, branch, base, title, body): ...
+    def update(self, ctx, req, title, body): ...
+    def approval(self, ctx, req): ...
+    def access(self, ctx): ...
+```
+
+Then set `provider = "gitea"` in the table. A provider that raises is contained like any plugin hook: the failure is logged and retried, and the loop goes on.
+
+Migration: none; without the table nothing changes.
+
 ## Candidate ranking (`[candidates]`, `[roles.rank]`)
 
 `orch candidates` ranks and batches the open OpenSpec candidates (Beads issues with the label `openspec-candidate`, not closed, with no `role:` label) with an agent, stores the result, and applies batch labels and housekeeping only as far as the autonomy level allows (ADR-0025). One ranking is stored per workspace. Candidates are read from every repo; the ranking ticket goes to the system repo.
@@ -906,7 +1045,7 @@ Every message stops each `orch` command with exit 2; on reload the old configura
 | `max_changes` > 1 or `propose_early = true`, without a `plan` step | `<w> max_changes and propose_early need a plan step` |
 | `max_changes` > 1 or `propose_early = true`, without `integration_branches = true` | `<w> max_changes and propose_early need integration_branches = true in [repos.<db>]` |
 
-**Plugin step names.** The configuration loads before plugins do, so loading accepts every well-formed step name. `orch run` checks right after loading plugins that every step has a built-in or plugin step kind; an unknown one prints `orch run: [repos.<db>.pipeline] steps: unknown step <name!r> (no built-in or plugin step kind)` and exits 2 before anything is written. A reload with an unknown step keeps the old configuration (`config reload failed: …`). `orch doctor` loads no plugins; its `config` check warns about pipeline steps that do not resolve to a built-in step kind, so plugin step names appear as warnings.
+**Plugin step names.** The configuration loads before plugins do, so loading accepts every well-formed step name. `orch run` checks right after loading plugins that every step has a built-in or plugin step kind; an unknown one prints `orch run: [repos.<db>.pipeline] steps: unknown step <name!r> (no built-in or plugin step kind)` and exits 2 before anything is written. A reload with an unknown step keeps the old configuration (`config reload failed: …`). `orch doctor` loads plugins, but its `config` check only recognizes built-in step kinds and warns about any pipeline step it cannot resolve itself; plugin step names therefore appear as warnings.
 
 ### Placeholders
 
@@ -1399,6 +1538,44 @@ Load errors (exit code 2 at start; a reload keeps the previous configuration):
 - a session flag (`--session-id`, `--resume`, `-r`, `--continue`, `-c`) in the `cmd` of a `claude-code` tool: orch passes these itself;
 - `resume` or `--last` as an element of the `cmd` of a `codex` tool: codex would resume the most recent session on the machine, possibly a human's.
 
+## Model tiers (`tier`, `capabilities`, `needs`, ADR-0088)
+
+A tool can say which model class it is, and a role can ask for a class instead of listing tools. All four keys are optional; without them nothing changes (ADR-0016 and ADR-0027 stay as described above).
+
+- `[tools.<t>] tier`: `small`, `standard` or `frontier` (in that order), for example Haiku, Sonnet and Opus class, or a local model as `small`.
+- `[tools.<t>] capabilities`: a list of up to 16 distinct tokens (`^[a-z][a-z0-9-]{0,31}$`), for example `["read-only"]`. orch gives no token a meaning. **A capability must describe the tool's `cmd`, which orch does not check** (R-186): a tool marked `read-only` whose `cmd` can edit files is still derived for roles that need `read-only`. Only the trusted scopes (`orch.toml`) can set these keys.
+- `[roles.<r>] tier`: the class the role needs.
+- `[roles.<r>] needs`: capability tokens a tool must all have. `needs` without `tier` is an error.
+
+A tool meets the need when it has a `tier` equal to the role's (for a `review` role: equal or higher) and every token of `needs`.
+
+```toml
+[tools.claude-sonnet]
+cmd = ["claude", "-p", "{prompt}", "--model", "sonnet"]
+tier = "standard"
+
+[tools.claude-opus-readonly]
+cmd = ["claude", "-p", "{prompt}", "--model", "opus",
+       "--permission-mode", "acceptEdits", "--allowedTools", "Read,Glob,Grep,Write",
+       "--disallowedTools", "Bash,Edit,NotebookEdit"]
+tier = "frontier"
+capabilities = ["read-only"]
+
+[roles.review]
+kind = "review"
+tier = "standard"
+needs = ["read-only"]
+cross_family = true
+```
+
+**The derived list.** For a role with `tier`, `config.role_tools(rc, cfg)` is the listed tools (`tool` or `tools`) in their order, then every other tool that meets the need in `[tools]` order. Listed tools are the preference: they come first and must meet the need themselves (else the load fails). For a `review` role the list is then sorted by tier, lowest first, so a review does not spend a frontier model when a standard one is free. A derived tool is skipped while its program is not on `PATH` (a local model whose CLI is not installed); a listed tool is never skipped, so it fails as before. Nothing is cached: an installed program counts at the next choice. Other roles take exactly their tier; when all its tools are paused the ticket waits, and `escalate_to` is the way to a larger model.
+
+**The review floor.** A review of a role with `tier` runs at the tier of the tool that did the implementation, or higher (never below the role's tier). Within that, orch takes the first free tool of the first non-empty group: the review ticket's own last tool; the floor tier or higher on another family (with `cross_family = true`); the floor tier or higher; any tool. A review is never held. When the chosen tool is below the floor or in the avoided family, orch logs `<rid>: no <role> tool <reason> available, using <tool>`, with `<reason>` one of `outside family <f> at tier <floor> or higher`, `at tier <floor> or higher` or `outside family <f>`. The start line names the tier, and `$ROLES` shows `tier <t>`, `needs` and the usable tools of such a role.
+
+**Doctor.** The `programs` check keeps failing for every missing explicitly listed program (`tool`/`tools`), as before, even when another matching derived tool resolves. For a role with `tier` it additionally warns for each derived tool whose program is missing (skipped while missing), and fails when no tool of that role resolves; a failure stops the `orch run` preflight. The `role-catalog` check warns when a review role with `tier` and `cross_family = true` has no tool of another family at the implementer's tier or higher for a work role that uses it (it never fails). `config-coverage` reports the `model-tiers` feature when tools set `tier` and no role does.
+
+**Moving a role from `tools` to `tier`.** Set `tier` on each tool, then replace the role's `tools` list by `tier` (and `needs`). Keep a tool in `tools` to make it the first choice. Adding a model is then one tool entry with its `tier`.
+
 ## 1. New roles (configuration only)
 
 A role is a `[roles.<name>]` table in `orch.toml` with these keys:
@@ -1598,7 +1775,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 - `PATH`, with `<data_dir>/bin` first.
 - `TMPDIR`, `TEMP` and `TMP`: the run's own temp dir below `[workspace] temp_root`, shared with its continuation run and removed afterwards ([Per-run temp dirs](#per-run-temp-dirs-workspace-temp_root-adr-0042)). The agent's own test runs inherit it.
 
-**Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed. The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
+**Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed, and so are `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `CONTAINER_HOST`, `CONTAINER_CONNECTION` and `CONTAINER_SSHKEY` ([Container engine](#container-engine-containers-adr-0083)). The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
 
 **The wrapper:** `<data_dir>/bin/orch-agent` is rewritten at every `orch run` start. It pins the package import path (`PYTHONPATH`) for its own process only, so the agent environment itself keeps no `PYTHONPATH`. It offers `ask`, `backlog`, `ids` and `result`. Outside an agent run, `orch-agent` exits with a message pointing to `orch ask` and `orch backlog`. `ask` and `backlog` are idempotent: a replayed call with identical values reuses the existing open question or finding.
 
@@ -1696,6 +1873,8 @@ Commands (for humans; `orch-agent` has none):
 ## 3. Plugins: new kinds and hooks
 
 Besides kinds, strategies, doctor checks and hooks, a plugin can add change pipeline steps, see [Plugin step kinds](#plugin-step-kinds).
+
+Keys a plugin reads are not in the key catalog (ADR-0086); like every key the catalog does not know, they are read from `orch.toml` only, as today, and a user, team or repo file that sets them fails or is ignored.
 
 List plugins in `orch.toml`:
 

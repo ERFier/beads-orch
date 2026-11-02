@@ -269,3 +269,85 @@ def test_req167_e_warnings_never_fail_preflight(monkeypatch):
     )
     assert failures == []
     assert sum("warning" in m for m in logged) == 3
+
+
+def _tier_cfg(roles, tools, general=None):
+    return SimpleNamespace(
+        roles=roles,
+        repos={"r": {}},
+        tools=tools,
+        pipelines={},
+        general=general or {"security_review_role": "security-review"},
+    )
+
+
+def _tiered_tools():
+    return {
+        "claude-haiku": {"cmd": ["claude"], "tier": "small", "family": "claude"},
+        "qwen": {"cmd": ["qwen-prog"], "tier": "small", "family": "qwen"},
+    }
+
+
+@pytest.mark.req("REQ-458")
+def test_req458_missing_local_model_doctor_line(monkeypatch):
+    cfg = _tier_cfg({"impl-simple": {"kind": "work", "tier": "small"}}, _tiered_tools())
+    monkeypatch.setattr(doctor, "resolve_program", lambda p: None if p == "qwen-prog" else p)
+    out = doctor._programs(Context(cfg=cfg, config_error=None, repos=(), tools=()))
+    warns = [r for r in out if r.status == "warn"]
+    assert len(warns) == 1 and "qwen" in warns[0].message and "impl-simple" in warns[0].message
+    assert all(r.status != "fail" for r in out)
+    monkeypatch.setattr(doctor, "all_dbs", lambda: [])
+    assert doctor.make_context(cfg).tools == ("claude-haiku",)
+
+
+def test_missing_derived_tool_warns_for_each_role_sharing_it(monkeypatch):
+    roles = {
+        "impl-a": {"kind": "work", "tier": "small"},
+        "impl-b": {"kind": "work", "tier": "small"},
+    }
+    cfg = _tier_cfg(roles, _tiered_tools())
+    monkeypatch.setattr(doctor, "resolve_program", lambda p: None if p == "qwen-prog" else p)
+    out = doctor._programs(Context(cfg=cfg, config_error=None, repos=(), tools=()))
+    warns = [r.message for r in out if r.status == "warn"]
+    assert any("impl-a" in m for m in warns) and any("impl-b" in m for m in warns)
+    assert all(r.status != "fail" for r in out)
+
+
+def test_listed_missing_tool_fails_and_nothing_resolving_fails_naming_role(monkeypatch):
+    tools = _tiered_tools()
+    cfg = _tier_cfg(
+        {"impl-simple": {"kind": "work", "tier": "small"}, "plain": _role(tools=["listed"])},
+        {**tools, "listed": {"cmd": ["listed-prog"]}},
+    )
+    monkeypatch.setattr(doctor, "resolve_program", lambda p: None if p == "listed-prog" else p)
+    out = doctor._programs(Context(cfg=cfg, config_error=None, repos=(), tools=()))
+    assert any(r.status == "fail" and "listed-prog" in r.message for r in out)
+    assert not any(r.status == "fail" and "impl-simple" in r.message for r in out)
+    monkeypatch.setattr(doctor, "resolve_program", lambda p: None)
+    out = doctor._programs(Context(cfg=cfg, config_error=None, repos=(), tools=()))
+    assert any(r.status == "fail" and "role impl-simple" in r.message for r in out)
+
+
+@pytest.mark.req("REQ-458")
+def test_req458_cross_family_tier_not_reachable():
+    tools = {
+        "codex": {"cmd": ["codex"], "tier": "frontier", "family": "gpt"},
+        "claude-haiku": {"cmd": ["claude"], "tier": "small", "family": "claude"},
+        "claude-sonnet": {"cmd": ["claude"], "tier": "standard", "family": "claude"},
+    }
+    roles = {
+        "impl-codex": {"kind": "work", "tools": ["codex"], "review_role": "review"},
+        "review": {"kind": "review", "cross_family": True, "tier": "standard"},
+    }
+    out = doctor._role_catalog(
+        Context(cfg=_tier_cfg(roles, tools), config_error=None, repos=(), tools=())
+    )
+    warns = [r for r in out if r.status == "warn" and "impl-codex" in r.message]
+    assert len(warns) == 1
+    msg = warns[0].message
+    assert "review" in msg and "gpt" in msg and "frontier" in msg
+    tools["claude-opus"] = {"cmd": ["claude"], "tier": "frontier", "family": "claude"}
+    out = doctor._role_catalog(
+        Context(cfg=_tier_cfg(roles, tools), config_error=None, repos=(), tools=())
+    )
+    assert not [r for r in out if "impl-codex" in r.message]

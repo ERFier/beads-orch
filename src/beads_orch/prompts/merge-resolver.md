@@ -23,7 +23,7 @@ $ORCH ask --blocks $TICKET --answerer opus <<'EOF'
  "suggest": "A"}
 EOF
 ```
-Use `--answerer human` only for a product decision that no spec, ADR or decision settles. If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").
+The change stays held for other tickets while you wait, but your question is exempt from the hold, so an agent answerer runs. Use `--answerer human` only for a product decision that no spec, ADR or decision settles. If an answered question on the same point exists, name the ticket line or spec constraint that blocks it and include an option that relaxes or drops that constraint ("constraint is wrong → replan").
 
 ## Out of scope? Record it, don't do it
 ```

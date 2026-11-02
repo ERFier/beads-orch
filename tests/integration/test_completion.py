@@ -510,15 +510,26 @@ def test_req125_b_forged_cache_is_filtered_for_every_unsafe_value(cws):
     assert tab(cws, "orch approve ") == ["ok", "y" * 200]
 
 
-def test_req125_d_cache_within_ten_seconds_is_a_hit_and_older_is_a_miss(cws):
-    ids = ready(cws)
+def test_req125_d_cache_within_ten_seconds_is_a_hit_and_older_is_a_miss(cws, monkeypatch):
+    # In process with a pinned clock: process start-up delays cannot age the cache.
+    now = time.time()
+    monkeypatch.setattr(cli.time, "time", lambda: now)
+    calls = []
+
+    def fresh(db):
+        calls.append(db)
+        return [{"id": "new"}]
+
+    monkeypatch.setattr(cli, "open_issues", fresh)
+    monkeypatch.setattr(cli, "has_label", lambda db, x, label: True)
+    monkeypatch.setattr(cli, "all_dbs", lambda: ["db"])
+    monkeypatch.chdir(cws.sys)
     write_cache(cws, 2)
-    cws.log.unlink(missing_ok=True)
-    assert tab(cws, "orch approve ") == ["old"]
-    assert bd_verbs(cws) == []
+    assert list(cli._complete_approve(parsed_args=None)) == ["old"]
+    assert calls == []
     write_cache(cws, 11)
-    assert tab(cws, "orch approve ") == ids
-    assert bd_verbs(cws)
+    assert list(cli._complete_approve(parsed_args=None)) == ["new"]
+    assert calls == ["db"]
 
 
 def test_req125_d_cache_for_another_config_is_a_miss(cws):
@@ -593,7 +604,36 @@ def test_req374_logs_offers_run_tickets_newest_first(cws):
     )
     make(cws, TOOLKIT, "never ran")
     assert tab(cws, "orch logs ") == ["app-2", "app-1"]
-    assert "list" not in bd_verbs(cws)
+    assert bd_verbs(cws).count("list") == 1
+
+
+def test_req375_logs_shows_ticket_title_in_zsh(cws):
+    ticket = make(cws, TOOLKIT, "Recently closed ticket")
+    cws.bd(TOOLKIT, "close", ticket)
+    put_runs(cws, (ticket, TOOLKIT, datetime.now(UTC).isoformat(timespec="seconds")))
+    cws.log.unlink(missing_ok=True)
+    env = {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
+    got = tab(cws, "orch logs ", shell="zsh", env_extra=env)  # noqa: S604
+    assert got == [f"{ticket}:Recently closed ticket"]
+    calls = [json.loads(x)["argv"] for x in cws.log.read_text().splitlines()]
+    assert calls == [["list", "--all", "--limit", "0"]]
+    assert (cws.data / "completion-run-tickets.json").is_file()
+
+
+def test_req375_logs_titles_follow_the_repo_across_cache_hits(cws):
+    now = datetime.now(UTC).isoformat(timespec="seconds")
+    a = make(cws, TOOLKIT, "Toolkit work")
+    b = make(cws, PIPELINE, "Pipeline work")
+    put_runs(cws, (a, TOOLKIT, now), (b, PIPELINE, now))
+    env = {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
+
+    def zsh(line):
+        return sorted(tab(cws, line, shell="zsh", env_extra=env))  # noqa: S604
+
+    assert zsh(f"orch logs --repo {TOOLKIT} ") == [f"{a}:Toolkit work"]
+    assert zsh(f"orch logs --repo {PIPELINE} ") == [f"{b}:Pipeline work"]
+    assert zsh("orch logs ") == sorted([f"{a}:Toolkit work", f"{b}:Pipeline work"])
+    assert zsh(f"orch logs --repo {TOOLKIT} ") == [f"{a}:Toolkit work"]
 
 
 def test_req375_title_next_to_the_id(cws):

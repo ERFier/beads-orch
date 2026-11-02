@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -14,6 +15,7 @@ import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import partial
 
@@ -21,15 +23,18 @@ from . import (  # noqa: F401 - register the built-in kinds
     approval,
     archive,
     candidates,
+    containers,
     flow,
     journal,
     kinds,
     pipeline,
     pool,
     progress,
+    reviewreq,
     schedule,
     secrets,
     specs,
+    util,
 )
 from .agents import InstallChanged, write_agent_wrapper
 from .beads import (
@@ -49,9 +54,20 @@ from .beads import (
     set_status,
 )
 from .beads import bd as run_bd
-from .config import C, ConfigError, all_dbs, base_of, key, level_of, repo_path, role_tools
+from .config import (
+    C,
+    ConfigError,
+    all_dbs,
+    base_of,
+    derived_tools,
+    key,
+    level_of,
+    repo_path,
+    role_tools,
+)
 from .flow import one_line
 from .gitops import (
+    approval_tip,
     change_epic,
     check_changes,
     decided_tip,
@@ -59,13 +75,14 @@ from .gitops import (
     ensure_excludes,
     held_change,
     hold_for_approval,
+    merge_keys,
     paths_text,
     rebound_tip,
     route_merge_failure,
     ticket_base,
 )
 from .hooks import KINDS, emit, load_plugins
-from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred
+from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred, usable_tools
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .shared import INSTANCE_RE, adopt, instance_id, migrate
@@ -306,6 +323,15 @@ _MERGE_BLOCKED: dict[tuple[str, str], tuple[str, ...]] = {}
 
 
 _WAITING: dict[tuple[str, ...], tuple[str, ...]] = {}
+_NO_PROGRAM: set[str] = set()
+
+
+def _missing_programs(rc: dict) -> list[str]:
+    """The programs of the role's derived tools (none usable), for the waiting line."""
+    names = derived_tools(rc, C)
+    return sorted({C.tools[t]["cmd"][0] for t in names if C.tools[t].get("cmd")})
+
+
 _WIP: tuple[str, ...] | None = None
 _DISPATCH_HELD: bool = False
 AGENTLESS_KINDS = frozenset({"delegate", "openspec-archive"})
@@ -386,7 +412,18 @@ def dispatchable(
             continue
         if mine:
             rc = C.roles[role]
-            tools = role_tools(rc)
+            tools = usable_tools(rc)
+            if rc.get("kind") not in AGENTLESS_KINDS and role_tools(rc) and not tools:
+                # every tool of the role is derived and its program is missing from PATH
+                missing = ", ".join(_missing_programs(rc))
+                if skipped is not None:
+                    skipped.append((i["id"], "program-missing", missing))
+                if not quiet and key(db, i["id"]) not in _NO_PROGRAM:
+                    _NO_PROGRAM.add(key(db, i["id"]))
+                    log(f"{i['id']}: waiting for a program of role {role}: {missing}")
+                continue
+            if not quiet:
+                _NO_PROGRAM.discard(key(db, i["id"]))
             if (
                 rc.get("kind") not in AGENTLESS_KINDS
                 and tools
@@ -614,6 +651,80 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
         save_state(s)
 
 
+def _approved_at_tip(s, db, x) -> bool:
+    """True when the unit has a valid approval for its current tip: the merge is next."""
+    e = approval_of(s, db, x["id"])
+    if e is None:
+        return False
+    try:
+        tip = approval_tip(db, x["id"], x, s)
+        return tip is not None and tip in (e.get("tip"), rebound_tip(db, x["id"], x, s, e["tip"]))
+    except Exception:  # noqa: BLE001 - treated as not approved, the request stays in step
+        return False
+
+
+def _sync_one_review_request(db, x, s) -> bool:
+    """sync_unit on a private copy of the unit's entry; only `review_request` is written back.
+
+    The network work is long; a summary job that saves meanwhile keeps its `approval_summary`.
+    """
+    k = key(db, x["id"])
+    work = dict(s)
+    work["tickets"] = {k: copy.deepcopy((s.get("tickets") or {}).get(k) or {})}
+    work["approvals"] = {}
+    if not reviewreq.sync_unit(db, x, work):
+        return False
+    rec = work["tickets"][k].get("review_request")
+    fresh = load_state()
+    fresh["tickets"].setdefault(k, {})["review_request"] = copy.deepcopy(rec)
+    if k in work["approvals"] and approval_of(fresh, db, x["id"]) is None:
+        fresh.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
+        s.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
+        base = getattr(s, "_base", None)
+        if isinstance(base, dict):
+            base.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
+    save_state(fresh)
+    # s adopts what is saved for the unit and its base follows, so s's later save changes nothing
+    merged = fresh["tickets"][k]
+    s["tickets"][k] = copy.deepcopy(merged)
+    base = getattr(s, "_base", None)
+    if isinstance(base, dict):
+        base.setdefault("tickets", {})[k] = copy.deepcopy(merged)
+    return True
+
+
+def _sync_review_requests(s) -> bool:
+    """Keep one review request per waiting unit in step with its tip (ADR-0090 Decision 5).
+
+    Runs on the main thread before the merge jobs are offered: a failure of one unit is stored
+    on it and the next unit goes on; the unit keeps waiting. True when the state changed.
+    """
+    changed = False
+    for db in all_dbs():
+        if reviewreq.settings(db) is None or approval.mode(db) is False:
+            continue
+        try:
+            rows = [x for x in open_issues(db) if has_label(db, x, "ready-to-merge")]
+        except Exception as e:  # noqa: BLE001 - never stops the loop
+            log(f"review request: {db}: unit list failed: {type(e).__name__}")
+            continue
+        for x in rows:
+            tid = x["id"]
+            try:
+                if (
+                    "needs-human" in labels(x)
+                    or held_change(db, tid, s) is not None
+                    or ticket_base(db, x, s) != base_of(db)
+                ):
+                    continue
+                if _approved_at_tip(s, db, x):
+                    continue
+                changed = _sync_one_review_request(db, x, s) or changed
+            except Exception as e:  # noqa: BLE001 - one unit must never stop the others
+                log(f"review request: {db}/{one_line(tid, 80)}: {type(e).__name__}")
+    return changed
+
+
 def _clean_approvals(s, db, rows):
     """Drop the approvals of db that are malformed or whose unit is no longer ready to merge."""
     ids = {x["id"] for x in rows}
@@ -652,7 +763,8 @@ def _merge_approved(s, db, x, e, tried):
         return
     target = ticket_base(db, x, s)
     tried.add(tid)
-    ok, why, kind = do_merge(db, tid, s, target, decided=e["tip"], approved=True)
+    with _merging(s, tid):
+        ok, why, kind = do_merge(db, tid, s, target, decided=e["tip"], approved=True)
     approvals = s["approvals"]
     k = key(db, tid)
     if ok:
@@ -710,12 +822,32 @@ def _merge_queues(s) -> list[tuple[str, str, list[dict]]]:
     return queues
 
 
+@contextmanager
+def _merging(s, tid: str):
+    """Name the merged ticket in the merge job's runs entry while its merge runs (ADR-0021)."""
+    job_id = current_job.get()
+    run = runs(s).get(job_id) if job_id else None
+    if run is not None:
+        run["merging"] = tid
+        run["step"] = "merge"
+        save_state(s)
+    try:
+        yield
+    finally:
+        if run is not None:
+            run["merging"] = None
+            run.pop("step", None)
+            save_state(s)
+
+
 def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
     """Merge the approved units of one target queue, then those the approval mode allows."""
     tried: set[str] = set()
     if isinstance(s.get("approvals"), dict):
-        for x in rows:
-            e = approval_of(s, db, x["id"])
+        # Read the approvals first: the marker saves during a merge adopt later ones, and a unit
+        # approved while the queue merges waits for the next merge job (ADR-0052 fairness).
+        approved = [(x, approval_of(s, db, x["id"])) for x in rows]
+        for x, e in approved:
             if e is not None:
                 _merge_approved(s, db, x, e, tried)
     mode = approval.mode(db)
@@ -742,10 +874,11 @@ def _merge_queue(s, db: str, target: str, rows: list[dict]) -> None:
             held, decision = hold_for_approval(db, i, s, sticky=True)
             if held:
                 continue
-        if decision is not None:
-            ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
-        else:
-            ok, why, kind = do_merge(db, tid, s, target)
+        with _merging(s, tid):
+            if decision is not None:
+                ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
+            else:
+                ok, why, kind = do_merge(db, tid, s, target)
         if ok and decision is not None:
             log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
         elif not ok:
@@ -1052,8 +1185,23 @@ def _run_merge_job(db: str, target: str, rows: list[dict], job: pool.Job) -> Non
     """Merge one (repo, target) queue with its own state copy."""
     s = load_state()
     try:
+        add_run(
+            s,
+            job.id,
+            {
+                "kind": "merge",
+                "db": db,
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "merging": None,
+            },
+        )
+        save_state(s)
+        current_job.set(job.id)
         _merge_queue(s, db, target, rows)
     finally:
+        current_job.set(None)
+        remove_run(s, job.id)
         save_state(s)
 
 
@@ -1118,17 +1266,21 @@ def run(once=False, max_tickets=None):
         # the same BufferedWriter, which raises "reentrant call". os.write bypasses the buffer.
         msg = f"stopping after {tid}" if tid else "stopping"
         line = f"[orch {time.strftime('%H:%M:%S')}] {msg}\n"
-        try:
-            os.write(1, line.encode("utf-8", "replace"))
-        except OSError:
-            pass
+        util.console_write(line)
 
     signal.signal(signal.SIGINT, _on_interrupt)
     if sys.platform == "win32":
         signal.signal(signal.SIGBREAK, _on_interrupt)
 
+    util.open_console_log(C.data / "console.log")
     release = _acquire_lock(C.data / "orch.lock")
     try:
+        # No other orch of the workspace runs now (ADR-0046): leftovers are safe to remove.
+        try:
+            if containers.settings(C) is not None:
+                containers.cleanup(C)
+        except Exception as e:  # noqa: BLE001 - a failing clean-up never stops the loop
+            log(f"engine clean-up at start failed: {one_line(str(e))}")
         preflight.check(C)
         for line in secrets.unresolved(C.raw, C.keyring_service):
             log(line)
@@ -1144,7 +1296,11 @@ def run(once=False, max_tickets=None):
             print(f"orch run: {e}", file=sys.stderr)
             raise SystemExit(2) from None
         try:
-            schedule.start()
+            layers = C.layers
+            schedule.start(
+                data=layers.machine_raw if layers is not None else None,
+                version=layers.machine_version if layers is not None else None,
+            )
         except schedule.ScheduleError as e:
             print(f"orch run: {e}", file=sys.stderr)
             raise SystemExit(2) from None
@@ -1261,7 +1417,14 @@ def run(once=False, max_tickets=None):
         def offer(kind, keys, fn, *, db=None, tid=None, mark=None):
             nonlocal job_counter
             job_counter += 1
-            job = jobs.start(kind, keys, fn, job_id=f"{os.getpid()}-{job_counter}", db=db, tid=tid)
+            job_id = f"{os.getpid()}-{job_counter}"
+            if kind in pool.AGENT_JOB_KINDS:
+                # REQ-154 (i): no agent job starts while a command step is pending or after a
+                # change of the installation; the decision and the start share one lock.
+                with pipeline.agent_start() as ok:
+                    job = jobs.start(kind, keys, fn, job_id=job_id, db=db, tid=tid) if ok else None
+            else:
+                job = jobs.start(kind, keys, fn, job_id=job_id, db=db, tid=tid)
             if job is None:
                 return None
             if mark is not None:
@@ -1291,10 +1454,14 @@ def run(once=False, max_tickets=None):
                 _prune_expedited(s, open_by_db)
                 save_state(s)
                 if "merges" not in act.hold and not restarts:
+                    if _sync_review_requests(s):
+                        save_state(s)
                     queues = _merge_queues(s)
                     save_state(s)
                     for db, target, rows in queues:
                         keys = {pool.target_key(db, target)}
+                        for x in rows:
+                            keys |= merge_keys(db, x["id"], target, s)
                         keys.update(pool.ticket_key(db, x["id"]) for x in rows)
                         offer("merge", keys, partial(_run_merge_job, db, target, rows), db=db)
                 _gate_debt(s)
@@ -1312,7 +1479,9 @@ def run(once=False, max_tickets=None):
                     )
                 if not stop_requested[0]:
                     _rank_triggers(s, now)
-                    if "pipeline" not in act.hold:
+                    if "pipeline" in act.hold:
+                        pipeline.release_agent_hold()  # a held pipeline never starves agents
+                    else:
                         for db in pipeline.pipeline_repos():
                             if stop_requested[0] or restarts:
                                 break

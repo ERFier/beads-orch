@@ -167,6 +167,53 @@ def test_family_only_and_model_only(cfg, monkeypatch):
     assert "claude-sonnet (claude), qwen (q3)" in out
 
 
+def test_tier_shown(cfg, monkeypatch):
+    _programs(monkeypatch, {"claude", "qwen", "haiku", "codex"})
+    cfg.roles["impl-simple"].update(tier="small", tools=[])
+    cfg.tools["claude-haiku"] = {
+        "cmd": ["haiku"],
+        "family": "claude",
+        "model": "haiku",
+        "tier": "small",
+    }
+    cfg.tools["codex-luna"] = {
+        "cmd": ["codex"],
+        "family": "codex",
+        "model": "luna",
+        "tier": "small",
+    }
+    cfg.roles["impl-simple"]["tier"] = "small"
+    out = agents.role_catalog("r")
+    line = next(line for line in out.splitlines() if "role:impl-simple" in line)
+    assert "(tier small; tools:" in line
+    assert "claude-haiku (claude, haiku, tier small)" in line
+    assert "codex-luna (codex, luna, tier small)" in line
+
+
+def test_tier_needs_and_missing_derived_tool(cfg, monkeypatch):
+    _programs(monkeypatch, {"claude", "qwen", "codex"})
+    cfg.roles["impl-simple"].update(tier="small", needs=["local"], tools=[])
+    cfg.tools["codex-luna"] = {
+        "cmd": ["codex"],
+        "family": "codex",
+        "model": "luna",
+        "tier": "small",
+        "capabilities": ["local"],
+    }
+    cfg.tools["claude-haiku"] = {
+        "cmd": ["missing"],
+        "family": "claude",
+        "model": "haiku",
+        "tier": "small",
+        "capabilities": ["local"],
+    }
+    out = agents.role_catalog("r")
+    line = next(line for line in out.splitlines() if "role:impl-simple" in line)
+    assert "(tier small, needs local; tools:" in line
+    assert "codex-luna" in line
+    assert "claude-haiku" not in line
+
+
 def test_lookup_raising_counts_as_missing(cfg, monkeypatch):
     def boom(prog):
         raise ValueError("bad")

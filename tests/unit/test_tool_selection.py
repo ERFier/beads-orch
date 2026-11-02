@@ -187,7 +187,14 @@ def test_the_waiting_line_is_logged_again_only_after_the_provider_set_changes(_l
     s = {"paused": {"pa": {"until": (now - timedelta(minutes=1)).isoformat(), "expired": False}}}
     loop._expire_pauses(s, now)
     assert s["paused"]["pa"]["expired"] is True and loop._WAITING == {}
-    assert capsys.readouterr().out.count("pa available again") == 1
+    resumed_output = capsys.readouterr().out
+    assert (
+        sum(
+            line.startswith("[orch ") and line.endswith(" pa available again")
+            for line in resumed_output.splitlines()
+        )
+        == 1
+    )
     assert loop.next_ticket(frozenset({"pb"}), {"pb": "11:00"})[1]["id"] == "t1"
     assert lines() == 0
 
@@ -211,3 +218,122 @@ def test_an_unrelated_expiry_keeps_the_waiting_line_quiet(_loop, capsys):
     loop._expire_pauses(s, now)
     loop.next_ticket(both, untils)
     assert "waiting for" not in capsys.readouterr().out
+
+
+# ---- model tiers (ADR-0088 Decision 4) ----
+
+TIER_TOOLS = {
+    "claude-haiku": {
+        "cmd": ["claude"],
+        "provider": "anthropic",
+        "family": "claude",
+        "model": "haiku",
+        "tier": "small",
+    },
+    "codex-luna": {"cmd": ["codex"], "provider": "openai", "tier": "small"},
+    "claude-sonnet": {"cmd": ["claude"], "provider": "anthropic", "tier": "standard"},
+    "qwen": {"cmd": ["opencode", "run"], "provider": "local", "tier": "small"},
+}
+
+
+@pytest.fixture
+def _tiers(monkeypatch):
+    from beads_orch import util
+
+    monkeypatch.setattr(C, "tools", TIER_TOOLS, raising=False)
+    monkeypatch.setattr(kinds, "provider_of", lambda name: TIER_TOOLS[name]["provider"])
+    present = {"claude", "codex"}
+    monkeypatch.setattr(util, "program_path", lambda p: f"/bin/{p}" if p in present else None)
+    return present
+
+
+SIMPLE = {"kind": "work", "tier": "small", "tools": []}
+
+
+def _pick(rc, *paused, last=None):
+    s: dict = {"paused": _paused(*paused)}
+    if last:
+        s["tickets"] = {"db:t1": {"session": {"tool": last, "id": None}}}
+    return pick_tool(s, "db", "t1", rc)
+
+
+def test_req456_tier_only(_tiers):
+    rc = {"kind": "work", "tier": "small"}
+    assert _pick(rc) == "claude-haiku"
+    assert _pick(rc, "anthropic") == "codex-luna"
+
+
+def test_req456_listed_tool_preferred(_tiers):
+    rc = {"kind": "work", "tier": "small", "tools": ["codex-luna"]}
+    assert _pick(rc) == "codex-luna"
+    assert _pick(rc, "openai") == "claude-haiku"
+
+
+def test_req456_local_model_used_when_installed(_tiers):
+    rc = {"kind": "work", "tier": "small", "tools": ["qwen"]}
+    assert kinds.usable_tools(rc)[0] == "qwen"  # listed: never skipped for its program
+    rc = {"kind": "work", "tier": "small"}
+    C.tools = {"qwen": TIER_TOOLS["qwen"], **TIER_TOOLS}
+    assert _pick(rc) == "claude-haiku"  # derived, program missing
+    _tiers.add("opencode")  # installed now, no reload
+    assert _pick(rc) == "qwen"
+
+
+def test_req456_no_higher_tier_for_work_roles(_tiers):
+    rc = {"kind": "work", "tier": "small"}
+    assert _pick(rc, "anthropic", "openai") is None
+
+
+def test_req456_derived_tool_after_a_switch(_tiers, capsys):
+    rc = {"kind": "work", "tier": "small"}
+    s = {
+        "paused": _paused("anthropic"),
+        "tickets": {"db:t1": {"session": {"tool": "claude-haiku", "id": None}}},
+    }
+    assert kinds._select_tool(s, "db", "t1", "r", rc) == "codex-luna"
+    seen = capsys.readouterr()
+    assert "switching claude-haiku → codex-luna" in seen.out + seen.err
+
+
+def test_a_listed_tool_with_a_missing_program_is_still_returned(_tiers):
+    _tiers.clear()
+    assert _pick({"kind": "work", "tools": ["claude-haiku"]}) == "claude-haiku"
+    assert _pick({"kind": "work", "tier": "small", "tools": ["claude-haiku"]}) == "claude-haiku"
+    assert kinds.usable_tools({"kind": "work", "tools": ["qwen", "codex-luna"]}) == [
+        "qwen",
+        "codex-luna",
+    ]
+
+
+def test_req456_tier_in_the_start_line(_tiers, monkeypatch):
+    from beads_orch import agents, strategies
+
+    monkeypatch.setattr(strategies, "family_of", lambda t: TIER_TOOLS[t].get("family"))
+
+    class S:
+        sessions = False
+
+    text = agents._starting("claude-haiku", S, "")
+    assert "claude-haiku" in text and "haiku" in text and "tier small" in text
+    assert agents._starting("codex-luna", S, "") == "starting codex-luna tier small"
+
+
+def test_req456_a_role_with_no_usable_tool_waits_until_the_program_appears(
+    _loop, monkeypatch, capsys
+):
+    from beads_orch import util
+
+    loop, role = _loop
+    present: set[str] = set()
+    only = {"a": {"cmd": ["opencode"], "provider": "pa", "tier": "small"}}
+    monkeypatch.setattr(C, "tools", {**TOOLS, **only}, raising=False)
+    monkeypatch.setattr(util, "program_path", lambda p: f"/bin/{p}" if p in present else None)
+    monkeypatch.setattr(loop, "_NO_PROGRAM", set())
+    role.pop("tools", None)
+    role.update({"kind": "work", "tier": "small"})
+    assert loop.next_ticket(frozenset(), {})[1] is None
+    assert capsys.readouterr().out.count("waiting for a program of role r: opencode") == 1
+    assert loop.next_ticket(frozenset(), {})[1] is None
+    assert "waiting for a program" not in capsys.readouterr().out
+    present.add("opencode")  # installed now, no reload
+    assert loop.next_ticket(frozenset(), {})[1]["id"] == "t1"

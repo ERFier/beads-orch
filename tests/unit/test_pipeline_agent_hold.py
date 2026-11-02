@@ -1,0 +1,164 @@
+"""No agent run overlaps a pipeline `command:` step (REQ-154 (i), R-200)."""
+
+from __future__ import annotations
+
+import threading
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+from beads_orch import hooks, pipeline, pool
+
+NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
+WAIT = "waits for running agent runs"
+
+
+class FakePool:
+    def __init__(self) -> None:
+        self.kinds: list[str] = []
+
+    def running(self):
+        return [SimpleNamespace(kind=k) for k in self.kinds]
+
+
+@pytest.fixture
+def env(monkeypatch):
+    out = SimpleNamespace(logs=[], calls=[], halts=[], pool=FakePool(), changes=False)
+    cfg = {"steps": ["command:x", "restart-self"]}
+    monkeypatch.setattr(pipeline, "C", SimpleNamespace(pipelines={"sys": cfg}))
+    monkeypatch.setattr(pipeline, "log", out.logs.append)
+    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: None)
+    monkeypatch.setattr(pipeline, "bd_create", lambda *a, **k: "h-1")
+    monkeypatch.setattr(pipeline, "_install_changed", False)
+    monkeypatch.setattr(pipeline, "_agent_hold", set())
+    monkeypatch.setattr(pool, "_pool", out.pool)
+    monkeypatch.setattr(hooks, "STEP_KINDS", {})
+    hooks.step_kind("restart-self", builtin=True)(pipeline._restart_self)
+
+    @hooks.step_kind("command:", builtin=True)
+    def command(ctx):
+        out.calls.append(ctx.step)
+        ctx.entry["installed"] = out.changes
+        return pipeline.Outcome("done")
+
+    @hooks.step_kind("other")
+    def other(ctx):
+        return pipeline.Outcome("done")
+
+    return out
+
+
+def tick(env, *, steps=("command:x", "restart-self"), stopping=False, **entry):
+    e = {"v": 1, "seen": [], "run": "r1", "steps": list(steps), "index": 0, "state": "running"}
+    e["since"] = NOW.isoformat(timespec="seconds")
+    e.update(entry)
+    s = {"pipeline": {"sys": e}}
+    pipeline.tick(
+        s,
+        NOW + timedelta(minutes=5),
+        started_at=NOW,
+        halt=lambda: env.halts.append(1),
+        stopping=lambda: stopping,
+    )
+    return s["pipeline"]["sys"]
+
+
+def may_start() -> bool:
+    with pipeline.agent_start() as ok:
+        return ok
+
+
+def test_command_step_waits_for_a_running_ticket_job(env):
+    env.pool.kinds = ["ticket"]
+    e = {}
+    for _ in range(2):  # the second tick carries the state the first one saved
+        e = tick(env, **{k: e[k] for k in ("state", "message") if k in e})
+        assert e["state"] == "waiting" and e["message"] == WAIT and e["index"] == 0
+    assert env.calls == []
+    assert env.logs.count(f"pipeline sys: command:x {WAIT}") == 1
+    assert may_start() is False  # the hold stays while the step waits
+
+
+@pytest.mark.parametrize("kinds", [["merge"], ["pipeline"], ["merge", "pipeline"]])
+def test_merge_and_pipeline_jobs_do_not_delay_a_command_step(env, kinds):
+    env.pool.kinds = kinds
+    e = tick(env)
+    assert env.calls == ["command:x"] and e["index"] == 1
+    assert may_start() is True
+
+
+@pytest.mark.parametrize("changes", [False, True])
+def test_agents_resume_only_after_a_step_without_an_installation_change(env, changes):
+    env.changes = changes
+    tick(env)
+    assert env.calls == ["command:x"]
+    assert may_start() is not changes
+    assert may_start() is not changes  # an installation change is never cleared in-process
+
+
+def test_stop_during_the_wait_never_runs_the_command_and_releases_the_hold(env):
+    env.pool.kinds = ["summary"]
+    e = tick(env, stopping=True)
+    assert env.calls == [] and e["index"] == 0
+    assert may_start() is True
+
+
+@pytest.mark.parametrize("how", ["paused", "held", "release"])
+def test_pause_hold_or_release_never_starves_agents(env, how):
+    env.pool.kinds = ["ticket"]
+    tick(env)
+    assert may_start() is False
+    if how == "release":
+        pipeline.release_agent_hold()
+    elif how == "paused":
+        tick(env, paused=True)
+    else:
+        tick(env, state="held")
+    assert may_start() is True
+
+
+def test_a_non_command_step_discards_the_hold(env):
+    env.pool.kinds = ["ticket"]
+    tick(env)
+    tick(env, steps=("other",))
+    assert may_start() is True
+
+
+def test_a_non_command_step_that_installs_never_stops_agents(env):
+    @hooks.step_kind("inst")
+    def inst(ctx):
+        ctx.entry["installed"] = True
+        return pipeline.Outcome("done")
+
+    tick(env, steps=("inst", "other"))
+    assert may_start() is True
+
+
+def test_start_decision_and_job_start_are_atomic_against_the_wait_check(env):
+    inside, release, ticked = threading.Event(), threading.Event(), threading.Event()
+    results = []
+
+    def starter():
+        with pipeline.agent_start() as ok:
+            assert ok is True
+            inside.set()
+            release.wait(10)
+            env.pool.kinds.append("ticket")  # the job starts inside the block
+
+    def ticker():
+        results.append(tick(env))
+        ticked.set()
+
+    t1 = threading.Thread(target=starter)
+    t1.start()
+    assert inside.wait(10)
+    t2 = threading.Thread(target=ticker)
+    t2.start()
+    assert not ticked.wait(0.3)  # blocked on the lock until the block ends
+    release.set()
+    t1.join(10)
+    t2.join(10)
+    assert env.calls == [] and results[0]["state"] == "waiting"

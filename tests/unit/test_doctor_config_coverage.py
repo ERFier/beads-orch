@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+import beads_orch.kinds  # noqa: F401  (register features before fixtures snapshot them)
+import beads_orch.layers  # noqa: F401
 from beads_orch import doctor, hooks
 from beads_orch.config import Config
 from beads_orch.doctor import Context, run
@@ -251,13 +253,17 @@ def test_req341_rank_role_other_kind(tmp_path):
     assert "role rank has kind work" in line.message and 'kind "rank"' in line.message
 
 
-def test_repo_shaped_config_is_ok(tmp_path):
+def test_repo_shaped_config_is_ok(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORCH_SECRET_GH_TOKEN", "x")
     extra = (
         '[notify]\nntfy_url = "https://ntfy.example/x"\n'
         '[repos.app]\npath = "app"\nintegration_branches = true\n'
         'integration_test_command = "true"\n'
         '[repos.app.pipeline]\nsteps = ["propose", "release", "follow-up"]\n'
         'release_branch = "release"\n'
+        '[repos.app.review_requests]\nprovider = "github"\nproject = "acme/app"\n'
+        'api_url = "http://127.0.0.1:9"\ntoken = { secret = "gh-token" }\n'
+        'approvers = ["alice"]\n'
     )
     got = coverage(load_context(tmp_path, roles=PROPOSE + RANK, extra=extra))
     assert [line.status for line in got] == ["ok"]
@@ -346,3 +352,95 @@ def test_req340_plugin_raising(plugin_doctor):
     assert any("candidate-ranking" in ln and ln.startswith("warn") for ln in lines)
     assert not any(ln.startswith("fail") for ln in lines)
     assert code == 0
+
+
+def test_engine_not_configured(feature_context):
+    from beads_orch import containers  # noqa: F401  (registers container-engine)
+
+    hooks.FEATURES.append(
+        hooks.Feature(
+            **{
+                "name": "container-engine",
+                "since": "0.46",
+                "keys": ("containers",),
+                "docs": "docs/extending.md",
+                "summary": "engine",
+                "applies": containers._configured,
+                "configured": containers._configured,
+            }
+        )
+    )
+    lines = run(feature_context, only=["config-coverage"])
+    assert not any("container-engine" in line.message for line in lines)
+
+
+def test_req339_repo_config_coverage(tmp_path, monkeypatch):
+    import subprocess
+
+    from beads_orch import layers
+
+    # The workspace root is the parent of the system repo: keep both under tmp_path, so no other
+    # test sharing pytest's base directory can touch the repo this one needs.
+    system = tmp_path / "system"
+    system.mkdir()
+    (tmp_path / "app").mkdir()
+    seen = []
+
+    def fake_git(*args, **kwargs):
+        seen.append(args)
+        return subprocess.CompletedProcess(args, 0, "", "")
+
+    monkeypatch.setattr(layers, "git", fake_git)
+    ctx = load_context(system, extra='[repos.app]\npath = "app"\nbase_branch = "main"\n')
+    [line] = names(coverage(ctx), "repo-config")
+    assert line.status == "warn" and "repos.*.repo_config" in line.hint
+    assert seen[0][:2] == ("cat-file", "-e") and seen[0][2] == "main:.orch/repo.toml"
+
+
+TIER_TOOL = '[tools.small]\ncmd = ["x"]\nagent = "generic"\ntier = "small"\n'
+TIER_ROLE = '[roles.impl]\nkind = "work"\nlevel = "repo"\ntier = "small"\n'
+
+
+@pytest.mark.req("REQ-459")
+def test_req459_tiers_without_a_role_using_them(tmp_path):
+    import beads_orch.kinds  # noqa: F401
+
+    got = coverage(load_context(tmp_path, body=TIER_TOOL))
+    [line] = names(got, "model-tiers")
+    assert line.status == "warn" and "roles.*.tier" in line.hint
+
+
+@pytest.mark.req("REQ-459")
+def test_req459_tiers_not_used(tmp_path):
+    import beads_orch.kinds  # noqa: F401
+
+    got = coverage(load_context(tmp_path))
+    assert not names(got, "model-tiers")
+    configured = coverage(load_context(tmp_path, body=TIER_TOOL, roles=TIER_ROLE))
+    assert not names(configured, "model-tiers")
+
+
+REQUEST_REPO = '[repos.app]\npath = "app"\n'
+
+
+def _no_git(monkeypatch):
+    import subprocess
+
+    from beads_orch import layers
+
+    monkeypatch.setattr(layers, "git", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", ""))
+
+
+def test_req341_review_requests_not_configured(tmp_path, monkeypatch):
+    _no_git(monkeypatch)
+    extra = REQUEST_REPO + 'require_approval = "policy"\n'
+    [line] = names(coverage(load_context(tmp_path, extra=extra)), "review-requests")
+    assert line.status == "warn" and "0.47.0" in line.message
+    assert "repos.*.review_requests" in line.hint
+
+
+def test_req341_review_requests_without_human_approval(tmp_path, monkeypatch):
+    _no_git(monkeypatch)
+    # the leading key lands in the BASE [repos.sys] table, so every repo is false
+    extra = "require_approval = false\n" + REQUEST_REPO + "require_approval = false\n"
+    assert not names(coverage(load_context(tmp_path, extra=extra)), "review-requests")

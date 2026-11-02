@@ -1,0 +1,308 @@
+#!/usr/bin/env python3
+"""Offline, JSON-backed subset of the Podman/Docker and compose CLIs."""
+
+from __future__ import annotations
+
+import json
+import os
+from pathlib import Path
+import sys
+import uuid
+
+KINDS = ("containers", "pods", "volumes", "networks")
+PROJECT = "com.docker.compose.project"
+
+
+def fail(message, code=1):
+    print(f"fake engine: {message}", file=sys.stderr)
+    raise SystemExit(code)
+
+
+def new_object(name, labels, container=False):
+    obj = {"Id": uuid.uuid4().hex + uuid.uuid4().hex, "Name": name, "Labels": labels}
+    if container:
+        obj.update(
+            State="created",
+            Mounts=[],
+            HostConfig={
+                "Privileged": False,
+                "Devices": [],
+                "CapAdd": [],
+                "NetworkMode": "",
+                "PidMode": "",
+                "IpcMode": "",
+                "SecurityOpt": [],
+                "UTSMode": "",
+                "UsernsMode": "",
+                "CgroupnsMode": "",
+            },
+        )
+    return obj
+
+
+def option_values(args, flag):
+    return [args[i + 1] for i, value in enumerate(args[:-1]) if value == flag]
+
+
+def matches(obj, args):
+    for value in option_values(args, "--filter"):
+        if not value.startswith("label="):
+            fail(f"unsupported filter {value}")
+        key, sep, expected = value[6:].partition("=")
+        labels = obj["Labels"]
+        if key not in labels or (sep and labels[key] != expected):
+            return False
+    return True
+
+
+def compose(state, prog, args):
+    if args == ["version"]:
+        print(f"{prog} compose version 1.0 (fake)")
+        return
+    projects = option_values(args, "-p")
+    if not projects:
+        fail("compose requires -p")
+    project = projects[-1]
+    labels = {PROJECT: project}
+    rest = []
+    i = 0
+    while i < len(args):
+        if args[i] in ("-p", "-f"):
+            i += 2
+        else:
+            rest.append(args[i])
+            i += 1
+    if not rest:
+        fail("compose requires a command")
+    command = rest[0]
+    if command == "up":
+        files = option_values(args, "-f")
+        if not files:
+            fail("compose up requires -f")
+        config = json.loads(Path(files[-1]).read_text())
+        services = config.get("services", {})
+        if any("build" in service for service in services.values()):
+            fail("compose build is unsupported")
+
+        # Repeated up calls keep already-created project objects.
+        def add(kind, name, container=False):
+            existing = next((o for o in state[kind] if o["Name"] == name), None)
+            if existing is not None:
+                return existing
+            obj = new_object(name, labels.copy(), container)
+            state[kind].append(obj)
+            return obj
+
+        add("networks", f"{project}_default")
+        if any(s.get("image") == "orch-fake/unpullable" for s in services.values()):
+            fail("pull access denied for orch-fake/unpullable")
+        for volume, spec in config.get("volumes", {}).items():
+            spec = spec or {}
+            obj = add("volumes", f"{project}_{volume}")
+            obj["Driver"] = spec.get("driver", "local")
+            obj["Options"] = spec.get("driver_opts", {})
+        if prog == "podman-compose":
+            add("pods", f"pod_{project}")
+        for name, service in services.items():
+            obj = add("containers", f"{project}_{name}_1", True)
+            obj["Mounts"] = []
+            if prog == "podman-compose":
+                obj["Rootfs"] = ""  # Podman reports "" for an image; Docker has no field
+            if "x-orch-fake-rootfs" in service:  # fake-only: a Rootfs the word rule missed
+                obj["Rootfs"] = service["x-orch-fake-rootfs"]
+            for entry in service.get("volumes", []):
+                source = entry.split(":", 1)[0]
+                if source.startswith((".", "/")):
+                    obj["Mounts"].append({"Type": "bind"})
+                else:
+                    obj["Mounts"].append({"Type": "volume", "Name": f"{project}_{source}"})
+            # Podman lists named volumes in Binds too, with its own option suffix.
+            binds = []
+            for entry in service.get("volumes", []):
+                source, _, rest = entry.partition(":")
+                if source.startswith((".", "/")):
+                    binds.append(entry)
+                elif rest:
+                    binds.append(f"{project}_{source}:{rest}:rw,rprivate,nosuid,nodev,rbind")
+            obj["HostConfig"].update(
+                {
+                    "Binds": binds,
+                    "Privileged": service.get("privileged", False),
+                    "Devices": service.get("devices", []),
+                    "CapAdd": service.get("cap_add", []),
+                    "NetworkMode": service.get("network_mode", ""),
+                    "PidMode": service.get("pid", ""),
+                    "IpcMode": service.get("ipc", ""),
+                    "SecurityOpt": service.get("security_opt", []),
+                    "UTSMode": service.get("uts", ""),
+                    "UsernsMode": service.get("userns_mode", ""),
+                    "CgroupnsMode": service.get("cgroup", ""),
+                }
+            )
+        # network_mode "service:<name>" is what compose resolves to the other container.
+        for name in services:
+            host = next(
+                o for o in state["containers"] if o["Name"] == f"{project}_{name}_1"
+            )["HostConfig"]
+            mode = host["NetworkMode"]
+            if isinstance(mode, str) and mode.startswith("service:"):
+                other = next(
+                    (o for o in state["containers"] if o["Name"] == f"{project}_{mode[8:]}_1"),
+                    None,
+                )
+                if other is not None:
+                    host["NetworkMode"] = f"container:{other['Id']}"
+    elif command == "start":
+        for obj in state["containers"]:
+            if obj["Labels"].get(PROJECT) == project:
+                obj["State"] = "running"
+    elif command == "down":
+        if os.environ.get("ORCH_FAKE_ENGINE_COMPOSE_DOWN_FAILS") == "1":
+            fail("compose down failed")
+        for kind in KINDS:
+            if kind != "volumes" or "-v" in rest:
+                state[kind] = [o for o in state[kind] if o["Labels"].get(PROJECT) != project]
+    else:
+        fail(f"unsupported compose command {command}")
+
+
+def engine(state, prog, args):
+    if not args:
+        fail("missing command")
+    command, *rest = args
+    if command == "info":
+        rootless = os.environ.get("ORCH_FAKE_ENGINE_ROOTFUL") != "1"
+        result = {"host": {"security": {"rootless": rootless}}}
+        if prog == "docker":
+            result = {
+                "SecurityOptions": ["name=seccomp,profile=default"]
+                + (["name=rootless"] if rootless else [])
+            }
+        print(json.dumps(result))
+    elif command == "inspect":
+        objects = [o for kind in KINDS for o in state[kind]]
+        found = []
+        for value in rest:
+            obj = next((o for o in objects if value in (o["Id"], o["Name"])), None)
+            if obj is None:
+                fail(f"no such object {value}")
+            found.append(obj)
+        print(json.dumps(found))
+    elif command == "run":
+        labels = {}
+        name = None
+        i = 0
+        while i < len(rest):
+            value = rest[i]
+            if value in ("--name", "--label"):
+                if value == "--name":
+                    name = rest[i + 1]
+                else:
+                    key, _, label = rest[i + 1].partition("=")
+                    labels[key] = label
+                i += 2
+            elif value == "-d":
+                i += 1
+            else:  # The image and following command are opaque.
+                break
+        if i == len(rest):
+            fail("run requires an image")
+        obj = new_object(name or f"fake-{uuid.uuid4().hex[:12]}", labels, True)
+        obj["State"] = "running"
+        state["containers"].append(obj)
+        print(obj["Id"])
+    else:
+        kind = "containers"
+        if command in ("pod", "volume", "network"):
+            if command == "pod" and prog != "podman":
+                fail("docker has no pods")
+            kind = {"pod": "pods", "volume": "volumes", "network": "networks"}[command]
+            command, *rest = rest
+        if command in ("ps", "ls"):
+            rows = [o for o in state[kind] if matches(o, rest)]
+            if prog == "podman" and kind == "networks":  # real Podman: lower-case keys
+                rows = [{"name": o["Name"], "id": o["Id"], "labels": o["Labels"]} for o in rows]
+            print(json.dumps(rows))
+        elif command == "inspect" and kind == "volumes":
+            switch = os.environ.get("ORCH_FAKE_ENGINE_VOLUME_INSPECT")
+            if switch == "fail":
+                fail("volume inspect failed")
+            if switch == "garbage":
+                print("not json")
+                return
+            found = []
+            for value in rest:
+                obj = next((o for o in state[kind] if o["Name"] == value), None)
+                if obj is None:
+                    fail(f"no such volume {value}")
+                found.append(
+                    {
+                        "Name": obj["Name"],
+                        "Driver": obj.get("Driver", "local"),
+                        "Options": obj.get("Options", {}),
+                        "Labels": obj["Labels"],
+                    }
+                )
+            print(json.dumps(found))
+        elif command == "rm":
+            names = [value for value in rest if value != "-f"]
+            state[kind] = [
+                o for o in state[kind] if o["Id"] not in names and o["Name"] not in names
+            ]
+        elif command == "create" and kind in ("volumes", "networks"):
+            labels = dict(value.partition("=")[::2] for value in option_values(rest, "--label"))
+            obj = new_object(rest[-1], labels)
+            state[kind].append(obj)
+            print(obj["Name"])
+        else:
+            fail(f"unsupported command {command}")
+
+
+def main():
+    prog = os.path.basename(sys.argv[0])
+    argv = sys.argv[1:]
+    if argv[:1] == ["--as"]:
+        prog, argv = argv[1], argv[2:]
+    env_keys = sorted(os.environ)
+    if argv[:1] == ["--env-file"]:
+        # Settings that must survive a compose environment allow-list.
+        try:
+            os.environ.update(json.loads(Path(argv[1]).read_text()))
+        except (OSError, ValueError):
+            pass
+        argv = argv[2:]
+    args = argv.copy()
+    url = None
+    while args and args[0] in ("--url", "-H"):
+        url = args[1]
+        args = args[2:]
+    if os.environ.get("ORCH_FAKE_ENGINE_LOG"):
+        with open(os.environ["ORCH_FAKE_ENGINE_LOG"], "a") as log:
+            log.write(
+                json.dumps(
+                    {
+                        "prog": prog,
+                        "argv": argv,
+                        "url": url,
+                        "CONTAINER_HOST": os.environ.get("CONTAINER_HOST"),
+                        "DOCKER_HOST": os.environ.get("DOCKER_HOST"),
+                        "env": env_keys,
+                    }
+                )
+                + "\n"
+            )
+    path = Path(os.environ["ORCH_FAKE_ENGINE_STATE"])
+    state = json.loads(path.read_text()) if path.exists() else {kind: [] for kind in KINDS}
+    if not path.exists():
+        path.write_text(json.dumps(state))
+    if os.environ.get("ORCH_FAKE_ENGINE_DOWN") == "1":
+        fail("engine is down", 125)
+    if prog == "podman-compose" or (prog == "docker" and args[:1] == ["compose"]):
+        compose(state, prog, args[1:] if prog == "docker" else args)
+    else:
+        engine(state, prog, args)
+    path.write_text(json.dumps(state))
+
+
+if __name__ == "__main__":
+    main()

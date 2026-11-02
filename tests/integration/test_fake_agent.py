@@ -470,3 +470,20 @@ def test_planner_hands_test_commands_except_for_the_fallback_ticket(tmp_path):
 
     assert "TEST: test -f delete.py" in description(fallback)
     assert "TEST:" not in description(tested)
+
+
+def test_engine_markers_call_podman_and_ignore_its_failure(tmp_path):
+    bindir = tmp_path / "bin"
+    bindir.mkdir()
+    calls = tmp_path / "podman-calls"
+    stub = bindir / "podman"
+    stub.write_text(f'#!/bin/sh\necho "$@" >> {calls}\nexit 1\n', encoding="utf-8")
+    stub.chmod(0o755)
+    target = tmp_path / ".orch-result.json"
+    prompt = ANSWERER + "FAKE_ENGINE_RUN FAKE_ENGINE_VOLUME " + CONTINUE.format(path=target)
+    r, _ = run_direct(tmp_path, "-p", prompt)
+    assert r.returncode == 0, r.stderr
+    assert calls.read_text(encoding="utf-8").splitlines() == [
+        "run -d alpine sleep 1000",
+        "volume create agentvol",
+    ]

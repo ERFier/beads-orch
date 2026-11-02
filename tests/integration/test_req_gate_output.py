@@ -362,8 +362,9 @@ NICE_CMD = f'{sys.executable} -c "import os; print(os.getpriority(os.PRIO_PROCES
 
 @POSIX
 def test_req261_gate_and_child_niceness(repo, cfg, monkeypatch):
+    base = os.getpriority(os.PRIO_PROCESS, 0)
     out = _gate_text(repo, NICE_CMD, schedule.Active(nice=10), monkeypatch)
-    assert out.strip().splitlines()[-1] == "10"
+    assert out.strip().splitlines()[-1] == str(max(base, 10))
 
 
 @POSIX
@@ -393,7 +394,7 @@ def _sh_spy(monkeypatch):
 def test_req261_orch_keeps_its_priority(repo, cfg, monkeypatch):
     before = os.getpriority(os.PRIO_PROCESS, 0)
     out = _gate_text(repo, NICE_CMD, schedule.Active(nice=10), monkeypatch)
-    assert out.strip().splitlines()[-1] == "10"
+    assert out.strip().splitlines()[-1] == str(max(before, 10))
     assert os.getpriority(os.PRIO_PROCESS, 0) == before
 
 

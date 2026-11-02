@@ -9,7 +9,11 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 Key = tuple[str, str]
-SECRET_KEYS: tuple[Key, ...] = (("notify", "ntfy_url"), ("notify", "ntfy_token"))
+SECRET_KEYS: tuple[Key, ...] = (
+    ("notify", "ntfy_url"),
+    ("notify", "ntfy_token"),
+    ("containers", "endpoint"),
+)
 URL_KEY: Key = ("notify", "ntfy_url")
 TOKEN_KEY: Key = ("notify", "ntfy_token")
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
@@ -101,12 +105,29 @@ def _table(data: Mapping[str, object], section: str) -> Mapping[str, object]:
     return table if isinstance(table, dict) else {}
 
 
+def _repo_tokens(data: Mapping[str, object]) -> list[tuple[Key, object]]:
+    """Each `[repos.<db>.review_requests] token` value, with its key."""
+    out: list[tuple[Key, object]] = []
+    for db, repo in _table(data, "repos").items():
+        table = repo.get("review_requests") if isinstance(repo, dict) else None
+        if isinstance(table, dict) and "token" in table:
+            out.append(((f"repos.{db}.review_requests", "token"), table["token"]))
+    return out
+
+
 def check_tables(data: Mapping[str, object]) -> None:
     for section in ("notify", "secrets"):
         if section in data and not isinstance(data[section], dict):
             raise SecretError(f"[{section}] must be a table")
     for key in SECRET_KEYS:
         parse_ref(_table(data, key[0]).get(key[1]), key)
+    for key, value in _repo_tokens(data):
+        if isinstance(value, str):
+            raise SecretError(
+                f"{key_text(key)} must be a secret reference "
+                '{ secret = "<name>" }, not a literal string'
+            )
+        parse_ref(value, key)
     for section in dict.fromkeys(k[0] for k in SECRET_KEYS):
         allowed = [k[1] for k in SECRET_KEYS if k[0] == section]
         for name, value in _table(data, section).items():
@@ -136,6 +157,10 @@ def references(data: Mapping[str, object]) -> list[tuple[Key, Ref]]:
         ref = parse_ref(_table(data, key[0]).get(key[1]), key)
         if ref is not None:
             result.append((key, ref))
+    for key, value in _repo_tokens(data):
+        ref = parse_ref(value, key)
+        if ref is not None:
+            result.append((key, ref))
     return result
 
 
@@ -153,9 +178,14 @@ def source(value: object, key: Key | None, service: str = DEFAULT_SERVICE) -> st
 
 def unresolved(data: Mapping[str, object], service: str) -> list[str]:
     lines = []
-    for key, ref in references(data):
+    pairs = [(key, _table(data, key[0]).get(key[1])) for key in SECRET_KEYS]
+    pairs += _repo_tokens(data)
+    for key, value in pairs:
+        ref = parse_ref(value, key)
+        if ref is None:
+            continue
         try:
-            source(_table(data, key[0]).get(key[1]), key, service)
+            source(value, key, service)
         except SecretError as e:
             lines.append(f"secret '{ref.name}' for {key_text(key)} does not resolve: {e.places}")
     return lines

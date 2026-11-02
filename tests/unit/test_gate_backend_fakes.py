@@ -21,6 +21,7 @@ def fake(monkeypatch):
     config = tomllib.loads(f"[plugins]\nfiles = [{json.dumps(str(PLUGIN))}]\n")
     monkeypatch.setattr(hooks.C, "plugins", config["plugins"], raising=False)
     monkeypatch.setattr(hooks.C, "home", PLUGIN.parent, raising=False)
+    monkeypatch.setattr(hooks.C, "repos", {}, raising=False)
     monkeypatch.setattr(hooks, "GATE_BACKENDS", {})
     monkeypatch.setattr(hooks, "_loaded", False)
     hooks.load_plugins()

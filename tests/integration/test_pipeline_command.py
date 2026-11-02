@@ -66,6 +66,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: out.journal.append(kw))
     monkeypatch.setattr(pipeline, "install_fingerprint", lambda: tuple(out.fingerprint))
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
+    monkeypatch.setattr(pipeline, "_install_changed", False)  # in-process, restored afterwards
+    monkeypatch.setattr(pipeline, "_agent_hold", set())
     hooks.step_kind("command:", builtin=True)(pipeline._command)
 
     def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):

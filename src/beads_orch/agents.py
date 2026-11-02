@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 import beads_orch
 
-from . import approval, hooks, journal, pool, progress, strategies
+from . import approval, containers, hooks, journal, pool, progress, strategies
 from .beads import (
     GATE_KEY,
     HOLD_LABELS,
@@ -49,6 +49,7 @@ from .config import (
     root_of,
     tool_model,
     tool_strategy,
+    tool_tier,
 )
 from .failures import classify_agent
 from .flow import one_line
@@ -192,17 +193,30 @@ def role_catalog(db: str) -> str:
     lines = []
     for name in catalog_roles(C, level_of(db)):
         rc = C.roles[name]
-        tools = [t for t in role_tools(rc) if _tool_available(t)]
+        tools = [t for t in role_tools(rc, C) if _tool_available(t)]
         if not tools:
             continue
         shown = []
         for t in tools:
             parts = [
-                x for x in (strategies.family_of(t), tool_model(t)) if x and isinstance(x, str)
+                x
+                for x in (
+                    strategies.family_of(t),
+                    tool_model(t),
+                    f"tier {tool_tier(t, C)}" if tool_tier(t, C) else None,
+                )
+                if x and isinstance(x, str)
             ]
             shown.append(f"{t} ({', '.join(parts)})" if parts else t)
+        prefix = ""
+        if rc.get("tier"):
+            prefix = f"tier {rc['tier']}"
+            if rc.get("needs"):
+                prefix += f", needs {' '.join(rc['needs'])}"
+            prefix += "; "
         lines.append(
-            f"- `role:{name}` \u2013 {role_description(name, rc)} (tools: {', '.join(shown)})"
+            f"- `role:{name}` \u2013 {role_description(name, rc)} "
+            f"({prefix}tools: {', '.join(shown)})"
         )
     return "\n".join(lines) or "- (no plannable roles configured)"
 
@@ -598,6 +612,8 @@ def _starting(tool: str, strategy, session: str) -> str:
     label = f" [{family or ''}/{model}]" if family and model else ""
     if not label and (family or model):
         label = f" [{family}]" if family else f" [/{model}]"
+    tier = tool_tier(tool)
+    label += f" tier {tier}" if tier else ""
     return f"starting {tool}{label}" + (f" (session {session})" if strategy.sessions else "")
 
 
@@ -626,6 +642,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     )
     exc = None
     leftovers = []
+    objects_before = None
     peak_rss_mb = cpu_s = None
     returncode = -1
     stdout = stderr = ""
@@ -643,6 +660,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         ):
             # the wait for admission is not run time (it would lower the core estimate)
             t0, start, m0 = time.time(), journal.now(), time.monotonic()
+            objects_before = _engine_snapshot()  # after admission: the run's own window
             with progress.phase(
                 tid,
                 f"{kind} agent run ({tool})",
@@ -683,14 +701,18 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         exc = e
     except (KeyboardInterrupt, pool.StartCancelled):
         # REQ-21 also covers an interrupt: sh has ended the leftovers; restore, then re-raise.
-        note = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
-        if note:
-            log(f"{tid}: {note}")
+        try:
+            note = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
+            if note:
+                log(f"{tid}: {note}")
+        finally:
+            _engine_sweep(objects_before, tid)
         raise
     seconds = time.time() - t0
     duration_s = time.monotonic() - m0
     end = journal.now()
     # REQ-21: end leftovers (sh above), restore the ticket, check the install, then read the result.
+    engine_objects = _engine_sweep(objects_before, tid)  # REQ-426, next to the leftover step
     restored = restore_ticket(db, tid, snapshot, keep_role_labels) if snapshot else None
     if restored:
         log(f"{tid}: {restored}")
@@ -722,6 +744,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
         "seconds": seconds,
         "timed_out": timed_out,
         "leftovers": leftovers,
+        "engine_objects": engine_objects,
         "peak_rss_mb": peak_rss_mb,
         "cpu_s": cpu_s,
         "restored": restored,
@@ -837,6 +860,26 @@ def _journal_run(db, tid, tool, strategy, role, attempt, session, cwd, run, kind
         )
     except Exception as e:  # noqa: BLE001 - the journal must not change a run's outcome
         log(f"{tid}: journal failed: {type(e).__name__}")
+
+
+def _engine_snapshot():
+    """Engine object ids before a run; None without `[containers]` or when listing failed."""
+    if "containers" not in (getattr(C, "raw", None) or {}):
+        return None
+    try:
+        if containers.settings(C) is None:
+            return None
+    except containers.EngineError as e:
+        log(f"engine snapshot before the agent run skipped: {e}")
+        return None
+    return containers.snapshot(C)
+
+
+def _engine_sweep(before, tid):
+    """The history line of the engine objects a run left (REQ-426), or None."""
+    if before is None:
+        return None
+    return containers.sweep(C, before, tid)
 
 
 def _leftover_text(leftovers):
@@ -985,8 +1028,11 @@ def _run_agent(
         meta["continued"] = first
     runs = [run1, run] if first else [run]
     leftovers = [x for r in runs for x in r["leftovers"]]
-    if leftovers:
-        meta["leftovers"] = _leftover_text(leftovers)
+    # kinds.note_run records meta["leftovers"] in the history; the engine line rides along
+    notes = [_leftover_text(leftovers)] if leftovers else []
+    notes += [r["engine_objects"] for r in runs if r.get("engine_objects")]
+    if notes:
+        meta["leftovers"] = ". ".join(notes)
     restored = [r["restored"] for r in runs if r["restored"]]
     if restored:
         meta["restored"] = "; ".join(restored)

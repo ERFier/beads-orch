@@ -21,15 +21,114 @@ from typing import NamedTuple
 
 from . import secrets
 
-SCRUBBED_VARS = ("ORCH_CONFIG", "VIRTUAL_ENV", "PYTHONHOME", "PYTHONPATH")
+SCRUBBED_VARS = (
+    "ORCH_CONFIG",
+    "VIRTUAL_ENV",
+    "PYTHONHOME",
+    "PYTHONPATH",
+    "DOCKER_HOST",
+    "DOCKER_CONTEXT",
+    "DOCKER_CERT_PATH",
+    "DOCKER_TLS_VERIFY",
+    "CONTAINER_HOST",
+    "CONTAINER_CONNECTION",
+    "CONTAINER_SSHKEY",
+)
 
 
 _log_lock = threading.Lock()
+_console_fd: list[int | None] = [None]
+
+
+def open_console_log(path: Path) -> None:
+    """Mirror every console line into this file of orch's own (never raises)."""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    except OSError:
+        return
+    old, _console_fd[0] = _console_fd[0], fd
+    if old is not None:
+        os.close(old)
+
+
+def console_write(line: str) -> None:
+    """Write one finished line with os.write to the console log file and to stdout.
+
+    Safe in a signal handler: it bypasses the buffered stdout. A reader that went away
+    (EPIPE) only silences the console (console_gone); the log file keeps the line.
+    """
+    data = line.encode("utf-8", "replace")
+    fd = _console_fd[0]
+    if fd is not None:
+        try:
+            os.write(fd, data)
+        except OSError:
+            pass
+    try:
+        os.write(1, data)
+    except OSError:
+        console_gone()
+
+
+def console_gone() -> None:
+    """The console reader is gone: point stdout and stderr at the null device."""
+    try:
+        null = os.open(os.devnull, os.O_WRONLY)
+        try:
+            os.dup2(null, 1)
+            os.dup2(null, 2)
+        finally:
+            os.close(null)
+    except OSError:
+        pass
+
+
+class _GuardedStream:
+    """Wrap a text stream so that a vanished reader never raises into the loop."""
+
+    def __init__(self, stream) -> None:
+        self._stream = stream
+
+    def write(self, text):
+        try:
+            return self._stream.write(text)
+        except BrokenPipeError:
+            console_gone()
+            return len(text)
+
+    def flush(self) -> None:
+        try:
+            self._stream.flush()
+        except BrokenPipeError:
+            console_gone()
+
+    def __getattr__(self, name):
+        return getattr(self._stream, name)
+
+
+def guard_console() -> None:
+    """Install the guard on stdout and stderr (used by commands that change state)."""
+    for name in ("stdout", "stderr"):
+        stream = getattr(sys, name)
+        if not isinstance(stream, _GuardedStream):
+            setattr(sys, name, _GuardedStream(stream))
 
 
 def log(msg: str) -> None:
     with _log_lock:  # lines of different threads never interleave
-        print(f"[orch {time.strftime('%H:%M:%S')}] {msg}", flush=True)
+        line = f"[orch {time.strftime('%H:%M:%S')}] {msg}\n"
+        fd = _console_fd[0]
+        if fd is not None:
+            try:
+                os.write(fd, line.encode("utf-8", "replace"))
+            except OSError:
+                pass
+        try:
+            sys.stdout.write(line)
+            sys.stdout.flush()
+        except BrokenPipeError:
+            console_gone()
 
 
 def resolve(cmd: list[str]) -> list[str]:
@@ -387,7 +486,8 @@ def _norm(path: str) -> str:
 def scrub_env(env: dict[str, str], bin_dir: Path) -> dict[str, str]:
     """Return a copy of env without orch's Python environment (ADR-0007 Decision 3).
 
-    Removes SCRUBBED_VARS, drops PATH entries that resolve to the running interpreter's scripts
+    Removes SCRUBBED_VARS (including the container engine variables, ADR-0083 Decision 5.1, next
+    to ADR-0007), drops PATH entries that resolve to the running interpreter's scripts
     directory or to the virtualenv's bin/Scripts directory, and prepends bin_dir.
     """
     out = {k: v for k, v in env.items() if k not in SCRUBBED_VARS}
@@ -406,9 +506,16 @@ def _peak_mb(run: _Run) -> int | None:
 
 
 # fmt: off
+def _decode(b: bytes | str | None) -> str:
+    """UTF-8 text of captured output, undecodable bytes replaced, line endings untouched."""
+    if b is None:
+        return ""
+    return b if isinstance(b, str) else b.decode("utf-8", errors="replace")
+
+
 # `scrub=` stays on the `def sh(` line: tests/test_req_agent_env.py finds scrub= call sites by text.
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
-       run_id=None, label="", unset=(), nice=None):
+       run_id=None, label="", unset=(), nice=None, binary=False):
 # fmt: on
     """Run cmd and capture its output.
 
@@ -417,6 +524,7 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     run_id, label: (group=True) end the run's leftover processes after the child ended and
     attach them as `leftovers` to the result or to a raised TimeoutExpired.
     unset: environment keys removed from the child environment after extra_env is applied.
+    binary: (group=False) stdout and stderr stay bytes, undecoded.
     nice: (group=True, POSIX) priority of the child's process group, set right after the start
     (ADR-0045 D7); a failure is logged and the run continues.
     """
@@ -428,18 +536,34 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     env = child_env(env)
     for key in unset:
         env.pop(key, None)
-    if not group:
+    if binary and not group:
         return subprocess.run(
             cmd,
             cwd=cwd,
             env=env,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
             check=check,
             timeout=timeout,
             **own_group(),
+        )
+    if not group:
+        # Decode by hand: text mode would translate a \r in a file name to \n (universal newlines).
+        try:
+            raw = subprocess.run(
+                cmd,
+                cwd=cwd,
+                env=env,
+                capture_output=True,
+                check=check,
+                timeout=timeout,
+                **own_group(),
+            )
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+            e.stdout = _decode(e.stdout)
+            e.stderr = _decode(e.stderr)
+            raise
+        return subprocess.CompletedProcess(
+            raw.args, raw.returncode, _decode(raw.stdout), _decode(raw.stderr)
         )
     popen_kwargs = {
         "cwd": cwd,
@@ -724,8 +848,9 @@ def temp_usage(root: Path, limit: int = 200_000) -> tuple[int, int, bool]:
     return len(entries), size, True
 
 
-def git(*args, cwd, check=True, timeout=None):
-    return sh(["git", *args], cwd=cwd, check=check, timeout=timeout)
+def git(*args, cwd, check=True, timeout=None, binary=False):
+    """Run git; `binary=True` keeps stdout and stderr as undecoded bytes."""
+    return sh(["git", *args], cwd=cwd, check=check, timeout=timeout, binary=binary)
 
 
 def direct_url_editable(text):

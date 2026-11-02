@@ -10,18 +10,23 @@ import os
 import re
 import string
 import tempfile
-import tomllib
 import unicodedata
 from collections.abc import Callable
 from importlib import resources
 from pathlib import Path
+from typing import TYPE_CHECKING, Any
 
 from . import secrets
 from .util import RUN_DIR_RE, log
 
+if TYPE_CHECKING:
+    from .layers import Loaded
+
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
 GATE_STAGES = ("attempt", "integration", "base")
+TIERS: tuple[str, ...] = ("small", "standard", "frontier")
+_CAPABILITY_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
 NOTIFY_EVENTS: dict[str, tuple[str, str]] = {
     "question": ("action", "New question for you"),
     "human-task": ("action", "Task for you"),
@@ -306,6 +311,88 @@ def _check_gate_backends(repos: dict) -> None:
                     raise ConfigError(f"{key}.{option} has an invalid value, got {value!r}")
 
 
+_RR_KEYS = ("provider", "project", "remote", "api_url", "token", "approvers")
+_RR_LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
+def _check_review_requests(repos: dict, *, providers: bool = True) -> None:
+    """Validate `[repos.<db>.review_requests]` (ADR-0090); the token form is checked by secrets."""
+    from urllib.parse import urlsplit
+
+    from . import hooks, reviewreq  # noqa: F401  (reviewreq registers the built-in providers)
+
+    for db, repo in repos.items():
+        table = repo.get("review_requests") if isinstance(repo, dict) else None
+        if table is None:
+            continue
+        where = f"orch.toml: [repos.{db}.review_requests]"
+        if not isinstance(table, dict):
+            raise ConfigError(f"{where} must be a table, got {type(table).__name__}")
+        for key in table:
+            if key not in _RR_KEYS:
+                raise ConfigError(f"{where} {str(key)[:64]} is unknown; keys are {_RR_KEYS!r}")
+        for key in ("provider", "project", "token"):
+            if key not in table:
+                raise ConfigError(f"{where} {key} is required")
+        for key in ("provider", "project", "remote", "api_url"):
+            if key in table and not isinstance(table[key], str):
+                raise ConfigError(f"{where} {key} must be a string, got {table[key]!r:.60}")
+        name = table["provider"]
+        if providers and name not in hooks.REVIEW_PROVIDERS:
+            raise ConfigError(
+                f"{where} provider {name[:40]!r} is not registered; "
+                f"registered: {sorted(hooks.REVIEW_PROVIDERS)}"
+            )
+        project = table["project"]
+        if (
+            not project
+            or len(project) > 200
+            or not project.isprintable()
+            or any(c.isspace() for c in project)
+        ):
+            raise ConfigError(
+                f"{where} project must be 1..200 printable characters without whitespace"
+            )
+        remote = table.get("remote", "origin")
+        if not BRANCH_RE.fullmatch(remote) or remote.startswith("-"):
+            raise ConfigError(f"{where} remote must match {BRANCH_RE.pattern} and not start with -")
+        if "api_url" in table:
+            _check_api_url(where, table["api_url"], urlsplit)
+        approvers = table.get("approvers", [])
+        if (
+            not isinstance(approvers, list)
+            or len(approvers) > 50
+            or not all(isinstance(a, str) and _RR_LOGIN_RE.fullmatch(a) for a in approvers)
+        ):
+            raise ConfigError(
+                f"{where} approvers must be a list of at most 50 logins matching "
+                f"{_RR_LOGIN_RE.pattern}"
+            )
+
+
+def _check_api_url(where: str, url: str, urlsplit: Callable[[str], Any]) -> None:
+    bad = f"{where} api_url must be https://, or http:// to 127.0.0.1 or localhost, "
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname
+        parts.port  # noqa: B018 -- raises ValueError for a bad port
+    except ValueError:
+        raise ConfigError(bad + "got an invalid URL") from None
+    if parts.scheme not in ("https", "http") or not host:
+        raise ConfigError(bad + f"got {url[:80]!r}")
+    if parts.scheme == "http" and host not in ("127.0.0.1", "localhost"):
+        raise ConfigError(bad + f"got {url[:80]!r}")
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
+        raise ConfigError(f"{where} api_url must not contain user info")
+    if parts.query or parts.fragment:
+        raise ConfigError(f"{where} api_url must not contain a query or fragment")
+
+
+def _check_review_providers(cfg: Config) -> None:
+    """Post-plugin check: every provider name is registered."""
+    _check_review_requests(cfg.repos)
+
+
 def _check_gate_target(repos: dict, roles: dict) -> None:
     """Validate the gate-target keys of each repo (ADR-0028)."""
     for db, repo in repos.items():
@@ -429,12 +516,20 @@ class Config:
 
     loaded = False
     keyring_service = secrets.DEFAULT_SERVICE
+    layers: Loaded | None = None  # set by load()
     tmp_root: Path | None = None  # set by load(); None: per-run dirs go to the system temp dir
 
     def load(self, path: Path) -> Config:
+        from . import layers  # lazily: confkeys imports this module
+
         path = Path(path).resolve()
         self._mtime_ns = path.stat().st_mtime_ns
-        data = tomllib.loads(path.read_text(encoding="utf-8"))
+        try:
+            loaded = layers.load_layers(path)
+        except layers.LayerError as e:
+            raise ConfigError(str(e)) from None
+        data = loaded.merged.data
+        self.layers = loaded
         self.path, self.home, self.raw = path, path.parent, data
         self.general = data.get("general", {})
         self.workspace = data["workspace"]
@@ -444,11 +539,14 @@ class Config:
         _check_gate_rules(self.repos)
         _check_gate_backends(self.repos)
         _check_approval(self.repos)
+        # A plugin may register the provider later (startup); POST_LOAD_CHECKS then checks it.
+        _check_review_requests(self.repos, providers=not data.get("plugins"))
         self.gate_shell = list(self.general.get("gate_shell", DEFAULT_GATE_SHELL))
         self.roles = data["roles"]
         self.tools = data.get("tools", {})
         _check_tool_keys(self.tools)
         _check_role_tools(self.roles, self.tools)
+        _check_role_need(self.roles, self.tools)
         _check_role_keys(self.roles)
         _check_gate_target(self.repos, self.roles)
         _check_conflict_role(self.repos, self.roles)
@@ -457,6 +555,7 @@ class Config:
         _check_rank_roles(self.roles)
         _check_question_triage(self.roles)
         _check_needs_human_triage(self.roles)
+        _check_containers(data)
         self.notify = data.get("notify", {})
         try:
             secrets.check_tables(data)
@@ -501,16 +600,23 @@ class Config:
         self.prompts_dir = self.home / ws["prompts_dir"] if ws.get("prompts_dir") else None
         # Agents call the generated <data_dir>/bin/orch-agent wrapper (ADR-0007 Decision 1).
         self.orch_cmd = "orch-agent"
+        self._fingerprint = loaded.fingerprint  # states seen before each read, not after
         self.loaded = True
         return self
 
     def reload_if_changed(self) -> None:
-        """Re-read orch.toml when its mtime changes. Plugins are not reloaded (startup-only)."""
+        """Rebuild all layers when any source changed (ADR-0086, Decision 9).
+
+        A failing layer keeps the previous configuration of every layer. Plugins are not
+        reloaded (startup-only).
+        """
+        from . import layers
+
         try:
-            new_mtime = self.path.stat().st_mtime_ns
+            new_print = layers.fingerprint(self)
         except OSError:
             return
-        if new_mtime == self._mtime_ns:
+        if new_print == self._fingerprint:
             return
         try:
             fresh = Config().load(self.path)
@@ -518,6 +624,7 @@ class Config:
                 check(fresh)
         except Exception as exc:  # noqa: BLE001
             log(f"config reload failed: {exc}")
+            self._fingerprint = new_print  # log once per change; a later edit reloads again
             return
         old_plugins = self.plugins
         self.__dict__.update(fresh.__dict__)
@@ -558,6 +665,7 @@ def own_agent_workspace(path: Path) -> bool:
 # Checks run on a freshly loaded config before a reload replaces the current one;
 # `strategies` appends to it at import.
 POST_LOAD_CHECKS: list[Callable[[Config], None]] = []
+POST_LOAD_CHECKS.append(_check_review_providers)
 
 _SESSION_FLAGS = ("--session-id", "--resume", "-r", "--continue", "-c")
 _CODEX_RESUME = ("resume", "--last")
@@ -596,6 +704,13 @@ def _check_tool_keys(tools: dict) -> None:
                 raise ConfigError(
                     f"orch.toml: [tools.{name}] {key} must be a non-empty string, got {t[key]!r}"
                 )
+        if "tier" in t and t["tier"] not in TIERS:
+            raise ConfigError(
+                f"orch.toml: [tools.{name}] tier must be one of small, standard, frontier, "
+                f"got {t['tier']!r}"
+            )
+        if "capabilities" in t:
+            _check_capabilities(f"[tools.{name}]", "capabilities", t["capabilities"])
         if "max_parallel" in t and not _is_int(t["max_parallel"], 1):
             raise ConfigError(
                 f"orch.toml: tools.{name}.max_parallel must be an integer of at least 1, "
@@ -626,6 +741,19 @@ def _is_int(v: object, low: int) -> bool:
     return isinstance(v, int) and not isinstance(v, bool) and v >= low
 
 
+def _check_capabilities(where: str, key: str, value: object) -> None:
+    if (
+        not isinstance(value, list)
+        or len(value) > 16
+        or any(not isinstance(token, str) or not _CAPABILITY_RE.fullmatch(token) for token in value)
+        or len(set(value)) != len(value)
+    ):
+        raise ConfigError(
+            f"orch.toml: {where} {key} must be a list of at most 16 distinct tokens matching "
+            f"^[a-z][a-z0-9-]{{0,31}}$, got {value!r}"
+        )
+
+
 def _bad_dir(v: object) -> bool:
     """Not a repo-relative path: not a string, absolute (also a Windows drive) or has `..`."""
     return (
@@ -653,6 +781,63 @@ def _check_approval(repos: dict) -> None:
                         f"orch.toml: [repos.{db}] {key} must be a repo-relative path "
                         f'when require_approval = "policy", got {repo[key]!r}'
                     )
+
+
+CONTAINER_KEYS = ("engine", "endpoint", "compose", "tls_dir", "allow_rootful", "agent_objects")
+CONTAINER_ENGINES = ("podman", "docker")
+CONTAINER_AGENT_OBJECTS = ("remove", "report")
+
+
+def _check_containers(data: dict) -> None:
+    """Check the optional [containers] table (ADR-0083 Decision 2)."""
+    if "containers" not in data:
+        return
+    table = data["containers"]
+    if not isinstance(table, dict):
+        raise ConfigError(f"orch.toml: containers must be a table, got {table!r}")
+    for key in table:
+        if key not in CONTAINER_KEYS:
+            raise ConfigError(
+                f"orch.toml: containers.{str(key)[:64]} is unknown; known: "
+                f"{', '.join(CONTAINER_KEYS)}"
+            )
+    if "engine" not in table:
+        raise ConfigError(
+            f"orch.toml: containers.engine is required; one of {', '.join(CONTAINER_ENGINES)}"
+        )
+    for key, allowed in (
+        ("engine", CONTAINER_ENGINES),
+        ("agent_objects", CONTAINER_AGENT_OBJECTS),
+    ):
+        if key in table and table[key] not in allowed:
+            raise ConfigError(
+                f"orch.toml: containers.{key} must be one of {', '.join(allowed)}, "
+                f"got {table[key]!r}"
+            )
+    if "endpoint" in table:
+        try:
+            secrets.parse_ref(table["endpoint"], ("containers", "endpoint"))
+        except secrets.SecretError as e:
+            raise ConfigError(f"orch.toml: containers.endpoint: {e}") from None
+    compose = table.get("compose")
+    if "compose" in table and not (
+        isinstance(compose, list)
+        and compose
+        and all(isinstance(c, str) and c.strip() for c in compose)
+    ):
+        raise ConfigError(
+            f"orch.toml: containers.compose must be a non-empty list of non-empty strings, "
+            f"got {compose!r}"
+        )
+    if "tls_dir" in table and not (isinstance(table["tls_dir"], str) and table["tls_dir"].strip()):
+        raise ConfigError(
+            f"orch.toml: containers.tls_dir must be a non-empty string, got {table['tls_dir']!r}"
+        )
+    if "allow_rootful" in table and not isinstance(table["allow_rootful"], bool):
+        raise ConfigError(
+            f"orch.toml: containers.allow_rootful must be true or false, "
+            f"got {table['allow_rootful']!r}"
+        )
 
 
 def _check_approval_table(db: str, table: object) -> None:
@@ -990,11 +1175,75 @@ def _check_role_tools(roles: dict, tools: dict) -> None:
                 raise ConfigError(f"orch.toml: [roles.{name}] tools lists {t!r} twice")
 
 
-def role_tools(rc: dict) -> list[str]:
+def _check_role_need(roles: dict, tools: dict) -> None:
+    """Validate `tier` and `needs` of every role (ADR-0088 Decision 3)."""
+    for name, rc in roles.items():
+        if not isinstance(rc, dict):
+            continue
+        where = f"[roles.{name}]"
+        if "tier" in rc and rc["tier"] not in TIERS:
+            raise ConfigError(
+                f"orch.toml: {where} tier must be one of small, standard, frontier, "
+                f"got {rc['tier']!r}"
+            )
+        if "needs" in rc:
+            _check_capabilities(where, "needs", rc["needs"])
+            if "tier" not in rc:
+                raise ConfigError(f"orch.toml: {where} needs requires tier")
+        if "tier" not in rc:
+            continue
+        needs = rc.get("needs", [])
+        suffix = f" needs {needs}" if needs else ""
+        for t in listed_tools(rc):
+            if not _meets(tools, rc, t):
+                raise ConfigError(
+                    f"orch.toml: {where} tools names {t}, which does not meet tier "
+                    f"{rc['tier']}{suffix}"
+                )
+        if not any(_meets(tools, rc, t) for t in tools):
+            with_needs = f" with needs {needs}" if needs else ""
+            raise ConfigError(f"orch.toml: {where} no tool meets tier {rc['tier']}{with_needs}")
+
+
+def _meets(tools: dict, rc: dict, tool: str) -> bool:
+    t = tools.get(tool) if isinstance(tool, str) else None
+    tier = rc.get("tier")
+    if not isinstance(t, dict) or t.get("tier") not in TIERS or tier not in TIERS:
+        return False
+    have, want = TIERS.index(t["tier"]), TIERS.index(tier)
+    if have != want and not (rc.get("kind") == "review" and have > want):
+        return False
+    return set(rc.get("needs", [])) <= set(t.get("capabilities", []))
+
+
+def meets(tool: str, rc: dict, cfg: Config) -> bool:
+    """Whether `tool` meets the role's tier and needs (ADR-0088 Decision 3)."""
+    return _meets(cfg.tools, rc, tool)
+
+
+def listed_tools(rc: dict) -> list[str]:
     """rc["tools"] when set, else [rc["tool"]] when set, else [] (agentless kinds)."""
     if "tools" in rc:
         return list(rc["tools"])
     return [rc["tool"]] if rc.get("tool") else []
+
+
+def role_tools(rc: dict, cfg: Config | None = None) -> list[str]:
+    """The listed tools; for a role with `tier`, plus every other tool that meets the need."""
+    listed = listed_tools(rc)
+    if "tier" not in rc:
+        return listed
+    cfg = cfg or C
+    result = listed + [t for t in cfg.tools if t not in listed and meets(t, rc, cfg)]
+    if rc.get("kind") == "review":
+        result.sort(key=lambda t: TIERS.index(cfg.tools[t]["tier"]) if meets(t, rc, cfg) else 0)
+    return result
+
+
+def derived_tools(rc: dict, cfg: Config | None = None) -> list[str]:
+    """The tools role_tools adds beyond the listed ones, in order."""
+    listed = listed_tools(rc)
+    return [t for t in role_tools(rc, cfg) if t not in listed]
 
 
 DEFAULT_DESCRIPTIONS: dict[str, str] = {
@@ -1064,6 +1313,10 @@ def tool_family(tool: str, cfg: Config | None = None) -> str | None:
 
 def tool_model(tool: str, cfg: Config | None = None) -> str | None:
     return (cfg or C).tools[tool].get("model")
+
+
+def tool_tier(tool: str, cfg: Config | None = None) -> str | None:
+    return (cfg or C).tools.get(tool, {}).get("tier")
 
 
 def find_config(explicit: str | None = None) -> Path:

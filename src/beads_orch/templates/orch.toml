@@ -119,6 +119,13 @@ notes = ""
 # definition = ["ci/**"]   # changes to these paths need approval with require_approval = "policy"
 # rerun = true
 
+# [repos.$repo.review_requests]   # push a waiting unit's branch and open a pull/merge request (ADR-0090)
+# provider  = "github"          # or "gitlab", or a plugin's name
+# project   = "acme/app"        # GitHub owner/name; GitLab path or numeric id
+# remote    = "origin"          # the git remote orch pushes to
+# token     = { secret = "github-app" }   # a secret reference only, never the token itself
+# approvers = ["alice"]         # logins whose approval counts; empty = only orch approve
+
 # [repos.$repo.approval]          # used only with require_approval = "policy"; validated in every mode
 # threshold      = 40             # a merge needs a human at or above this score
 # labels         = ["security-sensitive"]   # labels are set by planner agents and can be removed by any agent with bd:
@@ -141,6 +148,7 @@ cmd = ["claude", "-p", "{prompt}", "--model", "opus",
        "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
+# tier = "frontier"   # small | standard | frontier; roles can then ask for a tier (ADR-0088)
 # max_parallel = 1   # optional: agent runs of this tool at once (ADR-0046)
 # agent = "claude-code"  # strategy; default claude-code for a claude program, else generic
 # provider = "anthropic" # tools of one provider pause together
@@ -153,12 +161,15 @@ cmd = ["claude", "-p", "{prompt}", "--model", "opus",
        "--disallowedTools", "Bash,Edit,NotebookEdit"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
+# tier = "frontier"   # small | standard | frontier; roles can then ask for a tier (ADR-0088)
+# capabilities = ["read-only"]  # must describe the cmd; orch does not check it
 
 [tools.claude-sonnet]
 cmd = ["claude", "-p", "{prompt}", "--model", "sonnet",
        "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Sonnet <noreply@anthropic.com>"
+# tier = "standard"   # small | standard | frontier; roles can then ask for a tier (ADR-0088)
 
 # codex-cli 0.160 or later is required. codex runs without its own
 # sandbox and without approval prompts; its isolation is the ticket's worktree, the scrubbed
@@ -166,6 +177,7 @@ coauthor = "Claude Sonnet <noreply@anthropic.com>"
 [tools.codex]
 cmd = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
 coauthor = "OpenAI Codex <noreply@openai.com>"
+# tier = "frontier"   # small | standard | frontier; roles can then ask for a tier (ADR-0088)
 
 # ---------------------------------------------------------------- repo roles
 # level:     "system" (tickets in the system DB) or "repo" (tickets in a project DB)
@@ -194,6 +206,8 @@ kind = "work"
 description = "ADRs, schemas with examples, architecture docs."
 tool = "claude-opus"
 # tools = ["claude-opus", "codex"]  # alternatives on the same tier, preferred first; exclusive with tool
+# tier = "frontier"  # or: derive the tools from the tier (listed tools come first)
+# needs = []  # capability tokens every matching tool must declare (tool `capabilities`)
 prompt = "architect.md"
 reference = "none"
 notes = "architect"
@@ -319,6 +333,15 @@ prompt = "proposer.md"
 # release_branch = "main"            # used by a "release" step
 # [repos.$repo.pipeline.commands]
 # install = "pipx install --force 'my-tool @ git+file://{repo}@{tag}'"
+
+# Container engine: uncomment to let orch reach a rootless Podman or a remote engine; see docs/extending.md.
+# [containers]
+# engine = "podman"              # "podman" or "docker"
+# compose = ["podman-compose"]   # argument list; ["docker", "compose"] for docker
+# endpoint = ""                  # "", "unix://...", "ssh://user@host", "tcp://host:2376" (docker, with tls_dir); or { secret = "..." }
+# # tls_dir = "/path/certs"      # ca.pem, cert.pem, key.pem; required for tcp://
+# allow_rootful = false          # a rootful local engine is used only with true
+# agent_objects = "remove"       # "report" where the engine is shared with interactive use
 
 [roles.spec-archive]
 level = "repo"

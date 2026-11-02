@@ -47,6 +47,7 @@ from .beads import (
     set_status,
 )
 from .config import (
+    BRANCH_RE,
     GATE_STAGES,
     C,
     Config,
@@ -74,7 +75,7 @@ from .gatebackends import (
 from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
-from .state import OID_RE, IdNumber, tstate
+from .state import OID_RE, IdNumber, q_all, save_state, tstate
 from .util import git, log, make_run_temp, remove_run_temp, run_temp, sh
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
@@ -2673,23 +2674,34 @@ def _why(d: approval.Decision) -> str:
     return f"score {d.score}/{d.threshold}; rules: {rules}"
 
 
+def merge_keys(db: str, tid: str, target: str, s: dict) -> set[str]:
+    """Pool keys a merge of `tid` into `target` owns: the target and, for a change merge, the
+    change's integration branch."""
+    keys = {pool.target_key(db, target)}
+    ce = change_epic(db, tid, s)
+    if ce is not None:
+        keys.add(pool.target_key(db, base_of(db)))
+        keys.add(pool.target_key(db, ce[1].get("integration_branch") or integration_branch(ce[0])))
+    return keys
+
+
 def merge_or_hold(db, i, s):
     tid = i["id"]
+    # Make the state durable before anything shows the unit to the merge queue: a merge job that
+    # starts at once must read the current review_tool, and the caller's later save must adopt
+    # (not overwrite) what that job writes.
+    save_state(s)
     target = ticket_base(db, i, s)
-    decision = None
     # A member of an integration change merges into its branch without approval (ADR-0019).
     if target == base_of(db):
-        held, decision = hold_for_approval(db, i, s)
+        held, _ = hold_for_approval(db, i, s)
         if held:
             return
-    if decision is not None:
-        ok, why, kind = do_merge(db, tid, s, target, decided=decided_tip(s, db, tid))
-    else:
-        ok, why, kind = do_merge(db, tid, s, target)
-    if ok and decision is not None:
-        log(f"{tid}: merged automatically, score {decision.score} < {decision.threshold}")
-    elif not ok:
-        route_merge_failure(db, i, s, why, kind)
+    # No merge here: every merge of a shared branch runs in the merge queue job of its target,
+    # which holds the target key (ADR-0052). Mark the unit ready to merge; approval rules and
+    # decided tips apply there.
+    label_add(db, tid, "ready-to-merge")
+    log(f"{tid}: ready to merge into {target}, queued for the merge queue")
 
 
 def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | None:
@@ -2896,6 +2908,10 @@ def held_change(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
     ct = found[1].get("conflict_ticket")
     if ct and (tid == ct or (s.get("reviews") or {}).get(key(db, tid)) == ct):
         return None  # the resolution ticket and its review pass the hold (ADR-0038)
+    if ct and any(
+        q.get("db") == db and q.get("id") == tid and q.get("blocks") == ct for q in q_all()
+    ):
+        return None  # a question that blocks the resolution ticket must run, or both wait
     return found
 
 
@@ -3524,3 +3540,87 @@ register_feature(
         configured=_gate_scope_configured,
     )
 )
+
+
+@dataclass(frozen=True)
+class PushResult:
+    ok: bool
+    reason: str | None
+
+
+_DEFAULT_PREFIXES = ("feature", "fix", "docs", "chore")
+_NO_PROMPT = {"GIT_TERMINAL_PROMPT": "0"}
+
+
+def _review_branch_allowed(db: str, branch: str, tip: str) -> bool:
+    if not BRANCH_RE.fullmatch(branch) or branch.startswith("-") or not OID_RE.fullmatch(tip):
+        return False
+    refused = {base_of(d) for d in C.repos} | {base_of(db)}
+    release = C.pipelines.get(db, {}).get("release_branch") if C.pipelines.get(db) else None
+    if release:
+        refused.add(release)
+    if branch in refused:
+        return False
+    configured = C.general.get("branch_prefixes", {})
+    prefixes = set(_DEFAULT_PREFIXES) | {p for p in configured.values() if isinstance(p, str) and p}
+    return any(branch.startswith(f"{p}/") and len(branch) > len(p) + 1 for p in prefixes)
+
+
+def push_review_branch(db: str, unit_branch: str, tip: str) -> PushResult:
+    """Push a waiting unit's own branch fast-forward; the only `git push` of orch (ADR-0090)."""
+    from . import reviewreq
+
+    if not _review_branch_allowed(db, unit_branch, tip):
+        log(f"review request: refused branch {unit_branch!r}")
+        return PushResult(False, "branch refused")
+    remote = (reviewreq.settings(db) or {}).get("remote", "origin")
+    base, cwd = base_of(db), ref_dir(db)
+    ls = sh(
+        ["git", "ls-remote", "--heads", remote, f"refs/heads/{base}"],
+        cwd=cwd,
+        check=False,
+        timeout=60,
+        extra_env=_NO_PROMPT,
+    )
+    published = ls.stdout.split()[0] if ls.returncode == 0 and ls.stdout.split() else ""
+    local = git("rev-parse", "-q", "--verify", f"{published}^{{commit}}", cwd=cwd, check=False)
+    if not OID_RE.fullmatch(published) or local.returncode:
+        log(f"review request: remote base unknown for {base}")
+        return PushResult(False, "remote base unknown")
+    mb = git("merge-base", f"refs/heads/{base}", tip, cwd=cwd, check=False)
+    mb_oid = mb.stdout.strip()
+    ok = (
+        mb.returncode == 0
+        and bool(OID_RE.fullmatch(mb_oid))
+        and git("merge-base", "--is-ancestor", mb_oid, published, cwd=cwd, check=False).returncode
+        == 0
+    )
+    if not ok:
+        log("review request: base not published")
+        return PushResult(False, "base not published")
+    r = sh(
+        [
+            "git",
+            "push",
+            "--porcelain",
+            "--no-follow-tags",
+            "--no-verify",
+            remote,
+            f"{tip}:refs/heads/{unit_branch}",
+        ],
+        cwd=cwd,
+        check=False,
+        timeout=120,
+        extra_env=_NO_PROMPT,
+    )
+    flag = ""
+    for line in r.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2 and parts[1].endswith(f":refs/heads/{unit_branch}") and parts[0]:
+            flag = parts[0]
+    if r.returncode == 0 and flag in ("=", " ", "*"):
+        return PushResult(True, None)
+    if flag == "!":
+        log(f"review branch diverged: {unit_branch}")
+        return PushResult(False, "review branch diverged")
+    return PushResult(False, "push failed")
