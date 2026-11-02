@@ -650,6 +650,9 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
 
 
 TEMP_VARS = ("TMPDIR", "TEMP", "TMP")
+# Keep terminal-width-sensitive child output stable regardless of the operator's pane size
+# (beads-orch-lu9q).
+TERM_ENV = {"COLUMNS": "200", "LINES": "50"}
 _live_runs: set[str] = set()
 _live_lock = threading.Lock()
 
