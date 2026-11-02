@@ -20,6 +20,7 @@ from beads_orch import specs as specs_mod  # noqa: E402
 from beads_orch.state import tstate  # noqa: E402
 from tests.conftest import (
     PROC_DEADLINE,
+    _die_with_parent,
     install_blocked_close_refuser,
     path_behind_fakes,
     write_failing_bd,
@@ -919,18 +920,6 @@ def test_higher_replan_limit_allows_two_replans(workspace):
     assert "needs-human" in i["labels"]
     assert "needs human — replan limit reached" in out
     assert out.count("escalated impl-complex → replan") == 2, "exactly two replans before the limit"
-
-
-def _die_with_parent(parent_pid):
-    """preexec_fn body (Linux): SIGKILL this child when the pytest worker parent_pid dies.
-
-    PR_SET_PDEATHSIG is not retroactive: a worker killed before the call has already
-    orphaned this child, so the parent is compared afterwards and the child ends itself."""
-    import ctypes
-
-    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
-    if os.getppid() != parent_pid:
-        os.kill(os.getpid(), signal.SIGKILL)
 
 
 def _start_orch_bg(ws, *args):
