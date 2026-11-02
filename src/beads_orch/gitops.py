@@ -30,6 +30,7 @@ from .beads import (
     change_value_ok,
     dep_add,
     depends_transitively,
+    ensure_ticket,
     flaky_note,
     has_label,
     issue,
@@ -2631,13 +2632,17 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
             )
             log(f"{db}: noted test budget of change {name} on {open_['id']}")
         else:
-            new = bd_create(
+            new = ensure_ticket(
                 db,
+                f"test-debt:{db}:{tid}",
                 f"Pay test debt of change {name}",
                 test_debt_text(db, tid, name, res, budget_s, budget_e2e, data),
                 ["openspec-candidate", TEST_DEBT_LABEL],
-                prio=2,
-                itype="task",
+                2,
+                None,
+                "task",
+                create=bd_create,
+                closed_ok=False,
             )
             log(f"{db}: filed {new} (test budget of change {name} exceeded)")
     except Exception as e:  # noqa: BLE001

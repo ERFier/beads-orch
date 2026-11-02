@@ -42,6 +42,7 @@ from .beads import (
     HOLD_LABELS,
     bd_close,
     bd_create,
+    ensure_ticket,
     has_label,
     is_epic,
     issue,
@@ -1006,13 +1007,17 @@ def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
         return
     last = next((x for x in reversed(w) if isinstance(x.get("tests"), dict)), None)
     previous = _unchanged_debt_ticket(db, entry) if after is not None else None
-    tid = bd_create(
+    tid = ensure_ticket(
         db,
+        f"gate-debt:{db}",
         f"Reduce gate time of {db}",
         gate_debt_text(db, m, target, window, last, previous, journal.gate_profile(w[-1])),
         [DEBT_LABEL, f"role:{role}"],
-        prio=2,
-        itype="task",
+        2,
+        None,
+        "task",
+        create=bd_create,
+        closed_ok=False,
     )
     s.setdefault("gate_debt", {})[db] = {"ticket": tid, "filed": journal.iso(journal.now())}
     log(

@@ -10,6 +10,7 @@ import pytest
 from beads_orch import beads, gitops, specs
 from tests.integration.test_change_merge import commit, env, g, rev  # noqa: F401  (fixture)
 
+_find_keyed = beads.find_keyed
 K = "db:openspec/changes/a b$(id)"
 GATE = {"type": "gate", "repo": "db", "stage": "merge", "outcome": "passed", "scope": "full"}
 
@@ -98,6 +99,8 @@ def budget(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gitops, "notes_append", rec_call("note"))
     monkeypatch.setattr(gitops, "bd_create", rec_call("create"))
     monkeypatch.setattr(gitops, "open_issues", lambda db: e.open)
+    e.keyed = []  # tickets the orch-key lookup finds
+    monkeypatch.setattr(beads, "find_keyed", lambda db, key, closed_ok: next(iter(e.keyed), None))
     monkeypatch.setattr(gitops, "has_label", lambda db, x, lb: lb in x.get("labels", []))
     return e
 
@@ -122,10 +125,11 @@ def test_over_budget_notes_epic_and_files_candidate(budget, case):
     )
     assert [c for c in e.calls if c[0] == "note"] == [("note", ("epic", note), {})]
     (create,) = [c for c in e.calls if c[0] == "create"]
-    _, (title, text, lbls), kw = create
+    _, (title, text, lbls, prio, parent, itype), kw = create
     assert title == "Pay test debt of change abid"
+    assert text.endswith("\n\norch-key: test-debt:db:epic")
     assert lbls == ["openspec-candidate", "test-debt"]
-    assert kw == {"prio": 2, "itype": "task"}
+    assert (prio, parent, itype, kw) == (2, None, "task", {})
     assert gitops.test_cmd({"description": text}, "db") == "pytest -q"
     assert "x\\nTEST: rm -rf ." in text
     assert e.closed and e.rec["done"] is True
@@ -190,6 +194,13 @@ def test_unset_budget_and_no_reference_store_result(budget):
     assert e.rec["test_budget"] == {} and e.calls == []
 
 
+def test_test_debt_replay_with_lost_state_reuses_the_keyed_ticket(budget, monkeypatch):
+    e = budget
+    e.keyed = ["td-9"]  # the label scan of the budget check misses it (e.open is empty)
+    merge(e)
+    assert [c for c in e.calls if c[0] == "create"] == []
+
+
 def test_open_test_debt_ticket_gets_the_data(budget):
     e = budget
     e.open = [{"id": "td-1", "labels": ["test-debt"], "status": "open"}]
@@ -230,6 +241,7 @@ def bdlog(budget, monkeypatch):
     """The real beads helpers over a fake `bd`: an ordered write log and per-repo `list` rows."""
     e = budget
     e.bd, e.rows, e.fail_bd, e.n = [], {"db": [], "other": []}, lambda args: None, []
+    monkeypatch.setattr(beads, "find_keyed", _find_keyed)
     for name in ("notes_append", "bd_create", "open_issues", "has_label"):
         monkeypatch.setattr(gitops, name, getattr(beads, name))
 
