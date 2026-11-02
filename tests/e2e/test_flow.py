@@ -3883,7 +3883,10 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 295 (was 287): beads-orch-x6g9, the merge queue job reads and labels what the review job
     # used to merge inline
     # 296 (was 295): beads-orch-3cs4.5, creating the review child looks it up by key first
-    assert len(names) <= 296, len(names)
+    # 297 (was 296): beads-orch-3cs4.6, orch ask creates its question through beads.ensure_ticket,
+    # whose find_keyed reads `bd list` once per ask (crash-replay idempotency; approved in
+    # beads-orch-3cs4.10/.11/.12)
+    assert len(names) <= 297, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):

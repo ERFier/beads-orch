@@ -821,8 +821,24 @@ def _merge_queues(s) -> list[tuple[str, str, list[dict]]]:
         by_target: dict[str, list[dict]] = {}
         for x in rows:
             by_target.setdefault(ticket_base(db, x, s), []).append(x)
-        queues.extend((db, target, group) for target, group in by_target.items())
+        for target, group in by_target.items():
+            queues.append((db, target, _expedite_first(s, db, group)))
     return queues
+
+
+def _expedite_first(s, db: str, rows: list[dict]) -> list[dict]:
+    """Order a merge queue's rows by expedite rank (as flow.order), keeping the given order."""
+    marks = s.get("expedited")
+    if not isinstance(marks, list) or not marks:
+        return rows
+
+    def rank(x: dict) -> int:
+        ref = specs.spec_ref(x, db)
+        return flow.expedite_rank(
+            flow.Candidate(db, x, "", "", 0, ref.key if ref else None), marks, s
+        )
+
+    return sorted(rows, key=rank)
 
 
 @contextmanager
