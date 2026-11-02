@@ -40,6 +40,7 @@ from . import (
     hooks,
     journal,
     kinds,
+    openspec,
     pipeline,
     progress,
     secrets,
@@ -277,8 +278,23 @@ def cmd_plan(a):
     print(tid)
 
 
+def cmd_spec_context(a):
+    """Print the agent context of a repo: a Spec Kit constitution or an OpenSpec config.yaml."""
+    repo = a.repo or C.system
+    if repo not in C.repos:
+        print(f"spec-context: unknown repo {one_line(repo, 64)!r}", file=sys.stderr)
+        return 2
+    text = speckit.constitution(repo) if a.format == "speckit" else openspec.config_text(repo)
+    print(text, end="")
+    return 0
+
+
 def cmd_spec_constitution(a):
-    print(speckit.constitution(a.repo or C.system), end="")
+    print(
+        "orch: spec-constitution is deprecated, use spec-context --format speckit", file=sys.stderr
+    )
+    a.format = "speckit"
+    return cmd_spec_context(a)
 
 
 def _defer_notification(db, tid, blocked) -> bool:
@@ -3080,6 +3096,21 @@ def build_parser():
     )
     _arg(x, "repos", "--repo", help="repo to write the constitution for (default: the system repo)")
     x.set_defaults(f=cmd_spec_constitution)
+
+    x = sub.add_parser(
+        "spec-context",
+        help="print the agent context of a repo: a Spec Kit constitution or OpenSpec config.yaml",
+    )
+    _arg(x, "repos", "--repo", help="repo to print the context for (default: the system repo)")
+    _arg(
+        x,
+        "none",
+        "--format",
+        required=True,
+        choices=["speckit", "openspec"],
+        help="speckit: the constitution; openspec: the text of openspec/config.yaml",
+    )
+    x.set_defaults(f=cmd_spec_context)
 
     x = sub.add_parser("run", help="dispatch ready tickets to agents")
     x.add_argument("--once", action="store_true", help="run one pass, then stop")

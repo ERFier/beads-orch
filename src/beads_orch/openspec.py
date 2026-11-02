@@ -9,7 +9,7 @@ import re
 from pathlib import Path, PurePosixPath
 from string import Template
 
-from .config import C
+from .config import C, base_of
 
 MARKER = "proposal.md"
 TASK = re.compile(r"^\s*-\s*\[[ xX]\]\s*(?P<id>\d+(?:\.\d+)+)\.?\s+(?P<text>.*)$", re.MULTILINE)
@@ -69,3 +69,23 @@ def prompt_section(ref, folder: Path) -> str:
         LIVING="\n".join(rows) or "- (the change has no delta specs)",
         SCHEMAS_DIR=C.repos[ref.repo].get("schemas_dir") or "(none)",
     )
+
+
+def config_text(db: str) -> str:
+    """The `openspec/config.yaml` text for repo `db`, filled only from orch.toml.
+
+    Values land in the `context: |` block scalar; line breaks become spaces first, so no value
+    can end the block or add a key.
+    """
+    r = C.repos[db]
+    values = {
+        "REPO": db,
+        "ADR_DIR": r.get("adr_dir") or "docs/adr",
+        "SECURITY_DIR": r.get("security_dir") or "docs/security",
+        "SCHEMAS_DIR": r.get("schemas_dir") or "(the repo's schema folder)",
+        "GATE": r.get("test_command") or "(the repo's gate)",
+        "BASE": base_of(db),
+        "SYSTEM_REPO": C.system,
+    }
+    flat = {k: re.sub(r"\r\n|\r|\n", " ", str(v)) for k, v in values.items()}
+    return Template(C.prompt_text("openspec-config.yaml")).safe_substitute(**flat)
