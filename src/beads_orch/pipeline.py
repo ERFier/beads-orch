@@ -1859,9 +1859,6 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
         if bad is not None:
             return _fail(f"release commit changes {bad} outside the changelog")
         branch = rel["branch"]
-        r = git("symbolic-ref", "-q", "HEAD", cwd=path, check=False)
-        if (r.stdout or "").strip() != f"refs/heads/{branch}":
-            return _fail(f"HEAD of the release worktree is not {branch}")
         r = git("rev-parse", "HEAD", cwd=path, check=False)
         before = (r.stdout or "").strip()
         if before not in reuse:
@@ -1886,10 +1883,20 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
             return _fail("git rev-parse HEAD failed after the release commit")
         bad = _diff_violation(db, e["commit"], head, directory, filename)
         if bad is not None:
-            git("update-ref", f"refs/heads/{branch}", e["commit"], head, cwd=path, check=False)
             if bad.startswith("!"):
                 return _fail(bad[1:])
             return _fail(f"release commit changes {bad} outside the changelog")
+        with _branch_lock(db, branch):
+            ok, kind, why = _move_branch(
+                db,
+                branch,
+                head,
+                before,
+                allowed=lambda b: b == branch,
+                msg=f"orch: release {version} commit",
+            )
+        if not ok:
+            return _fail(f"publishing the release commit to {branch} failed ({kind}): {why}")
         rel["commit"] = head
     return None
 
@@ -1999,10 +2006,22 @@ def _merge_base_into_release(
             return _fail("git rev-parse HEAD failed after the merge back")
         bad = _diff_violation(db, old, head, directory, filename)
         if bad is not None:
-            git("update-ref", ref, tip, head, cwd=path, check=False)
             if bad.startswith("!"):
                 return _fail(bad[1:])
             return _fail(f"merge back changes {bad} outside the changelog")
+        if tip is None:
+            return _fail(f"branch {branch} not found")
+        with _branch_lock(db, branch):
+            ok, kind, why = _move_branch(
+                db,
+                branch,
+                head,
+                tip,
+                allowed=lambda b: b == branch,
+                msg=f"orch: release {rel['version']} merge back",
+            )
+        if not ok:
+            return _fail(f"publishing the merge back to {branch} failed ({kind}): {why}")
         rel["back"] = head
     return None
 

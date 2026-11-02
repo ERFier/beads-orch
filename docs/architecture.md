@@ -216,7 +216,7 @@ Notes:
 
 ### Merging without a working copy
 
-orch never runs `git merge` in a checkout it does not own (ADR-0019). `gitops.merge_into(db, branch, target, *, trailers=()) -> (ok, kind, why)` merges `refs/heads/<branch>` into `refs/heads/<target>`; `do_merge` calls it after `ensure_base` and the merge gate, so the target is always an ancestor of the branch:
+orch never runs `git merge` in a checkout it does not own (ADR-0019). `gitops.merge_into(db, branch, target, *, allowed, trailers=()) -> (ok, kind, why)` merges `refs/heads/<branch>` into `refs/heads/<target>`; `do_merge` calls it after `ensure_base` and the merge gate, so the target is always an ancestor of the branch:
 
 1. `old` and `head` are the commits of target and branch (a missing branch is `env`). If `old` is not an ancestor of `head`, the target moved: `conflict`, `target moved: ...`.
 2. `git commit-tree <head>^{tree} -p <old> -p <head> -m "Merge branch '<branch>' into <target>"` builds the merge commit. With `trailers` (only `do_merge` passes them, from `review_trailers`), a second `-m` adds them after one blank line, one per line; a trailer with a control character or line break is dropped and logged `<branch>: dropped a malformed merge trailer`. Its tree is the branch's tree, and it has the same two parents as a `--no-ff` merge. Author and committer come from the repo's git config.
@@ -225,7 +225,7 @@ orch never runs `git merge` in a checkout it does not own (ADR-0019). `gitops.me
    - **One working copy has it checked out** (usually the human's main checkout): with uncommitted tracked changes (`git status --porcelain --untracked-files=no`) nothing is written and the kind is `checkout`. When it is clean, `git merge --ff-only <new>` runs there; a failed fast-forward (for example an untracked file in the way) is `checkout`.
    - **More than one working copy has it checked out** (only possible with `git worktree add --force`): `checkout`.
 
-There is no force update, no `reset` and no `update-ref` without the old value. Only the base branch and an integration branch that orch created and recorded may be moved (`movable`); any other target is a programming error (`ValueError`). Branch names come only from orch's own naming, never from agent output.
+There is no force update, no `reset` and no `update-ref` without the old value. `_move_branch`, the single mover, takes a required `allowed(branch) -> bool` predicate (`merge_into` passes its own on): `movable` for the base branch and an integration branch that orch created and recorded, `release_movable` for a release merge, the integration record for `sync_integration`, or exactly the release branch of one release. Any other target is refused with kind `refused`, before anything is read or written. The release steps never run `update-ref` themselves: the release worktree has a detached HEAD, the release commit and the merge back are built and checked there, and only a validated tip is published by `_move_branch` under the branch lock; a rejected result leaves the branch where it was. Branch names come only from orch's own naming, never from agent output.
 
 **Target moved.** A failed compare-and-swap is not retried inside `merge_into`. `do_merge` goes back to its `ensure_base` step once: it merges the new target into the branch and gates again (gate reuse skips the gate only for an unchanged tree). If the target moves again, the merge waits with kind `moved`. A real conflict in that second base check is the usual `conflict` send-back.
 

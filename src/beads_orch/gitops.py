@@ -3084,7 +3084,9 @@ def release_worktree(
     """The orch-owned linked worktree of the release commit (ADR-0026 D6, step 2).
 
     A linked worktree is needed because the release branch must exist in the repo for
-    `merge_into`. An existing `branch` is reused only when its tip is one of `reuse` (orch's own
+    `merge_into`. HEAD is detached at the branch tip, so the branch is moved only by
+    `_move_branch` (ADR-0019), never by a commit or merge in the worktree.
+    An existing `branch` is reused only when its tip is one of `reuse` (orch's own
     release commit, or `commit` itself when an earlier attempt failed before committing). The
     worktree is removed on every outcome; the branch stays (REQ-153 g).
     """
@@ -3118,9 +3120,15 @@ def release_worktree(
                     f"branch {branch} exists and is not orch's release commit; "
                     "delete it or skip release"
                 )
-            r = git("worktree", "add", str(path), branch, cwd=rp, check=False)
+            if others := checkouts_of(db, branch):
+                raise RuntimeError(
+                    f"git worktree add failed: {branch} is checked out in {others[0]}"
+                )
+            r = git("worktree", "add", "--detach", str(path), branch, cwd=rp, check=False)
         else:
-            r = git("worktree", "add", "-b", branch, str(path), commit, cwd=rp, check=False)
+            r = git("branch", branch, commit, cwd=rp, check=False)
+            if r.returncode == 0:
+                r = git("worktree", "add", "--detach", str(path), branch, cwd=rp, check=False)
         if r.returncode:
             raise RuntimeError(f"git worktree add failed: {(r.stderr or '').strip()[-300:]}")
         yield path
