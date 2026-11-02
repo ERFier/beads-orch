@@ -450,11 +450,12 @@ def test_req153_g_worktree_removed_after_pass_and_fail(env):
 
 @pytest.mark.req("REQ-153")
 def test_req153_g_worktree_removed_after_failing_gate_and_retry_reuses_branch(env):
-    env.repos["sys"]["test_command"] = "echo boom; exit 4"
+    cmd = "echo boom; head -c 500 /dev/zero | tr '\\0' x; echo; echo diag-$((2+3)); exit 4"
+    env.repos["sys"]["test_command"] = cmd
     s = start(env)
     e = tick(s)
-    held(e, "release gate failed (exit 4)")
-    assert "boom" in env.created[0][1] and not worktrees(env)
+    held(e, f"Acceptance gate failed ({cmd})")
+    assert "diag-5" in env.created[0][1] and not worktrees(env)
     assert git(env.repo, "worktree", "list").count("\n") == 0
     assert env.gates[0]["outcome"] == "failed" and env.gates[0]["stage"] == "release"
     env.repos["sys"]["test_command"] = "true"
@@ -470,7 +471,7 @@ def test_gate_setup_failure_and_timeout_and_towncrier_failure(env):
     held(run(env), "towncrier exited 7")
     env.repos["sys"]["gate_setup"] = "sleep 5"  # the gate runs setup first
     env.general["timeout_s"] = 1
-    held(run(env), "release gate timed out after 1 s")
+    held(run(env), "Acceptance gate timed out (")
     assert env.gates[-1]["outcome"] == "timeout" and not worktrees(env)
 
 
