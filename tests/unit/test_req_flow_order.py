@@ -325,3 +325,10 @@ def test_req301_skipped_reasons(order_loop, monkeypatch, case, expected):
     )
     assert cands == []
     assert skipped == [expected]  # the row without a role of this level appends nothing
+
+
+def test_answer_ticket_goes_ahead_of_older_new_work_and_past_the_wip_hold():
+    rows = [cand("t1", 0), cand("t2", 1), cand("q1", 2, "answer")]
+    hold = Mock(return_value=True)
+    assert [c.issue["id"] for c in order(rows, {}, [], [], hold)] == ["q1"]
+    assert [c.issue["id"] for c in order(rows, {}, [], [], NO_HOLD)] == ["q1", "t1", "t2"]
