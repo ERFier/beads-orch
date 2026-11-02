@@ -16,6 +16,7 @@ commonly tuned are shown below.
 | `security_review_role` | `"security-review"` | Role used for security reviews |
 | `max_replans` | `1` | Completed replans allowed per ticket before the next replan escalation goes to `needs-human` instead of spawning another replan |
 | `max_sendbacks` | `3` | Send-backs allowed per ticket (merge conflict, failed merge gate, base conflict after a run or before a review); the next send-back goes to `needs-human` instead |
+| `question_wait_minutes` | `60` | Minutes after which an open question for an answer agent (`opus`, `system`) is logged once as waiting; `0` switches it off |
 | `wip_limit` | `2` | New work (stage 4 of the dispatch order) waits while more tickets than this carry `awaiting-review` or `ready-to-merge`; `0` switches the limit off |
 | `journal` | `true` | Append each agent run and gate to `<data_dir>/runs.jsonl`; `false` switches writing off, console lines stay |
 | `gate_shell` | `["bash", "-lc"]` | Argument list that runs the acceptance gate; the gate script is appended as the last argument |

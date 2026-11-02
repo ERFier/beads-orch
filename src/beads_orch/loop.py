@@ -57,6 +57,7 @@ from .beads import (
 )
 from .beads import bd as run_bd
 from .config import (
+    AGENT_ANSWERERS,
     C,
     ConfigError,
     all_dbs,
@@ -302,7 +303,9 @@ def _full(db, r):
 
 
 def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
-    notify_deferred(q_all())
+    questions = q_all()
+    notify_deferred(questions)
+    log_slow_questions(questions)
     if ready_by_db is None:
         ready_by_db = read_ready()
     for db, rows in ready_by_db.items():
@@ -318,6 +321,32 @@ def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
                     subject=key(db, r["id"]),
                 )
                 s["notified"].append(key(db, r["id"]))
+
+
+_SLOW_QUESTIONS: set[str] = set()
+
+
+def log_slow_questions(questions: list[dict], now: float | None = None) -> None:
+    """Log once per (db, question id) when an agent-answered question waits too long."""
+    limit = (getattr(C, "general", None) or {}).get("question_wait_minutes", 60)
+    if not limit:
+        return
+    now = time.time() if now is None else now
+    for q in questions:
+        qid = str(q.get("id"))
+        k = key(str(q.get("db")), qid)
+        if q.get("answer") or q.get("answerer") not in AGENT_ANSWERERS or k in _SLOW_QUESTIONS:
+            continue
+        try:
+            asked = time.mktime(time.strptime(str(q.get("asked_at")), "%Y-%m-%d %H:%M"))
+        except (ValueError, OverflowError):
+            continue
+        if now - asked >= limit * 60:
+            _SLOW_QUESTIONS.add(k)
+            log(
+                f"question {safe(qid, 80)} for {safe(q.get('answerer'), 20)} has waited "
+                f"{int((now - asked) // 60)} min for {safe(q.get('blocks'), 80)}"
+            )
 
 
 _HELD: dict[tuple[str, str], tuple[str, ...]] = {}
