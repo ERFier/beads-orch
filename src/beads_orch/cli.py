@@ -284,7 +284,7 @@ def _defer_notification(db, tid, blocked) -> bool:
         return False
     try:
         st = load_state()["tickets"].get(key(db, tid))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         st = None
     return questions_since_replan(db, tid, st) + 1 >= QUESTION_ROUTE_AT
 
