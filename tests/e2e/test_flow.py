@@ -18,7 +18,12 @@ import pytest
 
 from beads_orch import specs as specs_mod  # noqa: E402
 from beads_orch.state import tstate  # noqa: E402
-from tests.conftest import PROC_DEADLINE, path_behind_fakes, write_failing_bd
+from tests.conftest import (
+    PROC_DEADLINE,
+    install_blocked_close_refuser,
+    path_behind_fakes,
+    write_failing_bd,
+)
 from tests.integration import test_req_agent_env as agent_env_test
 
 # ------------------------------------------------------------------ replans counter unit tests
@@ -343,6 +348,39 @@ def test_approve_with_open_child_holds_then_merges_after_close(workspace):
     out = ws.approve_and_run(tid)
     assert "merged" in out.lower()
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+def test_merge_closes_ticket_despite_blocker_added_during_its_run(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    tid, child = _ready_ticket_with_open_child(ws)
+    ws.bd("csaf-toolkit", "close", child)
+    # the refusing wrapper stands in for a blocker the supervisor adds while the merge runs
+    blocker = ws.bd(
+        "csaf-toolkit", "create", "Blocker added during the merge", "-t", "task", "-d", "x"
+    )["id"]
+    bdlog = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(bdlog))
+    install_blocked_close_refuser(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_BD_REFUSE_BLOCKED_CLOSE", tid)
+    monkeypatch.setenv("FAKE_BD_BLOCKER", blocker)
+    toolkit = ws.root / "csaf-toolkit"
+    head = _head(toolkit)
+
+    out = ws.approve_and_run(tid)
+
+    assert _head(toolkit) != head
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "closed"
+    assert i["close_reason"] == "Merged into develop"
+    assert "needs-human" not in i["labels"]
+    assert "closing merged ticket despite open blockers: " in out and blocker in out
+    rows = [json.loads(ln)["argv"] for ln in bdlog.read_text().splitlines()]
+    closes = [a for a in rows if a[:2] == ["close", tid] and "Merged into develop" in a]
+    assert [("--force" in a) for a in closes] == [False, True]
+    for x in ws.issues("csaf-toolkit").values():
+        if "review" in x["labels"]:
+            assert "needs-human" not in x["labels"]
+    assert "dispatcher error" not in out
 
 
 def test_loop_merge_with_open_child_holds_when_auto_merge_enabled(workspace):

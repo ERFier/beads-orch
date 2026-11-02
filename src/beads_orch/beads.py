@@ -309,7 +309,25 @@ def label_rm(db, tid, lb):
 
 def bd_close(db, tid, reason):
     _held.discard((db, tid))  # a closed ticket is no longer claimed; no extra bd write
-    bd(db, "close", tid, "--reason", reason)
+    if not reason.startswith(("Merged into ", "Change merged into ")):
+        bd(db, "close", tid, "--reason", reason)
+        return
+    # The work is merged: a blocker added meanwhile must not leave the ticket open.
+    with _db_lock(db):
+        r = sh(
+            ["bd", "close", tid, "--reason", reason],
+            cwd=repo_path(db),
+            check=False,
+            extra_env=bd_env(db),
+        )
+    if r.returncode == 0:
+        return
+    err = (r.stderr or "") + (r.stdout or "")
+    if "blocked" not in err:
+        bd(db, "close", tid, "--reason", reason)  # raises the usual error
+        return
+    log(f"{tid}: closing merged ticket despite open blockers: {one_line(err, 200)}")
+    bd(db, "close", tid, "--reason", reason, "--force")
 
 
 def dep_add(db, blocked, blocker, dep_type=None) -> bool:
