@@ -450,3 +450,111 @@ def test_req154_i_with_one_job_the_flow_is_unchanged(workspace, monkeypatch, tmp
     assert len(_execs(tmp_path)) == 1 and WAIT not in out
     assert out.index(RESTART) < out.index(f"{tid} (csaf-toolkit): starting")
     assert "pipeline csaf-toolkit: other done" in out
+
+
+def _sleeper_in(ws, repo, title, seconds, prio):
+    return ws.bd(
+        repo,
+        "create",
+        title,
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        f"TEST: true\nFAKE_SLEEP: {seconds}",
+        "-p",
+        str(prio),
+    )["id"]
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_i_the_hold_covers_agent_runs_of_every_repo(workspace, monkeypatch, tmp_path):
+    """A ticket of repo B running keeps the command of repo A's pipeline waiting."""
+    marks = tmp_path / "marks.log"
+    _env(monkeypatch, tmp_path, INT_AFTER="7")
+    _machine(tmp_path, monkeypatch, 3)
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(ws, ["delay", "command:install"], plugin=DELAY_PLUGIN, install=f"echo c >> {marks}")
+    _finish_change(ws)
+    other = _sleeper_in(ws, "csaf-pipeline", "Other repo", 4, 1)
+    _sleeper(ws, "Same repo", 1.5, 2)  # its end ticks the pipeline past `delay`
+
+    out = _orch(ws, "run")
+
+    wait, command = _line(out, WAIT), _line(out, "command:install exited 0")
+    assert _line(out, f"{other} (csaf-pipeline): starting") < wait < command
+    assert _line(out, f"{other}: attempt gate passed") < command
+    assert marks.read_text(encoding="utf-8") == "c\n"
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_i_a_command_without_an_installation_change_lets_agents_start_again(
+    workspace, monkeypatch, tmp_path
+):
+    _env(monkeypatch, tmp_path, INT_AFTER="9")
+    _machine(tmp_path, monkeypatch, 3)
+    ws = workspace(plugin_files=["plugins/p.py"])
+    toml = ws.sys / "orch.toml"
+    toml.write_text(  # Quick merges by itself, which frees Late
+        toml.read_text(encoding="utf-8").replace(
+            "require_approval = true\n", "require_approval = false\n", 1
+        ),
+        encoding="utf-8",
+    )
+    _setup(ws, ["delay", "command:install", "human:check"], plugin=DELAY_PLUGIN)
+    _finish_change(ws)
+    slow = _sleeper(ws, "Slow", 4, 1)
+    quick = _sleeper(ws, "Quick", 1.5, 2)  # its end ticks the pipeline to the command step
+    late = _sleeper(ws, "Late", 0, 3)
+    ws.bd(REPO, "dep", "add", late, quick)  # ready only when Quick is merged, after the hold
+
+    out = _orch(ws, "run")
+
+    command = _line(out, "command:install exited 0")
+    assert _line(out, f"{slow}: attempt gate passed") < command
+    assert _line(out, f"{late} (csaf-toolkit): starting") > command  # held until the step ended
+    assert "needs-human" not in ws.issues(REPO)[late]["labels"]
+    assert ws.issues(REPO)[late]["status"] != "open"
+    assert out.count(WAIT) == 1  # (8) once per wait, not once per tick
+
+
+@pytest.mark.req("REQ-154")
+def test_req154_i_the_summary_job_starts_only_after_the_command_step(
+    workspace, monkeypatch, tmp_path
+):
+    _env(monkeypatch, tmp_path, INT_AFTER="8")
+    _machine(tmp_path, monkeypatch, 5)
+    ws = workspace(plugin_files=["plugins/p.py"])
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8").replace(
+        "require_approval = true\n", 'require_approval = "policy"\n', 1
+    )
+    summary = (
+        '\n[roles.summary]\nlevel = "repo"\nkind = "summary"\ntool = "fake"\n'
+        'prompt = "summary.md"\n'
+    )
+    toml.write_text(text + summary, encoding="utf-8")
+    _setup(ws, ["delay", "command:install"], plugin=DELAY_PLUGIN)
+    _finish_change(ws)
+    slow = _sleeper(ws, "Slow", 4, 1)
+    sensitive = ws.bd(
+        REPO,
+        "create",
+        "Sensitive",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple,security-sensitive",
+        "-d",
+        "TEST: true\nFAKE_SLEEP: 2.5",
+        "-p",
+        "2",
+    )["id"]
+    _sleeper(ws, "Quick", 1.5, 3)  # its end ticks the pipeline to the command step
+
+    out = _orch(ws, "run")
+
+    command = _line(out, "command:install exited 0")
+    assert _line(out, f"{slow}: attempt gate passed") < command
+    assert _line(out, f"{sensitive}: summary done") > command  # the hold kept the summary back
