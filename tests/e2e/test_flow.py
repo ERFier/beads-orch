@@ -3882,7 +3882,9 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
     # 295 (was 287): beads-orch-x6g9, the merge queue job reads and labels what the review job
     # used to merge inline
-    assert len(names) <= 295, len(names)
+    # 296 (was 295): beads-orch-3cs4.6, orch ask creates its question through
+    # beads.ensure_ticket, whose find_keyed reads `bd list` once per ask (crash-replay idempotency)
+    assert len(names) <= 296, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
