@@ -664,6 +664,15 @@ def _change_ticket(db: str, ref: Ref, given: str | None) -> str:
     ):
         return given
     name = PurePosixPath(ref.path).name
+    for i in all_issues(db):  # an unrecorded epic left by a crash before the state write
+        if (
+            i.get("title") == f"Change {name}"
+            and (i.get("issue_type") or i.get("type")) == "epic"
+            and i.get("status") != "closed"
+            and (not change_value_ok(name) or f"change:{name}" in (i.get("labels") or []))
+        ):
+            log(f"{ref.key}: adopting existing change ticket {i['id']}")
+            return str(i["id"])
     return bd_create(
         db,
         f"Change {name}",
@@ -712,10 +721,24 @@ def plan_change(
     lead = intro + "\n\n" if intro else ""
     body = f"{lead}{verb} the {fmt} folder {title}.\n\nSpec: {ref.path}"
     ptitle = f"{verb}: {title[:64]}"
-    if entry.get("change_ticket"):
-        tid, _ = create_child(
-            db, ptitle, body, lbls, 1, parent or entry["change_ticket"], "task", None
+    under = parent or entry.get("change_ticket")
+    tid = None
+    if under:
+        tid = next(  # an unrecorded open planning ticket left by a crash before the state write
+            (
+                str(i["id"])
+                for i in all_issues(db)
+                if str(i.get("id", "")).startswith(under + ".")
+                and i.get("title") == ptitle
+                and i.get("status") != "closed"
+                and f"role:{role}" in (i.get("labels") or [])
+            ),
+            None,
         )
+    if tid:
+        log(f"{ref.key}: adopting existing planning ticket {tid}")
+    elif entry.get("change_ticket"):
+        tid, _ = create_child(db, ptitle, body, lbls, 1, under, "task", None)
     else:
         tid = bd_create(db, ptitle, body, lbls, 1, parent)
     entry["open_plan"] = tid
