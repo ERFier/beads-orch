@@ -365,7 +365,7 @@ The `release` step is opt-in and for towncrier projects. Its progress is kept in
   3. the previous version: the highest `vX.Y.Z` of `git tag --merged refs/heads/<base> --list "v*"` whose name fullmatches `v(\d+)\.(\d+)\.(\d+)`, compared as integer tuples. Pre-release tags (`v0.8.0b1`) do not count. None → `fail`: `no release tag vX.Y.Z reachable from <base>; create the first tag by hand or set version_command`;
   4. the bump, word for word: **a fragment of type `added`, `changed` or `removed` raises the minor version and resets the patch (`0.16.3` → `0.17.0`, `1.4.2` → `1.5.0`); otherwise the patch version is raised (`0.16.3` → `0.16.4`). orch never raises the major version by itself; a major release needs `version_command`.**
 - **The tag** is `v<version>`. If `refs/tags/v<version>` exists (`git rev-parse -q --verify`), → `fail`: `tag v<version> exists; the existing tag is unchanged`. Nothing has been created yet.
-- **The release branch** must be contained in the base: `git merge-base --is-ancestor refs/heads/<release_branch> refs/heads/<base>`. Otherwise → `fail`: `<release_branch> has commits that <base> lacks; merge <release_branch> into <base> first`. A missing `release_branch` fails with `branch <release_branch> not found`.
+- **The release branch** must be contained in the run's commit `entry.commit` (amended by ADR-0102, which replaced the check against the base tip): `git merge-base --is-ancestor refs/heads/<release_branch> <entry.commit>`. Otherwise → `fail`: `<release_branch> has commits that <base> lacks; merge <release_branch> into <base> first`. A missing `release_branch` fails with `branch <release_branch> not found`.
 - Records `release = {"version", "branch": "<chore prefix>/release-<version>", …}`. `<chore prefix>` is `[general.branch_prefixes] chore`, default `chore`.
 
 **Step 2. Release commit**, in an orch-owned linked worktree at `C.wt_root / db / ("_release-" + version)` (`gitops.release_worktree`). A linked worktree is needed here, because the release branch must exist in the repo for `merge_into`:
@@ -386,7 +386,7 @@ The `release` step is opt-in and for towncrier projects. Its progress is kept in
 
 **What may be left behind:** a release branch `chore/release-<v>` (kept, like ticket branches); on a failure before step 3 nothing else; after step 3 a release branch merge and, after step 4, a tag, both intended. Nothing is ever pushed: orch runs no `git push` anywhere, and the tests assert that.
 
-**The approval rules.** The merge into the base in step 5 needs no `orch approve`: it brings only the release commit (the changelog), because step 1 checked that the release branch is contained in the base. The human approved the change itself. The AGENTS.md non-negotiable is narrowed to say exactly this (below).
+**The approval rules.** The merge into the base in step 5 needs no `orch approve`: it brings only the release commit (the changelog), because step 1 checked that the release branch is contained in the run's commit (ADR-0102). The human approved the change itself. The AGENTS.md non-negotiable is narrowed to say exactly this (below).
 
 **AGENTS.md** (the non-negotiable on branch moves, new text):
 
