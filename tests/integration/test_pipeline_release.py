@@ -272,6 +272,23 @@ def test_release_branch_must_be_contained_in_the_base(env):
     assert rev(env, "main") == main0 and env.moves == []
 
 
+@pytest.mark.req("REQ-153")
+def test_release_branch_must_be_contained_in_the_run_commit(env):
+    # main is merged into develop after the change merge: the base tip contains main, the run's
+    # commit does not, and the release commit is built on the run's commit
+    git(env.repo, "checkout", "-q", "main")
+    commit(env.repo, {"extra.txt": "x\n"}, "only on main")
+    git(env.repo, "checkout", "-q", "develop")
+    git(env.repo, "merge", "-q", "--no-edit", "main")
+    git(env.repo, "checkout", "-q", "--detach")
+    git(env.repo, "merge-base", "--is-ancestor", "main", "develop")  # the base tip has main
+    main0 = rev(env, "main")
+    e = run(env)
+    held(e, "main has commits that develop lacks; merge main into develop first")
+    assert env.gates == [] and env.moves == []  # the hold comes before the release gate
+    assert rev(env, "main") == main0 and not worktrees(env)
+
+
 def test_missing_release_branch(env):
     git(env.repo, "branch", "-m", "main", "trunk")
     git(env.repo, "tag", "-d", "v0.16.0")
