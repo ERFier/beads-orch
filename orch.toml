@@ -54,8 +54,11 @@ test_command     = 'ruff check . && ruff format --check . && mypy && python -m p
 # modules affected by the change (ORCH_GATE_CHANGED); the change merge into develop and the
 # release run test_command.
 integration_test_command = 'ruff check . && ruff format --check . && mypy && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" -m "not serial" --orch-affected --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/serial.xml"'
-# File a gate-debt ticket (role test) when the median full merge gate exceeds 5 minutes.
-gate_target_s    = 300
+# File a gate-debt ticket (role test) when the median full merge gate exceeds the target.
+# 300 -> 3600 on 2026-11-03 (user decision): per-ticket trims could not reach 300 s (four tickets
+# saved ~30 s summed while the suite grew 44 %); a hand-run e2e->integration demotion pass replaces
+# them. Put back to 300 when that pass ends (supervisor handover).
+gate_target_s    = 3600
 # Test budget per change (ADR-0029): file a test-debt candidate when a change adds more than
 # 30 s to the full merge gate or more than 5 tests in tests/e2e.
 test_budget_s    = 30
