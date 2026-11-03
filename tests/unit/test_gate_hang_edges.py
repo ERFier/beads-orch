@@ -121,11 +121,14 @@ def test_req539_failed_first_scan_turns_the_check_off():
 
 
 @pytest.mark.req("REQ-539")
-def test_req539_a_later_failed_scan_keeps_the_check_on():
-    world = World(lambda t: {1: 0.0} if t % 7 else None)
-    watch = make(world)
-    hung = drive(world, watch, 400)
-    assert hung is not None
+@pytest.mark.xfail(
+    strict=True, reason="beads-orch-zqbj: only a failed first scan turns the check off"
+)
+def test_req539_a_later_failed_scan_turns_the_check_off():
+    # ADR-0108 D7: after one good scan, a failed scan disables the check for the run
+    world = World(lambda t: {1: 0.0} if t != 10 else None)
+    hung = drive(world, make(world, idle=60), 400)
+    assert hung is None
 
 
 @pytest.mark.req("REQ-539")
@@ -147,20 +150,35 @@ def test_req539_pid_reuse_is_never_negative_growth():
     strict=True, reason="beads-orch-drx4: a reused pid's first CPU reading is dropped, not new"
 )
 def test_req539_pid_reuse_counts_as_new():
-    # the old process had 50 s; a new process with the same pid shows 30 s at once and then
-    # stays put: its 30 s are new CPU use, so the window with them is not quiet
-    world = World(lambda t: {1: 50.0} if t < 100 else {1: 30.0})
-    hung = drive(world, make(world, idle=60), 130)  # 30 s after the swap < the 60 s window
+    # the old process had 50 s; at t=40 a new process with the same pid shows 30 s and then
+    # stays put: its 30 s are new CPU use, so every 60 s window up to t=100 is not quiet
+    seen = {"after_swap": 0}
+
+    def cpu(t):
+        if t >= 40:
+            seen["after_swap"] += 1
+        return {1: 50.0} if t < 40 else {1: 30.0}
+
+    world = World(cpu)
+    hung = drive(world, make(world, idle=60), 90)
+    assert seen["after_swap"] > 0
     assert hung is None
 
 
 @pytest.mark.req("REQ-539")
 @pytest.mark.parametrize(("rate", "hung"), [(0.0099, True), (0.0101, False), (0.0, True)])
 def test_req539_the_one_percent_threshold(rate, hung):
-    # just below and just above 1 % of one CPU; exact equality is float noise, not a rule
+    # just below and just above 1 % of one CPU
     world = World(lambda t: {1: t * rate})
     got = drive(world, make(world, idle=60), 300)
     assert (got is not None) is hung
+
+
+@pytest.mark.req("REQ-539")
+def test_req539_exactly_one_percent_is_busy():
+    # exactly 1.0 CPU s in every 100 s window (a step each 100 s): not below the threshold
+    world = World(lambda t: {1: float(t // 100)})
+    assert drive(world, make(world, idle=100), 1000) is None
 
 
 @pytest.mark.req("REQ-539")
