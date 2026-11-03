@@ -122,3 +122,85 @@ def test_req517_no_run_yet(workspace):
     (row,) = json.loads(ws.orch("release", "--json"))["repos"]
     assert row["run"] is None and row["step"] is None and row["state"] is None
     assert row["pending"] is None and row["last"] is None and row["hold"] is None
+
+
+def _bd_log(ws, monkeypatch, tmp_path):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    return log
+
+
+def _calls(log):
+    if not log.exists():
+        return []
+    return [json.loads(x)["argv"] for x in log.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.mark.parametrize(
+    "tid", ["x;touch pwned", "$(touch pwned)", "a/../b", "..", "app 7", "`id`"]
+)
+@pytest.mark.req("REQ-514")
+def test_req514_bad_id_reaches_no_bd_call(workspace, monkeypatch, tmp_path, tid):
+    ws = _setup(workspace)
+    log = _bd_log(ws, monkeypatch, tmp_path)
+    out = ws.orch("release", "after", tid, check=False)
+    assert "invalid ticket id" in out
+    assert _calls(log) == []
+    assert not (ws.sys / "pwned").exists() and not (tmp_path / "pwned").exists()
+    assert not _file(ws).exists() or not _state(ws).get("release_requests")
+
+
+@pytest.mark.req("REQ-516")
+def test_req516_unknown_skip_step_writes_nothing(workspace):
+    ws = _setup(workspace)
+    ws.orch("release", "start", "--repo", REPO)
+    ws.orch("run", "--once")
+    before = _file(ws).read_bytes()
+    out = ws.orch("release", "skip", "no-such-step", "--repo", REPO, check=False)
+    assert "is at human:approve, not no-such-step" in out
+    assert _file(ws).read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "argv", [("start",), ("pause",), ("resume",), ("skip", "human:approve"), ("after", "TID")]
+)
+@pytest.mark.req("REQ-516")
+def test_req516_agent_run_refused_and_writes_nothing(workspace, monkeypatch, tmp_path, argv):
+    ws = _setup(workspace)
+    tid = _ticket(ws)
+    _put(ws, release_pipeline={})
+    before = _file(ws).read_bytes()
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
+    log = _bd_log(ws, monkeypatch, tmp_path)
+    r = ws.orch("release", *[tid if x == "TID" else x for x in argv], check=False)
+    assert "dispatcher commands are not available inside an agent run" in r
+    assert _file(ws).read_bytes() == before
+    assert _meta(ws, tid) == {}
+    assert _calls(log) == []
+
+
+@pytest.mark.req("REQ-517")
+def test_req517_json_names_ids_but_no_ticket_text(workspace):
+    ws = _setup(workspace)
+    marker = "SECRET-TITLE-TEXT-9f3"
+    tid = ws.bd(REPO, "create", marker, "-t", "task", "-d", f"{marker} body", "-p", "2")["id"]
+    ws.orch("release", "after", tid)
+    _put(
+        ws,
+        release_triggers={
+            f"{REPO}:{tid}": {
+                "db": REPO,
+                "source": tid,
+                "after": None,
+                "at": "2026-11-03T10:00:00Z",
+            }
+        },
+    )
+    ws.orch("run", "--once")
+    raw = ws.orch("release", "--json")
+    (row,) = json.loads(raw)["repos"]
+    assert row["by"] == [tid] or (row["pending"] or {}).get("by") == [tid]
+    assert marker not in raw and marker not in ws.orch("release")
+    allowed = {"db", "run", "by", "step", "state", "since", "paused", "hold", "pending", "last",
+               "requests"}  # fmt: skip
+    assert set(row) == allowed

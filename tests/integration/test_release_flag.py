@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 from datetime import UTC, datetime
 from pathlib import Path
@@ -182,6 +183,77 @@ def test_req515_repo_without_release_table_drops_the_trigger(env, monkeypatch):
     assert "release app: flag of app-7 ignored: no release pipeline" in env.logs
 
 
+MARK = "FLAG-MARK-7c1e"
+
+
+def _recorded_argv(monkeypatch):
+    calls: list[list[str]] = []
+    real = subprocess.run
+
+    def spy(cmd, *a, **k):
+        calls.append([str(x) for x in cmd] if isinstance(cmd, (list, tuple)) else [str(cmd)])
+        return real(cmd, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", spy)
+    return calls
+
+
+@pytest.mark.req("REQ-515")
+@pytest.mark.parametrize(
+    "meta",
+    [
+        json.dumps({"release_after_merge": "true"}) + "x",  # a JSON string that does not parse
+        "not json",
+        '["release_after_merge", "true"]',
+        ["release_after_merge", "true"],
+        None,
+        42,
+        {"release_after_merge": " true"},
+        {"release_after_merge": "TRUE"},
+        {"release_after_merge": "true "},
+        {"release_after_merge": "true\n"},
+        {"release_after_merge": True},
+        {"release_after_merge": 1},
+        {"release_after_merge": ["true"]},
+        {"release_after_merge": {"v": "true"}},
+        {"release_after_merge": "true" + "e" * 100_000},
+        {"release_after_merge": "x" * 1_000_000},
+        {"RELEASE_AFTER_MERGE": "true"},
+        {"release_after_merge ": "true"},
+    ],
+)
+def test_req515_odd_flag_values_write_no_trigger(env, monkeypatch, meta):
+    env.meta = meta
+    calls = _recorded_argv(monkeypatch)
+    ticket_branch(env, "app-7", "develop")
+    assert gitops.do_merge("app", "app-7", env.s)[0] is True
+    assert not env.s.get("release_triggers")
+    assert not any("release_after_merge" in x or "true" == x for c in calls for x in c)
+
+
+@pytest.mark.req("REQ-515")
+@pytest.mark.parametrize("wrap", [False, True])
+def test_req515_exact_true_triggers_also_as_a_json_string(env, monkeypatch, wrap):
+    env.meta = json.dumps(FLAG) if wrap else dict(FLAG)
+    calls = _recorded_argv(monkeypatch)
+    ticket_branch(env, "app-7", "develop")
+    assert gitops.do_merge("app", "app-7", env.s)[0] is True
+    assert list(env.s["release_triggers"]) == ["app:app-7"]
+    assert not any("release_after_merge" in x for c in calls for x in c)
+
+
+@pytest.mark.req("REQ-515")
+def test_req515_flag_value_never_reaches_a_command_line(env, monkeypatch):
+    env.meta = {"release_after_merge": "true", "other": f"--{MARK}", "note": f"$(touch {MARK})"}
+    calls = _recorded_argv(monkeypatch)
+    ticket_branch(env, "app-7", "develop")
+    assert gitops.do_merge("app", "app-7", env.s)[0] is True
+    release_tick(env)
+    assert env.calls == ["release"]
+    assert not any(MARK in x for c in calls for x in c)
+    assert MARK not in json.dumps(env.s) and not any(MARK in x for x in env.logs)
+
+
 def reopen_branch(e, tid: str) -> None:
     """A new branch of the ticket with one new commit, as after a reopen."""
     branch = f"feature/{tid}"
@@ -191,6 +263,42 @@ def reopen_branch(e, tid: str) -> None:
     commit(wt, f"{tid}-again.py")
     g(e.repo, "worktree", "remove", "--force", str(wt))
     gitops.tstate(e.s, "app", tid)["branch"] = branch
+
+
+@pytest.mark.req("REQ-515")
+def test_req515_reopened_and_merged_again_keeps_one_trigger(env):
+    env.meta.update(FLAG)
+    ticket_branch(env, "app-7", "develop")
+    assert gitops.do_merge("app", "app-7", env.s)[0] is True
+    (first,) = env.s["release_triggers"].items()
+    # reopened (the branch is recreated with a new commit) and merged again before any tick
+    reopen_branch(env, "app-7")
+    assert gitops.do_merge("app", "app-7", env.s)[0] is True
+    assert list(env.s["release_triggers"].items()) == [first]
+    e = release_tick(env)
+    assert e["by"] == ["app-7"] and env.calls == ["release"]
+
+
+@pytest.mark.req("REQ-515")
+def test_req515_merged_while_the_release_is_held_leaves_one_pending_request(env):
+    env.meta.update(FLAG)
+    env.s["release_pipeline"] = {
+        "app": {
+            "v": 1, "run": "3f2a9c0d1e4b", "by": ["orch release start"],
+            "started": "2026-11-03T10:00:00+00:00", "since": "2026-11-03T10:05:00+00:00",
+            "steps": ["rel-a"], "index": 0, "state": "held",
+            "hold": {"ticket": None, "step": "rel-a", "index": 0,
+                     "since": "2026-11-03T10:05:00+00:00", "reason": "install failed"},
+        }
+    }  # fmt: skip
+    ticket_branch(env, "app-7", "develop")
+    assert gitops.do_merge("app", "app-7", env.s)[0] is True
+    e = release_tick(env)
+    assert e["state"] == "held" and e["pending"]["by"] == ["app-7"]
+    assert env.s["release_triggers"] == {} and env.calls == []
+    # a second tick under the hold neither doubles nor loses the request
+    e = release_tick(env)
+    assert e["pending"]["by"] == ["app-7"] and env.calls == []
 
 
 @pytest.mark.req("REQ-515")
