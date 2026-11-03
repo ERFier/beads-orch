@@ -1205,3 +1205,16 @@ register_feature(
     ),
     module=__name__,
 )
+
+
+register_feature(
+    Feature(
+        "state-in-beads",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/state-in-beads.md",
+        summary="orch keeps shared ticket state in Beads, with a local copy in state.json",
+        default_on=True,
+    ),
+    module=__name__,
+)
