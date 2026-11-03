@@ -136,9 +136,49 @@ RESTART = _Restart("done", "restart")
 
 
 @dataclass(frozen=True)
+class Kind:
+    """One pipeline kind (ADR-0103 Decision 1): the names its state, requests and logs use."""
+
+    name: str
+    section: str  # state section of the entries
+    requests: str  # state section of the requests
+    prefix: str  # log prefix: "<prefix> <db>"
+    hold_title: str  # "{db}" and "{step}" are filled in
+    journal_type: str
+
+    def tables(self) -> dict:
+        """The validated config tables of this kind, by repo."""
+        if self.name == "change":
+            return C.pipelines
+        return getattr(C, "releases", {})
+
+
+CHANGE = Kind(
+    "change",
+    "pipeline",
+    "pipeline_requests",
+    "pipeline",
+    "Pipeline of {db} held at {step}",
+    "pipeline",
+)
+RELEASE = Kind(
+    "release",
+    "release_pipeline",
+    "release_requests",
+    "release",
+    "Release pipeline of {db} held at {step}",
+    "release-pipeline",
+)
+KINDS = (CHANGE, RELEASE)
+PENDING_MAX = 20
+RELEASE_START_SOURCE = "orch release start"
+
+
+@dataclass(frozen=True)
 class Restart:
     argv: list[str]
     db: str = ""  # the repo whose pipeline asked for it
+    kind: Kind = CHANGE
 
 
 @dataclass
@@ -154,6 +194,7 @@ class StepContext:
     now: datetime
     started_at: datetime | None = None  # when this orch process started
     stopping: Callable[[], bool] = lambda: False  # a stop was requested (REQ-154 (c))
+    kind: Kind = CHANGE
 
 
 # ---------------------------------------------------------------- command values
@@ -216,7 +257,14 @@ def render(template: str, vals: dict[str, str | None]) -> str:
 # ---------------------------------------------------------------- the state entry
 
 
-def _defaults() -> dict:
+def _defaults(kind: Kind = CHANGE) -> dict:
+    out = _change_defaults()
+    if kind is RELEASE:
+        out.update(pending=None, by=[], last=None)
+    return out
+
+
+def _change_defaults() -> dict:
     return {
         "v": 1,
         "seen": None,
@@ -394,18 +442,30 @@ def _in_flight_of(v: object, db: str) -> list[dict]:
     return out[-IN_FLIGHT_MAX:]
 
 
-def entry(s, db: str) -> dict:
-    """A normalised copy of `s["pipeline"][db]`; never raises (REQ-160 (a), (b))."""
+def _pending_of(v: object) -> dict | None:
+    if not isinstance(v, dict) or not _is_str_list(v.get("by")) or not isinstance(v.get("at"), str):
+        return None
+    return {"by": sorted(set(v["by"]))[:PENDING_MAX], "at": v["at"]}
+
+
+def _last_of(v: object) -> dict | None:
+    if not isinstance(v, dict) or not _json_ok(v):
+        return None
+    return copy.deepcopy(v)
+
+
+def entry(s, db: str, kind: Kind = CHANGE) -> dict:
+    """A normalised copy of `s[kind.section][db]`; never raises (REQ-160 (a), (b))."""
     try:
-        return _entry(s, db)
+        return _entry(s, db, kind)
     except Exception as ex:  # noqa: BLE001 - reading must never raise
-        log(f"pipeline {db}: entry unreadable: {type(ex).__name__}")
-        return _defaults()
+        log(f"{kind.prefix} {db}: entry unreadable: {type(ex).__name__}")
+        return _defaults(kind)
 
 
-def _entry(s, db: str) -> dict:
-    out = _defaults()
-    sec = s.get("pipeline") if isinstance(s, dict) else None
+def _entry(s, db: str, kind: Kind = CHANGE) -> dict:
+    out = _defaults(kind)
+    sec = s.get(kind.section) if isinstance(s, dict) else None
     raw = sec.get(db) if isinstance(sec, dict) else None
     if not isinstance(raw, dict):
         return out
@@ -413,7 +473,8 @@ def _entry(s, db: str) -> dict:
         tag = (db, repr(raw["v"]))
         if tag not in _warned_version:
             _warned_version.add(tag)
-            log(f"pipeline: entry of {db} of version {one_line(clean(repr(raw['v'])), 40)} ignored")
+            shown = one_line(clean(repr(raw["v"])), 40)
+            log(f"{kind.prefix}: entry of {db} of version {shown} ignored")
         return out
     if _is_str_list(raw.get("seen")):
         out["seen"] = sorted(set(raw["seen"]))
@@ -439,6 +500,11 @@ def _entry(s, db: str) -> dict:
     out["unreleased"] = _unreleased_of(raw.get("unreleased"), db)
     out["in_flight"] = _in_flight_of(raw.get("in_flight"), db)
     out["early"] = raw.get("early") is True
+    if kind is RELEASE:
+        out["pending"] = _pending_of(raw.get("pending"))
+        if _is_str_list(raw.get("by")):
+            out["by"] = list(raw["by"])[:PENDING_MAX]
+        out["last"] = _last_of(raw.get("last"))
     data = raw.get("data")
     if isinstance(data, dict) and all(isinstance(v, dict) for v in data.values()):
         if _json_ok(data):
@@ -555,15 +621,21 @@ def is_cheap(s, db: str) -> bool:
 
     A finished or idle pipeline may start a run in the tick, so its first configured step counts.
     """
-    e = entry(s, db)
-    if e["state"] != "done" and e["index"] < len(e["steps"]):
-        step = e["steps"][e["index"]]
-    else:
-        configured = C.pipelines.get(db, {}).get("steps")
-        if not _is_str_list(configured) or not configured:
-            return True
-        step = configured[0]
-    return _kind_key(step) in CHEAP_STEPS
+    for kind in KINDS:
+        table = kind.tables()
+        if db not in table:
+            continue
+        e = entry(s, db, kind)
+        if e["state"] != "done" and e["index"] < len(e["steps"]):
+            step = e["steps"][e["index"]]
+        else:
+            configured = table.get(db, {}).get("steps")
+            if not _is_str_list(configured) or not configured:
+                continue
+            step = configured[0]
+        if _kind_key(step) not in CHEAP_STEPS:
+            return False
+    return True
 
 
 def note_tick(s, db: str, at: datetime) -> None:
@@ -573,10 +645,10 @@ def note_tick(s, db: str, at: datetime) -> None:
     _put(s, db, e)
 
 
-def _put(s, db: str, e: dict) -> None:
-    if not isinstance(s.get("pipeline"), dict):
-        s["pipeline"] = {}
-    s["pipeline"][db] = e
+def _put(s, db: str, e: dict, kind: Kind = CHANGE) -> None:
+    if not isinstance(s.get(kind.section), dict):
+        s[kind.section] = {}
+    s[kind.section][db] = e
 
 
 def _msg(text: object) -> str:
@@ -596,14 +668,16 @@ def _set_hold(e: dict, step: str, reason: str, now: datetime) -> None:
     }
 
 
-def _hold_ticket(db: str, e: dict, step: str, message: str, output: str) -> str | None:
+def _hold_ticket(
+    db: str, e: dict, step: str, message: str, output: str, kind: Kind = CHANGE
+) -> str | None:
     """Create the hold ticket (once per hold); None, logged, when `bd` fails."""
     text = hold_text(db, step, e["run"], e["name"], message, output)
     try:
         tid = ensure_ticket(
             db,
             f"hold:{e['run']}:{step}:{e['index']}",
-            f"Pipeline of {db} held at {step}",
+            kind.hold_title.format(db=db, step=step),
             text,
             ["needs-human", "human-task"],
             1,
@@ -613,11 +687,12 @@ def _hold_ticket(db: str, e: dict, step: str, message: str, output: str) -> str 
             closed_ok=False,
         )
     except Exception as ex:  # noqa: BLE001 - the next tick tries again
-        log(f"pipeline {db}: hold ticket not created: {type(ex).__name__}")
+        log(f"{kind.prefix} {db}: hold ticket not created: {type(ex).__name__}")
         return None
     if tid:
         # Created with the label; notification and event come from the shared hold.
-        hold_human(db, tid, f"pipeline held at {step}: {message}", label=False)
+        what = "pipeline" if kind is CHANGE else "release pipeline"
+        hold_human(db, tid, f"{what} held at {step}: {message}", label=False)
     return tid
 
 
@@ -625,7 +700,9 @@ def _hold(ctx: StepContext, outcome: Outcome) -> None:
     """Hold the run at the failed step and open its hold ticket; counts no attempt."""
     e = ctx.entry
     _set_hold(e, ctx.step, outcome.message, ctx.now)
-    e["hold"]["ticket"] = _hold_ticket(ctx.db, e, ctx.step, outcome.message, outcome.output)
+    e["hold"]["ticket"] = _hold_ticket(
+        ctx.db, e, ctx.step, outcome.message, outcome.output, ctx.kind
+    )
 
 
 def _close_quietly(db: str, tid: str | None, reason: str, *, only_open: bool = False) -> None:
@@ -683,13 +760,13 @@ def _close_needs_confirm(db: str, e: dict, tid: str, closed_at: datetime | None)
     return True
 
 
-def _check_hold(db: str, e: dict, now: datetime) -> None:
+def _check_hold(db: str, e: dict, now: datetime, kind: Kind = CHANGE) -> None:
     """A held repo: make a missing hold ticket, or resume when the ticket is closed or gone."""
     h = e["hold"]
     if e["state"] != "held" or h is None:
         return
     if h["ticket"] is None:
-        h["ticket"] = _hold_ticket(db, e, h["step"], h["reason"], "")
+        h["ticket"] = _hold_ticket(db, e, h["step"], h["reason"], "", kind)
         return
     try:
         i = issue(db, h["ticket"])
@@ -703,8 +780,8 @@ def _check_hold(db: str, e: dict, now: datetime) -> None:
     if _close_needs_confirm(db, e, h["ticket"], _closed_at(i)):
         return
     e["close_check"] = None
-    log(f"pipeline {db}: hold ticket {h['ticket']} closed; resuming at {h['step']}")
-    _journal_now(db, e, h["step"], "resume", now)
+    log(f"{kind.prefix} {db}: hold ticket {h['ticket']} closed; resuming at {h['step']}")
+    _journal_now(db, e, h["step"], "resume", now, kind)
     e["state"], e["hold"] = "running", None
     e["since"] = iso(now)
 
@@ -712,12 +789,12 @@ def _check_hold(db: str, e: dict, now: datetime) -> None:
 # ---------------------------------------------------------------- starting a run
 
 
-def _info(name: str, text: str, db: str) -> None:
+def _info(name: str, text: str, db: str, kind: Kind = CHANGE) -> None:
     """Send an info event for the pipeline of `db`; a notification never changes a run."""
     try:
-        notify_event(name, f"pipeline {safe(db, 100)}: {text}", db=db, subject=db)
+        notify_event(name, f"{kind.prefix} {safe(db, 100)}: {text}", db=db, subject=db)
     except Exception as ex:  # noqa: BLE001 - a failed notification never stops the pipeline
-        log(f"pipeline {db}: notification failed: {type(ex).__name__}")
+        log(f"{kind.prefix} {db}: notification failed: {type(ex).__name__}")
 
 
 def _of_change(e: dict) -> str:
@@ -742,9 +819,16 @@ def _released_changes(e: dict) -> str:
 
 
 def _begin(
-    e: dict, db: str, change: str | None, at_index: int, now: datetime, *, early: bool = False
+    e: dict,
+    db: str,
+    change: str | None,
+    at_index: int,
+    now: datetime,
+    *,
+    early: bool = False,
+    kind: Kind = CHANGE,
 ) -> None:
-    steps = list(C.pipelines[db]["steps"])
+    steps = list(kind.tables()[db]["steps"])
     name = None
     if change:
         try:
@@ -786,6 +870,9 @@ def _begin(
         early=early,
         data={},
     )
+    if kind is RELEASE:
+        _release_begun(e, db, steps, at_index, commit, base, now)
+        return
     if early:
         text = (
             f"run {e['run']} started early: {len(e['in_flight'])} of "
@@ -808,6 +895,21 @@ def _begin(
             now,
         )
         log(f"pipeline {db}: held at {e['hold']['step']}: {e['hold']['reason']}")
+
+
+def _release_begun(
+    e: dict, db: str, steps: list[str], at_index: int, commit: str | None, base: str, now: datetime
+) -> None:
+    pending = e.get("pending")
+    e["by"] = list(pending["by"]) if pending else []
+    e["pending"] = None
+    shown = ", ".join(safe(x, 100) for x in e["by"]) or RELEASE_START_SOURCE
+    log(f"release {db}: run {e['run']} started by {shown}")
+    _info("pipeline-started", f"run {e['run']} started by {shown}", db, RELEASE)
+    if commit is None:
+        step = steps[at_index] if at_index < len(steps) else ""
+        _set_hold(e, step, f"base branch {base} not found", now)
+        log(f"release {db}: held at {e['hold']['step']}: {e['hold']['reason']}")
 
 
 def start(s, db: str, change: str | None, at_index: int = 0) -> None:
@@ -973,8 +1075,10 @@ def _journal(
     start: datetime,
     end: datetime,
     out: Outcome | None = None,
+    kind: Kind = CHANGE,
 ) -> None:
     append_pipeline(
+        kind=kind.journal_type,
         repo=db,
         run=e["run"],
         change=e["change"],
@@ -988,16 +1092,19 @@ def _journal(
     )
 
 
-def _advance(e: dict, db: str, now: datetime) -> None:
+def _advance(e: dict, db: str, now: datetime, kind: Kind = CHANGE) -> None:
     e["index"] += 1
     e["ticket"] = None
     e["since"] = iso(now)
     e["state"] = "done" if e["index"] >= len(e["steps"]) else "running"
     if e["state"] == "done":
-        log(f"pipeline {db}: run {e['run']} finished")
+        log(f"{kind.prefix} {db}: run {e['run']} finished")
         change = _of_change(e)
         _info(
-            "pipeline-finished", f"run {e['run']} finished" + (f", {change}" if change else ""), db
+            "pipeline-finished",
+            f"run {e['run']} finished" + (f", {change}" if change else ""),
+            db,
+            kind,
         )
 
 
@@ -1008,16 +1115,17 @@ def _step_once(
     now: datetime,
     started_at: datetime | None = None,
     stopping: Callable[[], bool] = lambda: False,
+    kind: Kind = CHANGE,
 ) -> Outcome:
     step = e["steps"][e["index"]]
     key = _kind_key(step)
     arg = step[len(key) :] if key and key.endswith(":") else ""
     data = e["data"].setdefault(step, {})
     ctx = StepContext(
-        db, step, arg, e["index"], e, data, C.pipelines[db], s, now, started_at, stopping
+        db, step, arg, e["index"], e, data, kind.tables()[db], s, now, started_at, stopping, kind
     )
     with progress.phase(
-        f"pipeline {db}",
+        f"{kind.prefix} {db}",
         step,
         expect=progress.estimate("pipeline", db, {"step": step, "outcome": "done"}),
         announce=e["state"] == "running",
@@ -1031,7 +1139,7 @@ def _step_once(
     msg = _msg(out.message)
     if out.state == "done":
         e["message"] = msg
-        log(f"pipeline {db}: {step} done" + (f": {msg}" if msg else ""))
+        log(f"{kind.prefix} {db}: {step} done" + (f": {msg}" if msg else ""))
         change = _of_change(e)
         _info(
             "pipeline-step",
@@ -1039,18 +1147,19 @@ def _step_once(
             + (f", {change}" if change else "")
             + (f": {safe(msg, 300)}" if msg else ""),
             db,
+            kind,
         )
-        _journal(db, e, step, "done", now, end, out)
-        _advance(e, db, now)
+        _journal(db, e, step, "done", now, end, out, kind)
+        _advance(e, db, now, kind)
     elif out.state == "wait":
         if msg != e["message"]:
-            log(f"pipeline {db}: {step} waiting: {msg}")
+            log(f"{kind.prefix} {db}: {step} waiting: {msg}")
         e["state"] = "waiting"
         e["message"] = msg
     else:
         _hold(ctx, out)
-        log(f"pipeline {db}: held at {step}: {msg}")
-        _journal(db, e, step, "fail", now, end, out)
+        log(f"{kind.prefix} {db}: held at {step}: {msg}")
+        _journal(db, e, step, "fail", now, end, out, kind)
     return out
 
 
@@ -1074,17 +1183,28 @@ def _request_ok(db: str, key: str, r: object, e: dict) -> str | None:
     return None
 
 
-def _journal_now(db: str, e: dict, step: str, outcome: str, now: datetime) -> None:
+def _journal_now(
+    db: str, e: dict, step: str, outcome: str, now: datetime, kind: Kind = CHANGE
+) -> None:
     if e["run"]:
-        _journal(db, e, step, outcome, now, now)
+        _journal(db, e, step, outcome, now, now, None, kind)
 
 
-def _apply_one(db: str, r: dict, e: dict, now: datetime) -> str | None:
+def _add_pending(e: dict, sources: list[str], at: str) -> None:
+    """Merge `sources` into the pending release request: sorted, unique, at most 20."""
+    pending = e["pending"]
+    by = sorted(set(sources) | set(pending["by"] if pending else []))[:PENDING_MAX]
+    e["pending"] = {"by": by, "at": min(pending["at"], at) if pending else at}
+
+
+def _apply_one(db: str, r: dict, e: dict, now: datetime, kind: Kind = CHANGE) -> str | None:
     """Apply one valid request to `e`; the reason it is refused, else None."""
     action = r["action"]
     steps = e["steps"]
     active = e["state"] != "done"
-    if action == "pause":
+    if kind is RELEASE and action == "start":
+        _add_pending(e, [RELEASE_START_SOURCE], iso(now))
+    elif action == "pause":
         e["paused"] = True
     elif action == "resume":
         e["paused"] = False
@@ -1097,7 +1217,7 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime) -> str | None:
             e["close_check"] = None
         elif e["close_check"] and e["close_check"]["state"] == "unconfirmed":
             e["close_check"]["state"] = "confirmed"
-        _journal_now(db, e, step, "resume", now)
+        _journal_now(db, e, step, "resume", now, kind)
     elif action == "skip":
         step = r.get("step")
         cur = steps[e["index"]] if active and e["index"] < len(steps) else None
@@ -1114,10 +1234,10 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime) -> str | None:
         e["close_check"] = None
         if step == "release":
             _kept_release_values(db, e)
-        _advance(e, db, now)
-        _journal_now(db, e, step, "skip", now)
+        _advance(e, db, now, kind)
+        _journal_now(db, e, step, "skip", now, kind)
     else:
-        ref = steps if active else C.pipelines[db]["steps"]
+        ref = steps if active else kind.tables()[db]["steps"]
         if "propose" not in ref:
             return "the pipeline has no propose step"
         if active and e["proposal"]:
@@ -1126,18 +1246,18 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime) -> str | None:
         if active and e["index"] > pidx:
             return "the run is past propose"
         if not active:
-            _begin(e, db, None, pidx, now)
+            _begin(e, db, None, pidx, now, kind=kind)
         if e["batch"] != r.get("batch"):
             e["change_ticket"] = None  # the change ticket belongs to its batch
         e["batch"] = r.get("batch")
         if e["batch"]:
-            log(f"pipeline {db}: batch {e['batch']} chosen")
+            log(f"{kind.prefix} {db}: batch {e['batch']} chosen")
     return None
 
 
-def _apply_requests(s, db: str, e: dict, now: datetime) -> bool:
+def _apply_requests(s, db: str, e: dict, now: datetime, kind: Kind = CHANGE) -> bool:
     """Apply and remove the repo's requests in key order; True when any key was handled."""
-    sec = s.get("pipeline_requests")
+    sec = s.get(kind.requests)
     if not isinstance(sec, dict):
         return False
     handled = False
@@ -1148,17 +1268,100 @@ def _apply_requests(s, db: str, e: dict, now: datetime) -> bool:
         action = one_line(clean(str(shown.get("action"))), 20)
         at = one_line(clean(str(shown.get("at"))), 40)
         if why is None:
-            why = _apply_one(db, r, e, now)
+            why = _apply_one(db, r, e, now, kind)
         if why is None:
-            log(f"pipeline {db}: request {action} applied (at {at})")
+            log(f"{kind.prefix} {db}: request {action} applied (at {at})")
         else:
-            log(f"pipeline {db}: request {action} refused: {why} (at {at})")
+            log(f"{kind.prefix} {db}: request {action} refused: {why} (at {at})")
         del sec[k]
         handled = True
     return handled
 
 
 # ---------------------------------------------------------------- the loop step
+
+
+def _collect_triggers(s, db: str, e: dict, now: datetime) -> bool:
+    """Move the ready release triggers of db into `e["pending"]` (ADR-0103 Decision 3).
+
+    A trigger is ready when it has no `after` record or that record is done; one whose record
+    no longer exists is dropped. True when `release_triggers` changed.
+    """
+    sec = s.get("release_triggers")
+    if not isinstance(sec, dict):
+        return False
+    specs = s.get("specs")
+    ready: list[tuple[str, str]] = []
+    changed = False
+    for k in sorted(k for k in sec if isinstance(k, str) and k.startswith(f"{db}:")):
+        r = sec[k]
+        r = r if isinstance(r, dict) else {}
+        source = r.get("source")
+        if not isinstance(source, str) or not source:
+            source = k[len(db) + 1 :]
+        shown = one_line(clean(source), 100)
+        after = r.get("after")
+        if after is not None:
+            rec = specs.get(after) if isinstance(specs, dict) and isinstance(after, str) else None
+            if not isinstance(rec, dict):
+                log(f"release {db}: trigger of {shown} dropped: record {safe(after, 100)} is gone")
+                del sec[k]
+                changed = True
+                continue
+            if rec.get("done") is not True:
+                continue
+        at = r.get("at")
+        ready.append((shown, at if isinstance(at, str) else iso(now)))
+        del sec[k]
+        changed = True
+    if ready:
+        _add_pending(e, [x for x, _ in ready], min(a for _, a in ready))
+    return changed
+
+
+def _drop_triggers(s, db: str) -> bool:
+    """Drop triggers and requests of a repo without a release table, one log line each."""
+    changed = False
+    sec = s.get("release_triggers")
+    if isinstance(sec, dict):
+        for k in sorted(k for k in sec if isinstance(k, str) and k.startswith(f"{db}:")):
+            r = sec[k]
+            source = r.get("source") if isinstance(r, dict) else None
+            shown = one_line(clean(source if isinstance(source, str) else k[len(db) + 1 :]), 100)
+            log(f"release {db}: flag of {shown} ignored: no release pipeline")
+            del sec[k]
+            changed = True
+    reqs = s.get(RELEASE.requests)
+    if isinstance(reqs, dict):
+        for k in sorted(k for k in reqs if isinstance(k, str) and k.startswith(f"{db}:")):
+            r = reqs[k]
+            action = one_line(clean(str(r.get("action") if isinstance(r, dict) else None)), 20)
+            log(f"release {db}: request {action} refused: no release pipeline")
+            del reqs[k]
+            changed = True
+    return changed
+
+
+def drop_orphans(s) -> None:
+    """Drop release triggers and requests of repos with no release table (ADR-0103 D6).
+
+    Covers repos that have no pipeline table at all, which no tick visits. Never raises.
+    """
+    try:
+        dbs = {
+            k.partition(":")[0]
+            for name in ("release_triggers", RELEASE.requests)
+            for k in (s.get(name) if isinstance(s.get(name), dict) else {})
+            if isinstance(k, str)
+        }
+        changed = False
+        for db in sorted(dbs):
+            if db not in RELEASE.tables():
+                changed = _drop_triggers(s, db) or changed
+        if changed:
+            save_state(s)
+    except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
+        log(f"release: dropping orphan flags failed: {type(ex).__name__}")
 
 
 def _start_condition(s, db: str, e: dict, now: datetime) -> None:
@@ -1242,10 +1445,17 @@ def _restart_argv() -> list[str]:
     return [sys.executable, "-P", "-m", "beads_orch", *sys.argv[1:]]
 
 
-def _after_install(db: str, e: dict, out: Outcome, now: datetime, halt: Callable[[], None]) -> bool:
+def _after_install(
+    db: str,
+    e: dict,
+    out: Outcome,
+    now: datetime,
+    halt: Callable[[], None],
+    kind: Kind = CHANGE,
+) -> bool:
     """A step changed orch's installation: True when `restart-self` is next and runs at once."""
     if out.state != "done" or e["state"] != "running":
-        log(f"pipeline {db}: installation changed; stopping the loop")
+        log(f"{kind.prefix} {db}: installation changed; stopping the loop")
         halt()
         return False
     nxt = e["steps"][e["index"]]
@@ -1253,17 +1463,18 @@ def _after_install(db: str, e: dict, out: Outcome, now: datetime, halt: Callable
         return True
     reason = f"{nxt} changed orch's installation; the next step must be restart-self"
     _set_hold(e, nxt, reason, now)
-    e["hold"]["ticket"] = _hold_ticket(db, e, nxt, reason, "")
-    log(f"pipeline {db}: held at {nxt}: {_msg(reason)}")
-    _journal_now(db, e, nxt, "fail", now)
+    e["hold"]["ticket"] = _hold_ticket(db, e, nxt, reason, "", kind)
+    log(f"{kind.prefix} {db}: held at {nxt}: {_msg(reason)}")
+    _journal_now(db, e, nxt, "fail", now, kind)
     halt()
     return False
 
 
 # REQ-154 (i): no agent run overlaps a `command:` step (in-process state only).
+# Keyed by (repo, kind): the change tick never drops the hold of a release `command:` step.
 _agent_lock = threading.Lock()
-_agent_hold: set[str] = set()  # repos whose next step is a `command:` step
-_agent_step: set[str] = set()  # repos whose `command:` step is running now
+_agent_hold: set[tuple[str, Kind]] = set()  # pipelines whose next step is a `command:` step
+_agent_step: set[tuple[str, Kind]] = set()  # pipelines whose `command:` step is running now
 _install_changed = False  # a command step changed the installation in this process
 _AGENT_WAIT = "waits for running agent runs"
 
@@ -1275,49 +1486,50 @@ def agent_start() -> Iterator[bool]:
         yield not (_agent_hold or _agent_step or _install_changed)
 
 
-def release_agent_hold(db: str | None = None) -> None:
-    """Drop the pending hold of one repo, or all; never a running step or `_install_changed`."""
+def release_agent_hold(db: str | None = None, kind: Kind = CHANGE) -> None:
+    """Drop the pending hold of one pipeline, or all; never a running step or `_install_changed`."""
     with _agent_lock:
         if db is None:
             _agent_hold.clear()
         else:
-            _agent_hold.discard(db)
+            _agent_hold.discard((db, kind))
 
 
 def prune_agent_holds() -> None:
     """Drop pending holds of repos that no longer have a pipeline (config reload)."""
-    keep = set(pipeline_repos())
+    keep = {(db, kind) for db in pipeline_repos() for kind in KINDS if db in kind.tables()}
     with _agent_lock:
         _agent_hold.intersection_update(keep)
 
 
-def _agent_hold_wait(db: str, e: dict, stopping: Callable[[], bool]) -> bool:
+def _agent_hold_wait(db: str, e: dict, stopping: Callable[[], bool], kind: Kind = CHANGE) -> bool:
     """Hold agent starts for a command step; True when the step must wait this tick."""
     stop = stopping()  # before the lock: the decision below is one atomic section
+    key = (db, kind)
     with _agent_lock:
         if stop:
-            _agent_hold.discard(db)
+            _agent_hold.discard(key)
             return True
-        _agent_hold.add(db)
+        _agent_hold.add(key)
         running = pool.agent_jobs_running()
         if running == 0:  # the step runs now: keep agents out until it ended
-            _agent_step.add(db)
-            _agent_hold.discard(db)
+            _agent_step.add(key)
+            _agent_hold.discard(key)
             return False
     e["state"] = "waiting"
     if e.get("message") != _AGENT_WAIT:
-        log(f"pipeline {db}: {e['steps'][e['index']]} {_AGENT_WAIT}")
+        log(f"{kind.prefix} {db}: {e['steps'][e['index']]} {_AGENT_WAIT}")
     e["message"] = _AGENT_WAIT
     return True
 
 
-def _after_command_hold(db: str, e: dict) -> None:
+def _after_command_hold(db: str, e: dict, kind: Kind = CHANGE) -> None:
     global _install_changed
     with _agent_lock:
         if e["installed"]:
             _install_changed = True
-        _agent_hold.discard(db)
-        _agent_step.discard(db)
+        _agent_hold.discard((db, kind))
+        _agent_step.discard((db, kind))
 
 
 def _tick_repo(
@@ -1328,55 +1540,69 @@ def _tick_repo(
     halt: Callable[[], None],
     stopping: Callable[[], bool],
     cheap_only: bool = False,
+    kind: Kind = CHANGE,
 ) -> Restart | None:
-    before = entry(s, db)
+    if db not in kind.tables():
+        if kind is RELEASE and _drop_triggers(s, db):
+            save_state(s)
+        return None
+    before = entry(s, db) if kind is CHANGE else entry(s, db, kind)
     e = copy.deepcopy(before)
     handled = False
     try:
-        handled = _apply_requests(s, db, e, now)
-        _start_condition(s, db, e, now)
-        _prune_in_flight(s, db, e, read_tickets=False)
-        _check_hold(db, e, now)
-        _early_start(s, db, e, now)
+        handled = _apply_requests(s, db, e, now, kind)
+        if kind is RELEASE:
+            handled = _collect_triggers(s, db, e, now) or handled
+        else:
+            _start_condition(s, db, e, now)
+            _prune_in_flight(s, db, e, read_tickets=False)
+        _check_hold(db, e, now, kind)
+        if kind is RELEASE:
+            if e["state"] == "done" and e["pending"] and not e["paused"]:
+                _begin(e, db, None, 0, now, kind=kind)
+        else:
+            _early_start(s, db, e, now)
         if e["paused"] or e["state"] in ("done", "held"):
-            release_agent_hold(db)
+            release_agent_hold(db, kind)
             return None
         if e["index"] >= len(e["steps"]):
             e["state"] = "done"
-            release_agent_hold(db)
+            release_agent_hold(db, kind)
             return None
         if cheap_only and _kind_key(e["steps"][e["index"]]) not in CHEAP_STEPS:
             return None
         is_command = _kind_key(e["steps"][e["index"]]) == "command:"
         if is_command:
-            if _agent_hold_wait(db, e, stopping):
+            # the change kind keeps the three-argument call (tests replace this function)
+            wait = _agent_hold_wait(db, e, stopping, *(() if kind is CHANGE else (kind,)))
+            if wait:
                 return None
         else:
-            release_agent_hold(db)
+            release_agent_hold(db, kind)
         try:
-            out = _step_once(s, db, e, now, started_at, stopping)
+            out = _step_once(s, db, e, now, started_at, stopping, kind)
         finally:
             if is_command:
-                _after_command_hold(db, e)
+                _after_command_hold(db, e, kind)
         if (
             not isinstance(out, _Restart)
             and e["installed"]
-            and _after_install(db, e, out, now, halt)
+            and _after_install(db, e, out, now, halt, kind)
             and not stopping()
         ):
-            out = _step_once(s, db, e, now, started_at, stopping)
+            out = _step_once(s, db, e, now, started_at, stopping, kind)
         if isinstance(out, _Restart) and not stopping():
-            return Restart(_restart_argv(), db)
+            return Restart(_restart_argv(), db, kind)
         return None
     finally:
         if e != before or handled:
-            _put(s, db, e)
+            _put(s, db, e, kind)
             save_state(s)
 
 
 def pipeline_repos() -> list[str]:
-    """The repos with a pipeline, in the loop's repo order."""
-    return [db for db in all_dbs() if db in C.pipelines]
+    """The repos with a change or a release pipeline, in the loop's repo order."""
+    return [db for db in all_dbs() if any(db in kind.tables() for kind in KINDS)]
 
 
 def tick_repo(
@@ -1388,17 +1614,37 @@ def tick_repo(
     halt: Callable[[], None],
     stopping: Callable[[], bool] = lambda: False,
     cheap_only: bool = False,
+    kind: Kind | None = None,
 ) -> Restart | None:
-    """One step of the pipeline of db; never raises (REQ-158 (g)).
+    """One step of the pipelines of db; never raises (REQ-158 (g)).
 
-    With `cheap_only` a tick that would run a step outside CHEAP_STEPS (after applying a
-    pending request) stops before it; the next counted pass runs that step.
+    Without `kind`: the change pipeline (when configured), then the release pipeline (when
+    configured); a `Restart` or a halt from the first ends the pass. Each kind has its own
+    `try`/`except`. With `cheap_only` a tick that would run a step outside CHEAP_STEPS (after
+    applying a pending request) stops before it; the next counted pass runs that step.
     """
-    try:
-        return _tick_repo(s, db, now, started_at, halt, stopping, cheap_only)
-    except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
-        log(f"pipeline {db}: tick failed: {type(ex).__name__}")
-        return None
+    halted = [False]
+
+    def _halt() -> None:
+        halted[0] = True
+        halt()
+
+    kinds = (kind,) if kind else KINDS
+    for k in kinds:
+        try:
+            if k is RELEASE and db not in k.tables():
+                if _drop_triggers(s, db):
+                    save_state(s)
+                continue
+            restart = _tick_repo(s, db, now, started_at, _halt, stopping, cheap_only, k)
+        except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
+            log(f"{k.prefix} {db}: tick failed: {type(ex).__name__}")
+            continue
+        if halted[0]:
+            return None
+        if restart is not None:
+            return restart
+    return None
 
 
 def tick(
@@ -1419,6 +1665,7 @@ def tick(
         halted[0] = True
         halt()
 
+    drop_orphans(s)
     for db in pipeline_repos():
         restart = tick_repo(s, db, now, started_at=started_at, halt=_halt, stopping=stopping)
         if halted[0]:
@@ -1430,50 +1677,51 @@ def tick(
 
 def note_start(s) -> None:
     """At process start: log and clear a finished restart, clear `installed` (Decision 7)."""
-    pipes = s.get("pipeline")
     changed = False
-    for db in list(C.pipelines):
-        if not isinstance(pipes, dict) or db not in pipes:
-            continue
-        e = entry(s, db)
-        if e["restart"] is None and not e["installed"]:
-            continue
-        if e["restart"] is not None:
-            step = e["steps"][e["index"]] if e["index"] < len(e["steps"]) else "the end"
-            log(
-                f"pipeline {db}: restarted (pid {e['restart']['from_pid']} → {os.getpid()}), "
-                f"continuing at {step}"
-            )
-        e["restart"], e["installed"] = None, False
-        _put(s, db, e)
-        changed = True
+    for kind in KINDS:
+        pipes = s.get(kind.section)
+        for db in list(kind.tables()):
+            if not isinstance(pipes, dict) or db not in pipes:
+                continue
+            e = entry(s, db, kind)
+            if e["restart"] is None and not e["installed"]:
+                continue
+            if e["restart"] is not None:
+                step = e["steps"][e["index"]] if e["index"] < len(e["steps"]) else "the end"
+                log(
+                    f"{kind.prefix} {db}: restarted (pid {e['restart']['from_pid']} → "
+                    f"{os.getpid()}), continuing at {step}"
+                )
+            e["restart"], e["installed"] = None, False
+            _put(s, db, e, kind)
+            changed = True
     if changed:
         save_state(s)
 
 
-def restart_cancelled(s, db: str) -> None:
+def restart_cancelled(s, db: str, kind: Kind = CHANGE) -> None:
     """A stop arrived before the exec: `restart-self` stays current, no hold (REQ-154 (c))."""
-    e = entry(s, db)
+    e = entry(s, db, kind)
     e["index"] = max(e["index"] - 1, 0)
     e["restart"], e["state"], e["since"] = None, "running", iso(datetime.now(UTC))
-    log(f"pipeline {db}: stop requested; restart cancelled")
-    _put(s, db, e)
+    log(f"{kind.prefix} {db}: stop requested; restart cancelled")
+    _put(s, db, e, kind)
     save_state(s)
 
 
-def restart_failed(s, db: str, ex: BaseException) -> None:
+def restart_failed(s, db: str, ex: BaseException, kind: Kind = CHANGE) -> None:
     """The exec failed: go back to `restart-self` and hold there (Decision 7)."""
     now = datetime.now(UTC)
-    e = entry(s, db)
+    e = entry(s, db, kind)
     e["index"] = max(e["index"] - 1, 0)
     e["restart"], e["installed"] = None, False
     step = e["steps"][e["index"]] if e["index"] < len(e["steps"]) else "restart-self"
     reason = f"restart failed: {type(ex).__name__}"
     _set_hold(e, step, reason, now)
-    e["hold"]["ticket"] = _hold_ticket(db, e, step, reason, "")
-    log(f"pipeline {db}: held at {step}: {reason}")
-    _journal_now(db, e, step, "fail", now)
-    _put(s, db, e)
+    e["hold"]["ticket"] = _hold_ticket(db, e, step, reason, "", kind)
+    log(f"{kind.prefix} {db}: held at {step}: {reason}")
+    _journal_now(db, e, step, "fail", now, kind)
+    _put(s, db, e, kind)
     save_state(s)
 
 
