@@ -270,6 +270,7 @@ def _holds(db: str, tid: str) -> bool:
 
 
 GATE_KEY = "test"
+RELEASE_AFTER_KEY = "release_after_merge"
 METADATA_FLAGS = (
     ("create", "--metadata"),
     ("update", "--set-metadata"),
