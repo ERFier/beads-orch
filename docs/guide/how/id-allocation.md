@@ -1,5 +1,4 @@
 # Id allocation
-
 Features: `id-allocation`
 
 ## What it does

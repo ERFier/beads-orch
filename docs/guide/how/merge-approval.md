@@ -1,5 +1,4 @@
 # Merge approval
-
 Features: `merge-approval`
 
 ## What it does

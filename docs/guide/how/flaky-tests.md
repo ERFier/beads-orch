@@ -1,5 +1,4 @@
 # Flaky tests
-
 Features: `flaky-tests`
 
 ## What it does

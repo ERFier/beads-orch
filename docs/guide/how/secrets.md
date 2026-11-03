@@ -1,5 +1,4 @@
 # Secrets
-
 Features: `secrets`
 
 ## What it does

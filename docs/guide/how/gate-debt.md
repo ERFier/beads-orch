@@ -1,5 +1,4 @@
 # Gate debt
-
 Features: `gate-debt`
 
 ## What it does

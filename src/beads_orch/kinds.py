@@ -2101,6 +2101,7 @@ register_feature(
             "general.max_replans",
             "general.max_sendbacks",
         ),
+        prompts=("replanner.md",),
     ),
     module=__name__,
 )
@@ -2129,7 +2130,11 @@ register_feature(
         docs="docs/guide/how/questions-and-answers.md",
         summary="agents ask questions that block a ticket until an answerer or a human answers",
         default_on=True,
-        tunes=("roles.*.escalate_to", "roles.*.question_triage"),
+        tunes=(
+            "roles.*.escalate_to",
+            "roles.*.question_triage",
+            "general.question_wait_minutes",
+        ),
         commands=("ask", "answer", "questions"),
         prompts=("answerer.md",),
     ),
@@ -2146,7 +2151,11 @@ register_feature(
         summary="security agents keep the threat model and review changes against it",
         default_on=True,
         tunes=("general.security_review_role", "repos.*.security_dir"),
-        prompts=("security-architect.md", "security-review.md"),
+        prompts=(
+            "security-architect.md",
+            "security-review.md",
+            "system-security-architect.md",
+        ),
     ),
     module=__name__,
 )

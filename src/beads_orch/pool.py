@@ -764,6 +764,8 @@ hooks.register_feature(
         summary="jobs run in parallel under pool and admission limits",
         default_on=True,
         tunes=(
+            "general.poll_s",
+            "general.branch_prefixes",
             "tools.*.max_parallel",
             "profiles.*.max_parallel",
             "profiles.*.max_gates",

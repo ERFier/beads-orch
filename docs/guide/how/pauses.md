@@ -1,5 +1,4 @@
 # Pauses
-
 Features: `provider-pause`
 
 ## What it does

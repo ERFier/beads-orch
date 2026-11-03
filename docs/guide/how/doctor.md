@@ -1,5 +1,4 @@
 # Doctor
-
 Features: `doctor`
 
 ## What it does
