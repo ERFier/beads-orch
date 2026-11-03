@@ -23,7 +23,17 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, agent_env, beads, containers, gitops, journal, secrets, skills
+from . import (
+    __version__,
+    agent_env,
+    beads,
+    containers,
+    gitops,
+    journal,
+    openspec,
+    secrets,
+    skills,
+)
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
@@ -1253,6 +1263,42 @@ def _decisions_file(ctx: Context) -> list[Result]:
     ]
 
 
+def _spec_context(ctx: Context) -> list[Result]:
+    db = _item(ctx)
+    path = repo_path(db)
+    base = base_of(db)
+    hint = f"orch spec-context --repo {db} --format openspec --write"
+    try:
+        found = git("cat-file", "-e", f"{base}:openspec", cwd=path, check=False, timeout=10)
+        if found.returncode != 0:
+            return []
+        shown = git(
+            "show",
+            f"{base}:openspec/config.yaml",
+            cwd=path,
+            check=False,
+            timeout=10,
+            binary=True,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return [
+            Result("warn", f"cannot read openspec/config.yaml of {base}: {_clean(str(exc), 200)}")
+        ]
+    text = ""
+    if shown.returncode == 0:
+        raw = shown.stdout if isinstance(shown.stdout, bytes) else str(shown.stdout).encode()
+        text = raw[:51200].decode("utf-8", "replace")
+    if shown.returncode != 0 or not openspec.has_context(text):
+        return [
+            Result(
+                "warn",
+                f"openspec/config.yaml on {base} is missing or has no context",
+                hint,
+            )
+        ]
+    return [Result("ok", f"openspec/config.yaml on {base} has a context")]
+
+
 def _repo(ctx: Context) -> list[Result]:
     db = _item(ctx)
     path = repo_path(db)
@@ -1838,6 +1884,12 @@ _BUILTINS: tuple[Check, ...] = (
         "repo",
         _decisions_file,
         doc="A repo does not still set the deprecated decisions_file.",
+    ),
+    Check(
+        "spec-context",
+        "repo",
+        _spec_context,
+        doc="An OpenSpec repo's config.yaml on the base branch has a context.",
     ),
     Check("beads-db", "repo", _beads_db, doc="Each repo's Beads database lists issues."),
     Check(

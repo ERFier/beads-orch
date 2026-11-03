@@ -559,3 +559,65 @@ def test_req480_nothing_detected(tmp_path, monkeypatch):
     assert inv["spec_formats"] == []
     assert inv["decision_sources"] == []
     assert inv["beads"] is False
+
+
+def _inventory(tmp_path, monkeypatch):
+    from beads_orch import cli
+
+    monkeypatch.setattr(cli, "detect_base_branch", lambda cwd: ("main", False))
+    return cli.detect_inventory(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"{not json",
+        b"\xff\xfe\x00",
+        b"[1, 2]",
+        b'{"scripts": {"test": "x"}, "pad": "' + b"a" * (1_048_576 + 10) + b'"}',
+        b"[" * 100000,
+    ],
+    ids=["invalid", "not-utf8", "not-object", "over-1-MiB", "deeply-nested"],
+)
+def test_req480_hostile_package_json(tmp_path, monkeypatch, content):
+    (tmp_path / "package.json").write_bytes(content)
+    inv = _inventory(tmp_path, monkeypatch)
+    assert inv["test_command"] == {"value": "", "detected": False}
+
+
+def test_req480_valid_package_json_is_detected(tmp_path, monkeypatch):
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "jest"}}', encoding="utf-8")
+    inv = _inventory(tmp_path, monkeypatch)
+    assert inv["test_command"] == {"value": "npm test", "detected": True}
+
+
+def test_req480_symlink_and_fifo_reported_by_path_only(tmp_path, monkeypatch):
+    import os
+    from pathlib import Path
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "secret.md").write_text("SECRET", encoding="utf-8")
+    cwd = tmp_path / "proj"
+    (cwd / "docs").mkdir(parents=True)
+    (cwd / "docs" / "adr").symlink_to(outside, target_is_directory=True)
+    os.mkfifo(cwd / "DECISIONS.md")
+
+    def no_read(*a, **k):
+        raise AssertionError("content read")
+
+    for name in ("read_text", "read_bytes", "open", "iterdir"):
+        monkeypatch.setattr(Path, name, no_read)
+    inv = _inventory(cwd, monkeypatch)
+    assert inv["decision_sources"] == ["docs/adr", "DECISIONS.md"]
+    assert "SECRET" not in json.dumps(inv)
+
+
+def test_req480_non_ascii_directory_names_are_valid_json(tmp_path, monkeypatch):
+    (tmp_path / "docs" / "adr").mkdir(parents=True)
+    (tmp_path / "specs" / "äöü-日本語").mkdir(parents=True)
+    (tmp_path / "specs" / "äöü-日本語" / "spec.md").write_text("x", encoding="utf-8")
+    inv = _inventory(tmp_path, monkeypatch)
+    raw = json.dumps(inv, indent=2).encode("utf-8")
+    assert json.loads(raw.decode("utf-8")) == inv
+    assert inv["spec_formats"] == ["speckit"]
