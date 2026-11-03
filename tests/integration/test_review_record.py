@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, kinds, pipeline
+from beads_orch import config, gitops, kinds, pipeline
 from beads_orch.agents import Part
 from beads_orch.config import C
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
@@ -136,6 +136,10 @@ def _run_review(
 
     ns = kinds.__dict__
     monkeypatch.setitem(ns, "C", SimpleNamespace(general={}, roles={}, tools={}))
+    # prompt fitting reads the real config object (Decision 7)
+    for key, value in (("tools", {}), ("general", {}), ("repos", {db: {}})):
+        if key not in config.C.__dict__:  # a test that set its own tools keeps them
+            monkeypatch.setattr(config.C, key, value, raising=False)
     monkeypatch.setitem(ns, "key", lambda db, rid: f"{db}:{rid}")
     monkeypatch.setitem(ns, "issue", lambda db, i: {"id": i, "labels": []})
     st_rev = {"attempts": 0, "history": []}

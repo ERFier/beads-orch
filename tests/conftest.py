@@ -673,37 +673,6 @@ def _isolate_global_config():
 
 
 @pytest.fixture(autouse=True)
-def _budget_defaults_without_config():
-    """Let prompt fitting read the defaults while no config is loaded.
-
-    Many process tests run kinds with a hand-made, unloaded `C`; the fitted prompts of
-    Decision 7 of prompt-budget then use the default budget and caps (test-seam update).
-    `fit` itself is never stubbed.
-    """
-    from beads_orch import budget, config
-
-    real_budget, real_caps = budget.budget_of, budget.caps_of
-
-    def budget_of(tool):
-        try:
-            return real_budget(tool)
-        except AttributeError:  # a hand-made or unloaded `C` without the table
-            return config.CONTEXT_TOKENS_DEFAULT * config.PROMPT_SHARE_DEFAULT // 100
-
-    def caps_of(db):
-        try:
-            return real_caps(db)
-        except (AttributeError, KeyError):
-            return dict(config.PROMPT_CAP_DEFAULTS)
-
-    # Plain assignment, not the monkeypatch fixture: its teardown order against
-    # `_isolate_global_config` matters to tests that patch `C` themselves.
-    budget.budget_of, budget.caps_of = budget_of, caps_of
-    yield
-    budget.budget_of, budget.caps_of = real_budget, real_caps
-
-
-@pytest.fixture(autouse=True)
 def _isolate_pipeline_agent_hold(monkeypatch):
     """Reset the pipeline's process-global agent hold around every test (beads-orch-78uk.1.1)."""
     from beads_orch import pipeline

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import pytest
@@ -235,7 +236,7 @@ def run(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(
         kinds,
         "q_by_ticket",
-        lambda db, tid: {"id": "q-1", "db": "r", "blocks": "r-1", "question": "?"},
+        lambda db, tid: {"id": "q-1", "db": "r", "blocks": "r-9", "question": "?"},
     )
     h.ticket = {}
     h.state = {"index": {}, "tickets": {}, "reviews": {}}
@@ -303,5 +304,9 @@ def test_req525_oversized_notes_are_cut_in_the_sent_prompt(run, kind_name):
         run.go(kind_name)
     [sent] = run.prompts
     assert "[cut by orch: ticket-notes" in sent
+    # the marker names the ticket whose notes were cut: the implementation ticket for a
+    # review (the review is r-1.r) and the blocked ticket for an answer (the answer is r-1)
+    cut_ticket = {"answer": "r-9"}.get(kind_name, "r-1")
+    assert re.search(rf"full text: bd show {re.escape(cut_ticket)}(?![\w.-])", sent)
     assert len(sent.encode()) < 52_000
     assert run.humans == []

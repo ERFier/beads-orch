@@ -33,6 +33,9 @@ def two_slots(tmp_path, monkeypatch):
     g(repo, "add", "README.md")
     g(repo, "commit", "-q", "-m", "init")
     monkeypatch.setattr(C, "snap", tmp_path / "snap", raising=False)
+    # prompt fitting reads the real config object (Decision 7)
+    for key, value in (("tools", {}), ("general", {}), ("repos", {"repo": {}})):
+        monkeypatch.setattr(C, key, value, raising=False)
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "_max_slots", lambda: 2)

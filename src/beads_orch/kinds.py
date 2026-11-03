@@ -1131,24 +1131,20 @@ def process_review(db, i, role, rc, s):
     if not claimed(db, rid):
         return
     with reference_lease(rc, db) as (snap, refs):
-        fitted = _fit(
+        fitted = review_prompt_parts(
+            rc,
             db,
-            rid,
-            tool,
-            review_prompt_parts(
-                rc,
-                db,
-                refs,
-                tid,
-                impl,
-                st_impl,
-                rid=rid,
-                branch=branch,
-                base=base,
-                path=path,
-                merge_resolution=merge_resolution_section(db, tid, s, base=base, path=path),
-                snap=snap,
-            ),
+            refs,
+            tid,
+            impl,
+            st_impl,
+            rid=rid,
+            branch=branch,
+            base=base,
+            path=path,
+            merge_resolution=merge_resolution_section(db, tid, s, base=base, path=path),
+            snap=snap,
+            tool=tool,
         )
         if _refused_over(db, rid, tool, fitted, lambda: _reset_checkout(path)):
             return
@@ -1327,7 +1323,7 @@ def process_answer(db, i, role, rc, s):
         return
     blocked = issue(q["db"], q["blocks"])
     with snapshot_lease(all_dbs()) as snap:
-        fitted = _fit(db, i["id"], tool, answer_prompt_parts(rc, db, q, blocked, snap=snap))
+        fitted = answer_prompt_parts(rc, db, q, blocked, snap=snap, tool=tool)
         if _refused_over(db, i["id"], tool, fitted):
             return
         prompt = "".join(p.text for p in fitted.parts)
