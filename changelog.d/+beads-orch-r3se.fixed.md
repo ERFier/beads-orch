@@ -1,1 +1,0 @@
-A release now checks that the release branch is contained in the change's commit before its gate runs, so a base that moved on after the change merge holds at once with `merge <release_branch> into <base> first`, instead of after a long release gate.
