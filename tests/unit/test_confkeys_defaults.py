@@ -1,0 +1,48 @@
+"""Config defaults are read from the confkeys catalog, not repeated as literals."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+import pytest
+
+from beads_orch import confkeys
+
+PACKAGE = Path(confkeys.__file__).parent
+MODULES = ("agents", "archive", "gitops", "doctor", "pipeline", "kinds")
+LITERAL_FALLBACK = re.compile(
+    r"""\.get\(\s*["'](timeout_s|max_sendbacks|security_review_role)["']\s*,\s*["'0-9]"""
+)
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [
+        ("general.timeout_s", 3600),
+        ("general.max_sendbacks", 3),
+        ("general.security_review_role", "security-review"),
+    ],
+)
+def test_default_reads_the_catalog_value(path, expected):
+    assert confkeys.default(path) == expected
+
+
+@pytest.mark.parametrize("path", ["general.no_such_key", "repos.*.no_such_key", ""])
+def test_default_raises_for_an_undeclared_key(path):
+    with pytest.raises(KeyError):
+        confkeys.default(path)
+
+
+def test_default_raises_for_a_key_without_default():
+    # general.gate_setup is declared with no default (NO_DEFAULT).
+    with pytest.raises(KeyError):
+        confkeys.default("general.gate_setup")
+
+
+def test_no_module_repeats_a_config_default_as_a_literal():
+    offenders = []
+    for name in MODULES:
+        source = (PACKAGE / f"{name}.py").read_text(encoding="utf-8")
+        offenders += [f"{name}.py: {m.group(0)}" for m in LITERAL_FALLBACK.finditer(source)]
+    assert offenders == []

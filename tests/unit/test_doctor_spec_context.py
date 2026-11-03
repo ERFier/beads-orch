@@ -88,8 +88,8 @@ def test_req472_option_like_base_is_never_passed_as_an_option(monkeypatch, tmp_p
     base = "--output=/tmp/pwned"
     calls: list = []
     res = _run(monkeypatch, tmp_path, base=base, calls=calls, has_dir=False)
-    assert [r.status for r in res] in ([], ["warn"])
-    assert calls
+    assert res == []
+    assert calls == []
     for args in calls:
         for arg in args[1:]:
             assert not (arg.startswith("-") and base in arg), args

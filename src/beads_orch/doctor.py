@@ -27,6 +27,7 @@ from . import (
     __version__,
     agent_env,
     beads,
+    confkeys,
     containers,
     gitops,
     journal,
@@ -385,7 +386,9 @@ def _role_escalation(ctx: Context) -> list[Result]:
 def _tier_family_warnings(cfg: Config) -> list[Result]:
     out: list[Result] = []
     seen: set[tuple[str, str, str, str]] = set()
-    default_review = getattr(cfg, "general", {}).get("security_review_role", "security-review")
+    default_review = getattr(cfg, "general", {}).get(
+        "security_review_role", confkeys.default("general.security_review_role")
+    )
     for work_name, work in cfg.roles.items():
         if not isinstance(work, dict) or work.get("kind") != "work":
             continue
@@ -1268,6 +1271,8 @@ def _spec_context(ctx: Context) -> list[Result]:
     path = repo_path(db)
     base = base_of(db)
     hint = f"orch spec-context --repo {db} --format openspec --write"
+    if not base or base.startswith("-"):
+        return []
     try:
         found = git("cat-file", "-e", f"{base}:openspec", cwd=path, check=False, timeout=10)
         if found.returncode != 0:
@@ -1382,7 +1387,9 @@ def _gate(ctx: Context) -> list[Result]:
             progs.append(prog)
     if not seen:
         return [Result("ok", "no gate command configured")]
-    timeout = min(_cfg(ctx).general.get("timeout_s", 3600), GATE_TIMEOUT_MAX)
+    timeout = min(
+        _cfg(ctx).general.get("timeout_s", confkeys.default("general.timeout_s")), GATE_TIMEOUT_MAX
+    )
     found: list[str] = []
     with tempfile.TemporaryDirectory(prefix="orch-doctor-gate-", ignore_cleanup_errors=True) as tmp:
         for prog in progs:
