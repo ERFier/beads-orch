@@ -1995,7 +1995,7 @@ register_feature(
         "model-tiers",
         since="0.47",
         keys=("tools.*.tier", "roles.*.tier"),
-        docs="docs/extending.md",
+        docs="docs/guide/how/model-tiers.md, docs/extending.md",
         summary="roles request a model tier, orch derives the tools",
         applies=lambda cfg: any(isinstance(t, dict) and "tier" in t for t in cfg.tools.values()),
         configured=lambda cfg: any(isinstance(r, dict) and "tier" in r for r in cfg.roles.values()),
@@ -2014,6 +2014,25 @@ register_feature(
         default_on=True,
         tunes=("tools.*.provider",),
         commands=("pause", "unpause"),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "retries-and-replans",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/retries.md, docs/reference/configuration.md",
+        summary="failed attempts are retried, then replanned, then handed to a human",
+        default_on=True,
+        tunes=(
+            "general.max_attempts",
+            "general.timeout_s",
+            "general.max_replans",
+            "general.max_sendbacks",
+        ),
     ),
     module=__name__,
 )
