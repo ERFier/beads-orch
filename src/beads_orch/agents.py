@@ -1182,7 +1182,7 @@ hooks.register_feature(
         docs="docs/guide/how/roles-and-tools.md, docs/reference/configuration.md",
         summary="each ticket role runs a prompt with a configured tool, with cross-family review",
         default_on=True,
-        tunes=("roles.*", "tools.*"),
+        tunes=("roles.*", "tools.*", "general.prompt_share_pct", "repos.*.prompt_caps"),
         prompts=("worker.md", "tester.md"),
     ),
     module=__name__,
