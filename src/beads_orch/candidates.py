@@ -2281,7 +2281,7 @@ hooks.register_feature(
         summary="orch candidates ranks spec candidates with a role of kind rank",
         tunes=("candidates",),
         commands=("candidates", "backlog"),
-        prompts=("ranker.md",),
+        prompts=("ranker.md", "ranker-bugs.md"),
         configured=_ranking_configured,
         check=_ranking_check,
     ),
