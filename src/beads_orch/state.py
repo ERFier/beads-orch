@@ -19,7 +19,7 @@ from datetime import time as datetime_time
 from .beads import bd, bd_close, bd_create, issue, label_add, label_rm, label_value
 from .config import C, is_system_level, key, repo_path, root_of
 from .flow import one_line
-from .hooks import emit
+from .hooks import Feature, emit, register_feature
 from .util import log
 
 # ------------------------------------------------------------------ state
@@ -1192,3 +1192,17 @@ def memories_text(db):
         if isinstance(m, dict) and m:
             parts.append(f"### {d}\n" + "\n".join(f"- `{k}`: {str(v)[:400]}" for k, v in m.items()))
     return "\n\n".join(parts)
+
+
+register_feature(
+    Feature(
+        "id-allocation",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/id-allocation.md, docs/reference/cli.md",
+        summary="orch ids reserves sequential ids across every local branch",
+        default_on=True,
+        commands=("ids",),
+    ),
+    module=__name__,
+)

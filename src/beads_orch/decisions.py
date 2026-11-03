@@ -19,6 +19,7 @@ from pathlib import Path
 from . import beads
 from .approval import clean
 from .beads import change_value_ok
+from .hooks import Feature, register_feature
 from .util import git, log
 
 AREA_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -646,3 +647,18 @@ def list_lines(s: dict, db: str) -> list[str]:
             f"{state_of(db, rid, e, rows.get(rid))}  {title}"
         )
     return lines
+
+
+register_feature(
+    Feature(
+        "decision-records",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/decision-records.md, docs/reference/configuration.md",
+        summary="decisions are Beads records that orch registers at the merge",
+        default_on=True,
+        tunes=("repos.*.adr_dir", "repos.*.decisions_file"),
+        commands=("decisions",),
+    ),
+    module=__name__,
+)
