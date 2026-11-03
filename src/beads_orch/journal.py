@@ -267,8 +267,12 @@ def append_gate(
     steps: list[dict] | None = None,
     fallback_of: str | None = None,
     phases: list[dict] | None = None,
+    hang: dict | None = None,
+    idle_max_s: int | None = None,
 ) -> bool:
     """Append one gate line (ADR-0022 Decision 2, ADR-0028 Decision 5).
+
+    `hang` (`idle_s`, `after_s`) and `idle_max_s` are written only when given (REQ-540).
 
     `backend`, `steps` and `fallback_of` (ADR-0079) are written only when given; so is `phases`
     (ADR-0108, REQ-535), a list of `name`, `start`, `end`, `duration_s`, `rc` in begin order.
@@ -303,6 +307,14 @@ def append_gate(
         line["fallback_of"] = _cut(fallback_of, _NAME)
     if phases is not None:
         line["phases"] = [_phase_line(x) for x in phases[:50] if isinstance(x, dict)]
+    if isinstance(idle_max_s, int) and not isinstance(idle_max_s, bool):
+        line["idle_max_s"] = max(0, idle_max_s)
+    if isinstance(hang, dict):
+        line["hang"] = {
+            k: v if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+            for k in ("idle_s", "after_s")
+            for v in (hang.get(k),)
+        }
     line |= {
         "host": _host(host),
         "cpus": _count(cpus),

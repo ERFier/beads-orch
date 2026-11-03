@@ -497,7 +497,11 @@ def _run_once(
     end, seconds = journal.now(), time.monotonic() - m0
     peak_rss_mb, cpu_s, phases = gitops._take_readings() if local else (None, None, None)
     workers, nice, cpus = gitops._take_profile() if local else (None, 0, None)
+    idle_max_s, hung = gitops._take_hang() if local else (None, None)
     outcome = _outcome(result.status)
+    if outcome != "timeout":
+        hung = None
+    gitops._gate_hung_seen.value = hung
     try:
         report(
             gitops.GateRun(
@@ -517,6 +521,8 @@ def _run_once(
                 [_step_line(s) for s in result.steps],
                 fallback_of,
                 phases,
+                gitops._hang_dict(hung),
+                idle_max_s,
             )
         )
     except Exception as e:  # noqa: BLE001 - a report must not change the gate result
