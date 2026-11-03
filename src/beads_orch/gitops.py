@@ -2638,33 +2638,56 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
     except Exception as e:  # noqa: BLE001
         _budget_failed(tid, e)
     try:
-        open_ = next(
-            (
-                x
-                for x in open_issues(db)
-                if has_label(db, x, TEST_DEBT_LABEL) and x.get("id") not in own
-            ),
+        made: list[str] = []
+
+        def create(db_, title_, desc_, _lbls, prio_, parent_, itype_) -> str:
+            made.append(
+                bd_create(
+                    db_,
+                    title_,
+                    desc_,
+                    ["openspec-candidate", TEST_DEBT_LABEL],
+                    prio_,
+                    parent_,
+                    itype_,
+                )
+            )
+            return made[0]
+
+        def stale() -> str | None:  # an open debt ticket filed before it carried an orch-key
+            return next(
+                (
+                    str(x["id"])
+                    for x in open_issues(db)
+                    if has_label(db, x, TEST_DEBT_LABEL) and x.get("id") not in own
+                ),
+                None,
+            )
+
+        new = ensure_ticket(
+            db,
+            f"test-debt:{db}:{tid}",
+            f"Pay test debt of change {name}",
+            test_debt_text(db, tid, name, res, budget_s, budget_e2e, data),
+            ["openspec-candidate", TEST_DEBT_LABEL],
+            2,
             None,
+            "task",
+            create=create,
+            closed_ok=False,
+            legacy=stale,
         )
-        if open_ is not None:
+        if made:
+            log(f"{db}: filed {new} (test budget of change {name} exceeded)")
+        else:
             block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
             notes_append(
                 db,
-                open_["id"],
+                new,
                 f"Change {name} (epic {tid}) also exceeded the test budget: {note}\n\n"
                 f"```json\n{block}\n```",
             )
-            log(f"{db}: noted test budget of change {name} on {open_['id']}")
-        else:
-            new = bd_create(
-                db,
-                f"Pay test debt of change {name}",
-                test_debt_text(db, tid, name, res, budget_s, budget_e2e, data),
-                ["openspec-candidate", TEST_DEBT_LABEL],
-                prio=2,
-                itype="task",
-            )
-            log(f"{db}: filed {new} (test budget of change {name} exceeded)")
+            log(f"{db}: noted test budget of change {name} on {new}")
     except Exception as e:  # noqa: BLE001
         _budget_failed(tid, e)
 

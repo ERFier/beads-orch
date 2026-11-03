@@ -974,6 +974,48 @@ def test_ensure_ticket_reuses_the_ticket_of_a_key_after_lost_state(store):
     assert store.rows[0]["description"].endswith("\n\norch-key: human:r1:0")
 
 
+def test_backlog_and_flaky_tickets_are_found_again_with_and_without_a_marker(store, monkeypatch):
+    from beads_orch import beads, cli
+
+    monkeypatch.setattr(cli, "agent_db", lambda a: "db")
+    monkeypatch.setattr(cli, "bd_create", beads.bd_create)
+    monkeypatch.setattr(cli, "dep_add", beads.dep_add)
+    monkeypatch.setattr(cli, "issue", lambda db, tid: {"id": tid, "dependencies": []})
+    monkeypatch.setattr(beads, "bd", lambda *a, **k: None)
+    args = SimpleNamespace(title="Find", details="more", from_="x-1", type="task")
+    cli.cmd_backlog(args)
+    cli.cmd_backlog(args)
+    assert [r["title"] for r in store.rows] == ["Find"]  # the replay reused the marked ticket
+    store.rows.append(  # a finding of an older orch: title and backlog label, no marker
+        {"id": "old", "title": "Flaky tests in the db gate", "labels": ["backlog"],
+         "description": "x", "status": "open", "parent": None}
+    )  # fmt: skip
+    assert beads.flaky_note("db", "t-1", "pytest", "tail") == "old"
+    store.rows.pop()
+    first = beads.flaky_note("db", "t-1", "pytest", "tail")
+    assert beads.flaky_note("db", "t-2", "pytest", "tail") == first
+    assert len(store.rows) == 2
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_backlog_reuses_a_pre_marker_finding_and_repairs_only_a_missing_link(
+    store, monkeypatch, capsys, linked
+):
+    from beads_orch import cli
+
+    deps = [{"id": "x-1", "dependency_type": "discovered-from"}] if linked else []
+    monkeypatch.setattr(cli, "agent_db", lambda a: "db")
+    monkeypatch.setattr(cli, "dep_add", lambda *a: store.links.append(a) or True)
+    monkeypatch.setattr(cli, "issue", lambda db, tid: {"id": tid, "dependencies": deps})
+    store.rows.append(
+        {"id": "old", "title": "Find", "labels": ["backlog"], "status": "open", "parent": None,
+         "description": "more\n\nFound while working on x-1."}
+    )  # fmt: skip
+    cli.cmd_backlog(SimpleNamespace(title="Find", details="more", from_="x-1", type="task"))
+    assert capsys.readouterr().out.strip() == "old" and store.created == []
+    assert store.links == ([] if linked else [("db", "old", "x-1", "discovered-from")])
+
+
 def test_ensure_ticket_with_closed_ok_false_creates_a_new_ticket_for_a_new_episode(store):
     from beads_orch import beads
 

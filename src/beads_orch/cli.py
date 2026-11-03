@@ -442,18 +442,36 @@ def cmd_backlog(a):
     desc = a.details + extra + (f"\n\nFound while working on {a.from_}." if a.from_ else "")
     title = a.title[:72]
     marker = f"Found while working on {a.from_}." if a.from_ else None
-    for x in find_backlog(db, title):
-        xdesc = x.get("description", "") or ""
-        if marker is None:
-            match = "Found while working on " not in xdesc
-        else:
-            match = marker in xdesc
-        if match:
-            print(x["id"])  # idempotent: the finding already exists
-            return
-    nid = bd_create(db, title, desc, ["backlog"], 4, itype=a.type)
-    if a.from_:  # non-blocking link: "found this while working on X"
-        dep_add(db, nid, a.from_, "discovered-from")
+
+    def earlier() -> str | None:  # a finding filed before findings carried an orch-key
+        for x in find_backlog(db, title):
+            xdesc = x.get("description", "") or ""
+            if (marker is None and "Found while working on " not in xdesc) or (
+                marker is not None and marker in xdesc
+            ):
+                return str(x["id"])
+        return None
+
+    nid = ensure_ticket(  # idempotent: the finding already exists
+        db,
+        f"backlog:{a.from_ or ''}:{key_part(title)}",
+        title,
+        desc,
+        ["backlog"],
+        4,
+        None,
+        a.type,
+        create=bd_create,
+        closed_ok=False,
+        legacy=earlier,
+    )
+    if a.from_ and not any(  # non-blocking link: "found this while working on X"
+        isinstance(d, dict)
+        and d.get("id") == a.from_
+        and d.get("dependency_type") == "discovered-from"
+        for d in issue(db, nid).get("dependencies") or []
+    ):
+        dep_add(db, nid, a.from_, "discovered-from")  # also repairs a cut-off earlier run
     print(nid)
 
 
@@ -3872,7 +3890,6 @@ def _cache_write(kind: str, ids: dict[str, str], repo: str | None = None) -> Non
     if not C.data.is_dir():
         return
     name = f"completion-{kind}.json"
-    tmp = C.data / f"{name}.{os.getpid()}.tmp"
     body = {
         "v": 1,
         "config": str(C.path),
@@ -3882,10 +3899,7 @@ def _cache_write(kind: str, ids: dict[str, str], repo: str | None = None) -> Non
         "titles": {i: ids[i] for i in list(ids)[:COMPLETE_CACHE_MAX_IDS] if ids[i]},
     }
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(body))
-        os.replace(tmp, C.data / name)
+        util.atomic_write(C.data / name, json.dumps(body), mode=0o600)
     except OSError:
         pass
 
