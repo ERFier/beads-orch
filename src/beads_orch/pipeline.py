@@ -2485,7 +2485,7 @@ def _carry_expedite(s: dict, db: str, candidate_ids: list, change_ticket: str | 
             for x in marks
         ):
             return
-        since = datetime.now(UTC).isoformat(timespec="seconds")
+        since = iso(datetime.now(UTC))
         mark = {"db": db, "kind": "ticket", "id": change_ticket, "since": since}
         s["expedited"] = [*marks[:i], mark, *marks[i:]]
         save_state(s)

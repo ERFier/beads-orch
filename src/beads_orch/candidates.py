@@ -32,7 +32,7 @@ from .beads import (
 from .config import C, Config, all_dbs, integration_branches, root_of
 from .flow import one_line, valid_mark
 from .state import save_state
-from .util import change_name_of, log
+from .util import change_name_of, log, parse_time, utc_z
 
 LABEL = "openspec-candidate"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -82,7 +82,7 @@ def id_ok(x: object) -> TypeGuard[str]:
 
 
 def iso(now: datetime) -> str:
-    return now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc_z(now)
 
 
 @dataclass(frozen=True)
@@ -1004,7 +1004,7 @@ def due(e: dict, cfg: dict, done_keys: list[str], now: datetime) -> tuple[str | 
         return f"change finished: {text}", new_seen
     hours = cfg.get("every_h")
     if hours:
-        times = [t for t in (_parse_time(e.get("at")), _parse_time(e.get("requested_at"))) if t]
+        times = [t for t in (parse_time(e.get("at")), parse_time(e.get("requested_at"))) if t]
         if not times or now - max(times) >= timedelta(hours=hours):
             return f"every_h: the last ranking is older than {hours} h", new_seen
     return None, new_seen
@@ -1188,16 +1188,6 @@ def _detail(db: str, row: dict) -> dict | None:
     }
 
 
-def _parse_time(v: object) -> datetime | None:
-    if not isinstance(v, str):
-        return None
-    try:
-        t = datetime.fromisoformat(v)
-    except ValueError:
-        return None
-    return t if t.tzinfo else t.replace(tzinfo=UTC)
-
-
 def _omit(db: str, row: dict) -> dict:
     title = _cut(row.get("title"), OMITTED_TITLE_MAX)
     return {"id": _cut(row["id"], TITLE_MAX), "db": db, "title": title}
@@ -1219,7 +1209,7 @@ def _closed(rows: list[tuple[str, dict]], now: datetime) -> list[dict]:
     for db, r in rows:
         if r.get("status") != "closed" or LABEL not in _labels_of(r):
             continue
-        t = _parse_time(r.get("closed_at"))
+        t = parse_time(r.get("closed_at"))
         if t is None or now - t > timedelta(days=CLOSED_DAYS):
             continue
         found.append(
@@ -1506,7 +1496,7 @@ def _s(x: object, n: int = 200) -> str:
 
 
 def _when(v: object) -> str:
-    t = _parse_time(v)
+    t = parse_time(v)
     return t.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC") if t else _s(v, 40)
 
 

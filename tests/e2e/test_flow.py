@@ -1728,93 +1728,39 @@ def test_recovery_of_a_kill_with_two_jobs(workspace):
     assert not state.get("runs")
 
 
-def test_recovery_skipped_for_ticket_with_hold_label(workspace):
-    """Dead-run marker for a ticket with awaiting-review: hold label blocks recovery,
-    ticket stays in_progress and no 'recovered' message is emitted.
+def test_recovery_skips_hold_label_and_closed_tickets_and_orphan_list_ignores_hold(workspace):
+    """A dead-run marker for a ticket with an awaiting-review hold label or a closed ticket
+    recovers nothing (the hold ticket stays in_progress, the closed one stays closed, no
+    'recovered' message); `orch status` does not list the hold ticket as possibly orphaned.
     """
     ws = workspace()
 
-    t1 = ws.bd(
-        "csaf-toolkit",
-        "create",
-        "In-review task",
-        "-t",
-        "task",
-        "-l",
-        "role:arch",
-        "-d",
-        "TEST: true",
-        "-p",
-        "1",
-    )["id"]
-    ws.bd("csaf-toolkit", "label", "add", t1, "awaiting-review")
-    ws.bd("csaf-toolkit", "update", t1, "--status", "in_progress")
+    def make(title, desc, label="role:arch"):
+        return ws.bd(
+            "csaf-toolkit", "create", title, "-t", "task", "-l", label, "-d", desc, "-p", "1"
+        )["id"]
+
+    held = make("In-review task", "TEST: true")
+    ws.bd("csaf-toolkit", "label", "add", held, "awaiting-review")
+    ws.bd("csaf-toolkit", "update", held, "--status", "in_progress")
+    done = make("Already-done task", "TEST: true")
+    ws.bd("csaf-toolkit", "update", done, "--status", "closed")
+
+    status = ws.orch("status")
+    assert "Possibly orphaned" not in status
 
     dead_proc = subprocess.Popen([sys.executable, "-c", ""])
     dead_proc.wait(timeout=PROC_DEADLINE)
-    _seed_running_marker(ws, "csaf-toolkit", t1, dead_proc.pid)
+    _seed_running_marker(ws, "csaf-toolkit", held, dead_proc.pid, runs=True, extra=[done])
 
     out = ws.orch("run", "--once")
 
-    assert ws.issues("csaf-toolkit")[t1]["status"] == "in_progress", (
+    issues = ws.issues("csaf-toolkit")
+    assert issues[held]["status"] == "in_progress", (
         "hold label must block recovery; ticket must stay in_progress"
     )
+    assert issues[done]["status"] == "closed", "closed ticket must not be changed by recovery"
     assert "recovered interrupted run" not in out
-
-
-def test_recovery_skipped_for_closed_ticket(workspace):
-    """Dead-run marker pointing at a closed ticket: marker cleared, ticket stays closed."""
-    ws = workspace()
-
-    t1 = ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Already-done task",
-        "-t",
-        "task",
-        "-l",
-        "role:arch",
-        "-d",
-        "TEST: true",
-        "-p",
-        "1",
-    )["id"]
-    ws.bd("csaf-toolkit", "update", t1, "--status", "closed")
-
-    dead_proc = subprocess.Popen([sys.executable, "-c", ""])
-    dead_proc.wait(timeout=PROC_DEADLINE)
-    _seed_running_marker(ws, "csaf-toolkit", t1, dead_proc.pid)
-
-    out = ws.orch("run", "--once")
-
-    assert ws.issues("csaf-toolkit")[t1]["status"] == "closed", (
-        "closed ticket must not be changed by recovery"
-    )
-    assert "recovered interrupted run" not in out
-
-
-def test_orphaned_detection_ignores_tickets_with_hold_labels(workspace):
-    """An in_progress role ticket with a hold label is not listed as possibly orphaned."""
-    ws = workspace()
-    tid = ws.bd(
-        "csaf-toolkit",
-        "create",
-        "Under-review task",
-        "-t",
-        "task",
-        "-l",
-        "role:impl-simple",
-        "-d",
-        "x",
-        "-p",
-        "1",
-    )["id"]
-    ws.bd("csaf-toolkit", "label", "add", tid, "awaiting-review")
-    ws.bd("csaf-toolkit", "update", tid, "--status", "in_progress")
-
-    out = ws.orch("status")
-
-    assert "Possibly orphaned" not in out
 
 
 def _create_doc_ticket(ws, title, desc="TEST: true", role="role:arch", prio="0"):

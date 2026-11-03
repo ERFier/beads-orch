@@ -115,7 +115,7 @@ from .state import (
     runs,
     save_state,
 )
-from .util import git
+from .util import git, parse_time, utc_z
 
 if TYPE_CHECKING:
     from .layers import Selection
@@ -496,7 +496,7 @@ def cmd_ids(a: argparse.Namespace) -> None:
             owner,
             found,
             base_found,
-            datetime.now(UTC).isoformat(timespec="seconds"),
+            journal.iso(datetime.now(UTC)),
         )
     except ValueError as e:
         print(f"{cmd}: {e}", file=sys.stderr)
@@ -710,7 +710,7 @@ def cmd_approve(a):
             by = "unknown"
         s.setdefault("approvals", {})[key(db, tid)] = {
             "by": by,
-            "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "at": utc_z(),
             "tip": tip,
         }
         stored = True
@@ -1211,22 +1211,12 @@ def _print_log(path_str: object) -> None:
     print(text, end="" if text.endswith("\n") or not text else "\n")
 
 
-def _journal_time(v: object) -> datetime | None:
-    if not isinstance(v, str):
-        return None
-    try:
-        t = datetime.fromisoformat(v.strip())
-    except ValueError:
-        return None
-    return t if t.tzinfo else t.replace(tzinfo=UTC)
-
-
 def _journal_row(e: dict, n: int | None) -> tuple[str, str, str, str, str]:
     def s(key: str) -> str | None:
         v = e.get(key)
         return v if isinstance(v, str) and v else None
 
-    t = _journal_time(e.get("start") or e.get("at"))
+    t = parse_time(e.get("start") or e.get("at"))
     start = f"{t.astimezone():%Y-%m-%d %H:%M:%S}" if t else "-"
     d = e.get("duration_s")
     dur = (
@@ -1489,7 +1479,7 @@ def cmd_logs(a):
         print(f"No journaled runs for {tname}.")
         raise SystemExit(1)
     far = datetime.max.replace(tzinfo=UTC)
-    hits.sort(key=lambda e: _journal_time(e.get("start")) or far)
+    hits.sort(key=lambda e: parse_time(e.get("start")) or far)
     entries: list[tuple[int | None, dict]] = []
     n = 0
     for e in hits:
@@ -1779,7 +1769,7 @@ def cmd_metrics(a):
     if a.since is not None:
         kept = []
         for e in lines:
-            t = _journal_time(e.get("start"))
+            t = parse_time(e.get("start"))
             if t is not None and t.astimezone().date() >= a.since:
                 kept.append(e)
         lines = kept
@@ -1807,7 +1797,7 @@ def cmd_metrics(a):
         return lambda e: e.get(k) if isinstance(e.get(k), str) else None
 
     def day(e):
-        t = _journal_time(e.get("start"))
+        t = parse_time(e.get("start"))
         return None if t is None else f"{t.astimezone():%Y-%m-%d}"
 
     if a.tests:
@@ -1952,7 +1942,7 @@ def cmd_pause(a) -> int:
     except Exception:  # noqa: BLE001 - any failure of the user lookup means unknown
         by = "unknown"
     s = load_state()
-    since = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+    since = utc_z(now)
     if a.all_:
         s["dispatch_pause"] = {
             "by": by,
@@ -2057,7 +2047,7 @@ def cmd_expedite(a) -> int:
     if any(_is_mark(m, db, kind, ident) for m in marks):
         print(f"{ident} is already expedited.")
         return 0
-    since = datetime.now(UTC).isoformat(timespec="seconds")
+    since = journal.iso(datetime.now(UTC))
     s["expedited"] = [*marks, {"db": db, "kind": kind, "id": ident, "since": since}]
     save_state(s)
     print(f"Expedited {ident} ({db}).")
