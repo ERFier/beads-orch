@@ -393,3 +393,71 @@ def test_req522_conflict_holds_sub_tickets_and_the_replanned_ticket(env):
     for tid in ("x-7.1", "x-7.2", "x-7"):
         assert gitops.ticket_worktree(DB, {"id": tid, "title": "t"}, s) is None
     assert g(repo, "rev-parse", "refs/heads/fix/replan-x-7") == head
+
+
+def _commit_on(repo, branch, name, text):
+    g(repo, "checkout", "-q", branch)
+    (repo / name).write_text(text)
+    g(repo, "add", name)
+    g(repo, "commit", "-qm", f"{name} on {branch}")
+    g(repo, "checkout", "-q", "develop")
+
+
+def test_req522_sub_ticket_merges_into_the_integration_branch_without_approval(env, monkeypatch):
+    repo, calls, humans = env
+    monkeypatch.setitem(C.repos[DB], "require_approval", True)
+    rec, s = _replan_state()
+    assert gitops.ensure_integration(DB, f"{DB}:replan/x-7", rec)
+    develop = g(repo, "rev-parse", "refs/heads/develop")
+    g(repo, "branch", "feature/x-7.1-t", "refs/heads/fix/replan-x-7")
+    _commit_on(repo, "feature/x-7.1-t", "sub", "one\n")
+    labels: list = []
+    verdicts = _hooks(monkeypatch, labels)
+    gitops.merge_or_hold(DB, {"id": "x-7.1"}, s)
+    assert verdicts == []  # no approval check, no hold: the target is the integration branch
+    assert labels == [("x-7.1", "ready-to-merge")]
+    assert gitops.ticket_base(DB, {"id": "x-7.1"}, s) == "fix/replan-x-7"
+    ok, kind, why = gitops.merge_into(
+        DB, "feature/x-7.1-t", "fix/replan-x-7", allowed=lambda b: b == "fix/replan-x-7"
+    )
+    assert ok, why
+    assert g(repo, "show", "refs/heads/fix/replan-x-7:sub") == "one"
+    assert g(repo, "rev-parse", "refs/heads/develop") == develop
+    # the replanned ticket itself still waits for approval against develop
+    verdicts.clear()
+    gitops.merge_or_hold(DB, {"id": "x-7"}, s)
+    assert verdicts == [True]
+
+
+def test_req522_replanned_member_builds_on_the_same_record(env, monkeypatch):
+    repo, calls, humans = env
+    rec, s = _replan_state()
+    assert gitops.ensure_integration(DB, f"{DB}:replan/x-7", rec)
+    for tid in ("x-7.2.1", "x-7.2.2"):
+        assert gitops.change_of(DB, tid, s) == (f"{DB}:replan/x-7", rec)
+        assert gitops.ticket_base(DB, {"id": tid}, s) == "fix/replan-x-7"
+        got = gitops.ticket_worktree(DB, {"id": tid, "title": "t"}, s)
+        assert got is not None
+    assert list(s["specs"]) == [f"{DB}:replan/x-7"]  # no second replan record
+
+
+def test_req522_replanned_ticket_prompt_base_is_the_base_branch(env):
+    rec, s = _replan_state()
+    assert gitops.ticket_base(DB, {"id": "x-7"}, s) == "develop"  # BASE of the final run
+    assert gitops.approval_branch(DB, "x-7", {"id": "x-7", "title": "t"}, s) != "fix/replan-x-7"
+
+
+def test_req522_base_conflict_holds_the_record_and_names_the_paths(env):
+    repo, calls, humans = env
+    rec, s = _replan_state()
+    assert gitops.ensure_integration(DB, f"{DB}:replan/x-7", rec)
+    _commit_on(repo, "fix/replan-x-7", "f", "branch\n")
+    _commit_on(repo, "develop", "f", "develop\n")
+    head = g(repo, "rev-parse", "refs/heads/fix/replan-x-7")
+    for tid in ("x-7.1", "x-7.2", "x-7"):
+        assert gitops.ticket_worktree(DB, {"id": tid, "title": "t"}, s) is None
+        assert g(repo, "rev-parse", "refs/heads/fix/replan-x-7") == head
+        if tid == "x-7.1":
+            assert rec["conflict"] == ["f"]
+            assert [h[0] for h in humans] == ["x-7"] and "f" in humans[0][1]
+    assert len(humans) == 1
