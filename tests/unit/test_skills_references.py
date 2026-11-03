@@ -164,3 +164,38 @@ def test_req479_repo_placeholder_keys_known():
     assert check_skill("demo", text) == []
     out = check_skill("demo", "Set `repos.<db>.no_such_key` first.")
     assert len(out) == 1 and "repos.<db>.no_such_key" in out[0]
+
+
+def test_req479_unknown_subcommand():
+    out = check_skill("demo", "Run `orch skilz list` now.")
+    assert len(out) == 1 and "demo" in out[0] and "orch skilz list" in out[0]
+
+
+def test_req479_placeholder_first_token():
+    text = "Run `orch skills install --target <dir>` or `orch <command>`."
+    assert check_skill("demo", text) == []
+
+
+def test_req479_help_span_ok():
+    assert check_skill("demo", "Run `orch skills --help` for details.") == []
+
+
+def test_req479_docs_missing_file(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "check.md").write_text("# Title\n", encoding="utf-8")
+    docs = tmp_path / "docs"
+    out = check_skill("demo", "See docs/no/such.md.", docs)
+    assert len(out) == 1 and "docs/no/such.md" in out[0]
+    assert check_skill("demo", "See docs/check.md.", docs) == []
+
+
+def test_req479_heading_punctuation(tmp_path):
+    (tmp_path / "docs").mkdir()
+    (tmp_path / "docs" / "check.md").write_text("## Run it: now (fast)\n", encoding="utf-8")
+    docs = tmp_path / "docs"
+    assert check_skill("demo", "See docs/check.md#run-it-now-fast.", docs) == []
+
+
+def test_req479_non_key_dotted_spans():
+    text = "Edit `orch.toml`, `SKILL.md` and `config.yaml`."
+    assert check_skill("demo", text) == []
