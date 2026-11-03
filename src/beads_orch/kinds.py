@@ -16,6 +16,7 @@ from typing import Any
 
 from . import approval, budget, candidates, confkeys, decisions, shared, specs
 from . import config as _config
+from . import gitops as _gitops
 from . import strategies as _strategies
 from . import util as _util
 from .agents import (
@@ -1723,6 +1724,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             ids = specs.clean_ids(listed if isinstance(listed, list) else [])
             _write_test_commands(db, tid, res, _live_created(db, tid, ids, True))
         _replan_depends_on(db, i, st, res)
+        _gitops.open_replan_change(db, i, s)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
 
 

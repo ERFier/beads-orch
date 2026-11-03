@@ -1,0 +1,1 @@
+In a repo with `integration_branches = true`, a replan of a ticket outside a change into two or more sub-tickets now builds them on one integration branch `<prefix>/replan-<ticket>`; the replanned ticket merges them into the base branch once, with one full merge gate and one approval.

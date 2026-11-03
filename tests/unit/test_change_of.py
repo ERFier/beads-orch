@@ -108,3 +108,21 @@ def test_movable():
     assert not gitops.movable("db", "", s)
     assert not gitops.movable("db", None, s)
     assert not gitops.movable("db", "feature/x", {})
+
+
+def test_req522_replan_record_names_and_membership(monkeypatch):
+    rk = "db:replan/x-7"
+    assert gitops.integration_branch(rk, {"branch_prefix": "fix"}) == "fix/replan-x-7"
+    monkeypatch.setattr(C, "general", {"branch_prefixes": {"feature": "feature"}}, raising=False)
+    assert gitops.integration_branch("db:replan/x-8") == "feature/replan-x-8"
+    assert gitops.integration_branch("db:bug-batch/b") == "fix/bugs-b"
+    assert gitops.integration_branch(KEY) == "feature/x"
+    rec = {"integration": True, "format": "replan", "epic": "x-7", "tickets": {"x-7.1": []}}
+    s = {"specs": {rk: rec}}
+    assert gitops.change_of("db", "x-7.1", s) == (rk, rec)
+    assert gitops.change_of("db", "x-7.2.1", s) == (rk, rec)
+    assert gitops.change_of("db", "x-7", s) is None
+    assert gitops.change_of("db", "x-70.1", s) is None
+    assert gitops.replan_record_of("db", "x-7", s) == (rk, rec)
+    assert gitops.replan_record_of("db", "x-7.1", s) is None
+    assert gitops.ticket_base("db", {"id": "x-7"}, s) == "develop"
