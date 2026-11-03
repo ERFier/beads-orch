@@ -18,9 +18,9 @@ After each merge pass. orch takes the last `gate_target_window` passing full mer
 
 ## What you can decide
 
-- `gate_target_s` sets the target in seconds; unset turns the check off.
+- [`gate_target_s`](../../reference/configuration.md) sets the target in seconds; unset turns the check off.
 - `gate_target_window` sets how many gates count (default 10); `gate_debt_role` sets the role that works the ticket (default `test`).
-- Keys: [Configuration](../../reference/configuration.md).
+- All keys: [Configuration](../../reference/configuration.md).
 
 ## Details
 
