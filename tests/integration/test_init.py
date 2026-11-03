@@ -304,6 +304,30 @@ def test_single_repo_no_unsubstituted_placeholders(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- denylist guard
 
 
+def _spec_context_outputs(tmp_path, monkeypatch) -> dict[str, str]:
+    """`orch spec-context` output in both formats for a neutral configuration."""
+    import contextlib
+    import io
+
+    from beads_orch import cli, config, openspec, speckit
+
+    d = tmp_path / "ctx"
+    d.mkdir()
+    _make_single_repo(d)
+    _run_init(monkeypatch, d)
+    cfg = Config().load(d / "orch.toml")
+    for mod in (config, cli, speckit, openspec):
+        monkeypatch.setattr(mod, "C", cfg)
+    out = {}
+    for fmt in ("speckit", "openspec"):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.cmd_spec_context(types.SimpleNamespace(repo=None, format=fmt))
+        assert rc == 0
+        out[f"spec-context --format {fmt}"] = buf.getvalue()
+    return out
+
+
 def test_bundled_content_no_project_names(tmp_path, monkeypatch):
     """No bundled prompt, template, or init output contains a project-specific name."""
     pkg = resources.files("beads_orch")
@@ -313,6 +337,10 @@ def test_bundled_content_no_project_names(tmp_path, monkeypatch):
         for item in pkg.joinpath(subdir).iterdir():
             if item.is_file():
                 texts[f"{subdir}/{item.name}"] = item.read_text(encoding="utf-8")
+    for skill in pkg.joinpath("skills").iterdir():
+        for item in skill.iterdir():
+            if item.is_file():
+                texts[f"skills/{skill.name}/{item.name}"] = item.read_text(encoding="utf-8")
 
     widget_path = tmp_path / "widget"
     widget_path.mkdir()
@@ -324,6 +352,8 @@ def test_bundled_content_no_project_names(tmp_path, monkeypatch):
     ws_path.mkdir()
     _run_init(monkeypatch, ws_path, workspace=True)
     texts["init --workspace output"] = (ws_path / "orch.toml").read_text(encoding="utf-8")
+
+    texts.update(_spec_context_outputs(tmp_path, monkeypatch))
 
     failures = [
         f"{name!r}: found denylist term {hit!r}"
