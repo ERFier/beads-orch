@@ -271,16 +271,19 @@ def run_local(
     profile: bool = True,
 ) -> LocalRun:
     """Run one local backend's argv as a gate process (the process part of `_gate_once`)."""
-    from . import gatephases, gitops, journal, pool, progress, schedule
+    from . import config, gatephases, gitops, journal, pool, progress, schedule, util
     from .util import TERM_ENV, temp_env
 
     gitops._gate_readings.value = None
+    gitops._gate_hang.value = None
     gitops._gate_profile.value = None
     gitops._gate_started.value = None
     run_dir = gitops.make_run_temp(gitops.run_root(), "gate")
     status = ""
     reader: gatephases.Reader | None = None
     phases = gatephases.Phases()
+    hang: gatephases.HangWatch | None = None
+    hung: tuple[int, int] | None = None
     peak_rss_mb = cpu_s = None
     rc: int | None = None
     try:
@@ -314,18 +317,30 @@ def run_local(
             if stage
             else nullcontext()
         )
+        expect = (
+            progress.estimate("gate", db, {"stage": stage, "outcome": "passed"}) if stage else None
+        )
         shown = (
-            progress.phase(
-                ticket or db,
-                f"{stage} gate",
-                expect=progress.estimate("gate", db, {"stage": stage, "outcome": "passed"}),
-                announce=False,
-            )
+            progress.phase(ticket or db, f"{stage} gate", expect=expect, announce=False)
             if stage
             else nullcontext()
         )
         with admitted, shown:
             gitops._gate_started.value = (journal.now(), time.monotonic())
+            hang = gatephases.HangWatch(
+                getattr(gitops.C, "gate_hang_idle_s", config.DEFAULT_GATE_HANG_IDLE_S),
+                getattr(gitops.C, "gate_hang_factor", config.DEFAULT_GATE_HANG_FACTOR),
+                expect,
+                gitops._gate_started.value[1],
+                util.current_group_cpu,
+            )
+
+            def watch() -> None:
+                if reader is not None:
+                    phases.apply(reader.read())
+                if hang is not None:
+                    hang.check()
+
             r = gitops.sh(
                 argv,
                 cwd=request.worktree,
@@ -334,7 +349,7 @@ def run_local(
                 group=True,
                 extra_env=extra or None,
                 nice=act.nice,
-                watch=None if reader is None else (lambda: phases.apply(reader.read())),
+                watch=watch,
             )
         rc = r.returncode
         peak_rss_mb, cpu_s = getattr(r, "peak_rss_mb", None), getattr(r, "cpu_s", None)
@@ -343,6 +358,8 @@ def run_local(
         check_failed = bool(request.check) and word == "check"
     except subprocess.TimeoutExpired as e:
         peak_rss_mb = getattr(e, "peak_rss_mb", None)
+        if isinstance(e, util.GateHung):
+            hung = (e.idle_s, e.after_s)
         return LocalRun(
             None, gitops._as_text(e.stdout) + gitops._as_text(e.stderr), False, False, ""
         )
@@ -359,6 +376,7 @@ def run_local(
             else:
                 done = None
             gitops._gate_readings.value = (peak_rss_mb, cpu_s, done)
+            gitops._gate_hang.value = (None if hang is None else hang.idle_max_s, hung)
             if status:
                 gitops._remove_status(status)
         finally:
@@ -477,7 +495,7 @@ def _run_once(
     if local:
         t0, m0 = gitops._take_started((t0, m0))  # the wait for admission is not run time
     end, seconds = journal.now(), time.monotonic() - m0
-    peak_rss_mb, cpu_s, _phases = gitops._take_readings() if local else (None, None, None)
+    peak_rss_mb, cpu_s, phases = gitops._take_readings() if local else (None, None, None)
     workers, nice, cpus = gitops._take_profile() if local else (None, 0, None)
     outcome = _outcome(result.status)
     try:
@@ -498,6 +516,7 @@ def _run_once(
                 shown_name,
                 [_step_line(s) for s in result.steps],
                 fallback_of,
+                phases,
             )
         )
     except Exception as e:  # noqa: BLE001 - a report must not change the gate result
