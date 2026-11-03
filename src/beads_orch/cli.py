@@ -442,18 +442,36 @@ def cmd_backlog(a):
     desc = a.details + extra + (f"\n\nFound while working on {a.from_}." if a.from_ else "")
     title = a.title[:72]
     marker = f"Found while working on {a.from_}." if a.from_ else None
-    for x in find_backlog(db, title):
-        xdesc = x.get("description", "") or ""
-        if marker is None:
-            match = "Found while working on " not in xdesc
-        else:
-            match = marker in xdesc
-        if match:
-            print(x["id"])  # idempotent: the finding already exists
-            return
-    nid = bd_create(db, title, desc, ["backlog"], 4, itype=a.type)
-    if a.from_:  # non-blocking link: "found this while working on X"
-        dep_add(db, nid, a.from_, "discovered-from")
+
+    def earlier() -> str | None:  # a finding filed before findings carried an orch-key
+        for x in find_backlog(db, title):
+            xdesc = x.get("description", "") or ""
+            if (marker is None and "Found while working on " not in xdesc) or (
+                marker is not None and marker in xdesc
+            ):
+                return str(x["id"])
+        return None
+
+    nid = ensure_ticket(  # idempotent: the finding already exists
+        db,
+        f"backlog:{a.from_ or ''}:{key_part(title)}",
+        title,
+        desc,
+        ["backlog"],
+        4,
+        None,
+        a.type,
+        create=bd_create,
+        closed_ok=False,
+        legacy=earlier,
+    )
+    if a.from_ and not any(  # non-blocking link: "found this while working on X"
+        isinstance(d, dict)
+        and d.get("id") == a.from_
+        and d.get("dependency_type") == "discovered-from"
+        for d in issue(db, nid).get("dependencies") or []
+    ):
+        dep_add(db, nid, a.from_, "discovered-from")  # also repairs a cut-off earlier run
     print(nid)
 
 
