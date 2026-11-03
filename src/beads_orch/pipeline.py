@@ -2540,14 +2540,16 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
             f"spec folder {folder}.\nCandidates: {', '.join(linkable) or 'none'}."
         )
         try:
-            e["change_ticket"] = bd_create(
+            e["change_ticket"] = ensure_ticket(
                 db,
+                f"change:{e['run'] or ''}:{batch}",
                 f"Change {batch}",
                 desc,
                 [f"change:{batch}"] if change_value_ok(batch) else [],
                 2,
                 None,
                 "epic",
+                create=bd_create,
             )
         except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
             return Outcome("fail", f"change ticket not created: {type(ex).__name__}")
@@ -2571,6 +2573,7 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
             "task",
             None,
             {"test": cmd} if in_field else None,
+            key=f"propose:{e['run'] or ''}:{e['index']}:{batch}",
         )
     except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
         return Outcome("fail", f"proposal not created: {type(ex).__name__}")

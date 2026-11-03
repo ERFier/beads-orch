@@ -425,7 +425,9 @@ Open review and fix children hold their ticket like any open sub-ticket (ADR-001
 
 ## Creating tickets once (`orch-key`)
 
-Tickets that orch itself creates go through `beads.ensure_ticket(db, key, ...)` or `beads.create_child(..., key=...)`.
+Every ticket that orch itself creates goes through `beads.ensure_ticket(db, key, ...)` or `beads.create_child(..., key=...)`; a test (`test_every_orch_created_ticket_goes_through_a_key`) fails on any other `bd_create` or unkeyed `create_child` outside `beads.py`, except `orch plan`, which files the ticket a person asked for. This covers pipeline holds, human tasks, follow-ups, change and proposal tickets, plan, archive and change tickets of spec folders, reviews, defect-fix children, merge-conflict tasks, questions and their system mirrors, decision records and their documentation tickets, work-package epics, threat-model tickets, security-measure planning tickets, candidate splits, bug-batch epics and rankings, `orch backlog` findings, flaky-test notes, and gate and test debt tickets.
+
+A key built from free text (a threat, a list of measures, a candidate title) carries `key_part(text)`, a digest of that text, so two different requests never share a key.
 
 The key names the logical operation, for example `human:<run>:<index>:<step>`, `review:<ticket>:<round>` or `flaky:<repo>`. orch appends the line `orch-key: <key>` to the description and, before creating, looks for a ticket with that line. A crash between `bd create` and saving state therefore finds the ticket again after the restart and adopts it instead of creating a second one.
 

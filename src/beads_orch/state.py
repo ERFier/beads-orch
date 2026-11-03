@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
 
 from . import util
-from .beads import bd, bd_close, bd_create, issue, label_add, label_rm, label_value
+from .beads import bd, bd_close, bd_create, ensure_ticket, issue, label_add, label_rm, label_value
 from .config import C, is_system_level, key, repo_path, root_of
 from .flow import one_line
 from .hooks import Feature, emit, register_feature
@@ -1105,16 +1105,18 @@ def add_pending_decision(q, text):
     epic, change = _decision_tree(q, target)
     role = "system-arch" if is_system_level(target) else "arch"
     entry = f"{q['question']} → {text}"
-    doc = bd_create(
+    doc = ensure_ticket(
         target,
+        f"decision-doc:{q['db']}:{q['id']}",
         f"Document decision from {q['id']}",
         f"A question was answered with project-wide effect:\n\n- {entry}\n\n"
         "Record it in the result field `decision` of this ticket, with an ADR if it is an "
         "architecture decision (a new ADR if it changes an accepted one).",
         [f"role:{role}", "branch:docs", *([change] if change else [])],
         3,
-        parent=epic,
-        itype="chore",
+        epic,
+        "chore",
+        create=bd_create,
     )
     C.pending.mkdir(parents=True, exist_ok=True)
     with (C.pending / f"{target}.jsonl").open("a", encoding="utf-8") as f:
