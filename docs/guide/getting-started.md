@@ -12,3 +12,5 @@ This page is the order of the first steps. Each step links to the section that h
 Before you run `orch` on a real workspace, read [Security assumptions](../../README.md#security-assumptions).
 
 The [workflow pages](ticket-life.md) describe what happens after the first `orch run`.
+
+For the mechanisms that work without configuration, such as dispatch, pauses and their limits, see the [How orch works](how/dispatch.md) pages.

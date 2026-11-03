@@ -2002,3 +2002,18 @@ register_feature(
     ),
     module=__name__,
 )
+
+
+register_feature(
+    Feature(
+        "provider-pause",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/pauses.md, docs/reference/configuration.md",
+        summary="a provider that hit its usage limit pauses until reset or unpause",
+        default_on=True,
+        tunes=("tools.*.provider",),
+        commands=("pause", "unpause"),
+    ),
+    module=__name__,
+)

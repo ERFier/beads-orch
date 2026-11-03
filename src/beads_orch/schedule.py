@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import config, flow
+from . import config, flow, hooks
 from .util import log
 
 KINDS = ("tickets", "merges", "pipeline")
@@ -659,3 +659,23 @@ def reset() -> None:
     _CURRENT = Active()
     _LAST_NAMES = _NO_PASS
     _LAST_HOLD = frozenset()
+
+
+hooks.register_feature(
+    hooks.Feature(
+        "schedule-profiles",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/dispatch.md, docs/reference/configuration.md",
+        summary="time windows pick a profile that limits and holds work",
+        default_on=True,
+        tunes=(
+            "schedule",
+            "profiles.*.hold",
+            "profiles.*.gate_workers",
+            "profiles.*.nice",
+            "profiles.*.notify",
+        ),
+    ),
+    module=__name__,
+)

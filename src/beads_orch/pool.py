@@ -14,7 +14,7 @@ from pathlib import Path
 from statistics import mean
 from typing import TYPE_CHECKING
 
-from . import journal, util
+from . import hooks, journal, util
 
 if TYPE_CHECKING:
     from . import schedule
@@ -763,3 +763,25 @@ def slot_root(root: Path, k: int) -> Path:
 def slot0_leased() -> bool:
     with _slots_cond:
         return 0 in _slots_leased
+
+
+hooks.register_feature(
+    hooks.Feature(
+        "parallel-dispatch",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/dispatch.md, docs/reference/configuration.md",
+        summary="jobs run in parallel under pool and admission limits",
+        default_on=True,
+        tunes=(
+            "tools.*.max_parallel",
+            "profiles.*.max_parallel",
+            "profiles.*.max_gates",
+            "profiles.*.cpu_target",
+            "profiles.*.gate_cpu_target",
+            "profiles.*.memory_reserve_mb",
+        ),
+        commands=("run", "status", "queue"),
+    ),
+    module=__name__,
+)
