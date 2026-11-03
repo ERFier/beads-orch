@@ -25,6 +25,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     candidates,
     containers,
     flow,
+    gitops,
     journal,
     kinds,
     pipeline,
@@ -1229,6 +1230,15 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     return True
 
 
+def _finish_merged(db: str, tid: str, s: dict) -> bool:
+    """Close an interrupted ticket whose branch was merged before the crash (never raises)."""
+    try:
+        return gitops.finish_merged(db, tid, s)
+    except Exception as e:  # noqa: BLE001 - a failing check falls back to the normal recovery
+        log(f"{tid}: merged-branch check failed: {one_line(str(e))}")
+        return False
+
+
 def _sweep_temp() -> None:
     """Remove per-run temp dirs a killed run left under `[workspace] temp_root` (ADR-0042).
 
@@ -1497,9 +1507,12 @@ def run(once=False, max_tickets=None):
 
                         needs_human(rdb, rtid, "several reviews of an interrupted run")
                     elif not holds:
-                        set_status(rdb, rtid, "open")
-                        if not adopted:
-                            log(f"recovered interrupted run: {rtid}")
+                        if not adopted and _finish_merged(rdb, rtid, s):
+                            pass
+                        else:
+                            set_status(rdb, rtid, "open")
+                            if not adopted:
+                                log(f"recovered interrupted run: {rtid}")
             remove_run(s, stale_id)
         if stale:
             s.pop("running", None)
@@ -1516,6 +1529,9 @@ def run(once=False, max_tickets=None):
                 continue
             if who == mine:
                 if not HOLD_LABELS & set(labels(ci)):
+                    if _finish_merged(cdb, ctid, s):
+                        recovered.add(ctid)
+                        continue
                     run_bd(cdb, "update", ctid, "--status", "open", "--assignee", "", check=False)
                     recovered.add(ctid)
                     log(f"recovered interrupted run: {ctid} (claim)")
