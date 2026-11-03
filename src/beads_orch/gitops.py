@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
@@ -55,6 +56,7 @@ from .config import (
     _bad_chars,
     all_dbs,
     base_of,
+    integration_branches,
     integration_conflict_role,
     is_system_level,
     key,
@@ -76,8 +78,18 @@ from .gatebackends import (
 from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
-from .state import OID_RE, IdNumber, q_all, save_state, tstate
-from .util import bug_batch_of, git, log, make_run_temp, remove_run_temp, run_temp, sh, utc_z
+from .state import OID_RE, IdNumber, flagged, q_all, save_state, tstate, write_release_trigger
+from .util import (
+    bug_batch_of,
+    git,
+    log,
+    make_run_temp,
+    remove_run_temp,
+    replan_of,
+    run_temp,
+    sh,
+    utc_z,
+)
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
 
@@ -98,11 +110,14 @@ def slug(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40].rstrip("-")
 
 
-def branch_name(i):
-    prefix = label_value(i, "branch:") or C.general.get("branch_prefixes", {}).get(
+def branch_prefix(i: dict) -> str:
+    return label_value(i, "branch:") or C.general.get("branch_prefixes", {}).get(
         i.get("issue_type") or i.get("type") or "task", "feature"
     )
-    return f"{prefix}/{i['id']}-{slug(i.get('title', ''))}"
+
+
+def branch_name(i):
+    return f"{branch_prefix(i)}/{i['id']}-{slug(i.get('title', ''))}"
 
 
 def wt_path(db, tid):
@@ -1124,11 +1139,70 @@ def _stage_backends(db: str, stage: str) -> list[str]:
     return getter(db, stage) if getter else ["shell"]
 
 
-def _failed(cmd: str, out: str, tail: str) -> str:
+_COLLECTION_FAILURE = re.compile(
+    r"Different tests were collected between|collection failure"
+    r"|errors? during collection|ERROR collecting|worker 'gw\d+' crashed"
+    r"|node down: Not properly terminated",
+    re.IGNORECASE,
+)
+
+
+def collection_failure(out: str) -> str:
+    """The marker of a gate failure that is no test failure (xdist collection mismatch, a
+    collection error, a crashed worker), else "". A rerun cannot show it again (ny9l)."""
+    m = _COLLECTION_FAILURE.search(out)
+    return m.group(0) if m else ""
+
+
+_WORKER_ID = re.compile(r"(?:^|::)gw\d+$")
+_REPORT_READ_LIMIT = 8 * 1024 * 1024
+
+
+def report_collection_failure(directory: str) -> str:
+    """ "collection failure" when the JUnit report in `directory` has failures and every one is
+    a worker id (`::gw3`) or says `collection failure`, else "". Never raises (ny9l)."""
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return ""
+    return files_collection_failure([os.path.join(directory, n) for n in names])
+
+
+def files_collection_failure(paths: Sequence[str]) -> str:
+    """The same rule over the given JUnit files (non-`.xml`, links, oversize ones skipped)."""
+    try:
+        failing = 0
+        for path in paths:
+            if (
+                not path.endswith(".xml")
+                or os.path.islink(path)
+                or not os.path.isfile(path)
+                or os.path.getsize(path) > _REPORT_READ_LIMIT
+            ):
+                continue
+            with open(path, "rb") as f:
+                root = ET.fromstring(f.read())  # noqa: S314 (own report, size capped)
+            for case in root.iter("testcase"):
+                bad = [c for c in case if c.tag in ("failure", "error")]
+                if not bad:
+                    continue
+                failing += 1
+                label = f"{case.get('classname') or ''}::{case.get('name') or ''}"
+                said = any("collection failure" in (c.get("message") or "") for c in bad)
+                if not said and not _WORKER_ID.search(label):
+                    return ""
+        return "collection failure" if failing else ""
+    except Exception:  # noqa: BLE001 - a report must not change the gate result
+        return ""
+
+
+def _failed(cmd: str, out: str, tail: str, why: str = "") -> str:
     """Gate failure finding: failing test ids (display only), the reproduce command, the tail."""
     ids = gate_test_ids(out)
     named = f" Failing tests: {', '.join(ids)}." if ids else ""
-    return f"Acceptance gate failed ({cmd}).{named} Reproduce with: {cmd}.\n{tail}"
+    why = why or collection_failure(out)
+    cause = f" Collection problem, not a test failure ({why}); no rerun." if why else ""
+    return f"Acceptance gate failed ({cmd}).{cause}{named} Reproduce with: {cmd}.\n{tail}"
 
 
 class GateRun(NamedTuple):
@@ -1321,10 +1395,13 @@ def _execute_gate(
     if check_failed and gate_kind == "code":
         why = f"Attempt check failed ({check}). Reproduce with: {check}.\n{out[-2500:]}"
         return False, why, "code", None
-    if setup_failed or gate_kind != "code" or not has_rerun:
+    broken = collection_failure(out)
+    if not broken and files is not None and files.report and gate_kind == "code":
+        broken = report_collection_failure(files.report)
+    if setup_failed or gate_kind != "code" or not has_rerun or broken:
         if setup_failed:
             return False, f"gate setup failed (exit {rc})\n{out[-2500:]}", gate_kind, None
-        return False, _failed(cmd, out, out[-2500:]), gate_kind, None
+        return False, _failed(cmd, out, out[-2500:], broken), gate_kind, None
     first = _failed(cmd, out, out[-1200:])
     rc2, out2, setup_failed2, kind2, _ = once(rerun_cmd, True, False)
     if rc2 is None:
@@ -2273,11 +2350,68 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
                 continue
             log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
         return False, why, "moved" if kind == "conflict" else kind
-    _after_merge(
+    if _after_merge(
         db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}"
-    )
+    ):
+        _finish_replan(db, tid, s, target)
     remove_worktree(db, tid, branch)
+    if flagged(i):
+        if found is None and target == base_of(db):
+            write_release_trigger(s, db, str(tid), None)
+        elif found is not None and target != base_of(db):
+            write_release_trigger(s, db, str(tid), k)
     return True, "", ""
+
+
+def _merged_into(rp, branch: str, target: str) -> bool:
+    """True when `merge_into` merged `branch`: its tip is a non-first parent of a merge commit
+    on `target` above the tip. A branch nothing was merged from never counts."""
+    tip = _head(str(rp), f"refs/heads/{branch}")
+    if not tip:
+        return False
+    r = git(
+        "rev-list", "--merges", "--parents", "--ancestry-path", f"{tip}..refs/heads/{target}",
+        cwd=rp, check=False,
+    )  # fmt: skip
+    return r.returncode == 0 and any(tip in ln.split()[2:] for ln in r.stdout.splitlines())
+
+
+def finish_merged(db: str, tid: str, s: dict) -> bool:
+    """Crash recovery: close a ticket whose branch `merge_into` already merged into its target.
+
+    The source and target are those of `do_merge`: a pending change epic merges its integration
+    branch into the base, any other ticket its branch into `ticket_base`. Runs the post-merge
+    bookkeeping; False when nothing was merged or the close failed, so the caller reopens the
+    ticket as before.
+    """
+    i = issue(db, tid)
+    if not i or i.get("status") == "closed":
+        return False
+    rp = ref_dir(db)
+    ce = change_epic(db, tid, s)
+    if ce is not None:
+        k, rec = ce
+        name = rec.get("integration_branch") or integration_branch(k, rec)
+        if not _merged_into(rp, name, base_of(db)):
+            return False
+        return _finish_change_merge(db, tid, s, i, k, rec, name, base_of(db), what="recovered: ")
+    st = tstate(s, db, tid)
+    branch = st.get("branch") or branch_name(i)
+    target = ticket_base(db, i, s)
+    if not _merged_into(rp, branch, target):
+        return False
+    dscope = "base"
+    found = change_of(db, tid, s, held=True)
+    if found is not None and target != base_of(db):
+        dscope = f"change:{PurePosixPath(found[0].split(':', 1)[1]).name}"
+    if not _after_merge(
+        db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}",
+        what="recovered: ",
+    ):  # fmt: skip
+        return False
+    _finish_replan(db, tid, s, target)
+    remove_worktree(db, tid, branch)
+    return True
 
 
 def _prepare_decision(db: str, tid: str, i: dict, st: dict, dscope: str) -> str | None:
@@ -2431,16 +2565,21 @@ def _merge_change(
                 continue
             log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
         return False, why, "moved" if kind == "conflict" else kind
+    _finish_change_merge(db, tid, s, epic_issue, k, rec, name, base)
+    return True, "", ""
+
+
+def _finish_change_merge(
+    db, tid, s, epic_issue, k, rec, name: str, base: str, *, what: str = ""
+) -> bool:
+    """The bookkeeping after a change merge; the integration branch stays until it is done."""
     rec["change_merge"] = "merged"
     decisions.promote_change(s, db, PurePosixPath(k.split(":", 1)[1]).name)
-    r = git("branch", "-D", name, cwd=rp, check=False)
-    if r.returncode:
-        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
     msg = (
         f"change {safe(name, 100)} merged into {safe(base, 100)}: "
         f"{ticket_text(db, tid, epic_issue.get('title'))}"
     )
-    if _after_merge(
+    if not _after_merge(
         db,
         tid,
         epic_issue,
@@ -2451,10 +2590,14 @@ def _merge_change(
         close_reason=f"Change merged into {base}",
         notify=("change-merged", msg),
         before_close=lambda: _test_budget(db, tid, k, rec, s=s),
-        what=f"change {name} ",
+        what=f"{what}change {name} ",
     ):
-        rec["done"] = True
-    return True, "", ""
+        return False
+    rec["done"] = True
+    r = git("branch", "-D", name, cwd=repo_path(db), check=False)
+    if r.returncode:
+        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
+    return True
 
 
 TEST_DEBT_LABEL = "test-debt"
@@ -2638,21 +2781,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
     except Exception as e:  # noqa: BLE001
         _budget_failed(tid, e)
     try:
-        made: list[str] = []
-
-        def create(db_, title_, desc_, _lbls, prio_, parent_, itype_) -> str:
-            made.append(
-                bd_create(
-                    db_,
-                    title_,
-                    desc_,
-                    ["openspec-candidate", TEST_DEBT_LABEL],
-                    prio_,
-                    parent_,
-                    itype_,
-                )
-            )
-            return made[0]
+        before = {str(x.get("id")) for x in open_issues(db)}
 
         def stale() -> str | None:  # an open debt ticket filed before it carried an orch-key
             return next(
@@ -2673,11 +2802,11 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
             2,
             None,
             "task",
-            create=create,
+            create=bd_create,
             closed_ok=False,
             legacy=stale,
         )
-        if made:
+        if new not in before:  # an open ticket of this debt is reused, never created twice
             log(f"{db}: filed {new} (test budget of change {name} exceeded)")
         else:
             block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
@@ -2901,7 +3030,8 @@ def merge_keys(db: str, tid: str, target: str, s: dict) -> set[str]:
     ce = change_epic(db, tid, s)
     if ce is not None:
         keys.add(pool.target_key(db, base_of(db)))
-        keys.add(pool.target_key(db, ce[1].get("integration_branch") or integration_branch(ce[0])))
+        name = ce[1].get("integration_branch") or integration_branch(ce[0], ce[1])
+        keys.add(pool.target_key(db, name))
     return keys
 
 
@@ -3075,10 +3205,19 @@ def reopen_after_merge_failure(db, i, s, why):
     log(f"{tid}: sent back — {why.splitlines()[0]}")
 
 
-def integration_branch(k: str) -> str:
-    """Name of the integration branch for the record key `k` = "<db>:<path>" (ADR-0019)."""
+def integration_branch(k: str, rec: dict | None = None) -> str:
+    """Name of the integration branch for the record key `k` = "<db>:<path>" (ADR-0019).
+
+    A `replan/<ticket>` record builds on `<prefix>/replan-<ticket>` with the prefix stored in
+    the record (ADR-0105, REQ-522)."""
     path = PurePosixPath(k.split(":", 1)[1])
     prefixes = C.general.get("branch_prefixes", {})
+    replanned = replan_of(k)
+    if replanned:
+        stored = rec.get("branch_prefix") if isinstance(rec, dict) else None
+        prefix = stored if isinstance(stored, str) and stored else None
+        prefix = prefix or prefixes.get("feature", "feature")
+        return f"{prefix}/replan-{replanned}"
     batch = bug_batch_of(k)
     if batch:  # a bug batch builds on a fix branch (ADR-0097)
         return f"{prefixes.get('fix', 'fix')}/bugs-{batch}"
@@ -3096,7 +3235,7 @@ def ensure_integration(db: str, k: str, rec: dict) -> bool:
     named = rec.get("integration_branch")
     if isinstance(named, str) and named and exists(named):
         return True
-    name = integration_branch(k)
+    name = integration_branch(k, rec)
     folder = PurePosixPath(k.split(":", 1)[1]).name
     why = None
     if (
@@ -3136,9 +3275,127 @@ def change_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict
         members = rec.get("tickets")
         if not isinstance(members, dict | list | tuple):
             members = {}
-        if tid in members or (epic and root_of(tid) == epic):
+        if tid in members or (epic and (root_of(tid) == epic or tid.startswith(epic + "."))):
             return k, rec
     return None
+
+
+def replan_record_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict] | None:
+    """The open `replan` record whose epic is `tid`, else None (ADR-0105, REQ-522).
+
+    A `blocked` record is skipped unless `held` is true."""
+    specs = s.get("specs") or {}
+    for k in sorted(specs):
+        rec = specs[k]
+        if not k.startswith(f"{db}:") or not isinstance(rec, dict):
+            continue
+        if rec.get("format") != "replan" or rec.get("integration") is not True:
+            continue
+        if rec.get("done") or (rec.get("blocked") and not held) or rec.get("epic") != tid:
+            continue
+        return k, rec
+    return None
+
+
+def _finish_replan(db: str, tid: str, s: dict, target: str) -> None:
+    """After the replanned ticket's merge into the base branch: the mini change is done and its
+    integration branch is deleted (ADR-0105 Decision 3, REQ-523)."""
+    if target != base_of(db):
+        return
+    found = replan_record_of(db, tid, s, held=True)
+    if found is None:
+        return
+    k, rec = found
+    rec["done"] = True
+    name = rec.get("integration_branch") or integration_branch(k, rec)
+    r = git("branch", "-D", name, cwd=repo_path(db), check=False)
+    if r.returncode:
+        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
+
+
+def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> None:
+    """Mark an open `replan` record done whose epic was closed without a merge; the integration
+    branch stays (ADR-0105 Decision 3, REQ-523)."""
+    specs = s.get("specs") or {}
+    for k in sorted(specs):
+        rec = specs[k]
+        if not k.startswith(f"{db}:") or not isinstance(rec, dict):
+            continue
+        epic = rec.get("epic")
+        if replan_of(k) is None or rec.get("format") != "replan" or rec.get("done"):
+            continue
+        if not isinstance(epic, str) or not closed(epic):
+            continue
+        name = rec.get("integration_branch") or integration_branch(k, rec)
+        rec["done"] = True
+        log(f"{k}: {epic} closed without a merge; {name} kept")
+
+
+def open_replan_change(db: str, i: dict, s: dict) -> str | None:
+    """Open or extend the mini change `<db>:replan/<ticket>` after a replan (ADR-0105, REQ-521).
+
+    Returns the record key, or None when nothing was written. The members are ids read from one
+    `bd list` below the replanned ticket, never ids from the replanner's result."""
+    tid = i["id"]
+    own = f"{db}:replan/{tid}"
+    found = change_of(db, tid, s, held=True)
+    if found is not None and found[0] != own:
+        return None
+    specs = s.get("specs") or {}
+    if any(
+        isinstance(rec, dict)
+        and k != own
+        and k.startswith(f"{db}:")
+        and rec.get("epic") == tid
+        and not rec.get("done")
+        for k, rec in specs.items()
+    ):
+        return None
+    base = base_of(db)
+
+    def why_not(reason: str) -> None:
+        log(f"{tid}: sub-tickets merge into {base} one by one: {reason}")
+
+    if not integration_branches(db):
+        why_not("no integration branches")
+        return None
+    try:
+        rows = open_issues(db)
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
+        log(f"{tid}: sub-ticket list unreadable: {e}")
+        return None
+    kinds = {n: c.get("kind") for n, c in C.roles.items() if isinstance(c, dict)}
+    subs = sorted(
+        r["id"]
+        for r in rows
+        if str(r.get("id", "")).startswith(tid + ".")
+        and kinds.get(role_of(r)) in ("work", "replan")
+    )
+    if len(subs) < 2:
+        if subs:
+            why_not("one sub-ticket")
+        return None
+    tickets = s.get("tickets") or {}
+    for sid in subs:
+        if (tickets.get(key(db, sid)) or {}).get("branch"):
+            why_not(f"{sid} already started")
+            return None
+    k = f"{db}:replan/{tid}"
+    rec = specs.setdefault(k, {})
+    members = rec.get("tickets")
+    members = dict(members) if isinstance(members, dict) else {}
+    for sid in subs:
+        members.setdefault(sid, [])
+    rec.update(
+        format="replan",
+        tickets=members,
+        epic=tid,
+        integration=True,
+        branch_prefix=branch_prefix(i),
+    )
+    s["specs"] = specs
+    log(f"{tid}: sub-tickets build on {branch_prefix(i)}/replan-{tid} (mini change)")
+    return k
 
 
 def held_change(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
@@ -3170,7 +3427,7 @@ def ticket_base(db: str, i: dict, s: dict) -> str:
     if found is None:
         return base_of(db)
     k, rec = found
-    return rec.get("integration_branch") or integration_branch(k)
+    return rec.get("integration_branch") or integration_branch(k, rec)
 
 
 def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
@@ -3184,6 +3441,22 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
     if held_change(db, tid, s) is not None:
         return None
     found = change_of(db, tid, s)
+    if found is None:
+        own = replan_record_of(db, tid, s, held=True)
+        if own is not None:
+            rec = own[1]
+            if rec.get("conflict") or rec.get("blocked"):
+                return None
+            if not wt_path(db, tid).exists():
+                if not ensure_integration(db, own[0], rec):
+                    return None
+                branch = rec["integration_branch"]
+                with pool.claim({pool.target_key(db, branch)}, wait=False) as ok:
+                    if ok and sync_integration(db, own[0], rec)[0] in ("conflict", "retry"):
+                        return None
+                if not ok:
+                    log(f"{tid}: {branch} is merging; base merge left to its merges")
+                return worktree(db, i, st, base=branch)
     if found is not None and not wt_path(db, tid).exists() and resolution_of(db, tid, s) is None:
         k, rec = found
         if not ensure_integration(db, k, rec):
@@ -3213,7 +3486,7 @@ def approval_branch(db: str, tid: str, i: dict, s: dict) -> str:
     """The integration branch of a change epic, else the ticket's branch; read-only."""
     ce = change_epic(db, tid, s)
     if ce:
-        return ce[1].get("integration_branch") or integration_branch(ce[0])
+        return ce[1].get("integration_branch") or integration_branch(ce[0], ce[1])
     rec = (s.get("tickets") or {}).get(key(db, tid))
     branch = rec.get("branch") if isinstance(rec, dict) else None
     return branch if isinstance(branch, str) and branch else branch_name(i)
@@ -3703,11 +3976,78 @@ register_feature(
         "gate-scope",
         "0.19.0",
         ("repos.*.integration_test_command",),
-        docs="docs/extending.md, Gate scopes",
+        docs="docs/guide/how/integration-branches.md, docs/extending.md",
         summary="a repo with integration branches gates them with integration_test_command",
         applies=lambda cfg: bool(_integration_repos(cfg)),
         configured=_gate_scope_configured,
-    )
+    ),
+    module=__name__,
+)
+
+register_feature(
+    Feature(
+        "acceptance-gate",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/gate.md, docs/reference/configuration.md",
+        summary="the ticket's test command gates every attempt and every merge",
+        default_on=True,
+        tunes=(
+            "repos.*.test_command",
+            "repos.*.attempt_test_command",
+            "repos.*.attempt_check_command",
+            "repos.*.gate_setup",
+            "repos.*.gate_rules",
+            "repos.*.reuse_gate_results",
+            "general.gate_shell",
+        ),
+        commands=("gate",),
+    ),
+    module=__name__,
+)
+
+register_feature(
+    Feature(
+        "flaky-tests",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/flaky-tests.md, docs/reference/configuration.md",
+        summary="a failed gate is rerun once and a pass is recorded as flaky",
+        default_on=True,
+        tunes=("repos.*.gate_rerun",),
+    ),
+    module=__name__,
+)
+
+register_feature(
+    Feature(
+        "test-budget",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/test-budget.md, docs/reference/configuration.md",
+        summary="a change that adds too much test time or too many e2e tests is noted",
+        default_on=True,
+        tunes=(
+            "repos.*.test_budget_s",
+            "repos.*.test_budget_e2e",
+            "repos.*.test_budget_e2e_group",
+        ),
+    ),
+    module=__name__,
+)
+
+register_feature(
+    Feature(
+        "integration-branches",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/integration-branches.md, docs/reference/configuration.md",
+        summary="one change branch per change, merged outside your checkout",
+        default_on=True,
+        tunes=("repos.*.integration_branches", "repos.*.integration_conflict_role"),
+        prompts=("merge-resolver.md",),
+    ),
+    module=__name__,
 )
 
 

@@ -15,6 +15,7 @@ from pathlib import PurePosixPath
 
 from . import approval, candidates, confkeys, decisions, shared, specs
 from . import config as _config
+from . import gitops as _gitops
 from . import strategies as _strategies
 from . import util as _util
 from .agents import (
@@ -38,7 +39,9 @@ from .beads import (
     create_child,
     dep_add,
     depends_transitively,
+    ensure_ticket,
     issue,
+    key_part,
     label_add,
     label_rm,
     label_value,
@@ -67,6 +70,7 @@ from .gitops import (
     KeepError,
     _head,
     auto_merge,
+    change_candidate_ids,
     change_of,
     commit_all,
     commit_body,
@@ -170,13 +174,16 @@ def triage_stop(db: str, tid: str, role: str, rc: dict, st: dict, cause: str, wh
     }
     try:
         blocked = issue(db, tid)
-        q["id"] = bd_create(
+        q["id"] = ensure_ticket(
             db,
+            f"question:{db}:{tid}:{cause}",
             f"Question: {q['question'][:60]}",
             q_format({**q, "id": "new"}),
             ["question", f"role:{triage}"],
             blocked.get("priority", 2),
             root_of(tid),
+            create=bd_create,
+            closed_ok=False,
         )
         q_save(q)
         complete_ask(q, blocked)
@@ -229,12 +236,14 @@ def complete_ask(q: dict, blocked: dict | None = None) -> None:
     if q["id"] not in blocks_ids(blocked):
         dep_add(db, q["blocks"], q["id"])
     if q.get("asked_for") == "system" and db != C.system and not q.get("mirror"):
-        mid = bd_create(
+        mid = ensure_ticket(
             C.system,
+            f"mirror:{db}:{q['id']}",
             f"Question from {db}: {q['question'][:50]}",
             q_format({**q, "id": "new"}),
             ["question", "role:answer-system"],
             blocked.get("priority", 2),
+            create=bd_create,
         )
         q["mirror"] = {"db": C.system, "id": mid}
         q_save(q)
@@ -653,6 +662,7 @@ def process_work(db, i, role, rc, s):
             tid,
             "bug",
             root_of(tid),
+            key=f"defect-fix:{tid}",
         )
         if not below:
             dep_add(db, tid, fix)
@@ -830,14 +840,17 @@ def _plan_mitigations(db, i, res):
         else f"- {m}"
         for m in mitigations
     )
-    pid = bd_create(
+    pid = ensure_ticket(
         db,
+        f"mitigations:{tid}",
         f"Plan security measures from {tid}",
         "Turn these security requirements/measures into tickets "
         f"(security-sensitive, with their IDs):\n\n{lines}",
         [f"role:{plan_role}"],
         i.get("priority", 2),
         root_of(tid),
+        create=bd_create,
+        closed_ok=False,
     )
     dep_add(db, pid, tid)
     log(f"{tid}: {len(mitigations)} measure(s) → planning ticket {pid}")
@@ -1120,6 +1133,7 @@ def _file_new_threats(db, rid, tid, impl, res, s=None):
         )
         member = None if trole != "security-arch" else _threat_change(db, tid, s, t)
         title = f"Update threat model: {text[:50]}"
+        tkey = f"threat:{db}:{rid}:{key_part(text)}"
         desc = (
             f"Found in security review {rid} of {tid} ({db}):\n\n{text}\n\n"
             "Check and update the DFD, the STRIDE threat model, the requirements and "
@@ -1133,10 +1147,29 @@ def _file_new_threats(db, rid, tid, impl, res, s=None):
                 lbls = ["role:security-arch", "branch:docs", f"change:{v}"]
             else:
                 lbls = ["role:security-arch", "branch:docs"]
-            nid = bd_create(db, title, desc, lbls, prio, epic["id"], "chore", inherit_labels=False)
+            nid = ensure_ticket(
+                db,
+                tkey,
+                title,
+                desc,
+                lbls,
+                prio,
+                epic["id"],
+                "chore",
+                create=bd_create,
+                inherit_labels=False,
+            )
         else:
-            nid = bd_create(
-                target, title, desc, [f"role:{trole}", "branch:docs"], prio, itype="chore"
+            nid = ensure_ticket(
+                target,
+                tkey,
+                title,
+                desc,
+                [f"role:{trole}", "branch:docs"],
+                prio,
+                None,
+                "chore",
+                create=bd_create,
             )
         log(f"{rid}: new threat → {target}/{nid}" + (f" (change {member[1]})" if member else ""))
 
@@ -1223,6 +1256,27 @@ def _rank_fail(db, tid, why):
     needs_human(db, tid, why)
 
 
+def _merged_candidates(s) -> set[tuple[str, str]]:
+    """(db, id) of the candidates named by every merged change; close-candidates closes them.
+
+    A ranking triggered by a change merge can run before that step, so its input leaves them out.
+    """
+    out: set[tuple[str, str]] = set()
+    recs = s.get("specs")
+    for k, r in recs.items() if isinstance(recs, dict) else []:
+        if (
+            not (isinstance(k, str) and ":" in k and isinstance(r, dict))
+            or r.get("done") is not True
+        ):
+            continue
+        db = k.split(":", 1)[0]
+        try:
+            out.update((db, x) for x in change_candidate_ids(s, db, k))
+        except Exception as e:  # noqa: BLE001 - a lookup failure only keeps the row in the input
+            log(f"candidates: candidate ids of {k} unreadable: {type(e).__name__}")
+    return out
+
+
 @kind("rank")
 def process_rank(db, i, role, rc, s):
     """Run the candidate ranker and store its ranking (ADR-0025 Decision 4, steps 1-10 and 12)."""
@@ -1249,7 +1303,7 @@ def process_rank(db, i, role, rc, s):
             "trigger": "adopted",
         }
     try:
-        inp = candidates.build_input(s, now)
+        inp = candidates.build_input(s, now, _merged_candidates(s))
     except candidates.CandidatesError as e:
         return _rank_fail(db, tid, f"rank input unavailable: {e}")
     spent_lines = candidates.drop_pins(s, inp.spent)
@@ -1529,6 +1583,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             ids = specs.clean_ids(listed if isinstance(listed, list) else [])
             _write_test_commands(db, tid, res, _live_created(db, tid, ids, True))
         _replan_depends_on(db, i, st, res)
+        _gitops.open_replan_change(db, i, s)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
 
 
@@ -1850,11 +1905,26 @@ def process_delegate(db, i, role, rc, s):
         f"System references: {C.system} ({sysr.get('adr_dir')}, "
         f"{sysr.get('contracts_file')}, {sysr.get('security_dir')})."
     )
-    epic = bd_create(
-        target, i.get("title", tid), desc, [f"upstream:{tid}"], i.get("priority", 2), itype="epic"
+    epic = ensure_ticket(
+        target,
+        f"wp-epic:{db}:{tid}",
+        i.get("title", tid),
+        desc,
+        [f"upstream:{tid}"],
+        i.get("priority", 2),
+        None,
+        "epic",
+        create=bd_create,
     )
-    plan = bd_create(
-        target, f"Refine work package {tid}", desc, ["role:plan"], i.get("priority", 2), epic
+    plan = ensure_ticket(
+        target,
+        f"wp-plan:{db}:{tid}",
+        f"Refine work package {tid}",
+        desc,
+        ["role:plan"],
+        i.get("priority", 2),
+        epic,
+        create=bd_create,
     )
     s["wps"][tid] = {"db": target, "epic": epic}
     label_add(db, tid, "awaiting-repo")
@@ -1995,9 +2065,99 @@ register_feature(
         "model-tiers",
         since="0.47",
         keys=("tools.*.tier", "roles.*.tier"),
-        docs="docs/extending.md",
+        docs="docs/guide/how/model-tiers.md, docs/extending.md",
         summary="roles request a model tier, orch derives the tools",
         applies=lambda cfg: any(isinstance(t, dict) and "tier" in t for t in cfg.tools.values()),
         configured=lambda cfg: any(isinstance(r, dict) and "tier" in r for r in cfg.roles.values()),
-    )
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "provider-pause",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/pauses.md, docs/reference/configuration.md",
+        summary="a provider that hit its usage limit pauses until reset or unpause",
+        default_on=True,
+        tunes=("tools.*.provider",),
+        commands=("pause", "unpause"),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "retries-and-replans",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/retries.md, docs/reference/configuration.md",
+        summary="failed attempts are retried, then replanned, then handed to a human",
+        default_on=True,
+        tunes=(
+            "general.max_attempts",
+            "general.timeout_s",
+            "general.max_replans",
+            "general.max_sendbacks",
+        ),
+        prompts=("replanner.md",),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "review",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/review.md",
+        summary="a reviewer agent checks each accepted change, for several rounds",
+        default_on=True,
+        tunes=("general.max_review_rounds", "roles.*.review_role", "roles.*.cross_family"),
+        prompts=("reviewer.md",),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "questions",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/questions-and-answers.md",
+        summary="agents ask questions that block a ticket until an answerer or a human answers",
+        default_on=True,
+        tunes=(
+            "roles.*.escalate_to",
+            "roles.*.question_triage",
+            "general.question_wait_minutes",
+        ),
+        commands=("ask", "answer", "questions"),
+        prompts=("answerer.md",),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "threat-modelling",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/threat-modelling.md",
+        summary="security agents keep the threat model and review changes against it",
+        default_on=True,
+        tunes=("general.security_review_role", "repos.*.security_dir"),
+        prompts=(
+            "security-architect.md",
+            "security-review.md",
+            "system-security-architect.md",
+        ),
+    ),
+    module=__name__,
 )

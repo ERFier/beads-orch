@@ -794,3 +794,141 @@ def test_req265_recorded_command_and_fingerprint_do_not_depend_on_admission(monk
         return seen, [r.command for r in runs], gitops.gate_fingerprint("", "echo hi")
 
     assert run_once(False) == run_once(True)
+
+
+@pytest.mark.parametrize(
+    "out",
+    [
+        "Different tests were collected between gw0 and gw1\n",
+        "_____ ERROR collecting tests/unit/test_x.py _____\n",
+        "=== short test summary info ===\nERROR tests/x.py\n"
+        "!!! Interrupted: 1 error during collection !!!\n",
+        "==== ERRORS ====\n... ERRORS during collection\n",
+        "[gw1] node down: Not properly terminated\n",
+        "worker 'gw2' crashed while running 'tests/x.py::t'\n",
+    ],
+)
+def test_collection_failure_is_not_rerun(jr, cfg, out):
+    cfg["gate_rerun"] = "RERUN"
+    jr.script([(1, out, False), (0, "", False)], seconds=(1, 1))
+    ok, why, _kind = gitops.run_gate("db", _issue(), "/x")
+    assert ok is False
+    assert "Collection problem" in why
+    assert [r["flaky"] for r in jr.journal()] == [False]
+
+
+def test_plain_test_failure_is_still_rerun(jr, cfg):
+    cfg["gate_rerun"] = "RERUN"
+    jr.script(
+        [(1, "FAILED tests/x.py::test_a - assert 0\n", False), (0, "", False)], seconds=(1, 1)
+    )
+    ok, _why, _kind = gitops.run_gate("db", _issue(), "/x")
+    assert ok is True
+    assert [r["flaky"] for r in jr.journal()][-1] is True
+
+
+_CASES = {
+    "workers": '<testcase classname="" name="::gw{n}"><error message="{m}"/></testcase>',
+    "plain": '<testcase classname="t" name="a"><error message="collection failure"/></testcase>',
+}
+
+
+@pytest.mark.parametrize("kind", ["workers", "plain"])
+def test_merge_gate_report_of_collection_failures_is_not_rerun(jr, cfg, monkeypatch, kind):
+    cfg["gate_rerun"] = "RERUN"
+    cases = "".join(_CASES[kind].format(n=n, m="boom") for n in (1, 2))
+    seen = []
+
+    def once(db, path, setup, command, timeout, *, env=None, **kw):
+        seen.append(command)
+        report = env["ORCH_GATE_REPORT"]
+        with open(os.path.join(report, "r.xml"), "w") as f:
+            f.write(f"<testsuite>{cases}</testsuite>")
+        return 1, "FAILED nothing readable\n", False, False
+
+    monkeypatch.setattr(gitops, "_gate_once", once)
+    ok, why, _kind = gitops.run_gate("db", _issue(), "/x", merge=True)
+    assert ok is False and seen == [seen[0]] and "RERUN" not in seen
+    assert "Collection problem" in why and "collection failure" in why
+    assert [r["flaky"] for r in jr.journal()] == [False]
+
+
+def _junit(path, cases: str) -> str:
+    path.write_text(f"<testsuite>{cases}</testsuite>")
+    return str(path)
+
+
+_GW = '<testcase classname="" name="::gw{n}"><error message="boom"/></testcase>'
+_REAL = '<testcase classname="tests.x" name="test_a"><failure message="assert 0"/></testcase>'
+
+
+def test_report_mixing_a_real_failure_with_worker_errors_is_no_collection_failure(tmp_path):
+    cases = _REAL + _GW.format(n=1)
+    p = _junit(tmp_path / "r.xml", cases)
+    assert gitops.files_collection_failure([p]) == ""
+    assert gitops.report_collection_failure(str(tmp_path)) == ""
+
+
+def test_mixed_report_still_reruns(jr, cfg, monkeypatch):
+    cfg["gate_rerun"] = "RERUN"
+    seen = []
+
+    def once(db, path, setup, command, timeout, *, env=None, **kw):
+        seen.append(command)
+        if command != "RERUN":
+            with open(os.path.join(env["ORCH_GATE_REPORT"], "r.xml"), "w") as f:
+                f.write(f"<testsuite>{_REAL}{_GW.format(n=1)}</testsuite>")
+        return (
+            (1, "FAILED tests/x.py::test_a\n", False, False)
+            if len(seen) == 1
+            else (0, "", False, False)
+        )
+
+    monkeypatch.setattr(gitops, "_gate_once", once)
+    ok, _why, _kind = gitops.run_gate("db", _issue(), "/x", merge=True)
+    assert "RERUN" in seen and ok is True
+
+
+def test_unreadable_reports_yield_nothing_and_never_raise(tmp_path, monkeypatch):
+    good = _junit(tmp_path / "good.xml", _GW.format(n=1))
+    empty = _junit(tmp_path / "empty.xml", '<testcase classname="t" name="ok"/>')
+    assert gitops.files_collection_failure([empty]) == ""
+    bad = tmp_path / "bad.xml"
+    bad.write_text("<testsuite><testcase")
+    assert gitops.files_collection_failure([str(bad)]) == ""
+    link = tmp_path / "link" / "r.xml"
+    link.parent.mkdir()
+    link.symlink_to(good)
+    assert gitops.files_collection_failure([str(link)]) == ""
+    assert gitops.report_collection_failure(str(link.parent)) == ""
+    txt = tmp_path / "r.txt"
+    txt.write_text(f"<testsuite>{_GW.format(n=1)}</testsuite>")
+    assert gitops.files_collection_failure([str(txt)]) == ""
+    assert gitops.files_collection_failure([str(tmp_path / "missing.xml")]) == ""
+    assert gitops.report_collection_failure(str(tmp_path / "nodir")) == ""
+    assert gitops.files_collection_failure([good]) == "collection failure"
+    monkeypatch.setattr(gitops, "_REPORT_READ_LIMIT", 10)
+    assert gitops.files_collection_failure([good]) == ""
+
+
+def test_passing_gate_with_collection_text_stays_a_pass(jr, cfg):
+    cfg["gate_rerun"] = "RERUN"
+    jr.script([(0, "Different tests were collected between gw0 and gw1\n", False)], seconds=(1,))
+    ok, why, _kind = gitops.run_gate("db", _issue(), "/x")
+    assert ok is True and why == ""
+
+
+@pytest.mark.parametrize(
+    "out", ["error COLLECTING x\n", "Errors During Collection\n", "ERROR Collecting y\n"]
+)
+def test_collection_markers_ignore_case(out):
+    assert gitops.collection_failure(out)
+
+
+def test_collection_marker_is_the_match_only_and_finding_stays_bounded():
+    noise = "x" * 100_000
+    assert gitops.collection_failure(f"{noise}\nERROR collecting {noise}") == "ERROR collecting"
+    assert gitops.collection_failure(noise) == ""
+    out = noise + "\nerrors during collection\n" + noise
+    text = gitops._failed("CMD", out, out[-2500:], gitops.collection_failure(out))
+    assert len(text) < 2500 + 400

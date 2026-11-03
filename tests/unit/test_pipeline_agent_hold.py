@@ -207,3 +207,23 @@ def test_a_scheduler_release_and_start_around_the_check_never_overlaps_the_comma
     # either the job started first and the command waits, or the command ran with no job
     assert (env.calls == []) == (env.pool.kinds == ["ticket"])
     assert e["index"] == (0 if env.calls == [] else 1)
+
+
+def test_release_command_hold_survives_the_change_tick_of_the_same_repo(env, monkeypatch):
+    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(
+        pipeline.C,
+        "releases",
+        {"sys": {"steps": ["command:x", "restart-self"]}},
+        raising=False,
+    )
+    env.pool.kinds = ["ticket"]
+    rel = {"v": 1, "run": "r2", "steps": ["command:x"], "index": 0, "state": "running"}
+    rel["since"] = NOW.isoformat(timespec="seconds")
+    chg = {"v": 1, "seen": [], "run": "r1", "steps": ["other"], "index": 0, "state": "running"}
+    chg["since"] = rel["since"]
+    s = {"pipeline": {"sys": chg}, "release_pipeline": {"sys": rel}}
+    pipeline.tick(s, NOW, started_at=NOW, halt=lambda: None)
+    assert s["release_pipeline"]["sys"]["message"] == WAIT
+    assert pipeline._agent_hold == {("sys", pipeline.RELEASE)}
+    assert may_start() is False

@@ -326,3 +326,50 @@ def test_req396_shell_only_line(repo, cfg, fake, monkeypatch, tmp_path):
     (line,) = journal.read()
     assert line["type"] == "gate"
     assert not {"backend", "steps", "fallback_of"} & set(line)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "Different tests were collected between gw0 and gw1",
+        "_____ ERROR collecting tests/x.py _____",
+    ],
+)
+def test_collection_failure_of_a_backend_is_not_rerun(repo, cfg, fake, notes, tmp_path, output):
+    outcomes = tmp_path / "outcomes"
+    outcomes.write_text("fail\npass\n")
+    opts = {
+        "rerun": True,
+        "outcome_file": str(outcomes),
+        "output": output,
+    }
+    _use(cfg, {"attempt": "fake-local"}, {"fake-local": opts})
+    st: dict = {}
+    ok, why, _kind = gitops.run_gate("db", _issue(), str(repo), st=st)
+    assert ok is False and "Collection problem" in why
+    assert len(_calls(fake, "argv")) == 1 and "flaky_gates" not in st and notes == []
+
+
+def test_forged_step_name_adds_no_collection_text():
+    from beads_orch import gatebackends as gb
+
+    step = gb.Step("Collection problem: collection failure", "fail", 1, False)
+    res = gb.Result("fail", steps=(step,), output="FAILED tests/x.py::t - assert 0")
+    assert gb.result_collection_failure(res) == ""
+    text = gb.finding("b", "sel", res, ticket="t", stage="attempt", tail="tail")
+    assert text.count("Collection problem") == 1  # only the echoed step name
+    assert "no rerun" not in text
+    marked = gb.Result("fail", steps=(step,), output="ERROR collecting x")
+    assert "no rerun" in gb.finding("b", "sel", marked, ticket="t", stage="attempt", tail="")
+
+
+def test_backend_junit_with_real_failure_is_no_collection_failure(tmp_path):
+    from beads_orch import gatebackends as gb
+
+    p = tmp_path / "r.xml"
+    p.write_text(
+        '<testsuite><testcase classname="tests.x" name="test_a"><failure message="assert 0"/>'
+        '</testcase><testcase classname="" name="::gw1"><error message="b"/></testcase>'
+        "</testsuite>"
+    )
+    assert gb.result_collection_failure(gb.Result("fail", junit=(str(p),))) == ""

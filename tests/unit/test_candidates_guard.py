@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import candidates
+from beads_orch import beads, candidates
 
 WRITERS = {
     "bd_create",
@@ -89,6 +89,7 @@ def calls(monkeypatch):
     monkeypatch.setattr(
         candidates, "bd_create", lambda *a: rec.append(("bd_create", *a)) or "new-1"
     )
+    monkeypatch.setattr(beads, "open_issues", lambda db: [])
     return rec
 
 
@@ -142,7 +143,11 @@ def test_req141_c_create_rejects_bad_title(calls, title):
 
 def test_req141_c_create_passes_only_candidate_label(calls):
     assert candidates._create_candidate("db", "x" * 72, "d", 3, "feature") == "new-1"
-    assert calls == [("bd_create", "db", "x" * 72, "d", ["openspec-candidate"], 3, None, "feature")]
+    key = beads.key_part("x" * 72 + "\0" + "d")
+    desc = f"d\n\norch-key: candidate:{key}"
+    assert calls == [
+        ("bd_create", "db", "x" * 72, desc, ["openspec-candidate"], 3, None, "feature")
+    ]
 
 
 # ---- REQ-140 (c), REQ-141 (a), (d) without a process ----
@@ -207,6 +212,17 @@ def test_req505_epic_create_only_in_its_function_and_without_labels(calls):
     assert violations("def _create_bug_batch_epic(db):\n    bd_create(db)\n") == []
     assert violations("def _set_parent(db):\n    set_parent(db, 'a', 'e')\n") == []
     assert candidates._create_bug_batch_epic("db", "gate-bugs", 1) == "new-1"
-    assert calls == [("bd_create", "db", "Bug batch gate-bugs", "", [], 1, None, "epic")]
+    assert calls == [
+        (
+            "bd_create",
+            "db",
+            "Bug batch gate-bugs",
+            "\n\norch-key: bug-batch:db:gate-bugs",
+            [],
+            1,
+            None,
+            "epic",
+        )
+    ]
     with pytest.raises(ValueError):
         candidates._create_bug_batch_epic("db", "-x", 1)

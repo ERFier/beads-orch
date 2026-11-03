@@ -6,11 +6,11 @@ Keeps what the package ships besides code (role prompts and configuration templa
 ## Requirements
 
 ### Requirement: No project-specific names in shipped content
-Bundled prompts, bundled configuration templates and the files `orch init` writes, in both modes, SHALL NOT contain names of a particular project, product or company. Examples SHALL use neutral placeholders.
+Bundled prompts, bundled configuration templates, bundled skills, the files `orch init` writes in both modes, and the output of `orch spec-context` in both formats SHALL NOT contain names of a particular project, product or company. Examples SHALL use neutral placeholders.
 
 #### Scenario: Guard test over shipped content
 - **WHEN** the test suite runs
-- **THEN** it scans every file under the bundled `prompts/` and `templates/` directories and the output of `orch init` and `orch init --workspace`, case-insensitively, for a denylist of known project-specific names
+- **THEN** it scans every file under the bundled `prompts/`, `templates/` and `skills/` directories, the output of `orch init` and `orch init --workspace`, and the output of `orch spec-context --format speckit` and `--format openspec` for a neutral configuration, case-insensitively, for a denylist of known project-specific names
 - **AND** it fails, naming the file and the match, if any of them is found
 
 #### Scenario: Denylist covers the leaked names

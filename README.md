@@ -142,7 +142,7 @@ A review role with `cross_family = true` prefers a reviewer of another model fam
 
 ## Change pipeline
 
-With a `[repos.<db>.pipeline]` table, `orch` runs a list of steps after each finished change of that repo: close the covered candidates, release (version, changelog, release commit, merge into `main`, new annotated tag), run commands from your configuration, restart itself, propose the next batch of candidates as an OpenSpec change, wait for your `orch approve`, and plan it. A failing step holds the pipeline with a `needs-human` ticket. Without the table nothing changes. It never pushes.
+With a `[repos.<db>.pipeline]` table, `orch` runs a list of steps after each finished change of that repo: close the covered candidates, request a release, run commands from your configuration, propose the next batch of candidates as an OpenSpec change, wait for your `orch approve`, and plan it. A failing step holds the pipeline with a `needs-human` ticket. Without the table nothing changes. It never pushes.
 
 ```
 orch pipeline [--json]                          # the current step per repo

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates, kinds
+from beads_orch import beads, candidates, kinds
 from beads_orch.candidates import RankInput
 from tests.unit.test_prompts import _render_in_process
 
@@ -41,7 +41,9 @@ def test_req293_ranking_run_drops_spent_pins(monkeypatch):
     monkeypatch.setattr(kinds, "save_state", lambda s: seen.saved.append(copy.deepcopy(s)))
     monkeypatch.setattr(kinds.candidates, "iso", lambda now: "t")
     monkeypatch.setattr(
-        kinds.candidates, "build_input", lambda s, now: RankInput({}, spent=(("x-3", "closed"),))
+        kinds.candidates,
+        "build_input",
+        lambda s, now, covered=(): RankInput({}, spent=(("x-3", "closed"),)),
     )
 
     class Stop(Exception):
@@ -62,6 +64,7 @@ def test_req293_ranking_run_drops_spent_pins(monkeypatch):
 def test_req145_a_creates_when_none_open(monkeypatch):
     created = []
     monkeypatch.setattr(candidates, "bd_create", lambda *a: created.append(a) or "sys-9")
+    monkeypatch.setattr(beads, "open_issues", lambda db: [])
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys", "x"])
     monkeypatch.setattr(candidates.C, "system", "sys", raising=False)
     monkeypatch.setattr(candidates.C, "candidates", {"role": "rank"}, raising=False)
@@ -74,7 +77,8 @@ def test_req145_a_creates_when_none_open(monkeypatch):
             "sys",
             "Rank the open OpenSpec candidates",
             "orch ranks the open candidates (label openspec-candidate) of this workspace "
-            "and stores the result; see `orch candidates`.\n\nTrigger: requested",
+            "and stores the result; see `orch candidates`.\n\nTrigger: requested"
+            "\n\norch-key: rank-candidates",
             ["role:rank"],
             0,
             None,
@@ -84,3 +88,9 @@ def test_req145_a_creates_when_none_open(monkeypatch):
     c = s["candidates"]
     assert c["requested_at"] == stamp and c["v"] == 1
     assert c["open"] == {"db": "sys", "id": "sys-9", "since": stamp, "trigger": "requested"}
+
+
+def test_merged_candidates_come_from_done_changes_only(monkeypatch):
+    monkeypatch.setattr(kinds, "change_candidate_ids", lambda s, db, k: [f"{k[-1]}-1"])
+    s = {"specs": {"sys:a": {"done": True}, "sys:b": {"done": False}, "bad": {"done": True}}}
+    assert kinds._merged_candidates(s) == {("sys", "a-1")}

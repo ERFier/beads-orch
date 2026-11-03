@@ -10,12 +10,22 @@ import importlib
 import importlib.util
 import re
 import threading
-from collections.abc import Callable, Collection
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .config import C, Config
+from .config import C
+from .feature_registry import (  # noqa: F401
+    _FEATURE_MODULES,
+    FEATURE_COMMAND_RE,
+    FEATURE_KEY_RE,
+    FEATURE_NAME_RE,
+    FEATURE_PROMPT_RE,
+    FEATURE_SINCE_RE,
+    FEATURES,
+    Feature,
+    register_feature,
+)
 from .util import log
 
 if TYPE_CHECKING:
@@ -61,24 +71,30 @@ CHANNELS: dict[str, Callable[[Any], object]] = {}
 BUILTIN_CHANNELS = frozenset({"ntfy", "hook"})
 CHANNEL_NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,39}")
 STEP_KIND_RE = re.compile(r"[a-z][a-z0-9-]{0,39}:?")
-FEATURE_NAME_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
-FEATURE_SINCE_RE = re.compile(r"^\d{1,4}\.\d{1,4}(\.\d{1,6})?$")
-FEATURE_KEY_RE = re.compile(r"^(?:[A-Za-z0-9_-]+|\*)(?:\.(?:[A-Za-z0-9_-]+|\*)){0,5}$")
 
-
-@dataclass(frozen=True)
-class Feature:
-    name: str
-    since: str
-    keys: tuple[str, ...]
-    docs: str
-    summary: str
-    applies: Callable[[Config], bool] | None = None
-    configured: Callable[[Config], bool] | None = None
-    check: Callable[[Config], list[str]] | None = None
-
-
-FEATURES: list[Feature] = []
+BUILTIN_FEATURE_MODULES: tuple[str, ...] = (
+    "beads_orch.candidates",
+    "beads_orch.notify",
+    "beads_orch.containers",
+    "beads_orch.kinds",
+    "beads_orch.agents",
+    "beads_orch.pipeline",
+    "beads_orch.reviewreq",
+    "beads_orch.approval",
+    "beads_orch.layers",
+    "beads_orch.gatebackends",
+    "beads_orch.gitops",
+    "beads_orch.pool",
+    "beads_orch.schedule",
+    "beads_orch.loop",
+    "beads_orch.decisions",
+    "beads_orch.state",
+    "beads_orch.journal",
+    "beads_orch.graph",
+    "beads_orch.doctor",
+    "beads_orch.secrets",
+    "beads_orch.hooks",
+)
 EVENTS = {
     "merged",
     "answered",
@@ -94,33 +110,25 @@ EVENTS = {
 _loaded = False
 
 
-def register_feature(feature: Feature) -> Feature:
-    """Register a descriptor for a user configurable feature."""
-    name = feature.name
-    if not isinstance(name, str) or not FEATURE_NAME_RE.fullmatch(name):
-        raise ValueError(f"feature {name!r}: name does not match {FEATURE_NAME_RE.pattern}")
-    if not isinstance(feature.since, str) or not FEATURE_SINCE_RE.fullmatch(feature.since):
-        raise ValueError(f"feature {name!r}: since does not match {FEATURE_SINCE_RE.pattern}")
-    if (
-        not isinstance(feature.keys, tuple)
-        or not 1 <= len(feature.keys) <= 8
-        or any(
-            not isinstance(key, str) or not FEATURE_KEY_RE.fullmatch(key) for key in feature.keys
-        )
-    ):
-        raise ValueError(f"feature {name!r}: keys must be a tuple of 1..8 valid paths")
-    for field in ("docs", "summary"):
-        value = getattr(feature, field)
-        if not isinstance(value, str) or not 1 <= len(value) <= 200 or not value.isprintable():
-            raise ValueError(f"feature {name!r}: {field} must be 1..200 printable characters")
-    for field in ("applies", "configured", "check"):
-        value = getattr(feature, field)
-        if value is not None and not callable(value):
-            raise ValueError(f"feature {name!r}: {field} must be callable or None")
-    if any(existing.name == name for existing in FEATURES):
-        raise ValueError(f"feature {name!r} is already registered")
-    FEATURES.append(feature)
-    return feature
+def builtin_features() -> list[Feature]:
+    """Return the built-in features, importing their modules but never loading plugins."""
+    for module in BUILTIN_FEATURE_MODULES:
+        importlib.import_module(module)
+    wanted = set(BUILTIN_FEATURE_MODULES)
+    return [f for f in FEATURES if _FEATURE_MODULES.get(f.name) in wanted]
+
+
+def _path_covers(pattern: str, path: str) -> bool:
+    """Return whether pattern equals path or is a dot-boundary prefix of it; * is one segment."""
+    left, right = pattern.split("."), path.split(".")
+    if len(left) > len(right):
+        return False
+    return all(a == b or a == "*" or b == "*" for a, b in zip(left, right, strict=False))
+
+
+def features_of_key(path: str, features: Iterable[Feature]) -> list[Feature]:
+    """Return the features whose keys or tunes cover the dotted path."""
+    return [f for f in features if any(_path_covers(p, path) for p in (*f.keys, *f.tunes))]
 
 
 def features() -> list[Feature]:
@@ -299,3 +307,17 @@ def load_plugins() -> None:
             _config._check_review_providers(C)
         except _config.ConfigError as e:
             raise SystemExit(f"orch: {e}") from None
+
+
+register_feature(
+    Feature(
+        "plugins",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/prompts-and-plugins.md, docs/extending.md",
+        summary="Python plugins add hooks, channels and other extension points",
+        default_on=True,
+        tunes=("plugins",),
+    ),
+    module=__name__,
+)

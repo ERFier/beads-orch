@@ -25,6 +25,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     candidates,
     containers,
     flow,
+    gitops,
     journal,
     kinds,
     pipeline,
@@ -85,7 +86,7 @@ from .gitops import (
     route_merge_failure,
     ticket_base,
 )
-from .hooks import KINDS, emit, load_plugins
+from .hooks import KINDS, Feature, emit, load_plugins, register_feature
 from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred, usable_tools
 from .notify import event as notify_event
 from .notify import safe, ticket_text
@@ -1106,13 +1107,18 @@ def _gate_debt(s: dict) -> None:
         _debt_seen = sig
 
 
+def _kind_arg(restart) -> tuple:
+    """The kind of a restart as an extra argument; nothing for the change pipeline."""
+    return () if restart.kind is pipeline.CHANGE else (restart.kind,)
+
+
 def _exec_restart(s, restart, release, stopping=lambda: False):
     """Re-execute orch (ADR-0026 Decision 7); returns the lock release when the exec failed."""
     argv = restart.argv
     if stopping():
-        pipeline.restart_cancelled(s, restart.db)
+        pipeline.restart_cancelled(s, restart.db, *_kind_arg(restart))
         return release
-    log(f"pipeline {restart.db}: restarting orch ({' '.join(argv)})")
+    log(f"{restart.kind.prefix} {restart.db}: restarting orch ({' '.join(argv)})")
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
@@ -1126,7 +1132,7 @@ def _exec_restart(s, restart, release, stopping=lambda: False):
         os.execv(sys.executable, argv)  # noqa: S606 - fixed argv, no shell
     except OSError as ex:
         release = _acquire_lock(C.data / "orch.lock")
-        pipeline.restart_failed(s, restart.db, ex)
+        pipeline.restart_failed(s, restart.db, ex, *_kind_arg(restart))
         return release
     return release
 
@@ -1227,6 +1233,15 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     save_state(s)
     log(f"recovered interrupted run: {tid}, adopted review {rid}")
     return True
+
+
+def _finish_merged(db: str, tid: str, s: dict) -> bool:
+    """Close an interrupted ticket whose branch was merged before the crash (never raises)."""
+    try:
+        return gitops.finish_merged(db, tid, s)
+    except Exception as e:  # noqa: BLE001 - a failing check falls back to the normal recovery
+        log(f"{tid}: merged-branch check failed: {one_line(str(e))}")
+        return False
 
 
 def _sweep_temp() -> None:
@@ -1497,9 +1512,12 @@ def run(once=False, max_tickets=None):
 
                         needs_human(rdb, rtid, "several reviews of an interrupted run")
                     elif not holds:
-                        set_status(rdb, rtid, "open")
-                        if not adopted:
-                            log(f"recovered interrupted run: {rtid}")
+                        if not adopted and _finish_merged(rdb, rtid, s):
+                            pass
+                        else:
+                            set_status(rdb, rtid, "open")
+                            if not adopted:
+                                log(f"recovered interrupted run: {rtid}")
             remove_run(s, stale_id)
         if stale:
             s.pop("running", None)
@@ -1516,6 +1534,9 @@ def run(once=False, max_tickets=None):
                 continue
             if who == mine:
                 if not HOLD_LABELS & set(labels(ci)):
+                    if _finish_merged(cdb, ctid, s):
+                        recovered.add(ctid)
+                        continue
                     run_bd(cdb, "update", ctid, "--status", "open", "--assignee", "", check=False)
                     recovered.add(ctid)
                     log(f"recovered interrupted run: {ctid} (claim)")
@@ -1590,6 +1611,7 @@ def run(once=False, max_tickets=None):
             if "pipeline" in schedule.current().hold:
                 return
             now = datetime.now(UTC)
+            pipeline.drop_orphans(s)
             for db in pipeline.pipeline_repos():
                 if stop_requested[0] or restarts:
                     break
@@ -1836,3 +1858,35 @@ def run(once=False, max_tickets=None):
                 finally:
                     pool.uninstall_pool()
             release()
+
+
+register_feature(
+    Feature(
+        "expedite",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/dispatch-order.md, docs/reference/configuration.md",
+        summary="a work in progress limit and expedite put chosen work first",
+        default_on=True,
+        tunes=("general.wip_limit",),
+        commands=("expedite", "unexpedite"),
+    ),
+    module=__name__,
+)
+
+register_feature(
+    Feature(
+        "gate-debt",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/gate-debt.md, docs/reference/configuration.md",
+        summary="a gate slower than its target files one ticket to speed it up",
+        default_on=True,
+        tunes=(
+            "repos.*.gate_target_s",
+            "repos.*.gate_target_window",
+            "repos.*.gate_debt_role",
+        ),
+    ),
+    module=__name__,
+)

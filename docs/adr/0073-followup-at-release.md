@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-29 · Ticket `beads-orch-kfbx` · Spec `openspec/changes/followup-at-release` · Amends ADR-0062 (Decision 2 "Only after a real release" and the config check) · Builds on ADR-0026 (change pipeline, step kinds), ADR-0050 (release sub-steps, `nothing_released`, skip keeps tag)
 
+Amended by ADR-0103 (Decision 5, 2026-11-03): a run with a tag versions only the recorded `(unreleased)` tickets whose `commit` is an ancestor of the tag (a record without `commit` counts as contained), and a change run without a tag titles its follow-up with the lowest existing `v<x>.<y>.<z>` tag that contains its commit.
+
 ## Context
 
 - **This repo no longer releases after every change.** On 2026-10-29 the user moved beads-orch from a release after every change merge to releases on demand (a stability fix, else about one a day). `[repos.beads-orch.pipeline] steps` is now `["close-candidates", "propose", "plan"]`. For a change merge that should be released, the supervisor puts `release`, `command:install`, `restart-self` and `follow-up` back by hand.

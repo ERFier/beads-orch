@@ -268,7 +268,9 @@ def test_req352_ranking_sent_once(sent, monkeypatch):
     monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {"attempts": 0, "history": []})
     monkeypatch.setattr(kinds.candidates, "open_ticket", lambda s: None)
     monkeypatch.setattr(
-        kinds.candidates, "build_input", lambda s, now: SimpleNamespace(spent=[], doc={})
+        kinds.candidates,
+        "build_input",
+        lambda s, now, covered=(): SimpleNamespace(spent=[], doc={}),
     )
     monkeypatch.setattr(kinds.candidates, "drop_pins", lambda s, spent: [])
     monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "")
@@ -309,7 +311,7 @@ def test_req352_provider_resumed_sent_once(sent, monkeypatch):
     monkeypatch.setattr(
         loop,
         "pause_entries",
-        lambda s, now: {"claude": {"expired": False, "until": until, "cls": "quota"}},
+        lambda s, now, covered=(): {"claude": {"expired": False, "until": until, "cls": "quota"}},
     )
     loop._expire_pauses({"paused": {"claude": {}}}, datetime(2026, 2, 1, tzinfo=UTC))
     (n,) = sent

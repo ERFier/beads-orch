@@ -799,3 +799,31 @@ def test_req505_malformed_bug_batch_record_does_not_stop_the_branch_lookup(
     _, s = _malformed(bad, with_epic)
     gitops.ticket_base("db", {"id": "a"}, s)
     gitops.held_change("db", "a", s)
+
+
+def test_req523_sync_specs_leaves_an_open_replan_record_open(monkeypatch):
+    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid != "x-7")
+    monkeypatch.setattr(specs, "log", lambda m: None)
+    boom = AssertionError("a replan record is no folder")
+    for name in ("_change_merge", "ensure_ticket", "_late_children"):
+        monkeypatch.setattr(specs, name, lambda *a, **k: (_ for _ in ()).throw(boom))
+    rec = {"format": "replan", "epic": "x-7", "integration": True, "tickets": {"x-7.1": []}}
+    s = {"specs": {"db:replan/x-7": rec}, "index": {}, "tickets": {}}
+    specs.sync_specs(s)
+    assert "done" not in rec and "archive_ticket" not in rec
+
+
+@pytest.mark.parametrize(
+    ("path", "rec", "expected"),
+    [
+        ("bug-batch/b", None, True),
+        ("replan/x-7", None, True),
+        ("openspec/changes/x", {"format": "bugs"}, True),
+        ("openspec/changes/x", {"format": "replan"}, True),
+        ("openspec/changes/x", {"format": "openspec"}, False),
+        ("openspec/changes/x", None, False),
+        ("replan/x-7/y", None, False),
+    ],
+)
+def test_req523_has_no_folder(path, rec, expected):
+    assert specs.has_no_folder(specs.Ref("db", path), rec) is expected

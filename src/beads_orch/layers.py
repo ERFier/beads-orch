@@ -609,11 +609,14 @@ register_feature(
         "team-config",
         "0.47.0",
         ("team",),
-        docs="docs/adr/0086-layered-config.md, Decision 6",
+        docs="docs/guide/how/layered-config.md, docs/adr/0086-layered-config.md",
+        tunes=("team",),
+        commands=("config",),
         summary="a pinned team configuration file, from a git commit or an installed package",
         applies=lambda cfg: "team" in cfg.raw,
         check=_team_problems,
-    )
+    ),
+    module=__name__,
 )
 
 
@@ -841,13 +844,14 @@ register_feature(
         "repo-config",
         "0.47.0",
         ("repos.*.repo_config",),
-        docs="docs/adr/0086-layered-config.md, Decision 5",
+        docs="docs/guide/how/layered-config.md, docs/adr/0086-layered-config.md",
         summary="an opt-in repository configuration file read from the base branch",
         applies=_repo_applies,
         configured=lambda cfg: any(
             isinstance(entry, dict) and "repo_config" in entry for entry in cfg.repos.values()
         ),
-    )
+    ),
+    module=__name__,
 )
 
 

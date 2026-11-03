@@ -334,7 +334,7 @@ def test_req126_d_bool_modes_behave_as_before_and_leave_no_policy_trace(
 def test_req126_e_require_approval_is_read_only_in_mode_and_config_validation():
     src = SRC / "beads_orch"
     allowed = {
-        "approval.py": {"mode"},
+        "approval.py": {"mode", "<module>"},  # register_feature tunes (ADR-0095)
         "config.py": {"_check_approval"},
         "confkeys.py": {"<module>"},  # the key catalog names the key (ADR-0086)
         "doctor.py": {"_gate_backends"},

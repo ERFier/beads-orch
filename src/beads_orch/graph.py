@@ -13,6 +13,7 @@ from . import beads, flowdef, journal, shared
 from .config import C, all_dbs, key, root_of
 from .flow import Candidate, one_line
 from .gitops import _ID_OK
+from .hooks import Feature, register_feature
 
 _BD_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
 HOLD_ORDER = ("needs-human", "awaiting-review", "ready-to-merge", "awaiting-repo")
@@ -725,3 +726,17 @@ def collect(mode: Mode) -> tuple[dict, list[str]]:
         doc["instances"] = instances
         doc["relations"] = rels
     return doc, problems
+
+
+register_feature(
+    Feature(
+        "flow-graph",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/flow-graph.md, docs/reference/flow-graph.md",
+        summary="orch prints its built-in flow and the live work as a graph",
+        default_on=True,
+        commands=("flow", "graph"),
+    ),
+    module=__name__,
+)

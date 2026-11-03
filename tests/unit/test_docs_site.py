@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CAPTIONS = [
     "Getting started",
     "Workflows",
+    "How orch works",
     "Architecture",
     "Dependencies",
     "Ideas and decisions",
@@ -287,11 +288,23 @@ def test_req306_navigation() -> None:
         "docs/guide/changes",
         "docs/specs",
         "docs/guide/candidates",
+        "docs/guide/skills",
         "docs/guide/operations",
     ]
+    how = next(t for t in trees if t["caption"] == "How orch works")
+    assert how["glob"] is True
+    assert how["entries"] == ["docs/guide/how/*"]
     getting_started = next(t["entries"] for t in trees if t["caption"] == "Getting started")
     assert getting_started == ["README", "docs/guide/getting-started"]
     assert [m for page in link_checked_pages() for m in missing_links(page)] == []
+
+
+def test_req306_guide_page_in_navigation() -> None:
+    trees = parse_toctrees((ROOT / "docs" / "index.md").read_text())
+    assert uncovered(["docs/guide/how/gate-debt.md"], trees) == []
+    only_how = [t for t in trees if t["caption"] != "How orch works"]
+    assert uncovered(["docs/guide/how/gate-debt.md"], only_how) == ["docs/guide/how/gate-debt.md"]
+    assert uncovered(included_files(load_conf()), trees) == []
 
 
 def test_req306_ideas_link_adrs() -> None:

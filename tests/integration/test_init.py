@@ -304,15 +304,70 @@ def test_single_repo_no_unsubstituted_placeholders(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- denylist guard
 
 
+def _spec_context_outputs(tmp_path, monkeypatch) -> dict[str, str]:
+    """`orch spec-context` output in both formats for a neutral configuration."""
+    import contextlib
+    import io
+
+    from beads_orch import cli, config, openspec, speckit
+
+    d = tmp_path / "ctx"
+    d.mkdir()
+    _make_single_repo(d)
+    _run_init(monkeypatch, d)
+    cfg = Config().load(d / "orch.toml")
+    for mod in (config, cli, speckit, openspec):
+        monkeypatch.setattr(mod, "C", cfg)
+    out = {}
+    for fmt in ("speckit", "openspec"):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.cmd_spec_context(types.SimpleNamespace(repo=None, format=fmt))
+        assert rc == 0
+        out[f"spec-context --format {fmt}"] = buf.getvalue()
+    return out
+
+
+def _bundled_texts(root, prefix: str) -> dict[str, str]:
+    """Every regular file below ``root``, recursively, keyed by its relative path."""
+    out: dict[str, str] = {}
+    for item in root.iterdir():
+        name = f"{prefix}/{item.name}"
+        if item.is_file():
+            out[name] = item.read_text(encoding="utf-8")
+        elif item.is_dir() and item.name != "__pycache__":
+            out.update(_bundled_texts(item, name))
+    return out
+
+
+def _denylist_failures(texts: dict[str, str]) -> list[str]:
+    return [
+        f"{name!r}: found denylist term {hit!r}"
+        for name, text in texts.items()
+        if (hit := _scan_for_denylist(text)) is not None
+    ]
+
+
+def test_bundled_content_guard_names_file_and_match_in_nested_file(tmp_path):
+    """A planted term in a nested bundled file is reported with its relative path and term."""
+    nested = tmp_path / "skills" / "one" / "deep"
+    nested.mkdir(parents=True)
+    (tmp_path / "skills" / "top.md").write_text("fine\n", encoding="utf-8")
+    (nested / "note.md").write_text("see Kunbus docs\n", encoding="utf-8")
+    texts = _bundled_texts(tmp_path / "skills", "skills")
+    assert set(texts) == {"skills/top.md", "skills/one/deep/note.md"}
+    failures = _denylist_failures(texts)
+    assert len(failures) == 1
+    assert "skills/one/deep/note.md" in failures[0] and "kunbus" in failures[0]
+
+
 def test_bundled_content_no_project_names(tmp_path, monkeypatch):
     """No bundled prompt, template, or init output contains a project-specific name."""
     pkg = resources.files("beads_orch")
     texts: dict[str, str] = {}
 
-    for subdir in ("prompts", "templates"):
-        for item in pkg.joinpath(subdir).iterdir():
-            if item.is_file():
-                texts[f"{subdir}/{item.name}"] = item.read_text(encoding="utf-8")
+    for subdir in ("prompts", "templates", "skills"):
+        texts.update(_bundled_texts(pkg.joinpath(subdir), subdir))
 
     widget_path = tmp_path / "widget"
     widget_path.mkdir()
@@ -325,11 +380,9 @@ def test_bundled_content_no_project_names(tmp_path, monkeypatch):
     _run_init(monkeypatch, ws_path, workspace=True)
     texts["init --workspace output"] = (ws_path / "orch.toml").read_text(encoding="utf-8")
 
-    failures = [
-        f"{name!r}: found denylist term {hit!r}"
-        for name, text in texts.items()
-        if (hit := _scan_for_denylist(text)) is not None
-    ]
+    texts.update(_spec_context_outputs(tmp_path, monkeypatch))
+
+    failures = _denylist_failures(texts)
     assert not failures, "Project-specific names in shipped content:\n" + "\n".join(failures)
 
 
@@ -505,3 +558,120 @@ def test_init_templates_describe_every_work_and_plan_role(tmp_path, monkeypatch,
             desc = rc.get("description")
             assert desc, name
             assert len(desc) <= 500 and "\n" not in desc, name
+
+
+def _git_main(path):
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=path, check=True)
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "x",
+        ],
+        cwd=path,
+        check=True,
+    )
+
+
+def test_req480_inventory_of_a_project(tmp_path, monkeypatch, capsys):
+    import json
+
+    _git_main(tmp_path)
+    (tmp_path / "go.mod").write_text("module x\n", encoding="utf-8")
+    for d in (".beads", "openspec", "docs/adr"):
+        (tmp_path / d).mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    cmd_init(types.SimpleNamespace(workspace=False, force=False, detect=True, json=True))
+    inv = json.loads(capsys.readouterr().out)
+    assert inv["base_branch"] == {"value": "main", "detected": True}
+    assert inv["test_command"] == {"value": "go test ./...", "detected": True}
+    assert inv["beads"] is True
+    assert inv["spec_formats"] == ["openspec"]
+    assert inv["decision_sources"] == ["docs/adr"]
+    assert not (tmp_path / "orch.toml").exists()
+
+
+@pytest.mark.parametrize("opts", [{"detect": True}, {"json": True}])
+def test_req480_incomplete_options(tmp_path, monkeypatch, opts):
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as e:
+        cmd_init(types.SimpleNamespace(workspace=False, force=False, **opts))
+    assert e.value.code == 2
+    assert not (tmp_path / "orch.toml").exists()
+
+
+def _detect(monkeypatch, capsys):
+    import json
+
+    cmd_init(types.SimpleNamespace(workspace=False, force=False, detect=True, json=True))
+    return json.loads(capsys.readouterr().out)
+
+
+def test_req480_only_git_is_started(tmp_path, monkeypatch, capsys):
+    import os
+    import stat
+
+    _git_main(tmp_path)
+    marker = tmp_path / "marker"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for prog in ("claude", "codex"):
+        fake = bin_dir / prog
+        fake.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+        fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    started: list[str] = []
+    real_popen = subprocess.Popen
+
+    def recording(args, *a, **k):
+        started.append(args[0] if not isinstance(args, str) else args)
+        return real_popen(args, *a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", recording)
+    monkeypatch.chdir(tmp_path)
+    inv = _detect(monkeypatch, capsys)
+    assert started
+    assert {os.path.basename(p) for p in started} == {"git"}
+    assert not marker.exists()
+    assert inv["agent_programs"] == {"claude": True, "codex": True}
+
+
+def test_req480_non_git_directory(tmp_path, monkeypatch, capsys):
+    work = tmp_path / "plain"
+    work.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    monkeypatch.chdir(work)
+    inv = _detect(monkeypatch, capsys)
+    assert inv["base_branch"]["detected"] is False
+
+
+def test_req480_existing_orch_toml_untouched(tmp_path, monkeypatch, capsys):
+    _git_main(tmp_path)
+    (tmp_path / "orch.toml").write_text("# mine\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    inv = _detect(monkeypatch, capsys)
+    assert inv["base_branch"]["detected"] is True
+    assert (tmp_path / "orch.toml").read_text(encoding="utf-8") == "# mine\n"
+
+
+def test_req480_hostile_layout_does_not_hang(tmp_path, monkeypatch, capsys):
+    import os
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    cwd = tmp_path / "proj"
+    (cwd / "docs").mkdir(parents=True)
+    _git_main(cwd)
+    (cwd / "docs" / "adr").symlink_to(outside, target_is_directory=True)
+    os.mkfifo(cwd / "DECISIONS.md")
+    (cwd / "ünï").mkdir()
+    monkeypatch.chdir(cwd)
+    inv = _detect(monkeypatch, capsys)
+    assert inv["decision_sources"] == ["docs/adr", "DECISIONS.md"]

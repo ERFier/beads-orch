@@ -73,3 +73,11 @@ def test_req145_b_due_does_not_modify_its_inputs():
     keys = ["p/a", "p/b"]
     cand.due(e, {"on_change_merged": True}, keys, NOW)
     assert e["done_seen"] == ["p/a"] and keys == ["p/a", "p/b"]
+
+
+def test_req523_a_done_replan_key_triggers_nothing_but_a_folder_key_does():
+    cfg = {"on_change_merged": True}
+    reason, seen = cand.due(_e(), cfg, ["db:replan/x-7"], NOW)
+    assert reason is None and seen == []
+    reason, seen = cand.due(_e(), cfg, ["db:replan/x-7", "db:openspec/changes/y"], NOW)
+    assert reason == "change finished: y" and seen == ["db:openspec/changes/y"]

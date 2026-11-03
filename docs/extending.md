@@ -955,20 +955,15 @@ Not BREAKING for `orch.toml` or result files: one optional table, one kind and t
 
 ## Change pipeline (`[repos.<db>.pipeline]`)
 
-The change pipeline runs a configured list of steps after each finished change of a repo: close the covered candidates, release, install, restart orch, propose the next batch, wait for approval, plan it (ADR-0026). Each repo with a `[repos.<db>.pipeline]` table has its own pipeline and its own run; there are no pipelines across repos. Without the table nothing runs and orch behaves as before.
+The change pipeline runs a configured list of steps after each finished change of a repo: close the covered candidates, request a release, propose the next batch, wait for approval, plan it (ADR-0026). The release itself, with install and restart, runs in the separate [release pipeline](#release-pipeline-reposdbrelease) (ADR-0103); `release` in this table's `steps` still works but is deprecated. Each repo with a `[repos.<db>.pipeline]` table has its own pipeline and its own run; there are no pipelines across repos. Without the table nothing runs and orch behaves as before.
 
 ```toml
 [repos.beads-orch.pipeline]
-steps = ["close-candidates", "release", "command:install", "restart-self",
-         "propose", "approve-proposal", "plan", "follow-up"]
-release_branch = "main"                       # default "main"
-# version_command = "scripts/next-version"    # prints X.Y.Z; default: from the fragment types
+steps = ["close-candidates", "follow-up", "trigger-release",
+         "propose", "approve-proposal", "plan"]
 # validate_command = "openspec validate {change} --strict"   # the proposal ticket's TEST: line
 # propose_role = "propose"                    # a [roles.*] of kind "work" with this repo's level
-# timeout_s = 3600                            # command steps, version_command, towncrier
-
-[repos.beads-orch.pipeline.commands]
-install = "pipx install --force 'beads-orch @ git+file://{repo}@{tag}'"
+# timeout_s = 3600                            # command steps and towncrier
 
 # [repos.beads-orch.pipeline.human]
 # check = "Look at the staging site and close this ticket."
@@ -984,7 +979,7 @@ install = "pipx install --force 'beads-orch @ git+file://{repo}@{tag}'"
 - **Status.** `orch pipeline` marks an early run as `run <run> early, started <time>` and shows `In flight (<n> of <max>): <name> (plan <id>), ...`. Its `--json` output includes `early`, `max_changes` and `in_flight`. `orch status` shows `Changes in flight: <db> <n>/<max> (<name>, ...)`.
 - **`orch pipeline start BATCH`** starts a run at the first `propose` step right away, without a finished change (see [Commands](#orch-pipeline)).
 - **The loop step.** Each loop pass, after the ranking triggers and before the ready read, orch runs **at most one step per repo**, then the pass dispatches its ticket as usual. A ticket a step creates (a proposal, a plan) can be dispatched in the same pass, and a waiting step never blocks dispatching. The one exception to one step per pass is `restart-self` right after a command that changed orch's installation. The step is skipped while orch is stopping; an error in it is logged (`pipeline <db>: tick failed: <type>`) and never stops the loop.
-- **The configured steps are copied at the start of a run.** A reload changes the next run, not this one. The other keys (commands, `release_branch`, `timeout_s`, …) are read when a step runs. Removing the table stops the repo's pipeline; `orch pipeline` then shows `not configured`.
+- **The configured steps are copied at the start of a run.** A reload changes the next run, not this one. The other keys (commands, `timeout_s`, …) are read when a step runs. Removing the table stops the repo's pipeline; `orch pipeline` then shows `not configured`.
 
 ### Parallel changes
 
@@ -1001,7 +996,7 @@ propose_early = true  # requires autonomy 3
 steps = ["close-candidates", "propose", "approve-proposal", "plan"]
 ```
 
-An early run waits for `orch approve` at `approve-proposal` while a change merge is queued. The queued run, with its `close-candidates` and `release`, waits for that approval, as it waits today behind a merge run at `approve-proposal`. `orch pipeline` shows the queue. A repo that wants no such wait drops `approve-proposal` or keeps `propose_early = false`.
+An early run waits for `orch approve` at `approve-proposal` while a change merge is queued. The queued run, with its `close-candidates`, waits for that approval, as it waits today behind a merge run at `approve-proposal`. `orch pipeline` shows the queue. A repo that wants no such wait drops `approve-proposal` or keeps `propose_early = false`.
 
 Migration: none. Before a downgrade, remove `max_changes` and `propose_early` from `orch.toml`, because an older orch refuses unknown pipeline keys at load (exit 2). An older orch ignores the two state fields. An early run in progress then continues as a run started by `orch pipeline start`.
 
@@ -1012,8 +1007,8 @@ Migration: none. Before a downgrade, remove `max_changes` and `propose_early` fr
 | `steps` | non-empty list of step names | (required) | The steps of a run, in order. |
 | `commands` | table of name → non-empty string | `{}` | The command of each `command:<name>` step. |
 | `human` | table of name → string | `{}` | Optional operator text for each `human:<name>` task. |
-| `release_branch` | branch name | `"main"` | The branch the `release` step merges into and tags. |
-| `version_command` | non-empty string | absent | Prints the next version `X.Y.Z`; without it `release` uses the towncrier rule. |
+| `release_branch` | branch name | `"main"` | Only for a deprecated `release` step: the branch it merges into and tags. New setups use [`[repos.<db>.release]`](#release-pipeline-reposdbrelease). |
+| `version_command` | non-empty string | absent | Only for a deprecated `release` step: prints the next version `X.Y.Z`. |
 | `validate_command` | non-empty string | `"openspec validate {change} --strict"` | The gate command (`TEST:` line) of a proposal ticket. Spec Kit repos must set it. |
 | `propose_role` | role name | `"propose"` | The role of the proposal ticket; checked only with a `propose` step. |
 | `timeout_s` | integer >= 1 | `[general] timeout_s` | Timeout of command steps, `version_command` and towncrier. |
@@ -1078,7 +1073,8 @@ Commands are templates with `{name}` placeholders, parsed like Python format str
 | Step | What it does | Waits | Done |
 |---|---|---|---|
 | `close-candidates` | closes the candidates the finished change covers (below) | never | `closed <n> candidates[, skipped <m>]` or `no candidates named` |
-| `release` | version, gate, changelog, release branch merge, tag, merge back (see [The release](#the-release)) | never | `released v<version>` or `nothing to release: no changelog fragment in <dir>` |
+| `trigger-release` | requests a run of the [release pipeline](#release-pipeline-reposdbrelease) for this change run; needs `[repos.<db>.release]` (ADR-0103) | never | `release requested` |
+| `release` | version, gate, changelog, release branch merge, tag, merge back (see [The release](#the-release)); in the change pipeline deprecated | never | `released v<version>` or `nothing to release: no changelog fragment in <dir>` |
 | `command:<name>` | runs `commands.<name>` (see [Command steps](#command-steps)) | never | exit 0 |
 | `human:<name>` | creates one ticket `Pipeline of <db>: <name>` labelled `human-task` (P2, `task`) with the `human.<name>` text | until the ticket is closed; a close that needs confirmation waits for `orch pipeline resume` (below) | `<tid> closed` |
 | `restart-self` | re-executes orch between ticket runs (see [restart-self](#restart-self)) | never | `already running the new process`, or the restart |
@@ -1118,6 +1114,8 @@ Log lines: `pipeline <db>: run <run> started for change <name>`, `pipeline <db>:
 **Commands must be idempotent.** A crash or a second Ctrl+C during a command runs it again at the next start.
 
 ### The release
+
+> **Deprecated in the change pipeline (ADR-0103).** A `release` step in `[repos.<db>.pipeline] steps` still works and logs once per process `[repos.<db>.pipeline] steps: release steps in the change pipeline are deprecated; move them to [repos.<db>.release] and use trigger-release (ADR-0103)`; `orch doctor` shows the same text. Move the release steps to `[repos.<db>.release]` and add `trigger-release` to the change pipeline. Listing `release` in both tables does not load: `release belongs in only one of [repos.<db>.pipeline] and [repos.<db>.release]`. The rules below hold for the step in either pipeline.
 
 The `release` step is opt-in and for towncrier projects. It keeps its progress in the state entry, so a retry continues at the first part not done and never repeats a merge or a tag. When there is no fragment, it finishes with `nothing to release: no changelog fragment in <dir>` and records `nothing_released`; later `command:` steps naming `{version}` or `{tag}` and `restart-self` are skipped with `<step> skipped: nothing released in this run` and `restart-self skipped: nothing installed in this run` respectively.
 
@@ -1223,7 +1221,7 @@ def deploy(ctx):
 ```
 
 - **Names.** `[a-z][a-z0-9-]{0,39}`, optionally ending in `:`. A plain name (`deploy`) matches the step `deploy`; a prefix name (`deploy:`) matches every step `deploy:<arg>`. A bad name raises `ValueError` at import.
-- **Reserved names.** `close-candidates`, `release`, `follow-up`, `restart-self`, `propose`, `approve-proposal`, `plan`, `command:` and `human:` are built in and cannot be replaced (`ValueError("step kind <name> is built in")`), unlike kinds: they keep invariants on branches, tags, restarts and proposals. A second registration of another name replaces the first and logs `pipeline: step kind <name> replaced`.
+- **Reserved names.** `close-candidates`, `release`, `trigger-release`, `follow-up`, `restart-self`, `propose`, `approve-proposal`, `plan`, `command:` and `human:` are built in and cannot be replaced (`ValueError("step kind <name> is built in")`), unlike kinds: they keep invariants on branches, tags, restarts and proposals. A second registration of another name replaces the first and logs `pipeline: step kind <name> replaced`.
 - **`StepContext`:** `db`, `step` (the full step name, `deploy:staging`), `arg` (`staging` for a prefix kind, else `""`), `index`, `entry` (the run's state entry; read it, do not write it), `data` (a dict kept per step in the run's state, the only part a plugin may write; JSON values only), `cfg` (the repo's validated pipeline table), `s` (the dispatcher state), `now`.
 - **`Outcome(state, message="", output="")`:** `state` is `"done"`, `"wait"` (called again next pass) or `"fail"` (hold); `message` is shown and logged, cleaned and cut at 300 characters; `output` goes, cut, into the hold ticket on `fail`.
 - **Containment.** An exception becomes a hold (`step <step> raised <type>: <text>`), as does a return value that is not a valid `Outcome` (`returned no valid outcome`) or `data` that is not JSON (`stored data that is not JSON`; the old data is kept). A step kind removed with its plugin holds with `no step kind for <step>`. A plugin step can never stop the loop; `KeyboardInterrupt` and `SystemExit` are not caught.
@@ -1239,6 +1237,33 @@ def deploy(ctx):
 5. Rollback: remove the table. Older versions ignore the state sections `pipeline` and `pipeline_requests` and the field `human_approval`, skip `pipeline` journal lines, reject `autonomy = 3`, and treat a `role:propose` ticket as a normal `work` ticket.
 
 Not BREAKING for `orch.toml` or result files: one optional table, one new allowed value (`autonomy = 3`, only with a pipeline), one new role of an existing kind, no new result-file field.
+
+## Release pipeline (`[repos.<db>.release]`)
+
+The release pipeline is a second state machine per repo (ADR-0103). It releases what is on the base branch when a run starts, with the same `release` step, holds and logs as [The release](#the-release). It runs next to the change pipeline: a held or paused release does not hold `propose` or `plan`, and the reverse. Nobody edits `orch.toml` to release; a request starts a run.
+
+```toml
+[repos.beads-orch.release]
+steps = ["release", "command:install", "restart-self", "follow-up"]
+release_branch = "main"                       # default "main"; must differ from base_branch
+# version_command = "scripts/next-version"    # prints X.Y.Z; default: from the fragment types
+# timeout_s = 3600                            # command steps, version_command, towncrier
+
+[repos.beads-orch.release.commands]
+install = "pipx install --force 'beads-orch @ git+file://{repo}@{tag}'"
+```
+
+- **Keys.** `steps` (required, non-empty, must contain `release`), `commands`, `human`, `release_branch`, `version_command` and `timeout_s`, with the meaning and the load messages of the [change pipeline keys](#keys-and-validation) (`<w>` is `orch.toml: [repos.<db>.release]`).
+- **Allowed steps.** `release`, `command:<name>`, `human:<name>`, `restart-self`, `follow-up` and plugin kinds. `close-candidates`, `propose`, `approve-proposal`, `plan` and `trigger-release` fail at load with ``<w> steps: `<step>` is not allowed in the release pipeline``. `command:install` must stand directly before `restart-self`, and `follow-up` after `release`. Command placeholders are `{version}`, `{tag}` and `{repo}`; `{change}` is refused at load because a release run has no change.
+- **Requests.** A run starts when something asks for it and none is active:
+  - `orch release start [--repo DB]` (source `orch release start`);
+  - the change pipeline's step `trigger-release`, once per change run;
+  - the flag `release_after_merge` on a ticket (below), once per ticket: a merged ticket, the merge of a ticket below a change into its integration branch (the request waits for the change merge), or a closed change ticket.
+  Requests made while a run is active or held coalesce into one pending request; a run follows the active one. A pending request a run finds nothing to release for ends with `nothing to release`.
+- **What a run releases.** The base tip when the run started (REQ-285 still lets the merge back follow a moved base). `follow-up` versions an `(unreleased)` ticket only when its change is contained in the run's tag.
+- **The flag.** `orch release after <id> [--repo DB]` sets the Beads metadata `release_after_merge` = `true` on an open ticket; `--off` removes it. It is refused when the repo has no release table, the ticket is closed, `bd` has no issue metadata, or inside an agent run. The value only decides whether a request is written; it never becomes an argument.
+- **`orch release [--repo DB] [--json]`** shows per repo the run (`by`, step, state, since), the hold ticket, the pending request and the last release (version and tag). `orch release pause|resume|skip <step>` control the run like `orch pipeline` does for the change pipeline; `orch pipeline` shows and controls only the change pipeline. Holds create `Release pipeline of <db> held at <step>` tickets and log with the prefix `release <db>:`. All `orch release` writes are refused in an agent run.
+- **Deprecated in-pipeline `release`.** See [The release](#the-release); a repo with only the old setting has no release table and cannot use `trigger-release`.
 
 ## Office hours (machine-local `machine.toml`, ADR-0045)
 
@@ -1731,6 +1756,10 @@ Security: list only tools with the same capabilities and data permissions; alter
 
 Set `[workspace] prompts_dir = "orch-prompts"`, then run `orch prompts --copy worker.md` (or `all`) and edit the copies. A prompt in `prompts_dir` overrides the bundled one of the same name; new names are simply new prompts.
 
+The OpenSpec agent context printed by `orch spec-context --format openspec` comes from the bundled `openspec-config.yaml`; a file of that name in `prompts_dir` replaces it (see [Specs](specs.md#agent-instructions)).
+
+Skills work the same way: set `[workspace] skills_dir = "skills"` and put `<name>/SKILL.md` there. A skill of a bundled name replaces the bundled one, any other name adds a skill. `orch skills list` shows the resolved set with its source, `orch doctor` warns when an override differs from the bundled skill, and `orch skills install` writes the resolved skills (see [Skills](guide/skills.md)).
+
 Use `orch prompts show <role> [--repo DB]` to print the prompt parts for a role, or `orch prompts show --ticket ID` to see the prompt the ticket's next run gets. `--ticket` covers roles of kind `work`, `plan` and `replan`; `--repo DB` can also be supplied with `--ticket` to check that repo matches. Each part starts with a numbered header such as `── 1. bundled prompts/worker.md ──`; a `placeholders:` line lists values for that part when present, and each prompt line is prefixed with `│ `. Untrusted text is cleaned before display. Part sources identify the bundled prompt and orch version, a `prompts_dir` copy (labelled same as or different from the bundled prompt), role notes, spec input, ticket and ticket notes, `state.json` answers/findings/history, project decisions, `bd memories`, and earlier-attempt git refs. The final `run time:` line lists runtime-only placeholders used by the displayed prompt, or `(none)`; these are `$BRANCH`, `$RESULT_PATH`, `$REFERENCE`, `$SNAPSHOT` and `$SYSTEM_DIR`. Add `--json` for the parts as one JSON document. The command is read-only.
 
 A prompt copied into `prompts_dir` does not receive later bundled prompt changes. `orch doctor` warns when a copy differs from its bundled prompt; review the copy and update it if you want the bundled changes.
@@ -2172,7 +2201,7 @@ Migration: none. Without the tables every gate runs as before. To opt in, add `[
 
 ### Plugin features
 
-A plugin can register a feature for an opt-in `orch.toml` setting that leaves a function of orch off when it is absent. `Feature` has `name` (lowercase name), `since` (version), `keys` (one to eight dotted `orch.toml` paths), `docs` (documentation pointer), and `summary` (what the feature does). Optional `applies(Config) -> bool`, `configured(Config) -> bool` and `check(Config) -> list[str]` callbacks select where it applies, how it is enabled and which inconsistent settings to report. Registration rejects duplicate names and malformed descriptors with `ValueError`.
+A plugin can register a feature for an opt-in `orch.toml` setting that leaves a function of orch off when it is absent. `Feature` has `name` (lowercase name), `since` (version), `keys` (zero to eight dotted `orch.toml` paths for a `default_on` feature, one to eight otherwise), `docs` (documentation pointer), and `summary` (what the feature does). Optional `default_on` (`bool`, default `False`: the feature works without any key being set), `tunes` (zero to 16 catalog paths of settings that tune the feature), `commands` (zero to eight top-level command names that belong to it) and `prompts` (zero to eight bundled prompt names it uses) describe what the feature covers; the mechanism guide check (`tests/unit/test_mechanism_guide.py`) reads them for the built-in features. A plugin's `docs` stays free text. `register_feature(feature, *, module=None)` takes an optional `module`, the name of the module that registers the feature. Optional `applies(Config) -> bool`, `configured(Config) -> bool` and `check(Config) -> list[str]` callbacks select where it applies, how it is enabled and which inconsistent settings to report. Registration rejects duplicate names and malformed descriptors with `ValueError`.
 
 Use one of three patterns: rely on the default `configured` check, which considers the feature set up when any declared key exists; provide `applies` when the feature is relevant only to some configurations; or provide `configured` and `check` when setup or consistency needs custom logic. `check` runs only after the feature is applicable and configured.
 
@@ -2195,6 +2224,10 @@ When a change adds an opt-in `orch.toml` setting without which an orch function 
 
 Migration: none.
 
+### Creating a ticket from a plugin or kind
+
+Create tickets that orch makes on its own through `beads.ensure_ticket(db, key, title, desc, lbls, ..., closed_ok=...)` (or `create_child(..., key=...)`), not `bd_create`, so a retry after a crash reuses the ticket. Give the key one logical operation (a test fails on `bd_create` or an unkeyed `create_child` in orch's own modules), add whatever tells episodes apart (a run id, an index, a round, `key_part(text)` for free text), and pass `closed_ok=False` when a later episode with the same key must get a new ticket. The marker is the last description line, `orch-key: <key>`. See "Creating tickets once" in the architecture page.
+
 ## 4. Changing orch itself — with orch
 
 beads-orch is developed with its own workflow. Add it to your workspace like any project repo; run `orch init --workspace` in the system repo and the generated skeleton's `orch.toml` contains a commented `[repos.beads-orch]` block. For a single-repo setup, run `orch init` inside the beads-orch checkout to get a single-repo config. Then:
@@ -2202,6 +2235,6 @@ beads-orch is developed with its own workflow. Add it to your workspace like any
 1. `bd init` in your beads-orch checkout (on `develop`).
 2. `orch plan --repo beads-orch "Add a hook for …"`. The repo architect reads [AGENTS.md](../AGENTS.md), [docs/agents/](https://github.com/tommylehmann/beads-orch/tree/develop/docs/agents) and this file, and cuts tickets.
 3. Agents work in worktrees; the gate is `ruff check . && ruff format --check . && pytest`. The tests run the whole flow with fake `bd` and fake agents, so a change that breaks the dispatcher fails its own gate.
-4. After `orch approve`, release a new tag and update the installed dispatcher (`pipx install --force …@vX.Y.Z`), by hand or with the [change pipeline](#change-pipeline-reposdbpipeline) (`release`, `command:install`, `restart-self`).
+4. After `orch approve`, release a new tag and update the installed dispatcher (`pipx install --force …@vX.Y.Z`), by hand or with the [release pipeline](#release-pipeline-reposdbrelease) (`release`, `command:install`, `restart-self`).
 
 **Keep the running dispatcher separate from the checkout it works on.** It must be installed from a tag, not editable. Otherwise a merge would replace the code of the dispatcher while it runs.
