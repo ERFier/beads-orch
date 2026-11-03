@@ -81,14 +81,18 @@ def test_req269_answer_and_rank_at_once_use_their_own_slot(two_slots, monkeypatc
         kinds, "record_answer", lambda q, ans, by, **k: recorded.append((q["id"], ans))
     )
     monkeypatch.setattr(kinds.candidates, "open_ticket", lambda s: None)
+    monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
     monkeypatch.setattr(
         kinds.candidates,
-        "build_input",
-        lambda s, now, covered=(): kinds.candidates.RankInput(doc={}, spent=()),
+        "build_final_input",
+        lambda *a, **k: kinds.candidates.RankInput(doc={"candidates": [{}]}),
+    )
+    monkeypatch.setattr(
+        kinds.candidates, "build_bug_input", lambda *a, **k: kinds.candidates.RankInput(doc={})
     )
     monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "")
     monkeypatch.setattr(
-        kinds.candidates, "validate", lambda res, inp: (ranked.append(res), (None, []))[1]
+        kinds.candidates, "validate_final", lambda res, inp: (ranked.append(res), (None, []))[1]
     )
     monkeypatch.setattr(kinds, "needs_human", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "is_system_level", lambda db: False)

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import hashlib
 import json
 import os
 import re
@@ -70,14 +71,11 @@ CLOSED_MAX = 30
 CHANGES_MAX = 30
 OMITTED_MAX = 300
 OMITTED_TITLE_MAX = 80
-# The rendered rank prompt (template + input, UTF-8 bytes) is one argv element; Linux caps it at
-# MAX_ARG_STRLEN = 131_072, so the cap keeps headroom below that (ADR-0025 Decision 3).
-RANK_PROMPT_MAX = 120_000
-INPUT_MAX = RANK_PROMPT_MAX  # the input alone; kinds.process_rank subtracts the template
 LINK_TITLE_MAX = 300
 REASON_CLOSED_MAX = 120
 # rank steps (ADR-0109): prompt budget, summary byte range, detail text cut
 RANK_STEP_MAX = 51_200
+RANK_INPUT_MIN = 4_096  # room a step prompt must leave for its input
 SUMMARY_MIN = 200
 SUMMARY_MAX = 600
 DETAIL_TEXT_MAX = 8_000
@@ -874,79 +872,6 @@ def _overlap_rows(
     return out
 
 
-def validate(res: object, inp: RankInput) -> tuple[Ranking | None, list[str]]:
-    """Keep the valid part of a ranking result (ADR-0025 Decision 4); pure, no I/O, no clock."""
-    msgs: list[str] = []
-    if not isinstance(res, dict) or res.get("status") != "done":
-        return None, msgs
-    unknown = _Unknown(msgs)
-    unknown.check(res, _TOP_KEYS, "")
-    where = open_where(inp)
-    bugs = bug_where(inp)
-    btaken: dict[str, str] = {}
-    raw = res.get("batches")
-    raw = raw if isinstance(raw, list) else []
-    batches: list[dict] = []
-    taken: dict[str, str] = {}
-    names: set[str] = set()
-    for k, b in enumerate(raw[:MAX_BATCHES], 1):
-        kept = _batch(k, b, where, taken, names, msgs, unknown, bugs, btaken)
-        if kept is None:
-            continue
-        batches.append(kept)
-        names.add(kept["name"])
-        taken.update({x: kept["name"] for x in kept["candidates"]})
-        btaken.update({x: f"batch {kept['name']}" for x in kept.get("bugs", [])})
-    if len(raw) > MAX_BATCHES:
-        msgs.append(f"dropped {len(raw) - MAX_BATCHES} batches beyond {MAX_BATCHES}")
-    bug_batches: list[dict] = []
-    raw_bb = res.get("bug_batches")
-    raw_bb = raw_bb if isinstance(raw_bb, list) else []
-    for k, bb in enumerate(raw_bb[:MAX_BATCHES], 1):
-        kept_bb = _bug_batch(k, bb, bugs, btaken, names, msgs, unknown)
-        if kept_bb is None:
-            continue
-        bug_batches.append(kept_bb)
-        names.add(kept_bb["name"])
-        btaken.update({x: f"bug batch {kept_bb['name']}" for x in kept_bb["bugs"]})
-    if len(raw_bb) > MAX_BATCHES:
-        msgs.append(f"dropped {len(raw_bb) - MAX_BATCHES} bug batches beyond {MAX_BATCHES}")
-    triage = _triage_verdicts(res.get("triage"), bugs, msgs, unknown)
-    changes = inp.doc.get("changes")
-    epics = {
-        c["epic"]
-        for c in (changes if isinstance(changes, list) else [])
-        if isinstance(c, dict) and isinstance(c.get("epic"), str)
-    }
-    overlaps = _overlap_rows(res.get("overlaps"), bugs, where, epics, msgs, unknown)
-    housekeeping = _proposals(res.get("housekeeping"), where, msgs, unknown)
-    if unknown.more:
-        msgs.append(f"ignored {unknown.more} more unknown fields")
-    if not (batches or bug_batches or triage):
-        return None, msgs
-    used_bugs = set(btaken)
-    used_bugs.update(x["id"] for x in triage)
-    for o in overlaps:
-        used_bugs.add(o["id"])
-        if o["with"] in bugs:
-            used_bugs.add(o["with"])
-    used = set(taken)
-    for p in housekeeping:
-        used.update(x for x in p.get("ids", []) if x in where)
-        if p.get("target") in where:
-            used.add(p["target"])
-    ranking = Ranking(
-        batches,
-        housekeeping,
-        {x: where[x] for x in sorted(used)},
-        bug_batches,
-        triage,
-        overlaps,
-        {x: bugs[x][0] for x in sorted(used_bugs)},
-    )
-    return ranking, msgs
-
-
 _FOLD_KEYS = ("bug", "candidate", "reason")
 _BUG_TOP_KEYS = ("status", "summary", "fold", "bug_batches", "triage", "overlaps")
 _FINAL_TOP_KEYS = ("status", "summary", "batches", "housekeeping")
@@ -1430,14 +1355,6 @@ def _detail(db: str, row: dict) -> dict | None:
     }
 
 
-def _old_row(d: dict) -> dict:
-    """The row of the single-step input: text cut at TEXT_MAX, no text_chars."""
-    row = {k: v for k, v in d.items() if k != "text_chars"}
-    row["description"] = _cut(d["description"], TEXT_MAX)
-    row["notes"] = _cut(d["notes"], TEXT_MAX)
-    return row
-
-
 def _omit(db: str, row: dict) -> dict:
     title = _cut(row.get("title"), OMITTED_TITLE_MAX)
     return {"id": _cut(row["id"], TITLE_MAX), "db": db, "title": title}
@@ -1560,36 +1477,6 @@ def input_text(inp: RankInput) -> str:
     return json.dumps(inp.doc, ensure_ascii=True, indent=1).replace("`", "\\u0060")
 
 
-def trim_input(inp: RankInput, limit: int) -> None:
-    """Cut the input document to at most `limit` characters (ASCII, so also bytes).
-
-    Order (ADR-0097): bug rows to omitted_bugs, then candidates to omitted, then the omitted
-    lists themselves.
-    """
-    doc = inp.doc
-    bugs, omitted_bugs = doc.get("bugs"), doc.get("omitted_bugs")
-    cands, omitted = doc.get("candidates"), doc.get("omitted")
-    if not (
-        isinstance(bugs, list)
-        and isinstance(omitted_bugs, list)
-        and isinstance(cands, list)
-        and isinstance(omitted, list)
-    ):
-        return
-    while bugs and len(input_text(inp)) > limit:
-        last = bugs.pop()
-        if len(omitted_bugs) < OMITTED_MAX:
-            omitted_bugs.append(_omit(last["db"], last))
-    while cands and len(input_text(inp)) > limit:
-        last = cands.pop()
-        if len(omitted) < OMITTED_MAX:
-            omitted.append(_omit(last["db"], last))
-    while omitted and len(input_text(inp)) > limit:
-        omitted.pop()
-    while omitted_bugs and len(input_text(inp)) > limit:
-        omitted_bugs.pop()
-
-
 _TAIL_KEYS = ("closed_recently", "expedited", "pinned", "previous", "changes")
 
 
@@ -1652,45 +1539,9 @@ def _head(
     }, spent
 
 
-def build_input(
-    s: dict, now: datetime, covered: Collection[tuple[str, str]] = frozenset()
-) -> RankInput:
-    """Gather the ranking input document (ADR-0025 Decision 3).
-
-    `covered` holds (db, id) of candidates a merged change names: `close-candidates` closes
-    them, so the ranking never sees them as open (they would become housekeeping closes).
-    """
-    dbs = list(all_dbs())
-    rows = _rows_of(dbs)
-    seed = {db: specs.parents_of(r for d, r in rows if d == db) for db in dbs}
-    details, omitted = _split_open(_open_sorted(rows, covered))
-    candidates = [_old_row(d) for d in details]
-    planned = planned_ids(s)
-    bug_rows = sorted(
-        ((db, r) for db, r in rows if is_bug_row(r, planned.get(db, set()))),
-        key=lambda x: (
-            _int_or_none(x[1].get("priority")) is None,
-            _int_or_none(x[1].get("priority")) or 0,
-            x[1]["id"],
-            x[0],
-        ),
-    )
-    bugs = [_bug_row(db, r) for db, r in bug_rows[:BUGS_MAX]]
-    omitted_bugs = [_omit(db, r) for db, r in bug_rows[BUGS_MAX : BUGS_MAX + OMITTED_MAX]]
-    head, spent = _head(s, now, rows, seed)
-    doc = {
-        "v": 1,
-        "now": head["now"],
-        "autonomy": head["autonomy"],
-        "candidates": candidates,
-        "omitted": omitted,
-        "bugs": bugs,
-        "omitted_bugs": omitted_bugs,
-        **{k: head[k] for k in _TAIL_KEYS},
-    }
-    inp = RankInput(doc, spent=tuple(spent))
-    trim_input(inp, INPUT_MAX)
-    return inp
+def gather_rows() -> list[tuple[str, dict]]:
+    """The (db, bd row) pairs of every repo, read once for both rank steps."""
+    return _rows_of(list(all_dbs()))
 
 
 def _index_row(d: dict, name: str | None) -> dict:
@@ -1900,10 +1751,12 @@ def build_final_input(
     now: datetime,
     covered: Collection[tuple[str, str]],
     folds: dict[str, list[str]],
+    rows: list[tuple[str, dict]] | None = None,
 ) -> RankInput:
     """The final rank step input: a summary per candidate, details kept for write_details."""
     dbs = list(all_dbs())
-    rows = _rows_of(dbs)
+    if rows is None:
+        rows = _rows_of(dbs)
     seed = {db: specs.parents_of(r for d, r in rows if d == db) for db in dbs}
     details, omitted = _split_open(_open_sorted(rows, covered))
     head, spent = _head(s, now, rows, seed)
@@ -2810,3 +2663,38 @@ hooks.register_feature(
     ),
     module=__name__,
 )
+
+
+def bug_step_digest(text: str) -> str:
+    """SHA-256 hex digest of the rendered bug step input text (ADR-0109 Decision 8)."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def stored_bug_step(s: dict, digest: str, inp: RankInput) -> tuple[BugPart | None, list[str]]:
+    """The stored bug step result when its digest is `digest`, revalidated against `inp`.
+
+    Returns the part (None when nothing is stored or valid) and the validation messages."""
+    e = s.get("candidates")
+    stored = e.get("bug_step") if isinstance(e, dict) else None
+    if not isinstance(stored, dict) or stored.get("digest") != digest:
+        return None, []
+    return validate_bugs(stored.get("result"), inp)
+
+
+def keep_bug_step(s: dict, digest: str, tid: str, now: datetime, part: BugPart) -> None:
+    """Store a valid bug step result under the digest of its input (replaces an older entry)."""
+    e = s.get("candidates")
+    if not isinstance(e, dict):
+        e = s["candidates"] = {}
+    e["bug_step"] = {
+        "digest": digest,
+        "at": iso(now),
+        "ticket": tid,
+        "result": {
+            "status": "done",
+            "fold": copy.deepcopy(part.fold),
+            "bug_batches": copy.deepcopy(part.bug_batches),
+            "triage": copy.deepcopy(part.triage),
+            "overlaps": copy.deepcopy(part.overlaps),
+        },
+    }

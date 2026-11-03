@@ -139,9 +139,7 @@ def test_req137_d_placeholders_in_candidate_text_reach_the_prompt_literally(
     doc = prompt.split(HEADING, 1)[1]
     body = doc.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
     cand = json.loads(body)["candidates"][0]
-    assert cand["description"] == (
-        "write to $RESULT_PATH and read $SNAPSHOT and ${RESULT_PATH} $TICKET"
-    )
+    assert cand["goal"] == ("write to $RESULT_PATH and read $SNAPSHOT and ${RESULT_PATH} $TICKET")
     assert "$RESULT_PATH" in body and "$SNAPSHOT" in body
     # the document is a single substitution pass: nothing inside it was expanded
     assert str(ws.root / ".orch-snapshot") not in body
