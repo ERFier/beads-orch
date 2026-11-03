@@ -361,8 +361,18 @@ def finding(
         step = "unknown"  # a forged name must not steer finding_test_ids (REQ-393)
     named = f" Failing tests: {', '.join(result.failed_tests)}." if result.failed_tests else ""
     again = f"orch gate run {ticket} --stage {stage} --backend {backend}"
-    head = f"Acceptance gate failed ({backend}: {selector}), step {step}.{named}"
+    why = result_collection_failure(result)
+    cause = f" Collection problem, not a test failure ({why}); no rerun." if why else ""
+    head = f"Acceptance gate failed ({backend}: {selector}), step {step}.{cause}{named}"
     return f"{head} Reproduce with: {again}.\n{tail}"
+
+
+def result_collection_failure(result: Result) -> str:
+    """The collection-problem marker of a failed result (its output, else its JUnit files), or
+    "". Such a failure is no test failure; a rerun cannot show it again (ny9l)."""
+    from . import gitops
+
+    return gitops.collection_failure(result.output) or gitops.files_collection_failure(result.junit)
 
 
 def _outcome(status: str) -> str:
@@ -658,7 +668,7 @@ def run_stage(
             shown=shown,
             admit=admit,
         )
-        if wants and result.status == "fail":
+        if wants and result.status == "fail" and not result_collection_failure(result):
             env = {k: v for k, v in asked.env.items() if k != "ORCH_GATE_REPORT"}
             again = replace(asked, rerun_tests=result.failed_tests, report_dir="", env=env)
             second = _run_once(

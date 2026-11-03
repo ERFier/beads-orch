@@ -326,3 +326,25 @@ def test_req396_shell_only_line(repo, cfg, fake, monkeypatch, tmp_path):
     (line,) = journal.read()
     assert line["type"] == "gate"
     assert not {"backend", "steps", "fallback_of"} & set(line)
+
+
+@pytest.mark.parametrize(
+    "output",
+    [
+        "Different tests were collected between gw0 and gw1",
+        "_____ ERROR collecting tests/x.py _____",
+    ],
+)
+def test_collection_failure_of_a_backend_is_not_rerun(repo, cfg, fake, notes, tmp_path, output):
+    outcomes = tmp_path / "outcomes"
+    outcomes.write_text("fail\npass\n")
+    opts = {
+        "rerun": True,
+        "outcome_file": str(outcomes),
+        "output": output,
+    }
+    _use(cfg, {"attempt": "fake-local"}, {"fake-local": opts})
+    st: dict = {}
+    ok, why, _kind = gitops.run_gate("db", _issue(), str(repo), st=st)
+    assert ok is False and "Collection problem" in why
+    assert len(_calls(fake, "argv")) == 1 and "flaky_gates" not in st and notes == []
