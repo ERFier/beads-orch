@@ -721,7 +721,7 @@ def test_req335_hj2_forged_line_joins_no_comparison(forged):
     measured = {"type": "gate", "repo": "r", "stage": "merge", "duration_s": 3}
     good = measured | {"host": "b", "cpus": 6, "nice": 0, "peak_rss_mb": 1000, "cpu_s": 3}
     hostile = measured | {"nice": 0, "peak_rss_mb": 9000, "cpu_s": 90} | forged
-    assert pool.estimate([hostile, good], "merge", "r", "", ("b", 6, 0)) == (1250.0, 1.25)
+    assert pool.estimate([hostile, good], "merge", "r", "", ("b", 6, 0)) == (1250.0, 1.25, "")
 
 
 @pytest.mark.req("REQ-335")
