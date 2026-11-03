@@ -82,7 +82,7 @@ from .notify import event as notify_event
 from .notify import safe
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import save_state, tstate
-from .util import bug_batch_of, change_name_of, git, log
+from .util import bug_batch_of, change_name_of, git, log, replan_of
 
 C_DEFAULT_VALIDATE = PIPELINE_DEFAULTS["validate_command"]
 STATES = ("running", "waiting", "held", "done")
@@ -1374,7 +1374,7 @@ def _start_condition(s, db: str, e: dict, now: datetime) -> None:
         k
         for k, r in (specs.items() if isinstance(specs, dict) else [])
         if isinstance(k, str) and k.startswith(f"{db}:") and isinstance(r, dict)
-        if r.get("done") is True
+        if r.get("done") is True and replan_of(k) is None
     )
     if e["seen"] is None:
         e["seen"] = done_keys
