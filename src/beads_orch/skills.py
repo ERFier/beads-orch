@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 from dataclasses import dataclass
 from importlib import resources
@@ -55,13 +56,24 @@ def bundled() -> list[Skill]:
     return found
 
 
-def _read_override(path: Path) -> str | None:
-    if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_SKILL_BYTES:
-        return None
+def _read_override(path: Path) -> tuple[str | None, str]:
+    """The text of an override file, or (None, why it is skipped); (None, "") if absent."""
     try:
-        return path.read_text(encoding="utf-8")
+        st = path.lstat()
+    except OSError:
+        return None, ""
+    if not stat.S_ISREG(st.st_mode):
+        return None, "not a regular file"
+    if st.st_size > MAX_SKILL_BYTES:
+        return None, f"larger than {MAX_SKILL_BYTES} bytes"
+    try:
+        return path.read_text(encoding="utf-8"), ""
     except (OSError, UnicodeDecodeError):
-        return None
+        return None, "unreadable"
+
+
+def _unsafe(name: str) -> bool:
+    return name.startswith(".") or "/" in name or "\\" in name
 
 
 def resolved(skills_dir: Path | None = None) -> tuple[list[Skill], list[str]]:
@@ -73,8 +85,13 @@ def resolved(skills_dir: Path | None = None) -> tuple[list[Skill], list[str]]:
             path = d / "SKILL.md"
             if d.is_symlink() or not d.is_dir():
                 continue
-            text = _read_override(path)
+            if _unsafe(d.name):
+                messages.append(f"skipped {path}: unsafe folder name {d.name!r}")
+                continue
+            text, why = _read_override(path)
             if text is None:
+                if why:
+                    messages.append(f"skipped {path}: {why}")
                 continue
             fm = front_matter(text)
             if fm.get("name") != d.name:
@@ -82,6 +99,9 @@ def resolved(skills_dir: Path | None = None) -> tuple[list[Skill], list[str]]:
                     f"skipped {path}: folder {d.name!r} but front matter name "
                     f"{fm.get('name', '')!r}"
                 )
+                continue
+            if _unsafe(fm["name"]):
+                messages.append(f"skipped {path}: unsafe name {fm['name']!r}")
                 continue
             skill = _skill(text, str(path))
             if skill is None:
@@ -111,10 +131,14 @@ def install(
     for target in targets:
         for s in skills:
             path = dest / TARGET_DIRS[target] / "skills" / s.name / "SKILL.md"
-            if path.is_symlink() or (path.exists() and not path.is_file()):
+            if path.is_symlink():
+                if check or not force:
+                    results.append((path, "differs"))
+                    continue
+            elif path.exists() and not path.is_file():
                 results.append((path, "differs"))
                 continue
-            if not path.exists():
+            elif not path.exists():
                 if check:
                     results.append((path, "missing"))
                     continue
