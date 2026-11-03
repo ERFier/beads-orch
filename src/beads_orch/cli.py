@@ -3634,7 +3634,14 @@ def build_parser():
     )
     cs.add_parser("rank", help="create a ranking ticket unless one is open")
     y = cs.add_parser("accept", help="apply the shown rows with these numbers, or all of them")
-    _arg(y, "none", "items", nargs="+", metavar="N|all", help="row numbers from orch candidates")
+    _arg(
+        y,
+        "candidate-rows",
+        "items",
+        nargs="+",
+        metavar="N|all",
+        help="row numbers from orch candidates",
+    )
     y = cs.add_parser(
         "pin",
         help="put the batches of these candidates first",
@@ -4501,6 +4508,46 @@ def _complete_candidates(parsed_args) -> dict[str, str]:
     )
 
 
+def _candidate_row_label(r: candidates.Row) -> str:
+    """The short action of a ranking row, as `orch candidates` names it."""
+    item = r.item
+    if r.key.startswith("batch:"):
+        return f"batch {item.get('name')}"
+    if r.key.startswith("bugs:"):
+        return f"bug batch {item.get('name')}"
+    if r.key.startswith("tr:"):
+        return f"verdict {item.get('id')}: {item.get('verdict')}"
+    return candidates._hk_text(item)
+
+
+@_completer(with_args=True)
+def _complete_candidate_rows(parsed_args) -> dict[str, str]:
+    """Row numbers of the shown table `orch candidates` displayed, plus `all`; numbers already
+    typed are left out. Numbers follow the shown binding, as `accept` resolves them, not the live
+    ranking. Reads state only: no ticket is opened, no state is written."""
+    if C.candidates["autonomy"] == 0:
+        return {}  # accept refuses everything at autonomy 0
+    s = load_state()
+    e = candidates.entry(s)
+    shown = e["shown"]
+    if e["ticket"] is None or shown is None:
+        return {}
+    if shown["ticket"] != e["ticket"] or shown["at"] != e["at"]:
+        return {}  # accept refuses a stale table
+    typed = [t for t in (getattr(parsed_args, "items", None) or []) if isinstance(t, str)]
+    if "all" in typed:
+        return {}
+    by_key = {r.key: r for r in candidates.rows(e, candidates._expedited(s))}
+    keys = shown["keys"]
+    if any(k not in by_key for k in keys):
+        return {}  # accept refuses a table whose rows changed
+    taken = {int(t) for t in typed if t.isascii() and t.isdigit()}
+    out = {str(n): _candidate_row_label(by_key[k]) for n, k in enumerate(keys, 1) if n not in taken}
+    if not typed:
+        out["all"] = "every row shown"  # accept refuses all mixed with row numbers
+    return out
+
+
 @_completer(with_args=True)
 def _complete_decisions(parsed_args) -> dict[str, str]:
     s = load_state()
@@ -4619,6 +4666,7 @@ _COMPLETERS = {
     "expedite-tickets": _complete_expedite_tickets,
     "unexpedite-tickets": _complete_unexpedite_tickets,
     "candidates": _complete_candidates,
+    "candidate-rows": _complete_candidate_rows,
     "decisions": _complete_decisions,
     "providers": _complete_providers,
     "paused": _complete_paused,
