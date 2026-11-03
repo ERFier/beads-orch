@@ -814,7 +814,9 @@ def _strategy_call(strategy, name, tid, *args):
         return None
 
 
-def _journal_run(db, tid, tool, strategy, role, attempt, session, cwd, run, kind, rerun):
+def _journal_run(
+    db, tid, tool, strategy, role, attempt, session, cwd, run, kind, rerun, step=None, prompt=None
+):
     """Append the agent line of one run (ADR-0022 Decisions 2 and 3); never raises."""
     if not journal.enabled():
         return
@@ -844,11 +846,13 @@ def _journal_run(db, tid, tool, strategy, role, attempt, session, cwd, run, kind
             host = schedule.host_info().host
         except Exception:  # noqa: BLE001 - a host reading never fails a run
             host = None
+        role_kind = r.get("kind") if isinstance(r, dict) else None
+        rank = role_kind == "rank"  # step and prompt size only on rank lines (REQ-547)
         journal.append_agent(
             ticket=tid,
             repo=db,
             role=role,
-            kind=r.get("kind") if isinstance(r, dict) else None,
+            kind=role_kind,
             tool=tool,
             provider=strategies.provider_of(tool),
             model=tool_model(tool),
@@ -867,6 +871,8 @@ def _journal_run(db, tid, tool, strategy, role, attempt, session, cwd, run, kind
             peak_rss_mb=run.get("peak_rss_mb"),
             cpu_s=run.get("cpu_s"),
             host=host,
+            step=step if rank else None,
+            prompt_bytes=len(prompt.encode("utf-8")) if rank and isinstance(prompt, str) else None,
         )
     except Exception as e:  # noqa: BLE001 - the journal must not change a run's outcome
         log(f"{tid}: journal failed: {type(e).__name__}")
@@ -910,6 +916,7 @@ def run_agent(
     role=None,
     attempt=None,
     s=None,
+    step: str | None = None,
 ):
     """Run one headless agent. Its only structured output is the result file, read as data.
 
@@ -926,7 +933,7 @@ def run_agent(
         with run_temp(run_root(), "agent") as run_dir:
             return _run_agent(
                 db, tool, prompt, cwd, tid, add_dirs, keep_role_labels=keep_role_labels,
-                role=role, attempt=attempt, s=s, temp=temp_env(run_dir),
+                role=role, attempt=attempt, s=s, step=step, temp=temp_env(run_dir),
             )  # fmt: skip
     finally:
         with _RUNS_LOCK:
@@ -945,6 +952,7 @@ def _run_agent(
     role=None,
     attempt=None,
     s=None,
+    step: str | None = None,
     temp: dict[str, str] | None = None,
 ):
     """One `run_agent` call; `temp` holds TMPDIR, TEMP and TMP of the run (ADR-0042).
@@ -969,7 +977,10 @@ def _run_agent(
             "res": None, "timed_out": False, "exc": None, "returncode": -1, "log": None,
             "start": t_now, "end": t_now, "duration_s": 0.0,
         }  # fmt: skip
-        _journal_run(db, tid, tool, strategy, role, attempt, None, cwd, synthetic, "tool", False)
+        _journal_run(
+            db, tid, tool, strategy, role, attempt, None, cwd, synthetic, "tool", False,
+            step, prompt,
+        )  # fmt: skip
         return False, None, meta | {"session": None}
     add_flags = []
     for d in add_dirs if t.get("add_dir_flag") else ():
@@ -993,7 +1004,9 @@ def _run_agent(
     )
     kind, failure, detail = _classify_run(db, tid, cwd, strategy, run)
     jsession = session if strategy.sessions else None
-    _journal_run(db, tid, tool, strategy, role, attempt, jsession, cwd, run, kind, False)
+    _journal_run(
+        db, tid, tool, strategy, role, attempt, jsession, cwd, run, kind, False, step, prompt
+    )
     first = None
     if kind in ("protocol", "unfinished"):
         message = (
@@ -1021,7 +1034,10 @@ def _run_agent(
             )  # fmt: skip
             kind, failure, detail = _classify_run(db, tid, cwd, strategy, run)
             jsession = session if strategy.sessions else None
-            _journal_run(db, tid, tool, strategy, role, attempt, jsession, cwd, run, kind, True)
+            _journal_run(
+                db, tid, tool, strategy, role, attempt, jsession, cwd, run, kind, True,
+                step, prompt if cmd2 is None or not strategy.sessions else message,
+            )  # fmt: skip
     meta = {
         "kind": kind,
         "tool": tool,

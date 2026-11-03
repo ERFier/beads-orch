@@ -191,3 +191,16 @@ def test_req113_c_models_are_sorted_unique_capped_cut_and_printable():
 def test_req113_c_unknown_keys_never_reach_the_line():
     got = journal.clean_usage({"input": 1, "evil": "x", "prompt": "PROMPT-MARK"})
     assert set(got) == set(journal.USAGE_KEYS)
+
+
+def test_req547_rank_runs_journal_step_and_prompt_bytes_other_kinds_do_not(lines, cfg):
+    cfg.roles = {"ranker": {"kind": "rank"}, "impl": {"kind": "work"}}
+    prompt = "rank é prompt"
+    for role, step in (("ranker", "bugs"), ("ranker", "final"), ("impl", "bugs")):
+        agents._journal_run(
+            "r", "r-1", "t", Strat(), role, 1, "s", None, _run(), "agent", False, step, prompt
+        )
+    bugs, final, work = lines
+    assert (bugs["step"], final["step"]) == ("bugs", "final")
+    assert bugs["prompt_bytes"] == final["prompt_bytes"] == len(prompt.encode("utf-8"))
+    assert work["step"] is None and work["prompt_bytes"] is None
