@@ -56,6 +56,8 @@ def env(monkeypatch):
     created.existing = []
     monkeypatch.setattr(specs, "all_issues", lambda db: created.existing)
     monkeypatch.setattr(beads, "bd", fake_bd)
+    monkeypatch.setattr(beads, "all_issues", lambda db: [])
+    monkeypatch.setattr(beads, "open_issues", lambda db: [])
     return created
 
 
