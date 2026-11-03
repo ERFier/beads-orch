@@ -192,7 +192,7 @@ def test_req513_follow_up_versions_only_contained_records(
     monkeypatch.setattr(pipeline, "log", lambda m: None)
     monkeypatch.setattr(pipeline, "_is_ancestor", lambda db, old, new: contained)
     monkeypatch.setattr(pipeline, "ref_dir", lambda db: ".")
-    monkeypatch.setattr(pipeline, "git", lambda *a, **k: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(pipeline, "git", lambda *a, **k: SimpleNamespace(returncode=0, stdout=""))
     monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"status": "open"})
     titled = []
     monkeypatch.setattr(pipeline, "title_set", lambda db, tid, title, note: titled.append(title))
