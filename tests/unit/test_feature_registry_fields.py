@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 
 from beads_orch import hooks
@@ -68,7 +66,6 @@ def test_limits_are_inclusive():
 @pytest.mark.parametrize(
     ("changes", "field"),
     [
-        ({"commands": tuple(f"cmd{i}" for i in range(9))}, "commands"),
         ({"prompts": tuple(f"p{i}.md" for i in range(9))}, "prompts"),
         ({"prompts": ("../x.md",)}, "prompts"),
         ({"prompts": ("x.MD",)}, "prompts"),
@@ -82,12 +79,18 @@ def test_malformed_names_are_refused(changes, field):
         hooks.register_feature(feature(**changes))
 
 
-def test_failed_registration_leaves_registry_unchanged():
+@pytest.mark.parametrize(
+    ("changes", "field"),
+    [
+        ({"commands": tuple(f"cmd{i}" for i in range(9))}, "commands"),
+        ({"prompts": ("../x.md",)}, "prompts"),
+    ],
+)
+def test_failed_registration_leaves_registry_unchanged(changes, field):
     hooks.register_feature(feature("kept"), module="beads_orch.kinds")
     before = (hooks.features(), dict(hooks._FEATURE_MODULES))
-    bad = replace(feature("bad"), prompts=("../x.md",))
-    with pytest.raises(ValueError, match="prompts"):
-        hooks.register_feature(bad, module="beads_orch.kinds")
+    with pytest.raises(ValueError, match=rf"feature 'bad': {field}"):
+        hooks.register_feature(feature("bad", **changes), module="beads_orch.kinds")
     assert (hooks.features(), dict(hooks._FEATURE_MODULES)) == before
 
 
