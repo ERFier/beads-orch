@@ -17,6 +17,7 @@ from typing import Literal
 
 from .beads import all_issues, bd, labels
 from .config import APPROVAL_DEFAULTS, GATE_STAGES, C, Config, base_of, key, repo_path
+from .hooks import Feature, register_feature
 from .state import tstate
 from .util import git, utc_z
 
@@ -669,3 +670,18 @@ def needs_human_approval(db: str, unit: Unit, s: dict) -> bool:
         return bool(m)
     d, _ = evaluate(db, unit, s)
     return d is not None and d.human
+
+
+register_feature(
+    Feature(
+        "merge-approval",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/merge-approval.md",
+        summary="a unit merges only after human approval, unless the repo's rules say otherwise",
+        default_on=True,
+        tunes=("repos.*.require_approval", "repos.*.approval"),
+        commands=("approve", "pending"),
+    ),
+    module=__name__,
+)

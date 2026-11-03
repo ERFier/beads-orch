@@ -2082,3 +2082,49 @@ register_feature(
     ),
     module=__name__,
 )
+
+
+register_feature(
+    Feature(
+        "review",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/review.md",
+        summary="a reviewer agent checks each accepted change, for several rounds",
+        default_on=True,
+        tunes=("general.max_review_rounds", "roles.*.review_role", "roles.*.cross_family"),
+        prompts=("reviewer.md",),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "questions",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/questions-and-answers.md",
+        summary="agents ask questions that block a ticket until an answerer or a human answers",
+        default_on=True,
+        tunes=("roles.*.escalate_to", "roles.*.question_triage"),
+        commands=("ask", "answer", "questions"),
+        prompts=("answerer.md",),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "threat-modelling",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/threat-modelling.md",
+        summary="security agents keep the threat model and review changes against it",
+        default_on=True,
+        tunes=("general.security_review_role", "repos.*.security_dir"),
+        prompts=("security-architect.md", "security-review.md"),
+    ),
+    module=__name__,
+)
