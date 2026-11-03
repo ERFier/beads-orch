@@ -1,0 +1,26 @@
+# Roles and tools
+Features: `roles-and-tools`
+
+## What it does
+
+A role is a job such as worker, reviewer or planner. Each role names a processor kind, a prompt and one or more tools. A tool is the program that runs the agent. The bundled `worker.md` prompt is the worker's instruction.
+
+## When it acts
+
+Whenever orch starts an agent: it looks up the ticket's role, picks the first usable tool and renders the role's prompt. A reviewer is chosen from another model family when `roles.*.cross_family` asks for it.
+
+## What you see
+
+- `orch status` and the run journal name the role and tool of each run.
+- The agent works in its own worktree and answers with one result file.
+
+## What you can decide
+
+- `roles.*.kind`, `roles.*.prompt`, `roles.*.tools` and the other `roles.*` keys shape a role.
+- `tools.*.cmd`, `tools.*.model`, `tools.*.provider` and the other `tools.*` keys describe a tool.
+- `general.prompt_share_pct` and `repos.*.prompt_caps` cap the start prompt of a run ([ADR-0107](../../adr/0107-prompt-budget.md)).
+- Keys are in [Configuration](../../reference/configuration.md), commands in [CLI](../../reference/cli.md); the bundled prompts are listed in [Prompts](../../reference/prompts.md).
+
+## Details
+
+[ADR-0027](../../adr/0027-role-catalog-and-cross-family-review.md), [ADR-0016](../../adr/0016-tool-lists-and-codex.md) and the specs [role-catalog](../../../openspec/specs/role-catalog/spec.md) and [tool-selection](../../../openspec/specs/tool-selection/spec.md).

@@ -121,3 +121,11 @@ def test_fake_agent_fail_writes_nothing(tmp_path, monkeypatch):
 def test_prompt_asks_for_a_bugs_line():
     text = PROMPT.read_text(encoding="utf-8")
     assert "`Bugs: <id>, <id>`" in text and "plan no task for those bugs" in text
+
+
+def test_req497_rendered_proposer_prompt():
+    text = PROMPT.read_text(encoding="utf-8")
+    assert text.splitlines()[0] == FIRST
+    assert "docs/guide/how/" in text
+    assert "feature registration" in text
+    assert "a new mechanism is registered as a new feature" in text
