@@ -180,3 +180,25 @@ def test_req515_repo_without_release_table_drops_the_trigger(env, monkeypatch):
     release_tick(env)
     assert env.s["release_triggers"] == {}
     assert "release app: flag of app-7 ignored: no release pipeline" in env.logs
+
+
+def reopen_branch(e, tid: str) -> None:
+    """A new branch of the ticket with one new commit, as after a reopen."""
+    branch = f"feature/{tid}"
+    g(e.repo, "branch", branch, "develop")
+    wt = e.repo.parent / "tmp-wt2"
+    g(e.repo, "worktree", "add", "-q", str(wt), branch)
+    commit(wt, f"{tid}-again.py")
+    g(e.repo, "worktree", "remove", "--force", str(wt))
+    gitops.tstate(e.s, "app", tid)["branch"] = branch
+
+
+@pytest.mark.req("REQ-515")
+def test_req515_reopened_after_the_request_was_taken_writes_no_second_trigger(env):
+    env.meta.update(FLAG)
+    ticket_branch(env, "app-7", "develop")
+    assert gitops.do_merge("app", "app-7", env.s)[0] is True
+    release_tick(env)  # the first request is taken into a run
+    reopen_branch(env, "app-7")
+    assert gitops.do_merge("app", "app-7", env.s)[0] is True
+    assert env.s["release_triggers"] == {}
