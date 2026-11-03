@@ -56,6 +56,7 @@ from .config import (
     _bad_chars,
     all_dbs,
     base_of,
+    integration_branches,
     integration_conflict_role,
     is_system_level,
     key,
@@ -99,11 +100,14 @@ def slug(text):
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")[:40].rstrip("-")
 
 
-def branch_name(i):
-    prefix = label_value(i, "branch:") or C.general.get("branch_prefixes", {}).get(
+def branch_prefix(i: dict) -> str:
+    return label_value(i, "branch:") or C.general.get("branch_prefixes", {}).get(
         i.get("issue_type") or i.get("type") or "task", "feature"
     )
-    return f"{prefix}/{i['id']}-{slug(i.get('title', ''))}"
+
+
+def branch_name(i):
+    return f"{branch_prefix(i)}/{i['id']}-{slug(i.get('title', ''))}"
 
 
 def wt_path(db, tid):
@@ -3252,6 +3256,73 @@ def change_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict
         if tid in members or (epic and root_of(tid) == epic):
             return k, rec
     return None
+
+
+def open_replan_change(db: str, i: dict, s: dict) -> str | None:
+    """Open or extend the mini change `<db>:replan/<ticket>` after a replan (ADR-0105, REQ-521).
+
+    Returns the record key, or None when nothing was written. The members are ids read from one
+    `bd list` below the replanned ticket, never ids from the replanner's result."""
+    tid = i["id"]
+    own = f"{db}:replan/{tid}"
+    found = change_of(db, tid, s, held=True)
+    if found is not None and found[0] != own:
+        return None
+    specs = s.get("specs") or {}
+    if any(
+        isinstance(rec, dict)
+        and k != own
+        and k.startswith(f"{db}:")
+        and rec.get("epic") == tid
+        and not rec.get("done")
+        for k, rec in specs.items()
+    ):
+        return None
+    base = base_of(db)
+
+    def why_not(reason: str) -> None:
+        log(f"{tid}: sub-tickets merge into {base} one by one: {reason}")
+
+    if not integration_branches(db):
+        why_not("no integration branches")
+        return None
+    try:
+        rows = open_issues(db)
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
+        log(f"{tid}: sub-ticket list unreadable: {e}")
+        return None
+    kinds = {n: c.get("kind") for n, c in C.roles.items() if isinstance(c, dict)}
+    subs = sorted(
+        r["id"]
+        for r in rows
+        if str(r.get("id", "")).startswith(tid + ".")
+        and kinds.get(role_of(r)) in ("work", "replan")
+    )
+    if len(subs) < 2:
+        if subs:
+            why_not("one sub-ticket")
+        return None
+    tickets = s.get("tickets") or {}
+    for sid in subs:
+        if (tickets.get(key(db, sid)) or {}).get("branch"):
+            why_not(f"{sid} already started")
+            return None
+    k = f"{db}:replan/{tid}"
+    rec = specs.setdefault(k, {})
+    members = rec.get("tickets")
+    members = dict(members) if isinstance(members, dict) else {}
+    for sid in subs:
+        members.setdefault(sid, [])
+    rec.update(
+        format="replan",
+        tickets=members,
+        epic=tid,
+        integration=True,
+        branch_prefix=branch_prefix(i),
+    )
+    s["specs"] = specs
+    log(f"{tid}: sub-tickets build on {branch_prefix(i)}/replan-{tid} (mini change)")
+    return k
 
 
 def held_change(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
