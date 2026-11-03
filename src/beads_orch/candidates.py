@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -1508,9 +1509,8 @@ def _json(obj: object) -> str:
 
 
 def _size(obj: dict) -> int:
-    """Bytes the object takes as a list item of the input: its text, nesting indent, separator."""
-    text = _json(obj)
-    return len(text) + 2 * (text.count("\n") + 1) + 2
+    """Bytes of the object's JSON text in the input's form (ASCII-escaped, backticks escaped)."""
+    return len(_json(obj))
 
 
 def summary(
@@ -1543,9 +1543,27 @@ def summary(
         "goal": "",
         "detail": detail_name,
     }
+    text = " ".join(str(detail.get("description") or "").split())
+    out["goal"] = CUT_NOTE if text else ""  # room for the goal's marker
     while _size(out) > cap and (links or bugs):
         (links or bugs).pop()
-    text = " ".join(str(detail.get("description") or "").split())
+    for key in ("title", "batch", "id"):  # still too big: byte-measured cuts (non-ASCII, long ids)
+        value = out[key]
+        if key == "id":
+            out["goal"] = ""  # the id outranks the goal's marker
+        if _size(out) <= cap or not isinstance(value, str):
+            continue
+        lo, hi = 0, len(value)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            out[key] = value[:mid] + CUT_NOTE
+            if _size(out) <= cap:
+                lo = mid
+            else:
+                hi = mid - 1
+        out[key] = value[:lo] + CUT_NOTE
+        if _size(out) > cap:  # not even the bare marker fits
+            out[key] = ""
 
     def goal(k: int) -> str:
         return text if k >= len(text) else text[:k] + CUT_NOTE
@@ -1584,11 +1602,16 @@ def clear_details(root: Path) -> None:
 
 def write_details(root: Path, details: list[dict]) -> list[str]:
     """Write c<n>.json per position (never named after an id); return the relative names."""
+    clear_details(root)  # a planted symlink or file is removed, never followed
     folder = root / RANK_DIR
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(parents=True, exist_ok=False)
     names = []
     for n, d in enumerate(details):
-        (folder / f"c{n}.json").write_text(input_text(RankInput(d)), encoding="ascii")
+        fd = os.open(
+            folder / f"c{n}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644
+        )
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(input_text(RankInput(d)))
         names.append(detail_name(n))
     return names
 
