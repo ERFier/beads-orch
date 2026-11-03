@@ -1,0 +1,71 @@
+"""The skills-dir doctor check detects stale workspace skill overrides."""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+
+import pytest
+
+from beads_orch import __version__, doctor, skills
+from beads_orch.doctor import Context, Result
+
+
+def _ctx(skills_dir):
+    cfg = SimpleNamespace(skills_dir=skills_dir)
+    return Context(cfg=cfg, config_error=None, repos=(), tools=())
+
+
+def _bundled(name):
+    return next(s for s in skills.bundled() if s.name == name).text
+
+
+def _skill_file(skills_dir, name):
+    (skills_dir / name).mkdir(parents=True)
+    return skills_dir / name / "SKILL.md"
+
+
+def test_req476_stale_override(tmp_path):
+    _skill_file(tmp_path, "orch-operate").write_text(
+        _bundled("orch-operate") + "\nEdited.\n", encoding="utf-8"
+    )
+    results = doctor._skills_dir(_ctx(tmp_path))
+    assert len(results) == 1
+    assert results[0].status == "warn"
+    assert "orch-operate" in results[0].message
+    assert __version__ in results[0].message
+    assert "orch-operate" in results[0].hint
+
+
+def test_req476_no_skills_dir():
+    assert doctor._skills_dir(_ctx(None)) == [Result("ok", "no skills_dir")]
+
+
+def test_req476_matching_override(tmp_path):
+    _skill_file(tmp_path, "orch-operate").write_text(_bundled("orch-operate"), encoding="utf-8")
+    _skill_file(tmp_path, "my-own").write_text("custom", encoding="utf-8")
+    assert doctor._skills_dir(_ctx(tmp_path)) == [
+        Result("ok", "1 overrides match the bundled skills")
+    ]
+
+
+def test_req476_fifo_override(tmp_path):
+    if not hasattr(os, "mkfifo"):
+        pytest.skip("FIFO files are not supported on this platform")
+    os.mkfifo(_skill_file(tmp_path, "orch-operate"))
+    results = doctor._skills_dir(_ctx(tmp_path))
+    assert [r.status for r in results] == ["warn"]
+    assert "orch-operate" in results[0].message
+
+
+def test_req476_check_registered_after_prompts_dir():
+    names = [c.name for c in doctor._BUILTINS]
+    check = doctor._BUILTINS[names.index("skills-dir")]
+    assert names.index("skills-dir") == names.index("prompts-dir") + 1
+    assert (check.scope, check.fn, check.needs_config, check.flag) == (
+        "host",
+        doctor._skills_dir,
+        True,
+        None,
+    )
+    assert check.doc == "skills_dir copies match the bundled skills."
