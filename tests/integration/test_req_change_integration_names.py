@@ -347,3 +347,49 @@ def _assert_held(ws, rec, before):
         assert ws.issues(REPO)[tid]["status"] == "open"
         st = _state(ws).get("tickets", {}).get(f"{REPO}:{tid}", {})
         assert not st.get("attempts")
+
+
+# ------------------------------------------------------------------ REQ-522
+
+
+def _replan_state():
+    rec = {
+        "integration": True,
+        "format": "replan",
+        "epic": "x-7",
+        "branch_prefix": "fix",
+        "tickets": {"x-7.1": [], "x-7.2": []},
+    }
+    return rec, {"specs": {f"{DB}:replan/x-7": rec}, "index": {}, "tickets": {}}
+
+
+def test_req522_sub_tickets_and_final_run_start_from_the_integration_branch(env):
+    repo, calls, humans = env
+    rec, s = _replan_state()
+    base = g(repo, "rev-parse", "develop")
+    for tid in ("x-7.1", "x-7"):
+        got = gitops.ticket_worktree(DB, {"id": tid, "title": "t"}, s)
+        assert got is not None
+        assert g(repo, "rev-parse", "refs/heads/fix/replan-x-7") == base
+        assert g(got[0], "rev-parse", "HEAD") == base
+    assert rec["integration_branch"] == "fix/replan-x-7"
+    assert gitops.ticket_base(DB, {"id": "x-7"}, s) == "develop"
+    assert gitops.ticket_base(DB, {"id": "x-7.1"}, s) == "fix/replan-x-7"
+    assert not humans
+
+
+def test_req522_conflict_holds_sub_tickets_and_the_replanned_ticket(env):
+    repo, calls, humans = env
+    rec, s = _replan_state()
+    assert gitops.ensure_integration(DB, f"{DB}:replan/x-7", rec)
+    g(repo, "checkout", "-q", "fix/replan-x-7")
+    (repo / "f").write_text("branch\n")
+    g(repo, "commit", "-qam", "branch change")
+    g(repo, "checkout", "-q", "develop")
+    (repo / "f").write_text("develop\n")
+    g(repo, "commit", "-qam", "develop change")
+    head = g(repo, "rev-parse", "refs/heads/fix/replan-x-7")
+    rec["conflict"] = True
+    for tid in ("x-7.1", "x-7.2", "x-7"):
+        assert gitops.ticket_worktree(DB, {"id": tid, "title": "t"}, s) is None
+    assert g(repo, "rev-parse", "refs/heads/fix/replan-x-7") == head
