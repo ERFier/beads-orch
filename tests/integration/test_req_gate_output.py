@@ -424,3 +424,19 @@ def test_req260_worker_count_is_a_plain_integer(repo, cfg, monkeypatch):
     assert kw["extra_env"]["ORCH_GATE_WORKERS"] == "2"
     assert type(kw["extra_env"]["ORCH_GATE_WORKERS"]) is str
     assert not any("ORCH_GATE_WORKERS" in a for a in argv)
+
+
+@pytest.mark.req("REQ-540")
+@pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc")
+def test_req540_normal_gate_records_idle_max(repo, cfg, monkeypatch, tmp_path):
+    from beads_orch import journal
+
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "tmp_root", None, raising=False)
+    ok, _, kind = gitops.run_gate("db", {"id": "t-1", "description": "TEST: sleep 2.5"}, str(repo))
+    assert (ok, kind) == (True, "code")
+    gate = [e for e in journal.read() if e.get("type") == "gate"]
+    assert len(gate) == 1 and gate[0]["outcome"] == "passed"
+    idle = gate[0]["idle_max_s"]
+    assert isinstance(idle, int) and not isinstance(idle, bool) and idle >= 0
+    assert "hang" not in gate[0]

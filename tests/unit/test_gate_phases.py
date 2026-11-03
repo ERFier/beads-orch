@@ -208,3 +208,58 @@ def test_req534_read_growth(tmp_path):
     cpu(small)
     cpu(large)
     assert cpu(large) <= 20 * cpu(small)
+
+
+def test_req534_read_total_never_exceeds_limit(tmp_path, monkeypatch):
+    path = tmp_path / "phases"
+    sizes = []
+    real = os.read
+
+    def spy(fd, n):
+        sizes.append(n)
+        return real(fd, n)
+
+    monkeypatch.setattr(gatephases.os, "read", spy)
+    reader = Reader(path, clock=lambda: stamp(0))
+    path.write_bytes(b"begin x\n" * 4)
+    reader.read()
+    with path.open("ab") as file:
+        file.write(b"begin y\n" * 100000)
+    reader.read()
+    reader.read()
+    assert sizes[0] == gatephases.MAX_BYTES
+    assert sizes[1] == gatephases.MAX_BYTES - 32
+    assert len(sizes) == 2  # at the limit, no further read happens
+
+
+def test_req534_long_line_without_newline(tmp_path):
+    path = tmp_path / "phases"
+    path.write_bytes(b"begin " + b"x" * (1024 * 1024))
+    reader = Reader(path, clock=lambda: stamp(0))
+    assert reader.read() == []
+    assert len(reader._partial) <= gatephases.MAX_BYTES
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [b"begin a\x00b\n", b"begin a\r\n", b"begin a\xff\n", b"begin \xc3\xa9\n", b"end a\x000\n"],
+)
+def test_req534_control_and_invalid_bytes(tmp_path, raw):
+    path = tmp_path / "phases"
+    path.write_bytes(raw)
+    phases = Phases()
+    phases.apply(Reader(path, clock=lambda: stamp(0)).read())
+    assert phases.finish(stamp(1), 0) is None
+    assert phases.dropped == 1
+
+
+@pytest.mark.parametrize("name", ["..", "../x", "-rf", "TEST:x", "a/../b"])
+def test_req534_odd_but_valid_names(name):
+    assert parse_line(f"begin {name}") == ("begin", name, None)
+
+
+@pytest.mark.parametrize(
+    "name", ["a;b", "a b", "$(x)", "`x`", "a|b", "a&b", "a>b", "a'b", 'a"b', "a*"]
+)
+def test_req534_metacharacter_names_dropped(name):
+    assert parse_line(f"begin {name}") is None

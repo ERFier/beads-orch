@@ -266,6 +266,26 @@ def group_rss(pgid: int, proc_root: Path = Path("/proc")) -> int | None:
 
     Unreadable or vanished entries are skipped.
     """
+    scan = group_scan(pgid, proc_root)
+    return None if scan is None else scan[0]
+
+
+def current_group_cpu(thread_id: int | None = None) -> dict[int, float] | None:
+    """CPU seconds per live pid of the group this thread registered last; None without one."""
+    tid = threading.get_ident() if thread_id is None else thread_id
+    with _groups_lock:
+        runs = [run for run in _groups.values() if run.thread_id == tid]
+    if not runs:
+        return None
+    scan = group_scan(runs[-1].p.pid, runs[-1].proc_root)
+    return None if scan is None else scan[1]
+
+
+def group_scan(pgid: int, proc_root: Path = Path("/proc")) -> tuple[int, dict[int, float]] | None:
+    """RSS bytes of group pgid and the CPU seconds of each of its live pids; None without /proc.
+
+    CPU is utime + stime + cutime + cstime of /proc/<pid>/stat over SC_CLK_TCK.
+    """
     try:
         entries = list(proc_root.iterdir())
     except OSError:
@@ -274,7 +294,12 @@ def group_rss(pgid: int, proc_root: Path = Path("/proc")) -> int | None:
         page = os.sysconf("SC_PAGE_SIZE")
     except (ValueError, OSError, AttributeError):
         page = 4096
+    try:
+        tick = float(os.sysconf("SC_CLK_TCK"))
+    except (ValueError, OSError, AttributeError):
+        tick = 100.0
     total = 0
+    cpu: dict[int, float] = {}
     for entry in entries:
         if not entry.name.isdigit():
             continue
@@ -285,7 +310,11 @@ def group_rss(pgid: int, proc_root: Path = Path("/proc")) -> int | None:
             total += int((entry / "statm").read_text().split()[1]) * page
         except (OSError, ValueError, IndexError):
             continue
-    return total
+        try:
+            cpu[int(entry.name)] = sum(int(x) for x in fields[11:15]) / tick
+        except ValueError:
+            cpu[int(entry.name)] = 0.0
+    return total, cpu
 
 
 def _sample_loop() -> None:
