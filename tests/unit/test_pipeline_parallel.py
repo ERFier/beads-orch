@@ -391,3 +391,17 @@ def test_req368_two_queued_changes_end_the_early_run_once(tick_env):
     runs = {run for change, run in seen if change}
     assert len(runs) == 2 and RUN not in runs
     assert s["pipeline"]["sys"]["queue"] == []
+
+
+def test_req523_start_condition_queues_a_folder_but_not_a_replan_record(monkeypatch):
+    begun = []
+    monkeypatch.setattr(pipeline, "_begin", lambda e, db, key, i, now: begun.append(key))
+    e = done_entry()
+    e.update(seen=[], queue=[])
+    specs = {
+        "sys:replan/x-7": {"done": True, "format": "replan"},
+        "sys:openspec/changes/y": {"done": True},
+    }
+    pipeline._start_condition({"specs": specs}, "sys", e, NOW)
+    assert begun == ["sys:openspec/changes/y"]
+    assert e["seen"] == ["sys:openspec/changes/y"]

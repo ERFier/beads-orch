@@ -233,3 +233,53 @@ def test_stale_worktree_is_replaced(env):
 def test_open_children(env, monkeypatch):
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: ["epic.1"])
     assert gitops.do_merge("db", "epic", env.s)[2] == "children"
+
+
+@pytest.fixture
+def replan(env):
+    """`x-7` replanned: sub-tickets merged into fix/replan-x-7, x-7 on a branch off it."""
+    e = env
+    g(e.repo, "checkout", "-q", "develop")
+    g(e.repo, "checkout", "-q", "-b", "fix/replan-x-7")
+    commit(e.repo, "x-7.1.py", "one\n")
+    commit(e.repo, "x-7.2.py", "two\n")
+    g(e.repo, "checkout", "-q", "-b", "feature/x-7")
+    commit(e.repo, "x-7.py", "own\n")
+    g(e.repo, "checkout", "-q", "human")
+    e.rk = "db:replan/x-7"
+    e.rec = {
+        "format": "replan",
+        "epic": "x-7",
+        "integration": True,
+        "integration_branch": "fix/replan-x-7",
+        "tickets": {"x-7.1": [], "x-7.2": []},
+    }
+    e.s = {"specs": {e.rk: e.rec}, "index": {}, "tickets": {"db:x-7": {"branch": "feature/x-7"}}}
+    return e
+
+
+def test_req523_replanned_ticket_merges_the_mini_change_once(replan):
+    e = replan
+    old, tip = rev(e, "develop"), rev(e, "feature/x-7")
+    assert gitops.do_merge("db", "x-7", e.s) == (True, "", "")
+    assert len(e.gates) == 1
+    new = rev(e, "develop")
+    assert g(e.repo, "rev-list", "--parents", "-n1", new).split()[1:] == [old, tip]
+    files = g(e.repo, "ls-tree", "--name-only", "develop").split()
+    assert {"x-7.1.py", "x-7.2.py", "x-7.py"} <= set(files)
+    assert g(e.repo, "branch", "--list", "fix/replan-x-7") == ""
+    assert e.rec["done"] is True
+    assert e.closed == [("x-7", "Merged into develop")]
+
+
+def test_req523_closed_without_a_merge_keeps_the_branch(replan):
+    e = replan
+    gitops.finish_closed_replans("db", e.s, lambda t: t == "x-7")
+    assert e.rec["done"] is True
+    assert g(e.repo, "branch", "--list", "fix/replan-x-7")
+    assert "db:replan/x-7: x-7 closed without a merge; fix/replan-x-7 kept" in e.logs
+
+
+def test_req523_open_epic_is_not_finished(replan):
+    gitops.finish_closed_replans("db", replan.s, lambda t: False)
+    assert "done" not in replan.rec
