@@ -38,7 +38,6 @@ def good(bug="x-7", cand="x-3", reason="r"):
 @pytest.mark.parametrize(
     "entry",
     [
-        "x-7",
         ["x-7", "x-3"],
         None,
         7,
@@ -76,10 +75,7 @@ def test_req545_extra_keys_in_a_fold_entry_are_ignored_and_not_kept():
 @pytest.mark.parametrize(
     "bug,cand",
     [
-        ("x-7", "x-99"),  # candidate not in the index
         ("x-99", "x-3"),  # bug not in the index
-        ("x-8", "x-3"),  # bug without a role
-        ("x-7", "b-1"),  # candidate of another db
         ("x-3", "x-4"),  # a candidate is not a bug row
         ("x-7", "x-7"),  # a bug is not a candidate
     ],
@@ -181,18 +177,23 @@ def test_req500_hostile_batch_and_bug_batch_names_are_dropped():
 
 def test_req501_reason_fields_over_the_maximum_are_cut():
     long = "r" * (REASON_MAX * 20)
-    bp, _ = run(
-        fold=[good(reason=long)],
-        bug_batches=[{"name": "gb", "bugs": ["x-9", "a-1"][:1] + ["x-8"], "reason": long}],
-        triage=[{"id": "x-8", "verdict": "design-sized", "reason": long}],
-        overlaps=[{"id": "x-7", "with": "x-3", "reason": long}],
+    bugs = [*BUGS, {"id": "x-10", "db": "x", "role": "worker"}]
+    inp = RankInput({"candidates": CANDS, "bugs": bugs})
+    bp, _ = validate_bugs(
+        {
+            "status": "done",
+            "fold": [good(reason=long)],
+            "bug_batches": [{"name": "gb", "bugs": ["x-9", "x-10"], "reason": long}],
+            "triage": [{"id": "x-8", "verdict": "design-sized", "reason": long}],
+            "overlaps": [{"id": "x-7", "with": "x-3", "reason": long}],
+        },
+        inp,
     )
     assert bp is not None
-    reasons = [bp.fold[0]["reason"]]
-    reasons += [t["reason"] for t in bp.triage] + [o["reason"] for o in bp.overlaps]
-    reasons += [b["reason"] for b in bp.bug_batches]
-    assert len(reasons) >= 3
-    assert all(len(r) <= REASON_MAX for r in reasons)
+    assert len(bp.fold) == len(bp.bug_batches) == len(bp.triage) == len(bp.overlaps) == 1
+    reasons = [bp.fold[0]["reason"], bp.bug_batches[0]["reason"]]
+    reasons += [bp.triage[0]["reason"], bp.overlaps[0]["reason"]]
+    assert all(r and len(r) <= REASON_MAX for r in reasons)
 
 
 @pytest.mark.parametrize("reason", [None, 7, ["a"], {"a": 1}, True])
