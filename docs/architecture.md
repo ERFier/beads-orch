@@ -634,6 +634,32 @@ raises `ValueError`.
   guard. The `test-budget` doctor check warns when a budget is configured without journaling or
   integration branches; it never fails.
 
+### Gate phases and the hang check (ADR-0108)
+
+- **Phase file.** Every local gate run gets `ORCH_GATE_PHASES`, the path of an empty regular file in
+  the run's own temp dir (outside the worktree, removed with it). A gate command in any language may
+  append the lines `begin <name>` and `end <name> <rc>`; orch never parses the command string. orch
+  reads the new bytes once per second while the gate runs and once at the end, and stamps each line
+  with its own clock, so the gate never supplies a time.
+- **Bounds.** orch reads at most 64 KiB and keeps at most 50 phases. It accepts only the two line
+  forms, with names matching `[A-Za-z0-9_.:/-]{1,80}` and an `rc` from 0 to 255, and drops every
+  other line (the count is logged once). A missing, unreadable or non-regular file means no phases.
+  Phase data never changes a gate's result, its reuse fingerprint or its recorded command.
+- **`setup` and `check` markers.** When the repo sets `gate_setup` or an `attempt_check_command`,
+  orch's own gate script writes the phases `setup` and `check`.
+- **Journal.** A gate line gets `phases` (`name`, `start`, `end`, `duration_s`, `rc`, in `begin`
+  order) only when at least one phase was read. `orch metrics` shows them in a gate-phase table
+  (`metrics-phases.csv` with `--csv`); a gate-debt ticket carries the phase medians.
+- **Hang check.** A local gate is hung when it has run longer than `gate_hang_factor` times its
+  usual duration (the estimate; with no estimate this condition always holds) and the CPU time of its
+  process group, read from `/proc`, grew by less than 1 % of one CPU over the last
+  `gate_hang_idle_s` (default 600; `0` turns the check off). Without `/proc` readings, and for
+  remote gate backends, the check is off and `timeout_s` applies. orch then ends the process group
+  as on a timeout.
+- **Report.** The journal line keeps outcome `timeout` and adds `hang` (`idle_s`, `after_s`); every
+  local gate line records `idle_max_s`, its longest stretch below the CPU threshold. The log line
+  and the finding say `gate hung: no CPU for N s after M s (usually X)`.
+
 ### Gate reuse
 
 Per ticket, `state.json` keeps two optional fields:

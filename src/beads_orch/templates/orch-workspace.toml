@@ -31,6 +31,8 @@ max_review_rounds    = 2
 timeout_s            = 3600
 poll_s               = 30
 security_review_role = "security-review"   # replaces the review role for tickets labeled security-sensitive
+# gate_hang_idle_s     = 600  # stop a local gate whose processes use no CPU this many seconds (0 = off, else 60 to 86400)
+# gate_hang_factor     = 2    # ... once it ran this many times its usual duration (1 to 100)
 # max_sendbacks        = 3    # send-backs per ticket before it goes to needs-human
 # wip_limit            = 2    # new work waits while more tickets are in review or merge; 0 = off
 # question_wait_minutes = 60 # log an open question for an answer agent waiting longer than this; 0 = off
@@ -87,6 +89,9 @@ notes = "System repo: system ADRs, contract registry, system DFD/threat model/re
 #   TypeScript: npx vitest run ${ORCH_GATE_REPORT:+--reporter=default --reporter=junit --outputFile.junit="$ORCH_GATE_REPORT/vitest.xml"}
 #   Rust:       cargo test
 #   Java:       mvn -B test
+# Phase markers (optional): a gate can append `begin <name>` lines to $ORCH_GATE_PHASES so
+# that `orch metrics` shows where gate time goes. The guard keeps it working without orch:
+#   p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }; p lint && ruff check . && p test && pytest
 
 [repos.my-app]
 path             = "my-app"
