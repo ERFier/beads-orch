@@ -1,0 +1,1 @@
+`orch spec-context` prints the agent context for OpenSpec (`openspec/config.yaml`, with `--write`) and Spec Kit; `orch skills install` installs bundled skills for onboarding and operating orch; `orch init --detect --json` prints the project inventory.

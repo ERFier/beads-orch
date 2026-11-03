@@ -304,15 +304,70 @@ def test_single_repo_no_unsubstituted_placeholders(tmp_path, monkeypatch):
 # ---------------------------------------------------------------- denylist guard
 
 
+def _spec_context_outputs(tmp_path, monkeypatch) -> dict[str, str]:
+    """`orch spec-context` output in both formats for a neutral configuration."""
+    import contextlib
+    import io
+
+    from beads_orch import cli, config, openspec, speckit
+
+    d = tmp_path / "ctx"
+    d.mkdir()
+    _make_single_repo(d)
+    _run_init(monkeypatch, d)
+    cfg = Config().load(d / "orch.toml")
+    for mod in (config, cli, speckit, openspec):
+        monkeypatch.setattr(mod, "C", cfg)
+    out = {}
+    for fmt in ("speckit", "openspec"):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc = cli.cmd_spec_context(types.SimpleNamespace(repo=None, format=fmt))
+        assert rc == 0
+        out[f"spec-context --format {fmt}"] = buf.getvalue()
+    return out
+
+
+def _bundled_texts(root, prefix: str) -> dict[str, str]:
+    """Every regular file below ``root``, recursively, keyed by its relative path."""
+    out: dict[str, str] = {}
+    for item in root.iterdir():
+        name = f"{prefix}/{item.name}"
+        if item.is_file():
+            out[name] = item.read_text(encoding="utf-8")
+        elif item.is_dir() and item.name != "__pycache__":
+            out.update(_bundled_texts(item, name))
+    return out
+
+
+def _denylist_failures(texts: dict[str, str]) -> list[str]:
+    return [
+        f"{name!r}: found denylist term {hit!r}"
+        for name, text in texts.items()
+        if (hit := _scan_for_denylist(text)) is not None
+    ]
+
+
+def test_bundled_content_guard_names_file_and_match_in_nested_file(tmp_path):
+    """A planted term in a nested bundled file is reported with its relative path and term."""
+    nested = tmp_path / "skills" / "one" / "deep"
+    nested.mkdir(parents=True)
+    (tmp_path / "skills" / "top.md").write_text("fine\n", encoding="utf-8")
+    (nested / "note.md").write_text("see Kunbus docs\n", encoding="utf-8")
+    texts = _bundled_texts(tmp_path / "skills", "skills")
+    assert set(texts) == {"skills/top.md", "skills/one/deep/note.md"}
+    failures = _denylist_failures(texts)
+    assert len(failures) == 1
+    assert "skills/one/deep/note.md" in failures[0] and "kunbus" in failures[0]
+
+
 def test_bundled_content_no_project_names(tmp_path, monkeypatch):
     """No bundled prompt, template, or init output contains a project-specific name."""
     pkg = resources.files("beads_orch")
     texts: dict[str, str] = {}
 
-    for subdir in ("prompts", "templates"):
-        for item in pkg.joinpath(subdir).iterdir():
-            if item.is_file():
-                texts[f"{subdir}/{item.name}"] = item.read_text(encoding="utf-8")
+    for subdir in ("prompts", "templates", "skills"):
+        texts.update(_bundled_texts(pkg.joinpath(subdir), subdir))
 
     widget_path = tmp_path / "widget"
     widget_path.mkdir()
@@ -325,11 +380,9 @@ def test_bundled_content_no_project_names(tmp_path, monkeypatch):
     _run_init(monkeypatch, ws_path, workspace=True)
     texts["init --workspace output"] = (ws_path / "orch.toml").read_text(encoding="utf-8")
 
-    failures = [
-        f"{name!r}: found denylist term {hit!r}"
-        for name, text in texts.items()
-        if (hit := _scan_for_denylist(text)) is not None
-    ]
+    texts.update(_spec_context_outputs(tmp_path, monkeypatch))
+
+    failures = _denylist_failures(texts)
     assert not failures, "Project-specific names in shipped content:\n" + "\n".join(failures)
 
 
