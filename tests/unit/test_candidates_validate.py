@@ -3,7 +3,24 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import candidates
-from beads_orch.candidates import RankInput, validate
+from beads_orch.candidates import RankInput, combine, validate_bugs, validate_final
+
+_BUG_KEYS = ("fold", "bug_batches", "triage", "overlaps")
+
+
+def validate(res, inp):
+    """The two steps and `combine`, as one ranking result (the old single-step form)."""
+    if not isinstance(res, dict):
+        res = {}
+    bug_res = {k: v for k, v in res.items() if k in ("status", *_BUG_KEYS)}
+    final_res = {k: v for k, v in res.items() if k not in _BUG_KEYS}
+    bp, m1 = validate_bugs(bug_res, inp)
+    fp, m2 = validate_final(final_res, inp)
+    # unknown fields are reported by the step that owns the field: drop the other step's echo
+    m1 = [m for m in m1 if not m.startswith("ignored unknown field") or "[" in m or "more" in m]
+    r, m3 = combine(bp, fp)
+    return r, m2 + m1 + m3
+
 
 ROWS = [{"id": f"x-{i}", "db": "x"} for i in range(1, 6)]
 ROWS += [{"id": "x-6", "db": "x"}, {"id": "x-6", "db": "y"}]
@@ -635,8 +652,12 @@ def test_req501_batch_across_repos():
     assert msgs == ["dropped bug batch gate-bugs: bugs of several repos"]
 
 
+def fold(bug, cand, reason="r"):
+    return {"bug": bug, "candidate": cand, "reason": reason}
+
+
 def test_req501_bug_named_twice():
-    r, msgs = runb([bb()], batches=[b("c", ["x-1"], bugs=["x-7"])])
+    r, msgs = runb([bb()], batches=[b("c", ["x-1"])], fold=[fold("x-7", "x-1")])
     assert r is not None
     assert r.batches[0]["bugs"] == ["x-7"]
     assert r.bug_batches == [] and "dropped id x-7 from bug batch gate-bugs" in msgs[0]
@@ -673,12 +694,12 @@ def test_bug_batch_names_and_size_limits():
     assert len(msgs) == 2 and all("needs 2 to 10 bugs" in m for m in msgs)
 
 
-def test_change_batch_bugs_from_other_db_and_more_than_ten_dropped():
-    r, msgs = runb([], batches=[b("c", ["x-1"], bugs=["a-1", "x-7"])])
+def test_folded_bugs_from_other_db_and_more_than_ten_dropped():
+    r, msgs = runb([], batches=[b("c", ["x-1"])], fold=[fold("a-1", "x-1"), fold("x-7", "x-1")])
     assert r is not None and r.batches[0]["bugs"] == ["x-7"]
-    assert msgs == ["dropped bug a-1 from batch c: not in the database of its candidates"]
+    assert msgs == ["dropped fold #1: bug a-1 and candidate x-1 are in different repos"]
     many = ["x-7", "x-9", "x-10"] + [f"x-2{i}" for i in range(10)]
-    r, msgs = runb([], batches=[b("c", ["x-1"], bugs=many)])
+    r, msgs = runb([], batches=[b("c", ["x-1"])], fold=[fold(x, "x-1") for x in many])
     assert r is not None and len(r.batches[0]["bugs"]) == 10
     assert len(msgs) == 3 and "more than 10 bugs" in msgs[0]
 
@@ -763,7 +784,8 @@ def test_req501_bug_batch_name_clash_with_change_batch_and_bad_names():
         [bb("clash"), bb("Bad Name"), bb("../x"), bb(None)], batches=[b("clash", ["x-1"])]
     )
     assert r is not None and r.bug_batches == []
-    assert msgs[0] == "dropped bug batch clash: duplicate name"
+    assert "dropped bug batch clash: name taken by a change batch" in msgs
+    assert msgs[0].startswith("dropped bug batch #2: name must match")
     assert len(msgs) == 4
 
 
