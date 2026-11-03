@@ -180,6 +180,8 @@ def append_agent(
     cpu_s: float | None = None,
     resources: bool = True,
     host: str | None = None,
+    step: str | None = None,
+    prompt_bytes: int | None = None,
 ) -> bool:
     """Append one agent line (ADR-0022 Decision 2); False when the journal is off or failed."""
     if not enabled():
@@ -211,6 +213,10 @@ def append_agent(
         d["usage"] = cleaned
     if resources:
         d.update(_resources(peak_rss_mb, cpu_s))
+    if step is not None:
+        d["step"] = _cut(step, _NAME)
+    if prompt_bytes is not None:
+        d["prompt_bytes"] = prompt_bytes
     return append(d)
 
 
