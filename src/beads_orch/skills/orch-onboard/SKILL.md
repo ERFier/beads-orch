@@ -38,7 +38,7 @@ the inventory reports as missing.
 
 ## 6. Credentials
 
-If an agent or notification needs a credential, store it with `orch secret set` and refer to it
+If an agent or notification needs a credential, store it with `orch secret set SECRET_NAME` and refer to it
 by name in `orch.toml`. Never write a secret value into a file or a ticket.
 
 ## 7. Decisions
