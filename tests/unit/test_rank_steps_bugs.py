@@ -160,11 +160,51 @@ def test_bug_step_index_rows_and_same_text_twice():
         "db": "x",
         "title": candidates._cut("t" * 100, 80),
         "priority": 2,
-        "detail": f"{RANK_DIR}/c0.json",
+        "detail": None,
     }
-    again = build_bug_input({}, ["n0", "n1"], rows=_rows(1))
-    assert again.doc["candidates"][1]["detail"] == "n1"
+    again = build_bug_input({}, [("x", "x-c1")], rows=_rows(1))
+    assert [c["detail"] for c in again.doc["candidates"]] == [None, f"{RANK_DIR}/c0.json"]
     assert candidates.input_text(inp) == candidates.input_text(build_bug_input({}, rows=_rows(1)))
+
+
+def test_bug_index_detail_names_follow_the_written_detail_files(monkeypatch, tmp_path):
+    rows = [
+        ("x", {"id": f"x-{i}", "title": "t", "priority": 1, "labels": [candidates.LABEL]})
+        for i in range(3)
+    ]
+    monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr(candidates, "_rows_of", lambda dbs: rows)
+
+    def detail(db, r):
+        if r["id"] == "x-0":  # bd show fails
+            return None
+        return {"id": r["id"], "db": db, "title": "t", "priority": 1, "links": []}
+
+    monkeypatch.setattr(candidates, "_detail", detail)
+    final = candidates.build_final_input({}, datetime(2026, 1, 1, tzinfo=UTC), frozenset(), {})
+    names = candidates.write_details(tmp_path, final.details)
+    detailed = [(d["db"], d["id"]) for d in final.details]
+    inp = build_bug_input({}, detailed, rows=rows)
+    import json
+
+    for c in inp.doc["candidates"]:
+        if c["detail"] is None:
+            assert c["id"] == "x-0"
+        else:
+            assert c["detail"] in names
+            assert json.loads((tmp_path / c["detail"]).read_text())["id"] == c["id"]
+
+
+def test_req501_folded_bugs_beyond_the_cap_are_logged():
+    cands = [{"id": f"x-{i}", "db": "x"} for i in range(2)]
+    bugs = [{"id": f"x-b{i}", "db": "x", "role": "worker"} for i in range(20)]
+    inp = RankInput({"candidates": cands, "bugs": bugs})
+    folds = [{"bug": f"x-b{i}", "candidate": f"x-{i // 10}", "reason": "r"} for i in range(20)]
+    bp, _ = validate_bugs({"status": "done", "fold": folds}, inp)
+    fp, _ = validate_final({"status": "done", "batches": [batch(cands=("x-0", "x-1"))]}, inp)
+    ranking, msgs = combine(bp, fp)
+    assert ranking is not None and len(ranking.batches[0]["bugs"]) == 10
+    assert len(msgs) == 10 and "x-b19" in msgs[-1] and "x-1" in msgs[-1] and "doctor" in msgs[-1]
 
 
 def test_req500_over_budget_bug_rows_go_before_any_index_row():
@@ -276,6 +316,11 @@ def test_only_bug_batches_make_a_ranking():
     assert r is not None and r.batches == [] and len(r.bug_batches) == 1
     bp, _ = bug_part(overlaps=[{"id": "x-7", "with": "x-3"}])
     assert combine(bp, None)[0] is None
+
+
+def test_top_level_bugs_of_the_final_result_is_named_in_the_ignored_line():
+    fp, msgs = final_part(batch(), bugs=["x-7"])
+    assert fp is not None and msgs == ["final step bug fields ignored: bugs"]
 
 
 def test_bug_fields_of_the_final_result_are_ignored_with_one_line():

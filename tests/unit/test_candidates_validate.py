@@ -714,8 +714,9 @@ def test_overlap_with_targets():
         {"id": "nope", "with": "x-1"},
     ]
     r, msgs = validate({"status": "done", "batches": [b("c")], "overlaps": ov}, inp)
-    assert r is not None and [o["with"] for o in r.overlaps] == ["x-1", "x-9", "x-e1"]
-    assert len(msgs) == 2
+    # the bug step input has no changes: an overlap names candidates and bugs only
+    assert r is not None and [o["with"] for o in r.overlaps] == ["x-1", "x-9"]
+    assert len(msgs) == 3
 
 
 @pytest.mark.parametrize("bad", [None, "gate-bugs", {"name": "n"}, 7, [None, 3, "x", ["x-7"]]])

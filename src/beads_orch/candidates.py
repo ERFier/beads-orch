@@ -9,7 +9,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -1011,13 +1011,8 @@ def validate_bugs(res: object, inp: RankInput) -> tuple[BugPart | None, list[str
     if len(raw_bb) > MAX_BATCHES:
         msgs.append(f"dropped {len(raw_bb) - MAX_BATCHES} bug batches beyond {MAX_BATCHES}")
     triage = _triage_verdicts(res.get("triage"), bugs, msgs, unknown)
-    changes = inp.doc.get("changes")
-    epics = {
-        c["epic"]
-        for c in (changes if isinstance(changes, list) else [])
-        if isinstance(c, dict) and isinstance(c.get("epic"), str)
-    }
-    overlaps = _overlap_rows(res.get("overlaps"), bugs, where, epics, msgs, unknown)
+    # The bug step input has no `changes` (Decision 4): an overlap names candidates and bugs only.
+    overlaps = _overlap_rows(res.get("overlaps"), bugs, where, set(), msgs, unknown)
     if unknown.more:
         msgs.append(f"ignored {unknown.more} more unknown fields")
     if not (fold or bug_batches or triage or overlaps):
@@ -1041,7 +1036,7 @@ def validate_final(res: object, inp: RankInput) -> tuple[FinalPart | None, list[
     where = open_where(inp)
     raw = res.get("batches")
     raw = raw if isinstance(raw, list) else []
-    ignored = [f for f in _FINAL_IGNORED[1:] if f in res]
+    ignored = [f for f in _FINAL_IGNORED if f in res]
     batches: list[dict] = []
     taken: dict[str, str] = {}
     names: set[str] = set()
@@ -1092,7 +1087,12 @@ def combine(
             )
     used_bugs: set[str] = set()
     for b in batches:
-        ids = [x for c in b["candidates"] for x in folded.get(c, [])][:_BUG_BATCH_MAX]
+        all_ids = [(c, x) for c in b["candidates"] for x in folded.get(c, [])]
+        for c, x in all_ids[_BUG_BATCH_MAX:]:
+            msgs.append(
+                f"dropped folded bug {x} of {c} in batch {b['name']}: over {_BUG_BATCH_MAX}"
+            )
+        ids = [x for _, x in all_ids[:_BUG_BATCH_MAX]]
         if ids:
             b["bugs"] = ids
             used_bugs.update(ids)
@@ -1693,8 +1693,7 @@ def build_input(
     return inp
 
 
-def _index_row(d: dict, n: int, names: list[str] | None) -> dict:
-    name = names[n] if names is not None and n < len(names) else detail_name(n)
+def _index_row(d: dict, name: str | None) -> dict:
     return {
         "id": d["id"],
         "db": d["db"],
@@ -1706,16 +1705,18 @@ def _index_row(d: dict, n: int, names: list[str] | None) -> dict:
 
 def build_bug_input(
     s: dict,
-    index_names: list[str] | None = None,
+    detailed: Sequence[tuple[str, str]] = (),
     *,
     rows: list[tuple[str, dict]] | None = None,
     covered: Collection[tuple[str, str]] = frozenset(),
 ) -> RankInput:
     """The bug step input (ADR-0109 Decision 4): candidate index and bug rows, no time or state.
 
-    `index_names` are the detail file names of the final step's candidates, in order; `rows`
-    are the bd rows already gathered (no new bd call then).
+    `detailed` are the (db, id) of the final step's detail files, in file order (c0, c1, ...);
+    an index row of another candidate gets detail null. `rows` are the bd rows already
+    gathered (no new bd call then).
     """
+    pos = {k: n for n, k in enumerate(detailed)}
     if rows is None:
         rows = _rows_of(list(all_dbs()))
     index = [
@@ -1739,7 +1740,12 @@ def build_bug_input(
     )
     doc = {
         "v": 1,
-        "candidates": [_index_row(d, n, index_names) for n, d in enumerate(index)],
+        "candidates": [
+            _index_row(
+                d, detail_name(pos[k]) if (k := (str(d["db"]), str(d["id"]))) in pos else None
+            )
+            for d in index
+        ],
         "bugs": [_bug_row(db, r) for db, r in bug_rows[:BUGS_MAX]],
         "omitted_bugs": [_omit(db, r) for db, r in bug_rows[BUGS_MAX : BUGS_MAX + OMITTED_MAX]],
     }
