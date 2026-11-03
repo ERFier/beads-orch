@@ -1923,7 +1923,7 @@ def summarize(db: str, tid: str, s: dict) -> None:
     """
     st = tstate(s, db, tid)
     sm = st["approval_summary"]
-    now = lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    now = _util.utc_z
     try:
         rc = C.roles["summary"]
         tool = pick_tool(s, db, tid, rc)
