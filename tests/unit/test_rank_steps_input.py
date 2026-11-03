@@ -1,0 +1,194 @@
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime
+
+import pytest
+
+from beads_orch import candidates
+from beads_orch.candidates import (
+    RANK_STEP_MAX,
+    SUMMARY_MAX,
+    SUMMARY_MIN,
+    build_final_input,
+    clear_details,
+    input_text,
+    summary,
+    summary_cap,
+    trim_final,
+    write_details,
+)
+
+NOW = datetime(2026, 10, 19, 9, 0, 0, tzinfo=UTC)
+
+
+def row(i, **kw):
+    return {
+        "id": f"x-{i}",
+        "title": f"t{i}",
+        "status": "open",
+        "labels": ["openspec-candidate"],
+        **kw,
+    }
+
+
+class World:
+    def __init__(self):
+        self.rows: list[dict] = []
+        self.details: dict[str, dict] = {}
+
+
+@pytest.fixture
+def world(monkeypatch, tmp_path):
+    w = World()
+    jp = tmp_path / "journal.jsonl"
+    monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr(candidates, "all_issues", lambda db: w.rows)
+    monkeypatch.setattr(candidates, "issue", lambda db, tid: w.details.get(tid, {"title": "d"}))
+    monkeypatch.setattr(candidates.journal, "path", lambda: jp)
+    monkeypatch.setattr(candidates.journal, "read", lambda: [])
+    monkeypatch.setattr(candidates.specs, "change_group", lambda repo, tid, cache, s: tid)
+    return w
+
+
+def detail(i=1, description="", notes="", **kw):
+    return {
+        "id": f"x-{i}",
+        "db": "x",
+        "title": f"t{i}",
+        "priority": 2,
+        "type": "task",
+        "created": "2026-10-10T09:00:00Z",
+        "description": description,
+        "notes": notes,
+        "batch": None,
+        "links": [],
+        "text_chars": len(description) + len(notes),
+        **kw,
+    }
+
+
+def size(sm):
+    return len(json.dumps(sm, ensure_ascii=True, indent=1))
+
+
+def test_req543_short_candidate_goal_is_whole():
+    text = "w" * 120
+    sm = summary(detail(description=text), [], 600, ".orch-rank/c0.json", now=NOW)
+    assert sm["goal"] == text and sm["age_d"] == 9 and size(sm) <= 600
+
+
+def test_req543_long_candidate_goal_is_cut():
+    d = detail(description="word " * 1200, notes="n" * 100)
+    sm = summary(d, [], 600, ".orch-rank/c0.json", now=NOW)
+    assert size(sm) <= 600
+    assert sm["goal"].endswith(candidates.CUT_NOTE)
+    assert sm["text_chars"] == 6100
+    assert sm["detail"] == ".orch-rank/c0.json"
+
+
+def test_req543_fixed_fields_exceeding_the_cap_shrink_links_then_bugs():
+    links = [{"type": "related", "id": f"x-{i}", "title": "T"} for i in range(10)]
+    d = detail(description="d" * 500, links=links)
+    sm = summary(d, [f"b-{i}" for i in range(15)], 420, "n", now=NOW)
+    assert size(sm) <= 420
+    assert all(set(link) == {"type", "id"} for link in sm["links"])
+    assert len(sm["links"]) < 10 and len(sm["bugs"]) == 10
+
+
+def test_req543_cap_shrinks_with_the_candidate_count():
+    assert summary_cap(30_000, 100) == 300
+    assert summary_cap(1, 100) == SUMMARY_MIN
+    assert summary_cap(10**9, 3) == SUMMARY_MAX
+    assert summary_cap(5, 0) == SUMMARY_MAX
+
+
+def test_req543_room_30000_gives_300_byte_summaries(world):
+    world.rows = [row(i) for i in range(100)]
+    world.details = {f"x-{i}": {"title": "t", "description": "d " * 3000} for i in range(100)}
+    inp = build_final_input({}, NOW, frozenset(), {})
+    doc = inp.doc
+    doc["candidates"] = []
+    base = len(input_text(inp).encode())
+    inp = build_final_input({}, NOW, frozenset(), {})
+    trim_final(inp, base + 30_000, 0)
+    assert len(inp.doc["candidates"]) == 100
+    assert all(size(c) <= 300 for c in inp.doc["candidates"])
+
+
+def test_req543_cap_at_floor_moves_lowest_priority_to_omitted(world):
+    world.rows = [row(i, priority=i % 3) for i in range(40)]
+    world.details = {f"x-{i}": {"title": "t", "description": "d " * 500} for i in range(40)}
+    inp = build_final_input({}, NOW, frozenset(), {})
+    ids = [c["id"] for c in inp.doc["candidates"]]
+    limit = 9_000
+    trim_final(inp, limit, 100)
+    kept = [c["id"] for c in inp.doc["candidates"]]
+    assert 0 < len(kept) < 40
+    assert kept == ids[: len(kept)]
+    assert [o["id"] for o in inp.doc["omitted"]] == list(reversed(ids[len(kept) :]))
+    assert 100 + len(input_text(inp).encode()) <= limit
+    assert all(size(c) <= SUMMARY_MAX for c in inp.doc["candidates"])
+
+
+def test_req544_detail_file_written(world, tmp_path):
+    world.rows = [row(3)]
+    world.details["x-3"] = {
+        "title": "three",
+        "description": "the description",
+        "dependencies": [{"id": "x-9", "title": "T", "dependency_type": "related"}],
+    }
+    inp = build_final_input({}, NOW, frozenset(), {})
+    assert inp.doc["candidates"][0]["detail"] == ".orch-rank/c0.json"
+    assert write_details(tmp_path, inp.details) == [".orch-rank/c0.json"]
+    got = json.loads((tmp_path / ".orch-rank" / "c0.json").read_text())
+    assert got["description"] == "the description" and got["links"][0]["id"] == "x-9"
+
+
+def test_req544_id_with_path_characters_stays_inside(world, tmp_path):
+    root = tmp_path / "snap"
+    root.mkdir()
+    d = detail(description="d")
+    d["id"] = "../../evil"
+    assert write_details(root, [detail(0), d]) == [".orch-rank/c0.json", ".orch-rank/c1.json"]
+    assert sorted(p.name for p in (root / ".orch-rank").iterdir()) == ["c0.json", "c1.json"]
+    assert [p.name for p in tmp_path.iterdir()] == ["snap"]
+
+
+def test_req544_clear_details_leaves_no_folder(tmp_path):
+    clear_details(tmp_path)
+    write_details(tmp_path, [detail()])
+    clear_details(tmp_path)
+    assert not (tmp_path / ".orch-rank").exists()
+
+
+def test_req544_clear_details_never_follows_a_symlink(tmp_path):
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "keep").write_text("k")
+    root = tmp_path / "snap"
+    root.mkdir()
+    (root / ".orch-rank").symlink_to(outside)
+    clear_details(root)
+    assert not (root / ".orch-rank").exists() and (outside / "keep").exists()
+
+
+def test_req542_many_candidates_fit_the_step_budget(world):
+    world.rows = [row(i) for i in range(100)]
+    world.details = {f"x-{i}": {"title": "t", "description": "d" * 5000} for i in range(100)}
+    inp = build_final_input({}, NOW, frozenset(), {})
+    template = 8_000
+    trim_final(inp, RANK_STEP_MAX, template)
+    assert template + len(input_text(inp).encode()) <= RANK_STEP_MAX
+    assert inp.doc["candidates"]
+
+
+def test_req542_same_input_same_prompt(world):
+    world.rows = [row(i) for i in range(20)]
+    world.details = {f"x-{i}": {"title": "t", "description": "d " * 900} for i in range(20)}
+    texts = []
+    for _ in range(2):
+        inp = build_final_input({}, NOW, frozenset(), {"x-1": ["b-1"]})
+        trim_final(inp, 12_000, 500)
+        texts.append(input_text(inp))
+    assert texts[0] == texts[1]
