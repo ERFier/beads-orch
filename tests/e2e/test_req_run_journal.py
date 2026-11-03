@@ -161,6 +161,34 @@ def test_req111_c_no_prompt_output_result_or_environment_value_is_journaled(
     assert all(json.loads(x) for x in text.splitlines())
 
 
+def test_req532_work_run_line_carries_the_prompt_size(workspace, tmp_path, monkeypatch):
+    from beads_orch import config
+
+    ws = workspace()
+    pmark, env_mark = f"PROMPT-MARK-{uuid.uuid4()}", "ENV-MARK"
+    monkeypatch.setenv("ORCH_TEST_SECRET", env_mark)
+    tid = _ticket(ws, f"TEST: true\n{pmark}")
+    ws.orch("run", "--once")
+    agent = [x for x in _journal_lines(ws) if x["type"] == "agent" and x["ticket"] == tid]
+    assert agent
+    ln = agent[0]
+    assert ln["kind"] == "work" and ln["role"] == "impl-simple"
+    p = ln["prompt"]
+    assert isinstance(p, dict)
+    assert set(p) == {"bytes", "tokens", "budget", "context_tokens", "cut"}
+    for key in ("bytes", "tokens", "budget", "context_tokens"):
+        assert type(p[key]) is int and p[key] > 0, key
+    assert p["tokens"] <= p["budget"]
+    # the budget follows the workspace configuration, not a hard-coded default
+    cfg = config.Config().load(ws.sys / "orch.toml")
+    assert p["context_tokens"] == config.context_tokens(ln["tool"], cfg)
+    assert p["budget"] == p["context_tokens"] * config.prompt_share_pct(cfg) // 100
+    assert isinstance(p["cut"], list) and p["cut"] == sorted(p["cut"]) == []
+    # the size is stored, never the prompt or the environment
+    blob = json.dumps(p)
+    assert pmark not in blob and env_mark not in blob
+
+
 def test_req111_c_a_plain_status_word_is_stored_as_is(workspace, tmp_path):
     ws = workspace()
     _ticket(ws)
