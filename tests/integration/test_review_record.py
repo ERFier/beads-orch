@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops, kinds, pipeline
+from beads_orch.agents import Part
 from beads_orch.config import C
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
 from tests.integration.test_pipeline_release import env as release_env  # noqa: F401
@@ -149,6 +150,9 @@ def _run_review(
     monkeypatch.setitem(ns, "claimed", lambda *a, **k: True)
     monkeypatch.setitem(ns, "render", lambda *a, **k: "p")
     monkeypatch.setitem(ns, "ticket_context", lambda *a, **k: "")
+    # test-seam update required by Decision 7 of prompt-budget: the prompt is built from parts
+    monkeypatch.setitem(ns, "render_parts", lambda *a, **k: [Part("", "role-prompt", "p")])
+    monkeypatch.setitem(ns, "ticket_context_parts", lambda *a, **k: [Part("", "ticket", "")])
     monkeypatch.setitem(ns, "result_path", lambda p: p)
     monkeypatch.setitem(
         ns, "run_agent", lambda *a, **k: (res is not None, res, {"kind": meta_kind, "tool": tool})

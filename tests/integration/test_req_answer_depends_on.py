@@ -8,6 +8,7 @@ import json
 import pytest
 
 from beads_orch import kinds, specs
+from beads_orch.agents import Part
 from beads_orch.config import C
 
 DB = "csaf-toolkit"
@@ -57,6 +58,8 @@ def run_answer(env, monkeypatch):
     monkeypatch.setattr(kinds, "snapshot_lease", lambda *a, **k: contextlib.nullcontext(None))
     monkeypatch.setattr(kinds, "result_path", lambda snap: "r")
     monkeypatch.setattr(kinds, "render", lambda *a, **k: "")
+    # test-seam update required by Decision 7 of prompt-budget: the prompt is built from parts
+    monkeypatch.setattr(kinds, "render_parts", lambda *a, **k: [Part("", "role-prompt", "")])
     monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
     monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
     monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: None)

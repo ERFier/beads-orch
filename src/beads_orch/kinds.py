@@ -25,6 +25,7 @@ from .agents import (
     render_parts,
     result_path,
     run_agent,
+    ticket_context,  # noqa: F401  (kept: tests and plugins patch it here)
     ticket_context_parts,
 )
 from .beads import (
@@ -647,18 +648,22 @@ def process_work(db, i, role, rc, s):
         old = st.get("findings")
         st["findings"] = note + (f"\n\n{old}" if old else "")
     with reference_lease(rc, db) as (snap, refs):
-        fitted = work_prompt_parts(
+        fitted = _fit(
             db,
-            i,
-            st,
-            rc,
-            refs=refs,
-            snap=snap,
-            tool=tool,
-            TICKET=tid,
-            BRANCH=branch,
-            BASE=base,
-            RESULT_PATH=str(result_path(path)),
+            tid,
+            tool,
+            work_prompt_parts(
+                db,
+                i,
+                st,
+                rc,
+                refs=refs,
+                snap=snap,
+                TICKET=tid,
+                BRANCH=branch,
+                BASE=base,
+                RESULT_PATH=str(result_path(path)),
+            ),
         )
         if _refused_over(db, tid, tool, fitted, lambda: _drop_worktree(db, tid, st, branch)):
             return
@@ -1126,20 +1131,24 @@ def process_review(db, i, role, rc, s):
     if not claimed(db, rid):
         return
     with reference_lease(rc, db) as (snap, refs):
-        fitted = review_prompt_parts(
-            rc,
+        fitted = _fit(
             db,
-            refs,
-            tid,
-            impl,
-            st_impl,
-            rid=rid,
-            branch=branch,
-            base=base,
-            path=path,
-            merge_resolution=merge_resolution_section(db, tid, s, base=base, path=path),
-            snap=snap,
-            tool=tool,
+            rid,
+            tool,
+            review_prompt_parts(
+                rc,
+                db,
+                refs,
+                tid,
+                impl,
+                st_impl,
+                rid=rid,
+                branch=branch,
+                base=base,
+                path=path,
+                merge_resolution=merge_resolution_section(db, tid, s, base=base, path=path),
+                snap=snap,
+            ),
         )
         if _refused_over(db, rid, tool, fitted, lambda: _reset_checkout(path)):
             return
@@ -1318,7 +1327,7 @@ def process_answer(db, i, role, rc, s):
         return
     blocked = issue(q["db"], q["blocks"])
     with snapshot_lease(all_dbs()) as snap:
-        fitted = answer_prompt_parts(rc, db, q, blocked, snap=snap, tool=tool)
+        fitted = _fit(db, i["id"], tool, answer_prompt_parts(rc, db, q, blocked, snap=snap))
         if _refused_over(db, i["id"], tool, fitted):
             return
         prompt = "".join(p.text for p in fitted.parts)
@@ -1604,20 +1613,24 @@ def _process_meta(db, i, role, rc, s, kind_name):
     ref = specs.spec_ref(i, db)
     view = None
     with snapshot_lease(all_dbs()) as snap:
-        fitted = meta_prompt_parts(
+        fitted = _fit(
             db,
-            i,
-            st,
-            rc,
-            s,
-            kind_name,
-            snap=snap,
-            ref=ref,
-            kept=kept,
-            tool=tool,
-            TICKET=tid,
-            DB=db,
-            RESULT_PATH=str(result_path(snap)),
+            tid,
+            tool,
+            meta_prompt_parts(
+                db,
+                i,
+                st,
+                rc,
+                s,
+                kind_name,
+                snap=snap,
+                ref=ref,
+                kept=kept,
+                TICKET=tid,
+                DB=db,
+                RESULT_PATH=str(result_path(snap)),
+            ),
         )
         if _refused_over(db, tid, tool, fitted, lambda: _drop_worktree(db, tid, st, None)):
             return
