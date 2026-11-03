@@ -21,9 +21,12 @@ def test_req501_ranker_prompt_bug_contract(tmp_path):
         "You rank and batch the open OpenSpec candidates below and propose housekeeping. "
         "You change NOTHING."
     )
-    for field in ("bug_batches", "triage", "overlaps", "design-sized", "bugs"):
-        assert f'"{field}"' in prompt
-    assert "## Bugs" in prompt
+    assert "## Bugs" not in prompt and "$RANK_DETAILS" in prompt
+    (tmp_path / "b").mkdir()
+    bugs = _render_in_process(tmp_path / "b", "ranker-bugs.md")
+    assert bugs.splitlines()[0].startswith("You are the **bug folder** of this workspace")
+    for field in ("fold", "bug_batches", "triage", "overlaps", "design-sized", "bugs"):
+        assert f'"{field}"' in bugs
 
 
 @pytest.mark.req("REQ-293")
