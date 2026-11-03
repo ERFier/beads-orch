@@ -242,7 +242,7 @@ def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypat
 def _drive(ws, monkeypatch, kind, tid, res):
     """Run `_process_meta` for ticket `tid` with a canned agent result (orch's own plan/replan path)."""
     ran = []
-    monkeypatch.setattr(kinds, "_select_tool", lambda *a: "fake")
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "fake")
 
     def run_agent(*a, **k):
         ran.append(a)

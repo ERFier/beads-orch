@@ -3933,7 +3933,9 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 44 (was 40): beads-orch-x6g9, every merge now runs in the merge queue job, which reads the
     # ticket once more (`bd show`) before it merges
     # 45 (was 44): beads-orch-3cs4.7, cmd_backlog reads the ticket to repair a missing link
-    assert names.count("show") <= 45, names.count("show")
+    # 47 (was 45): ADR-0107, the core size is estimated before the claim, so the ticket context
+    # of a run is read once more (work and review)
+    assert names.count("show") <= 47, names.count("show")
     # 287 (was 283): the one-time migration of ticket records (REQ-414) reads `bd list` once
     # for open and once for hold-labelled closed tickets in each database without the marker
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
@@ -3945,7 +3947,8 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # beads-orch-3cs4.10/.11/.12)
     # 299 (was 297): beads-orch-3cs4.7, the extra bd show of cmd_backlog and ensure_ticket lookups
     # 305 (was 299): beads-orch-3cs4.8, the remaining orch-created tickets look up their key first
-    assert len(names) <= 305, len(names)
+    # 334 (was 305): ADR-0107, the core size is estimated before the claim (ticket context built once more)
+    assert len(names) <= 334, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
