@@ -7,10 +7,11 @@ REQ-541, REQ-542, REQ-544, REQ-546, REQ-547; threat model "rank steps (ADR-0109)
 from __future__ import annotations
 
 import copy
+from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import candidates, hooks, kinds
+from beads_orch import candidates, hooks, journal, kinds
 from tests.unit.test_candidates_input import bug, row, world  # noqa: F401 - the fixture
 from tests.unit.test_rank_steps_run import OK
 from tests.unit.test_rank_steps_run import run as run  # noqa: F401 - the fixture
@@ -105,12 +106,32 @@ def test_req546_reuse_does_not_mutate_the_stored_entry(run):
     assert s["candidates"]["bug_step"] == before
 
 
-def test_req547_a_reused_bug_step_starts_no_agent_so_writes_no_agent_line(run):
+def test_req547_a_reused_bug_step_writes_no_agent_line_to_the_journal(run, monkeypatch):
+    lines = []
+    monkeypatch.setattr(journal, "append_agent", lambda **kw: lines.append(kw) or True)
+    inner = run.run_agent
+
+    def journaled(db, tool, prompt, cwd, tid, *a, step=None, **k):
+        out = inner(db, tool, prompt, cwd, tid, *a, step=step, **k)
+        now = datetime.now(UTC)
+        journal.append_agent(
+            ticket=tid, repo=db, role="ranker", kind="rank", tool=tool, provider="p",
+            model=None, attempt=1, rerun=False, session=None, start=now, end=now,
+            duration_s=0.0, exit=0, cls="ok", status="done", log=None, transcript=None,
+            usage=None, step=step,
+        )  # fmt: skip
+        return out
+
+    monkeypatch.setattr(kinds, "run_agent", journaled)
     _rows(run, row(1), bug(7))
-    s, _ = _seeded(run)
+    s = run.go()
+    assert [ln["step"] for ln in lines] == ["bugs", "final"]  # both steps are journaled
+    lines.clear()
+    run.calls.clear()
     run.go(s)
-    assert "bugs" not in run.steps and run.steps == ["final"]
-    assert "candidates: bug step unchanged, reused" in run.logs
+    assert run.steps == ["final"]
+    assert [ln["step"] for ln in lines] == ["final"]
+    assert not any(ln["step"] == "bugs" for ln in lines)
 
 
 def test_req544_result_file_of_the_bug_step_is_gone_before_the_final_step(run, monkeypatch):
