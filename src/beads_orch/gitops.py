@@ -3680,10 +3680,76 @@ register_feature(
         "gate-scope",
         "0.19.0",
         ("repos.*.integration_test_command",),
-        docs="docs/extending.md, Gate scopes",
+        docs="docs/guide/how/integration-branches.md, docs/extending.md",
         summary="a repo with integration branches gates them with integration_test_command",
         applies=lambda cfg: bool(_integration_repos(cfg)),
         configured=_gate_scope_configured,
+    ),
+    module=__name__,
+)
+
+register_feature(
+    Feature(
+        "acceptance-gate",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/gate.md, docs/reference/configuration.md",
+        summary="the ticket's test command gates every attempt and every merge",
+        default_on=True,
+        tunes=(
+            "repos.*.test_command",
+            "repos.*.attempt_test_command",
+            "repos.*.attempt_check_command",
+            "repos.*.gate_setup",
+            "repos.*.gate_rules",
+            "repos.*.reuse_gate_results",
+            "general.gate_shell",
+        ),
+        commands=("gate",),
+    ),
+    module=__name__,
+)
+
+register_feature(
+    Feature(
+        "flaky-tests",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/flaky-tests.md, docs/reference/configuration.md",
+        summary="a failed gate is rerun once and a pass is recorded as flaky",
+        default_on=True,
+        tunes=("repos.*.gate_rerun",),
+    ),
+    module=__name__,
+)
+
+register_feature(
+    Feature(
+        "test-budget",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/test-budget.md, docs/reference/configuration.md",
+        summary="a change that adds too much test time or too many e2e tests is noted",
+        default_on=True,
+        tunes=(
+            "repos.*.test_budget_s",
+            "repos.*.test_budget_e2e",
+            "repos.*.test_budget_e2e_group",
+        ),
+    ),
+    module=__name__,
+)
+
+register_feature(
+    Feature(
+        "integration-branches",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/integration-branches.md, docs/reference/configuration.md",
+        summary="one change branch per change, merged outside your checkout",
+        default_on=True,
+        tunes=("repos.*.integration_branches", "repos.*.integration_conflict_role"),
+        prompts=("merge-resolver.md",),
     ),
     module=__name__,
 )
