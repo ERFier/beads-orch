@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TypeGuard
 
-from . import __version__, agents, candidates, config, hooks, pool, progress
+from . import __version__, agents, candidates, config, confkeys, hooks, pool, progress
 from .agents import install_fingerprint
 from .approval import clean
 from .beads import (
@@ -1671,7 +1671,7 @@ def _command(ctx: StepContext) -> Outcome:
     tip = merge if isinstance(merge, str) and merge else e.get("commit")
     if not isinstance(tip, str) or not tip:
         return Outcome("fail", "no commit to run the command at", command=cmd)
-    timeout = ctx.cfg.get("timeout_s") or C.general.get("timeout_s", 3600)
+    timeout = _timeout(ctx)
     before = _fingerprint()
     with throwaway_clone(db, "_pipeline-" + slug(ctx.arg), tip) as path:
         run = run_command(db, path, cmd, timeout, ticket=ctx.arg)
@@ -1822,7 +1822,9 @@ def _journal_command(
 
 
 def _timeout(ctx: StepContext) -> int:
-    return ctx.cfg.get("timeout_s") or C.general.get("timeout_s", 3600)
+    return ctx.cfg.get("timeout_s") or C.general.get(
+        "timeout_s", confkeys.default("general.timeout_s")
+    )
 
 
 def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict | Outcome:
