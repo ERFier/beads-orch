@@ -582,10 +582,14 @@ def _fit(db, tid, tool, parts):
     return budget.fit(parts, budget.budget_of(tool), budget.caps_of(db), tid)
 
 
-def _refused_over(db, tid, tool, fitted) -> bool:
-    """When the core does not fit: needs-human (REQ-528), ticket open, no agent, no attempt."""
+def _refused_over(db, tid, tool, fitted, cleanup=None) -> bool:
+    """When the core does not fit: needs-human (REQ-528), ticket open, no agent, no attempt.
+
+    `cleanup` releases what the caller set up before the prompt was built (worktree, merge)."""
     if not fitted.over:
         return False
+    if cleanup:
+        cleanup()
     why = (
         f"ticket context {_kib(fitted.core_tokens * 4)} KiB over the budget "
         f"{_kib(budget.budget_of(tool) * 4)} KiB of tool {tool}; split or compact the ticket"
@@ -593,6 +597,18 @@ def _refused_over(db, tid, tool, fitted) -> bool:
     needs_human(db, tid, why)
     set_status(db, tid, "open")
     return True
+
+
+def _drop_worktree(db, tid, st, branch) -> None:
+    """Remove the worktree and branch of a run that never started; a kept replan ref stays."""
+    remove_worktree(db, tid, st.get("branch") or branch)
+    st["branch"] = None
+
+
+def _reset_checkout(path) -> None:
+    """Undo the base merge in a review checkout, as after a reviewer run."""
+    git("reset", "--hard", cwd=path, check=False)
+    git("clean", "-fd", cwd=path, check=False)
 
 
 # ------------------------------------------------------------------ work
@@ -644,7 +660,7 @@ def process_work(db, i, role, rc, s):
             BASE=base,
             RESULT_PATH=str(result_path(path)),
         )
-        if _refused_over(db, tid, tool, fitted):
+        if _refused_over(db, tid, tool, fitted, lambda: _drop_worktree(db, tid, st, branch)):
             return
         prompt = "".join(p.text for p in fitted.parts)
         ok, res, meta = run_agent(
@@ -1125,7 +1141,7 @@ def process_review(db, i, role, rc, s):
             snap=snap,
             tool=tool,
         )
-        if _refused_over(db, rid, tool, fitted):
+        if _refused_over(db, rid, tool, fitted, lambda: _reset_checkout(path)):
             return
         prompt = "".join(p.text for p in fitted.parts)
         ok, res, meta = run_agent(
@@ -1603,7 +1619,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             DB=db,
             RESULT_PATH=str(result_path(snap)),
         )
-        if _refused_over(db, tid, tool, fitted):
+        if _refused_over(db, tid, tool, fitted, lambda: _drop_worktree(db, tid, st, None)):
             return
         prompt = "".join(p.text for p in fitted.parts)
         ok, res, meta = run_agent(

@@ -218,6 +218,9 @@ def run(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: (tmp_path, "feature/x"))
     monkeypatch.setattr(kinds, "resolution_of", lambda *a: None)
     monkeypatch.setattr(kinds, "sync_with_base", lambda *a, **k: True)
+    h.removed = []
+    monkeypatch.setattr(kinds, "remove_worktree", lambda db, tid, br: h.removed.append((tid, br)))
+    monkeypatch.setattr(kinds, "git", lambda *a, **k: h.calls.append(a))
     monkeypatch.setattr(kinds, "keep_replanned", lambda *a: None)
     monkeypatch.setattr(kinds, "_change_epic", lambda *a: "")
     monkeypatch.setattr(kinds, "_issue_snapshot", lambda *a: set())
@@ -266,6 +269,23 @@ def test_req528_core_over_the_budget(run):
     assert why.startswith("ticket context 78.")
     assert run.state["tickets"]["r:r-1"]["attempts"] == 0
     assert run.statuses == ["open"]
+
+
+@pytest.mark.parametrize("kind_name", ["work", "replan"])
+def test_req528_refusal_releases_the_worktree(run, kind_name):
+    run.ticket = {"description": "d" * 80_000}
+    run.state["tickets"]["r:r-1"] = {"branch": "feature/x"}
+    run.go(kind_name)
+    assert run.removed == [("r-1", "feature/x")]
+    assert run.state["tickets"]["r:r-1"]["branch"] is None
+    assert run.statuses == ["open"]
+
+
+def test_req528_review_refusal_resets_the_checkout(run):
+    run.ticket = {"description": "d" * 80_000}
+    run.go("review")
+    assert [c[:2] for c in run.calls] == [("reset", "--hard"), ("clean", "-fd")]
+    assert run.prompts == []
 
 
 def test_req528_not_an_environment_failure(run):
