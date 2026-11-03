@@ -531,3 +531,31 @@ def test_templates_notify_lines_load_uncommented(tmp_path, monkeypatch, workspac
     cfg = Config().load(path)
     assert cfg.notify["channels"] == ["ntfy"]
     assert cfg.notify["events"] == {"info": {"enabled": False}}
+
+
+def test_req480_agent_programs(tmp_path, monkeypatch):
+    import subprocess
+
+    from beads_orch import cli, util
+
+    def no_process(*a, **k):
+        raise AssertionError("process started")
+
+    monkeypatch.setattr(subprocess, "Popen", no_process)
+    monkeypatch.setattr(
+        util, "program_path", lambda p: "/usr/bin/claude" if p == "claude" else None
+    )
+    monkeypatch.setattr(cli, "detect_base_branch", lambda cwd: ("main", False))
+    inv = cli.detect_inventory(tmp_path)
+    assert inv["agent_programs"] == {"claude": True, "codex": False}
+
+
+def test_req480_nothing_detected(tmp_path, monkeypatch):
+    from beads_orch import cli
+
+    monkeypatch.setattr(cli, "detect_base_branch", lambda cwd: ("main", False))
+    inv = cli.detect_inventory(tmp_path)
+    assert inv["test_command"] == {"value": "", "detected": False}
+    assert inv["spec_formats"] == []
+    assert inv["decision_sources"] == []
+    assert inv["beads"] is False

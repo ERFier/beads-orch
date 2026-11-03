@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-26 · Candidate `beads-orch-dxl` · Spec `openspec/changes/parallel-dispatch` · Amended by ADR-0049 (Decision 6: gate estimates prefer like gates), ADR-0052 (a job claims target keys from inside, wanted keys refused by `Pool.start`; the base sync at dispatch skips a busy integration branch) · Builds on ADR-0045 (machine-local profiles; Decision 3 left `max_parallel`, a memory reserve and a CPU target to `beads-orch-dxl`), ADR-0042 (per-run temp dirs, startup sweep), ADR-0030 (short commands read-only, holds), ADR-0026 (pipeline steps, the release restart), ADR-0019 (integration branches, `merge_into` compare-and-swap), ADR-0015 (provider pauses), ADR-0004 and ADR-0035 (standard library only: no `psutil`), ADR-0044 (risk rating and acceptance band)
 
+Amended by ADR-0098 (Decisions 5–7, 2026-11-02): with `max_parallel` ≥ 2 a start that waits in admission parks its job and gives its slot back, at most `max_parallel` jobs are parked, and an admitted parked start takes the next free slot before new jobs (`waiting for a job slot`).
+
 ## Context
 
 - **orch runs strictly one thing at a time.** `loop.run` processes one ticket to the end before it picks the next, and the merge pass, the approval summary and pipeline steps run inside the same loop between tickets (candidate `beads-orch-dxl`, discussed 2026-10-07). Worktrees already isolate the files of each ticket; what blocks parallel runs is the one blocking loop, one shared snapshot worktree per repo that is reset before every planner, architect, reviewer and answerer run, a single `running` marker in `state.json`, and no ordering of merges per target branch.
