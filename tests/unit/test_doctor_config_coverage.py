@@ -6,6 +6,7 @@ import pytest
 
 import beads_orch.kinds  # noqa: F401  (register features before fixtures snapshot them)
 import beads_orch.layers  # noqa: F401
+import beads_orch.reviewreq  # noqa: F401
 from beads_orch import doctor, hooks
 from beads_orch.config import Config
 from beads_orch.doctor import Context, run
