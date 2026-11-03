@@ -2065,9 +2065,99 @@ register_feature(
         "model-tiers",
         since="0.47",
         keys=("tools.*.tier", "roles.*.tier"),
-        docs="docs/extending.md",
+        docs="docs/guide/how/model-tiers.md, docs/extending.md",
         summary="roles request a model tier, orch derives the tools",
         applies=lambda cfg: any(isinstance(t, dict) and "tier" in t for t in cfg.tools.values()),
         configured=lambda cfg: any(isinstance(r, dict) and "tier" in r for r in cfg.roles.values()),
-    )
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "provider-pause",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/pauses.md, docs/reference/configuration.md",
+        summary="a provider that hit its usage limit pauses until reset or unpause",
+        default_on=True,
+        tunes=("tools.*.provider",),
+        commands=("pause", "unpause"),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "retries-and-replans",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/retries.md, docs/reference/configuration.md",
+        summary="failed attempts are retried, then replanned, then handed to a human",
+        default_on=True,
+        tunes=(
+            "general.max_attempts",
+            "general.timeout_s",
+            "general.max_replans",
+            "general.max_sendbacks",
+        ),
+        prompts=("replanner.md",),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "review",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/review.md",
+        summary="a reviewer agent checks each accepted change, for several rounds",
+        default_on=True,
+        tunes=("general.max_review_rounds", "roles.*.review_role", "roles.*.cross_family"),
+        prompts=("reviewer.md",),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "questions",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/questions-and-answers.md",
+        summary="agents ask questions that block a ticket until an answerer or a human answers",
+        default_on=True,
+        tunes=(
+            "roles.*.escalate_to",
+            "roles.*.question_triage",
+            "general.question_wait_minutes",
+        ),
+        commands=("ask", "answer", "questions"),
+        prompts=("answerer.md",),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "threat-modelling",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/threat-modelling.md",
+        summary="security agents keep the threat model and review changes against it",
+        default_on=True,
+        tunes=("general.security_review_role", "repos.*.security_dir"),
+        prompts=(
+            "security-architect.md",
+            "security-review.md",
+            "system-security-architect.md",
+        ),
+    ),
+    module=__name__,
 )

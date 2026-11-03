@@ -2,7 +2,7 @@
 
 An agent that cannot go on without a decision asks with `orch ask`. The question blocks its ticket and does not stop the rest of the loop.
 
-1. **The question.** The agent names an answerer: a person, or an answer role. See [orch-agent ask and backlog](../extending.md#orch-agent-ask-and-backlog) and [ADR-0007](../adr/0007-agent-facing-command-and-environment.md).
+1. **The question.** The agent names an answerer: a person, or an answer role. See [orch-agent ask and backlog](../extending.md#orch-agent-ask-and-backlog) and [ADR-0007](../adr/0007-agent-facing-command-and-environment.md). The mechanism is in [Questions and answers](how/questions-and-answers.md).
 2. **Triage.** A work role with `question_triage` has an answer role answer first, and only what it escalates reaches you. See [Question triage](../extending.md#question-triage-adr-0037) and [ADR-0037](../adr/0037-question-triage.md).
 3. **You answer.** `orch questions` lists the open questions and `orch answer <id> A` answers one; `orch questions --triaged` lists the answers given without you. `orch notify` sends a notification for the open ones. See [Use](../../README.md#use).
 4. **The ticket continues.** The loop picks the ticket up again with the answer.
