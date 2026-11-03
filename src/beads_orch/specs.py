@@ -16,6 +16,7 @@ import re
 import subprocess
 from collections import Counter
 from collections.abc import Collection, Iterable
+from functools import partial
 from pathlib import Path, PurePosixPath
 from string import Template
 from typing import NamedTuple
@@ -47,7 +48,7 @@ from .config import (
     root_of,
 )
 from .state import flagged, tstate, write_release_trigger
-from .util import bug_batch_of, git, log
+from .util import bug_batch_of, git, log, replan_of
 
 SPEC_LINE = re.compile(r"^Spec:\s*(?:(?P<repo>[\w.-]+):)?(?P<path>[^\s:]+)\s*$", re.MULTILINE)
 TASKS_LINE = re.compile(r"^Spec tasks:\s*(?P<ids>.+)$", re.MULTILINE)
@@ -103,13 +104,18 @@ def format_of_folder(folder: Path) -> str | None:
     return None
 
 
-def is_bug_batch(ref: Ref, rec: dict | None = None) -> bool:
-    """A `bugs` plan record or a `bug-batch/<name>` key has no spec folder (ADR-0097)."""
-    return bool((rec or {}).get("format") == "bugs" or bug_batch_of(ref.key) is not None)
+def has_no_folder(ref: Ref, rec: dict | None = None) -> bool:
+    """A `bugs` or `replan` plan record, a `bug-batch/<name>` or a `replan/<ticket>` key has no
+    spec folder (ADR-0097, ADR-0105)."""
+    return bool(
+        (rec or {}).get("format") in ("bugs", "replan")
+        or bug_batch_of(ref.key) is not None
+        or replan_of(ref.key) is not None
+    )
 
 
 def format_on_base(ref: Ref) -> str | None:
-    if is_bug_batch(ref):
+    if has_no_folder(ref):
         return None
     rp, base = repo_path(ref.repo), base_of(ref.repo)
     for name, mod in FORMATS.items():
@@ -176,7 +182,7 @@ def changed_since(ref: Ref, rec) -> str:
 
 
 def delta(ref: Ref, rec, root: Path | None = None, now: dict[str, str] | None = None):
-    if is_bug_batch(ref, rec):
+    if has_no_folder(ref, rec):
         return [], [], []
     if now is None:
         now = tasks_of(snapshot_dir(ref, root))
@@ -215,7 +221,7 @@ def prompt_section(ref: Ref, s, db, root: Path | None = None) -> str:
     A repo architect refining a work package from another repo's folder never gets the delta:
     the owner's planner already planned that delta into work packages.
     """
-    if is_bug_batch(ref, record(s, ref)):
+    if has_no_folder(ref, record(s, ref)):
         return ""
     folder = snapshot_dir(ref, root)
     fmt = format_of_folder(folder)
@@ -442,7 +448,7 @@ def label_change(db: str, label: str, issues: dict[str, dict], plan_tid: str | N
 
 def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict], view=None):
     """Remember what was planned, so the next plan of this folder is a delta."""
-    if ref.repo != db or is_bug_batch(ref, s.get("specs", {}).get(ref.key)):
+    if ref.repo != db or has_no_folder(ref, s.get("specs", {}).get(ref.key)):
         return
     existing = s.get("specs", {}).get(ref.key)
     new = existing is None or bool(existing.get("done"))
@@ -552,8 +558,10 @@ def sync_specs(s):
     if pool.slot0_leased():  # the folder reads use slot 0; they run at the next pass (REQ-269)
         return
     cache: dict[str, list[dict]] = {}
+    for repo in sorted({k.split(":", 1)[0] for k in (s.get("specs") or {})}):
+        gitops.finish_closed_replans(repo, s, partial(_closed, repo))
     for k, rec in (s.get("specs") or {}).items():
-        if rec.get("done") or not rec.get("tickets"):
+        if rec.get("done") or not rec.get("tickets") or rec.get("format") == "replan":
             continue
         if not isinstance(rec["tickets"], dict | list | tuple):
             continue  # a malformed record never stops the sync

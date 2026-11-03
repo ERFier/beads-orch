@@ -2350,9 +2350,10 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
                 continue
             log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
         return False, why, "moved" if kind == "conflict" else kind
-    _after_merge(
+    if _after_merge(
         db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}"
-    )
+    ):
+        _finish_replan(db, tid, s, target)
     remove_worktree(db, tid, branch)
     if flagged(i):
         if found is None and target == base_of(db):
@@ -2408,6 +2409,7 @@ def finish_merged(db: str, tid: str, s: dict) -> bool:
         what="recovered: ",
     ):  # fmt: skip
         return False
+    _finish_replan(db, tid, s, target)
     remove_worktree(db, tid, branch)
     return True
 
@@ -3293,6 +3295,40 @@ def replan_record_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[st
             continue
         return k, rec
     return None
+
+
+def _finish_replan(db: str, tid: str, s: dict, target: str) -> None:
+    """After the replanned ticket's merge into the base branch: the mini change is done and its
+    integration branch is deleted (ADR-0105 Decision 3, REQ-523)."""
+    if target != base_of(db):
+        return
+    found = replan_record_of(db, tid, s, held=True)
+    if found is None:
+        return
+    k, rec = found
+    rec["done"] = True
+    name = rec.get("integration_branch") or integration_branch(k, rec)
+    r = git("branch", "-D", name, cwd=repo_path(db), check=False)
+    if r.returncode:
+        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
+
+
+def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> None:
+    """Mark an open `replan` record done whose epic was closed without a merge; the integration
+    branch stays (ADR-0105 Decision 3, REQ-523)."""
+    specs = s.get("specs") or {}
+    for k in sorted(specs):
+        rec = specs[k]
+        if not k.startswith(f"{db}:") or not isinstance(rec, dict):
+            continue
+        epic = rec.get("epic")
+        if replan_of(k) is None or rec.get("format") != "replan" or rec.get("done"):
+            continue
+        if not isinstance(epic, str) or not closed(epic):
+            continue
+        name = rec.get("integration_branch") or integration_branch(k, rec)
+        rec["done"] = True
+        log(f"{k}: {epic} closed without a merge; {name} kept")
 
 
 def open_replan_change(db: str, i: dict, s: dict) -> str | None:
