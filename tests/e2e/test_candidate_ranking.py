@@ -723,3 +723,26 @@ def test_req145_e_a_failed_ranking_keeps_triggers_off_for_three_passes(workspace
     assert _ranking_tickets(ws) == [first]
     assert len(_runs(ws)) == runs
     assert "needs-human" in ws.issues(SYS)[first]["labels"]
+
+
+def test_a_ranking_after_a_change_merge_leaves_out_that_changes_candidates(
+    workspace, monkeypatch, tmp_path
+):
+    log = tmp_path / "rank.log"
+    monkeypatch.setenv("FAKE_RANK_LOG", str(log))
+    ws = _trigger_ws(workspace, "on_change_merged = true", {})
+    covered = _new(ws, "Covered by the merged change")
+    other = [i for i in _candidate_ids(ws) if i != covered]
+    st = _spec_state([])
+    st["pipeline"] = {SYS: {"proposed": [{"change": "foo", "candidates": [covered]}]}}
+    (ws.sys / ".orchestra" / "state.json").write_text(json.dumps(st))
+    ws.orch("run", "--once")  # the merge trigger creates the ranking ticket
+    (tid,) = _ranking_tickets(ws)
+    ws.orch("run", "--once")  # the ranking runs while the covered candidate is still open
+    assert ws.issues(SYS)[covered]["status"] != "closed"
+    (seen,) = _logged(log)
+    body = seen["prompt"].split(HEADING, 1)[1].split("```json\n", 1)[1].rsplit("\n```", 1)[0]
+    assert [c["id"] for c in json.loads(body)["candidates"]] == other
+    ranked = _state(ws)["candidates"]
+    assert ranked["ticket"] == tid
+    assert [c for b in ranked["batches"] for c in b["candidates"]] == other
