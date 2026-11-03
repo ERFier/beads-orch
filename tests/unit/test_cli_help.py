@@ -166,6 +166,21 @@ def test_pipeline_command_and_actions_have_help():
         assert "--repo" in [o for a in child._actions for o in a.option_strings]
 
 
+def test_release_command_and_actions_have_help():
+    p = build_parser()
+    release = subparsers_action(p).choices["release"]
+    assert "show and control the release pipeline of each repo" in p.format_help()
+    actions = subparsers_action(release)
+    assert actions.required is False
+    assert set(actions.choices) == {"start", "pause", "resume", "skip", "after"}
+    assert {"--json", "--repo"} <= {o for a in release._actions for o in a.option_strings}
+    for name, child in actions.choices.items():
+        row = {c.dest: c.help for c in actions._choices_actions}[name]
+        assert not blank(row)
+        assert [a.dest for a in child._actions if blank(a.help) and a.dest != "help"] == []
+        assert "--repo" in [o for a in child._actions for o in a.option_strings]
+
+
 def test_queue_command_and_options_have_help():
     queue = subparsers_action(build_parser()).choices["queue"]
     options = {o for a in queue._actions for o in a.option_strings}

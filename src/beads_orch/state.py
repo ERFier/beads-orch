@@ -36,6 +36,10 @@ _DICT_SECTIONS = (
     "candidates",
     "pipeline",
     "pipeline_requests",
+    "release_pipeline",
+    "release_requests",
+    "release_triggers",
+    "release_requested",
     "approvals",
     "runs",
     "ids",
@@ -694,6 +698,34 @@ def _merge_list_key(where: str, base, mine, disk, saver: str):
         + ")"
     )
     return out
+
+
+def flagged(i: dict) -> bool:
+    """True when the issue's metadata `release_after_merge` is exactly the string "true".
+
+    Only that comparison is made; the value is never used otherwise (ADR-0103 Decision 6)."""
+    meta = i.get("metadata") if isinstance(i, dict) else None
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return False
+    return isinstance(meta, dict) and meta.get("release_after_merge") == "true"
+
+
+def write_release_trigger(s: dict, db: str, source: str, after: str | None) -> bool:
+    """Write the release trigger `<db>:<source>` once per source; True when written.
+
+    `release_requested` remembers every source that ever wrote a trigger, so a trigger taken
+    into a pending request or a run is not written again (REQ-515 "at most once")."""
+    sec = s.setdefault("release_triggers", {})
+    done = s.setdefault("release_requested", {})
+    k = f"{db}:{source}"
+    if k in sec or k in done:
+        return False
+    done[k] = {"at": util.utc_z()}
+    sec[k] = {"db": db, "source": source, "after": after, "at": util.utc_z()}
+    return True
 
 
 def save_state(s):

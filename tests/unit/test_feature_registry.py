@@ -21,6 +21,33 @@ def registry():
     hooks._FEATURE_MODULES.update(saved_modules)
 
 
+@pytest.fixture
+def reload_restored():
+    """Reload a module and put the old module objects and hook registries back afterwards.
+
+    A reload rebinds every class and function of the module; later tests in the same worker
+    that imported the old ones would otherwise meet different objects (isinstance fails).
+    """
+    modules = {}
+    registries = {
+        n: (v, dict(v) if isinstance(v, dict) else list(v))
+        for n in ("KINDS", "REVIEW_PROVIDERS", "STRATEGIES", "HOOKS", "CHANNELS")
+        if isinstance(v := getattr(hooks, n, None), (dict, list))
+    }
+
+    def reload(mod):
+        modules.setdefault(mod, dict(vars(mod)))
+        importlib.reload(mod)
+
+    yield reload
+    for mod, ns in modules.items():
+        vars(mod).clear()
+        vars(mod).update(ns)
+    for live, saved in registries.values():
+        live.clear()
+        live.update(saved) if isinstance(live, dict) else live.extend(saved)
+
+
 def feature(name: str = "sample", **kw) -> hooks.Feature:
     values = {
         "name": name,
@@ -86,14 +113,14 @@ def test_req338_has_key(raw, path, expected):
     assert hooks.has_key(raw, path) is expected
 
 
-def test_model_tiers_registered_with_its_keys():
-    importlib.reload(kinds)
+def test_model_tiers_registered_with_its_keys(reload_restored):
+    reload_restored(kinds)
     (f,) = [x for x in hooks.features() if x.name == "model-tiers"]
     assert f.keys == ("tools.*.tier", "roles.*.tier")
 
 
-def test_review_requests_registered_with_its_keys():
-    importlib.reload(reviewreq)
+def test_review_requests_registered_with_its_keys(reload_restored):
+    reload_restored(reviewreq)
     (f,) = [x for x in hooks.features() if x.name == "review-requests"]
     assert f.since == "0.47.0" and f.keys == ("repos.*.review_requests",)
 

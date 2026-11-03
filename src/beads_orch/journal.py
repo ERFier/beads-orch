@@ -24,7 +24,7 @@ from .util import log, parse_time
 SCHEMA_VERSION = 1
 FILE_NAME = "runs.jsonl"
 _MAX_LINE = 2**20
-_TYPES = ("agent", "gate", "pipeline", "gate_discarded")
+_TYPES = ("agent", "gate", "pipeline", "release-pipeline", "gate_discarded")
 SCOPES = ("attempt", "integration", "full")
 _NAME = 200
 _PATH = 4096
@@ -537,6 +537,7 @@ def _estimate(gate_tests: dict, ref_tests: dict, duration_s: float) -> float | N
 
 def append_pipeline(
     *,
+    kind: str = "pipeline",
     repo: str,
     run: str | None,
     change: str | None,
@@ -553,7 +554,7 @@ def append_pipeline(
         return False
     return append(
         {
-            "type": "pipeline",
+            "type": kind if kind in ("pipeline", "release-pipeline") else "pipeline",
             "repo": _cut(repo, _NAME),
             "run": _cut(run, _NAME),
             "change": _cut(change, _NAME),
