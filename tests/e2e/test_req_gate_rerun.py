@@ -7,6 +7,8 @@ its first call only (`<tmp>/once` lives outside the worktree).
 
 from __future__ import annotations
 
+import json
+
 from tests.integration.test_req_gate_rerun import (
     _docs_ticket,
     _git,
@@ -63,3 +65,26 @@ def test_req50_c_history_entry_is_at_most_1500_characters(workspace):
     assert entries
     for e in entries:
         assert len(e.split(": ", 1)[1]) <= 1500
+
+
+def test_merge_gate_collection_failure_report_is_not_rerun_nor_flaky(workspace, tmp_path):
+    report = (
+        '<testsuite><testcase classname="" name="::gw1"><error message="collection failure"/>'
+        "</testcase></testsuite>"
+    )
+    merge = f"printf %s '{report}' > \"$ORCH_GATE_REPORT/r.xml\"; exit 1"
+    ws = workspace()
+    _set_toolkit_keys(
+        ws, f'test_command = {json.dumps(merge)}\ngate_rerun = "touch {tmp_path}/rerun"'
+    )
+    tid = _docs_ticket(ws, "true")
+    ws.orch("run", "--once")
+    ws.approve_and_run(tid)
+    assert not (tmp_path / "rerun").exists()
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] != "closed"
+    st = _state_ticket(ws, tid)
+    assert any("Collection problem" in h for h in st["history"])
+    assert not any(
+        "flaky" in line.lower() for line in ws.orch("status").splitlines() if tid in line
+    )

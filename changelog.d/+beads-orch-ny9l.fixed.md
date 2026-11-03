@@ -1,0 +1,1 @@
+A merge gate that fails at pytest collection (xdist "Different tests were collected", a pytest collection error, a crashed worker, or a JUnit report whose only failures are worker ids or "collection failure") is no longer rerun without `-n`, so it can no longer pass as flaky; the send-back reason names the collection problem.
