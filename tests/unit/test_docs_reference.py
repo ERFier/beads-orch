@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli
+from beads_orch import cli, hooks
 
 ROOT = Path(__file__).resolve().parents[2]
 SPEC = importlib.util.spec_from_file_location(
@@ -75,6 +75,77 @@ def test_req309_cli_reference() -> None:
     )
 
 
+def test_req309_guide_link_of_a_command() -> None:
+    feature = hooks.Feature(
+        name="expedite",
+        since="0.1.0",
+        keys=(),
+        docs="docs/guide/how/dispatch-order.md, docs/reference/cli.md",
+        summary="Dispatch order",
+        commands=("expedite", "unexpedite"),
+    )
+    parser = argparse.ArgumentParser()
+    commands = parser.add_subparsers()
+    expedite = commands.add_parser("expedite")
+    expedite.add_subparsers().add_parser("show")
+    commands.add_parser("unexpedite")
+    output = reference.cli_markdown(parser, features=[feature])
+    for name in feature.commands:
+        section = output.split(f"## {name}\n", 1)[1].split("\n## ", 1)[0]
+        assert "Guide: [Dispatch order](/docs/guide/how/dispatch-order.md)" in section
+    subcommand = output.split("## expedite show\n", 1)[1].split("\n## ", 1)[0]
+    assert "Guide:" not in subcommand
+
+
+@pytest.mark.parametrize("section", ["general", "repos.$repo", "tools.example"])
+def test_req310_guide_column(section: str) -> None:
+    path = re.sub(r"^(repos|tools)\.[^.]+", r"\1.*", section)
+    feature = hooks.Feature(
+        name="expedite",
+        since="0.1.0",
+        keys=(),
+        docs="docs/guide/how/dispatch-order.md",
+        summary="Dispatch order",
+        tunes=(f"{path}.wip_limit",),
+    )
+    output = reference.config_markdown(
+        {"example": f"[{section}]\nwip_limit = 2\n"}, features=[feature]
+    )
+    assert "| Key | Default or example | Comment | Optional | Scopes | Guide |" in output
+    row = next(line for line in output.splitlines() if line.startswith("| wip_limit |"))
+    assert row.endswith("| [Dispatch order](/docs/guide/how/dispatch-order.md) |")
+
+
+def test_req310_key_of_no_feature() -> None:
+    output = reference.config_markdown({"example": "[workspace]\nsystem_repo = 'repo'\n"})
+    row = next(line for line in output.splitlines() if line.startswith("| system_repo |"))
+    assert row.endswith("| workspace | - |")
+
+
+def test_req311_role_prompt() -> None:
+    prompt = (ROOT / "src/beads_orch/prompts/reviewer.md").read_text(encoding="utf-8")
+    feature = hooks.Feature(
+        name="review",
+        since="0.1.0",
+        keys=(),
+        docs="docs/guide/how/review.md",
+        summary="Review",
+        prompts=("reviewer.md",),
+    )
+    output = reference.prompts_markdown({"reviewer.md": prompt}, features=[feature])
+    assert "| File | First line | Guide |" in output
+    assert (
+        f"| reviewer.md | {reference.md_escape(prompt.splitlines()[0])} "
+        "| [Review](/docs/guide/how/review.md) |"
+    ) in output
+
+
+def test_req311_input_fragment() -> None:
+    prompt = (ROOT / "src/beads_orch/prompts/spec-delta.md").read_text(encoding="utf-8")
+    output = reference.prompts_markdown({"spec-delta.md": prompt})
+    assert "| spec-delta.md | input fragment | - |" in output
+
+
 def test_req310_config_reference() -> None:
     sources = templates()
     output = reference.config_markdown(sources)
@@ -85,7 +156,9 @@ def test_req310_config_reference() -> None:
     )
     assert "| Key | Default or example | Comment | Optional | Scopes |" in general
     assert "| system_repo | $repo | this repo is the whole workspace | no | workspace |" in output
-    assert "| - |" not in output  # every bundled template key is in the catalog
+    rows = [line for line in output.splitlines() if line.startswith("| ")][2:]
+    # Every bundled template key is in the catalog, even when it has no guide.
+    assert all(row.split(" | ")[-2] != "-" for row in rows)
     stand_in = reference.config_markdown(
         {"example": '# [secrets]\n# keyring_service = "x"\nactive = "y#z" # comment'}
     )
@@ -121,12 +194,15 @@ def test_req311_prompt_reference() -> None:
     assert len(rows) == len(prompts)
     for name, prompt in prompts.items():
         first = prompt.splitlines()[0] or "input fragment"
-        assert f"| {name} | {reference.md_escape(first)} |" in rows
-    assert (
-        f"| reviewer.md | {reference.md_escape(prompts['reviewer.md'].splitlines()[0])} |" in rows
+        assert any(row.startswith(f"| {name} | {reference.md_escape(first)} |") for row in rows)
+    assert any(
+        row.startswith(
+            f"| reviewer.md | {reference.md_escape(prompts['reviewer.md'].splitlines()[0])} |"
+        )
+        for row in rows
     )
     assert "$TICKET" in output and "$REPO" in output
-    assert "| spec-delta.md | input fragment |" in rows
+    assert "| spec-delta.md | input fragment | - |" in rows
 
 
 def test_write_generated_rewrites_on_change(
@@ -198,7 +274,7 @@ def test_req310_config_stand_in_comment_keeps_five_columns() -> None:
         line for line in output.splitlines() if line.startswith("| a ") or line.startswith("| b ")
     ]
     assert len(rows) == 2
-    assert all(unescaped_pipes(row) == 6 for row in rows)
+    assert all(unescaped_pipes(row) == 7 for row in rows)
     assert "<b>" not in output and "\\<b\\>" in output
 
 
