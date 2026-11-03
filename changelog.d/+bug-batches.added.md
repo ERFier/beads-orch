@@ -1,1 +1,0 @@
-The candidate ranking now also sees open bugs and untriaged backlog tickets. It can batch bugs into one integration branch that merges into the base branch once, attach bugs to a change, and turn design-sized bugs into candidates; `orch backlog` records `--file` and `--affects`.

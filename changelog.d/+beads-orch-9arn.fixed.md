@@ -1,1 +1,0 @@
-The candidate ranking no longer fails with `Argument list too long` on a large backlog: the cap now applies to the whole rendered ranking prompt (120,000 bytes, below the Linux limit of 131,072 bytes for one argument), and the ranking lists what it left out.

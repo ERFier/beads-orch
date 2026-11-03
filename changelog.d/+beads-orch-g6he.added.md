@@ -1,1 +1,0 @@
-An answer can name tickets the blocked ticket must wait for: the answerer's optional `depends_on` result field adds validated blocking dependencies, so a ticket whose answer says "rerun after X merges" no longer reruns and fails before X is merged.
