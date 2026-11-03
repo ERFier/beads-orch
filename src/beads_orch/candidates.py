@@ -34,7 +34,7 @@ from .beads import (
 from .config import C, Config, all_dbs, integration_branches, root_of
 from .flow import one_line, valid_mark
 from .state import save_state
-from .util import change_name_of, log, parse_time, utc_z
+from .util import change_name_of, log, parse_time, replan_of, utc_z
 
 LABEL = "openspec-candidate"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -1025,6 +1025,7 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
 def due(e: dict, cfg: dict, done_keys: list[str], now: datetime) -> tuple[str | None, list[str]]:
     """(trigger text or None, the new done_seen); pure (ADR-0025 Decision 9)."""
     seen = e.get("done_seen")
+    done_keys = [k for k in done_keys if replan_of(k) is None]  # ADR-0105
     new_seen = sorted(done_keys)
     new = [] if seen is None else sorted(set(done_keys) - set(seen))
     if cfg.get("on_change_merged") and new:
