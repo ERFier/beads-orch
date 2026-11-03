@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-19 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0006 (instance lock, state save), ADR-0007 (refusal inside an agent run), ADR-0011 (gate shell, `gate_setup`), ADR-0019 (integration branches, `merge_into`, `movable`), ADR-0021 (dispatch order, WIP limit), ADR-0022 (run journal), ADR-0023 (CLI help and completion registry), ADR-0024 (approval policy, `orch approve`, the throwaway clone of its amendment), ADR-0025 (candidate ranking, autonomy levels 0–2; format) · Amended by ADR-0041 (change ticket before the proposal; proposal and plan below it), ADR-0050 (Decision 6: step 5 merges a moved base into the release branch in the orch-owned release worktree; no fragment is done with nothing to release; a skip of release keeps an existing tag), ADR-0062 (step `follow-up`), ADR-0075 (changes in flight, early runs)
 
+Amended by ADR-0103 (2026-11-03): a second pipeline kind, the release pipeline `[repos.<db>.release]`; Decisions 1, 6, 7 and 9 here now apply per kind (`orch pipeline` controls the change kind, `orch release` the release kind), and `release` in `[repos.<db>.pipeline] steps` is deprecated, not removed.
+
 ## Context
 
 After every change, a human or an interactive session works through the same steps by hand (`openspec/changes/change-pipeline/proposal.md`, "Why"). Between 2026-10-15 and 2026-10-19 this happened eight times for orch itself (0.10.0 to 0.16.0):

@@ -46,7 +46,7 @@ from .config import (
     repo_path,
     root_of,
 )
-from .state import tstate
+from .state import flagged, tstate, write_release_trigger
 from .util import bug_batch_of, git, log
 
 SPEC_LINE = re.compile(r"^Spec:\s*(?:(?P<repo>[\w.-]+):)?(?P<path>[^\s:]+)\s*$", re.MULTILINE)
@@ -488,9 +488,11 @@ def _closed(repo, tid):
     return issue(repo, tid).get("status") == "closed"
 
 
-def _finish(repo, k, rec, why):
+def _finish(s, repo, k, rec, why):
     epic = rec.get("epic")
     if epic and not _closed(repo, epic):
+        if flagged(issue(repo, epic)):
+            write_release_trigger(s, repo, str(epic), None)
         bd_close(repo, epic, why)
     rec["done"] = True
     log(f"{k}: {why}")
@@ -499,13 +501,13 @@ def _finish(repo, k, rec, why):
 def _change_merge(s, repo, k, rec, why):
     """Finish a folder; with an integration branch the epic first goes through the change merge."""
     if not rec.get("integration_branch"):
-        _finish(repo, k, rec, why)
+        _finish(s, repo, k, rec, why)
         return
     state = rec.get("change_merge")
     if state == "pending":
         return  # waits for approval or a human
     if state == "merged":
-        _finish(repo, k, rec, f"Change merged into {base_of(repo)}")
+        _finish(s, repo, k, rec, f"Change merged into {base_of(repo)}")
         return
     epic = rec["epic"]
     rec["change_merge"] = "pending"

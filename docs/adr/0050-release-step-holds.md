@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-27 · Candidates beads-orch-gjf0, beads-orch-hbro · Spec openspec/changes/release-step-holds · Amends ADR-0026 (Decision 6) · Amended by ADR-0052 (steps 3–5 of release run under the claim; the rejected "hold ticket merges into the base while the release runs" is narrowed to steps 3–5) · Builds on ADR-0019 (merge_into, ensure_base)
 
+Amended by ADR-0103 (2026-11-03): the rules here (merge back follows a moved base, an empty release passes, a skipped release keeps its tag) apply to the `release` step of the release pipeline kind as well.
+
 ## Context
 
 - **A ticket merged into the base during the release holds the pipeline at the merge back.** Seen on 2026-10-27 with orch 0.34.0, after change `needs-human-triage`:
