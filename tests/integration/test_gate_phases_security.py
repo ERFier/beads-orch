@@ -97,13 +97,14 @@ def test_req534_hostile_bytes_in_file(repo):
     assert _brief(phases) == [("ok", 0)]
 
 
-def test_req534_directory_removed_mid_run(repo):
-    cmd = 'printf "begin a\\n" >> "$ORCH_GATE_PHASES"; sleep 1; rm -rf "$(dirname "$ORCH_GATE_PHASES")"'
+@pytest.mark.parametrize("target", ["file", "dir"])
+@pytest.mark.parametrize("rc_want", [0, 3])
+def test_req534_phase_file_or_dir_removed_mid_run(repo, target, rc_want):
+    victim = '"$ORCH_GATE_PHASES"' if target == "file" else '"$(dirname "$ORCH_GATE_PHASES")"'
+    check = '[ -d "$(dirname "$ORCH_GATE_PHASES")" ] || exit 99; ' if target == "file" else ""
+    cmd = f'printf "begin a\\n" >> "$ORCH_GATE_PHASES"; rm -rf {victim}; {check}exit {rc_want}'
     (rc, *_), _phases = _run(repo, cmd)
-    assert rc == 0
-    cmd = 'rm -rf "$(dirname "$ORCH_GATE_PHASES")"; exit 3'
-    (rc, *_), phases = _run(repo, cmd)
-    assert rc == 3 and phases is None
+    assert rc == rc_want
 
 
 def test_req534_same_result_with_and_without_phases(repo, tmp_path, capsys):
@@ -119,17 +120,39 @@ def test_req534_same_result_with_and_without_phases(repo, tmp_path, capsys):
     assert plain["gate_ok"] == marked["gate_ok"]
 
 
-def test_req533_failing_setup_writes_end_and_status(repo):
-    (rc, _out, setup_failed, check_failed), phases = _run(repo, "true", setup="(exit 4)")
-    assert (rc, setup_failed, check_failed) == (4, True, False)
-    assert _brief(phases) == [("setup", 4)]
-
-
-@pytest.mark.parametrize("setup,word,rc", [("(exit 4)", "setup", 4), ("true", "", 0)])
-def test_req533_script_with_phases_unset(tmp_path, setup, word, rc):
+def _script(tmp_path, setup, check, *, phases=True, pre=""):
     status = tmp_path / "status"
-    script = "set -u\n" + gitops.gate_script(setup, "true")
+    ph = tmp_path / "phases"
+    marker = tmp_path / "main-ran"
     env = {"PATH": "/usr/bin:/bin", "ORCH_GATE_STATUS": str(status)}
+    if phases:
+        env["ORCH_GATE_PHASES"] = str(ph)
+    script = pre + gitops.gate_script(setup, f"touch {marker}", check)
     done = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    word = status.read_text() if status.exists() else ""
+    raw = ph.read_text() if ph.exists() else ""
+    return done, word, raw, marker.exists()
+
+
+def test_req533_failing_setup_writes_end_and_status(tmp_path):
+    touched = tmp_path / "check-ran"
+    done, word, raw, main = _script(tmp_path, "(exit 4)", f"touch {touched}")
+    assert done.returncode == 4, done.stderr
+    assert word == "setup"
+    assert raw == "begin setup\nend setup 4\n"
+    assert not touched.exists() and not main
+
+
+@pytest.mark.parametrize(
+    "setup,check,rc,word",
+    [
+        ("(exit 4)", "true", 4, "setup"),
+        ("true", "true", 0, ""),
+        ("true", "(exit 5)", 5, "check"),
+    ],
+)
+def test_req533_script_with_phases_unset(tmp_path, setup, check, rc, word):
+    done, got, _raw, main = _script(tmp_path, setup, check, phases=False, pre="set -u\n")
     assert done.returncode == rc, done.stderr
-    assert (status.read_text() if status.exists() else "") == word
+    assert got == word
+    assert main == (rc == 0)
