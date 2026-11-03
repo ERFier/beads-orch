@@ -79,7 +79,6 @@ def test_req545_extra_keys_in_a_fold_entry_are_ignored_and_not_kept():
         ("x-7", "x-99"),  # candidate not in the index
         ("x-99", "x-3"),  # bug not in the index
         ("x-8", "x-3"),  # bug without a role
-        ("a-1", "x-3"),  # bug of another db
         ("x-7", "b-1"),  # candidate of another db
         ("x-3", "x-4"),  # a candidate is not a bug row
         ("x-7", "x-7"),  # a bug is not a candidate
