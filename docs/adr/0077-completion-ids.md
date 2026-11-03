@@ -66,8 +66,9 @@ Rejected:
 Completers are plain functions that need no argcomplete import, so `build_parser()` stays importable without the extra. Arguments with `choices` need no kind; argcomplete offers the choices.
 
 - `path`: `--config`, `plan --file`, `plan --spec`, `metrics --csv`, `decisions import PATH`.
-- `none`: `plan TEXT`, `run --max`, `ids PREFIX`, `ids --count`, `answer ANSWER`, `answer --note`, `logs --run`, `metrics --since`, `metrics --host`, `pause --for`, `pause --until`, `pause --reason`, `candidates accept ITEMS`, `decisions import --only`; the text options of `ask` and `backlog`; `ask --blocks` and `backlog --from`.
+- `none`: `plan TEXT`, `run --max`, `ids PREFIX`, `ids --count`, `answer ANSWER`, `answer --note`, `logs --run`, `metrics --since`, `metrics --host`, `pause --for`, `pause --until`, `pause --reason`, `decisions import --only`; the text options of `ask` and `backlog`; `ask --blocks` and `backlog --from`.
 - Repo kind: every `--repo`, plus `ask --db` and `backlog --db`.
+- Candidate row kind (`candidate-rows`): `candidates accept ITEMS`. It offers the row numbers of the ranking that `orch candidates` shows, from the stored ranking (no ticket is opened and no state is written), each with the row's short action as description, plus `all` when no number is typed yet; numbers already on the line are not offered again. It offers nothing without a stored ranking or at autonomy 0, where `accept` refuses everything.
 - Other value kinds: Decisions 3 and the table of REQ-376 (roles, doctor checks, secret names, providers, paused providers, prompt names, change names, pipeline batches and the current step).
 
 The test `test_req373_every_value_argument_declares_completion` walks the parser like `test_cli_help`. It fails when an action that takes a value has no `choices`, no `completer` and is not in `PATH_ARGUMENTS`, and its message names the subcommand path and the option. It also covers the action `retire` that the parallel change `decisions-retire` adds: whichever change merges second marks its arguments.

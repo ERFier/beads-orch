@@ -704,6 +704,64 @@ def test_req374_candidates_and_decision_records(cws):
     assert tab(cws, f"orch decisions accept --repo {TOOLKIT} ") == [dec]
 
 
+def put_ranking(ws, names=("alpha", "beta")):
+    """A stored ranking with one batch per name, each holding one open candidate."""
+    rows = [
+        {
+            "name": name,
+            "candidates": [make(ws, TOOLKIT, f"cand {name}", "openspec-candidate")],
+            "size": "S",
+            "blocked_by": [],
+            "reason": f"because {name}",
+        }
+        for name in names
+    ]
+    ranking = {
+        "v": 1,
+        "at": "2026-11-03T10:00:00Z",
+        "db": TOOLKIT,
+        "ticket": make(ws, TOOLKIT, "rank", "role:rank"),
+        "batches": rows,
+        "housekeeping": [],
+        "where": {c: TOOLKIT for b in rows for c in b["candidates"]},
+    }
+    (ws.data / "state.json").write_text(json.dumps({"candidates": ranking}))
+
+
+RANK_ROLE = '\n[roles.rank]\nlevel = "system"\nkind = "rank"\ntool = "fake"\nprompt = "ranker.md"\n'
+
+
+def set_autonomy(ws, autonomy):
+    """Enable the [candidates] table with a rank role, as `accept` needs (ADR-0025)."""
+    toml = ws.sys / "orch.toml"
+    toml.write_text(toml.read_text() + RANK_ROLE + f"\n[candidates]\nautonomy = {autonomy}\n")
+
+
+def test_accept_offers_row_numbers_and_all_with_descriptions(cws):
+    put_ranking(cws)
+    set_autonomy(cws, 1)
+    before = (cws.data / "state.json").read_bytes()
+    assert tab(cws, "orch candidates accept ") == ["1", "2", "all"]
+    zsh = {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
+    assert tab(cws, "orch candidates accept ", shell="zsh", env_extra=zsh) == [  # noqa: S604
+        "1:batch alpha",
+        "2:batch beta",
+        "all:every row shown",
+    ]
+    assert tab(cws, "orch candidates accept 1 ") == ["2"]  # typed numbers are not offered again
+    assert tab(cws, "orch candidates accept all ") == []  # all takes no other word
+    assert (cws.data / "state.json").read_bytes() == before  # no state written
+
+
+@pytest.mark.parametrize("ranked", [False, True], ids=["no ranking", "autonomy 0"])
+def test_accept_offers_nothing_without_a_ranking_or_at_autonomy_0(cws, ranked):
+    put_ranking(cws)
+    set_autonomy(cws, 0 if ranked else 1)
+    if not ranked:
+        (cws.data / "state.json").write_text(json.dumps({"candidates": {"v": 1}}))
+    assert tab(cws, "orch candidates accept ") == []
+
+
 def seeded(ws):
     a = make(ws, TOOLKIT, "A", "role:worker")
     c = make(ws, TOOLKIT, "C", "openspec-candidate")
