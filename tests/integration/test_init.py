@@ -382,7 +382,8 @@ def test_bundled_content_no_project_names(tmp_path, monkeypatch):
 
     texts.update(_spec_context_outputs(tmp_path, monkeypatch))
 
-    assert not _denylist_failures(texts), "Project-specific names in shipped content"
+    failures = _denylist_failures(texts)
+    assert not failures, "Project-specific names in shipped content:\n" + "\n".join(failures)
 
 
 # ---------------------------------------------------------------- max_replans comment in template
