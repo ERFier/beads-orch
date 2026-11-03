@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import beads, gitops, kinds
+from beads_orch import beads, config, gitops, kinds
 from beads_orch.agents import Part
 from tests.integration.test_fake_agent import FAKE
 from tests.integration.test_req_change_integration_sync import (  # noqa: F401
@@ -308,6 +308,9 @@ def run(tickets, monkeypatch):
     for name, fn in stubs.items():
         monkeypatch.setattr(kinds, name, fn)
     monkeypatch.setattr(gitops.C, "tools", {}, raising=False)
+    # prompt fitting reads the real config object, which `world` does not load (Decision 7)
+    for key, value in (("tools", {}), ("general", {}), ("repos", {"db": {}})):
+        monkeypatch.setattr(config.C, key, value, raising=False)
     tickets.wt = wt
 
     def go():

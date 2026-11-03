@@ -47,6 +47,7 @@ def repo(tmp_path):
 def cfg(monkeypatch):
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
     monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "tools", {}, raising=False)
     monkeypatch.setattr(C, "repos", {"db": {"gate_rerun": "RERUN"}}, raising=False)
     return C.repos["db"]
 
