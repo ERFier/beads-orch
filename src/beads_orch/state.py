@@ -39,6 +39,7 @@ _DICT_SECTIONS = (
     "release_pipeline",
     "release_requests",
     "release_triggers",
+    "release_requested",
     "approvals",
     "runs",
     "ids",
@@ -713,11 +714,16 @@ def flagged(i: dict) -> bool:
 
 
 def write_release_trigger(s: dict, db: str, source: str, after: str | None) -> bool:
-    """Write the release trigger `<db>:<source>` unless that key exists; True when written."""
+    """Write the release trigger `<db>:<source>` once per source; True when written.
+
+    `release_requested` remembers every source that ever wrote a trigger, so a trigger taken
+    into a pending request or a run is not written again (REQ-515 "at most once")."""
     sec = s.setdefault("release_triggers", {})
+    done = s.setdefault("release_requested", {})
     k = f"{db}:{source}"
-    if k in sec:
+    if k in sec or k in done:
         return False
+    done[k] = {"at": util.utc_z()}
     sec[k] = {"db": db, "source": source, "after": after, "at": util.utc_z()}
     return True
 
