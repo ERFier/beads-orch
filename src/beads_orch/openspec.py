@@ -9,11 +9,14 @@ import re
 from pathlib import Path, PurePosixPath
 from string import Template
 
-from .config import C
+from .config import C, base_of
 
 MARKER = "proposal.md"
 TASK = re.compile(r"^\s*-\s*\[[ xX]\]\s*(?P<id>\d+(?:\.\d+)+)\.?\s+(?P<text>.*)$", re.MULTILINE)
 NAME = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+TOP_KEY = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):")
+MAX_CONFIG_BYTES = 51_200
+GENERATED_KEYS = ("context", "rules")
 
 TEMPLATE_HEADINGS = frozenset({"proposal", "change"})
 
@@ -69,3 +72,78 @@ def prompt_section(ref, folder: Path) -> str:
         LIVING="\n".join(rows) or "- (the change has no delta specs)",
         SCHEMAS_DIR=C.repos[ref.repo].get("schemas_dir") or "(none)",
     )
+
+
+def config_text(db: str) -> str:
+    """The `openspec/config.yaml` text for repo `db`, filled only from orch.toml.
+
+    Values land in the `context: |` block scalar; line breaks become spaces first, so no value
+    can end the block or add a key.
+    """
+    r = C.repos[db]
+    values = {
+        "REPO": db,
+        "ADR_DIR": r.get("adr_dir") or "docs/adr",
+        "SECURITY_DIR": r.get("security_dir") or "docs/security",
+        "SCHEMAS_DIR": r.get("schemas_dir") or "(the repo's schema folder)",
+        "GATE": r.get("test_command") or "(the repo's gate)",
+        "BASE": base_of(db),
+        "SYSTEM_REPO": C.system,
+    }
+    flat = {k: re.sub(r"\r\n|\r|\n", " ", str(v)) for k, v in values.items()}
+    return Template(C.prompt_text("openspec-config.yaml")).safe_substitute(**flat)
+
+
+def top_level_blocks(text: str) -> list[tuple[str | None, str]]:
+    """Split YAML text into (key, block) pairs; a top-level key is a column-0 `key:` line.
+
+    Lines before the first key come first with key None. The blocks concatenate to `text`.
+    """
+    blocks: list[tuple[str | None, list[str]]] = []
+    for line in text.splitlines(keepends=True):
+        m = TOP_KEY.match(line)
+        if m:
+            blocks.append((m.group(1), [line]))
+        elif blocks:
+            blocks[-1][1].append(line)
+        else:
+            blocks.append((None, [line]))
+    return [(k, "".join(ls)) for k, ls in blocks]
+
+
+def has_context(text: str) -> bool:
+    return any(k == "context" for k, _ in top_level_blocks(text))
+
+
+def _ensure_newline(text: str) -> str:
+    return text if not text or text.endswith("\n") else text + "\n"
+
+
+def merge_config(old: str | None, new: str, force: bool) -> str:
+    """Merge the generated `context` and `rules` blocks of `new` into `old` (ADR-0091)."""
+    if old is None:
+        result = new
+    else:
+        old_blocks = top_level_blocks(old)
+        if not force:
+            for key in GENERATED_KEYS:
+                if any(k == key for k, _ in old_blocks):
+                    raise ValueError(
+                        f"openspec/config.yaml already has a {key!r} block; use --force to replace"
+                    )
+        kept = [b for k, b in old_blocks if k not in GENERATED_KEYS]
+        new_blocks = top_level_blocks(new)
+        parts = _ensure_newline("".join(kept))
+        if not any(k == "schema" for k, _ in old_blocks):
+            parts_new = [b for k, b in new_blocks if k == "schema"]
+            parts = "".join(parts_new) + parts
+        adds = [b for k, b in new_blocks if k in GENERATED_KEYS]
+        result = parts
+        for b in adds:
+            result = _ensure_newline(result) + _ensure_newline(b)
+    size = len(result.encode("utf-8"))
+    if size > MAX_CONFIG_BYTES:
+        raise ValueError(
+            f"openspec/config.yaml would be {size} bytes, over the limit of {MAX_CONFIG_BYTES}"
+        )
+    return result
