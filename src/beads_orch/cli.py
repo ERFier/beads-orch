@@ -4030,7 +4030,6 @@ def _cache_write(kind: str, ids: dict[str, str], repo: str | None = None) -> Non
     if not C.data.is_dir():
         return
     name = f"completion-{kind}.json"
-    tmp = C.data / f"{name}.{os.getpid()}.tmp"
     body = {
         "v": 1,
         "config": str(C.path),
@@ -4040,10 +4039,7 @@ def _cache_write(kind: str, ids: dict[str, str], repo: str | None = None) -> Non
         "titles": {i: ids[i] for i in list(ids)[:COMPLETE_CACHE_MAX_IDS] if ids[i]},
     }
     try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(body))
-        os.replace(tmp, C.data / name)
+        util.atomic_write(C.data / name, json.dumps(body), mode=0o600)
     except OSError:
         pass
 

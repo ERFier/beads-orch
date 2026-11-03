@@ -122,7 +122,7 @@ def test_req442_empty_table_header_at_a_locked_leaf_fails_the_load(tmp_path: Pat
 
 
 def test_req440_missing_appdata_is_a_layer_error(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setattr("beads_orch.layers.sys.platform", "win32")
+    monkeypatch.setattr("beads_orch.schedule.sys.platform", "win32")
     with pytest.raises(LayerError, match="APPDATA"):
         load_layers(_orch(tmp_path), {})
 

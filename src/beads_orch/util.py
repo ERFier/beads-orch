@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import threading
 import time
 import unicodedata
@@ -531,6 +532,38 @@ def _decode(b: bytes | str | None) -> str:
 
 
 # `scrub=` stays on the `def sh(` line: tests/test_req_agent_env.py finds scrub= call sites by text.
+def atomic_write(path: Path, data: str | bytes, *, mode: int | None = None) -> None:
+    """Write `path` atomically: a temp file in its directory, fsync, then `os.replace`.
+
+    A reader never sees a partial file; on any error the temp file is removed and the error
+    raised. The parent directory is not created. `mode` sets the permissions (else 0o600).
+    """
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    if os.name != "nt":
+        try:
+            dfd = os.open(path.parent, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(dfd)
+        except OSError:
+            pass
+        finally:
+            os.close(dfd)
+
+
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
        run_id=None, label="", unset=(), nice=None, binary=False):
 # fmt: on
