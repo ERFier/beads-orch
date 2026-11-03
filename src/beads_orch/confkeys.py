@@ -88,6 +88,12 @@ KEYS: tuple[Key, ...] = (
         since="0.1.0",
     ),
     Key(
+        "workspace.skills_dir",
+        "policy",
+        help="Directory of workspace skill overrides.",
+        since="0.47.0",
+    ),
+    Key(
         "plugins.modules",
         "policy",
         default=[],
