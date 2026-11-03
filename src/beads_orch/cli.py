@@ -2233,7 +2233,10 @@ def _candidates_show(a) -> int:
     with contextlib.redirect_stdout(sys.stderr) if a.json else contextlib.nullcontext():
         for line in lines:
             log(line)  # on stderr with --json, so stdout stays one JSON document
-    if lines:
+    if e["ticket"] is not None and candidates.settle_closed(s):
+        save_state(s)  # housekeeping closes that are already done are not asked of the operator
+        e = candidates.entry(s)
+    elif lines:
         e = candidates.entry(s)
     marks = candidates._expedited(s)
     rs = candidates.rows(e, marks)
