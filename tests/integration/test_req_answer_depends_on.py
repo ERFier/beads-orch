@@ -1,0 +1,205 @@
+"""An answer can name tickets the blocked ticket waits for (ADR-0096, beads-orch-g6he)."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+
+import pytest
+
+from beads_orch import kinds, specs
+from beads_orch.config import C
+
+DB = "csaf-toolkit"
+
+
+def _create(ws, title, *args):
+    return ws.bd(DB, "create", title, "-t", "task", *args)["id"]
+
+
+@pytest.fixture
+def env(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    monkeypatch.chdir(ws.sys)
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    logs: list[str] = []
+    monkeypatch.setattr(kinds, "log", logs.append)
+    monkeypatch.setattr(specs, "log", logs.append)
+    ws.bdlog, ws.logs = log, logs
+    return ws
+
+
+def dep_adds(ws):
+    if not ws.bdlog.exists():
+        return []
+    rows = [json.loads(x)["argv"] for x in ws.bdlog.read_text().splitlines()]
+    return [r for r in rows if r[:2] == ["dep", "add"]]
+
+
+def answer(ws, tid, res, db=DB):
+    s = {"index": {}, "tickets": {}}
+    q = {"id": "q-1", "db": db, "blocks": tid}
+    kinds._answer_depends_on(q, res, s)
+    return s["tickets"].get(f"{db}:{tid}", {}).get("history", [])
+
+
+@pytest.fixture
+def run_answer(env, monkeypatch):
+    """Run process_answer / _answer_stop in process with a stubbed agent result."""
+    q_saved: list[dict] = []
+    recorded: list[str] = []
+    labels: list[tuple] = []
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "t")
+    monkeypatch.setattr(kinds, "claimed", lambda *a, **k: True)
+    monkeypatch.setattr(kinds, "snapshot_lease", lambda *a, **k: contextlib.nullcontext(None))
+    monkeypatch.setattr(kinds, "result_path", lambda snap: "r")
+    monkeypatch.setattr(kinds, "render", lambda *a, **k: "")
+    monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
+    monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "needs_human", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "q_save", q_saved.append)
+    monkeypatch.setattr(kinds, "label_add", lambda *a: labels.append(("add", *a)))
+    monkeypatch.setattr(kinds, "label_rm", lambda *a: labels.append(("rm", *a)))
+    monkeypatch.setattr(
+        kinds, "record_answer", lambda q, a, by, note=None, general=False: recorded.append(a)
+    )
+
+    def run(tid, res, db=DB, stop=None):
+        q = {"id": "q-1", "db": db, "blocks": tid, "question": "?"}
+        if stop:
+            q["stop"] = stop
+        monkeypatch.setattr(kinds, "q_by_ticket", lambda d, t: q)
+        monkeypatch.setattr(kinds, "run_agent", lambda *a, **k: (True, res, {}))
+        s = {"index": {}, "tickets": {}, "reviews": {}}
+        kinds.process_answer(db, {"id": "ans-1"}, "answerer", {"kind": "answer"}, s)
+        return s, q, recorded, labels
+
+    return run
+
+
+def test_accepted_id_of_the_same_epic_adds_a_blocks_dependency(env):
+    ws = env
+    epic = _create(ws, "Epic")
+    tid = _create(ws, "Work", "--parent", epic)
+    other = _create(ws, "Other", "--parent", epic)
+    history = answer(ws, tid, {"depends_on": [other]})
+    assert history == [f"Answer q-1: waits for {other}"]
+    assert ws.issues(DB)[tid]["deps"] == [other]
+    assert f"{tid}: waits for {other} (depends_on of answer q-1)" in ws.logs
+
+
+def test_rejected_ids_add_nothing(env):
+    ws = env
+    elsewhere = _create(ws, "Elsewhere", "-l", "change:y")
+    closed = _create(ws, "Closed", "-l", "change:x")
+    ws.bd(DB, "close", closed)
+    root = _create(ws, "Root")
+    tid = _create(ws, "Work", "-l", "change:x", "--parent", root)
+    child = _create(ws, "Child", "--parent", tid)
+    cyc = _create(ws, "Cycle", "-l", "change:x")
+    ws.bd(DB, "dep", "add", cyc, tid)
+    ws.bdlog.unlink(missing_ok=True)
+    ids = [elsewhere, closed, tid, child, root, "nope-1", cyc]
+    assert answer(ws, tid, {"depends_on": ids}) == []
+    reasons = [
+        "not in the ticket's change or epic",
+        "closed",
+        "the ticket itself",
+        "a descendant",
+        "an ancestor",
+        "show failed",
+        "would close a dependency cycle",
+    ]
+    for x, why in zip(ids, reasons, strict=True):
+        assert f"{tid}: depends_on {x!r} rejected: {why}" in ws.logs
+    assert dep_adds(ws) == []
+
+
+@pytest.mark.parametrize("value", ["x", 7, {"id": "x"}, None])
+def test_a_value_that_is_not_a_list_is_ignored(env, value):
+    ws = env
+    tid = _create(ws, "Work", "-l", "change:x")
+    assert answer(ws, tid, {"depends_on": value}) == []
+    assert f"{tid}: depends_on ignored: not a list" in ws.logs
+    assert dep_adds(ws) == []
+
+
+def test_more_than_20_ids_are_rejected(env):
+    ws = env
+    tid = _create(ws, "Work", "-l", "change:x")
+    ids = [f"nope-{n}" for n in range(25)]
+    answer(ws, tid, {"depends_on": ids})
+    assert sum("more than 20 ids" in x for x in ws.logs) == 5
+    assert dep_adds(ws) == []
+
+
+def test_a_repeated_answer_run_adds_no_second_dependency(env):
+    ws = env
+    tid = _create(ws, "Work", "-l", "change:x")
+    other = _create(ws, "Other", "-l", "change:x")
+    answer(ws, tid, {"depends_on": [other]})
+    assert answer(ws, tid, {"depends_on": [other]})
+    assert ws.issues(DB)[tid]["deps"] == [other]
+    assert len(dep_adds(ws)) == 1
+    assert not any("rejected" in x for x in ws.logs)
+
+
+def test_the_limit_stop_path_applies_the_field(env, monkeypatch):
+    ws = env
+    tid = _create(ws, "Work", "-l", "change:x")
+    other = _create(ws, "Other", "-l", "change:x")
+    monkeypatch.setattr(kinds, "record_answer", lambda *a, **k: None)
+    s = {"index": {}, "tickets": {}}
+    q = {"id": "q-1", "db": DB, "blocks": tid, "stop": "attempts"}
+    kinds._answer_stop(q, {"option": "A", "answer": "rerun", "depends_on": [other]}, s)
+    assert ws.issues(DB)[tid]["deps"] == [other]
+    assert s["tickets"][f"{DB}:{tid}"]["attempts"] == 0
+
+
+def test_process_answer_makes_the_ticket_wait_until_the_blocker_closes(env, run_answer):
+    ws = env
+    blocker = _create(ws, "Blocker", "-l", "change:x")
+    tid = _create(ws, "Work", "-l", "change:x")
+    assert tid in {i["id"] for i in ws.bd(DB, "ready")}
+    s, _q, _rec, _lb = run_answer(
+        tid, {"status": "done", "answer": "rerun", "depends_on": [blocker]}
+    )
+    assert ws.issues(DB)[tid]["deps"] == [blocker]
+    assert s["tickets"][f"{DB}:{tid}"]["history"] == [f"Answer q-1: waits for {blocker}"]
+    assert tid not in {i["id"] for i in ws.bd(DB, "ready")}
+    ws.bd(DB, "close", blocker)
+    assert tid in {i["id"] for i in ws.bd(DB, "ready")}
+
+
+@pytest.mark.parametrize("stop", [None, "attempts"])
+def test_escalate_ignores_depends_on(env, run_answer, stop):
+    ws = env
+    tid = _create(ws, "Work", "-l", "change:x")
+    other = _create(ws, "Other", "-l", "change:x")
+    ws.bdlog.unlink(missing_ok=True)
+    res = {"status": "done", "escalate": True, "reason": "human", "depends_on": [other]}
+    s, _q, recorded, labels = run_answer(tid, res, stop=stop)
+    assert dep_adds(ws) == []
+    assert ws.issues(DB)[tid]["deps"] == []
+    assert s["tickets"].get(f"{DB}:{tid}", {}).get("history", []) == []
+    if stop:
+        assert recorded == ["escalated to the human: human"]
+    else:
+        assert ("add", DB, "ans-1", "answer:human") in labels
+        assert recorded == []
+
+
+def test_an_existing_ticket_of_another_database_is_rejected(env):
+    ws = env
+    tid = _create(ws, "Work", "-l", "change:x")
+    foreign = ws.bd("csaf-pipeline", "create", "Foreign", "-t", "task", "-l", "change:x")["id"]
+    ws.bdlog.unlink(missing_ok=True)
+    assert answer(ws, tid, {"depends_on": [foreign]}) == []
+    assert dep_adds(ws) == []
+    assert ws.issues(DB)[tid]["deps"] == []
+    assert ws.issues("csaf-pipeline")[foreign]["deps"] == []

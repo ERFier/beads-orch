@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 import beads_orch
 
-from . import approval, containers, hooks, journal, pool, progress, strategies
+from . import agent_env, approval, containers, hooks, journal, pool, progress, strategies
 from .beads import (
     GATE_KEY,
     HOLD_LABELS,
@@ -64,7 +64,7 @@ from .gitops import (
     test_line,
 )
 from .state import decisions_text, memories_text, q_all, q_open_for
-from .util import direct_url_editable, git, log, program_path, run_temp, sh, temp_env
+from .util import TERM_ENV, direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
 GIT_CHECK_TIMEOUT_S = 30
 
@@ -639,6 +639,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
             "ORCH_RUN_ID": run_id,
             "ORCH_RESULT_FILE": str(rf),
         }
+        | TERM_ENV
     )
     exc = None
     leftovers = []
@@ -674,11 +675,10 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
                     timeout=C.general.get("timeout_s", 3600),
                     extra_env=env,
                     group=True,
-                    scrub=C.data / "bin",
+                    **agent_env.agent_env(C.data),
                     run_id=run_id,
                     label=tid,
                     nice=schedule.current().nice,
-                    unset=("BEADS_ACTOR",),  # the agent never acts as orch or the operator
                 )
         logf.write_text(r.stdout + "\n--- stderr ---\n" + r.stderr, encoding="utf-8")
         ok = r.returncode == 0

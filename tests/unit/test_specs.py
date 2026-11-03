@@ -464,6 +464,29 @@ def test_open_plan_naming_a_closed_ticket_is_cleared_and_the_change_proceeds(mon
     assert calls == [("close", ("db", "e", "Change archived; living specs updated"))]
 
 
+def test_unrecorded_closed_archive_child_is_adopted_and_no_ticket_is_created(monkeypatch):
+    def no_create(*a, **k):
+        raise AssertionError("created a second archive ticket")
+
+    monkeypatch.setattr(specs, "bd_create", no_create)
+    monkeypatch.setattr(
+        specs,
+        "all_issues",
+        lambda repo: [
+            {"id": "e.1", "title": "Other", "labels": ["role:worker"], "status": "closed"},
+            {
+                "id": "e.14",
+                "title": "Archive OpenSpec change x",
+                "labels": ["role:spec-archive"],
+                "status": "closed",
+            },
+        ],
+    )
+    rec, _, calls = _finishing(monkeypatch, {"archive_ticket": None})
+    assert rec["archive_ticket"] == "e.14" and rec["done"] is True
+    assert calls == [("close", ("db", "e", "Change archived; living specs updated"))]
+
+
 def test_open_plan_naming_an_open_ticket_still_blocks(monkeypatch):
     monkeypatch.setattr(specs, "_closed", lambda repo, tid: False)
     s = {"specs": {"db:p": {"tickets": ["t"], "open_plan": "p3"}}}
@@ -642,3 +665,137 @@ def test_req245_a_outside_tree_makes_no_bd_call(monkeypatch):
     monkeypatch.setattr(specs, "issue", fail)
     acc = dict.fromkeys(["x-c", "x-c.1", "x-e"], {})
     assert specs.outside_tree(acc, "x-c") == ["x-e"]
+
+
+def test_bug_batch_branch_names(monkeypatch):
+    from beads_orch import gitops
+    from beads_orch.config import C
+
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    assert gitops.integration_branch("db:bug-batch/gate-bugs") == "fix/bugs-gate-bugs"
+    assert gitops.integration_branch("db:openspec/changes/x") == "feature/x"
+    monkeypatch.setattr(C, "general", {"branch_prefixes": {"fix": "bugfix"}}, raising=False)
+    assert gitops.integration_branch("db:bug-batch/gate-bugs") == "bugfix/bugs-gate-bugs"
+    assert gitops.integration_branch("db:openspec/changes/x") == "feature/x"
+
+
+def test_finished_bugs_record_merges_once_without_an_archive_ticket(monkeypatch):
+    def no_create(*a, **k):
+        raise AssertionError("created an archive ticket")
+
+    monkeypatch.setattr(specs, "bd_create", no_create)
+    rec, s, calls = _finishing(
+        monkeypatch,
+        {
+            "format": "bugs",
+            "integration": True,
+            "integration_branch": "fix/bugs-x",
+            "archive_ticket": None,
+        },
+    )
+    assert rec["change_merge"] == "pending" and "done" not in rec
+    assert calls == [("merge", "e")]
+    assert s["tickets"]["db:e"]["branch"] == "fix/bugs-x"
+
+
+def test_bug_batch_never_opens_a_folder(monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("opened a folder")
+
+    monkeypatch.setattr(specs, "tasks_of", boom)
+    monkeypatch.setattr(specs, "format_of_folder", boom)
+    monkeypatch.setattr(specs, "git", boom)
+    ref = specs.Ref("db", "bug-batch/x")
+    s = {"specs": {}}
+    assert specs.format_on_base(ref) is None
+    assert specs.delta(ref, {"format": "bugs"}) == ([], [], [])
+    assert specs.prompt_section(ref, s, "db") == ""
+    specs.record_plan(s, ref, "db", "p1", {})
+    assert s["specs"] == {}
+
+
+# ------------------------------------------------ bug-batch edge cases (REQ-505 to REQ-507)
+
+
+def _bugs_rec(**extra):
+    return {
+        "format": "bugs",
+        "integration": True,
+        "integration_branch": "fix/bugs-x",
+        "tickets": {"a": [], "b": []},
+        "epic": "e",
+        **extra,
+    }
+
+
+def test_req506_held_member_keeps_the_bug_batch_from_merging(monkeypatch):
+    from beads_orch import gitops
+
+    merged = []
+    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid == "a")  # b is held (needs-human)
+    monkeypatch.setattr(specs, "_late_children", lambda *a: [])
+    monkeypatch.setattr(specs, "log", lambda m: None)
+    monkeypatch.setattr(
+        specs.gitops, "merge_or_hold", lambda repo, i, s: merged.append(i["id"]), raising=True
+    )
+    rec = _bugs_rec()
+    s = {"specs": {"db:bug-batch/x": rec}, "tickets": {}}
+    specs.sync_specs(s)
+    assert merged == [] and "change_merge" not in rec and "done" not in rec
+    assert "e" not in s["tickets"] and "db:e" not in s["tickets"]
+    # the closed member merged into the integration branch only, never into the base branch
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    for tid in ("a", "b"):
+        assert gitops.ticket_base("db", {"id": tid}, s) == "fix/bugs-x"
+
+
+def test_req506_late_child_below_the_bug_batch_epic_waits_and_is_logged(monkeypatch):
+    logs, merged = [], []
+    monkeypatch.setattr(specs, "_closed", lambda repo, tid: True)
+    monkeypatch.setattr(specs, "open_issues", lambda repo: [{"id": "e.9"}])
+    monkeypatch.setattr(specs, "open_descendants", lambda epic, rows: ["e.9"])
+    monkeypatch.setattr(specs, "log", logs.append)
+    monkeypatch.setattr(specs.gitops, "merge_or_hold", lambda *a: merged.append(a))
+    rec = _bugs_rec()
+    s = {"specs": {"db:bug-batch/x": rec}, "tickets": {}}
+    specs.sync_specs(s)
+    specs.sync_specs(s)
+    assert merged == [] and "change_merge" not in rec and "done" not in rec
+    assert rec["waiting_for"] == ["e.9"]
+    assert logs == ["db:bug-batch/x: waiting for open tickets below e: e.9"]
+
+
+_BAD_TICKETS = [{}, {"tickets": 7}, {"tickets": "a"}, {"tickets": None}, {"tickets": ["a"]}]
+
+
+def _malformed(bad, with_epic):
+    rec = {"format": "bugs", "integration": True, **bad}
+    if with_epic:
+        rec["epic"] = "e"
+    return rec, {"specs": {"db:bug-batch/x": rec}, "tickets": {}}
+
+
+@pytest.mark.parametrize("bad", _BAD_TICKETS, ids=repr)
+@pytest.mark.parametrize("with_epic", [True, False])
+def test_req505_malformed_bug_batch_record_does_not_stop_sync_specs(monkeypatch, bad, with_epic):
+    monkeypatch.setattr(specs, "_closed", lambda repo, tid: False)
+    monkeypatch.setattr(specs, "_late_children", lambda *a: [])
+    monkeypatch.setattr(specs, "log", lambda m: None)
+    rec, s = _malformed(bad, with_epic)
+    specs.sync_specs(s)
+    assert "done" not in rec and "change_merge" not in rec
+
+
+@pytest.mark.parametrize("bad", _BAD_TICKETS, ids=repr)
+@pytest.mark.parametrize("with_epic", [True, False])
+def test_req505_malformed_bug_batch_record_does_not_stop_the_branch_lookup(
+    monkeypatch, bad, with_epic
+):
+    from beads_orch import gitops
+    from beads_orch.config import C
+
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    _, s = _malformed(bad, with_epic)
+    gitops.ticket_base("db", {"id": "a"}, s)
+    gitops.held_change("db", "a", s)

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import config, gitops, hooks, pipeline
+from beads_orch import beads, config, gitops, hooks, pipeline
 from beads_orch.config import C, ConfigError
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -36,6 +36,8 @@ def env(monkeypatch):
         out.created.append((db, title, desc, lbls, prio, parent, itype))
         return f"h-{len(out.created)}"
 
+    for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
+        monkeypatch.setattr(beads, lookup, lambda db: [])
     monkeypatch.setattr(pipeline, "bd_create", bd_create)
     monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, why: out.closed.append((tid, why)))
     monkeypatch.setattr(
@@ -1045,6 +1047,7 @@ def test_human_step_creates_one_task_and_waits_until_it_is_closed(env):
     assert desc == (
         "orch's change pipeline of sys waits for this task (step human:check, change chg).\n\n"
         "Look at it?[31m\n\nClose this ticket when done."
+        "\n\norch-key: human:r1:0:human:check"
     )
     e = s["pipeline"]["sys"]
     assert e["state"] == "waiting" and e["ticket"] == "h-1"
@@ -1061,7 +1064,7 @@ def test_human_step_without_text_and_with_failures(env, monkeypatch):
     tick(s)
     assert env.created[0][2] == (
         "orch's change pipeline of sys waits for this task (step human:check, change chg).\n\n"
-        "Close this ticket when done."
+        "Close this ticket when done.\n\norch-key: human:r1:0:human:check"
     )
 
     def down(*a):
@@ -1358,3 +1361,15 @@ def test_req293_close_candidates_keeps_pin_order_and_resume_is_idempotent(env):
     tick(s)
     assert s["candidates"]["pins"] == ["x-1", "x-3"]
     assert not [m for m in env.logs if "used up" in m or "-h" in m or "rm" in m]
+
+
+def test_cheap_only_tick_stops_before_a_long_step_after_a_skip(env):
+    """beads-orch-r32a: a slot-free tick that applied a skip never runs the next long step."""
+    ran = []
+    register("human:", done)
+    register("command:", lambda ctx: ran.append(ctx.step) or pipeline.Outcome("done"))
+    s = running(steps=["human:x", "command:y"])
+    s["pipeline_requests"] = {rkey(n=1): req("skip", step="human:x")}
+    pipeline.tick_repo(s, "sys", NOW, started_at=NOW, halt=lambda: None, cheap_only=True)
+    assert ran == [] and s["pipeline"]["sys"]["index"] == 1
+    assert s["pipeline_requests"] == {}

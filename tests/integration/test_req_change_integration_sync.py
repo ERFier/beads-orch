@@ -293,7 +293,7 @@ def assert_confined(w):
         if args[:2] == ("worktree", "remove"):
             assert args[2] == "--force"
             assert Path(args[3]).resolve().is_relative_to(root)
-        if args[0] == "merge":
+        if "merge" in args:
             assert cwd.resolve().is_relative_to(root)
             assert cwd.resolve() != w.repo.resolve()
         assert not {"push", "reset", "checkout"} & set(args)
@@ -312,9 +312,9 @@ def test_req101_sync_integration_calls_are_confined(world):
 
 
 def test_req101_member_merge_calls_are_confined(world):
-    assert gitops.merge_into("db", "feature/m", "feature/x")[0] is True
+    assert gitops.merge_into("db", "feature/m", "feature/x", allowed=lambda _b: True)[0] is True
     assert_only_feature_x_moved(world)
-    assert not world.rec.named("merge")
+    assert not [a for a, _ in world.rec.calls if "merge" in a]
     assert_confined(world)
 
 
@@ -553,3 +553,20 @@ def test_req105_unit_member_merge_syncs_the_base_before_its_gate(world, monkeypa
         ).returncode
         == 0
     )
+
+
+def test_req105_unit_base_merge_runs_no_repo_hook_and_no_rerere(world):
+    advance_base(world)
+    marker = world.repo / "hook-ran"
+    hook = world.repo / ".git" / "hooks" / "post-merge"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    hook.chmod(0o755)
+    g(world.repo, "checkout", "-q", "feature/x")
+    commit(world.repo, "a.py", "feature\n")
+    g(world.repo, "checkout", "-q", "human")
+    assert gitops.sync_integration("db", "db:openspec/changes/x", world.record)[0] == "merged"
+    merges = [a for a, _ in world.rec.calls if "merge" in a]
+    assert merges
+    for args in merges:
+        assert args[:4] == ("-c", "core.hooksPath=/dev/null", "-c", "rerere.enabled=false")
+    assert not marker.exists()

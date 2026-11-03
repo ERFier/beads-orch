@@ -454,7 +454,7 @@ Data classes: everything is TLP:CLEAR. The detail is a vendor status message, th
 
 ### Data flow of tool selection and switching
 
-At start and on every reload, `Config.load` (P8) checks the role lists and the tool keys (D7, F100). Preflight (P26) resolves the program of every listed tool before the loop starts (F101). At every pass, the loop's pause gate (P23) passes the active providers (D4, F102) to the tool selection (P25, `choose_tool`). P25 decides whether a ready ticket waits. For a dispatched ticket the processor calls `pick_tool`, which also reads the ticket's own `st["session"]["tool"]` (F103) and returns a listed tool name or `None` (F104). With `None` the ticket goes back to `open` without an attempt. With a name that differs from the last tool, the processor logs the switch and calls `run_agent` (P1). P1 asks that tool's strategy (P20, now with `codex`) for argv and environment (F105) and starts the agent (E1, F106). For codex the argv is the configured command with `{prompt}` filled in, with no session flag. Codex writes its own session (D16, F107). A human's interactive codex session may write to the same store (E6, F108). orch never sends anything from D16 back into a run (F109, refused). Codex output reaches the classifier as in ADR-0015 (F110), but the codex strategy returns `None` for every output. After the run, P1 returns `meta["tool"]` (F111). `note_run` stores `{"tool", "id"}` in D4, and the trailer of the commit in the worktree (D8) comes from the same name (F112). The start line and `orch status` show family and model to the operator (E2, F113). A `quota` or `network` run pauses its provider (P22 → D4, F93). The next pass then picks the next listed tool (F102 → F104).
+At start and on every reload, `Config.load` (P8) checks the role lists and the tool keys (D7, F100). Preflight (P26) resolves the program of every listed tool before the loop starts (F101). At every pass, the loop's pause gate (P23) passes the active providers (D4, F102) to the tool selection (P25, `choose_tool`). P25 decides whether a ready ticket waits. For a dispatched ticket the processor calls `pick_tool`, which also reads the ticket's own `st["session"]["tool"]` (F103) and returns a listed tool name or `None` (F104). With `None` the ticket goes back to `open` without an attempt. With a name that differs from the last tool, the processor logs the switch and calls `run_agent` (P1). P1 asks that tool's strategy (P20, now with `codex`) for argv and environment (F105) and starts the agent (E1, F106). For codex the argv is the configured command with `{prompt}` filled in, with no session flag. Codex writes its own session (D16, F107). A human's interactive codex session may write to the same store (E6, F108). orch never sends anything from D16 back into a run (F109, refused). Codex output reaches the classifier as in ADR-0015 (F110), but the codex strategy returns `quota` only for its one observed out-of-credits literal and `None` for every other output (ADR-0100). After the run, P1 returns `meta["tool"]` (F111). `note_run` stores `{"tool", "id"}` in D4, and the trailer of the commit in the worktree (D8) comes from the same name (F112). The start line and `orch status` show family and model to the operator (E2, F113). A `quota` or `network` run pauses its provider (P22 → D4, F93). The next pass then picks the next listed tool (F102 → F104).
 
 ```mermaid
 flowchart LR
@@ -491,7 +491,7 @@ flowchart LR
   E1 -->|"F107 codex session written by codex"| D16
   E6 -->|"F108 interactive sessions"| D16
   D16 -. "F109 never resumed by orch (no resume, no --last, no parsed id)" .-> P1
-  E1 -->|"F110 stdout incl. 'session id: …' · untrusted · codex.classify -> None"| P20
+  E1 -->|"F110 stdout incl. 'session id: …' · untrusted · codex.classify -> quota for one literal, else None"| P20
   P1 -->|"F111 meta.tool = the name orch chose -> note_run"| D4
   P1 -->|"F112 trailer from meta.tool"| D8
   P1 -->|"F113 start line [family/model] · orch status Tools block"| E2
@@ -500,7 +500,7 @@ flowchart LR
 
 Trust-boundary crossings that matter:
 
-- **F110 (agent output → nothing).** Codex output crosses into P20 and is dropped: no pattern, no id (REQ-90). Generic rules (REQ-6) still apply.
+- **F110 (agent output → quota or nothing).** Codex output crosses into P20. Only the sole line of stdout or stderr equal to the observed out-of-credits literal becomes `quota` (ADR-0100); everything else is dropped: no other pattern, no id (REQ-90). Generic rules (REQ-6) still apply.
 - **F83 → F93 → F102 → F104 (agent output → tool choice).** The only agent lever on the tool choice is the existing forged pause (AS1). With a list, it no longer makes the ticket wait but moves it to the next listed provider (R-49).
 - **F103 (agent-influenceable state → tool choice).** Only a name that is in the role's list can be returned (REQ-85).
 - **F107/F108/F109 (shared session store ↔ run).** orch never reads D16 and never asks codex to resume, so neither a human's session nor another ticket's crosses into a run through orch (REQ-90, REQ-91). An agent's own shell can still read D16 (R-48).
@@ -1042,7 +1042,7 @@ flowchart LR
   D4 -->|"F266 done spec keys, at, requested_at, done_seen"| P68
   P68 -->|"F267 trigger text"| P67
   P75 -->|"F267 requested"| P67
-  P67 <-->|"F268 bd show open ticket status; bd create title fixed, labels role:rank only, P3 chore · CLEAR"| D2
+  P67 <-->|"F268 bd show open ticket status; bd create title fixed, labels role:rank only, P0 chore · CLEAR"| D2
   P67 -->|"F269 open, requested_at"| D4
   D2 -->|"F270 role:rank ticket dispatched (stage new, WIP limit)"| P70
   P70 -->|"F271 superseded close; in_progress; needs-human fixed reason; close Ranked n, m"| D2
@@ -1094,7 +1094,7 @@ The operator (E2) edits `orch.toml` (D7). Config load and reload (P76) validate 
 
 `restart-self` (P81) saves the advanced entry (F297), releases the lock (D38, F315) and re-executes orch from the installed package (D5, F316).
 
-What F316 executes is whatever D5 holds after P79, including any write to D5 that landed while the command step ran: the step's after-fingerprint (F308) cannot tell the operator command's install from an agent's (E1 → D5, R-8). Assessment beads-orch-n854 (R-200): no agent run may overlap a `command:` step (REQ-154 (i)), so every other write to D5 is caught by an agent run's own REQ-19 check, and the excuse of beads-orch-f2z3 (`pipeline.own_install_overlaps`, in-process state of P79 read by the ticket job, no new flow) does not hide such a write. The same holds for an agent's earlier write to D5 that survives the step's install and so is part of F308's after-fingerprint (assessment beads-orch-8s4d, R-200). No new element, flow or trust boundary.
+What F316 executes is whatever D5 holds after P79, including any write to D5 that landed while the command step ran: the step's after-fingerprint (F308) cannot tell the operator command's install from an agent's (E1 → D5, R-8). Assessment beads-orch-n854 (R-200): no agent run may overlap a `command:` step (REQ-154 (i)), so every other write to D5 is caught by an agent run's own REQ-19 check, and the excuse of beads-orch-f2z3 was removed by beads-orch-78uk.1 (the in-process hold state `pipeline._agent_hold`/`_agent_step`/`_install_changed`, read by the scheduler, adds no flow), so nothing hides such a write. The same holds for an agent's earlier write to D5 that survives the step's install and so is part of F308's after-fingerprint (assessment beads-orch-8s4d, R-200). No new element, flow or trust boundary.
 
 `propose` (P82) reads the batch's candidates (D2, F317) and creates the proposal ticket (D2, F318). It sets `human_approval` (D4, F319). The loop dispatches the ticket to the proposer agent (E1, F320), which writes the change folder on its branch (D22, F321). The attempt gate, the review and the merge gate run as for every ticket (P5, P63, F322). The forced hold makes the merge wait for `orch approve` (E2, F323). `plan` (P83) creates the plan ticket and appends a note to each candidate (D2, F324).
 
@@ -1975,7 +1975,7 @@ flowchart LR
   OP -->|"F570 orch ids PREFIX --count N --repo DB · operator argv (an agent shell can run it too) · CLEAR"| P147
   P2 -->|"F571 cmd_ids(prefix, count, repo=ORCH_DB, owner=ORCH_TICKET)"| P147
   D7 -->|"F575 configured paths and repos · trusted config"| P147
-  D18 -->|"F572 git for-each-ref + git grep -o -w -E -e PREFIX[0-9]+ refs -- paths · integers of 1–6 digits only · CLEAR"| P147
+  D18 -->|"F572 git for-each-ref + git grep -o -E -e CSI?WORD*PREFIX[0-9]+WORD* refs -- paths · boundary-filtered integers of 1–6 digits only · CLEAR (ADR-0051 amended by beads-orch-xz53)"| P147
   D19 -->|"F572"| P147
   D22 -->|"F572 untrusted branch content"| P147
   P147 <-->|"F573 under state_lock: read ids, prune, choose, write ids entries only · CLEAR"| D4

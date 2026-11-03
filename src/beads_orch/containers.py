@@ -444,10 +444,25 @@ def _listing(kind: str, engine: str) -> list[str] | None:
     return [kind[:-1], "ls"]
 
 
+def _pod_name(project: str) -> str:
+    """The pod podman-compose creates for a project; it carries no compose project label."""
+    return f"pod_{project}"
+
+
 def _labelled(cfg: Config, kind: str, project: str) -> list[str]:
     args = _listing(kind, _required(cfg).engine)
     if args is None:
         return []
+    if kind == "pods":  # Podman pods are unlabelled: match the exact orch-owned name
+        out = engine_call(cfg, [*args, "--format", "json"])
+        name = _pod_name(project)
+        return [
+            i
+            for r in _rows(out)
+            if (r.get("Name") or r.get("name")) == name
+            for i in [_row_id(r)]
+            if i
+        ]
     out = engine_call(
         cfg, [*args, "--filter", f"label={COMPOSE_PROJECT_KEY}={project}", "--format", "json"]
     )
@@ -600,12 +615,20 @@ def _label_value(row: dict[str, Any], key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _owned(row: dict[str, Any], kind: str, prefix: str) -> bool:
+    if kind == "pods":  # unlabelled by podman-compose: the name pod_<project> is the marker
+        name = row.get("Name") or row.get("name")
+        return isinstance(name, str) and name.startswith(_pod_name(prefix))
+    return _label_value(row, COMPOSE_PROJECT_KEY).startswith(prefix)
+
+
 def cleanup(cfg: Config) -> int:
     """Remove every engine object of this workspace left by earlier runs (REQ-425).
 
-    Matches the compose project label (never a name prefix) against `orch-<workspace id>-`,
-    removes containers, pods, volumes, then networks. A failing engine call is logged and
-    ends the clean-up with 0.
+    Matches the compose project label against `orch-<workspace id>-` (never a name prefix),
+    with one exception: podman-compose labels no pod, so a pod is matched by the exact form
+    `pod_orch-<workspace id>-...`. Removes containers, pods, volumes, then networks. A
+    failing engine call is logged and ends the clean-up with 0.
     """
     prefix = f"orch-{workspace_id(cfg)}-"
     removal = {
@@ -623,13 +646,12 @@ def cleanup(cfg: Config) -> int:
             args = _listing(kind, engine)
             if args is None:
                 continue
-            out = engine_call(
-                cfg, [*args, "--filter", f"label={COMPOSE_PROJECT_KEY}", "--format", "json"]
-            )
+            filters = [] if kind == "pods" else ["--filter", f"label={COMPOSE_PROJECT_KEY}"]
+            out = engine_call(cfg, [*args, *filters, "--format", "json"])
             found[kind] = [
                 i
                 for r in _rows(out, strict=True)
-                if _label_value(r, COMPOSE_PROJECT_KEY).startswith(prefix)
+                if _owned(r, kind, prefix)
                 for i in [_row_id(r)]
                 if i
             ]

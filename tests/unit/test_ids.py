@@ -44,6 +44,18 @@ def test_parse_id_lines_control_bytes_yield_only_number():
     }
 
 
+@pytest.mark.parametrize("text", ["XREQ-5", "REQ-5abc", "REQ-5_", "_REQ-5"])
+def test_parse_id_lines_preserves_word_boundaries(text):
+    assert parse_id_lines(f"refs/heads/x:docs/a:{text}\n", "REQ-") == {}
+
+
+@pytest.mark.parametrize("text,number", [("\x1b[2KREQ-7", 7), ("a\x1b[31mREQ-5", 5)])
+def test_parse_id_lines_counts_ids_after_csi(text, number):
+    assert parse_id_lines(f"refs/heads/x:docs/a:{text}\n", "REQ-") == {
+        "refs/heads/x": {IdNumber(number, 1)}
+    }
+
+
 @pytest.mark.parametrize(
     "path,expected",
     [("docs/adr/0007-x.md", IdNumber(7, 4)), ("1234567-x.md", None)],

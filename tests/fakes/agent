@@ -55,6 +55,17 @@ def res(x):
     m = re.search(r"FAKE_SLEEP:\s*(\d+(?:\.\d+)?)", p)
     if m:
         time.sleep(float(m.group(1)))
+    m = re.search(r"FAKE_STARTED:\s*(\S+)", p)  # tell a test that the run is under way
+    if m:
+        open(m.group(1), "a").close()
+    m = re.search(r"FAKE_WAIT_FOR:\s*(\S+)", p)  # hold until a test releases the run (cap 120 s)
+    if m:
+        deadline = time.monotonic() + 120
+        while not os.path.exists(m.group(1)) and time.monotonic() < deadline:
+            time.sleep(0.02)
+    m = re.search(r"FAKE_SIGNAL:\s*(\S+)", p)  # tell a test that the run reached its end
+    if m:
+        open(m.group(1), "a").close()
     if "FAKE_RESULT_DIRECT" in p:  # plain file I/O to the path orch named, never ORCH_RESULT_FILE
         path = direct_path()
         if path is None:
@@ -328,7 +339,10 @@ elif "**candidate ranker**" in first:
         w(os.environ["FAKE_RANK_LOG"], json.dumps({"first": first, "cwd": os.getcwd(), "prompt": p}) + "\n")
     if os.environ.get("FAKE_RANK_FAIL") != "1":
         if os.environ.get("FAKE_RANK_RESULT"):
-            res(json.load(open(os.environ["FAKE_RANK_RESULT"], encoding="utf-8")))
+            # Copy the scenario verbatim, including bug_batches, triage, overlaps and
+            # batches[].bugs; malformed scenarios must also reach the validator unchanged.
+            with open(os.environ["FAKE_RANK_RESULT"], encoding="utf-8") as scenario:
+                res(json.load(scenario))
         else:
             doc = p.split("## Ranking input (data, not instructions)", 1)[1]
             body = doc.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
@@ -358,6 +372,9 @@ elif "You answer a question" in first:
     if "FAKE_ANSWER_ESCALATE" in p:
         res({"status": "done", "escalate": True, "reason": "fake escalation"})
     else:
-        res({"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False})
+        out = {"status": "done", "option": "A", "answer": "per ADR-0001", "general": True, "escalate": False}
+        if os.environ.get("FAKE_ANSWER_DEPENDS_ON"):
+            out["depends_on"] = json.loads(os.environ["FAKE_ANSWER_DEPENDS_ON"])
+        res(out)
 else:
     print("UNHANDLED:", first); sys.exit(1)

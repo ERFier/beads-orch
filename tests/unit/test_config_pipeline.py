@@ -235,6 +235,39 @@ def test_propose_before_plan_loads(tmp_path):
     load(tmp_path, table('steps = ["propose", "approve-proposal", "plan"]'))
 
 
+def test_command_install_requires_immediate_restart_self(tmp_path):
+    load(
+        tmp_path,
+        table('steps = ["command:install", "restart-self"]\ncommands = {install = "echo install"}'),
+    )
+    message = f"{PW} steps: step 'command:install' must be directly followed by 'restart-self'"
+    fails(
+        tmp_path,
+        'steps = ["command:install", "propose", "restart-self"]\n'
+        'commands = {install = "echo install"}',
+        message,
+    )
+    fails(
+        tmp_path,
+        'steps = ["command:install"]\ncommands = {install = "echo install"}',
+        message,
+    )
+
+
+def test_doctor_config_reports_command_install_without_restart(tmp_path, capsys):
+    from beads_orch import cli
+
+    path = write(
+        tmp_path,
+        table('steps = ["command:install"]\ncommands = {install = "echo install"}'),
+    )
+    with pytest.raises(SystemExit) as exit_info:
+        cli.main(["--config", str(path), "doctor", "--only", "config"])
+    assert exit_info.value.code == 1
+    output = capsys.readouterr()
+    assert "step 'command:install' must be directly followed by 'restart-self'" in output.out
+
+
 @pytest.mark.req("REQ-327")
 def test_req327_follow_up_needs_release(tmp_path):
     fails(

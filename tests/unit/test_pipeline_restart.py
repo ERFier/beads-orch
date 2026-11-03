@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import hooks, loop, pipeline
+from beads_orch import beads, hooks, loop, pipeline
 from beads_orch.config import C
 from tests.unit.test_loop_stalled_ticket import world  # noqa: F401 - the scheduler fixture
 
@@ -33,6 +33,8 @@ def env(monkeypatch):
         out.created.append((title, desc, lbls))
         return f"h-{len(out.created)}"
 
+    for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
+        monkeypatch.setattr(beads, lookup, lambda db: [])
     monkeypatch.setattr(pipeline, "bd_create", bd_create)
 
     @hooks.step_kind("inst")

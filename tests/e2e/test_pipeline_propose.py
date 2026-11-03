@@ -190,6 +190,38 @@ def test_human_chooses_the_batch_then_proposal_waits_for_approve_then_plan(
     assert below and all(i.startswith(f"{ct}.") for i in below)
 
 
+def test_expedited_candidate_carries_over_to_the_change_ticket(workspace):
+    ws = _setup(workspace)
+    a, b = _candidate(ws, "first"), _candidate(ws, "second")
+    p1 = ws.bd(REPO, "create", "P1", "-t", "task", "-l", "role:implementer", "-p", "1")["id"]
+    _rank(ws, ("role-routing", [a, b]))
+    _edit(
+        ws,
+        lambda s: s.__setitem__(
+            "expedited",
+            [
+                {"db": REPO, "kind": "ticket", "id": a, "since": "t1"},
+                {"db": REPO, "kind": "ticket", "id": p1, "since": "t2"},
+            ],
+        ),
+    )
+    ws.orch("run", "--once")
+    _request(ws, 1, "role-routing")
+    ws.orch("run", "--once")
+    ct = _entry(ws)["change_ticket"]
+    marks = [(m["kind"], m["id"]) for m in _state(ws)["expedited"]]
+    assert marks == [("ticket", ct), ("ticket", a), ("ticket", p1)]
+    tid, _ = _proposal(ws)
+    from beads_orch import flow
+
+    s = _state(ws)
+    ranks = {}
+    for i in (tid, p1):
+        c = type("C", (), {"db": REPO, "issue": {"id": i}, "spec_key": None})()
+        ranks[i] = flow.expedite_rank(c, s["expedited"], s)
+    assert ranks[tid] < ranks[p1]
+
+
 def test_level_3_proposes_the_top_batch_without_a_request(workspace, monkeypatch):
     ws = _setup(workspace, autonomy=3)
     a, b = _candidate(ws, "first"), _candidate(ws, "second")

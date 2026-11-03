@@ -27,6 +27,7 @@ def fake_git(tree=(), listing=()):
 
 class Created(list):
     calls: list
+    existing: list
 
 
 @pytest.fixture
@@ -52,6 +53,8 @@ def env(monkeypatch):
 
     calls: list = []
     created.calls = calls
+    created.existing = []
+    monkeypatch.setattr(specs, "all_issues", lambda db: created.existing)
     monkeypatch.setattr(beads, "bd", fake_bd)
     return created
 
@@ -198,6 +201,18 @@ def test_req250_record_from_earlier_version(env, monkeypatch):
     assert not any(c[0] == "update" for c in env.calls)  # REQ-250 (c): no re-parenting
 
 
+def test_req250_legacy_record_adopts_an_existing_open_replan_child(env, monkeypatch):
+    s = {"specs": {KEY: {"commit": "abcdef0123456789", "epic": "x-e"}}}
+    monkeypatch.setattr(specs, "changed_since", lambda ref, r: "diff")
+    monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "open"})
+    env.existing = [
+        {"id": "x-e.1", "title": "Replan: x", "status": "open", "labels": ["role:plan"]}
+    ]
+    assert specs.plan_change(s, "r", "openspec/changes/x") == "x-e.1"
+    assert env.calls == [] and s["specs"][KEY]["open_plan"] == "x-e.1"
+    assert "change_ticket" not in s["specs"][KEY]
+
+
 @pytest.mark.parametrize(
     ("listing", "expected"),
     [(("openspec",), "openspec"), ((".specify",), "speckit"), ((), None)],
@@ -229,3 +244,43 @@ def test_req244_d_free_text_plan_creates_no_change_ticket(monkeypatch, capsys):
     ]
     assert created[0][5].get("parent") is None  # top level, no change ticket
     assert capsys.readouterr().out.strip() == "t-9"
+
+
+def test_unrecorded_change_epic_is_adopted_after_a_crash(env):
+    env.existing = [
+        {
+            "id": "x-c0",
+            "title": "Change x",
+            "issue_type": "epic",
+            "status": "closed",
+            "labels": ["change:x"],
+        },
+        {
+            "id": "x-c",
+            "title": "Change x",
+            "issue_type": "epic",
+            "status": "open",
+            "labels": ["change:x"],
+        },
+    ]
+    s: dict = {}
+    specs.plan_change(s, "r", "openspec/changes/x")
+    assert [c[1] for c in env.calls] == ["Plan: x"]
+    assert s["specs"][KEY]["change_ticket"] == s["specs"][KEY]["epic"] == "x-c"
+
+
+def test_unrecorded_open_plan_ticket_is_adopted_but_a_closed_one_is_not(env):
+    plan = {"id": "x-c.1", "title": "Plan: x", "status": "open", "labels": ["role:plan"]}
+    epic = {
+        "id": "x-c",
+        "title": "Change x",
+        "issue_type": "epic",
+        "status": "open",
+        "labels": ["change:x"],
+    }
+    env.existing = [epic, {**plan, "id": "x-c.0", "status": "closed"}, plan]
+    s: dict = {}
+    assert specs.plan_change(s, "r", "openspec/changes/x") == "x-c.1"
+    assert env.calls == [] and s["specs"][KEY]["open_plan"] == "x-c.1"
+    env.existing = [epic, {**plan, "status": "closed"}]
+    assert specs.plan_change({}, "r", "openspec/changes/x") == "t-1"

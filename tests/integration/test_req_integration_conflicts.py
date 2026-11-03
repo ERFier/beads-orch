@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops, kinds
+from beads_orch import beads, gitops, kinds
 from beads_orch.agents import Part
 from tests.integration.test_fake_agent import FAKE
 from tests.integration.test_req_change_integration_sync import (  # noqa: F401
@@ -43,6 +43,7 @@ def bd(world, monkeypatch):  # noqa: F811
         return f"e-1.{len(world.created)}"
 
     monkeypatch.setattr(gitops, "bd_create", create)
+    monkeypatch.setattr(beads, "open_issues", lambda db: [])  # the key lookup finds nothing
     monkeypatch.setattr(
         gitops, "issue", lambda db, tid: {"id": tid, "labels": ["change:x"], "priority": 1}
     )
@@ -482,7 +483,18 @@ def test_req226_other_tickets_get_no_section(merge):
 
 def test_req226_a_recorded_resolution_is_not_replayed_into_the_automatic_merge(run):
     g(run.repo, "config", "rerere.enabled", "true")
-    run.go()  # the resolver's merge records the resolution under rr-cache
+    # orch's merge helper disables rerere, so record a resolution with git itself, in the
+    # owned resolution checkout: conflicting merge, resolve, `git rerere`, abort
+    subprocess.run(
+        ["git", "-c", "rerere.enabled=true", "merge", "--no-commit", "develop"],
+        cwd=run.wt,
+        capture_output=True,
+        check=False,
+    )  # exits 1: the merge conflicts
+    (run.wt / "a.py").write_text("resolved\n", encoding="utf-8")
+    g(run.wt, "-c", "rerere.enabled=true", "rerere")
+    g(run.wt, "merge", "--abort")
+    run.go()  # the resolution commit the section is built from; rerere stays off in orch's merge
     rr = run.repo / ".git" / "rr-cache"
     before = sorted(p.name for p in rr.rglob("*"))
     assert before

@@ -771,3 +771,381 @@ def test_req146_c_forged_entry_cli_accept_all_makes_only_valid_write(
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip().splitlines()[-1] == "1: applied"
     _assert_clean(env, good)
+
+
+# ---- REQ-503: applying a triage verdict ----
+
+
+def triage_state(ws, bid, reason="needs a design", origin="agent"):
+    s = state(ws)
+    c = s["candidates"]
+    c["triage"] = [{"id": bid, "verdict": "design-sized", "reason": reason}]
+    c["bug_where"] = {bid: DB}
+    c["bug_origin"] = {bid: origin}
+    s["tickets"] = {}
+    return s
+
+
+def agent_bug(ws, title="x-8"):
+    return mk(
+        ws,
+        title,
+        ("backlog", "role:worker"),
+        **{"-p": "4", "-d": "Found while working on sys-1: broken"},
+    )
+
+
+def test_req503_agent_filed_bug_converted(env):
+    bid = agent_bug(env)
+    s = triage_state(env, bid)
+    assert apply(s, ["tr:0"], stale=False, path="accept") == [("tr:0", "applied")]
+    got = issue(env, bid)
+    assert got["labels"] == [CAND]
+    assert got["priority"] == 1
+    assert got["notes"] == f"Triaged as design-sized by candidate ranking {TID}: needs a design"
+
+
+def test_req503_human_filed_bug_accepted(env):
+    bid = mk(env, "x-9", ("role:worker",), **{"-p": "2"})
+    s = triage_state(env, bid, origin="human")
+    assert apply(s, ["tr:0"], stale=False, path="accept") == [("tr:0", "applied")]
+    got = issue(env, bid)
+    assert got["labels"] == [CAND] and got["priority"] == 2
+    assert not any("--priority" in c for c in calls(env))
+
+
+def test_req503_started_meanwhile(env, capsys):
+    bid = agent_bug(env)
+    s = triage_state(env, bid)
+    s["tickets"] = {f"{DB}:{bid}": {"branch": "feature/x-8"}}
+    env.log.write_text("")
+    assert apply(s, ["tr:0"], stale=False, path="accept") == [("tr:0", "skipped")]
+    assert writes(env) == []
+    assert bid in capsys.readouterr().out
+    assert sorted(issue(env, bid)["labels"]) == ["backlog", "role:worker"]
+
+
+def test_req503_applied_twice(env):
+    bid = agent_bug(env)
+    s = triage_state(env, bid)
+    apply(s, ["tr:0"], stale=False, path="accept")
+    env.log.write_text("")
+    candidates._apply_triage(s, 0, s["candidates"]["triage"][0], s["candidates"], TID)
+    assert writes(env) == []
+    assert issue(env, bid)["notes"].count("Triaged as design-sized") == 1
+
+
+def test_req503_no_role_label_added(env):
+    bid = agent_bug(env)
+    apply(triage_state(env, bid), ["tr:0"], stale=False, path="accept")
+    adds = [c for c in calls(env) if c[:2] == ["label", "add"]]
+    assert adds == [["label", "add", bid, CAND]]
+
+
+# ---- REQ-505: applying a bug batch ----
+
+
+@pytest.fixture
+def python_bd(monkeypatch):
+    """The Python fake `bd`: only it reparents with `update --parent` (the Go fake cannot)."""
+    monkeypatch.setenv("ORCH_TEST_FAKE_BD", "python")
+
+
+def bug_batch_state(ws, ids, name="gate-bugs"):
+    s = state(ws)
+    c = s["candidates"]
+    c["bug_batches"] = [{"name": name, "bugs": list(ids), "reason": "r"}]
+    c["bug_where"] = {i: DB for i in ids}
+    c["bug_origin"] = {i: "agent" for i in ids}
+    s["tickets"] = {}
+    return s
+
+
+def two_bugs(ws):
+    a = mk(ws, "x-7", ("role:worker",), **{"-p": "3"})
+    b = mk(ws, "x-9", ("role:worker",), **{"-p": "2"})
+    return a, b
+
+
+def epics(ws):
+    return [i for i in ws.issues(DB).values() if i["issue_type"] == "epic"]
+
+
+def test_req505_batch_applied(python_bd, env, monkeypatch):
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    a, b = two_bugs(env)
+    s = bug_batch_state(env, [a, b])
+    assert apply(s, ["bugs:gate-bugs"], stale=False, path="accept") == [
+        ("bugs:gate-bugs", "applied")
+    ]
+    (epic,) = epics(env)
+    assert epic["title"] == "Bug batch gate-bugs" and epic["labels"] == []
+    assert epic["priority"] == 2
+    assert issue(env, a)["parent"] == epic["id"] == issue(env, b)["parent"]
+    assert issue(env, a)["labels"] == ["role:worker"]
+    assert s["specs"][f"{DB}:bug-batch/gate-bugs"] == {
+        "format": "bugs",
+        "tickets": {a: [], b: []},
+        "tasks": {},
+        "epic": epic["id"],
+        "integration": True,
+    }
+
+
+def test_req505_no_integration_branches(python_bd, env, capsys):
+    a, b = two_bugs(env)
+    s = bug_batch_state(env, [a, b])
+    env.log.write_text("")
+    assert apply(s, ["bugs:gate-bugs"], stale=False, path="accept") == [
+        ("bugs:gate-bugs", "skipped")
+    ]
+    assert writes(env) == []
+    assert (
+        f"candidates: bugs:gate-bugs skipped: {DB} has no integration branches"
+        in capsys.readouterr().out
+    )
+    assert "bugs:gate-bugs" not in s["candidates"]["applied"]
+    assert "specs" not in s
+
+
+def test_req505_one_member_left(python_bd, env, monkeypatch, capsys):
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    a, b = two_bugs(env)
+    s = bug_batch_state(env, [a, b])
+    s["tickets"] = {f"{DB}:{b}": {"branch": "feature/x-9"}}
+    env.log.write_text("")
+    assert apply(s, ["bugs:gate-bugs"], stale=False, path="accept") == [
+        ("bugs:gate-bugs", "skipped")
+    ]
+    assert epics(env) == [] and not any("--parent" in c for c in calls(env))
+    assert b in capsys.readouterr().out
+
+
+def test_req505_applied_twice(python_bd, env, monkeypatch):
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    a, b = two_bugs(env)
+    s = bug_batch_state(env, [a, b])
+    apply(s, ["bugs:gate-bugs"], stale=False, path="accept")
+    env.log.write_text("")
+    c = s["candidates"]
+    candidates._apply_bug_batch(s, "gate-bugs", c["bug_batches"][0], c, TID)
+    assert writes(env) == []
+    assert len(epics(env)) == 1
+
+
+def test_req505_second_parent_write_fails_then_retry_finishes(python_bd, env, monkeypatch):
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    a, b = two_bugs(env)
+    s = bug_batch_state(env, [a, b])
+    monkeypatch.setenv("FAKE_BD_FAIL", f"update {b} --parent")
+    [(_, out)] = apply(s, ["bugs:gate-bugs"], stale=False, path="accept")
+    assert out.startswith("failed")
+    monkeypatch.delenv("FAKE_BD_FAIL")
+    assert apply(s, ["bugs:gate-bugs"], stale=False, path="accept") == [
+        ("bugs:gate-bugs", "applied")
+    ]
+    (epic,) = epics(env)
+    assert issue(env, a)["parent"] == epic["id"] == issue(env, b)["parent"]
+    assert set(s["specs"][f"{DB}:bug-batch/gate-bugs"]["tickets"]) == {a, b}
+
+
+# ---- REQ-503: stale rankings and refused writes (ADR-0097 Decisions 5, 6) ----
+
+
+def test_req503_ticket_human_filed_in_live_recheck_keeps_priority(env):
+    # ranked as agent-filed, but `backlog` was removed afterwards: converted, priority untouched
+    bid = mk(env, "x-8", ("role:worker",), **{"-p": "3", "-d": "Found while working on sys-1: x"})
+    s = triage_state(env, bid, origin="agent")
+    assert apply(s, ["tr:0"], stale=False, path="level 2") == [("tr:0", "applied")]
+    got = issue(env, bid)
+    assert got["labels"] == [CAND] and got["priority"] == 3
+    assert not any("--priority" in c for c in calls(env))
+
+
+@pytest.mark.parametrize("change", ["parent", "hold", "plan"])
+def test_req503_ticket_changed_after_ranking_is_skipped(env, capsys, monkeypatch, change):
+    bid = agent_bug(env)
+    s = triage_state(env, bid)
+    if change == "parent":  # the fake bd shows no parent field: the live row gets one
+        real = candidates.issue
+        monkeypatch.setattr(candidates, "issue", lambda db, i: {**real(db, i), "parent": "sys-1"})
+    elif change == "hold":
+        env.bd(DB, "label", "add", bid, "needs-human")
+    else:
+        s["specs"] = {f"{DB}:spec": {"tickets": {bid: {}}}}
+    env.log.write_text("")
+    assert apply(s, ["tr:0"], stale=False, path="level 2") == [("tr:0", "skipped")]
+    assert writes(env) == []
+    assert bid in capsys.readouterr().out
+    assert CAND not in issue(env, bid)["labels"]
+    assert s["candidates"]["applied"] == []
+
+
+def test_req503_refused_label_write_after_note_then_second_apply_finishes(env, monkeypatch):
+    bid = agent_bug(env)
+    s = triage_state(env, bid)
+    monkeypatch.setenv("FAKE_BD_FAIL", f"label add {bid}")
+    [(k, out)] = apply(s, ["tr:0"], stale=False, path="accept")
+    assert k == "tr:0" and out.startswith("failed") and s["candidates"]["applied"] == []
+    assert len(appended(env)) == 1
+    monkeypatch.delenv("FAKE_BD_FAIL")
+    assert apply(s, ["tr:0"], stale=False, path="accept") == [("tr:0", "applied")]
+    assert len(appended(env)) == 1
+    got = issue(env, bid)
+    assert got["notes"].count("Triaged as design-sized") == 1
+    assert got["labels"] == [CAND]
+
+
+def test_req503_injected_tr_key_out_of_range_or_malformed_writes_nothing(env):
+    bid = agent_bug(env)
+    s = triage_state(env, bid)
+    env.log.write_text("")
+    keys = ["tr:1", "tr:99", "tr:-1", "tr:01", "tr:x", "tr:0 ", "bugs:nope", "bugs:-x"]
+    got = apply(s, keys, stale=False, path="accept")
+    assert [o for _, o in got] == ["skipped"] * len(keys)
+    assert writes(env) == []
+    assert s["candidates"]["applied"] == []
+
+
+def _bug_batch_rec(a, b, epic, **extra):
+    return {
+        "format": "bugs",
+        "tickets": {a: [], b: []},
+        "tasks": {},
+        "epic": epic,
+        "integration": True,
+        **extra,
+    }
+
+
+@pytest.mark.parametrize("bad", [{"tickets": ["x"]}, {"tickets": "x"}, {"tickets": None}, {}])
+def test_req505_existing_malformed_record_is_replaced_without_an_exception(
+    python_bd, env, monkeypatch, bad
+):
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    a, b = two_bugs(env)
+    s = bug_batch_state(env, [a, b])
+    s["specs"] = {f"{DB}:bug-batch/gate-bugs": {"format": "bugs", **bad}}  # no epic either
+    assert apply(s, ["bugs:gate-bugs"], stale=False, path="accept") == [
+        ("bugs:gate-bugs", "applied")
+    ]
+    (epic,) = epics(env)
+    rec = s["specs"][f"{DB}:bug-batch/gate-bugs"]
+    assert rec["epic"] == epic["id"] and set(rec["tickets"]) == {a, b}
+
+
+def test_req506_held_member_is_dropped_and_the_other_one_alone_does_not_make_a_batch(
+    python_bd, env, monkeypatch, capsys
+):
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    a, b = two_bugs(env)
+    env.bd(DB, "label", "add", b, "needs-human")
+    s = bug_batch_state(env, [a, b])
+    env.log.write_text("")
+    assert apply(s, ["bugs:gate-bugs"], stale=False, path="accept") == [
+        ("bugs:gate-bugs", "skipped")
+    ]
+    assert epics(env) == [] and not any("--parent" in c for c in calls(env))
+    assert f"dropped {b}" in capsys.readouterr().out
+    assert "specs" not in s
+
+
+def test_req506_held_member_of_a_recorded_batch_is_not_reparented(python_bd, env, monkeypatch):
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    a, b = two_bugs(env)
+    c3 = mk(env, "x-10", ("role:worker",), **{"-p": "2"})
+    s = bug_batch_state(env, [a, b, c3])
+    apply(s, ["bugs:gate-bugs"], stale=False, path="accept")
+    (epic,) = epics(env)
+    env.bd(DB, "label", "add", b, "needs-human")
+    env.log.write_text("")
+    cand = s["candidates"]
+    candidates._apply_bug_batch(s, "gate-bugs", cand["bug_batches"][0], cand, TID)
+    assert writes(env) == []  # the held member keeps its place; nothing is changed or merged
+    assert issue(env, b)["parent"] == epic["id"]
+    assert set(s["specs"][f"{DB}:bug-batch/gate-bugs"]["tickets"]) == {a, b, c3}
+
+
+def _repo_of(env):
+    from beads_orch import gitops
+
+    return gitops.repo_path(DB)
+
+
+def _git(repo, *args):
+    import subprocess
+
+    return subprocess.run(
+        ["git", *args], cwd=repo, capture_output=True, text=True, check=True
+    ).stdout.strip()
+
+
+def test_req506_foreign_fix_branch_blocks_the_record_and_is_not_reset(python_bd, env, monkeypatch):
+    from beads_orch import gitops
+
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    a, b = two_bugs(env)
+    s = bug_batch_state(env, [a, b])
+    apply(s, ["bugs:gate-bugs"], stale=False, path="accept")
+    key = f"{DB}:bug-batch/gate-bugs"
+    rec = s["specs"][key]
+    repo = _repo_of(env)
+    base = gitops.base_of(DB)
+    _git(repo, "branch", "fix/bugs-gate-bugs", base)
+    before = _git(repo, "rev-parse", "fix/bugs-gate-bugs")
+    assert gitops.ensure_integration(DB, key, rec) is False
+    assert rec["blocked"].startswith("branch fix/bugs-gate-bugs exists and was not created by orch")
+    assert "integration_branch" not in rec
+    assert "needs-human" in issue(env, rec["epic"])["labels"]
+    assert _git(repo, "rev-parse", "fix/bugs-gate-bugs") == before
+
+
+@pytest.mark.parametrize("name", ["a..b", "x@{1}", "x.lock", "a b", "x~1"])
+def test_req506_bad_batch_name_blocks_the_record_and_creates_no_branch(
+    python_bd, env, monkeypatch, name
+):
+    from beads_orch import gitops
+
+    a, b = two_bugs(env)
+    epic = env.bd(DB, "create", "Bug batch x", "-t", "epic")["id"]
+    key = f"{DB}:bug-batch/{name}"
+    rec = _bug_batch_rec(a, b, epic)
+    repo = _repo_of(env)
+    heads = _git(repo, "branch", "--list")
+    assert gitops.ensure_integration(DB, key, rec) is False
+    assert "gives no valid branch name" in rec["blocked"]
+    assert "needs-human" in issue(env, epic)["labels"]
+    assert _git(repo, "branch", "--list") == heads and "integration_branch" not in rec
+
+
+def test_req506_bug_batch_merge_never_pushes_or_tags(python_bd, env, monkeypatch):
+    from beads_orch import gitops
+
+    a, b = two_bugs(env)
+    epic = env.bd(DB, "create", "Bug batch x", "-t", "epic")["id"]
+    key = f"{DB}:bug-batch/gate-bugs"
+    rec = _bug_batch_rec(a, b, epic)
+    repo = _repo_of(env)
+    base = gitops.base_of(DB)
+    seen: list[tuple] = []
+    real = gitops.git
+
+    def spy(*args, **kw):
+        seen.append(args)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", spy)
+    assert gitops.ensure_integration(DB, key, rec) is True
+    assert rec["integration_branch"] == "fix/bugs-gate-bugs"
+    _git(repo, "checkout", "-q", "fix/bugs-gate-bugs")
+    (repo / "bug.txt").write_text("fix\n")
+    _git(repo, "add", "bug.txt")
+    _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fix")
+    _git(repo, "checkout", "-q", base)
+    ok, kind, why = gitops.merge_into(DB, "fix/bugs-gate-bugs", base, allowed=lambda t: t == base)
+    assert ok, (kind, why)
+    assert _git(repo, "show", f"{base}:bug.txt") == "fix"
+    verbs = {x for args in seen for x in args[:1]}
+    assert "push" not in verbs and "tag" not in verbs
+    assert not any(x in ("push", "tag", "--tags") for args in seen for x in args)
+    assert _git(repo, "tag", "--list") == ""

@@ -272,7 +272,7 @@ def run_local(
 ) -> LocalRun:
     """Run one local backend's argv as a gate process (the process part of `_gate_once`)."""
     from . import gitops, journal, pool, progress, schedule
-    from .util import temp_env
+    from .util import TERM_ENV, temp_env
 
     gitops._gate_readings.value = None
     gitops._gate_profile.value = None
@@ -280,7 +280,7 @@ def run_local(
     run_dir = gitops.make_run_temp(gitops.run_root(), "gate")
     status = ""
     try:
-        extra = dict(request.env) | temp_env(run_dir)
+        extra = dict(request.env) | temp_env(run_dir) | TERM_ENV
         act = schedule.current() if profile else schedule.Active()
         gitops._gate_profile.value = (
             act.gate_workers,

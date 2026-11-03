@@ -75,6 +75,26 @@ class TestFakeBdParity:
         assert py_order == go_order, f"issue key order: py={py_order!r}, go={go_order!r}"
         assert py_db == go_db, f"db.json mismatch:\n  py={py_db!r}\n  go={go_db!r}"
 
+    @pytest.mark.parametrize("flag", ["--priority", "-p"])
+    @pytest.mark.parametrize("value", ["1", "0", "4", "5", "-1", "high"])
+    def test_update_priority_parity(self, fakes, tmp_path, flag, value):
+        """update --priority stores an int 0-4 and refuses anything else, on both fakes."""
+        p = _PARITY_PREFIX
+        seen = []
+        for label, cmd in zip(("py", "go"), fakes, strict=True):
+            bd_dir = tmp_path / label / p / ".beads"
+            bd_dir.mkdir(parents=True)
+            env = os.environ | {"BEADS_DIR": str(bd_dir)}
+            subprocess.run([*cmd, "create", "A", "-p", "4"], env=env, capture_output=True)
+            r = subprocess.run(
+                [*cmd, "update", f"{p}-001", flag, value, "--status", "blocked"],
+                env=env,
+                capture_output=True,
+            )
+            seen.append((r.returncode, r.stdout, _db_snapshot(bd_dir)))
+        assert seen[0] == seen[1]
+        assert seen[0][0] == (0 if value in {"0", "1", "4"} else 1)
+
     def test_show_missing_exits_1(self, fakes, tmp_path):
         """bd show <missing-id> exits 1 on both fakes."""
         py_cmd, go_cmd = fakes

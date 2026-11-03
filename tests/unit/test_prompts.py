@@ -186,6 +186,12 @@ def test_the_answerer_result_carries_status_done(tmp_path):
     assert 'status` is always "done"' in rendered
 
 
+def test_the_answerer_prompt_documents_depends_on(tmp_path):
+    rendered = _render_in_process(tmp_path, "answerer.md")
+    assert "rerun after X merges" in rendered
+    assert rendered.count('"depends_on": [') == 2  # the file-tool form and the stdin form
+
+
 @pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
 def test_prompts_free_text_on_stdin(tmp_path, prompt):
     rendered = _render_in_process(tmp_path, prompt.name)

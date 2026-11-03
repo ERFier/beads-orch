@@ -403,3 +403,7 @@ def integration_branches(db: str) -> bool: ...
 6. **This workspace:** after the release, the human sets `integration_branches = true` for `beads-orch` in this repo's `orch.toml` (a human follow-up from tasks.md). The first change planned after that runs on `feature/<change>`.
 7. **Plugins:** a `merged` handler may now receive an epic. Handlers that only expect work tickets check `issue_type`.
 8. **Rollback:** reinstall the previous version. It ignores the new record fields. An open integration branch stays as a normal branch, and its merged tickets are closed, so the human merges it by hand (`git merge --no-ff feature/<change>` on the base branch) and closes the epic.
+
+## Amendment (beads-orch-19lt): the mover enforces which branches may move
+
+`_move_branch` and `merge_into` take a required keyword `allowed(branch) -> bool` and refuse any other target with kind `refused`; the signatures above gain `*, allowed`. Callers pass `movable`, `release_movable`, the integration record or exactly one release branch. The release steps no longer run `update-ref`: the release worktree has a detached HEAD, and a validated release commit or merge back is published through `_move_branch` under the branch lock, so a rejected result never moves the branch.

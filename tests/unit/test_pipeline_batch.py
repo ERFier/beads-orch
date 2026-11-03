@@ -318,3 +318,120 @@ def test_propose_waits_when_next_batch_cannot_check_eligibility(monkeypatch, exc
     assert out.state == "wait"
     assert out.message == f"waiting for batch eligibility check ({type(exc).__name__})"
     assert e["batch"] is None and e["proposal"] is None
+
+
+def test_expedite_mark_of_a_candidate_carries_over_at_its_position(env, monkeypatch):
+    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+    marks = [
+        {"db": "sys", "kind": "ticket", "id": "x-1", "since": "a"},
+        {"db": "sys", "kind": "ticket", "id": "c-2", "since": "b"},
+        {"db": "sys", "kind": "ticket", "id": "c-1", "since": "c"},
+    ]
+    s = {"expedited": marks}
+    pipeline._carry_expedite(s, "sys", ["c-1", "c-2"], "chg-1")
+    assert [m["id"] for m in s["expedited"]] == ["x-1", "chg-1", "c-2", "c-1"]
+    assert s["expedited"][1]["kind"] == "ticket" and s["expedited"][1]["db"] == "sys"
+    assert env.logs == ["expedite: c-2 -> change chg-1"]
+    pipeline._carry_expedite(s, "sys", ["c-1", "c-2"], "chg-1")  # already marked: no change
+    assert len(s["expedited"]) == 4
+
+
+def test_expedite_without_a_candidate_mark_leaves_the_marks_alone(env, monkeypatch):
+    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+    s = {"expedited": [{"db": "app", "kind": "ticket", "id": "c-1", "since": "a"}]}
+    before = copy.deepcopy(s)
+    pipeline._carry_expedite(s, "sys", ["c-1"], "chg-1")
+    assert s == before and not env.logs
+
+
+# ------------------------------------------------ bugs planned into the change (REQ-507)
+
+
+@pytest.fixture
+def bugs_env(monkeypatch):
+    out = SimpleNamespace(rows={}, parents=[], logs=[], integration=True)
+    out.rows["x-7"] = {"id": "x-7", "status": "open", "labels": ["role:worker"]}
+    ranking = {
+        "batches": [{"name": "doctor", "candidates": [], "bugs": ["x-7"]}],
+        "bug_where": {"x-7": "sys"},
+    }
+    monkeypatch.setattr(pipeline, "log", out.logs.append)
+    monkeypatch.setattr(candidates, "entry", lambda s: ranking)
+    monkeypatch.setattr(pipeline, "integration_branches", lambda db: out.integration)
+    monkeypatch.setattr(candidates, "issue", lambda db, tid: out.rows[tid])
+    monkeypatch.setattr(pipeline, "set_parent", lambda db, t, p: out.parents.append((t, p)))
+    monkeypatch.setattr(pipeline, "labels", lambda row: row.get("labels", []))
+
+    def plan_change(s, db, folder, intro="", change_ticket=None):
+        s.setdefault("specs", {})[f"{db}:{folder}"] = {"tickets": {}, "integration": True}
+        return "p-1"
+
+    monkeypatch.setattr(pipeline, "plan_change", plan_change)
+    monkeypatch.setattr(pipeline, "_record_in_flight", lambda *a: None)
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
+    monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys"])
+
+    def run():
+        e = pipeline.entry(
+            {
+                "pipeline": {
+                    "sys": {
+                        "proposal": {
+                            "ticket": "p-0",
+                            "change": "doctor",
+                            "folder": "openspec/changes/doctor",
+                            "candidates": [],
+                        },
+                        "batch": "doctor",
+                        "change_ticket": "ct-1",
+                    }
+                }
+            },
+            "sys",
+        )
+        s: dict = {"tickets": getattr(out, "tickets", {})}
+        ctx = pipeline.StepContext(
+            db="sys", step="plan", arg="", index=0, entry=e, data={}, cfg={}, s=s, now=None
+        )
+        res = pipeline._plan(ctx)
+        assert res.state == "done"
+        return s
+
+    out.run = run
+    return out
+
+
+def test_req507_bug_planned_into_the_change(bugs_env, monkeypatch):
+    from beads_orch import gitops
+
+    s = bugs_env.run()
+    assert bugs_env.parents == [("x-7", "ct-1")]
+    rec = s["specs"]["sys:openspec/changes/doctor"]
+    assert rec["tickets"] == {"x-7": []}
+    rec.update({"epic": "ct-1", "integration_branch": "feature/doctor"})
+    assert gitops.change_of("sys", "x-7", s) is not None
+    monkeypatch.setattr(gitops, "integration_branches", lambda db: True, raising=False)
+    assert gitops.ticket_base("sys", {"id": "x-7"}, s) == "feature/doctor"
+
+
+def test_req507_bug_started_meanwhile(bugs_env):
+    bugs_env.tickets = {"sys:x-7": {"branch": "feature/x-7"}}
+    bugs_env.run()
+    assert bugs_env.parents == []
+    assert any("x-7 keeps the direct path" in x for x in bugs_env.logs)
+
+
+def test_req507_without_integration_branches_nothing_moves(bugs_env):
+    bugs_env.integration = False
+    s = bugs_env.run()
+    assert bugs_env.parents == []
+    assert s["specs"]["sys:openspec/changes/doctor"]["tickets"] == {}
+    assert len([x for x in bugs_env.logs if "no integration branches" in x]) == 1
+
+
+def test_req507_bug_a_bug_batch_already_took_stays_and_is_logged(bugs_env):
+    bugs_env.rows["x-7"]["parent"] = "bb-epic"  # a bug batch's epic holds it
+    s = bugs_env.run()
+    assert bugs_env.parents == []
+    assert s["specs"]["sys:openspec/changes/doctor"]["tickets"] == {}
+    assert len([x for x in bugs_env.logs if "x-7 keeps the direct path" in x]) == 1

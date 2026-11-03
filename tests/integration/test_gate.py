@@ -381,6 +381,21 @@ def test_merge_gate_stage(jr):
     assert line["stage"] == "merge" and line["scope"] == "full"
 
 
+def test_discarded_merge_gate_is_journaled(jr):
+    journal.append_gate_discarded(
+        ticket="t-1",
+        repo="db",
+        target="develop",
+        commit="0356d05711aa1234",
+        reason="target moved: develop changed",
+    )
+    (event,) = [r for r in journal.read() if r["type"] == "gate_discarded"]
+    assert event["ticket"] == "t-1"
+    assert event["target"] == "develop"
+    assert event["commit"] == "0356d05711aa1234"
+    assert event["reason"] == "target moved: develop changed"
+
+
 def test_rerun_is_logged_and_journaled(jr, cfg):
     cfg["gate_rerun"] = "RERUN"
     jr.script([(1, "FAILED tests/a.py::t\n", False), (0, "", False)], seconds=(2, 3))

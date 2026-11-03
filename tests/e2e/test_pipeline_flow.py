@@ -16,7 +16,15 @@ FOLDER = "openspec/changes/x"
 KEY = f"{REPO}:{FOLDER}"
 
 PLUGIN = """
+import json, os
 from beads_orch import hooks, pipeline
+
+
+@hooks.on("needs_human")
+def seen(*args, **kw):
+    log = os.path.join(os.path.dirname(os.path.abspath(__file__)), "needs_human.log")
+    with open(log, "a") as f:
+        f.write(json.dumps({"db": kw["db"], "tid": kw["tid"], "why": kw["why"]}) + "\\n")
 
 
 @hooks.step_kind("flaky")
@@ -126,7 +134,9 @@ def test_req157_steps_after_a_change_close_its_candidates_then_wait_for_a_human(
     assert _bd_log_closes(log) == [["close", a, "--reason", reason]]
     [(tid, task)] = _titled(ws, f"Pipeline of {REPO}: check").items()
     assert task["labels"] == ["human-task"] and task["priority"] == 2
-    assert task["description"].endswith("Look at the result.\n\nClose this ticket when done.")
+    assert task["description"].endswith(
+        f"Look at the result.\n\nClose this ticket when done.\n\norch-key: human:{e['run']}:1:human:check"
+    )
     assert e["state"] == "waiting" and e["index"] == 1 and e["ticket"] == tid
 
     ws.bd(REPO, "close", tid)  # before this orch process started: a human accepts it by resume
@@ -196,6 +206,13 @@ def test_req158_a_a_failing_step_makes_one_hold_ticket_and_a_closed_one_retries(
     assert len(holds) == 1
     [(hid, hold)] = holds.items()
     assert hold["labels"] == ["needs-human", "human-task"] and hold["priority"] == 1
+    emitted = [
+        json.loads(x)
+        for x in (ws.sys / "plugins" / "needs_human.log").read_text(encoding="utf-8").splitlines()
+    ]
+    assert len(emitted) == 1  # one event across the repeated held ticks
+    assert emitted[0]["db"] == REPO and emitted[0]["tid"] == hid
+    assert "flaky" in emitted[0]["why"]
     assert "some output" in hold["description"]
     assert "touch pwned" in hold["description"]  # quoted, so it is no gate command line
     assert not any(
@@ -269,7 +286,7 @@ def _command_setup(ws, template):
     toml = ws.sys / "orch.toml"
     toml.write_text(
         toml.read_text(encoding="utf-8")
-        + f'\n[repos.{REPO}.pipeline]\nsteps = ["command:install"]\n'
+        + f'\n[repos.{REPO}.pipeline]\nsteps = ["command:install", "restart-self"]\n'
         + f"[repos.{REPO}.pipeline.commands]\ninstall = {json.dumps(template)}\n",
         encoding="utf-8",
     )
@@ -365,3 +382,26 @@ def test_command_fails_hold_names_the_step_and_keeps_the_tail(workspace):
     out = ws.orch("run", "--once")
     assert f"{other} ({REPO}): starting" in out
     assert _state(ws)["pipeline"][REPO]["state"] == "held"
+
+
+def test_a_human_task_created_before_state_was_lost_is_adopted_not_duplicated(workspace):
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(
+        ws,
+        ["close-candidates", "human:check"],
+        human=f'\n[repos.{REPO}.pipeline.human]\ncheck = "Look at the result."\n',
+    )
+    _finish_change(ws, proposed=[{"change": "x", "batch": "b", "candidates": [], "ticket": "t"}])
+    ws.orch("run", "--once")
+    ws.orch("run", "--once")
+    [(tid, _)] = _titled(ws, f"Pipeline of {REPO}: check").items()
+
+    def lose(s):  # orch stopped after bd create, before the state with the ticket was saved
+        e = s["pipeline"][REPO]
+        e["ticket"], e["state"] = None, "running"
+
+    _edit(ws, lose)
+    ws.bd(REPO, "close", tid)  # the human closed it during the downtime
+    ws.orch("run", "--once")
+    assert list(_titled(ws, f"Pipeline of {REPO}: check")) == [tid]
+    assert _state(ws)["pipeline"][REPO]["ticket"] == tid

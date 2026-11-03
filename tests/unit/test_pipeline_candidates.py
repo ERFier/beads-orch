@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import UTC
+
 import pytest
 
 from beads_orch import pipeline
@@ -60,3 +62,52 @@ def test_empty_line_does_not_capture_next_line():
 def test_whitespace_only_value_does_not_capture_prose():
     text = "Candidates:   \n\nbeads-orch-b3d is out of scope\n"
     assert pipeline.parse_candidates_line(text) == ([], [])
+
+
+def _ctx(key):
+    from datetime import datetime
+
+    e = pipeline.entry({}, "db")
+    e["change"] = key
+    e["name"] = key.rsplit("/", 1)[-1]
+    return pipeline.StepContext(
+        db="db",
+        step="close-candidates",
+        arg="",
+        index=0,
+        entry=e,
+        data={},
+        cfg={},
+        s={},
+        now=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+
+@pytest.mark.req("REQ-506")
+def test_req506_pipeline_after_the_batch(monkeypatch):
+    logs = []
+    monkeypatch.setattr(pipeline, "log", logs.append)
+
+    def no_candidates(*a):
+        raise AssertionError("looked for candidates")
+
+    monkeypatch.setattr(pipeline, "change_candidates", no_candidates)
+    out = pipeline._close_candidates(_ctx("db:bug-batch/gate-bugs"))
+    assert out.state == "done"
+    assert logs == ["close-candidates: nothing to do for bug batch gate-bugs"]
+
+
+def test_bug_batch_change_name():
+    from beads_orch.util import change_name_of
+
+    assert change_name_of("db:bug-batch/gate-bugs") == "bugs-gate-bugs"
+    assert change_name_of("db:openspec/changes/x") == "x"
+
+
+def test_change_named_bugs_x_is_not_a_bug_batch(monkeypatch):
+    logs = []
+    monkeypatch.setattr(pipeline, "log", logs.append)
+    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: [])
+    out = pipeline._close_candidates(_ctx("db:openspec/changes/bugs-x"))
+    assert out.message == "no candidates named"
+    assert logs == []

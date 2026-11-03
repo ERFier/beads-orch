@@ -220,6 +220,14 @@ def test_req424_labelled_network_removed_when_down_fails(env, monkeypatch):
     assert env.objects() == {}
 
 
+def test_req424_unlabelled_pod_removed_when_down_fails(env):
+    engine_env(env.bindir, {"ORCH_FAKE_ENGINE_COMPOSE_DOWN_FAILS": "1"})
+    with containers.lease("sys", COMPOSE, env.base, "t") as lease:
+        pods = json.loads(env.state.read_text())["pods"]
+        assert [(p["Name"], p["Labels"]) for p in pods] == [(f"pod_{lease.project}", {})]
+    assert env.objects() == {}
+
+
 def test_req423_host_file_word_refused_before_compose(env):
     env.commit('{"services": {"db": {"image": "x", "env_file": "../secrets.env"}}}', "bad")
     base = git(env.repo, "rev-parse", "HEAD")

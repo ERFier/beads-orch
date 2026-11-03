@@ -54,10 +54,12 @@ from .beads import (
     change_value_ok,
     closed_with_labels,
     dep_add,
+    ensure_ticket,
     find_backlog,
     find_db,
     has_label,
     issue,
+    key_part,
     label_rm,
     labels,
     one,
@@ -66,6 +68,7 @@ from .beads import (
     role_of,
 )
 from .config import (
+    AGENT_ANSWERERS,
     CONFIG_NAME,
     C,
     ConfigError,
@@ -284,7 +287,7 @@ def _defer_notification(db, tid, blocked) -> bool:
         return False
     try:
         st = load_state()["tickets"].get(key(db, tid))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RuntimeError):
         st = None
     return questions_since_replan(db, tid, st) + 1 >= QUESTION_ROUTE_AT
 
@@ -292,13 +295,16 @@ def _defer_notification(db, tid, blocked) -> bool:
 def _reuse_answer(q, earlier, blocked):
     """Answer a literal repeat from the earlier answer and tell the agent to continue."""
     q["reused_from"] = earlier["id"]
-    q["id"] = bd_create(
+    q["id"] = ensure_ticket(
         q["db"],
+        f"question-reuse:{q['db']}:{q['blocks']}:{earlier['id']}",
         f"Question: {q['question'][:60]}",
         q_format({**q, "id": "new"}),
         ["question"],
         blocked.get("priority", 2),
         root_of(q["blocks"]),
+        create=bd_create,
+        closed_ok=False,
     )
     q_save(q)
     record_answer(q, f"same as {earlier['id']}: {earlier['answer']}", by="orch")
@@ -355,13 +361,24 @@ def cmd_ask(a):
             lbl = f"role:{triage}"
             q["answerer"] = answerer = "opus"
     desc = q_format({**q, "id": "new"})
-    q["id"] = bd_create(
+    canon = json.dumps(
+        {
+            k: (dict(sorted(v.items())) if k == "options" else v)
+            for k, v in {**{k: q[k] for k in same}, "answerer": a.answerer}.items()
+        },
+        sort_keys=True,
+        ensure_ascii=False,
+    )
+    q["id"] = ensure_ticket(
         db,
+        f"question:{db}:{a.blocks}:{key_part(canon)}",
         f"Question: {a.question[:60]}",
         desc,
         ["question", lbl],
         blocked.get("priority", 2),
         root_of(a.blocks),
+        create=bd_create,
+        closed_ok=False,
     )
     if answerer == "human":  # released by the loop if the ask is cut off before the notify
         set_notify_deferred(q, True)  # saves the question under the state lock
@@ -381,9 +398,48 @@ def cmd_ask(a):
     print(f"Question {q['id']} created. Stop working now.")
 
 
+BACKLOG_AFFECTS = ("adr", "architecture", "setting", "contract")
+BACKLOG_MAX_FILES = 20
+
+
+def backlog_fields(
+    files: Sequence[str] | None, affects: Sequence[str] | None
+) -> tuple[list[str], list[str]]:
+    """Check the `files` and `affects` of a finding (REQ-504); ValueError names the field."""
+    fl = list(files or [])
+    if len(fl) > BACKLOG_MAX_FILES:
+        raise ValueError(f"files: at most {BACKLOG_MAX_FILES} paths, got {len(fl)}")
+    for f in fl:
+        if not f or not f.isprintable() or any(c.isspace() for c in f):
+            raise ValueError("files: a path is empty or has whitespace or unprintable characters")
+        if f.startswith("-"):
+            raise ValueError("files: a path may not start with '-'")
+        if f.startswith(("/", "\\")) or (len(f) > 1 and f[1] == ":"):
+            raise ValueError("files: a path must be repo-relative, not absolute")
+        if ".." in f.replace("\\", "/").split("/"):
+            raise ValueError("files: a path may not contain a '..' segment")
+    af: list[str] = []
+    for w in affects or []:
+        if w not in BACKLOG_AFFECTS:
+            raise ValueError(f"affects: unknown word; allowed: {', '.join(BACKLOG_AFFECTS)}")
+        if w not in af:
+            af.append(w)
+    return fl, af
+
+
 def cmd_backlog(a):
+    try:
+        files, affects = backlog_fields(getattr(a, "files", None), getattr(a, "affects", None))
+    except ValueError as e:
+        print(f"orch backlog: {e}", file=sys.stderr)
+        raise SystemExit(2) from None
     db = agent_db(a)
-    desc = a.details + (f"\n\nFound while working on {a.from_}." if a.from_ else "")
+    extra = ""
+    if files:
+        extra += "\n\nFiles: " + ", ".join(files)
+    if affects:
+        extra += ("\n" if files else "\n\n") + "Affects: " + ", ".join(affects)
+    desc = a.details + extra + (f"\n\nFound while working on {a.from_}." if a.from_ else "")
     title = a.title[:72]
     marker = f"Found while working on {a.from_}." if a.from_ else None
     for x in find_backlog(db, title):
@@ -515,8 +571,14 @@ def cmd_questions(a):
             or "No triaged questions."
         )
         return
-    qs = [q for q in q_all() if not q.get("answer") and (a.all or q.get("answerer") == "human")]
-    print("\n\n".join(q_display(q) for q in qs) or "No open questions.")
+    open_qs = [q for q in q_all() if not q.get("answer")]
+    qs = [q for q in open_qs if a.all or q.get("answerer") == "human"]
+    text = "\n\n".join(q_display(q) for q in qs)
+    agents = 0 if a.all else sum(1 for q in open_qs if q.get("answerer") in AGENT_ANSWERERS)
+    if agents:
+        line = f"{agents} waiting for an answer agent (orch questions --all lists them)"
+        text = f"{text}\n\n{line}" if text else line
+    print(text or "No open questions.")
 
 
 def cmd_answer(a):
@@ -762,6 +824,7 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
                 lines.append(f"     {one_line(x['id'], 80)}:{line[2:]}")
     asks = [
         f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}"
+        f"{', answer agent' if q.get('answerer') in AGENT_ANSWERERS else ''}"
         f"{', asked for human' if q.get('triage_role') and q.get('answerer') != 'human' else ''}) "
         f"{one_line(q.get('question'), 80)}"
         for q in questions
@@ -900,8 +963,6 @@ def _job_lines(s) -> tuple[list[str], set[str]]:
         if where:
             line += ", " + ", ".join(where)
         out.append(line)
-    if not out:
-        return [], tids
     waiting = pool.read_waiting(C.data / "pool.json")
     if waiting:
         out.append("Waiting:")
@@ -987,7 +1048,12 @@ def cmd_status(a):
             f"{len(has('needs-human'))} need you, {len(has('human-task'))} human tasks, "
             f"{len(has('backlog'))} backlog"
         )
+        # A ticket with both labels (a pipeline hold) is listed once; counts stay per label.
+        listed: set[str] = set()
         for x in has("needs-human") + has("human-task"):
+            if x["id"] in listed:
+                continue
+            listed.add(x["id"])
             print(f"   {x['id']}: {one_line(x.get('title', ''), 80)}")
         stranded = closed_with_labels(db)
         if stranded:
@@ -1080,11 +1146,13 @@ def cmd_status(a):
         print("\n".join(schedule.describe(st, act, path=path)))
         if "merges" in act.hold:
             print("  merges held by schedule")
-    if job_lines:
+    has_jobs = bool(job_lines) and (job_lines[0] != "Waiting:")
+    if has_jobs:
         print(f"Jobs (max_parallel {act.max_parallel}, max_gates {act.max_gates}):")
-        print("\n".join(job_lines))
     else:
         print("Jobs: none")
+    if job_lines:
+        print("\n".join(job_lines))
     activity_lines = _activity_lines(now)
     if activity_lines:
         print("\n".join(activity_lines))
@@ -1158,7 +1226,7 @@ def _journal_row(e: dict, n: int | None) -> tuple[str, str, str, str, str]:
         v = e.get(key)
         return v if isinstance(v, str) and v else None
 
-    t = _journal_time(e.get("start"))
+    t = _journal_time(e.get("start") or e.get("at"))
     start = f"{t.astimezone():%Y-%m-%d %H:%M:%S}" if t else "-"
     d = e.get("duration_s")
     dur = (
@@ -1166,7 +1234,10 @@ def _journal_row(e: dict, n: int | None) -> tuple[str, str, str, str, str]:
         if type(d) in (int, float) and d == d and abs(d) != float("inf")  # type: ignore[arg-type]
         else None
     )
-    if e.get("type") == "gate":
+    if e.get("type") == "gate_discarded":
+        what = f"gate discarded ({s('target') or '?'} moved)"
+        outcome = "moved"
+    elif e.get("type") == "gate":
         stage = s("stage")
         what = "rerun gate" if stage == "rerun" else f"{stage or '?'} gate"
         outcome = (s("outcome") or "-") + (" flaky" if e.get("flaky") is True else "")
@@ -2308,6 +2379,7 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
         lines.append(f"In flight ({len(e['in_flight'])} of {maximum}): {shown_changes}")
     if "propose" in steps:
         lines.append("Next batch: " + _pl_next(s, db, e)[1])
+    lines.append("Last tick: " + (_pl_when(e["ticked"]) if e["ticked"] else "never"))
     if e["queue"]:
         queued = ", ".join(_pl_text(q, 120) for q in e["queue"])
         lines.append(f"Queued changes: {queued}")
@@ -2340,6 +2412,7 @@ def _pl_json(s, db: str, configured: bool) -> dict:
         "steps": [{"name": n, "status": _pl_status(e, i)} for i, n in enumerate(steps)],
         **{k: e[k] for k in ("ticket", "hold", "batch", "proposal", "plan", "version", "tag")},
         "next_batch": nxt,
+        "last_tick": e["ticked"],
         "queue": e["queue"],
         "requests": _pl_requests(s, db),
     }
@@ -2913,6 +2986,23 @@ def add_backlog_args(x: argparse.ArgumentParser, *, free_text_required: bool = T
         help="ticket description",
     )
     _arg(x, "none", "--from", dest="from_", help="ticket the finding was discovered in")
+    _arg(
+        x,
+        "none",
+        "--file",
+        dest="files",
+        action="append",
+        default=None,
+        help="repo-relative path the finding concerns (repeatable, at most 20)",
+    )
+    _arg(
+        x,
+        "none",
+        "--affects",
+        type=lambda v: v.split(","),
+        default=None,
+        help="comma-separated: adr, architecture, setting, contract",
+    )
     x.add_argument(
         "--type",
         default="task",
@@ -3136,6 +3226,11 @@ def build_parser():
             description=(
                 f"Tab completion offers {offered} (at most 20); other tickets, closed ones "
                 "included, still work when typed."
+                + (
+                    " An expedited candidate's change ticket is expedited too."
+                    if name == "expedite"
+                    else ""
+                )
             ),
         )
         g = x.add_mutually_exclusive_group(required=True)

@@ -267,10 +267,13 @@ def test_req352_ranking_sent_once(sent, monkeypatch):
     )
     monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {"attempts": 0, "history": []})
     monkeypatch.setattr(kinds.candidates, "open_ticket", lambda s: None)
-    monkeypatch.setattr(kinds.candidates, "build_input", lambda s, now: SimpleNamespace(spent=[]))
+    monkeypatch.setattr(
+        kinds.candidates, "build_input", lambda s, now: SimpleNamespace(spent=[], doc={})
+    )
     monkeypatch.setattr(kinds.candidates, "drop_pins", lambda s, spent: [])
     monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "")
     monkeypatch.setattr(kinds.candidates, "validate", lambda res, inp: (ranking, []))
+    monkeypatch.setattr(kinds.candidates, "bug_origins", lambda inp: {})
     monkeypatch.setattr(kinds.candidates, "store", lambda *a: [])
     monkeypatch.setattr(C, "candidates", {"autonomy": 1}, raising=False)
     kinds.process_rank("app", {"id": "app-9"}, "rank", {}, {"candidates": {}})
@@ -321,3 +324,12 @@ def test_req352_gate_flaky_sent_once(sent, monkeypatch):
     (n,) = sent
     assert (n.event, n.db, n.subject) == ("gate-flaky", "app", "app:app-7")
     assert "app-7 Fix login (app)" in n.text and "2 test" in n.text
+
+
+def test_env_fault_hold_emits_needs_human_with_label(sent, monkeypatch):
+    events, labels = [], []
+    monkeypatch.setattr(gitops, "emit", lambda name, **kw: events.append((name, kw)))
+    monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: labels.append(lab))
+    _env_fault()
+    assert [e[0] for e in events] == ["needs_human"] and events[0][1]["tid"] == "app-7"
+    assert labels == ["ready-to-merge", "needs-human"] and len(sent) == 1

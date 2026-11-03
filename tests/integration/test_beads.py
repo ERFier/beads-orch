@@ -14,6 +14,7 @@ import pytest
 from beads_orch import beads
 from beads_orch.beads import bd_create, flaky_note
 from beads_orch.config import C
+from tests.conftest import install_blocked_close_refuser
 
 DB = "csaf-toolkit"
 TITLE = f"Flaky tests in the {DB} gate"
@@ -363,3 +364,17 @@ def test_write_gate_command_failing_bd_does_not_raise(
     assert beads.write_gate_command(DB, tid, "secret-cmd") == ""
     out = capsys.readouterr().out
     assert f"{tid}: gate command not written" in out and "secret-cmd" not in out
+
+
+def test_non_merge_close_stays_non_forced_when_blocked(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    _load(ws)
+    install_blocked_close_refuser(tmp_path, monkeypatch)
+    blocker = bd_create(DB, "blocker", "d", [])
+    tid = bd_create(DB, "work", "d", [])
+    assert beads.dep_add(DB, tid, blocker)
+    monkeypatch.setenv("FAKE_BD_REFUSE_BLOCKED_CLOSE", tid)
+    monkeypatch.setenv("FAKE_BD_BLOCKER", blocker)
+    with pytest.raises(subprocess.CalledProcessError):
+        beads.bd_close(DB, tid, "Rejected")
+    assert ws.issues(DB)[tid]["status"] != "closed"

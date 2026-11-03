@@ -18,7 +18,13 @@ import pytest
 
 from beads_orch import specs as specs_mod  # noqa: E402
 from beads_orch.state import tstate  # noqa: E402
-from tests.conftest import PROC_DEADLINE, path_behind_fakes, write_failing_bd
+from tests.conftest import (
+    PROC_DEADLINE,
+    _die_with_parent,
+    install_blocked_close_refuser,
+    path_behind_fakes,
+    write_failing_bd,
+)
 from tests.integration import test_req_agent_env as agent_env_test
 
 # ------------------------------------------------------------------ replans counter unit tests
@@ -343,6 +349,39 @@ def test_approve_with_open_child_holds_then_merges_after_close(workspace):
     out = ws.approve_and_run(tid)
     assert "merged" in out.lower()
     assert ws.issues("csaf-toolkit")[tid]["status"] == "closed"
+
+
+def test_merge_closes_ticket_despite_blocker_added_during_its_run(workspace, monkeypatch, tmp_path):
+    ws = workspace()
+    tid, child = _ready_ticket_with_open_child(ws)
+    ws.bd("csaf-toolkit", "close", child)
+    # the refusing wrapper stands in for a blocker the supervisor adds while the merge runs
+    blocker = ws.bd(
+        "csaf-toolkit", "create", "Blocker added during the merge", "-t", "task", "-d", "x"
+    )["id"]
+    bdlog = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(bdlog))
+    install_blocked_close_refuser(tmp_path, monkeypatch)
+    monkeypatch.setenv("FAKE_BD_REFUSE_BLOCKED_CLOSE", tid)
+    monkeypatch.setenv("FAKE_BD_BLOCKER", blocker)
+    toolkit = ws.root / "csaf-toolkit"
+    head = _head(toolkit)
+
+    out = ws.approve_and_run(tid)
+
+    assert _head(toolkit) != head
+    i = ws.issues("csaf-toolkit")[tid]
+    assert i["status"] == "closed"
+    assert i["close_reason"] == "Merged into develop"
+    assert "needs-human" not in i["labels"]
+    assert "closing merged ticket despite open blockers: " in out and blocker in out
+    rows = [json.loads(ln)["argv"] for ln in bdlog.read_text().splitlines()]
+    closes = [a for a in rows if a[:2] == ["close", tid] and "Merged into develop" in a]
+    assert [("--force" in a) for a in closes] == [False, True]
+    for x in ws.issues("csaf-toolkit").values():
+        if "review" in x["labels"]:
+            assert "needs-human" not in x["labels"]
+    assert "dispatcher error" not in out
 
 
 def test_loop_merge_with_open_child_holds_when_auto_merge_enabled(workspace):
@@ -881,18 +920,6 @@ def test_higher_replan_limit_allows_two_replans(workspace):
     assert "needs-human" in i["labels"]
     assert "needs human — replan limit reached" in out
     assert out.count("escalated impl-complex → replan") == 2, "exactly two replans before the limit"
-
-
-def _die_with_parent(parent_pid):
-    """preexec_fn body (Linux): SIGKILL this child when the pytest worker parent_pid dies.
-
-    PR_SET_PDEATHSIG is not retroactive: a worker killed before the call has already
-    orphaned this child, so the parent is compared afterwards and the child ends itself."""
-    import ctypes
-
-    ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL)  # PR_SET_PDEATHSIG
-    if os.getppid() != parent_pid:
-        os.kill(os.getpid(), signal.SIGKILL)
 
 
 def _start_orch_bg(ws, *args):
@@ -1558,6 +1585,126 @@ def test_recovery_marker_of_an_older_orch(workspace, runs):
     assert "possibly orphaned in_progress: " + t1 not in out
     state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
     assert not state.get("runs") and "running" not in state
+
+
+def _kill_orch_after_bd(monkeypatch, tmp_path, text):
+    """Put a `bd` first on PATH that runs the fake bd and then, once, after a successful call whose argv
+    contains `text`, SIGKILLs its caller (the orch run): a crash between two bd calls."""
+    real = shutil.which("bd")
+    wrapper = tmp_path / "killbin" / "bd"
+    wrapper.parent.mkdir()
+    wrapper.write_text(
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys\n"
+        f"r = subprocess.run([{real!r}, *sys.argv[1:]])\n"
+        f"done = {str(tmp_path / 'killed')!r}\n"
+        f"if r.returncode == 0 and {text!r} in ' '.join(sys.argv[1:]) and not os.path.exists(done):\n"
+        "    open(done, 'w').close()\n"
+        "    os.kill(os.getppid(), 9)\n"
+        "    os._exit(r.returncode)  # no interpreter teardown: this process must end before orch is reaped\n"
+        "sys.exit(r.returncode)\n"
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{wrapper.parent}{os.pathsep}{os.environ['PATH']}")
+
+
+def _reviews_of(ws, tid):
+    """Ids of the review tickets of `tid`, wherever they were placed."""
+    return [i for i, x in ws.issues("csaf-toolkit").items() if "review" in x.get("labels", [])]
+
+
+@pytest.mark.parametrize(
+    ("kill_after", "scan_fails_first", "env"),
+    [
+        ("create Review", False, {}),
+        ("awaiting-review", False, {}),
+        ("create Review", True, {}),
+        ("create Review", False, {"ORCH_FAKE_BD_NO_METADATA": "1"}),
+        ("create Review", False, {"FAKE_BD_FAIL": "--parent"}),  # fallback placement
+    ],
+    ids=["after-review-create", "after-hold-label", "first-recovery-scan-fails",
+         "without-metadata", "fallback-placement"],
+)  # fmt: skip
+def test_interrupted_review_request_is_adopted_at_restart(
+    workspace, monkeypatch, tmp_path, kill_after, scan_fails_first, env
+):
+    """orch is killed right after the review is created (or the hold label is written), before
+    the review request is saved: the restart adopts that review, with no duplicate and no
+    'review without a known ticket' (beads-orch-m6ll)."""
+    ws = workspace()
+    t1 = ws.bd(
+        "csaf-toolkit", "create", "Add account deletion command", "-t", "task",
+        "-l", "role:impl-simple", "-d", "TEST: true", "-p", "1",
+    )["id"]  # fmt: skip
+    path = os.environ["PATH"]
+    _kill_orch_after_bd(monkeypatch, tmp_path, kill_after)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    first = ws.orch("run", "--once", check=False)
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.delenv("FAKE_BD_FAIL", raising=False)
+    assert (tmp_path / "killed").exists(), first
+    (review,) = _reviews_of(ws, t1)
+
+    if scan_fails_first:
+        monkeypatch.setenv("FAKE_BD_FAIL", "list")
+        ws.orch("run", "--once", check=False)
+        monkeypatch.delenv("FAKE_BD_FAIL")
+        assert ws.issues("csaf-toolkit")[t1]["status"] == "in_progress"  # not reset, not lost
+        assert "needs-human" not in ws.issues("csaf-toolkit")[review]["labels"]
+    out = ws.orch("run", "--once")
+
+    assert f"adopted review {review}" in out
+    assert "review without a known ticket" not in out
+    assert _reviews_of(ws, t1) == [review]
+    issues = ws.issues("csaf-toolkit")
+    assert "needs-human" not in issues[review]["labels"]
+    assert "needs-human" not in issues[t1]["labels"]
+    assert {"awaiting-review", "ready-to-merge"} & set(issues[t1]["labels"])
+
+
+def test_interrupted_review_request_with_unparsable_create_output_is_adopted(
+    workspace, monkeypatch, tmp_path
+):
+    """bd create stores the review but prints invalid JSON: the pending record survives the
+    failed run and the next start adopts the review instead of resetting the parent."""
+    ws = workspace()
+    t1 = ws.bd(
+        "csaf-toolkit", "create", "Add feature", "-t", "task",
+        "-l", "role:impl-simple", "-d", "TEST: true", "-p", "1",
+    )["id"]  # fmt: skip
+    path = os.environ["PATH"]
+    real = shutil.which("bd")
+    wrapper = tmp_path / "badbin" / "bd"
+    wrapper.parent.mkdir()
+    wrapper.write_text(
+        f"#!{sys.executable}\n"
+        "import os, subprocess, sys\n"
+        f"r = subprocess.run([{real!r}, *sys.argv[1:]])\n"
+        f"done = {str(tmp_path / 'garbled')!r}\n"
+        "if r.returncode == 0 and 'create Review' in ' '.join(sys.argv[1:]) "
+        "and not os.path.exists(done):\n"
+        "    open(done, 'w').close()\n"
+        "    sys.stdout.flush()\n"
+        "    print('not json{')\n"
+        "    sys.exit(0)\n"
+        "sys.exit(r.returncode)\n"
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{wrapper.parent}{os.pathsep}{path}")
+    first = ws.orch("run", "--once", check=False)
+    monkeypatch.setenv("PATH", path)
+    assert (tmp_path / "garbled").exists(), first
+    (review,) = _reviews_of(ws, t1)
+
+    out = ws.orch("run", "--once")
+
+    assert f"adopted review {review}" in out
+    assert _reviews_of(ws, t1) == [review]
+    issues = ws.issues("csaf-toolkit")
+    assert "needs-human" not in issues[review]["labels"]
+    assert "needs-human" not in issues[t1]["labels"]
+    assert {"awaiting-review", "ready-to-merge"} & set(issues[t1]["labels"])
 
 
 def test_recovery_of_a_kill_with_two_jobs(workspace):
@@ -3150,11 +3297,14 @@ def _in_future(entry, lo, hi):
     assert timedelta(seconds=lo) < from_now <= timedelta(seconds=hi), from_now
 
 
-def _role_hook(tmp_path, first_line_marker, line):
-    """A FAKE_HOOK that makes runs whose prompt starts with the marker print `line` and fail."""
+def _role_hook(tmp_path, first_line_marker, line, dump=None):
+    """A FAKE_HOOK that makes runs whose prompt starts with the marker print `line` and fail.
+
+    With `dump`, every run is also recorded there, as `_rerun_ws` does.
+    """
     hook = tmp_path / "limit-hook.py"
     hook.write_text(
-        "import sys\n"
+        (REQ_DUMP.format(dump=str(dump)) if dump else "") + "import sys\n"
         f"if {first_line_marker!r} in p.splitlines()[0]:\n"
         f"    sys.stdout.buffer.write(({line!r} + '\\n').encode('utf-8'))\n"
         "    EXIT = 1\n"
@@ -3207,6 +3357,45 @@ def test_quota_in_a_review_run_pauses_and_keeps_the_review_open(workspace, tmp_p
 def _state_reviews(ws):
     f = ws.sys / ".orchestra" / "state.json"
     return [k.split(":", 1)[1] for k in json.loads(f.read_text(encoding="utf-8"))["reviews"]]
+
+
+CODEX_CREDITS = (
+    "ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to "
+    "continue."
+)
+
+
+def test_codex_out_of_credits_pauses_openai_and_reopens_the_ticket(workspace, tmp_path):
+    """ADR-0100: the codex literal is a quota failure: openai paused, ticket open, no attempt."""
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "codex")
+    marker = _role_hook(tmp_path, "**implementer**", CODEX_CREDITS, dump)
+    tid = _rerun_ticket(ws, marker)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: quota openai until " in out and CODEX_CREDITS in out
+    _assert_untouched(ws, tid, ["role:impl-simple"])
+    entry = _paused(ws)["openai"]
+    assert entry["cls"] == "quota" and entry["detail"] == CODEX_CREDITS
+    assert "anthropic" not in _paused(ws)
+    assert len(_runs_of(dump, tid)) == 1
+
+
+def test_codex_out_of_credits_in_a_review_waits_while_openai_is_paused(workspace, tmp_path):
+    """ADR-0100, ADR-0016 Decision 1: a review whose only tool's provider is paused waits."""
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "codex")
+    marker = _role_hook(tmp_path, "**code reviewer**", CODEX_CREDITS, dump)
+    _rerun_ticket(ws, marker)
+    ws.orch("run", "--max", "2")
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    _assert_untouched(ws, review, ["review", "role:review"])
+    assert _paused(ws)["openai"]["cls"] == "quota"
+    assert len(_runs_of(dump, review)) == 1
+    out = ws.orch("run", "--once")
+    assert "waiting for openai" in out
+    assert len(_runs_of(dump, review)) == 1
+    _assert_untouched(ws, review, ["review", "role:review"])
+    assert "openai" in _paused(ws)
 
 
 def test_quota_in_an_answer_run_keeps_the_answer_ticket_and_its_role(workspace, tmp_path):
@@ -3725,7 +3914,11 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
     # 295 (was 287): beads-orch-x6g9, the merge queue job reads and labels what the review job
     # used to merge inline
-    assert len(names) <= 295, len(names)
+    # 296 (was 295): beads-orch-3cs4.5, creating the review child looks it up by key first
+    # 297 (was 296): beads-orch-3cs4.6, orch ask creates its question through beads.ensure_ticket,
+    # whose find_keyed reads `bd list` once per ask (crash-replay idempotency; approved in
+    # beads-orch-3cs4.10/.11/.12)
+    assert len(names) <= 297, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
@@ -3850,6 +4043,24 @@ def test_wip_limit_zero_starts_new_work(workspace, monkeypatch):
     # the same with a second ready ticket, so the order path runs
     ws.bd("csaf-toolkit", "create", "More", "-t", "task", "-l", "role:impl-simple")
     assert loop.next_ticket()[1]["id"] == new
+
+
+@pytest.mark.parametrize("alone", [False, True])
+def test_agent_question_runs_before_older_new_work_while_held(workspace, monkeypatch, alone):
+    ws, new = _wip_workspace(workspace)
+    if alone:  # only the answer ticket is dispatchable: the single-candidate shortcut
+        ws.bd("csaf-toolkit", "close", new)
+    blocked = ws.bd("csaf-toolkit", "create", "Blocked", "-t", "task", "-d", "x")["id"]
+    ws.orch("ask", "--blocks", blocked, "--question", "Q?", "--answerer", "opus")
+    asked = next(
+        i for i, x in ws.issues("csaf-toolkit").items() if "role:answer-opus" in x["labels"]
+    )
+    out = ws.orch("run", "--max", "1")
+    issues = ws.issues("csaf-toolkit")
+    assert issues[asked]["status"] == "closed"
+    if not alone:
+        assert "new work waits for 3 tickets" in out
+        assert issues[new]["status"] != "closed"
 
 
 def test_review_runs_while_new_work_held(workspace, monkeypatch):
@@ -4144,3 +4355,32 @@ def test_req264_archive_and_change_merge_go_through_the_merge_job(workspace, mer
     rec = next(iter(spec_state(ws)["specs"].values()))
     assert archive and rec["epic"] in {c["tid"] for c in calls}  # the change merge ran in a job
     assert set(archive) <= {c["tid"] for c in calls}  # and so did the archive ticket's merge
+
+
+def test_answer_depends_on_makes_the_ticket_wait_until_the_blocker_merges(workspace, monkeypatch):
+    """ADR-0096: the answer names a ticket, the asking ticket waits, the blocker merges, it reruns."""
+    ws = workspace()
+    blocker = ws.bd(
+        "csaf-toolkit", "create", "Update readme", "-t", "docs", "-l", "role:arch,change:x",
+        "-d", "TEST: true", "-p", "0",
+    )["id"]  # fmt: skip
+    tid = ws.bd(
+        "csaf-toolkit", "create", "Work", "-t", "task", "-l", "role:impl-simple,change:x",
+        "-d", "FAKE_ASK: opus\nTEST: true", "-p", "1",
+    )["id"]  # fmt: skip
+    monkeypatch.setenv("FAKE_ANSWER_DEPENDS_ON", json.dumps([blocker]))
+    for _ in range(4):
+        ws.orch("run", "--once", timeout=20)
+        if blocker in ws.issues("csaf-toolkit")[tid]["deps"]:
+            break
+    assert blocker in ws.issues("csaf-toolkit")[tid]["deps"]
+    starting = f"{tid} (csaf-toolkit): starting"
+    assert starting not in ws.orch("run", "--once", timeout=20)  # the blocker is still open
+    ws.orch("approve", blocker)
+    out = ""
+    for _ in range(3):  # one job per call: the rerun asks again, so a whole pass never ends
+        out += ws.orch("run", "--max", "1", timeout=60)
+        if starting in out:
+            break
+    assert ws.issues("csaf-toolkit")[blocker]["status"] == "closed"
+    assert starting in out

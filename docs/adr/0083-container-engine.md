@@ -149,7 +149,7 @@ Rejected:
 
 `containers.lease(cfg, repo, compose_path, base_rev, name, keep_volumes=False)` is a context manager yielding a `Lease`:
 
-1. **Name.** The project name is `orch-<workspace id>-<repo>-<name>` (Decision 7), lower-cased, every character outside `[a-z0-9_-]` replaced by `-`, cut to 63 characters. A name already open in this process raises `EngineError`. Both compose tools label every object with `com.docker.compose.project=<project>`; orch finds a lease's objects only by that label, never by name.
+1. **Name.** The project name is `orch-<workspace id>-<repo>-<name>` (Decision 7), lower-cased, every character outside `[a-z0-9_-]` replaced by `-`, cut to 63 characters. A name already open in this process raises `EngineError`. Both compose tools label every object with `com.docker.compose.project=<project>`; orch finds a lease's objects only by that label, never by name. One exception: podman-compose creates its pod `pod_<project>` without any label, so a Podman pod is recognised by the exact name `pod_<project>` (for start cleanup: `pod_orch-<workspace id>-` as prefix); every other object kind stays label-matched.
 2. **Base-branch check.** `base_rev` must be a commit of the repo's base branch (`git merge-base --is-ancestor <base_rev> <base branch>` in the repo's main checkout), or the lease fails with `EngineError`.
 3. **Compose file.** orch writes the output of `git show <base_rev>:<compose_path>` (argument list, main checkout) to a fresh `0700` directory below orch's temporary directory. It never reads a worktree or an agent branch. Only this one file is written, so `build:` has no context and fails.
 4. **Create.** `<compose> -p <project> -f <file> up --no-start`.
@@ -170,7 +170,7 @@ Rejected:
 
 The workspace id is the first 12 hex digits of the SHA-256 of the resolved path of `orch.toml` (`hashlib.sha256(str(path.resolve()).encode()).hexdigest()[:12]`). It is part of every lease's project name.
 
-At `orch run` start (also `--once`), after the instance lock is held (ADR-0006 Decision 5; one `orch run` per workspace, ADR-0046) and before the first pass, `containers.cleanup(cfg)` lists every container, pod, volume and network whose `com.docker.compose.project` label starts with `orch-<workspace id>-`, removes them in Decision 5's order and logs `removed <n> leftover engine object(s) of earlier runs`. No other orch of the workspace can run then, so nothing in use is removed. A failing clean-up is logged and the loop starts anyway.
+At `orch run` start (also `--once`), after the instance lock is held (ADR-0006 Decision 5; one `orch run` per workspace, ADR-0046) and before the first pass, `containers.cleanup(cfg)` lists every container, pod, volume and network whose `com.docker.compose.project` label starts with `orch-<workspace id>-` (a pod, which podman-compose leaves unlabelled: whose name starts with `pod_orch-<workspace id>-`), removes them in Decision 5's order and logs `removed <n> leftover engine object(s) of earlier runs`. No other orch of the workspace can run then, so nothing in use is removed. A failing clean-up is logged and the loop starts anyway.
 
 Rejected:
 
@@ -285,7 +285,7 @@ Tests: unit (`tests/unit`) for parsing, classification, `check_containers`, `pro
 
 - Same-uid agents can still reach the engine during their run (R-180, R-181). The sweep limits how long their objects live but does not prevent them; full separation needs `beads-orch-yjj`.
 - The sweep removes a human's objects created on the same engine during an agent run; `agent_objects = "report"` avoids that.
-- podman-compose and `docker compose` differ in container naming and pod creation, so orch finds lease objects only by the project label. Whether podman-compose 1.3 sets that label on volumes and networks too is pinned by the fake and checked against the real tool in the Workflow follow-up.
+- podman-compose and `docker compose` differ in container naming and pod creation, so orch finds lease objects by the project label, except the unlabelled Podman pod, found by its exact name `pod_<project>`. Whether podman-compose 1.3 sets that label on volumes and networks too is pinned by the fake and checked against the real tool in the Workflow follow-up.
 - The inspect check knows today's options; a new engine option that grants host access passes until the check learns it (R-182 residual).
 - Image builds are not possible in leases (no build context).
 

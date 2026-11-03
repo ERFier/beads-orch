@@ -650,6 +650,9 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
 
 
 TEMP_VARS = ("TMPDIR", "TEMP", "TMP")
+# Keep terminal-width-sensitive child output stable regardless of the operator's pane size
+# (beads-orch-lu9q).
+TERM_ENV = {"COLUMNS": "200", "LINES": "50"}
 _live_runs: set[str] = set()
 _live_lock = threading.Lock()
 
@@ -862,3 +865,17 @@ def direct_url_editable(text):
         )
     except Exception:  # noqa: BLE001 - contract: never raises, incl. RecursionError
         return False
+
+
+def bug_batch_of(key: str) -> str | None:
+    """The batch name of a `<db>:bug-batch/<name>` record key, else None (ADR-0097)."""
+    parts = key.split(":", 1)[-1].split("/")
+    if len(parts) == 2 and parts[0] == "bug-batch" and parts[1]:
+        return parts[1]
+    return None
+
+
+def change_name_of(key: str) -> str:
+    """The change name of a record key or folder: its last path part; `bugs-<name>` for a batch."""
+    batch = bug_batch_of(key)
+    return f"bugs-{batch}" if batch else key.split(":", 1)[-1].split("/")[-1]

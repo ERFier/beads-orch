@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import secrets, util
+from beads_orch import doctor, secrets, util
 from beads_orch.util import scrub_env, sh
 
 SRC = Path(beads_orch.__file__).parent
@@ -95,8 +95,47 @@ def test_req12_only_run_agent_passes_scrub():
             found = [m for m in re.findall(r"[^\n]*\bscrub\s*=[^\n]*", text) if "def sh(" not in m]
         if found:
             hits[f.name] = found
-    assert list(hits) == ["agents.py"], hits
-    assert len(hits["agents.py"]) == 1
+    assert hits == {}, hits
+    users = {
+        f.name for f in SRC.rglob("*.py") if "agent_env.agent_env(" in f.read_text(encoding="utf-8")
+    }
+    assert users == {"agents.py", "doctor.py"}
+
+
+def test_doctor_live_probe_uses_agent_environment(monkeypatch):
+    """The live probe uses the same scrub and operator identity removal as agent runs."""
+    seen = {}
+
+    class Strategy:
+        def command(self, cmd, prompt, session, resume):
+            return ["agent", *cmd]
+
+        def env(self):
+            return {"TOOL_ENV": "1"}
+
+        def classify(self, stdout, stderr):
+            return None
+
+    class ToolConfig:
+        tools = {"tool": {"cmd": ["probe"]}}
+        data = SRC / "data"
+
+    def fake_sh(argv, **kwargs):
+        seen.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, "OK", "")
+
+    monkeypatch.setattr(doctor, "_item", lambda ctx: "tool")
+    monkeypatch.setattr(doctor, "_cfg", lambda ctx: ToolConfig())
+    monkeypatch.setattr(doctor, "tool_strategy", lambda tool, cfg: "strategy")
+    monkeypatch.setitem(doctor.STRATEGIES, "strategy", Strategy())
+    monkeypatch.setattr(doctor, "sh", fake_sh)
+
+    assert doctor._live(doctor.Context(None, None, (), (), item="tool")) == [
+        doctor.Result("ok", "answered")
+    ]
+    assert seen["scrub"] == ToolConfig.data / "bin"
+    assert seen["unset"] == ("BEADS_ACTOR",)
+    assert seen["extra_env"] == {"TOOL_ENV": "1"}
 
 
 @pytest.mark.parametrize("scrub", [False, True])

@@ -23,7 +23,7 @@ from .util import log
 SCHEMA_VERSION = 1
 FILE_NAME = "runs.jsonl"
 _MAX_LINE = 2**20
-_TYPES = ("agent", "gate", "pipeline")
+_TYPES = ("agent", "gate", "pipeline", "gate_discarded")
 SCOPES = ("attempt", "integration", "full")
 _NAME = 200
 _PATH = 4096
@@ -563,6 +563,23 @@ def append_pipeline(
             "start": iso(start),
             "end": iso(end),
             "duration_s": None if duration_s is None else round(duration_s, 1),
+        }
+    )
+
+
+def append_gate_discarded(*, ticket: str, repo: str, target: str, commit: str, reason: str) -> bool:
+    """Record a passed merge gate discarded because its target moved."""
+    if not enabled():
+        return False
+    return append(
+        {
+            "type": "gate_discarded",
+            "ticket": _cut(ticket, _NAME),
+            "repo": _cut(repo, _NAME),
+            "target": _cut(target, _NAME),
+            "commit": _cut(commit, _NAME),
+            "reason": _cut(reason, _NAME),
+            "at": iso(now()),
         }
     )
 

@@ -11,7 +11,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import cli, schedule
+from beads_orch import cli, loop, pool, schedule, state
 from beads_orch.config import C
 
 REPO = "csaf-toolkit"
@@ -332,7 +332,7 @@ def test_req217_status_lists_answers_given_without_the_human(ws, case):
         assert f"     {t}: {qid} (architect) Which??[2J → Use A?" in out.splitlines()
         assert "second" not in out
     elif case == "Status while triage runs":
-        assert f"     {t}: {qid} (opus, asked for human) Which?" in out.splitlines()
+        assert f"     {t}: {qid} (opus, answer agent, asked for human) Which?" in out.splitlines()
         assert "(human, asked for human)" not in out
         assert "Answered without you" not in out
     else:
@@ -368,7 +368,7 @@ def test_req281_b_status_after_a_cleared_stop(ws, case):
         _assert_clean(text)
         assert "\r" not in text
     if case == "open":
-        assert f"     {t}: {qid} (opus, asked for human) Stop?" in out.splitlines()
+        assert f"     {t}: {qid} (opus, answer agent, asked for human) Stop?" in out.splitlines()
         assert "Answered without you" not in out
         assert qid not in tri
         return
@@ -597,7 +597,72 @@ def test_req274_no_job_runs(ws):
     _pool(ws, [{"label": "app-14", "work": "attempt gate", "reason": "max_gates 1 reached"}])
     out = _status(ws)
     assert "Jobs: none" in out.splitlines()
-    assert "Waiting:" not in out
+    assert "Waiting:" in out.splitlines()
+    assert "  app-14 attempt gate: max_gates 1 reached" in out.splitlines()
+
+
+def test_req274_status_lists_summary_and_pipeline_jobs(ws):
+    _state(
+        ws,
+        runs={
+            "summary-1": {
+                "kind": "summary",
+                "pid": 1,
+                "started": "2026-10-27T09:12:00",
+                "merging": None,
+            },
+            "pipeline-1": {
+                "kind": "pipeline",
+                "db": REPO,
+                "pid": 2,
+                "started": "2026-10-27T09:20:00",
+                "merging": None,
+            },
+        },
+    )
+    lines = _status(ws).splitlines()
+    assert "Jobs (max_parallel 1, max_gates 1):" in lines
+    assert "  summary-1 summary ? since 09:12" in lines
+    assert f"  pipeline-1 pipeline {REPO} since 09:20" in lines
+
+
+@pytest.mark.parametrize(
+    "kind,raises",
+    [("summary", False), ("summary", True), ("pipeline", False), ("pipeline", True)],
+)
+def test_req274_loop_summary_and_pipeline_jobs_write_and_remove_run(ws, monkeypatch, kind, raises):
+    runs = {}
+    snapshots = []
+    monkeypatch.setattr(loop, "load_state", lambda: {"runs": runs})
+    monkeypatch.setattr(loop, "save_state", lambda s: None)
+
+    def inspect(s, *args, **kwargs):
+        snapshots.append(dict(state.runs(s)))
+        if raises:
+            raise RuntimeError("stub failure")
+
+    job = pool.Job("job-1", kind, frozenset(), None, None, None)
+    if kind == "summary":
+        monkeypatch.setattr(loop, "_summarize_waiting", inspect)
+        run = lambda: loop._run_summary_job(lambda: False, lambda: None, False, job)
+    else:
+        monkeypatch.setattr(loop.pipeline, "tick_repo", inspect)
+        run = lambda: loop._run_pipeline_job(
+            REPO, datetime.now(UTC), datetime.now(UTC), lambda: None, lambda: False, job
+        )
+
+    if raises:
+        with pytest.raises(RuntimeError, match="stub failure"):
+            run()
+    else:
+        run()
+    assert snapshots and snapshots[0]["job-1"]["kind"] == kind
+    entry = snapshots[0]["job-1"]
+    assert entry.get("db") == (REPO if kind == "pipeline" else None)
+    assert entry["pid"] == os.getpid()
+    assert entry["started"]
+    assert entry["merging"] is None
+    assert "job-1" not in state.runs({"runs": runs})
 
 
 def test_req274_no_raw_control_characters(ws):

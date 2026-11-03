@@ -124,6 +124,26 @@ def test_status_shows_repo_change_step_and_ticket(workspace):
     assert "Next batch: role-routing (chosen with orch pipeline start)" in out
 
 
+@pytest.mark.parametrize(
+    ("ticked", "line", "last_tick"),
+    [
+        (None, "Last tick: never", None),
+        (
+            "2026-10-19T10:07:00+00:00",
+            "Last tick: 2026-10-19 10:07 UTC",
+            "2026-10-19T10:07:00+00:00",
+        ),
+    ],
+)
+def test_last_tick_is_shown(workspace, ticked, line, last_tick):
+    """beads-orch-r32a: operators see when the loop last ticked the pipeline (never or a time)."""
+    ws = _setup(workspace)
+    _put(ws, pipeline=_entry(ticked=ticked), candidates=RANKING)
+    assert line in _run(ws, "pipeline")[1].splitlines()
+    (repo,) = json.loads(_run(ws, "pipeline", "--json")[1])["repos"]
+    assert repo["last_tick"] == last_tick
+
+
 def test_json_has_the_documented_keys(workspace):
     ws = _setup(workspace)
     _put(ws, pipeline=_entry(), candidates=RANKING, pipeline_requests=_pause_request())
@@ -135,7 +155,7 @@ def test_json_has_the_documented_keys(workspace):
     assert set(repo) == {
         "db", "configured", "run", "change", "name", "started", "state", "paused", "index",
         "steps", "ticket", "hold", "batch", "proposal", "plan", "version", "tag",
-        "next_batch", "queue", "requests",
+        "next_batch", "last_tick", "queue", "requests",
         "early", "max_changes", "in_flight",
     }  # fmt: skip
     assert repo["db"] == REPO and repo["configured"] is True and repo["ticket"] == "p"

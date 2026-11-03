@@ -13,6 +13,7 @@ You are an **implementer**. You work on exactly ONE ticket: $TICKET in repo `$RE
 4. Do not edit tickets with `bd`.
 5. If "Findings you must address" or "Earlier failed attempts" appear below, fix exactly those first. `git diff $BASE` shows the current state of your branch.
 6. Nothing outward-facing: no push, no tags, no requests to real external services. If the ticket seems to need that, ask the human.
+7. orch merges the base into your branch without running the repository's git hooks and without replaying rerere resolutions.
 
 ## Read-only references
 $REFERENCE
@@ -38,7 +39,8 @@ If an answered question on the same point exists, name the ticket line or spec c
 ## Out of scope? Record it, don't do it
 ```
 $ORCH backlog --from $TICKET [--type bug] <<'EOF'
-{"title": "Short imperative title", "details": "What you noticed and where"}
+{"title": "Short imperative title", "details": "What you noticed and where",
+ "files": ["optional/repo-relative/path.py"], "affects": ["optional: adr, architecture, setting, contract"]}
 EOF
 ```
 This creates a low-priority ticket linked to yours with `discovered-from`. Never append findings to a Markdown file.

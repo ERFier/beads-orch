@@ -1,6 +1,6 @@
 # ADR-0016: Tool lists per role, model family and model, and the codex strategy
 
-Status: Accepted · Date: 2026-10-14 · Amends ADR-0015 Decision 4 (the loop's waiting rule for "a role's single tool") · Builds on ADR-0001 (extension points), ADR-0004 (stdlib only), ADR-0007 (agent confinement), ADR-0015 (strategies, providers, pauses)
+Status: Accepted (Decision 4's "no message patterns" amended by ADR-0100) · Date: 2026-10-14 · Amends ADR-0015 Decision 4 (the loop's waiting rule for "a role's single tool") · Builds on ADR-0001 (extension points), ADR-0004 (stdlib only), ADR-0007 (agent confinement), ADR-0015 (strategies, providers, pauses)
 
 ## Context
 

@@ -33,6 +33,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     reviewreq,
     schedule,
     secrets,
+    shared,
     specs,
     util,
 )
@@ -44,6 +45,7 @@ from .beads import (
     has_label,
     is_epic,
     issue,
+    label_add,
     label_rm,
     labels,
     open_blockers,
@@ -55,6 +57,7 @@ from .beads import (
 )
 from .beads import bd as run_bd
 from .config import (
+    AGENT_ANSWERERS,
     C,
     ConfigError,
     all_dbs,
@@ -98,6 +101,7 @@ from .state import (
     remove_run,
     runs,
     save_state,
+    tstate,
     valid_approval,
 )
 from .strategies import provider_of
@@ -299,7 +303,9 @@ def _full(db, r):
 
 
 def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
-    notify_deferred(q_all())
+    questions = q_all()
+    notify_deferred(questions)
+    log_slow_questions(questions)
     if ready_by_db is None:
         ready_by_db = read_ready()
     for db, rows in ready_by_db.items():
@@ -315,6 +321,32 @@ def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
                     subject=key(db, r["id"]),
                 )
                 s["notified"].append(key(db, r["id"]))
+
+
+_SLOW_QUESTIONS: set[str] = set()
+
+
+def log_slow_questions(questions: list[dict], now: float | None = None) -> None:
+    """Log once per (db, question id) when an agent-answered question waits too long."""
+    limit = (getattr(C, "general", None) or {}).get("question_wait_minutes", 60)
+    if not limit:
+        return
+    now = time.time() if now is None else now
+    for q in questions:
+        qid = str(q.get("id"))
+        k = key(str(q.get("db")), qid)
+        if q.get("answer") or q.get("answerer") not in AGENT_ANSWERERS or k in _SLOW_QUESTIONS:
+            continue
+        try:
+            asked = time.mktime(time.strptime(str(q.get("asked_at")), "%Y-%m-%d %H:%M"))
+        except (ValueError, OverflowError):
+            continue
+        if now - asked > limit * 60:
+            _SLOW_QUESTIONS.add(k)
+            log(
+                f"question {safe(qid, 80)} for {safe(q.get('answerer'), 20)} has waited "
+                f"{int((now - asked) // 60)} min for {safe(q.get('blocks'), 80)}"
+            )
 
 
 _HELD: dict[tuple[str, str], tuple[str, ...]] = {}
@@ -555,7 +587,10 @@ def dispatch_order(
         )
         # nothing to order: skip reading the open tickets unless the hold may drop the lone row
         if len(cands) == 1 and (
-            limit == 0 or cands[0].kind == "review" or is_epic(cands[0].issue) or not wip()
+            limit == 0
+            or cands[0].kind in ("review", "answer")
+            or is_epic(cands[0].issue)
+            or not wip()
         ):
             yield db, cands[0]
         elif cands:
@@ -818,8 +853,24 @@ def _merge_queues(s) -> list[tuple[str, str, list[dict]]]:
         by_target: dict[str, list[dict]] = {}
         for x in rows:
             by_target.setdefault(ticket_base(db, x, s), []).append(x)
-        queues.extend((db, target, group) for target, group in by_target.items())
+        for target, group in by_target.items():
+            queues.append((db, target, _expedite_first(s, db, group)))
     return queues
+
+
+def _expedite_first(s, db: str, rows: list[dict]) -> list[dict]:
+    """Order a merge queue's rows by expedite rank (as flow.order), keeping the given order."""
+    marks = s.get("expedited")
+    if not isinstance(marks, list) or not marks:
+        return rows
+
+    def rank(x: dict) -> int:
+        ref = specs.spec_ref(x, db)
+        return flow.expedite_rank(
+            flow.Candidate(db, x, "", "", 0, ref.key if ref else None), marks, s
+        )
+
+    return sorted(rows, key=rank)
 
 
 @contextmanager
@@ -1096,6 +1147,80 @@ def _unchanged(pending: tuple[str, str, str], ready_by_db: dict, s: dict) -> boo
         return False
 
 
+def _created_after(row: dict, started: str | None) -> bool:
+    """False only when the row's `created_at` is known and older than the run's start."""
+    try:
+        begun = time.mktime(time.strptime(str(started), "%Y-%m-%dT%H:%M:%S"))
+        made = datetime.fromisoformat(str(row.get("created_at")).replace("Z", "+00:00"))
+    except (ValueError, OverflowError):
+        return True  # a missing or unreadable time cannot disprove the other checks
+    return made.timestamp() >= begun - 1
+
+
+def _orphan_reviews(db: str, tid: str, pending: dict, s: dict) -> list[str]:
+    """Open reviews the killed run of `tid` created before its review request was saved.
+
+    The run died after `bd create` of the review (or after the hold label) and before the state
+    save, so the review is unknown to the state and the ticket would wait for it forever
+    (beads-orch-m6ll). `pending` is the request recorded before the create. A candidate carries
+    the recorded title, the review label and role, its description starts with the recorded
+    head, it was created since the request, and it is not mapped to another ticket. Placement
+    (child or ADR-0041 fallback) and shared metadata play no part. A failing `bd list` or
+    `bd show` raises: that is not proof of no orphan, and the caller keeps the run marker so the
+    next start retries.
+    """
+    found = []
+    reviews = s.get("reviews", {})
+    for row in open_issues(db):
+        rid = row.get("id")
+        if not isinstance(rid, str) or row.get("title") != pending.get("title"):
+            continue
+        if reviews.get(key(db, rid), tid) != tid:
+            continue
+        full = issue(db, rid)  # list rows can omit fields (ADR-0082)
+        lbls = labels(full)
+        if (
+            full.get("status", "open") != "closed"
+            and full.get("title") == pending.get("title")
+            and "review" in lbls
+            and role_of(full) == pending.get("role")
+            and not HOLD_LABELS & set(lbls)
+            and str(full.get("description") or "").startswith(str(pending.get("desc")))
+            and _created_after(full, pending.get("started"))
+        ):
+            found.append(rid)
+    return found
+
+
+def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
+    """Adopt the review a killed run of `tid` left. True: adopted; False: none; None: ambiguous.
+
+    The pending record stays until the hold label is written: a crash or a failed label write
+    before that leaves it for the next start, and repeating the adoption is harmless.
+    """
+    pkey = key(db, tid)
+    pending = s.get("pending_reviews", {}).get(pkey)
+    if not isinstance(pending, dict):
+        return False
+    found = _orphan_reviews(db, tid, pending, s)
+    if len(found) > 1:
+        log(f"{tid}: several candidate reviews ({', '.join(found)}); none adopted")
+        return None
+    if not found:
+        s["pending_reviews"].pop(pkey, None)
+        save_state(s)
+        return False
+    rid = found[0]
+    s.setdefault("reviews", {})[key(db, rid)] = tid
+    tstate(s, db, rid)
+    save_state(s)
+    label_add(db, tid, "awaiting-review")
+    s["pending_reviews"].pop(pkey, None)
+    save_state(s)
+    log(f"recovered interrupted run: {tid}, adopted review {rid}")
+    return True
+
+
 def _sweep_temp() -> None:
     """Remove per-run temp dirs a killed run left under `[workspace] temp_root` (ADR-0042).
 
@@ -1210,8 +1335,20 @@ def _run_summary_job(
 ) -> None:
     s = load_state()
     try:
+        add_run(
+            s,
+            job.id,
+            {
+                "kind": "summary",
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "merging": None,
+            },
+        )
+        save_state(s)
         _summarize_waiting(s, stop, halt, held=held)
     finally:
+        remove_run(s, job.id)
         save_state(s)
 
 
@@ -1225,8 +1362,30 @@ def _run_pipeline_job(
 ) -> pipeline.Restart | None:
     s = load_state()
     try:
-        return pipeline.tick_repo(s, db, now, started_at=started_at, halt=halt, stopping=stopping)
+        add_run(
+            s,
+            job.id,
+            {
+                "kind": "pipeline",
+                "db": db,
+                "pid": os.getpid(),
+                "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                "merging": None,
+            },
+        )
+        save_state(s)
+        pipeline.note_tick(s, db, datetime.now(UTC))
+        return pipeline.tick_repo(
+            s,
+            db,
+            now,
+            started_at=started_at,
+            halt=halt,
+            stopping=stopping,
+            cheap_only=job.kind == "pipeline",
+        )
     finally:
+        remove_run(s, job.id)
         save_state(s)
 
 
@@ -1321,9 +1480,18 @@ def run(once=False, max_tickets=None):
             if rtid and rdb:
                 recovered.add(rtid)
                 mi = issue(rdb, rtid)
-                if mi.get("status") != "closed" and not (HOLD_LABELS & set(labels(mi))):
-                    set_status(rdb, rtid, "open")
-                    log(f"recovered interrupted run: {rtid}")
+                holds = HOLD_LABELS & set(labels(mi))
+                if mi.get("status") != "closed" and (not holds or holds == {"awaiting-review"}):
+                    # a failing scan raises here: the marker stays and the next start retries
+                    adopted = _recover_review(rdb, rtid, entry, s)
+                    if adopted is None:
+                        from .kinds import needs_human
+
+                        needs_human(rdb, rtid, "several reviews of an interrupted run")
+                    elif not holds:
+                        set_status(rdb, rtid, "open")
+                        if not adopted:
+                            log(f"recovered interrupted run: {rtid}")
             remove_run(s, stale_id)
         if stale:
             s.pop("running", None)
@@ -1365,6 +1533,7 @@ def run(once=False, max_tickets=None):
         pending: list[tuple[str, str, str]] = []
         marks: dict[str, tuple[str, str, str]] = {}  # job id -> (db, tid, mark before)
         restarts: list[pipeline.Restart] = []
+        skipped_ticks: set[str] = set()
         interrupted = False
         failed_exit = False
 
@@ -1406,13 +1575,69 @@ def run(once=False, max_tickets=None):
                 collect(SLICE_S)
             collect(0)
 
+        serial_waiting = [False]
+
+        def offer_pipelines(skipped: set[str]) -> None:
+            """Offer one tick per repo with a pipeline; a tick refused for a slot is logged once."""
+            if "pipeline" in schedule.current().hold:
+                return
+            now = datetime.now(UTC)
+            for db in pipeline.pipeline_repos():
+                if stop_requested[0] or restarts:
+                    break
+                cheap = pipeline.is_cheap(s, db)
+                job = offer(
+                    "pipeline" if cheap else "pipeline-step",
+                    {pool.pipeline_key(db)},
+                    partial(
+                        _run_pipeline_job,
+                        db,
+                        now,
+                        started_at,
+                        lambda: stop_requested.__setitem__(0, True),
+                        lambda: stop_requested[0],
+                    ),
+                    db=db,
+                )
+                if job is not None or cheap or pool.pipeline_key(db) in jobs.owned:
+                    skipped.discard(db)
+                elif db not in skipped:
+                    skipped.add(db)
+                    log(f"pipeline {db}: tick skipped, no free job slot")
+
+        def serial_wait() -> None:
+            """max_parallel 1: wait for the counted job, offering the cheap pipeline ticks."""
+            if serial_waiting[0]:
+                return  # an offer of the tick below: the outer wait collects it
+            serial_waiting[0] = True
+            try:
+                collect(0)
+                last = time.monotonic()
+                skipped: set[str] = set()
+                while jobs.running():
+                    collect(SLICE_S)
+                    if (
+                        jobs.counted_running()
+                        and time.monotonic() - last >= getattr(C, "general", {}).get("poll_s", 30)
+                        and not stop_requested[0]
+                        and not restarts
+                    ):
+                        last = time.monotonic()
+                        offer_pipelines(skipped)
+            finally:
+                serial_waiting[0] = False
+            collect(0)
+
         def idle_wait(limit: float) -> None:
             _wake.clear()
             end = time.monotonic() + limit
+            parked = jobs.parks()
             while not _wake.is_set() and not stop_requested[0]:
                 left = end - time.monotonic()
                 if left <= 0 or collect(min(left, SLICE_S)):
                     break
+                if jobs.parks() != parked:
+                    break  # a job parked: its slot is free, offer work again
 
         def offer(kind, keys, fn, *, db=None, tid=None, mark=None):
             nonlocal job_counter
@@ -1430,7 +1655,7 @@ def run(once=False, max_tickets=None):
             if mark is not None:
                 marks[job.id] = mark
             if schedule.current().max_parallel == 1:
-                drain()  # one job at a time: today's order
+                serial_wait()  # one job at a time: today's order
             return job
 
         try:
@@ -1479,25 +1704,11 @@ def run(once=False, max_tickets=None):
                     )
                 if not stop_requested[0]:
                     _rank_triggers(s, now)
+                    pipeline.prune_agent_holds()
                     if "pipeline" in act.hold:
                         pipeline.release_agent_hold()  # a held pipeline never starves agents
                     else:
-                        for db in pipeline.pipeline_repos():
-                            if stop_requested[0] or restarts:
-                                break
-                            offer(
-                                "pipeline",
-                                {pool.pipeline_key(db)},
-                                partial(
-                                    _run_pipeline_job,
-                                    db,
-                                    now,
-                                    started_at,
-                                    lambda: stop_requested.__setitem__(0, True),
-                                    lambda: stop_requested[0],
-                                ),
-                                db=db,
-                            )
+                        offer_pipelines(skipped_ticks)
                     if restarts:
                         drain()  # an exec would end the other jobs
                         release = _exec_restart(

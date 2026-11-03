@@ -30,6 +30,7 @@ from .beads import (
     change_value_ok,
     dep_add,
     depends_transitively,
+    ensure_ticket,
     flaky_note,
     has_label,
     issue,
@@ -76,7 +77,7 @@ from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .state import OID_RE, IdNumber, q_all, save_state, tstate
-from .util import git, log, make_run_temp, remove_run_temp, run_temp, sh
+from .util import bug_batch_of, git, log, make_run_temp, remove_run_temp, run_temp, sh
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
 
@@ -134,20 +135,66 @@ def is_clean(path):
     return not git("status", "--porcelain", cwd=path).stdout.strip()
 
 
+_MERGE_C = ("-c", "core.hooksPath=/dev/null", "-c", "rerere.enabled=false")
+
+
+def dirty_paths(path: str | Path) -> list[str]:
+    """Paths with staged or unstaged changes to tracked files, in porcelain order.
+
+    Untracked files do not count: gate artifacts are left in a ticket worktree (the merge gate
+    must still see the base), and git itself refuses a merge that would overwrite one."""
+    out = git("status", "--porcelain", "-z", "--untracked-files=no", cwd=path).stdout
+    return [e[3:] for e in out.split("\0") if len(e) > 3]
+
+
+def merge_base_into(
+    path: str | Path,
+    ref: str,
+    *,
+    msg: str | None = None,
+    no_commit: bool = False,
+    keep_conflict: bool = False,
+) -> tuple[str, list[str]]:
+    """The one way orch merges a base ref into the checkout at `path`: (outcome, paths).
+
+    Outcomes: "dirty" (tracked files have uncommitted changes: nothing is merged and nothing is
+    touched; paths are the dirty paths), "merged" (paths empty), "conflict" (paths are the
+    unmerged ones; the merge is aborted when MERGE_HEAD exists, unless `keep_conflict` leaves it
+    for the caller).
+
+    Fixed options: the repo's hooks are off (`core.hooksPath=/dev/null`, so no repo code runs in
+    orch's merges) and rerere is off (no recorded resolution is replayed, no rr-cache written).
+    `msg` sets the merge message, otherwise `--no-edit`. `no_commit` stops before the commit
+    (`--no-ff`)."""
+    dirty = dirty_paths(path)
+    if dirty:
+        return "dirty", dirty
+    args = ["merge", "--no-edit"]
+    if msg is not None:
+        args += ["-m", msg]
+    if no_commit:
+        args += ["--no-commit", "--no-ff"]
+    if git(*_MERGE_C, *args, ref, cwd=path, check=False).returncode == 0:
+        return "merged", []
+    paths = unmerged_paths(path)
+    if not keep_conflict:
+        has_head = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False)
+        if has_head.returncode == 0:
+            git("merge", "--abort", cwd=path, check=False)
+    return "conflict", paths
+
+
 def sync_with_base(
     db: str, path: str, *, base: str | None = None, leave_conflict: bool = False
 ) -> bool | str:
-    """Merge the base into a clean branch. True: merged or nothing to do (dirty worktree);
-    False: conflict, merge aborted; "conflict": conflict left in progress (leave_conflict only)."""
-    if not is_clean(path):
-        return True
-    if git(
-        "merge", "--no-edit", f"refs/heads/{base or base_of(db)}", cwd=path, check=False
-    ).returncode:
-        if leave_conflict:
-            return "conflict"
-        git("merge", "--abort", cwd=path, check=False)
-        return False
+    """Merge the base into a branch. True: merged, or skipped on a dirty worktree (the dispatch
+    skip, decided here from the helper's "dirty" outcome); False: conflict, merge aborted;
+    "conflict": conflict left in progress (leave_conflict only)."""
+    state, _ = merge_base_into(
+        path, f"refs/heads/{base or base_of(db)}", keep_conflict=leave_conflict
+    )
+    if state == "conflict":
+        return "conflict" if leave_conflict else False
     return True
 
 
@@ -237,11 +284,10 @@ def ensure_base(db: str, path: str | Path, *, base: str | None = None) -> tuple[
     ref = f"refs/heads/{base or base_of(db)}"
     if git("merge-base", "--is-ancestor", ref, "HEAD", cwd=path, check=False).returncode == 0:
         return "ok", []
-    if git("merge", "--no-edit", ref, cwd=path, check=False).returncode == 0:
+    state, paths = merge_base_into(path, ref)
+    if state == "merged":
         return "merged", []
-    paths = unmerged_paths(path)
-    if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0:
-        git("merge", "--abort", cwd=path, check=False)
+    # a dirty checkout is refused like a conflict: the dirty paths block the merge
     return "conflict", paths
 
 
@@ -1178,6 +1224,7 @@ def _execute_gate(
 
     A stage whose backends are not exactly `["shell"]` runs through `run_stage` instead
     (ADR-0079); `info` then gets `backend` (who ended the stage or passed flaky) and `extra`.
+    `info["output"]` is the last 2500 characters of the output of the last run, on every path.
     """
     setup = C.repos[db].get("gate_setup", "")
     timeout = C.general.get("timeout_s", 3600)
@@ -1198,6 +1245,8 @@ def _execute_gate(
             info["backend"] = done.backend
             info["extra"] = done.extra
         ok, why, kind = _stage_verdict(done, cmd, request.selector, timeout, ticket, bstage)
+        if info is not None:
+            info["output"] = done.result.output[-2500:]
         flaky = None
         if ok and done.flaky is not None:
             if info is not None:
@@ -1223,6 +1272,8 @@ def _execute_gate(
             stage="rerun" if rerun else stage,
             ticket=ticket,
         )
+        if info is not None:
+            info["output"] = out[-2500:]
         t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
         end, seconds = journal.now(), time.monotonic() - m0
         peak_rss_mb, cpu_s = _take_readings()
@@ -1462,6 +1513,14 @@ def _journal_gate(*, cpus: int | None = None, **fields) -> None:
         log(f"journal: gate line failed: {type(e).__name__}")
 
 
+def _journal_discarded(**fields) -> None:
+    """journal.append_gate_discarded that can never raise into the merge."""
+    try:
+        journal.append_gate_discarded(**fields)
+    except Exception as e:  # noqa: BLE001
+        log(f"journal: discarded gate line failed: {type(e).__name__}")
+
+
 class GatePlan(NamedTuple):
     """What a gate stage runs: the command, its selection and the changed paths it used."""
 
@@ -1509,6 +1568,43 @@ def gate_plan(
         elif choice.reason:
             rule_note = f"gate rules not used: {choice.reason}"
     return GatePlan(selected, check, cmd, rule_stage, scope, paths, by_rules, rule_names, rule_note)
+
+
+def _journal_run(
+    run: GateRun,
+    *,
+    db: str,
+    ticket: str,
+    stage: str,
+    scope: str,
+    tests: object = None,
+    rules: Sequence[str] | None = None,
+) -> None:
+    """Journal one gate run: the one rule for every gate, a rerun is stage "rerun" with
+    `rerun_of` the stage it reruns."""
+    _journal_gate(
+        ticket=ticket,
+        repo=db,
+        stage="rerun" if run.rerun else stage,
+        rerun_of=stage if run.rerun else None,
+        command=run.command,
+        start=run.start,
+        end=run.end,
+        duration_s=run.seconds,
+        outcome=run.outcome,
+        flaky=run.rerun and run.outcome == "passed",
+        scope=scope,
+        tests=tests if isinstance(tests, dict) else None,
+        peak_rss_mb=run.peak_rss_mb,
+        cpu_s=run.cpu_s,
+        gate_workers=run.gate_workers,
+        nice=run.nice,
+        cpus=run.cpus,
+        rules=rules if not run.rerun else None,
+        backend=run.backend,
+        steps=run.steps if run.backend is not None else None,
+        fallback_of=run.fallback_of,
+    )
 
 
 def run_gate(
@@ -1568,28 +1664,14 @@ def run_gate(
             log(f"{tid}: {stage} gate rerun {text}")
         else:
             log(f"{tid}: {stage} gate {text}" + (", rerun started" if run.more else ""))
-        _journal_gate(
+        _journal_run(
+            run,
+            db=db,
             ticket=str(tid),
-            repo=db,
-            stage="rerun" if run.rerun else stage,
-            rerun_of=stage if run.rerun else None,
-            command=run.command,
-            start=run.start,
-            end=run.end,
-            duration_s=run.seconds,
-            outcome=run.outcome,
-            flaky=run.rerun and run.outcome == "passed",
+            stage=stage,
             scope=scope,
-            tests=tests if isinstance(tests, dict) else None,
-            peak_rss_mb=run.peak_rss_mb,
-            cpu_s=run.cpu_s,
-            gate_workers=run.gate_workers,
-            nice=run.nice,
-            cpus=run.cpus,
-            rules=rule_names if not run.rerun else None,
-            backend=run.backend,
-            steps=run.steps if run.backend is not None else None,
-            fallback_of=run.fallback_of,
+            tests=tests,
+            rules=rule_names,
         )
 
     info: dict[str, str] = {}
@@ -1819,12 +1901,19 @@ def checkouts_of(db: str, target: str) -> list[Path]:
 def parse_id_lines(stdout: str, prefix: str) -> dict[str, set[IdNumber]]:
     """Parse grep output into the distinct bounded numbers per ref."""
     found: dict[str, set[IdNumber]] = {}
+    token = re.compile(
+        rf"(?:[A-Za-z0-9_]*\x1b\[[0-?]*[ -/]*[@-~]|\x1b\[[0-?]*[ -/]*[@-~])?"
+        rf"{re.escape(prefix)}(\d+)"
+    )
     for line in stdout.splitlines():
-        location, sep, id_ = line.rpartition(":")
+        location, sep, match = line.rpartition(":")
         ref, ref_sep, _ = location.partition(":")
-        if not sep or not ref_sep or not id_.startswith(prefix):
+        if not sep or not ref_sep:
             continue
-        digits = id_[len(prefix) :]
+        id_match = token.fullmatch(match)
+        if id_match is None:
+            continue
+        digits = id_match[1]
         if re.fullmatch(r"\d{1,6}", digits) is None:
             continue
         found.setdefault(ref, set()).add(IdNumber(int(digits), len(digits)))
@@ -1860,7 +1949,16 @@ def id_scan(db: str, prefix: str) -> dict[str, set[IdNumber]]:
     if not refs:
         return {}
     found = parse_id_lines(
-        read("grep", "-o", "-w", "-E", "-e", f"{prefix}[0-9]+", *refs, "--", *paths),
+        read(
+            "grep",
+            "-o",
+            "-E",
+            "-e",
+            f"(\x1b\\[[0-?]*[ -/]*[@-~])?[A-Za-z0-9_]*{prefix}[0-9]+[A-Za-z0-9_]*",
+            *refs,
+            "--",
+            *paths,
+        ),
         prefix,
     )
     if prefix == "ADR-" and repo.get("adr_dir"):
@@ -1893,9 +1991,20 @@ def _branch_lock(db: str, branch: str) -> threading.Lock:
 
 
 def _move_branch(
-    db: str, target: str, new: str, old: str, *, msg: str = ""
+    db: str,
+    target: str,
+    new: str,
+    old: str,
+    *,
+    allowed: Callable[[str], bool],
+    msg: str = "",
 ) -> tuple[bool, str, str]:
-    """Move a target by compare-and-swap or a clean checkout's fast-forward."""
+    """Move a target by compare-and-swap or a clean checkout's fast-forward.
+
+    The single mover (ADR-0019): it refuses, with kind "refused", any target `allowed` rejects
+    (`movable`, `release_movable` or the release branch of one release)."""
+    if not target or not allowed(target):
+        return False, "refused", f"{target} is not a branch orch may move in {db}."
     try:
         checkouts = checkouts_of(db, target)
     except RuntimeError as e:
@@ -1948,21 +2057,31 @@ def review_trailers(st: dict) -> tuple[str, ...]:
 
 
 def merge_into(
-    db: str, branch: str, target: str, *, trailers: tuple[str, ...] = ()
+    db: str,
+    branch: str,
+    target: str,
+    *,
+    allowed: Callable[[str], bool],
+    trailers: tuple[str, ...] = (),
 ) -> tuple[bool, str, str]:
     """Build a merge without a working copy; return (ok, kind, why).
 
     Precondition: ensure_base against target returned "ok" or "merged".
     `trailers` are appended to the message after one blank line; a malformed one is dropped.
+    `allowed` says which targets may be moved; any other target is refused (kind "refused").
     """
     kept = [t for t in trailers if isinstance(t, str) and t and not _bad_chars(t)]
     if len(kept) != len(trailers):
         log(f"{branch}: dropped a malformed merge trailer")
     with _branch_lock(db, target):
-        return _merge_into_locked(db, branch, target, kept)
+        return _merge_into_locked(db, branch, target, kept, allowed)
 
 
-def _merge_into_locked(db: str, branch: str, target: str, kept: list[str]) -> tuple[bool, str, str]:
+def _merge_into_locked(
+    db: str, branch: str, target: str, kept: list[str], allowed: Callable[[str], bool]
+) -> tuple[bool, str, str]:
+    if not target or not allowed(target):
+        return False, "refused", f"{target} is not a branch orch may move in {db}."
     rp = ref_dir(db)
     commits = []
     for name in (target, branch):
@@ -1993,7 +2112,9 @@ def _merge_into_locked(db: str, branch: str, target: str, kept: list[str]) -> tu
     )
     if r.returncode:
         return False, "env", f"git commit-tree failed: {r.stderr[-300:]}"
-    return _move_branch(db, target, r.stdout.strip(), old, msg=f"orch: merge {branch}")
+    return _move_branch(
+        db, target, r.stdout.strip(), old, allowed=allowed, msg=f"orch: merge {branch}"
+    )
 
 
 def _base_merge_on(rp: str | Path, head: str, accepted: set[str], base: str) -> bool:
@@ -2068,6 +2189,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     if kids:
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
     if ce is not None:
+        err = _prepare_decision(db, tid, i, st, "base")
+        if err is not None:
+            return False, err, "env"
         return _merge_change(db, tid, s, i, *ce, decided=decided, approved=approved)
     found = change_of(db, tid, s, held=True)
     # the resolution ticket's own merge ends the conflict, so the hold and the base sync, which
@@ -2098,13 +2222,11 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
             dscope = f"change:{PurePosixPath(k.split(':', 1)[1]).name}"
             if not change_value_ok(dscope[7:]):
                 return False, "decision record not created: invalid change name", "env"
-        v = label_value(i, "change:")
-        try:
-            decisions.ensure_record(db, tid, st, v if v and change_value_ok(v) else None)
-        except Exception as e:  # noqa: BLE001
-            return False, f"decision record not created: {type(e).__name__}", "env"
+        err = _prepare_decision(db, tid, i, st, dscope)
+        if err is not None:
+            return False, err, "env"
     for attempt in range(2):
-        # ensure_base, not sync_with_base: a dirty worktree must not skip the merge.
+        # ensure_base, not sync_with_base: a dirty worktree is refused, never skipped.
         state_, paths = ensure_base(db, path, base=target)
         if state_ == "conflict":
             why = (
@@ -2131,21 +2253,83 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
             return False, f"After merging {target}: {why}", kind
         if not pinned or _head(rp, f"refs/heads/{branch}") != pinned:
             return False, f"{branch} changed while the merge gate ran.", "moved"
-        ok, kind, why = merge_into(db, branch, target, trailers=review_trailers(st))
+        ok, kind, why = merge_into(
+            db,
+            branch,
+            target,
+            allowed=lambda b: movable(db, b, s),
+            trailers=review_trailers(st),
+        )
         if ok:
             break
-        if kind == "conflict" and attempt == 0:
-            continue
+        if kind == "conflict":
+            moved_to = _head(rp, f"refs/heads/{target}")
+            reason = f"{target} moved to {moved_to[:12]}"
+            _journal_discarded(
+                ticket=str(tid), repo=db, target=target, commit=moved_to, reason=reason
+            )
+            if attempt == 0:
+                log(f"{tid}: merge gate passed, but {reason}; updating the branch and gating again")
+                continue
+            log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
         return False, why, "moved" if kind == "conflict" else kind
-    if st.get("decision"):
-        decisions.register_merged(s, db, tid, st, dscope, target)
+    _after_merge(
+        db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}"
+    )
+    remove_worktree(db, tid, branch)
+    return True, "", ""
+
+
+def _prepare_decision(db: str, tid: str, i: dict, st: dict, dscope: str) -> str | None:
+    """Create the ticket's decision record before a merge; the error text, or None."""
+    if not st.get("decision"):
+        return None
+    v = label_value(i, "change:")
+    try:
+        decisions.ensure_record(db, tid, st, v if v and change_value_ok(v) else None)
+    except Exception as e:  # noqa: BLE001
+        return f"decision record not created: {type(e).__name__}"
+    return None
+
+
+def _after_merge(
+    db: str,
+    tid: str,
+    issue: dict,
+    branch: str,
+    target: str,
+    *,
+    s: dict,
+    dscope: str,
+    close_reason: str,
+    notify: tuple[str, str] | None = None,
+    before_close: Callable[[], None] | None = None,
+    what: str = "",
+) -> bool:
+    """The epilogue both merge paths share once `merge_into` moved the target.
+
+    Registers the ticket's decision, drops the merge labels, closes the ticket (a failure is
+    logged, never raised: the branch has moved already), then logs, emits `merged` and, with
+    `notify` = (event, message), notifies. `before_close` runs after the labels are dropped and
+    before the close.
+    Returns False when the close failed; nothing is emitted or notified then.
+    """
+    if tstate(s, db, tid).get("decision"):
+        decisions.register_merged(s, db, tid, tstate(s, db, tid), dscope, target)
     label_rm(db, tid, "ready-to-merge")
     label_rm(db, tid, "needs-human")
-    bd_close(db, tid, f"Merged into {target}")
-    remove_worktree(db, tid, branch)
-    log(f"{tid}: merged into {db}/{target}")
-    emit("merged", db=db, ticket=i, branch=branch)
-    return True, "", ""
+    if before_close is not None:
+        before_close()
+    try:
+        bd_close(db, tid, close_reason)
+    except (OSError, subprocess.SubprocessError) as e:
+        log(f"{tid}: could not close the ticket after the merge: {e}")
+        return False
+    log(f"{tid}: {what}merged into {db}/{target}")
+    emit("merged", db=db, ticket=issue, branch=branch)
+    if notify is not None:
+        notify_event(notify[0], notify[1], db=db, subject=key(db, tid))
+    return True
 
 
 def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> str | None:
@@ -2222,7 +2406,13 @@ def _merge_change(
                 return False, f"After merging {base}: {why}", kind
             if not head or _head(str(rp), ref) != head:
                 return False, f"{name} changed while the merge gate ran.", "moved"
-            ok, kind, why = merge_into(db, name, base)
+            ok, kind, why = merge_into(
+                db,
+                name,
+                base,
+                trailers=review_trailers(tstate(s, db, tid)),
+                allowed=lambda b: movable(db, b, s),
+            )
         finally:
             try:
                 git("worktree", "remove", "--force", str(p), cwd=rp)
@@ -2230,32 +2420,40 @@ def _merge_change(
                 log(f"{k}: temporary worktree {p} not removed: {e}")
         if ok:
             break
-        if kind == "conflict" and attempt == 0:
-            continue
+        if kind == "conflict":
+            moved_to = _head(str(rp), f"refs/heads/{base}")
+            reason = f"{base} moved to {moved_to[:12]}"
+            _journal_discarded(
+                ticket=str(tid), repo=db, target=base, commit=moved_to, reason=reason
+            )
+            if attempt == 0:
+                log(f"{tid}: merge gate passed, but {reason}; updating the branch and gating again")
+                continue
+            log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
         return False, why, "moved" if kind == "conflict" else kind
     rec["change_merge"] = "merged"
     decisions.promote_change(s, db, PurePosixPath(k.split(":", 1)[1]).name)
     r = git("branch", "-D", name, cwd=rp, check=False)
     if r.returncode:
         log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
-    label_rm(db, tid, "ready-to-merge")
-    label_rm(db, tid, "needs-human")
-    _test_budget(db, tid, k, rec, s=s)
-    try:
-        bd_close(db, tid, f"Change merged into {base}")
-    except (OSError, subprocess.SubprocessError) as e:
-        log(f"{tid}: could not close the epic after the change merge: {e}")
-        return True, "", ""
-    rec["done"] = True
-    log(f"{tid}: change {name} merged into {db}/{base}")
-    emit("merged", db=db, ticket=epic_issue, branch=name)
-    notify_event(
-        "change-merged",
+    msg = (
         f"change {safe(name, 100)} merged into {safe(base, 100)}: "
-        f"{ticket_text(db, tid, epic_issue.get('title'))}",
-        db=db,
-        subject=key(db, tid),
+        f"{ticket_text(db, tid, epic_issue.get('title'))}"
     )
+    if _after_merge(
+        db,
+        tid,
+        epic_issue,
+        name,
+        base,
+        s=s,
+        dscope="base",
+        close_reason=f"Change merged into {base}",
+        notify=("change-merged", msg),
+        before_close=lambda: _test_budget(db, tid, k, rec, s=s),
+        what=f"change {name} ",
+    ):
+        rec["done"] = True
     return True, "", ""
 
 
@@ -2474,16 +2672,15 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
 def hold_after_env_fault(db, tid, why, kind):
     """Keep ready-to-merge and add needs-human for an env/checkout merge fault."""
     label_add(db, tid, "ready-to-merge")
-    label_add(db, tid, "needs-human")
     head = f"{ticket_text(db, tid, _title_of(db, tid))} merge blocked ({kind}): "
     head += f"re-run `orch approve {tid}`."
-    notify_event(
-        "merge-blocked-env",
-        f"{head}\n{approval.clean(why[-300:])}",
-        db=db,
-        subject=key(db, tid),
+    hold_human(
+        db,
+        tid,
+        f"merge blocked ({kind}): {why[-300:]}",
+        notify_name="merge-blocked-env",
+        text=f"{head}\n{approval.clean(why[-300:])}",
     )
-    log(f"{tid}: merge blocked ({kind}), held for human — {why[-300:]}")
 
 
 def merge_unit(db: str, i: dict, s: dict) -> approval.Unit:
@@ -2785,17 +2982,31 @@ def _title_of(db: str, tid: str) -> str | None:
     return title if isinstance(title, str) else None
 
 
-def needs_human(db, tid, why, title: str | None = None):
-    label_add(db, tid, "needs-human")
-    shown = title if title is not None else _title_of(db, tid)
-    notify_event(
-        "needs-human",
-        f"{ticket_text(db, tid, shown)}: {approval.clean(why)}",
-        db=db,
-        subject=key(db, tid),
-    )
+def hold_human(
+    db: str,
+    tid: str,
+    why: str,
+    *,
+    notify_name: str = "needs-human",
+    text: str | None = None,
+    label: bool = True,
+    subject: str | None = None,
+) -> None:
+    """The one way to hold a ticket for a human: label, notification and `needs_human` event."""
+    if label:
+        label_add(db, tid, "needs-human")
+    if text is None:
+        text = f"{ticket_text(db, tid, _title_of(db, tid))}: {approval.clean(why)}"
+    notify_event(notify_name, text, db=db, subject=subject or key(db, tid))
     log(f"{tid}: needs human — {why}")
     emit("needs_human", db=db, tid=tid, why=why)
+
+
+def needs_human(db, tid, why, title: str | None = None):
+    text = None
+    if title is not None:
+        text = f"{ticket_text(db, tid, title)}: {approval.clean(why)}"
+    hold_human(db, tid, why, text=text)
 
 
 def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> bool:
@@ -2843,8 +3054,12 @@ def reopen_after_merge_failure(db, i, s, why):
 
 def integration_branch(k: str) -> str:
     """Name of the integration branch for the record key `k` = "<db>:<path>" (ADR-0019)."""
-    prefix = C.general.get("branch_prefixes", {}).get("feature", "feature")
-    return f"{prefix}/{PurePosixPath(k.split(':', 1)[1]).name}"
+    path = PurePosixPath(k.split(":", 1)[1])
+    prefixes = C.general.get("branch_prefixes", {})
+    batch = bug_batch_of(k)
+    if batch:  # a bug batch builds on a fix branch (ADR-0097)
+        return f"{prefixes.get('fix', 'fix')}/bugs-{batch}"
+    return f"{prefixes.get('feature', 'feature')}/{path.name}"
 
 
 def ensure_integration(db: str, k: str, rec: dict) -> bool:
@@ -2895,7 +3110,10 @@ def change_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict
         if rec.get("done") or (rec.get("blocked") and not held):
             continue
         epic = rec.get("epic")
-        if tid in (rec.get("tickets") or {}) or (epic and root_of(tid) == epic):
+        members = rec.get("tickets")
+        if not isinstance(members, dict | list | tuple):
+            members = {}
+        if tid in members or (epic and root_of(tid) == epic):
             return k, rec
     return None
 
@@ -3055,7 +3273,9 @@ def release_worktree(
     """The orch-owned linked worktree of the release commit (ADR-0026 D6, step 2).
 
     A linked worktree is needed because the release branch must exist in the repo for
-    `merge_into`. An existing `branch` is reused only when its tip is one of `reuse` (orch's own
+    `merge_into`. HEAD is detached at the branch tip, so the branch is moved only by
+    `_move_branch` (ADR-0019), never by a commit or merge in the worktree.
+    An existing `branch` is reused only when its tip is one of `reuse` (orch's own
     release commit, or `commit` itself when an earlier attempt failed before committing). The
     worktree is removed on every outcome; the branch stays (REQ-153 g).
     """
@@ -3089,9 +3309,15 @@ def release_worktree(
                     f"branch {branch} exists and is not orch's release commit; "
                     "delete it or skip release"
                 )
-            r = git("worktree", "add", str(path), branch, cwd=rp, check=False)
+            if others := checkouts_of(db, branch):
+                raise RuntimeError(
+                    f"git worktree add failed: {branch} is checked out in {others[0]}"
+                )
+            r = git("worktree", "add", "--detach", str(path), branch, cwd=rp, check=False)
         else:
-            r = git("worktree", "add", "-b", branch, str(path), commit, cwd=rp, check=False)
+            r = git("branch", branch, commit, cwd=rp, check=False)
+            if r.returncode == 0:
+                r = git("worktree", "add", "--detach", str(path), branch, cwd=rp, check=False)
         if r.returncode:
             raise RuntimeError(f"git worktree add failed: {(r.stderr or '').strip()[-300:]}")
         yield path
@@ -3100,79 +3326,19 @@ def release_worktree(
 
 
 def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, str, str]:
-    """The full gate of the release (`test_command`), journalled with stage "release".
+    """The full gate of the release (`test_command`), run like any gate with stage "release".
 
-    Returns (ok, why, output tail); `why` is empty when the gate passed.
+    It runs through `_execute_gate`: the flaky rerun (`gate_rerun`), the env classification and
+    the journaling of reruns are those of `run_gate`. Returns (ok, why, output tail); `why` is
+    empty when the gate passed.
     """
     cmd = test_cmd({}, db, merge=True)
     if not cmd:
         return False, f"release needs [repos.{db}] test_command", ""
-    timeout = C.general.get("timeout_s", 3600)
     try:
         files = gate_files(str(path), "full", changed=True, changed_base="", report=True)
     except OSError as e:
         return False, f"release gate data files not created: {e}", ""
-    if _stage_backends(db, "release") != ["shell"]:
-        return _release_backends(db, path, cmd, ticket, timeout, files)
-    t0, m0 = journal.now(), time.monotonic()
-    tests = None
-    try:
-        rc, out, setup_failed, _check_failed = _gate_once(
-            db,
-            str(path),
-            C.repos[db].get("gate_setup", ""),
-            cmd,
-            timeout,
-            env=files.env,
-            stage="release",
-            ticket=ticket,
-        )
-        try:
-            tests, problem = journal.junit_summary(Path(files.report))
-        except Exception:  # noqa: BLE001 - a report must not change the gate result
-            tests, problem = None, "failed"
-        if problem:
-            log(f"{ticket}: gate report: {problem}")
-    finally:
-        remove_gate_files(files)
-    t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
-    seconds = time.monotonic() - m0
-    peak_rss_mb, cpu_s = _take_readings()
-    gate_workers, nice, cpus = _take_profile()
-    if rc is None:
-        outcome, why = "timeout", f"release gate timed out after {timeout} s"
-    elif rc == 0:
-        outcome, why = "passed", ""
-    elif setup_failed:
-        outcome, why = "env", f"gate setup failed (exit {rc})"
-    else:
-        outcome, why = "failed", f"release gate failed (exit {rc})"
-    _journal_gate(
-        ticket=ticket,
-        repo=db,
-        stage="release",
-        rerun_of=None,
-        command=cmd,
-        start=t0,
-        end=journal.now(),
-        duration_s=seconds,
-        outcome=outcome,
-        flaky=False,
-        scope="full",
-        tests=tests if isinstance(tests, dict) else None,
-        peak_rss_mb=peak_rss_mb,
-        cpu_s=cpu_s,
-        gate_workers=gate_workers,
-        nice=nice,
-        cpus=cpus,
-    )
-    return not why, why, out[-2500:]
-
-
-def _release_backends(
-    db: str, path: Path, cmd: str, ticket: str, timeout: int, files: GateFiles
-) -> tuple[bool, str, str]:
-    """`release_gate` for a release stage that is not `["shell"]`: one journal line per run."""
 
     def report(run: GateRun) -> None:
         tests = None
@@ -3183,36 +3349,29 @@ def _release_backends(
                 tests, problem = None, "failed"
             if problem:
                 log(f"{ticket}: gate report: {problem}")
-        _journal_gate(
-            ticket=ticket,
-            repo=db,
-            stage="release",
-            rerun_of="release" if run.rerun else None,
-            command=run.command,
-            start=run.start,
-            end=run.end,
-            duration_s=run.seconds,
-            outcome=run.outcome,
-            flaky=run.rerun and run.outcome == "passed",
-            scope="full",
-            tests=tests if isinstance(tests, dict) else None,
-            peak_rss_mb=run.peak_rss_mb,
-            cpu_s=run.cpu_s,
-            gate_workers=run.gate_workers,
-            nice=run.nice,
-            cpus=run.cpus,
-            backend=run.backend,
-            steps=run.steps if run.backend is not None else None,
-            fallback_of=run.fallback_of,
-        )
+        _journal_run(run, db=db, ticket=ticket, stage="release", scope="full", tests=tests)
 
+    info: dict[str, str] = {}
     try:
-        request = gate_request(db, path, "release", cmd, changed=(), files=files)
-        done = run_stage(db, "release", request, report, ticket=ticket, rerun=False)
+        ok, why, _kind, flaky = _execute_gate(
+            db,
+            cmd,
+            str(path),
+            report,
+            files=files,
+            stage="release",
+            ticket=ticket,
+            backend_stage="release",
+            changed=(),
+            info=info,
+        )
     finally:
         remove_gate_files(files)
-    ok, why, _kind = _stage_verdict(done, cmd, cmd, timeout, ticket, "release")
-    return ok, why, done.result.output[-2500:]
+    if flaky is not None:
+        name = info.get("backend", "shell")
+        noted = cmd if name == "shell" else f"{cmd} [backend {name}]"
+        _record_flaky(db, {"id": ticket}, noted, *flaky)
+    return ok, why, info.get("output", "")
 
 
 def _change_worktree(db: str, name: str) -> Path:
@@ -3254,22 +3413,9 @@ def auto_merge(db: str, ours: str, theirs: str) -> tuple[str, list[str]] | None:
         git("worktree", "prune", cwd=rp, check=False)
         path.parent.mkdir(parents=True, exist_ok=True)
         git("worktree", "add", "--detach", str(path), ours, cwd=rp)
-        # rerere would replay a recorded resolution (and write rr-cache in the shared repo);
-        # the review needs the merge without it.
-        r = git(
-            "-c",
-            "rerere.enabled=false",
-            "-c",
-            "rerere.autoUpdate=false",
-            "merge",
-            "--no-commit",
-            "--no-ff",
-            theirs,
-            cwd=path,
-            check=False,
-        )
-        paths = unmerged_paths(path)
-        if r.returncode and not paths:
+        # the review needs the merge with conflict markers left in the files
+        state, paths = merge_base_into(path, theirs, no_commit=True, keep_conflict=True)
+        if state != "merged" and not paths:
             return None  # a failure other than a conflict
         git("add", "-A", cwd=path)
         return git("write-tree", cwd=path).stdout.strip(), paths
@@ -3384,14 +3530,17 @@ def _create_resolution(
             f"Merging {flow.one_line(base, 200)} ({heads[0]}) into "
             f"{flow.one_line(name, 200)} ({heads[1]}) conflicts in: {shown}."
         )
-        tid = bd_create(
+        tid = ensure_ticket(
             db,
+            f"conflict:{rec['epic']}:{base}:{name}",
             f"Merge {base} into {name}",
             desc,
             lbls,
             prio if isinstance(prio, int) and not isinstance(prio, bool) else 2,
             rec["epic"],
             "task",
+            create=bd_create,
+            closed_ok=False,
         )
     except Exception as e:  # noqa: BLE001
         log(f"{k}: resolution ticket not created: {type(e).__name__}: {flow.one_line(str(e), 200)}")
@@ -3421,18 +3570,8 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
             git("worktree", "prune", cwd=rp)
         path.parent.mkdir(parents=True, exist_ok=True)
         git("worktree", "add", "--detach", str(path), name_ref, cwd=rp)
-        r = git(
-            "merge",
-            "--no-edit",
-            "-m",
-            f"Merge branch '{base}' into {name}",
-            base_ref,
-            cwd=path,
-            check=False,
-        )
-        if r.returncode:
-            paths = unmerged_paths(path)
-            git("merge", "--abort", cwd=path, check=False)
+        state, paths = merge_base_into(path, base_ref, msg=f"Merge branch '{base}' into {name}")
+        if state != "merged":
             if rec.get("conflict") != paths:
                 rec["conflict"] = paths
                 role = _conflict_role(db)
@@ -3453,7 +3592,14 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
         if rec.get("integration_branch") != name or rec.get("done") or not k.startswith(f"{db}:"):
             raise ValueError(f"Integration branch is not movable: {name}")
         with _branch_lock(db, name):
-            ok, kind, why = _move_branch(db, name, new, old, msg=f"orch: merge {base} into {name}")
+            ok, kind, why = _move_branch(
+                db,
+                name,
+                new,
+                old,
+                allowed=lambda b: b == rec["integration_branch"] and not rec.get("done"),
+                msg=f"orch: merge {base} into {name}",
+            )
         if ok:
             return "merged", []
         if kind == "env":

@@ -51,6 +51,7 @@ NOTIFY_EVENTS: dict[str, tuple[str, str]] = {
     "gate-flaky": ("info", "Gate flaky"),
 }
 NOTIFY_GROUPS = ("action", "info")
+AGENT_ANSWERERS = frozenset({"opus", "system"})  # answerers that are agents, not the human
 NOTIFY_PRIORITIES = {"min": 1, "low": 2, "default": 3, "high": 4, "urgent": 5}
 CHANNEL_RE = re.compile(r"[a-z][a-z0-9-]{0,39}")
 APPROVAL_DEFAULTS: dict = {
@@ -141,6 +142,12 @@ def _check_general(general: dict) -> None:
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
             raise ConfigError(
                 f"orch.toml: [general] wip_limit must be an integer >= 0, got {value!r}"
+            )
+    if "question_wait_minutes" in general:
+        value = general["question_wait_minutes"]
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ConfigError(
+                f"orch.toml: [general] question_wait_minutes must be an integer >= 0, got {value!r}"
             )
     if "journal" in general and not isinstance(general["journal"], bool):
         raise ConfigError(
@@ -1021,6 +1028,12 @@ def _check_pipeline_table(db: str, repo: dict, roles: dict) -> dict:
             raise ConfigError(f"{where} steps: step {step!r} needs a propose step before it")
         if step == "follow-up" and "release" in steps and "release" not in seen:
             raise ConfigError(f"{where} steps: step {step!r} needs a release step before it")
+        if step == "command:install" and (
+            len(seen) + 1 >= len(steps) or steps[len(seen) + 1] != "restart-self"
+        ):
+            raise ConfigError(
+                f"{where} steps: step 'command:install' must be directly followed by 'restart-self'"
+            )
         seen.append(step)
     rb = table.get("release_branch", PIPELINE_DEFAULTS["release_branch"])
     if "release_branch" in table and (not isinstance(rb, str) or not BRANCH_RE.fullmatch(rb)):

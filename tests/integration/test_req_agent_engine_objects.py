@@ -130,6 +130,23 @@ def _lease_state(project):
     }
 
 
+def test_req426_unlabelled_pod_of_an_open_lease_is_kept(run):
+    before = containers.snapshot(run.cfg)
+    assert before is not None
+    project = "orch-lease-3"
+    state = _lease_state(project)
+    state["pods"] = [{"Id": "p" * 64, "Name": f"pod_{project}", "Labels": {}}]
+    run.state.write_text(json.dumps(state))
+    with containers._open_lock:
+        containers._open.add(project)
+    try:
+        assert containers.sweep(run.cfg, before, "t-1") is None
+    finally:
+        with containers._open_lock:
+            containers._open.discard(project)
+    assert [p["Name"] for p in run.objects("pods")] == [f"pod_{project}"]
+
+
 def test_req426_lease_opened_while_listing(run, monkeypatch):
     before = containers.snapshot(run.cfg)
     assert before is not None

@@ -28,8 +28,8 @@ bug     = "fix"
 chore   = "chore"
 docs    = "docs"
 
-[notify]
-ntfy_url = { secret = "ntfy-url" }  # resolved from env ORCH_SECRET_NTFY_URL (~/.config/orch/secrets.env)
+# [notify] moved to the personal ~/.config/orch/user.toml on 2026-11-02 (user decision,
+# layered-config follow-up beads-orch-8ejn).
 
 # ---------------------------------------------------------------- the repo
 
@@ -88,6 +88,12 @@ paths   = ["docs/**", "openspec/**", "changelog.d/**", "*.md"]
 command = 'ruff check . && ruff format --check . && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" --junitxml="$ORCH_GATE_REPORT/par.xml" tests/unit tests/integration/test_extending.py && python -m sphinx -W --keep-going -q -b html -c docs . "$ORCH_GATE_REPORT/site"'
 stages  = ["integration", "base"]
 
+# Container engine for agent and gate containers (ADR container-engine, follow-up beads-orch-d2u8,
+# set 2026-11-02 after v0.47.0): rootless Podman in this devcontainer.
+[containers]
+engine = "podman"
+compose = ["podman-compose"]
+
 # ---------------------------------------------------------------- tools
 # Uses your logins (subscriptions). Make sure ANTHROPIC_API_KEY is not set.
 
@@ -96,6 +102,7 @@ cmd = ["claude", "-p", "{prompt}", "--model", "opus",
        "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
+tier = "frontier"
 
 [tools.claude-opus-readonly]
 cmd = ["claude", "-p", "{prompt}", "--model", "opus",
@@ -103,20 +110,26 @@ cmd = ["claude", "-p", "{prompt}", "--model", "opus",
        "--disallowedTools", "Bash,Edit,NotebookEdit"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
+tier = "frontier"
+capabilities = ["read-only"]
 
 [tools.claude-sonnet]
 cmd = ["claude", "-p", "{prompt}", "--model", "sonnet",
        "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Sonnet <noreply@anthropic.com>"
+tier = "standard"
 
 [tools.claude-haiku]
 cmd = ["claude", "-p", "{prompt}", "--model", "haiku",
        "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Haiku <noreply@anthropic.com>"
+tier = "small"
 
 # impl-simple's local model; not used until Ollama and an opencode ollama provider exist.
+# No tier yet (model-tiers follow-up beads-orch-n1oj, 2026-11-02): opencode is on PATH, so
+# tier = "small" would derive qwen into impl-simple although Ollama is not set up. Add it then.
 [tools.qwen]
 cmd = ["opencode", "run", "-m", "ollama/qwen3.8:27b", "{prompt}"]
 coauthor = "Qwen3.8 27B <noreply@localhost>"
@@ -129,16 +142,19 @@ coauthor = "Qwen3.8 27B <noreply@localhost>"
 cmd = ["codex", "exec", "-m", "gpt-6.1-sol", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
 model = "gpt-6.1-sol"
 coauthor = "OpenAI Codex <noreply@openai.com>"
+tier = "frontier"
 
 [tools.codex-terra]
 cmd = ["codex", "exec", "-m", "gpt-5.6-terra", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
 model = "gpt-5.6-terra"
 coauthor = "OpenAI Codex <noreply@openai.com>"
+tier = "standard"
 
 [tools.codex-luna]
 cmd = ["codex", "exec", "-m", "gpt-6-luna", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
 model = "gpt-6-luna"
 coauthor = "OpenAI Codex <noreply@openai.com>"
+tier = "small"
 
 # ---------------------------------------------------------------- repo roles
 
@@ -179,7 +195,7 @@ run_tests = false   # writes threat models only; the merge gate still runs befor
 [roles.impl-simple]
 level = "repo"
 kind = "work"
-tools = ["codex-luna", "claude-haiku"]   # small class; the local qwen once Ollama is set up
+tier = "small"   # model tiers (ADR-0088, n1oj 2026-11-02): every small tool; qwen once it has a tier
 prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
@@ -193,7 +209,7 @@ kind = "work"
 tool = "codex"
 prompt = "worker.md"
 notes = "implementer"
-review_role = "review-opus"           # codex runs the Opus-class sol: review at least at that tier
+review_role = "review"   # n1oj 2026-11-02: the review floor (tier of the implementing tool) replaces review-opus
 escalate_to = "impl-complex"
 question_triage = "answer-opus"   # agent-answerable questions go to answer-opus (ADR-0037)
 needs_human_triage = true   # limit stops go to triage first (needs-human-triage, 0.34.0)
@@ -202,9 +218,10 @@ needs_human_triage = true   # limit stops go to triage first (needs-human-triage
 level = "repo"
 kind = "work"
 tools = ["claude-sonnet", "codex-terra"]   # Sonnet class
+tier = "standard"
 prompt = "worker.md"
 notes = "implementer"
-review_role = "review-opus"
+review_role = "review"   # n1oj 2026-11-02: the review floor replaces the review-opus pairing
 escalate_to = "replan"
 question_triage = "answer-opus"   # agent-answerable questions go to answer-opus (ADR-0037)
 needs_human_triage = true   # limit stops go to triage first (needs-human-triage, 0.34.0)
@@ -213,6 +230,7 @@ needs_human_triage = true   # limit stops go to triage first (needs-human-triage
 level = "repo"
 kind = "work"
 tools = ["claude-sonnet", "codex-terra"]   # Sonnet class; edits files and runs git add
+tier = "standard"
 prompt = "merge-resolver.md"
 notes = "implementer"
 review_role = "review-opus"
@@ -233,6 +251,7 @@ needs_human_triage = true   # limit stops go to triage first (needs-human-triage
 level = "repo"
 kind = "review"
 tools = ["codex-terra", "claude-sonnet"]   # Sonnet class; cross_family picks the other family
+tier = "standard"   # n1oj 2026-11-02: reviews run at the implementing tool's tier or higher (review floor)
 cross_family = true
 prompt = "reviewer.md"
 notes = "reviewer"
@@ -291,12 +310,14 @@ kind = "openspec-archive"
 # run's release. Unreleased changelog fragments accumulate meanwhile. Since 0.44.0
 # (followup-at-release) "follow-up" stays: without a release it files an "(unreleased)"
 # ticket, and the next release versions it.
-# 2026-11-01 (user): release with the next change merge (layered-config, model-tiers,
-# review-requests and the next change are unreleased); remove the three steps after that release.
+# 2026-11-02 (user, 19:45 UTC): release with the change merge of pool-admission (epic psay);
+# bug-batches merged unreleased. Remove the three steps after that release.
 steps = ["close-candidates", "release", "command:install", "restart-self", "follow-up", "propose", "plan"]
 # parallel-changes follow-up (beads-orch-zfrj): propose the next change while one is in flight,
 # two planned changes in flight since 2026-10-30 (user decision, without the one-day measurement first).
-max_changes = 2
+# 2 -> 3 on 2026-11-02 ~09:05 UTC (user decision): the expedited change bug-batches (qgqn, 8k9x)
+# waited for a change slot while agent-context (18 open tickets) and docs-guide (not yet planned) held both.
+max_changes = 3
 propose_early = true
 release_branch = "main"
 validate_command = "openspec validate {change} --strict"

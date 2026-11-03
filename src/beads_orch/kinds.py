@@ -771,22 +771,41 @@ def process_work(db, i, role, rc, s):
     if review_role and "security-sensitive" in labels(i):
         review_role = C.general.get("security_review_role", "security-review")
     if review_role:
+        title = f"Review {i.get('title', '')}"[:72]
+        head = f"Review of {tid} on branch {branch}."
+        body = f"{head}\n\nImplementer ({role}): {res.get('summary', '-')}" + (
+            f"\n\nDecision to record: {st['decision']['text']}" if st.get("decision") else ""
+        )
+        pkey = key(db, tid)
+        # the request is recorded before bd create: a run killed before its state save leaves
+        # a review that startup recovery matches by these fields (beads-orch-m6ll)
+        s.setdefault("pending_reviews", {})[pkey] = {
+            "title": title,
+            "role": review_role,
+            "desc": head,
+            "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        }
+        save_state(s)
+        # a raising create_child keeps the saved entry: bd create may have stored the review
+        # before its output failed to parse; startup recovery adopts it or clears the entry
         rid, _ = create_child(
             db,
-            f"Review {i.get('title', '')}"[:72],
-            f"Review of {tid} on branch {branch}.\n\nImplementer ({role}): "
-            f"{res.get('summary', '-')}"
-            + (f"\n\nDecision to record: {st['decision']['text']}" if st.get("decision") else ""),
+            title,
+            body,
             [f"role:{review_role}", "review", *_change_labels(i)],
             i.get("priority", 2),
             tid,
             "task",
             root_of(tid),
+            key=f"review:{tid}:{st.get('review_rounds', 0)}",
         )
         s["reviews"][key(db, rid)] = tid
         tstate(s, db, rid)  # the review's own record carries review_of (ADR-0081 Decision 4)
         st.pop("review_tool", None)
+        save_state(s)
         label_add(db, tid, "awaiting-review")
+        s["pending_reviews"].pop(pkey, None)
+        save_state(s)
         log(f"{tid}: done, review {rid} ({review_role})")
     else:
         merge_or_hold(db, i, s)
@@ -1170,6 +1189,7 @@ def process_answer(db, i, role, rc, s):
     opt, ans = res.get("option"), res.get("answer", "")
     by = "system architect" if is_system_level(db) else "architect"
     record_answer(q, opt or ans, by, note=ans if opt else None, general=bool(res.get("general")))
+    _answer_depends_on(q, res, s)
 
 
 def _answer_stop(q: dict, res: dict | None, s) -> None:
@@ -1185,6 +1205,7 @@ def _answer_stop(q: dict, res: dict | None, s) -> None:
     opt, ans = res.get("option"), res.get("answer", "")
     by = "system architect" if is_system_level(qdb) else "architect"
     record_answer(q, opt or ans, by, note=ans if opt else None, general=False)
+    _answer_depends_on(q, res, s)
     counter = STOP_COUNTER[cause]
     tstate(s, qdb, tid)[counter] = 0
     log(f"{tid}: triage answered the {cause} stop ({q['id']}), {counter} reset")
@@ -1233,15 +1254,19 @@ def process_rank(db, i, role, rc, s):
     if spent_lines:
         save_state(s)
     with snapshot_lease(all_dbs()) as snap:
-        prompt = render(
-            rc,
-            db,
-            snap=snap,
-            TICKET=tid,
-            DB=db,
-            RESULT_PATH=str(result_path(snap)),
-            RANK_INPUT=candidates.input_text(inp),
-        )
+        fields = {"TICKET": tid, "DB": db, "RESULT_PATH": str(result_path(snap))}
+        # the whole rendered prompt is one argv element: fit the input to what the template leaves
+        template = len(render(rc, db, snap=snap, RANK_INPUT="", **fields).encode("utf-8"))
+        candidates.trim_input(inp, candidates.RANK_PROMPT_MAX - template)
+        prompt = render(rc, db, snap=snap, RANK_INPUT=candidates.input_text(inp), **fields)
+        size = len(prompt.encode("utf-8"))
+        if size > candidates.RANK_PROMPT_MAX:  # a huge custom template: never start the agent
+            return _rank_fail(
+                db,
+                tid,
+                f"rank prompt is {size} bytes after trimming, over the limit "
+                f"{candidates.RANK_PROMPT_MAX}: shorten the ranker prompt (prompts/ranker.md)",
+            )
         ok, res, meta = run_agent(
             db, tool, prompt, snap, tid, role=role, attempt=st.get("attempts", 0) + 1, s=s
         )
@@ -1259,7 +1284,7 @@ def process_rank(db, i, role, rc, s):
     if ranking is None:
         st["history"].append("Rank failed: no valid batch")
         return _rank_fail(db, tid, "rank failed: no valid batch")
-    for line in candidates.store(s, db, tid, ranking, now):
+    for line in candidates.store(s, db, tid, ranking, now, candidates.bug_origins(inp)):
         log(line)
     save_state(s)
     if C.candidates["autonomy"] >= 2:
@@ -1631,25 +1656,27 @@ def _label_replan(db, tid, res):
     specs.label_change(db, f"change:{v}", accepted)
 
 
-def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
-    """Make the replanned ticket wait for existing tickets of its change (ADR-0033, REQ-38)."""
-    tid = i["id"]
-    if "depends_on" not in res:
-        return []
-    value = res["depends_on"]
+def _apply_depends_on(
+    db: str, tid: str, value: object, *, scope_ok, blocked_reason: str = ""
+) -> list[str]:
+    """Add `blocks` dependencies of `tid` on the ids in `value`; return the accepted ids.
+
+    `value` is untrusted agent output. `scope_ok(x, other)` returns "" or the reason `other`
+    (the shown ticket `x`) is out of scope; `blocked_reason` rejects every id at once. A rejected
+    id is logged and skipped, never an error; an id the ticket already waits for is accepted
+    without another `bd` call (idempotent, decision beads-orch-9lic).
+    """
     if not isinstance(value, list):
         log(f"{tid}: depends_on ignored: not a list")
         return []
     ids = specs.clean_ids(value, field="depends_on")
-    v = label_value(i, "change:")
-    change_ok = v is not None and change_value_ok(v)
     acc: list[str] = []
     for n, x in enumerate(ids):
         reason = ""
         if n >= 20:
             reason = "more than 20 ids"
-        elif not change_ok:
-            reason = "the ticket has no change label"
+        elif blocked_reason:
+            reason = blocked_reason
         elif x == tid:
             reason = "the ticket itself"
         elif tid.startswith(x + "."):
@@ -1666,20 +1693,72 @@ def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
                     reason = "not found"
                 elif other.get("status") == "closed":
                     reason = "closed"
-                elif f"change:{v}" not in labels(other):
-                    reason = f"not in change {v}"
-                elif depends_transitively(db, x, tid):
-                    reason = "would close a dependency cycle"
-                elif not dep_add(db, tid, x, "blocks"):
-                    reason = "refused by bd"
+                else:
+                    reason = scope_ok(x, other)
+                if not reason:
+                    try:
+                        have = blocks_ids(issue(db, tid))
+                    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+                        have = []
+                    if x in have:
+                        pass
+                    elif depends_transitively(db, x, tid):
+                        reason = "would close a dependency cycle"
+                    elif not dep_add(db, tid, x, "blocks"):
+                        reason = "refused by bd"
         if reason:
             log(f"{tid}: depends_on {one_line(x, 64)!r} rejected: {reason}")
         else:
             acc.append(x)
+    return acc
+
+
+def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
+    """Make the replanned ticket wait for existing tickets of its change (ADR-0033, REQ-38)."""
+    tid = i["id"]
+    if "depends_on" not in res:
+        return []
+    v = label_value(i, "change:")
+    change_ok = v is not None and change_value_ok(v)
+
+    def in_change(x: str, other: dict) -> str:
+        return "" if f"change:{v}" in labels(other) else f"not in change {v}"
+
+    acc = _apply_depends_on(
+        db,
+        tid,
+        res["depends_on"],
+        scope_ok=in_change,
+        blocked_reason="" if change_ok else "the ticket has no change label",
+    )
     if acc:
         st["history"].append(f"Replan: waits for {', '.join(acc)}")
         log(f"{tid}: waits for {', '.join(acc)} (depends_on)")
     return acc
+
+
+def _answer_depends_on(q: dict, res: dict, s) -> None:
+    """Make the ticket an answer blocks wait for the tickets the answer names (ADR-0096)."""
+    if "depends_on" not in res:
+        return
+    qdb, tid = q["db"], q["blocks"]
+    try:
+        blocked = issue(qdb, tid)
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        log(f"{tid}: depends_on ignored: ticket not readable")
+        return
+    v = label_value(blocked, "change:")
+    root = tid.split(".", 1)[0]
+
+    def same_scope(x: str, other: dict) -> str:
+        if v is not None and change_value_ok(v) and f"change:{v}" in labels(other):
+            return ""
+        return "" if x.split(".", 1)[0] == root else "not in the ticket's change or epic"
+
+    acc = _apply_depends_on(qdb, tid, res["depends_on"], scope_ok=same_scope)
+    if acc:
+        tstate(s, qdb, tid)["history"].append(f"Answer {q['id']}: waits for {', '.join(acc)}")
+        log(f"{tid}: waits for {', '.join(acc)} (depends_on of answer {q['id']})")
 
 
 def _spec_gap(db, i, role, rc, s, res, gap, created):

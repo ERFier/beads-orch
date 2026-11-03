@@ -46,7 +46,7 @@ from .config import (
     root_of,
 )
 from .state import tstate
-from .util import git, log
+from .util import bug_batch_of, git, log
 
 SPEC_LINE = re.compile(r"^Spec:\s*(?:(?P<repo>[\w.-]+):)?(?P<path>[^\s:]+)\s*$", re.MULTILINE)
 TASKS_LINE = re.compile(r"^Spec tasks:\s*(?P<ids>.+)$", re.MULTILINE)
@@ -102,7 +102,14 @@ def format_of_folder(folder: Path) -> str | None:
     return None
 
 
+def is_bug_batch(ref: Ref, rec: dict | None = None) -> bool:
+    """A `bugs` plan record or a `bug-batch/<name>` key has no spec folder (ADR-0097)."""
+    return bool((rec or {}).get("format") == "bugs" or bug_batch_of(ref.key) is not None)
+
+
 def format_on_base(ref: Ref) -> str | None:
+    if is_bug_batch(ref):
+        return None
     rp, base = repo_path(ref.repo), base_of(ref.repo)
     for name, mod in FORMATS.items():
         if (
@@ -168,6 +175,8 @@ def changed_since(ref: Ref, rec) -> str:
 
 
 def delta(ref: Ref, rec, root: Path | None = None, now: dict[str, str] | None = None):
+    if is_bug_batch(ref, rec):
+        return [], [], []
     if now is None:
         now = tasks_of(snapshot_dir(ref, root))
     before = rec.get("tasks", {})
@@ -205,6 +214,8 @@ def prompt_section(ref: Ref, s, db, root: Path | None = None) -> str:
     A repo architect refining a work package from another repo's folder never gets the delta:
     the owner's planner already planned that delta into work packages.
     """
+    if is_bug_batch(ref, record(s, ref)):
+        return ""
     folder = snapshot_dir(ref, root)
     fmt = format_of_folder(folder)
     if not fmt:
@@ -430,7 +441,7 @@ def label_change(db: str, label: str, issues: dict[str, dict], plan_tid: str | N
 
 def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict], view=None):
     """Remember what was planned, so the next plan of this folder is a delta."""
-    if ref.repo != db:
+    if ref.repo != db or is_bug_batch(ref, s.get("specs", {}).get(ref.key)):
         return
     existing = s.get("specs", {}).get(ref.key)
     new = existing is None or bool(existing.get("done"))
@@ -512,6 +523,22 @@ def _late_children(repo: str, rec: dict, cache: dict[str, list[dict]]) -> list[s
     return [t for t in open_descendants(epic, cache[repo]) if t != rec.get("archive_ticket")]
 
 
+def _existing_archive_ticket(repo: str, epic: str, name: str) -> str | None:
+    """Id of a child of `epic` titled 'Archive OpenSpec change <name>' with an archive role.
+
+    Open or closed; the oldest one when there are several (a crash may have left a record-less one).
+    """
+    title = f"Archive OpenSpec change {name}"
+    found = sorted(
+        str(i["id"])
+        for i in all_issues(repo)
+        if str(i.get("id", "")).startswith(epic + ".")
+        and i.get("title") == title
+        and role_of(i) in ("spec-archive", "system-spec-archive")
+    )
+    return found[0] if found else None
+
+
 def sync_specs(s):
     """Finish planned folders whose work is merged.
 
@@ -525,6 +552,8 @@ def sync_specs(s):
     for k, rec in (s.get("specs") or {}).items():
         if rec.get("done") or not rec.get("tickets"):
             continue
+        if not isinstance(rec["tickets"], dict | list | tuple):
+            continue  # a malformed record never stops the sync
         repo, path = k.split(":", 1)
         if rec.get("open_plan"):
             if not _closed(repo, rec["open_plan"]):
@@ -534,6 +563,11 @@ def sync_specs(s):
         epic = rec.get("epic")
         if not all(_closed(repo, t) for t in rec["tickets"] if t != epic):
             continue
+        if rec.get("format") == "openspec" and epic and not rec.get("archive_ticket"):
+            found = _existing_archive_ticket(repo, epic, PurePosixPath(path).name)
+            if found:  # a crash between bd create and the state write left it unrecorded
+                rec["archive_ticket"] = found
+                log(f"{k}: adopting existing archive ticket {found}")
         late = _late_children(repo, rec, cache)
         if late:
             if rec.get("waiting_for") != late:
@@ -643,6 +677,15 @@ def _change_ticket(db: str, ref: Ref, given: str | None) -> str:
     ):
         return given
     name = PurePosixPath(ref.path).name
+    for i in all_issues(db):  # an unrecorded epic left by a crash before the state write
+        if (
+            i.get("title") == f"Change {name}"
+            and (i.get("issue_type") or i.get("type")) == "epic"
+            and i.get("status") != "closed"
+            and (not change_value_ok(name) or f"change:{name}" in (i.get("labels") or []))
+        ):
+            log(f"{ref.key}: adopting existing change ticket {i['id']}")
+            return str(i["id"])
     return bd_create(
         db,
         f"Change {name}",
@@ -691,10 +734,24 @@ def plan_change(
     lead = intro + "\n\n" if intro else ""
     body = f"{lead}{verb} the {fmt} folder {title}.\n\nSpec: {ref.path}"
     ptitle = f"{verb}: {title[:64]}"
-    if entry.get("change_ticket"):
-        tid, _ = create_child(
-            db, ptitle, body, lbls, 1, parent or entry["change_ticket"], "task", None
+    under = parent or entry.get("change_ticket")
+    tid = None
+    if under:
+        tid = next(  # an unrecorded open planning ticket left by a crash before the state write
+            (
+                str(i["id"])
+                for i in all_issues(db)
+                if str(i.get("id", "")).startswith(under + ".")
+                and i.get("title") == ptitle
+                and i.get("status") != "closed"
+                and f"role:{role}" in (i.get("labels") or [])
+            ),
+            None,
         )
+    if tid:
+        log(f"{ref.key}: adopting existing planning ticket {tid}")
+    elif entry.get("change_ticket"):
+        tid, _ = create_child(db, ptitle, body, lbls, 1, under, "task", None)
     else:
         tid = bd_create(db, ptitle, body, lbls, 1, parent)
     entry["open_plan"] = tid

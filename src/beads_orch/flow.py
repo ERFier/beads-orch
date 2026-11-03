@@ -64,7 +64,7 @@ def trees(db: str, tid: str, s: dict) -> set[str]:
 
 def stage(c: Candidate, s: dict, open_rows: list[dict]) -> int:
     """Classify a candidate from its kind and state, without creating entries."""
-    if c.kind == "review":
+    if c.kind in ("review", "answer"):  # both finish work already in flight
         return 1
     tid = c.issue["id"]
     tickets = s.get("tickets", {})

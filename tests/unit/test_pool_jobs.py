@@ -81,6 +81,25 @@ def test_req263_two_jobs_run_at_once(workers, monkeypatch):
     assert p.start("summary", [pool.SUMMARY_KEY], lambda job: None, job_id="c") is None
 
 
+def test_cheap_pipeline_tick_takes_no_slot_but_a_pipeline_step_does(workers):
+    """beads-orch-r32a: full slots never refuse a cheap tick; a long step keeps to the limit."""
+    create, blocked = workers
+    p = create(max_parallel=lambda: 1)
+    blocked(p, "a")
+    assert p.free_slots() == 0
+    assert p.start("pipeline-step", ["pipeline:x"], lambda job: None, job_id="s") is None
+    tick, release = blocked_pipeline(p, "t")
+    assert tick is not None
+    assert p.free_slots() == 0 and len(p.counted_running()) == 1
+    release.set()
+
+
+def blocked_pipeline(p, job_id):
+    release = threading.Event()
+    job = p.start("pipeline", [f"pipeline:{job_id}"], lambda j: release.wait(5), job_id=job_id)
+    return job, release
+
+
 def test_req263_limit_lowered_while_jobs_run(workers):
     create, blocked = workers
     limit = 2
@@ -156,3 +175,277 @@ def test_wait_returns_ended_jobs_once(workers):
     assert not b.thread.is_alive()
     assert p.wait(0) == []
     assert p.running() == []
+
+
+class _Parking:
+    """A Pool and an Admission with stubbed limits; jobs enter admission like real starts."""
+
+    def __init__(
+        self, max_parallel: int, max_gates: int, gate_cpu: int | None = None, waiting_path=None
+    ) -> None:
+        from beads_orch import schedule
+
+        self.limits = schedule.Active(
+            max_parallel=max_parallel, max_gates=max_gates, gate_cpu_target=gate_cpu
+        )
+        self.stop = False
+        self.log: list[str] = []
+        self.admitted: dict[str, threading.Event] = {}
+        self.release: dict[str, threading.Event] = {}
+        self.pool = pool.Pool(max_parallel=lambda: self.limits.max_parallel)
+        self.adm = pool.Admission(
+            readings=lambda: pool.Readings(None, None, 0.0, 4),
+            limits=lambda: self.limits,
+            waiting_path=waiting_path,
+            stopping=lambda: self.stop,
+        )
+
+    def set_gates(self, max_gates: int) -> None:
+        from dataclasses import replace
+
+        self.limits = replace(self.limits, max_gates=max_gates)
+        self.poke()
+
+    def poke(self) -> None:
+        with self.adm.condition:
+            self.adm.condition.notify_all()
+
+    def start(self, name: str, *, gate: bool, then_agent: threading.Event | None = None):
+        self.admitted[name] = threading.Event()
+        self.release[name] = threading.Event()
+
+        def run(job):
+            kind = "attempt" if gate else "implement"
+            with pool.admit(pool.Need(kind, "app", "t", gate, 100.0, 1.5), f"{name}: {kind}"):
+                self.admitted[name].set()
+                self.release[name].wait()
+            if then_agent is not None:
+                then_agent.wait()
+                with pool.admit(pool.Need("implement", "app", "t", False, 100.0, 1.5), f"{name}2"):
+                    self.admitted[name + "2"].set()
+                    self.release[name + "2"].wait()
+
+        if then_agent is not None:
+            self.admitted[name + "2"] = threading.Event()
+            self.release[name + "2"] = threading.Event()
+        return self.pool.start(
+            "ticket", [pool.ticket_key("app", name)], run, job_id=name, db="app", tid=name
+        )
+
+    def until(self, condition) -> None:
+        for _ in range(500):
+            if condition():
+                return
+            threading.Event().wait(0.01)
+        raise AssertionError("condition not reached")
+
+    def reason(self, label: str) -> str:
+        with self.adm.condition:
+            return next((s.reason for s in self.adm._waiting if s.label == label), "")
+
+    def parked(self) -> int:
+        with self.pool._condition:
+            return len(self.pool._parked)
+
+
+@pytest.fixture
+def parking(monkeypatch):
+    made: list[_Parking] = []
+
+    def create(max_parallel=2, max_gates=1, install=True, gate_cpu=None, waiting_path=None):
+        h = _Parking(max_parallel, max_gates, gate_cpu, waiting_path)
+        made.append(h)
+        monkeypatch.setattr(pool.util, "log", h.log.append)
+        pool.install(h.adm)
+        if install:
+            pool.install_pool(h.pool)
+        return h
+
+    yield create
+    for h in made:
+        h.stop = True
+        for ev in h.release.values():
+            ev.set()
+        h.poke()
+        h.pool.stop(5)
+    pool.uninstall()
+    pool.uninstall_pool()
+
+
+def test_req508_agent_starts_while_a_gate_waits(parking):
+    h = parking(max_gates=2, gate_cpu=50)  # cap 2.0 cores: one 1.5-core gate fits, two do not
+    assert h.start("A", gate=True)
+    h.until(h.admitted["A"].is_set)
+    assert h.start("B", gate=True)
+    h.until(lambda: h.parked() == 1)
+    assert h.reason("B: attempt").startswith("cpu:")
+    assert h.pool.free_slots() == 1
+    assert len(h.pool.running()) == 2
+    assert h.start("C", gate=False)
+    h.until(h.admitted["C"].is_set)
+    lines = [m for m in h.log if m.startswith("B: attempt waits")]
+    assert len(lines) == 1 and lines[0].startswith("B: attempt waits: cpu: ")
+
+
+def test_req508_parked_start_keeps_its_pool_json_row(parking, tmp_path):
+    import json
+
+    path = tmp_path / "pool.json"
+    h = parking(max_gates=0, waiting_path=path)
+    assert h.start("B", gate=True)
+    h.until(lambda: h.parked() == 1)
+    h.until(path.exists)
+    data = json.loads(path.read_text())
+    rows = data if isinstance(data, list) else next(v for v in data.values() if isinstance(v, list))
+    assert rows == [
+        {
+            "label": "B: attempt",
+            "work": "attempt",
+            "reason": "max_gates 0 reached",
+            "mem_mb": 100.0,
+            "cores": 1.5,
+        }
+    ]
+
+
+def test_req508_wait_returns_when_a_job_parks(parking):
+    h = parking(max_gates=0)
+    result: list = []
+    entered = threading.Event()
+
+    def waiter():
+        entered.set()
+        result.append(h.pool.wait(None))
+
+    t = threading.Thread(target=waiter)
+    t.start()
+    assert entered.wait(5)
+    assert h.start("B", gate=True)
+    t.join(5)
+    assert not t.is_alive()
+    assert result == [[]]
+    assert h.parked() == 1
+
+
+def test_req508_parked_ticket_not_started_twice(parking):
+    h = parking(max_gates=0)
+    assert h.start("B", gate=True)
+    h.until(lambda: h.parked() == 1)
+    assert h.start("B", gate=False) is None
+
+
+def test_req508_serial_loop_does_not_park(parking):
+    h = parking(max_parallel=1, max_gates=0)
+    assert h.start("A", gate=True)
+    h.until(lambda: h.reason("A: attempt"))
+    assert h.parked() == 0
+    assert h.pool.free_slots() == 0
+
+
+def test_req508_park_limit_reached(parking):
+    h = parking(max_gates=0)
+    assert h.start("A", gate=True)
+    h.until(lambda: h.reason("A: attempt"))
+    assert h.start("B", gate=True)
+    h.until(lambda: h.parked() == 2)
+    assert h.start("C", gate=True)
+    h.until(lambda: h.reason("C: attempt"))
+    assert h.parked() == 2
+    assert len(h.pool.counted_running()) == 1
+    assert h.pool.free_slots() == 1
+
+
+def _two_slots_held_with_b_parked(h):
+    assert h.start("B", gate=True)
+    h.until(lambda: h.parked() == 1)
+    assert h.start("C", gate=False)
+    assert h.start("D", gate=False)
+    h.until(lambda: h.admitted["C"].is_set() and h.admitted["D"].is_set())
+
+
+def test_req509_gate_not_starved_by_agent_runs(parking):
+    h = parking(max_gates=0)
+    _two_slots_held_with_b_parked(h)
+    h.set_gates(1)
+    h.until(lambda: h.reason("B: attempt") == "waiting for a job slot")
+    assert h.pool.free_slots() == 0
+    assert h.start("E", gate=False) is None
+    h.release["C"].set()
+    h.until(h.admitted["B"].is_set)
+    assert h.start("E", gate=False) is None
+    assert h.parked() == 0
+
+
+def test_req509_parked_starts_resume_in_order(parking):
+    h = parking(max_gates=0)
+    assert h.start("B", gate=True)
+    h.until(lambda: h.parked() == 1)
+    assert h.start("F", gate=True)
+    h.until(lambda: h.parked() == 2)
+    h.pool.stop(0)
+    assert h.start("C", gate=False)
+    assert h.start("D", gate=False)
+    h.until(lambda: h.admitted["C"].is_set() and h.admitted["D"].is_set())
+    h.set_gates(2)
+    h.until(lambda: h.reason("B: attempt") == "waiting for a job slot")
+    h.release["C"].set()
+    h.until(h.admitted["B"].is_set)
+    assert not h.admitted["F"].is_set()
+    h.release["D"].set()
+    h.until(h.admitted["F"].is_set)
+
+
+def test_req509_slot_handed_to_the_head(parking):
+    h = parking(max_gates=0)
+    assert h.start("A", gate=True)
+    h.until(lambda: h.parked() == 1)
+    assert h.start("B", gate=True)
+    h.until(lambda: h.parked() == 2)
+    again = threading.Event()
+    assert h.start("C", gate=False, then_agent=again)
+    assert h.start("D", gate=False)
+    h.until(lambda: h.admitted["C"].is_set() and h.admitted["D"].is_set())
+    h.release["C"].set()  # C ends its first start, still holds its slot
+    h.set_gates(2)
+    h.until(lambda: h.reason("A: attempt") == "waiting for a job slot" or h.admitted["A"].is_set())
+    h.until(lambda: h.pool.free_slots() == 0)
+    again.set()  # C's next start waits behind A and parks in turn
+    h.until(h.admitted["A"].is_set)
+    assert h.parked() <= 2
+
+
+def test_req508_stop_while_parked_raises_start_cancelled(parking):
+    h = parking(max_gates=0)
+    job = h.start("B", gate=True)
+    assert job
+    h.until(lambda: h.parked() == 1)
+    h.stop = True
+    h.poke()
+    assert job.done.wait(5)
+    assert isinstance(job.error, pool.StartCancelled)
+    assert h.parked() == 0
+
+
+def test_req508_no_pool_no_parking(parking):
+    h = parking(max_gates=1, install=False)
+    assert pool.park() is False
+    assert pool.slot_for_parked() is True
+    entered = threading.Event()
+    done = threading.Event()
+
+    def run(label):
+        with pool.admit(pool.Need("attempt", "app", "t", True, None, None), label):
+            entered.set()
+            done.wait()
+
+    first = threading.Thread(target=run, args=("A: attempt",))
+    first.start()
+    assert entered.wait(5)
+    entered.clear()
+    second = threading.Thread(target=run, args=("B: attempt",))
+    second.start()
+    h.until(lambda: h.reason("B: attempt") == "max_gates 1 reached")
+    done.set()
+    assert entered.wait(5)
+    first.join(5)
+    second.join(5)

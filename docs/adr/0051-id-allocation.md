@@ -60,7 +60,7 @@ Rejected:
 
 - **Paths.** The repo's non-empty `adr_dir`, `security_dir` and `decisions_file` (from `C.repos[db]`). With none of them configured, the command fails (Decision 4).
 - **Refs.** Every `refs/heads/*`, listed with `git for-each-ref --format=%(refname) refs/heads/`.
-- **Ids.** One call `git grep -o -w -E -e '<prefix>[0-9]+' <every ref> -- <paths>` (argument list, run in `gitops.ref_dir(db)`) gives `ref:path:id` lines. Only numbers of 1–6 digits count; a longer number is ignored.
+- **Ids.** One call `git grep -o -E -e '<CSI>?[A-Za-z0-9_]*<prefix>[0-9]+[A-Za-z0-9_]*' <every ref> -- <paths>` (argument list, run in `gitops.ref_dir(db)`) gives `ref:path:match` lines. The parser accepts only a full match of optional CSI followed by `<prefix><digits>`, preserving git's ASCII word boundaries while allowing an id immediately after a CSI sequence. Only numbers of 1–6 digits count; a longer number is ignored. *(Amended by beads-orch-xz53.)*
 - **ADR file names.** For the prefix `ADR-` only, one more call `git grep -l -e '' <every ref> -- <adr_dir>` lists the files; the leading digits of each file name (1–6 digits, e.g. `0007` of `0007-x.md`) count as ADR numbers, so an ADR whose text never names `ADR-NNNN` still counts.
 - **Exit status.** `git grep` exit 1 means "no match" (nothing found). Any other non-zero status of `git grep` or `git for-each-ref` is an error (Decision 4), never "no id".
 - **Outside the lock.** The scan runs before the state lock is taken. A new id written in the meantime came either from a reservation, which is checked under the lock (Decision 3), or from outside the command, which is out of scope.
@@ -186,7 +186,7 @@ def id_scan(db: str, prefix: str) -> tuple[dict[str, IdNumber], IdNumber | None]
 
 - Paths: `[p for p in (r.get("adr_dir"), r.get("security_dir"), r.get("decisions_file")) if p]` with `r = C.repos[db]`.
 - Refs: `git("for-each-ref", "--format=%(refname)", "refs/heads/", cwd=ref_dir(db), check=False)`.
-- Ids: `git("grep", "-o", "-w", "-E", "-e", f"{prefix}[0-9]+", *refs, "--", *paths, cwd=ref_dir(db), check=False)`; parse each line as `<ref>:<path>:<prefix><digits>`, keep `re.fullmatch(r"\d{1,6}", digits)`.
+- Ids: `git("grep", "-o", "-E", "-e", f"(\x1b\\[[0-?]*[ -/]*[@-~])?[A-Za-z0-9_]*{prefix}[0-9]+[A-Za-z0-9_]*", *refs, "--", *paths, cwd=ref_dir(db), check=False)`; parse the part after `ref:path:` with a full match of optional CSI followed by `<prefix>(\d+)`, then keep `re.fullmatch(r"\d{1,6}", digits)`. *(Amended by beads-orch-xz53.)*
 - ADR file names (prefix `ADR-` only): `git("grep", "-l", "-e", "", *refs, "--", adr_dir, ...)`; take `re.match(r"(\d{1,6})(?!\d)", basename)`.
 - A ref list too long for one argument list is not expected (66 refs today); no chunking.
 

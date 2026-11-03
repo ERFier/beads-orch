@@ -131,3 +131,23 @@ def test_create_tag_git_failure_raises_runtime_error(repo):
     with pytest.raises(RuntimeError, match="git tag v0.17.0 failed"):
         gitops.create_tag(DB, "v0.17.0", "m", SHA)
     assert not gitops.tag_exists(DB, "v0.17.0")
+
+
+@pytest.mark.parametrize("rerun_ok", [True, False])
+def test_release_gate_reruns_and_journals_like_run_gate(repo, monkeypatch, tmp_path, rerun_ok):
+    lines: list[dict] = []
+    monkeypatch.setattr(gitops, "_journal_gate", lambda **f: lines.append(f))
+    monkeypatch.setattr(gitops, "log", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "general", {"journal": False}, raising=False)
+    monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
+    gate = {"test_command": "exit 1", "gate_rerun": "true" if rerun_ok else "exit 1"}
+    monkeypatch.setattr(C, "repos", {DB: gate}, raising=False)
+    ok, _why, _ = gitops.release_gate(DB, repo, "release-1.0")
+    assert ok is rerun_ok
+    first, second = lines
+    assert (first["stage"], first["rerun_of"], first["scope"]) == ("release", None, "full")
+    assert (second["stage"], second["rerun_of"]) == ("rerun", "release")
+    assert second["flaky"] is rerun_ok

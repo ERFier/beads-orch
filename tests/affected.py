@@ -44,6 +44,7 @@ READERS: dict[str, tuple[str, ...]] = {
     "tests/integration/test_req_wrapper.py": (),
     "tests/integration/test_req_wrapper_cwd.py": (),
     "tests/integration/test_tiers.py": (),
+    "tests/integration/test_user_config_isolation.py": (),
 }
 _ALL = "*"  # marker: imports the whole package
 

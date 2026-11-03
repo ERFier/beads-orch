@@ -97,6 +97,14 @@ def test_req425_crash_left_a_project(run):
     assert "removed 5 leftover engine object(s) of earlier runs" in r.stdout + r.stderr
 
 
+def test_req425_unlabelled_pod_of_a_crashed_project(run):
+    mine = f"orch-{run.id}-app-gate-1"
+    run.seed(pods=[obj(f"pod_{mine}")])
+    r = run.orch()
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert run.names() == {}
+
+
 def test_req425_foreign_objects(run):
     other = "orch-" + "0" * 12 + "-app-gate-1"
     run.seed(

@@ -19,6 +19,7 @@ KnownSites = Mapping[tuple[str, str], tuple[tuple[str, ...], str]]
 # Positions of a label per call: (positional index, keyword names).
 LABEL_CALLS: dict[str, tuple[int, tuple[str, ...]]] = {
     "bd_create": (3, ("lbls",)),
+    "ensure_ticket": (4, ("lbls",)),
     "create_child": (3, ("lbls",)),
     "label_add": (2, ("lb",)),
     "label_rm": (2, ("lb",)),

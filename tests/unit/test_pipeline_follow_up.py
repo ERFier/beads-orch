@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from datetime import UTC
+
 import pytest
 
 from beads_orch import gitops, pipeline
@@ -147,3 +149,26 @@ def test_req326_text_unreleased_masks_escape_and_directives(
     assert "\x1b" not in description
     _assert_quoted(description)
     assert not any(line.startswith(("TEST:", "Spec tasks:")) for line in description.splitlines())
+
+
+def test_follow_up_of_a_bug_batch_has_nothing_to_do(monkeypatch):
+    from datetime import datetime
+
+    logs = []
+    monkeypatch.setattr(pipeline, "log", logs.append)
+    e = pipeline.entry({}, "db")
+    e["change"] = "db:bug-batch/gate-bugs"
+    e["name"] = "bugs-gate-bugs"
+    ctx = pipeline.StepContext(
+        db="db",
+        step="follow-up",
+        arg="",
+        index=0,
+        entry=e,
+        data={},
+        cfg={},
+        s={},
+        now=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    assert pipeline._follow_up(ctx).state == "done"
+    assert logs == ["follow-up: nothing to do for bug batch gate-bugs"]

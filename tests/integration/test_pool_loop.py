@@ -307,6 +307,68 @@ def test_req264_merges_into_different_targets_at_once(
     _finish(p, out)
 
 
+def _gate_waits_run(ws, tmp_path, monkeypatch, procs):
+    """A's merge gate runs, B's attempt gate waits for it, C is ready: C's agent must start.
+
+    Returns (agent events, gate events, orch output, B, C) after C's agent started and before the
+    marker is released; the caller asserts, then `_release` ends the run.
+    """
+    _ticket(ws, "A")
+    _two_ready_to_merge(ws, 1)
+    _settings(tmp_path, monkeypatch, 2, max_gates=1)
+    marker = tmp_path / "gate-go"
+    gates = _wrap_gate(ws, tmp_path, str(marker))
+    events, go = _wrap_tool(ws, tmp_path)
+    t1, t2 = _ticket(ws, "B"), _ticket(ws, "C")
+    p = _start_orch_bg(ws, "run", "--once")
+    procs.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: any(e.startswith("start") for e in _events(events)), p, "first agent", out)
+    b = _events(events)[0].split()[1]
+    c = t2 if b == t1 else t1
+    _wait(lambda: _events(gates) == ["gate-start A"], p, "A's merge gate starts", out)
+    _go(go, b)  # B's agent ends; its attempt gate finds max_gates reached and parks the job
+    _wait(lambda: f"start {c}" in _events(events), p, "C's agent starts", out)
+    return events, gates, go, marker, p, out, b, c
+
+
+def _release(go, marker, p, out, *tids):
+    _go(go, *tids)
+    marker.write_text("", encoding="utf-8")
+    _finish(p, out)
+
+
+def test_req508_agent_starts_while_a_gate_waits(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    events, gates, go, marker, p, out, b, c = _gate_waits_run(
+        ws, tmp_path, monkeypatch, _no_leftovers
+    )
+    # C's agent started while A's gate still holds the only gate slot and B's gate waits.
+    assert [e.split()[0] for e in _events(gates)] == ["gate-start"]
+    assert f"end {c}" not in _events(events)
+    _release(go, marker, p, out, c)
+    text = out.text() + out.err_text()
+    assert len(re.findall(rf"{b}: attempt gate waits: max_gates 1 reached", text)) == 1, text
+
+
+def test_req265_second_gate_waits(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    events, gates, go, marker, p, out, b, c = _gate_waits_run(
+        ws, tmp_path, monkeypatch, _no_leftovers
+    )
+    # B is parked, so another ticket's job started in its slot; B's gate has not ended.
+    assert [e.split()[0] for e in _events(gates)] == ["gate-start"]
+    _release(go, marker, p, out, c)
+    ev = [e.split()[0] for e in _events(gates)]
+    assert ev == ["gate-start", "gate-end"]  # A's merge gate, never overlapped
+    lines = (out.text() + out.err_text()).splitlines()
+
+    def at(needle):
+        return next(i for i, line in enumerate(lines) if needle in line)
+
+    assert at(f"{c} (") < at("merge gate passed") < at(f"{b}: attempt gate passed")
+
+
 def _hold_profile(ws, settings):
     # Replace the file atomically: a reload must never read a half-written profile.
     tmp = settings.with_name("machine.toml.new")
@@ -838,3 +900,64 @@ def test_req294_log_and_activity_never_carry_ticket_title(
     for blob in (mine, during, seen.read_text(encoding="utf-8")):
         assert "ZZTITLE" not in blob and "\x1b" not in blob
         assert "TEST: rm" not in blob
+
+
+@pytest.mark.parametrize("max_parallel", [1, 2])
+def test_pipeline_advances_while_every_slot_is_busy(
+    workspace, tmp_path, monkeypatch, _no_leftovers, max_parallel
+):
+    """beads-orch-r32a: a cleared pipeline wait advances within a poll while tickets fill the slots.
+
+    With max_parallel = 1 the scheduler itself waits on the ticket, so this also covers the
+    serial wait.
+    """
+    ws = workspace()
+    _settings(tmp_path, monkeypatch, max_parallel)
+    events, go = _wrap_tool(ws, tmp_path)
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8") + f'\n[repos.{DB}.pipeline]\nsteps = ["human:ok"]\n',
+        encoding="utf-8",
+    )
+    state_path = ws.sys / ".orchestra" / "state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(
+        json.dumps(
+            {
+                "pipeline": {
+                    DB: {
+                        "v": 1,
+                        "run": "r1",
+                        "steps": ["human:ok"],
+                        "index": 0,
+                        "state": "running",
+                        "name": "chg",
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def entry() -> dict:
+        try:
+            return json.loads(state_path.read_text(encoding="utf-8"))["pipeline"][DB]
+        except (ValueError, KeyError, OSError):
+            return {}
+
+    tickets = [_ticket(ws, f"T{n}") for n in range(max_parallel)]
+    p = _start_orch_bg(ws, "run", "--once")
+    _no_leftovers.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: all(f"start {t}" in _events(events) for t in tickets), p, "slots fill", out)
+    _wait(lambda: bool(entry().get("ticket")), p, "the human task is created", out)
+    ws.bd(DB, "close", entry()["ticket"])
+    # The wait cleared while agents run: the tick holds the close for confirmation, the
+    # operator confirms, and the pipeline finishes before any ticket ends.
+    _wait(lambda: bool(entry().get("close_check")), p, "the tick sees the close", out)
+    ws.orch("pipeline", "resume", "--repo", DB)
+    _wait(lambda: entry().get("state") == "done", p, "the pipeline advances", out)
+    assert not any(e.startswith("end") for e in _events(events))
+    assert entry().get("ticked")
+    _go(go, *tickets)
+    _finish(p, out)

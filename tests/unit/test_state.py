@@ -6,6 +6,7 @@ import json
 import os
 import time
 import unicodedata
+from types import SimpleNamespace
 
 import pytest
 
@@ -71,7 +72,7 @@ def test_same_entry_concurrent_change_later_wins_and_logged(st, capsys):
     save_state(s2)
     result = json.loads((st / "state.json").read_text(encoding="utf-8"))
     assert result["tickets"]["t1"] == {"v": "second"}
-    assert "concurrent" in capsys.readouterr().out.lower()
+    assert "changed on disk by another writer" in capsys.readouterr().out
 
 
 def test_concurrent_spec_record_change_keeps_cleared_open_plan(st):
@@ -98,9 +99,12 @@ def test_concurrent_spec_record_change_keeps_cleared_open_plan(st):
         ({}, {"a": ["1"], "c": ["3"]}, {"c": ["3"]}),  # mine removed a, disk added c
         ({"a": ["1", "2"]}, {"a": ["1"], "c": ["3"]}, {"a": ["1", "2"], "c": ["3"]}),
         (["a", "b"], ["a", "c"], ["a", "b", "c"]),
+        ({"a": ["2"]}, {"a": ["3"]}, {"a": ["2"]}),  # same id changed by both: saver wins
+        ({}, {"a": ["3"]}, {}),  # saver removed a, disk changed it: removal wins
+        ({"a": ["2"]}, {}, {}),  # disk removed a, saver changed it: removal wins
     ],
 )
-def test_concurrent_spec_record_tickets_merge_as_union(st, mine, disk, expected):
+def test_concurrent_spec_record_tickets_merge_as_union(st, mine, disk, expected, capsys):
     key = "db:openspec/changes/x"
     s0 = load_state()
     s0.setdefault("specs", {})[key] = {"tickets": {"a": ["1"]} if isinstance(mine, dict) else ["a"]}
@@ -113,6 +117,23 @@ def test_concurrent_spec_record_tickets_merge_as_union(st, mine, disk, expected)
     save_state(s_mine)
     result = json.loads((st / "state.json").read_text(encoding="utf-8"))
     assert result["specs"][key]["tickets"] == expected
+    out = capsys.readouterr().out
+    if mine == {"a": ["2"]} and disk == {"a": ["3"]}:
+        line = next(ln for ln in out.splitlines() if "WARNING" in ln)
+        assert "tickets: a (kept the saver's ['2'], dropped disk's ['3'])" in line
+        assert "kept both" not in line
+    elif mine == {} and disk == {"a": ["3"]}:
+        line = next(ln for ln in out.splitlines() if "WARNING" in ln)
+        assert "tickets: a (kept the saver's removal, dropped disk's ['3'])" in line
+        assert "kept both" not in line
+    elif mine == {"a": ["2"]} and disk == {}:
+        line = next(ln for ln in out.splitlines() if "WARNING" in ln)
+        assert "tickets: a (kept disk's removal, dropped the saver's ['2'])" in line
+        assert "kept both" not in line
+    elif disk != ({"a": ["1"]} if isinstance(mine, dict) else ["a"]) and mine != disk:
+        assert "merged per entry, kept both: tickets" in out
+        assert "disk change is lost: none" in out
+        assert "WARNING" not in out
 
 
 # ------------------------------------------------------------------ lock tests
@@ -522,15 +543,171 @@ def test_req108_malformed_expedited_loads(st, value):
     assert s["expedited"] == value
 
 
-def test_expedited_concurrent_change_s_wins(st, capsys):
-    s1 = load_state()
-    s2 = load_state()
-    s1["expedited"] = [dict(_M1)]
-    s2["expedited"] = [dict(_M2)]
-    save_state(s1)
-    save_state(s2)
-    assert _disk(st)["expedited"] == [_M2]
-    assert "state: concurrent change to 'expedited'; s wins" in capsys.readouterr().out
+@pytest.mark.parametrize("keep_other", [True, False], ids=["keeps-other", "prunes-last"])
+@pytest.mark.parametrize("cli_first", [True, False], ids=["cli-first", "job-first"])
+def test_expedited_concurrent_cli_add_and_job_prune_both_kept(st, capsys, keep_other, cli_first):
+    from beads_orch import loop
+
+    other = {"db": "a", "kind": "ticket", "id": "a-2", "since": "2026-10-17T10:03:00+00:00"}
+    _write(st, {"expedited": [dict(_M2), other] if keep_other else [dict(_M2)]})
+    job = load_state()
+    cli = load_state()
+    cli["expedited"] = [*cli["expedited"], dict(_M3)]
+    open_by_db = {"a": [{"id": "a-2"}] if keep_other else []}
+    if cli_first:
+        save_state(cli)
+    loop._prune_expedited(job, open_by_db)  # the real prune path; saves job
+    if not cli_first:
+        save_state(cli)
+    assert [m["id"] for m in _disk(st)["expedited"]][-1] == "b-7"
+    assert "a-1" not in [m["id"] for m in _disk(st)["expedited"]]
+    assert ("a-2" in [m["id"] for m in _disk(st)["expedited"]]) == keep_other
+    if cli_first:
+        assert job["expedited"] == _disk(st)["expedited"]
+    assert "merged per entry, kept both" in capsys.readouterr().out
+
+
+def test_expedited_same_identity_added_twice_warns_and_keeps_saver(st, capsys):
+    _write(st, {"expedited": []})
+    first = load_state()
+    second = load_state()
+    first["expedited"] = [dict(_M2)]
+    second["expedited"] = [{**_M2, "since": "2026-10-17T11:00:00+00:00"}]
+    save_state(first)
+    save_state(second)
+    assert _disk(st)["expedited"] == [{**_M2, "since": "2026-10-17T11:00:00+00:00"}]
+    line = next(x for x in capsys.readouterr().out.splitlines() if "WARNING" in x)
+    assert "a-1" in line
+    assert "2026-10-17T11:00:00" in line  # kept
+    assert "2026-10-17T10:01:00" in line  # dropped
+
+
+_Q = {"cls": "quota", "until": "2026-01-01T00:00:00+00:00", "detail": "q", "expired": False}
+_MANUAL = {"cls": "manual", "until": None, "detail": "", "by": "me", "since": "s", "expired": False}
+
+
+def test_stale_pause_expiry_keeps_newer_manual_pause(st, capsys):
+    _write(st, {"paused": {"claude": dict(_Q)}})
+    job = load_state()
+    cli = load_state()
+    cli["paused"]["claude"] = dict(_MANUAL)
+    save_state(cli)
+    job["paused"]["claude"]["expired"] = True  # what _expire_pauses does
+    save_state(job)
+    assert _disk(st)["paused"]["claude"] == _MANUAL
+    assert job["paused"]["claude"] == _MANUAL
+    assert "WARNING" in capsys.readouterr().out
+
+
+def test_stale_pause_removal_keeps_newer_manual_pause(st):
+    _write(st, {"paused": {"claude": dict(_Q)}})
+    job = load_state()
+    cli = load_state()
+    cli["paused"]["claude"] = dict(_MANUAL)
+    save_state(cli)
+    job["paused"].pop("claude")  # what handle_unavailable does after a clean run
+    save_state(job)
+    assert _disk(st)["paused"]["claude"] == _MANUAL
+
+
+@pytest.mark.parametrize("cls", ["quota", "network"])
+def test_stale_automatic_pause_keeps_concurrent_manual_pause(st, cls, monkeypatch):
+    from beads_orch import kinds
+
+    monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "emit", lambda *a, **k: None)
+
+    _write(st, {"paused": {}})
+    job = load_state()
+    cli = load_state()
+    cli["paused"]["claude"] = dict(_MANUAL)
+    save_state(cli)
+    # the job's copy predates the manual pause, so it creates a provider pause itself
+    meta = {"provider": "claude", "kind": cls, "detail": "d"}
+    assert kinds.handle_unavailable("db", "t-1", 1, job, meta)
+    save_state(job)
+    assert _disk(st)["paused"]["claude"] == _MANUAL
+    assert job["paused"]["claude"] == _MANUAL
+
+
+def test_concurrent_pin_added_while_old_pin_consumed(st):
+    from beads_orch import candidates
+
+    _write(st, {"candidates": {"v": 1, "pins": ["old"]}})
+    job = load_state()
+    cli = load_state()
+    cli["candidates"]["pins"] = ["old", "new"]
+    save_state(cli)
+    candidates.drop_pins(job, [("old", "closed")])
+    save_state(job)
+    assert _disk(st)["candidates"]["pins"] == ["new"]
+    assert job["candidates"]["pins"] == ["new"]
+
+
+@pytest.mark.parametrize("cli_first", [True, False])
+def test_concurrent_pin_reorder_survives_job_consuming_a_pin(st, capsys, cli_first):
+    from beads_orch import candidates
+
+    _write(st, {"candidates": {"v": 1, "pins": ["a", "b", "c"]}})
+    job = load_state()
+    cli = load_state()
+    cli["candidates"]["pins"] = ["c", "b", "a"]
+    candidates.drop_pins(job, [("b", "closed")])
+    for s in (cli, job) if cli_first else (job, cli):
+        save_state(s)
+    assert _disk(st)["candidates"]["pins"] == ["c", "a"]
+    assert "WARNING" not in capsys.readouterr().out
+
+
+def test_concurrent_incompatible_pin_reorders_saver_wins_and_warns(st, capsys):
+    _write(st, {"candidates": {"v": 1, "pins": ["a", "b", "c"]}})
+    job = load_state()
+    cli = load_state()
+    cli["candidates"]["pins"] = ["c", "b", "a"]
+    save_state(cli)
+    job["candidates"]["pins"] = ["b", "a", "c"]
+    save_state(job)
+    assert _disk(st)["candidates"]["pins"] == ["b", "a", "c"]
+    out = capsys.readouterr().out
+    assert "WARNING" in out and '"c", "b", "a"' in out
+
+
+def test_concurrent_diagnostics_name_saver_and_fields(st, capsys):
+    key = "a/c"
+    _write(st, {"specs": {key: {"x": 1, "y": 1, "z": 1}}, "tickets": {"t": {"v": 0}}})
+    job = load_state()
+    state_mod.add_run(job, "j-1", {"kind": "merge", "tid": "t-9"})
+    token = state_mod.current_job.set("j-1")
+    try:
+        other = load_state()
+        other["specs"][key]["x"] = 2
+        other["specs"][key]["y"] = 2
+        other["tickets"]["t"] = {"v": 2}
+        save_state(other)
+        job["specs"][key]["y"] = 3
+        job["specs"][key]["z"] = 3
+        job["tickets"]["t"] = {"v": 3}
+        save_state(job)
+    finally:
+        state_mod.current_job.reset(token)
+    out = capsys.readouterr().out
+    assert "job j-1 (merge t-9)" in out
+    assert "kept from the saver: z; kept from disk: x; changed by both" in out and ": y)" in out
+    assert "WARNING tickets['t'] changed on disk" in out
+    assert _disk(st)["specs"][key] == {"x": 2, "y": 3, "z": 3}
+
+
+def test_concurrent_creation_of_same_spec_is_reported_as_loss(st, capsys):
+    a = load_state()
+    b = load_state()
+    a.setdefault("specs", {})["k"] = {"x": 1}
+    b.setdefault("specs", {})["k"] = {"y": 1}
+    save_state(a)
+    save_state(b)
+    out = capsys.readouterr().out
+    assert "WARNING specs['k']" in out and "merged" not in out
+    assert _disk(st)["specs"]["k"] == {"y": 1}
 
 
 def test_running_marker_without_step_loads(st):
@@ -728,3 +905,337 @@ def test_req264_tickets_entries_of_two_state_copies_are_both_kept_and_runs_end_e
     both_save([s1, s2])
     assert _disk(st)["runs"] == {}
     assert set(_disk(st)["tickets"]) == {"a:a-1", "a:a-2"}
+
+
+# ------------------------------------------------------------------ one state.json reader/writer
+
+
+@pytest.mark.parametrize("content", ["[1, 2]", "{broken"])
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda: load_state(),
+        lambda: save_state({"tickets": {}}),
+        lambda: state_mod.reserve_ids("db", "ADR-", 1, "t", [], [], "now"),
+        lambda: state_mod.take_remote_run("db", "b", 1, "2026-11-01"),
+    ],
+    ids=["load", "save", "ids", "remote"],
+)
+def test_every_state_path_refuses_an_unreadable_document_alike(st, content, call):
+    (st / "state.json").write_text(content, encoding="utf-8")
+    with pytest.raises(RuntimeError, match=r"cannot read state\.json"):
+        call()
+    assert (st / "state.json").read_text(encoding="utf-8") == content
+    assert not (st / "state.lock").exists()
+
+
+@pytest.fixture
+def store(monkeypatch):
+    from beads_orch import beads
+
+    out = SimpleNamespace(created=[], rows=[], fail=False, links=[])
+
+    def fake_create(db, title, desc, lbls, prio=2, parent=None, itype="task", **kw):
+        out.created.append((title, parent))
+        out.rows.append(
+            {
+                "id": f"t{len(out.created)}",
+                "title": title,
+                "labels": list(lbls),
+                "description": desc,
+                "status": "open",
+                "parent": parent,
+            }
+        )
+        return out.rows[-1]["id"]
+
+    def listing(db):
+        if out.fail:
+            raise RuntimeError("bd list failed")
+        return list(out.rows)
+
+    monkeypatch.setattr(beads, "bd_create", fake_create)
+    monkeypatch.setattr(beads, "all_issues", listing)
+    monkeypatch.setattr(
+        beads, "open_issues", lambda db: [r for r in listing(db) if r["status"] == "open"]
+    )
+    monkeypatch.setattr(beads, "dep_add", lambda *a: out.links.append(a) or True)
+    return out
+
+
+def test_ensure_ticket_reuses_the_ticket_of_a_key_after_lost_state(store):
+    from beads_orch import beads
+
+    first = beads.ensure_ticket("db", "human:r1:0", "Held", "text", ["human-task"])
+    store.rows[0]["status"] = "closed"  # a human closed it while orch was down
+    again = beads.ensure_ticket("db", "human:r1:0", "Held", "text", ["human-task"])
+    other = beads.ensure_ticket("db", "human:r1:1", "Held", "text", ["human-task"])
+    assert (first, again, other) == ("t1", "t1", "t2")
+    assert store.rows[0]["description"].endswith("\n\norch-key: human:r1:0")
+
+
+def test_ensure_ticket_with_closed_ok_false_creates_a_new_ticket_for_a_new_episode(store):
+    from beads_orch import beads
+
+    beads.ensure_ticket("db", "hold:r1", "Held", "text", [], closed_ok=False)
+    store.rows[0]["status"] = "closed"
+    assert beads.ensure_ticket("db", "hold:r1", "Held", "text", [], closed_ok=False) == "t2"
+
+
+def test_a_failed_lookup_creates_nothing(store):
+    from beads_orch import beads
+
+    store.fail = True
+    with pytest.raises(RuntimeError):
+        beads.ensure_ticket("db", "k", "T", "d", [])
+    with pytest.raises(RuntimeError):
+        beads.create_child("db", "T", "d", [], 2, "p", "task", None, key="k")
+    assert store.created == []
+
+
+def test_create_child_with_a_key_reuses_the_ticket_and_keeps_the_fallback(store, monkeypatch):
+    from beads_orch import beads
+
+    assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k") == ("t1", True)
+    assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k") == ("t1", True)
+    assert len(store.created) == 1
+
+    def refuse(db, title, desc, lbls, prio, parent, itype, **kw):
+        if parent == "p":
+            raise RuntimeError("no parent")
+        store.created.append((title, parent))
+        return "t9"
+
+    monkeypatch.setattr(beads, "bd_create", refuse)
+    assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k2") == ("t9", False)
+    assert store.created[-1] == ("T", "f")
+
+
+def test_create_child_replay_after_a_fallback_creation_reports_it_and_repairs_the_link(
+    store, monkeypatch
+):
+    from beads_orch import beads
+
+    def no_parent(db, title, desc, lbls, prio=2, parent=None, itype="task", **kw):
+        if parent == "p":
+            raise RuntimeError("no parent")
+        return store_create(db, title, desc, lbls, prio, parent, itype, **kw)
+
+    store_create = beads.bd_create
+    monkeypatch.setattr(beads, "bd_create", no_parent)
+
+    def crash(*a):
+        raise KeyboardInterrupt  # cut off before the related link and the state are saved
+
+    with monkeypatch.context() as m:
+        m.setattr(beads, "dep_add", crash)
+        with pytest.raises(KeyboardInterrupt):
+            beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k")
+    assert len(store.rows) == 1 and store.links == []
+    again = beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k")
+    assert again == ("t1", False)
+    assert len(store.rows) == 1
+    assert store.links == [("db", "t1", "p", "related")]
+
+
+@pytest.fixture
+def replay(store, monkeypatch):
+    """Run a creation site twice with the same orch state, closing its ticket in between.
+
+    Returns the orch-key line of the ticket; a key with closed_ok=True is reused after the
+    close, one with closed_ok=False only while the ticket is open."""
+    from beads_orch import beads
+
+    def run(modules, site, closed_ok):
+        for mod in modules:
+            monkeypatch.setattr(mod, "bd_create", beads.bd_create)
+        first = site()
+        if not closed_ok:  # a replay after a crash finds the still-open ticket
+            assert site() == "t1" and len(store.rows) == 1
+        store.rows[0]["status"] = "closed"
+        again = site()
+        assert first == "t1"
+        assert (again == "t1", len(store.rows)) == (closed_ok, 1 if closed_ok else 2)
+        return store.rows[0]["description"].splitlines()[-1]
+
+    return run
+
+
+def test_hold_ticket_replay_reuses_an_open_ticket_only(replay):
+    from beads_orch import pipeline
+
+    e = {"run": "r1", "name": "x", "index": 3}
+    site = lambda: pipeline._hold_ticket("db", e, "gate", "m", "o")  # noqa: E731
+    assert replay([pipeline], site, False) == "orch-key: hold:r1:gate:3"
+
+
+def test_human_task_replay_reuses_the_ticket_even_when_closed(replay):
+    from beads_orch import pipeline
+
+    def site():
+        e = {"run": "r1", "name": "x", "index": 1, "ticket": None}  # state lost: no ticket
+        ctx = SimpleNamespace(db="db", step="human:check", arg="check", entry=e, cfg={})
+        pipeline._human(ctx)
+        return e["ticket"]
+
+    assert replay([pipeline], site, True) == "orch-key: human:r1:1:human:check"
+
+
+def test_follow_up_replay_reuses_the_ticket_even_when_closed(replay, monkeypatch):
+    from beads_orch import pipeline
+
+    monkeypatch.setattr(pipeline, "repo_format", lambda db: "openspec")
+    monkeypatch.setattr(pipeline, "_follow_up_dir", lambda *a: "2026-x")
+    monkeypatch.setattr(pipeline, "repo_path", lambda db: ".")
+    monkeypatch.setattr(pipeline, "follow_up_section", lambda text: "section")
+    monkeypatch.setattr(pipeline, "_follow_up_version", lambda *a: None)
+    monkeypatch.setattr(
+        pipeline, "git", lambda *a, **k: SimpleNamespace(stdout="tasks.md\n", returncode=0)
+    )
+
+    def site():
+        from beads_orch import beads
+
+        e = {"run": "r1", "name": "x", "tag": "v1.0", "commit": "a" * 40, "unreleased": []}
+        e["change"] = None
+        pipeline._follow_up(SimpleNamespace(db="db", entry=e, s={}))
+        return beads.all_issues("db")[-1]["id"]  # the ticket the step filed or reused
+
+    assert replay([pipeline], site, True) == "orch-key: follow-up:r1:x:v1.0"
+
+
+def test_conflict_resolution_replay_reuses_an_open_ticket_only(replay, monkeypatch):
+    from beads_orch import gitops
+
+    monkeypatch.setattr(gitops, "repo_path", lambda db: ".")
+    monkeypatch.setattr(gitops, "git", lambda *a, **k: SimpleNamespace(stdout="abc\n"))
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"labels": [], "priority": 2})
+
+    def site():
+        rec = {"epic": "e1"}
+        assert gitops._create_resolution("db", "db:e1", rec, "impl", "develop", "feat", ["a.py"])
+        return rec["conflict_ticket"]
+
+    assert replay([gitops], site, False) == "orch-key: conflict:e1:develop:feat"
+
+
+def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, monkeypatch):
+    from contextlib import contextmanager
+
+    from beads_orch import beads, kinds
+
+    @contextmanager
+    def lease(rc, db):
+        yield None, None
+
+    quiet = {
+        "claimed": True,
+        "ticket_base": "develop",
+        "resolution_of": None,
+        "sync_with_base": True,
+        "route_questions": False,
+        "handle_unavailable": False,
+        "q_open_for": [],
+        "work_prompt_parts": [],
+        "note_run": None,
+        "unmerged_paths": [],
+        "commit_subject": "s",
+        "commit_body": "b",
+        "commit_all": None,
+        "ensure_base": ("ok", []),
+        "note_gate_commit": None,
+        "emit": None,
+        "_plan_mitigations": None,
+        "save_state": None,
+        "label_add": None,
+        "root_of": None,
+        "base_of": "develop",
+        "_select_tool": "t",
+    }
+    for name, value in quiet.items():
+        monkeypatch.setattr(kinds, name, lambda *a, _v=value, **k: _v)
+    monkeypatch.setattr(kinds, "create_child", beads.create_child)
+    monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: ("/w", "b"))
+    monkeypatch.setattr(kinds, "reference_lease", lease)
+    monkeypatch.setattr(
+        kinds, "run_agent", lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"})
+    )
+    monkeypatch.setattr(kinds.decisions, "check", lambda *a: None)
+    monkeypatch.setattr(kinds, "git", lambda *a, **k: SimpleNamespace(returncode=1))
+
+    def site():
+        s = {"tickets": {}, "reviews": {}, "index": {}}
+        i = {"id": "t0", "title": "Work", "labels": []}
+        rc = {"run_tests": False, "review_role": "review"}
+        kinds.process_work("db", i, "impl", rc, s)
+        return list(s["reviews"])[0]
+
+    first = site()
+    again = site()  # state lost after bd create: the open review of this round is adopted
+    assert first == again == "db:t1" and len(store.rows) == 1
+    assert store.rows[0]["description"].splitlines()[-1] == "orch-key: review:t0:0"
+
+
+@pytest.fixture
+def asks(store, monkeypatch):
+    from beads_orch import beads, cli
+
+    saved: dict = {}
+    monkeypatch.setattr(C, "roles", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
+    monkeypatch.setattr(C, "system", "sys", raising=False)
+    monkeypatch.setattr(cli, "agent_db", lambda a: "db")
+    monkeypatch.setattr(cli, "issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr(cli, "role_of", lambda b: None)
+    monkeypatch.setattr(cli, "root_of", lambda t: None)
+    monkeypatch.setattr(cli, "bd_create", beads.bd_create)
+    monkeypatch.setattr(cli, "q_open_for", lambda db, blocks: list(saved.values()))
+    monkeypatch.setattr(cli, "q_save", lambda q: saved.__setitem__(q["id"], dict(q)))
+    monkeypatch.setattr(cli, "complete_ask", lambda q, b: None)
+    monkeypatch.setattr(cli, "_defer_notification", lambda *a: False)
+    monkeypatch.setattr(cli, "set_notify_deferred", lambda q, v: cli.q_save(q))
+    monkeypatch.setattr(cli, "claim_deferred", lambda q: None)
+    return SimpleNamespace(saved=saved, store=store)
+
+
+def _ask(answerer="opus", options=("A=x", "B=y")):
+    from beads_orch import cli
+
+    cli.cmd_ask(
+        SimpleNamespace(
+            blocks="b-1", question="Q?", context="c", option=list(options),
+            suggest="A", answerer=answerer,
+        )
+    )  # fmt: skip
+
+
+def test_ask_for_another_answerer_creates_a_distinct_question(asks, capsys):
+    _ask("opus")
+    _ask("human")
+    assert [r["id"] for r in asks.store.rows] == ["t1", "t2"]
+    assert "role:answer-opus" in asks.store.rows[0]["labels"]
+    assert "answer:human" in asks.store.rows[1]["labels"]
+    assert asks.saved["t1"]["answerer"] == "opus"
+    assert asks.saved["t2"]["answerer"] == "human"
+
+
+def test_ask_replay_after_lost_question_state_reuses_the_ticket(asks, capsys):
+    _ask("opus")
+    asks.saved.clear()  # crash before the question state was saved
+    _ask("opus", options=("B=y", "A=x"))  # option order does not matter
+    assert len(asks.store.created) == 1
+    assert list(asks.saved) == ["t1"]
+
+
+def test_ask_reuse_replay_after_lost_question_state_reuses_the_ticket(asks, monkeypatch, capsys):
+    from beads_orch import cli
+
+    monkeypatch.setattr(C, "roles", {"": {"question_triage": "triage"}}, raising=False)
+    monkeypatch.setattr(cli, "reusable_answer", lambda db, tid, text: {"id": "e-1", "answer": "A"})
+    monkeypatch.setattr(cli, "record_answer", lambda q, text, by: None)
+    _ask("opus")
+    asks.saved.clear()  # crash before the reuse question state was saved
+    _ask("opus")
+    assert len(asks.store.created) == 1
+    assert list(asks.saved) == ["t1"]
+    assert "orch-key: question-reuse:db:b-1:e-1" in asks.store.rows[0]["description"]

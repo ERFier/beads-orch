@@ -146,7 +146,10 @@ def test_table_for_a_prepared_ranking(ws):
     assert "Housekeeping:" in lines
     hk = [x for x in lines if "close  sys-4  covered by sys-12" in x][0]
     assert hk.startswith("  3  ") and hk.endswith("applied")
-    assert lines[-1] == "Autonomy 0: orch writes nothing to candidates ([candidates] autonomy)."
+    assert lines[-1] == (
+        "Autonomy 0: orch writes nothing to candidates, and orch candidates accept is "
+        "refused ([candidates] autonomy)."
+    )
     assert "\x1b" not in out
     shown = _cand(ws)["shown"]
     assert shown == {
@@ -775,3 +778,25 @@ def test_req293_view_keeps_pin_order_and_is_idempotent(ws):
     code, out, _ = _run(ws, "candidates")
     assert code == 0 and "used up" not in out
     assert _cand(ws)["pins"] == [ids[0], ids[2]]
+
+
+def test_req502_json_lists_bug_batches_triage_overlaps_and_accept_takes_tr_key(ws):
+    ids = _level_1(ws)
+    before = _writes(ws)
+    c = _cand(ws)
+    c.update(
+        bug_batches=[{"name": "fix", "bugs": ["sys-8", "sys-9"], "reason": "r"}],
+        triage=[{"id": "sys-8", "verdict": "design-sized", "reason": "big"}],
+        overlaps=[{"id": "sys-7", "with": ids[0], "reason": "same file"}],
+        bug_where={"sys-7": SYS, "sys-8": SYS, "sys-9": SYS},
+    )
+    _put(ws, c)
+    code, out, _ = _run(ws, "candidates", "--json")
+    data = json.loads(out[out.index("{") :])
+    assert [r["key"] for r in data["bug_batches"]] == ["bugs:fix"]
+    assert [r["key"] for r in data["triage"]] == ["tr:0"]
+    assert data["overlaps"][0]["id"] == "sys-7"
+    n = next(r["n"] for r in data["rows"] if r["key"] == "tr:0")
+    code, out, _ = _run(ws, "candidates", "accept", str(n))
+    assert _table(out) == [f"{n}: skipped"] and code == 1
+    assert _writes(ws) == before

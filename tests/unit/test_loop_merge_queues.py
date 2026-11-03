@@ -32,6 +32,26 @@ def test_req264_merge_queues_per_target(monkeypatch):
     ]
 
 
+def test_merge_queue_orders_expedited_trees_first(monkeypatch):
+    """An expedited P2 unit goes before older P1 units; the rest keep the bd order."""
+    rows = [
+        {"id": "t-1", "labels": ["ready-to-merge"]},
+        {"id": "t-2.1", "labels": ["ready-to-merge"]},
+        {"id": "t-3", "labels": ["ready-to-merge"]},
+        {"id": "t-4", "labels": ["ready-to-merge"]},
+    ]
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
+    monkeypatch.setattr(loop, "open_issues", lambda db: rows)
+    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "main")
+    monkeypatch.setattr(loop.specs, "spec_ref", lambda i, db: None)
+    marks = [
+        {"db": "a", "kind": "ticket", "id": "t-4", "since": "x"},
+        {"db": "a", "kind": "ticket", "id": "t-2", "since": "x"},
+    ]
+    queues = loop._merge_queues({"approvals": {}, "expedited": marks})
+    assert [x["id"] for x in queues[0][2]] == ["t-4", "t-2.1", "t-1", "t-3"]
+
+
 @pytest.fixture
 def world(monkeypatch, tmp_path):
     st: dict = {"tickets": {}}
@@ -167,3 +187,54 @@ def test_req264_integration_sync_waits_while_the_change_merge_holds_the_key(monk
         assert synced == ["db:specs/x"]  # the key is free again
     finally:
         pool.uninstall_pool()
+
+
+def _merge_pass(monkeypatch, rows, s):
+    merged: list[tuple[str, bool]] = []
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
+    monkeypatch.setattr(loop, "open_issues", lambda db: rows)
+    monkeypatch.setattr(loop, "has_label", lambda db, x, lab: lab in x["labels"])
+    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "main")
+    monkeypatch.setattr(loop, "base_of", lambda db: "main")
+    monkeypatch.setattr(loop.specs, "spec_ref", lambda i, db: None)
+    monkeypatch.setattr(loop, "log", lambda m: None)
+    monkeypatch.setattr(loop, "save_state", lambda s: None)
+    monkeypatch.setattr(loop, "held_change", lambda db, tid, s: None)
+    monkeypatch.setattr(loop, "_merge_blocked", lambda db, i: False)
+    monkeypatch.setattr(loop, "issue", lambda db, tid: {"id": tid, "labels": []})
+    monkeypatch.setattr(loop, "labels", lambda i: [])
+    monkeypatch.setattr(approval, "mode", lambda db: False)
+    monkeypatch.setattr(approval, "forced", lambda s, db, tid: False)
+
+    def fake_merge(db, tid, s, target, decided=None, approved=False):
+        merged.append((tid, approved))
+        return True, "", "ok"
+
+    monkeypatch.setattr(loop, "do_merge", fake_merge)
+    loop._merge_pending_ready(s)
+    return merged
+
+
+def test_merge_pass_keeps_approved_older_ahead_of_expedited_automatic(monkeypatch):
+    """A captured approved unit merges before an expedited automatic one (ADR-0030 D3)."""
+    rows = [
+        {"id": "t-1", "labels": ["ready-to-merge"]},
+        {"id": "t-2", "labels": ["ready-to-merge"]},
+    ]
+    s = {
+        "approvals": {"a:t-1": {"by": "me", "at": "2026-10-26T10:00:00Z", "tip": TIP}},
+        "expedited": [{"db": "a", "kind": "ticket", "id": "t-2", "since": "x"}],
+    }
+    assert _merge_pass(monkeypatch, rows, s) == [("t-1", True), ("t-2", False)]
+
+
+def test_merge_pass_merges_expedited_automatic_row_first(monkeypatch):
+    rows = [
+        {"id": "t-1", "labels": ["ready-to-merge"]},
+        {"id": "t-2", "labels": ["ready-to-merge"]},
+    ]
+    s = {
+        "approvals": {},
+        "expedited": [{"db": "a", "kind": "ticket", "id": "t-2", "since": "x"}],
+    }
+    assert _merge_pass(monkeypatch, rows, s) == [("t-2", False), ("t-1", False)]

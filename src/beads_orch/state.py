@@ -11,7 +11,7 @@ import re
 import subprocess
 import time
 import unicodedata
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
@@ -27,6 +27,7 @@ from .util import log
 _DICT_SECTIONS = (
     "tickets",
     "reviews",
+    "pending_reviews",
     "wps",
     "index",
     "specs",
@@ -281,11 +282,37 @@ class _State(dict):
     _base: dict
 
 
-def load_state() -> _State:
+def _read_state_doc(who: str) -> dict:
+    """The one reader of state.json: {} when missing; RuntimeError when unreadable or no object."""
     try:
-        raw: dict = json.loads(C.state_file.read_text(encoding="utf-8"))
+        doc = json.loads(C.state_file.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        raw = {}
+        return {}
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(
+            f"{who}: cannot read {C.state_file.name}: {clean_reason(str(exc))}"
+        ) from None
+    if not isinstance(doc, dict):
+        raise RuntimeError(f"{who}: cannot read {C.state_file.name}: expected an object")
+    return doc
+
+
+def _write_state_doc(doc: dict) -> None:
+    """The one writer of state.json: temp file, then atomic replace."""
+    tmp = C.state_file.with_name("state.json.tmp")
+    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, C.state_file)
+
+
+def _rewrite_state(fn: Callable[[dict], dict], who: str) -> None:
+    """Under the state lock: read and validate the disk document, write what `fn(disk)` returns."""
+    with state_lock():
+        _write_state_doc(fn(_read_state_doc(who)))
+
+
+def load_state() -> _State:
+    # No lock: writers replace the file atomically, so a read sees a whole document.
+    raw = _read_state_doc("state")
     s = _State(raw)
     for k in ("tickets", "reviews", "wps", "index"):
         s.setdefault(k, {})
@@ -362,29 +389,21 @@ def reserve_ids(
     now: str,
 ) -> list[str]:
     """Read, prune, choose and record ids in one state lock hold (ADR-0051)."""
-    with state_lock():
-        try:
-            disk = json.loads(C.state_file.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            disk = {}
-        except (OSError, ValueError) as exc:
-            raise RuntimeError(
-                f"ids: cannot read {C.state_file.name}: {clean_reason(str(exc))}"
-            ) from None
-        if not isinstance(disk, dict):
-            raise RuntimeError(f"ids: cannot read {C.state_file.name}: expected an object")
+    printed: list[str] = []
+
+    def update(disk: dict) -> dict:
         ids = _section(disk, "ids").copy()
         base_top = counted_top(base_found)
         remaining: list[IdNumber] = []
         pattern = re.compile(re.escape(f"{db}:{prefix}") + r"(\d{1,6})")
-        for key in list(ids):
-            match = pattern.fullmatch(key)
+        for name in list(ids):
+            match = pattern.fullmatch(name)
             if match is None:
                 continue
             digits = match[1]
             number = IdNumber(int(digits), len(digits))
             if base_top is not None and number.value <= base_top.value:
-                del ids[key]
+                del ids[name]
             else:
                 remaining.append(number)
         highest = counted_top([*found, *remaining])
@@ -392,14 +411,14 @@ def reserve_ids(
         width = highest.width if highest is not None else (4 if prefix == "ADR-" else 1)
         if start + count - 1 > 999999:
             raise RuntimeError(f"ids: no {prefix} ids of 6 digits left in {db}")
-        printed = [f"{prefix}{number:0{width}d}" for number in range(start, start + count)]
+        printed.extend(f"{prefix}{number:0{width}d}" for number in range(start, start + count))
         for id_ in printed:
             ids[f"{db}:{id_}"] = {"ticket": owner, "at": now}
         disk["ids"] = ids
-        tmp = C.state_file.with_name("state.json.tmp")
-        tmp.write_text(json.dumps(disk, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, C.state_file)
-        return printed
+        return disk
+
+    _rewrite_state(update, "ids")
+    return printed
 
 
 def take_remote_run(db: str, backend: str, cap: int, today: str) -> bool:
@@ -409,13 +428,10 @@ def take_remote_run(db: str, backend: str, cap: int, today: str) -> bool:
     count is on disk before the submit (ADR-0079 Decision 7). A malformed entry counts as 0 and
     is rewritten, a new day resets the count, and the write keeps today's entries only.
     """
-    with state_lock():
-        try:
-            disk = json.loads(C.state_file.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            disk = {}
-        if not isinstance(disk, dict):
-            raise RuntimeError(f"remote runs: cannot read {C.state_file.name}: expected an object")
+    allowed = False
+
+    def update(disk: dict) -> dict:
+        nonlocal allowed
         old = disk.get("remote_runs")
         runs: dict[str, dict] = {}
         for repo, per in (old if isinstance(old, dict) else {}).items():
@@ -433,10 +449,10 @@ def take_remote_run(db: str, backend: str, cap: int, today: str) -> bool:
             count += 1
         runs.setdefault(db, {})[backend] = {"day": today, "count": count}
         disk["remote_runs"] = runs
-        tmp = C.state_file.with_name("state.json.tmp")
-        tmp.write_text(json.dumps(disk, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, C.state_file)
-        return allowed
+        return disk
+
+    _rewrite_state(update, "remote runs")
+    return allowed
 
 
 _ID_SET_FIELDS = ("tickets",)
@@ -467,6 +483,87 @@ def _is_id_set(v):
     return isinstance(v, list) and all(isinstance(i, str) for i in v)
 
 
+def _item_key(item):
+    """Identity of one list entry: an expedite mark is its db, kind and id; else its JSON."""
+    if isinstance(item, dict) and all(isinstance(item.get(f), str) for f in ("db", "kind", "id")):
+        return (item["db"], item["kind"], item["id"])
+    return json.dumps(item, sort_keys=True, default=str)
+
+
+def _merge_lists(base, mine, disk):
+    """Base-aware union of three lists by entry identity: what mine or disk removed since base
+    is gone, what either added stays; mine's version of an entry wins.
+
+    Order of the surviving base entries: if mine kept base's relative order, disk's order is
+    used (the operator's reorder survives); if disk kept it or both reordered alike, mine's;
+    if both reordered differently, mine's wins and the disk order is reported as lost.
+    Entries new on mine stay in their slot of mine's list (the slots of surviving entries are
+    refilled in the chosen order); entries new on disk are appended in disk order.
+    Returns (merged list, keys dropped from disk, keys kept from disk, lost disk order or
+    None as a list of keys)."""
+    base_keys = {_item_key(i) for i in base}
+    mine_keys = {_item_key(i) for i in mine}
+    disk_keys = {_item_key(i) for i in disk}
+    removed_mine = base_keys - mine_keys
+    removed_disk = base_keys - disk_keys
+    alive = base_keys - removed_mine - removed_disk
+
+    def order(items):
+        return [k for k in (_item_key(i) for i in items) if k in alive]
+
+    base_o, mine_o, disk_o = order(base), order(mine), order(disk)
+    lost = None
+    if mine_o == base_o:
+        chosen = disk_o
+    else:
+        chosen = mine_o
+        if disk_o != base_o and disk_o != mine_o:
+            lost = disk_o
+    slots = iter(chosen)
+    by_key = {_item_key(i): i for i in mine}
+    out = []
+    for i in mine:
+        k = _item_key(i)
+        if k in alive:
+            out.append(copy.deepcopy(by_key[next(slots)]))
+        elif k not in removed_disk:
+            out.append(copy.deepcopy(i))
+    out += [
+        copy.deepcopy(i)
+        for i in disk
+        if _item_key(i) not in mine_keys and _item_key(i) not in removed_mine
+    ]
+    kept = disk_keys - base_keys - mine_keys - removed_mine
+    return out, removed_mine & disk_keys, kept, lost
+
+
+def _entry_conflicts(base, mine, disk) -> list[str]:
+    """Entries with one identity that both sides added or changed to different values: mine's
+    wins, disk's is dropped (`_merge_lists`)."""
+    b = {_item_key(i): i for i in base}
+    d = {_item_key(i): i for i in disk}
+    out = []
+    for i in mine:
+        k = _item_key(i)
+        if k in d and d[k] != i and i != b.get(k, _MISSING) and d[k] != b.get(k, _MISSING):
+            out.append(f"{_name(k)} (kept the saver's {i!r}, dropped disk's {d[k]!r})")
+    return out
+
+
+def _name(key) -> str:
+    return key[2] if isinstance(key, tuple) else str(key)
+
+
+def _id_set_merges(base, mine, disk, f) -> bool:
+    """Whether field f of the three records is merged as an id union (see _merge_fields)."""
+    return (
+        all(f in r and _is_id_set(r[f]) for r in (base, mine, disk))
+        and type(base[f]) is type(mine[f]) is type(disk[f])
+        and disk[f] != base[f]
+        and mine[f] != base[f]
+    )
+
+
 def _merge_fields(base, mine, disk):
     """Field-level three-way merge of one record: mine wins on fields it changed, disk's other
     changes (including a removed field) survive; the ``tickets`` record merges as a
@@ -478,13 +575,7 @@ def _merge_fields(base, mine, disk):
         if f in out:
             continue
         mine_changed = (f in mine) != (f in base) or (f in mine and mine[f] != base[f])
-        if (
-            f in _ID_SET_FIELDS
-            and mine_changed
-            and all(_is_id_set(r.get(f)) for r in (base, mine, disk))
-            and type(base[f]) is type(mine[f]) is type(disk[f])
-            and disk[f] != base[f]
-        ):
+        if f in _ID_SET_FIELDS and mine_changed and _id_set_merges(base, mine, disk, f):
             out[f] = _merge_id_sets(base[f], mine[f], disk[f])
             continue
         src = mine if mine_changed else disk
@@ -508,19 +599,112 @@ def _merge_records(base, mine, disk):
     return out
 
 
-def save_state(s):
-    C.data.mkdir(parents=True, exist_ok=True)
-    lock_path = C.data / "state.lock"
-    fd = _acquire_lock(lock_path)
-    try:
-        try:
-            disk = json.loads(C.state_file.read_text(encoding="utf-8"))
-        except FileNotFoundError:
-            disk = {}
+def _all_lists_ok(*values) -> bool:
+    return all(isinstance(v, list) for v in values)
 
+
+def _saver(s) -> str:
+    """Who is saving: the running job with its kind and ticket, else an explicit unknown."""
+    job = current_job.get()
+    if not job:
+        return "an orch process that is not a job (a CLI command or the loop itself)"
+    e = runs(s).get(job) or {}
+    what = " ".join(str(e[f]) for f in ("kind", "tid") if e.get(f))
+    return f"job {job}" + (f" ({what})" if what else "")
+
+
+def _names(keys) -> str:
+    return ", ".join(sorted(map(_name, keys))) or "none"
+
+
+def _pause_gen(rec) -> object:
+    """The generation of a provider pause: who set it, when, for how long. Flags the loop
+    updates on its own (expired, notified, step) are not part of it."""
+    if not isinstance(rec, dict):
+        return repr(rec)
+    return tuple(repr(rec.get(f)) for f in ("cls", "by", "since", "until", "detail"))
+
+
+_MISSING = object()
+
+
+def _id_conflicts(base, mine, disk) -> list[str]:
+    """Ids of a mapping-valued id collection where `_merge_id_sets` drops one side's change: both
+    changed it to different values (the saver's wins), or one side removed an id the other
+    changed (the removal wins). A list has none."""
+    if not (isinstance(base, dict) and isinstance(mine, dict) and isinstance(disk, dict)):
+        return []
+    out = []
+    for i in dict.fromkeys([*mine, *disk]):
+        b = base.get(i, _MISSING)
+        if i in mine and i in disk:
+            if mine[i] != disk[i] and mine[i] != b and disk[i] != b:
+                out.append(f"{i} (kept the saver's {mine[i]!r}, dropped disk's {disk[i]!r})")
+        elif i in disk and i in base and disk[i] != b:
+            out.append(f"{i} (kept the saver's removal, dropped disk's {disk[i]!r})")
+        elif i in mine and i in base and mine[i] != b:
+            out.append(f"{i} (kept disk's removal, dropped the saver's {mine[i]!r})")
+    return out
+
+
+def _field_report(base, mine, disk) -> tuple[list, list, list, list]:
+    """Fields (mine only, disk only, conflicting, merged per entry) that a record merge touched."""
+    if not (isinstance(base, dict) and isinstance(mine, dict) and isinstance(disk, dict)):
+        return [], [], [], []
+    merged: list = []
+    m_only: list = []
+    d_only: list = []
+    both: list = []
+    for f in dict.fromkeys([*base, *mine, *disk]):
+        if f in _ID_SET_FIELDS and _id_set_merges(base, mine, disk, f):
+            conflicts = _id_conflicts(base[f], mine[f], disk[f])
+            if conflicts:
+                both.append(f"{f}: " + "; ".join(conflicts))
+            else:
+                merged.append(f)  # merged per entry: neither side's change is lost
+            continue
+        mc = mine.get(f, _MISSING) != base.get(f, _MISSING)
+        dc = disk.get(f, _MISSING) != base.get(f, _MISSING)
+        if mc and dc and mine.get(f, _MISSING) != disk.get(f, _MISSING):
+            both.append(f)
+        elif mc and not dc:
+            m_only.append(f)
+        elif dc and not mc:
+            d_only.append(f)
+    return m_only, d_only, both, merged
+
+
+def _merge_list_key(where: str, base, mine, disk, saver: str):
+    """Entry-wise merge of one top-level list (or the pins of the candidates entry); a missing
+    key is an empty list. Logs the outcome and returns the merged list."""
+    out, dropped, kept, lost = _merge_lists(base or [], mine or [], disk or [])
+    conflicts = _entry_conflicts(base or [], mine or [], disk or [])
+    bad = bool(conflicts) or lost is not None
+    log(
+        f"state: {'WARNING ' if bad else ''}{where} changed on disk (an orch command or "
+        f"another job) while {saver} held an older copy; merged per entry, "
+        f"{'kept both' if not bad else 'with conflicts'} (added on disk and kept: "
+        f"{_names(kept)}; removed by the saver and also on disk: {_names(dropped)}"
+        + (f"; conflicting entries: {'; '.join(conflicts)}" if conflicts else "")
+        + (
+            f"; both reordered, the saver's order wins and the order on disk is dropped: "
+            f"{', '.join(map(_name, lost))}"
+            if lost is not None
+            else ""
+        )
+        + ")"
+    )
+    return out
+
+
+def save_state(s):
+    changed_tickets: list[str] = []
+    merged_doc: list[dict] = []
+
+    def update(disk: dict) -> dict:
         base = getattr(s, "_base", {})
         merged = copy.deepcopy(disk)
-        changed_tickets: list[str] = []
+        merged_doc.append(merged)
 
         # Per-entry merge for dict sections.
         for section in _DICT_SECTIONS:
@@ -550,11 +734,85 @@ def save_state(s):
                 if section == "tickets" and in_s:
                     changed_tickets.append(k)
                 if disk_changed:
-                    log(f"state: concurrent change to {section}[{k!r}]; s wins")
+                    where = f"{section}[{k!r}]"
+                    saver = _saver(s)
+                    if section == "paused":
+                        s_new = in_s and (
+                            not in_base or _pause_gen(s_sec[k]) != _pause_gen(base_sec[k])
+                        )
+                        d_gen = _pause_gen(disk_sec[k]) if in_disk else None
+                        b_gen = _pause_gen(base_sec[k]) if in_base else None
+                        s_auto = in_s and (
+                            not isinstance(s_sec[k], dict) or s_sec[k].get("cls") != "manual"
+                        )
+                        d_manual = (
+                            in_disk
+                            and isinstance(disk_sec[k], dict)
+                            and disk_sec[k].get("cls") == "manual"
+                        )
+                        # An automatic provider pause (quota, network) never overrides an
+                        # operator's manual pause or unpause that landed on disk meanwhile.
+                        if d_gen != b_gen and (
+                            not s_new or (s_auto and (d_manual or (in_base and not in_disk)))
+                        ):
+                            log(
+                                f"state: WARNING {where} was set or removed on disk (a pause or "
+                                f"unpause command) after {saver} read it; kept the newer pause "
+                                f"and dropped the stale update of {saver}"
+                            )
+                            if not in_disk:
+                                s_sec.pop(k, None)
+                            else:
+                                s_sec[k] = copy.deepcopy(disk_sec[k])
+                            continue
+                    if section == "candidates" and k == "pins":
+                        base_p, mine_p, disk_p = (
+                            base_sec.get(k, []),
+                            s_sec.get(k, []),
+                            disk_sec.get(k, []),
+                        )
+                        if _all_lists_ok(base_p, mine_p, disk_p):
+                            s_sec[k] = _merge_list_key(where, base_p, mine_p, disk_p, saver)
+                            merged_sec[k] = s_sec[k]
+                            continue
                     if section == "specs" and in_s and in_disk and in_base:
+                        m_o, d_o, both, mrg = _field_report(base_sec[k], s_sec[k], disk_sec[k])
                         s_sec[k] = _merge_fields(base_sec[k], s_sec[k], disk_sec[k])
-                    if section == "decisions" and in_s and in_disk:
+                        log(
+                            f"state: {'WARNING ' if both else ''}{where} changed on disk "
+                            f"while {saver} held an older copy; merged per field "
+                            f"(kept from the saver: {', '.join(m_o) or 'none'}; kept from "
+                            f"disk: {', '.join(d_o) or 'none'}"
+                            f"{'; merged per entry, kept both: ' + ', '.join(mrg) if mrg else ''}"
+                            f"; changed by both, the saver's value won and the disk change "
+                            f"is lost: {', '.join(both) or 'none'})"
+                        )
+                    elif section == "decisions" and in_s and in_disk:
+                        b_rec = base_sec.get(k)
+                        b_rec = b_rec if isinstance(b_rec, dict) else {}
+                        m_rec, d_rec = s_sec[k], disk_sec[k]
+                        if isinstance(m_rec, dict) and isinstance(d_rec, dict):
+                            ids = set(b_rec) | set(m_rec) | set(d_rec)
+                            m_o = sorted(r for r in ids if m_rec.get(r) != b_rec.get(r))
+                            d_o = sorted(r for r in ids if d_rec.get(r) != b_rec.get(r))
+                            both = [r for r in m_o if r in d_o and m_rec.get(r) != d_rec.get(r)]
+                        else:
+                            m_o, d_o, both = [], [], []
                         s_sec[k] = _merge_records(base_sec.get(k), s_sec[k], disk_sec[k])
+                        log(
+                            f"state: {'WARNING ' if both else ''}{where} changed on disk "
+                            f"while {saver} held an older copy; merged per record "
+                            f"(saver's records: {', '.join(map(str, m_o)) or 'none'}; disk's "
+                            f"records: {', '.join(map(str, d_o)) or 'none'}; changed by both, "
+                            f"the saver's version won and the disk change is lost: "
+                            f"{', '.join(map(str, both)) or 'none'})"
+                        )
+                    else:
+                        log(
+                            f"state: WARNING {where} changed on disk by another writer while "
+                            f"{saver} held an older copy; kept the saver's value, the other "
+                            f"change is lost"
+                        )
                 if in_s:
                     merged_sec[k] = s_sec[k]
                 else:
@@ -579,18 +837,33 @@ def save_state(s):
                 elif not in_disk and in_s:
                     s.pop(k, None)
                 continue
-            if disk_changed:
-                log(f"state: concurrent change to {k!r}; s wins")
+            if (
+                disk_changed
+                and _all_lists_ok(base.get(k, []), s.get(k, []), disk.get(k, []))
+                and any(isinstance(v, list) for v in (base.get(k), s.get(k), disk.get(k)))
+            ):
+                result = _merge_list_key(
+                    repr(k), base.get(k, []), s.get(k, []), disk.get(k, []), _saver(s)
+                )
+                if result:
+                    s[k] = result
+                else:
+                    s.pop(k, None)
+                in_s = k in s
+            elif disk_changed:
+                log(
+                    f"state: WARNING {k!r} changed on disk by another writer (for example an "
+                    f"orch command) while {_saver(s)} held an older copy; kept the saver's "
+                    f"value, the other change is lost"
+                )
             if in_s:
                 merged[k] = s[k]
             else:
                 merged.pop(k, None)
+        return merged
 
-        tmp = C.state_file.with_name("state.json.tmp")
-        tmp.write_text(json.dumps(merged, indent=2, ensure_ascii=False), encoding="utf-8")
-        os.replace(tmp, C.state_file)
-    finally:
-        _release_lock(lock_path, fd)
+    _rewrite_state(update, "state")
+    merged = merged_doc[0]
 
     # Refresh the base so the next save sees only deltas made after this one.
     if hasattr(s, "_base"):

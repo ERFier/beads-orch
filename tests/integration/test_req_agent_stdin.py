@@ -324,3 +324,139 @@ def test_req24_f_bundled_prompts_use_the_stdin_form(workspace):
                 if text[m.start() - 1 : m.start()] == "`":
                     continue
                 assert "<<'EOF'" in m.group(0), (name, m.group(0))
+
+
+def test_req504_finding_with_files(workspace):
+    ws = workspace()
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    obj = {
+        "title": "F",
+        "details": "D",
+        "files": ["src/beads_orch/gitops.py"],
+        "affects": ["setting"],
+    }
+    r = run_agent(ws, "backlog", "--from", tid, data=payload(obj))
+    assert r.returncode == 0, r.stderr
+    (f,) = findings(ws)
+    assert f["description"] == (
+        f"D\n\nFiles: src/beads_orch/gitops.py\nAffects: setting\n\nFound while working on {tid}."
+    )
+
+
+def test_req504_old_form(workspace):
+    ws = workspace()
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    r = run_agent(ws, "backlog", "--from", tid, "--title", "T", "--details", "D")
+    assert r.returncode == 0, r.stderr
+    (f,) = findings(ws)
+    assert f["description"] == f"D\n\nFound while working on {tid}."
+
+
+@pytest.mark.parametrize(
+    ("args", "field"),
+    [
+        (["--file", "../x.py"], "files"),
+        (["--file", "/etc/passwd"], "files"),
+        (["--file", "a/../b.py"], "files"),
+        (["--file=-rf"], "files"),
+        (sum((["--file", f"f{i}.py"] for i in range(21)), []), "files"),
+        (["--affects", "adr,nonsense"], "affects"),
+    ],
+)
+def test_req504_bad_field(workspace, args, field):
+    ws = workspace()
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    r = run_agent(ws, "backlog", "--from", tid, "--title", "T", *args)
+    assert r.returncode == 2, r.stderr
+    assert f"backlog: {field}:" in r.stderr.decode()
+    assert findings(ws) == []
+
+
+def test_req504_bad_path_on_stdin(workspace):
+    ws = workspace()
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    r = run_agent(ws, "backlog", "--from", tid, data=payload({"title": "T", "files": ["../x"]}))
+    assert r.returncode == 2
+    assert "files:" in r.stderr.decode()
+    assert findings(ws) == []
+
+
+@pytest.mark.parametrize(
+    ("obj", "needle"),
+    [
+        ({"title": "T", "files": "a.py"}, '"files" must be an array of strings'),
+        ({"title": "T", "files": ["a.py", 3]}, '"files" must be an array of strings'),
+        ({"title": "T", "file": ["a.py"]}, "unknown key(s) on stdin: 'file'"),
+        ({"title": "T", "affects": "adr"}, '"affects" must be an array of strings'),
+        ({"title": "T", "files": ["a\u0000b"]}, '"files" contains a character'),
+        ({"title": "T", "files": ["a\nb"]}, "files:"),
+        ({"title": "T", "files": ["a b"]}, "files:"),
+        ({"title": "T", "files": [""]}, "files:"),
+        ({"title": "T", "affects": ["ADR"]}, "affects:"),
+        ({"title": "T", "affects": ["secret"]}, "affects:"),
+        ({"title": "T", "affects": [""]}, "affects:"),
+        ({"title": "T", "files": [f"f{i}" for i in range(21)]}, "files: at most 20"),
+    ],
+)
+def test_req504_bad_stdin_makes_no_bd_call(workspace, tmp_path, obj, needle):
+    ws = workspace()
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    log = tmp_path / "bd.log"
+    r = run_agent(ws, "backlog", "--from", tid, data=payload(obj), log=log)
+    assert r.returncode == 2, r.stderr
+    assert needle in r.stderr.decode()
+    assert calls(log) == []
+    assert findings(ws) == []
+
+
+def test_req504_files_on_stdin_and_flag_refused(workspace, tmp_path):
+    ws = workspace()
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    log = tmp_path / "bd.log"
+    r = run_agent(
+        ws,
+        "backlog",
+        "--from",
+        tid,
+        "--file",
+        "b.py",
+        data=payload({"title": "T", "files": ["a.py"]}),
+        log=log,
+    )
+    assert r.returncode == 2, r.stderr
+    assert "not both" in r.stderr.decode()
+    assert calls(log) == []
+    assert findings(ws) == []
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["--file", "a b"],
+        ["--file", ""],
+        ["--file", "a\nb"],
+        ["--affects", "ADR"],
+        ["--affects", ""],
+        ["--affects", "secret"],
+        ["--affects", "adr,secret"],
+    ],
+)
+def test_req504_bad_flag_makes_no_bd_call(workspace, tmp_path, args):
+    ws = workspace()
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    log = tmp_path / "bd.log"
+    r = run_agent(ws, "backlog", "--from", tid, "--title", "T", *args, log=log)
+    assert r.returncode == 2, r.stderr
+    assert calls(log) == []
+    assert findings(ws) == []
+
+
+def test_req504_twenty_files_and_duplicates_filed(workspace):
+    ws = workspace()
+    tid = ws.bd(DB, "create", "Worker task")["id"]
+    files = ["a.py", "a.py", *[f"f{i}.py" for i in range(18)]]
+    obj = {"title": "T", "files": files, "affects": ["adr", "adr"]}
+    r = run_agent(ws, "backlog", "--from", tid, data=payload(obj))
+    assert r.returncode == 0, r.stderr
+    (f,) = findings(ws)
+    assert f"Files: {', '.join(files)}\nAffects: adr\n" in f["description"]

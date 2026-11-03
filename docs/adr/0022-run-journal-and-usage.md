@@ -17,6 +17,7 @@ Code facts this ADR fits (develop at c18e684):
 - `classify_agent` returns `"agent"` for a readable result (success included) and `"agent"` or `"unfinished"` for a timeout; there is no class `timeout`.
 - `strategies.Strategy` has `name`, `default_provider`, `default_family`, `sessions`, `env()`, `command()`, `classify()`. Plugin strategies register through `hooks.STRATEGIES`. Codex has `sessions = False`, so there is no session id to find its transcript by.
 - `gitops.run_gate(db, i, path, merge=False, st=None)` decides reuse and calls `_execute_gate(db, cmd, path) -> (ok, why, gate_kind, flaky)`, which runs the `gate_rerun` itself. Callers: `kinds.process_work` (attempt), `gitops.do_merge` (merge) and `gitops._merge_change` (merge gate of an epic's change).
+- A merge gate that passed but is discarded because its target moved appends a `gate_discarded` line (`ticket`, `repo`, `target`, `commit`, `reason`, `at`). Metrics consumers can count these records; `orch metrics` does not include a separate count.
 - `state.save_state` takes `C.data / "state.lock"` with `_acquire_lock` (O_CREAT|O_EXCL, retry ≤ 10 s, steal after 30 s) and `_release_lock`.
 
 This ADR records Decisions 1–6 of `openspec/changes/run-journal/design.md` (delta specs `run-journal` and `run-metrics`, both new capabilities) and settles what the design leaves open: the module, the line schema, the strategy method signatures (the design's `transcript(session, cwd)` gains the run window for Codex), the gate callback, the class field, the config key and the exact command output.

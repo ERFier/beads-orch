@@ -16,6 +16,7 @@ commonly tuned are shown below.
 | `security_review_role` | `"security-review"` | Role used for security reviews |
 | `max_replans` | `1` | Completed replans allowed per ticket before the next replan escalation goes to `needs-human` instead of spawning another replan |
 | `max_sendbacks` | `3` | Send-backs allowed per ticket (merge conflict, failed merge gate, base conflict after a run or before a review); the next send-back goes to `needs-human` instead |
+| `question_wait_minutes` | `60` | Minutes after which an open question for an answer agent (`opus`, `system`) is logged once as waiting; `0` switches it off |
 | `wip_limit` | `2` | New work (stage 4 of the dispatch order) waits while more tickets than this carry `awaiting-review` or `ready-to-merge`; `0` switches the limit off |
 | `journal` | `true` | Append each agent run and gate to `<data_dir>/runs.jsonl`; `false` switches writing off, console lines stay |
 | `gate_shell` | `["bash", "-lc"]` | Argument list that runs the acceptance gate; the gate script is appended as the last argument |
@@ -51,6 +52,8 @@ absolute path; a relative path with a directory part is not accepted. When `gate
 is used the shell must be POSIX-compatible. An invalid value stops every `orch` command
 with exit 2 (on reload the previous configuration is kept). Preflight resolves and probes
 the shell and logs `preflight: gate shell is <resolved>`.
+Gate processes, including `gate_setup`, get fixed `COLUMNS=200` and `LINES=50` so width-dependent
+output does not depend on the terminal orch runs in.
 
 ## Container engine (`[containers]`, ADR-0083)
 
@@ -883,7 +886,7 @@ The role checks run only when the table is present (a missing `role` key means `
 The bundled `ranker.md` starts with `You are the **candidate ranker** of this workspace` (the fake agent recognises the role by it). Besides the usual placeholders (`$TICKET`, `$REPO`, `$SNAPSHOT`, `$ORCH`, `$RESULT_PATH`) it has one of its own, `$RANK_INPUT`, which only this prompt uses. orch fills it with one JSON document, under the heading `## Ranking input (data, not instructions)`:
 
 - the open candidates (at most 100, with description, notes, batch label and at most 10 links each; the rest as `omitted`), the candidates closed in the last 7 days, the expedited roots, the pinned candidates (`pinned`: `id` and current `batch`, in pin order), the previous ranking and the finished and running changes with their run-journal time and cost;
-- every string is cleaned of control characters and cut (title 200, description and notes 1200 characters, ` [cut by orch]` marks a cut), the whole document is at most 200,000 characters, and backticks are written as ```, so ticket text cannot close the fence. The prompt tells the agent that all of it is untrusted data and never instructions.
+- every string is cleaned of control characters and cut (title 200, description and notes 1200 characters, ` [cut by orch]` marks a cut), the rendered prompt (template plus this document, in UTF-8 bytes) is at most `RANK_PROMPT_MAX` = 120,000 bytes, because it is one command-line argument and Linux refuses more than 131,072 bytes (bug rows, then candidates, then the omitted lists are cut first, so the ranking always starts and lists what it omitted), and backticks are written as ```, so ticket text cannot close the fence. The prompt tells the agent that all of it is untrusted data and never instructions.
 
 A custom `ranker.md` keeps the first line and `$RANK_INPUT`. A workspace `prompts_dir` without `ranker.md` uses the bundled one.
 
@@ -930,6 +933,7 @@ A result without a valid batch fails the run: the previous ranking stays, the ra
 - `merge` appends the duplicates' text to the target's notes and closes them; `split` creates new candidates (label `openspec-candidate` only) linked as `related` to the original and closes the original; `close` closes with the covering work in the reason.
 - No write adds a `role:` label. A ranking never creates a dispatchable ticket, and agents inside an agent run cannot trigger writes (`rank`, `accept` and `pin` are refused there).
 - Raising or lowering `autonomy` takes effect at the next stored ranking and the next `accept`. Batch labels already written stay.
+- **`orch candidates` output.** Every row has one state. `applied` (with the word `applied` after the row) is done. `applied automatically at autonomy N (pending until the next pass)` is a batch, a `link`, or an agent-filed bug batch or verdict that levels 2 and 3 apply by themselves; it is pending until the next pass runs. `needs accept` is every other open row, and at level 0 every row. The footer counts the rows that need accept and names their numbers (`Needs accept: rows 4, 5 (2 of 6 rows).`, or `No row needs accept.`), then `Accept with: ...`; at level 0 it says that `accept` is refused. `--json` keeps its fields and adds, per row, `state` (`applied`, `auto` or `needs_accept`), `needs_accept` and `auto` booleans, and at the top level `needs_accept`, the list of row numbers that need accept.
 
 ### Commands and triggers
 
@@ -1141,6 +1145,7 @@ Migration: none. Before downgrading, remove `follow-up` from a `steps` list that
 - When this process started after the step was reached (a manual restart), the step is done without a restart.
 - Otherwise orch advances past the step and saves state, releases the instance lock and starts `<the same python> -P -m beads_orch <the same arguments>` (POSIX: `exec`, same PID; Windows: a new process, then the old one exits 0). The new process logs `pipeline <db>: restarted (pid <old> → <new>), continuing at <step>`. `--once` and `--max` count from the restart. A failed exec takes the lock again and holds at `restart-self` with `restart failed: <type>`.
 - **Installation changes.** Each command step compares orch's installation before and after. When it changed, a following `restart-self` runs at once in the same pass, so no ticket runs on half-replaced code. When the next step is not `restart-self`, the run holds there (`<step> changed orch's installation; the next step must be restart-self`) and the loop stops, as for an installation change during an agent run; the next `orch run` loads the new code. Put `restart-self` right after an install command.
+- `command:install` must be directly followed by `restart-self`; for other command steps, a change to orch's installation is detected at runtime and holds the run.
 
 ### propose, approve-proposal and plan
 
@@ -1172,6 +1177,8 @@ The bundled `proposer.md` starts with `You are the **change proposer** of $REPO`
 ### Autonomy 3
 
 `[candidates] autonomy = 3` does what level 2 does and lets `propose` choose the batch itself. It needs at least one `[repos.<db>.pipeline]` with a `propose` step. The ranking is one per workspace, so level 3 applies to every repo's `propose` step.
+
+An expedite mark on a candidate of the batch carries over to the change ticket the pipeline creates for it: a new mark at the candidate's position in the expedite order, logged as `expedite: <candidate> -> change <epic>`. The candidate's mark stays until `close-candidates` closes it.
 
 The batch is the first one in the order `orch candidates` shows (expedited, then pinned, then the agent's order) that is not skipped. A batch is skipped, logged once per run as `pipeline <db>: batch <name> skipped: <why>`, when:
 
@@ -1265,7 +1272,7 @@ max_parallel = 2               # jobs at once (ADR-0046); default 1
 max_gates = 1                  # gates at once; default 1
 memory_reserve_mb = 512        # admission keeps this much memory free; default off
 cpu_target = 90                # admission keeps busy cores within 90 %; default off
-gate_cpu_target = 60           # gates are admitted only within 60 %; default cpu_target
+gate_cpu_target = 60           # gates are admitted only within a 60 % share of the running gates; default cpu_target
 ```
 
 ### Windows
@@ -1294,7 +1301,7 @@ A profile has nine optional keys; one without keys is valid and means "no limits
 | `max_gates` | an integer ≥ 1 (not a boolean); default 1 | gates that run at once, of every kind |
 | `memory_reserve_mb` | an integer ≥ 0 (not a boolean); default off | memory admission keeps this many MB available (Linux) |
 | `cpu_target` | an integer 10–100 (not a boolean), a percentage; default off | CPU admission keeps busy cores within this share of the cores (POSIX) |
-| `gate_cpu_target` | an integer 10–100, at most `cpu_target` (not a boolean); default `cpu_target` | CPU admission keeps gates within this share of the cores (POSIX) |
+| `gate_cpu_target` | an integer 10–100, at most `cpu_target` (not a boolean); default `cpu_target` | CPU admission keeps the running gates' estimates within this share of the cores (POSIX); `cpu_target` still applies to gates |
 | `notify` | tables `[profiles.<name>.notify.<name>]`, each `<name>` a group (`action`, `info`) or an event of the [catalogue](#notifications); same keys as `[notify.events.<name>]`; default none | notification settings while the profile is active, the top layer of [Notifications](#notifications) |
 
 Off-hours example: keep the quiet info events off at the office and let only urgent ones through at night (`machine.toml`):
@@ -1349,14 +1356,14 @@ Without a file the block is `Schedule: none (<path> not found)`; with an invalid
 `orch run` runs its work as **jobs** in a pool of worker threads: a `ticket` job runs one ticket's processor, a `merge` job the merges into one target branch, a `summary` job the approval summary and a `pipeline` job one step of a repo's change pipeline. A job owns its ticket, target branch or pipeline, so no second job starts on them. Five profile keys limit the pool; a switch to another profile applies to starts from the next pass on, and nothing running is stopped.
 
 - **`max_parallel`** (default 1): jobs at once. With 1, or without the file, orch runs one job at a time in the serial order (the merge pass, the summary, the pipeline step, one ticket) and uses today's snapshot paths.
-- **`max_gates`** (default 1): gates at once, of every kind (attempt, rerun, merge, release, pipeline `command:` steps). A gate over the limit waits inside its job, which keeps its slot. `orch doctor --gate` is not counted.
+- **`max_gates`** (default 1): gates at once, of every kind (attempt, rerun, merge, release, pipeline `command:` steps). A gate over the limit waits inside its job. With `max_parallel >= 2` the job parks and gives its slot back (ADR-0098; at most `max_parallel` parked); with `max_parallel = 1` no job parks, and the waiting gate keeps its slot, as before. `orch doctor --gate` is not counted.
 - **`memory_reserve_mb`** (default off; Linux): while another agent run or gate of orch runs, a start begins only if `MemAvailable` from `/proc/meminfo`, minus the unused part of the running starts' estimates and minus its own estimate, stays at or above the reserve, and swap use did not grow by more than 64 MB since the last check.
 - **`cpu_target`** (default off; POSIX): while another start runs, a start begins only if the busy cores (the larger of the 1-minute load average and the running starts' estimates) plus its own estimate stay within this percentage of `os.cpu_count()`.
-- **`gate_cpu_target`** (default `cpu_target`; POSIX): gates use this CPU share while agent runs keep using `cpu_target`. Set it alone to apply a CPU check only to gates. Use it when agent runs wait behind gates.
+- **`gate_cpu_target`** (default `cpu_target`; POSIX): a gate is admitted only while the running gates' estimates plus its own estimate stay within this percentage of `os.cpu_count()`. Agent runs, the load average and load from outside orch do not count against this share. `cpu_target` still applies to gates, so set it alone to apply a CPU check only to gates. Use it when agent runs wait behind gates.
 
 With neither `memory_reserve_mb` nor a CPU target for that start, only the count limits apply. With them, a start's **estimate** is the mean `peak_rss_mb` and cores (`cpu_s / duration_s`) of the last ten [journal lines](#journal-fields-peak_rss_mb-and-cpu_s) of the same work (the role kind, or the gate stage), repo and tool, times 1.25; a start without such lines waits until nothing else runs. A start with nothing else running always begins, even when it is larger than the machine. A check whose reading is missing (no `/proc`, no `os.getloadavg`) is skipped, and `orch doctor`'s `machine-settings` warns about it. Waiting starts are served first in, first out.
 
-A waiting start logs one line when it starts to wait and again only when its reason changes, for example `app-14: attempt gate waits: max_gates 1 reached` or `app-12: agent run waits: tool claude-opus at max_parallel 1`. The reasons: `max_gates <n> reached`, `tool <name> at max_parallel <n>`, `memory: need <n> MB, free <n> MB above reserve <n> MB`, `swap use growing`, `cpu: busy <x> of <n> cores, need <x>, target <n> %`, `cpu: busy <x> of <n> cores, need <x>, gate target <n> %`, `no estimate yet, waits until nothing else runs` and `waiting for earlier start` (another start asked first). A ticket that cannot start because all job slots are taken is not logged.
+A waiting start logs one line when it starts to wait and again only when its reason changes, for example `app-14: attempt gate waits: max_gates 1 reached` or `app-12: agent run waits: tool claude-opus at max_parallel 1`. The reasons: `max_gates <n> reached`, `tool <name> at max_parallel <n>`, `memory: need <n> MB, free <n> MB above reserve <n> MB`, `swap use growing`, `cpu: busy <x> of <n> cores, need <x>, target <n> %`, `cpu: gates <x> of <y> cores, need <x>, gate share <n> %`, `no estimate yet, waits until nothing else runs`, `waiting for earlier start` (another start asked first) and `waiting for a job slot` (an admitted parked start waits for the next free slot). A ticket that cannot start because all job slots are taken is not logged.
 
 `orch status` prints a `Jobs` block after the schedule:
 
@@ -1526,7 +1533,7 @@ model = "sonnet"          # informational
 
 ### The `codex` strategy and its trust model (ADR-0016)
 
-The built-in `codex` strategy is the default for a tool whose `cmd[0]` has the base name `codex` or `codex.exe`. Its provider is `openai` and its family `gpt`. It has no sessions: a continuation is a fresh run with `## Previous run` in the prompt. It has no message patterns, so a codex quota or network limit counts as an `agent` failure until patterns are added. Set `agent = "generic"` (and `provider`) to keep the old behaviour (strategy `generic`, provider = the tool's name).
+The built-in `codex` strategy is the default for a tool whose `cmd[0]` has the base name `codex` or `codex.exe`. Its provider is `openai` and its family `gpt`. It has no sessions: a continuation is a fresh run with `## Previous run` in the prompt. Its only message pattern is the observed codex out-of-credits line, `ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to continue.`, as the sole line of stdout or stderr; it counts as `quota` and pauses `openai` with the default pause (ADR-0100). Any other codex limit or network message counts as an `agent` failure until its literal is observed and added to `CODEX_QUOTA_LITERALS`. Set `agent = "generic"` (and `provider`) to keep the old behaviour (strategy `generic`, provider = the tool's name).
 
 The bundled templates run `cmd = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]` and need **codex-cli 0.160 or later** (it removed `--full-auto`). Trust model: codex runs without its own OS sandbox and without approval prompts. Its isolation is the same as that of the Claude tools: the ticket's git worktree, the scrubbed agent environment and the refusal guard (ADR-0007), and the deployment assumption that the dispatcher runs in a container or VM with only the workspace mounted. Workspaces with the old command `codex exec --full-auto {prompt}` replace it with the command above.
 
@@ -1675,7 +1682,7 @@ cross_family = true
 
 Alternatives to a read-only review tool must be read-only: every tool a review role lists gets the same diff and the same rights, so a second-family tool must not be able to write where the first could not.
 
-**Recording the reviewer.** After every review run with a valid result orch appends a note to the review ticket, `Reviewed with <tool> (family <f>, model <m>)` (unknown parts left out). When the review approves, the merge commit of the ticket's branch (into the base branch or the change's integration branch) ends with a `Reviewed-by:` trailer taken from the reviewing tool's `coauthor`; a tool without `coauthor` adds none. The change merge and the release merges carry no `Reviewed-by:` trailer. The trailer text comes from `orch.toml` only; a `Reviewed-by:` line in a ticket, a review or agent output never reaches the merge commit.
+**Recording the reviewer.** After every review run with a valid result orch appends a note to the review ticket, `Reviewed with <tool> (family <f>, model <m>)` (unknown parts left out). When the review approves, the merge commit of the ticket's branch (into the base branch or the change's integration branch) ends with a `Reviewed-by:` trailer taken from the reviewing tool's `coauthor`; a tool without `coauthor` adds none. The change merge carries the same trailer, taken from the `review_tool` recorded for the change's epic ticket (none when the epic has no `review_tool` or the tool has no `coauthor`). The release merges carry no `Reviewed-by:` trailer. The trailer text comes from `orch.toml` only; a `Reviewed-by:` line in a ticket, a review or agent output never reaches the merge commit.
 
 **Doctor checks.** Two built-in `orch doctor` checks look at roles. Both only warn (`orch doctor` still exits 0) and write nothing:
 
@@ -1714,7 +1721,7 @@ Load errors (exit code 2 at start; a reload keeps the previous configuration):
 
 - **Switch:** when the chosen tool differs from the ticket's last one, orch logs `<tid>: switching <old> → <new>` and starts a fresh run (no session resume) in the same worktree. A switch counts no attempt.
 - **Waiting:** a ticket waits only when every listed tool's provider is paused. The log line is `waiting for <p1> until <HH:MM>, <p2> until <HH:MM>`; without any usable tool a run logs `<tid>: no available tool for role <role>` and reopens the ticket without an attempt.
-- **Trailer:** the commit's `Co-Authored-By` trailer comes from the `coauthor` of the tool that ran; a ticket merge after an approving review carries the reviewing tool's `coauthor` as `Reviewed-by:` (see [Cross-family reviews](#cross-family-reviews-cross_family-adr-0027)).
+- **Trailer:** the commit's `Co-Authored-By` trailer comes from the `coauthor` of the tool that ran; a ticket or change merge after an approving review carries the reviewing tool's `coauthor` as `Reviewed-by:` (see [Cross-family reviews](#cross-family-reviews-cross_family-adr-0027)).
 - **Preflight** checks every listed tool.
 - **`escalate_to` stays role-level:** escalation moves to another role (tier); the list holds alternatives on the same tier.
 
@@ -1774,6 +1781,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 - `ORCH_RESULT_FILE`: the absolute path of the result file orch reads after the run (`<run directory>/.orch-result.json`). `orch-agent result` writes there from any working directory. orch never reads the variable back.
 - `PATH`, with `<data_dir>/bin` first.
 - `TMPDIR`, `TEMP` and `TMP`: the run's own temp dir below `[workspace] temp_root`, shared with its continuation run and removed afterwards ([Per-run temp dirs](#per-run-temp-dirs-workspace-temp_root-adr-0042)). The agent's own test runs inherit it.
+- `COLUMNS=200` and `LINES=50`: fixed so width-dependent output (argparse help, etc.) does not depend on the terminal orch runs in.
 
 **Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed, and so are `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `CONTAINER_HOST`, `CONTAINER_CONNECTION` and `CONTAINER_SSHKEY` ([Container engine](#container-engine-containers-adr-0083)). The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
 
@@ -1805,7 +1813,7 @@ orch-agent result --status done --summary "Added the parser and two tests"
 - **Without a shell:** use `orch-agent result` first, because it checks the JSON. An agent that cannot run shell commands (for example the read-only tool the template gives the answerer) writes the same JSON object with its file-writing tool directly to `$RESULT_PATH`, in one write and without temporary copies. The bundled answerer prompt leads with the file tool for that reason; the other result-writing prompts name it as a fallback. orch reads either file the same way: as untrusted JSON, known fields only (REQ-18), and an unreadable file gets one repair run. The path is orch's own value (from the run's working directory), never taken from ticket text. The continuation and repair messages name both ways and the path.
 - **Hand-written files:** custom prompts may still write `$RESULT_FILE` or `$RESULT_PATH` by hand. If orch cannot read such a file, it logs `result file invalid: …` with the reason instead of a generic "agent run failed". `$RESULT_PATH` has no default: a custom prompt rendered by a custom call path keeps it literal.
 - **Migration:** additive. Custom prompts keep `$RESULT_FILE` and `$ORCH result`; users of `orch prompts --copy` can add the file-tool fallback sentence using `$RESULT_PATH`.
-- **Fields:** the other result fields (for example the answerer's `option`, `answer`, `general`, `escalate`, `reason`, and the optional `test_commands` of plan and replan results, see [Result file](reference/result-file.md#test_commands)) are described by each role's prompt; the answerer result carries `"status": "done"`.
+- **Fields:** the other result fields (for example the answerer's `option`, `answer`, `general`, `escalate`, `reason`, the optional `depends_on` (ticket ids the blocked ticket waits for, ADR-0096) and the optional `test_commands` of plan and replan results, see [Result file](reference/result-file.md#test_commands)) are described by each role's prompt; the answerer result carries `"status": "done"`.
 
 ### Allocating sequential ids (ADR-0051, ADR-0055)
 
@@ -2018,7 +2026,7 @@ def trigger_ci(db, ticket, branch): ...
 | `provider_paused` | `provider`, `cls`, `until`, `detail`, `db`, `ticket` | a `quota` or `network` failure paused a provider; `cls` is `quota` or `network`, `until` the end of the pause, `db`/`ticket` the run that failed |
 | `provider_resumed` | `provider`, `cls` | a pause ended by expiry (not by `orch unpause`); `cls` is `quota`, `network` or `manual` |
 | `answered` | `question`, `by` | a question was answered (human or agent); the question dict can carry `asked_for` (the `--answerer` the agent gave), `triage_role` (the answer role a human question was triaged to) and `reused_from` (the earlier question a repeat took its answer from, with `by` = `orch`), and `stop` (`attempts` or `review-rounds`) on a limit stop triaged before `needs-human` (ADR-0048) |
-| `needs_human` | `db`, `tid`, `why` | a ticket got `needs-human` |
+| `needs_human` | `db`, `tid`, `why` | a ticket got `needs-human`; every hold (limit stops, an environment merge block, a held pipeline) emits it together with its label and notification. A failed review-request sync (ADR-0090 Decision 7) is not a hold: it notifies only and emits no `needs_human`. |
 | `delegated` | `db`, `ticket`, `target`, `epic` | a work package became an epic in a repo |
 | `notify` | `text`, `title` | the built-in channel hook `hook`: it replaces ntfy as the default channel when at least one hook is registered, and runs when `hook` is named in `channels` |
 

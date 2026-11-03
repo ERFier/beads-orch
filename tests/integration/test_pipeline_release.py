@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, hooks, pipeline, pool
+from beads_orch import beads, gitops, hooks, pipeline, pool
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 WAIT_S = 30  # fails a hang; nothing is timed
@@ -98,6 +98,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "_journal_gate", lambda **kw: out.gates.append(kw))
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     hooks.step_kind("release", builtin=True)(pipeline._release)
+    for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
+        monkeypatch.setattr(beads, lookup, lambda db: [])
     monkeypatch.setattr(
         pipeline,
         "bd_create",
@@ -119,9 +121,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "git", spy)
     real_move = gitops._move_branch
 
-    def move(db, target, new, old, *, msg=""):
+    def move(db, target, new, old, *, allowed, msg=""):
         out.moves.append(target)
-        return real_move(db, target, new, old, msg=msg)
+        return real_move(db, target, new, old, allowed=allowed, msg=msg)
 
     monkeypatch.setattr(gitops, "_move_branch", move)
     return out
@@ -410,6 +412,16 @@ def test_req153_f_gate_output_outside_the_changelog_holds(env, files, path):
     assert "Release 0.17.0" not in git(env.repo, "log", "--format=%s", "--all")
 
 
+def test_gate_attaching_head_to_develop_holds_without_moving_any_ref(env):
+    env.repos["sys"]["test_command"] = "git checkout -q develop"
+    develop = rev(env, "develop")
+    e = run(env)
+    held(e, "HEAD of the release worktree is attached to refs/heads/develop")
+    assert env.moves == []
+    assert rev(env, "develop") == develop and rev(env, "chore/release-0.17.0") == env.tip
+    assert "Release 0.17.0" not in git(env.repo, "log", "--format=%s", "--all")
+
+
 @pytest.mark.req("REQ-153")
 def test_req153_f_modified_tracked_file_holds(env):
     env.repos["sys"]["test_command"] = "echo y >> src/app.py"
@@ -440,11 +452,12 @@ def test_req153_g_worktree_removed_after_pass_and_fail(env):
 
 @pytest.mark.req("REQ-153")
 def test_req153_g_worktree_removed_after_failing_gate_and_retry_reuses_branch(env):
-    env.repos["sys"]["test_command"] = "echo boom; exit 4"
+    cmd = "echo boom; head -c 500 /dev/zero | tr '\\0' x; echo; echo diag-$((2+3)); exit 4"
+    env.repos["sys"]["test_command"] = cmd
     s = start(env)
     e = tick(s)
-    held(e, "release gate failed (exit 4)")
-    assert "boom" in env.created[0][1] and not worktrees(env)
+    held(e, f"Acceptance gate failed ({cmd})")
+    assert "diag-5" in env.created[0][1] and not worktrees(env)
     assert git(env.repo, "worktree", "list").count("\n") == 0
     assert env.gates[0]["outcome"] == "failed" and env.gates[0]["stage"] == "release"
     env.repos["sys"]["test_command"] = "true"
@@ -460,7 +473,7 @@ def test_gate_setup_failure_and_timeout_and_towncrier_failure(env):
     held(run(env), "towncrier exited 7")
     env.repos["sys"]["gate_setup"] = "sleep 5"  # the gate runs setup first
     env.general["timeout_s"] = 1
-    held(run(env), "release gate timed out after 1 s")
+    held(run(env), "Acceptance gate timed out (")
     assert env.gates[-1]["outcome"] == "timeout" and not worktrees(env)
 
 
@@ -547,9 +560,9 @@ def fail_once(monkeypatch, name, result):
     calls = []
     real = getattr(pipeline, name)
 
-    def fn(*a):
+    def fn(*a, **kw):
         calls.append(a)
-        return result if len(calls) == 1 else real(*a)
+        return result if len(calls) == 1 else real(*a, **kw)
 
     monkeypatch.setattr(pipeline, name, fn)
 
@@ -684,13 +697,13 @@ def test_req285_base_moves_again_before_the_merge(env, monkeypatch):
     real = pipeline.merge_into
     calls = []
 
-    def move_then_merge(db, branch, target):
+    def move_then_merge(db, branch, target, **kw):
         calls.append(target)
         if target == "develop" and calls.count("develop") == 1:
             git(env.repo, "checkout", "-q", "develop")
             moved.append(commit(env.repo, {"more.txt": "m\n"}, "merged again"))
             git(env.repo, "checkout", "-q", "--detach")
-        return real(db, branch, target)
+        return real(db, branch, target, **kw)
 
     monkeypatch.setattr(pipeline, "merge_into", move_then_merge)
     s = start(env)
@@ -802,11 +815,11 @@ def test_step_3_and_5_failure_kinds(env, monkeypatch):
     calls = []
     real = pipeline.merge_into
 
-    def second(db, branch, target):
+    def second(db, branch, target, **kw):
         calls.append(target)
         if target == "develop":
             return False, "env", "git exploded"
-        return real(db, branch, target)
+        return real(db, branch, target, **kw)
 
     monkeypatch.setattr(pipeline, "merge_into", second)
     e = resume(s)
@@ -829,8 +842,8 @@ def test_base_not_movable_at_step_5(env, monkeypatch):
 def test_tag_appears_between_steps_3_and_4(env, monkeypatch):
     real = pipeline.merge_into
 
-    def merge_then_tag(db, branch, target):
-        res = real(db, branch, target)
+    def merge_then_tag(db, branch, target, **kw):
+        res = real(db, branch, target, **kw)
         if target == "main":
             git(env.repo, "tag", "-a", "v0.17.0", "-m", "x", env.tip)  # not merged into develop
         return res
@@ -941,8 +954,8 @@ def held_back(env, monkeypatch, fail_with=(False, "env", "boom")):
     """Run to step 5 with a moved develop, so `release.back` is set, and hold at the last merge."""
     real = pipeline.merge_into
 
-    def merge(db, branch, target):
-        return fail_with if target == "develop" else real(db, branch, target)
+    def merge(db, branch, target, **kw):
+        return fail_with if target == "develop" else real(db, branch, target, **kw)
 
     move_after_tag(env, monkeypatch)
     monkeypatch.setattr(pipeline, "merge_into", merge)

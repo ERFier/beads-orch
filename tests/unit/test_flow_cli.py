@@ -10,6 +10,7 @@ import sys
 import pytest
 
 from beads_orch import beads, cli, util
+from beads_orch.cli import _journal_row
 from beads_orch.config import Config
 
 TOML = """
@@ -166,3 +167,11 @@ def test_req407_hostile_repo_name_in_text_format(tmp_path, capsys):
     rc, out, _ = _show(capsys, c)
     assert rc == 0 and "ev" in out
     assert not any(ch in out for ch in "\x1b\x07")
+
+
+def test_journal_row_gate_discarded_uses_target_and_time():
+    row = _journal_row(
+        {"type": "gate_discarded", "target": "develop", "at": "2026-11-01T21:22:16+00:00"}, None
+    )
+    assert row[1] != "-"
+    assert row[2:] == ("gate discarded (develop moved)", "-", "moved")

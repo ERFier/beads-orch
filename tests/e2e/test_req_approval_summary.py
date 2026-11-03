@@ -659,18 +659,12 @@ def _case_paused(workspace, tmp_path, monkeypatch):
     return c, "No summary available (no available tool (provider paused)).", None
 
 
-def _case_interrupted(workspace, tmp_path, monkeypatch):
-    c = Case(workspace, tmp_path, plugin=RAISE_PLUGIN.format(exc="KeyboardInterrupt"))
-    return c, "Summary not written yet.", None
-
-
 CASES = {
     "done": _case_done,
     "fail-env": _case_fail_env,
     "quota": _case_quota,
     "no-role": _case_no_role,
     "paused": _case_paused,
-    "interrupted": _case_interrupted,
 }
 
 
@@ -683,7 +677,7 @@ def test_req133_a_every_summary_outcome_keeps_the_unit_waiting_until_approve(
     develop = _rev(c.ws, "develop")
     out = ""
     for _ in range(5):
-        out += c.ws.orch("run", "--once", check=name != "interrupted")
+        out += c.ws.orch("run", "--once")
     if name == "quota":  # REQ-133 c: a quota summary pauses nothing and counts no attempt
         snap = c.snap
         assert _summary(c.ws, c.tid)["reason"] == "agent run failed (quota)"
@@ -704,8 +698,7 @@ def test_req133_a_every_summary_outcome_keeps_the_unit_waiting_until_approve(
     entry = c.entry["approval"]
     assert entry["human"] is True
     assert shown in c.ws.orch("pending")
-    for _ in range(3):  # further loop passes decide and merge nothing
-        c.ws.orch("run", "--once", check=name != "interrupted")
+    c.ws.orch("run", "--once")  # a further loop pass decides and merges nothing
     assert c.merge_calls == []
     assert _rev(c.ws, "develop") == develop
     _waiting(c)
@@ -727,6 +720,23 @@ def test_req133_a_an_interrupted_run_stays_pending_and_the_loop_exits_130(worksp
     ]  # fmt: skip
     assert codes[-1] in (130, -2) and _summary(c.ws, c.tid)["status"] == "pending"
     _waiting(c)
+    assert "Summary not written yet." in c.ws.orch("pending")
+    assert c.merge_calls == []
+    entry = c.entry["approval"]
+    assert entry["human"] is True
+    develop = _rev(c.ws, "develop")
+    subprocess.run(
+        [sys.executable, "-m", "beads_orch", "run", "--once"],
+        cwd=c.ws.sys, capture_output=True, text=True, check=False,
+    )  # fmt: skip
+    _waiting(c)
+    assert c.entry["approval"] == entry
+    assert _rev(c.ws, "develop") == develop
+    assert c.merge_calls == []
+    assert _summary_dirs(c.ws) == []
+    out = c.ws.approve_and_run(c.tid)
+    assert f"{c.tid}: merged into {REPO}/develop" in out
+    assert c.issue["status"] == "closed" and len(c.merge_calls) == 1
 
 
 # ------------------------------------------------------------------ REQ-133 (d)

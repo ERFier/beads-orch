@@ -156,6 +156,13 @@ KEYS: tuple[Key, ...] = (
         since="0.12.0",
     ),
     Key(
+        "general.question_wait_minutes",
+        "shared",
+        default=60,
+        help="Minutes before an unanswered agent question is logged; 0 switches it off.",
+        since="0.47.0",
+    ),
+    Key(
         "general.journal",
         "shared",
         default=True,

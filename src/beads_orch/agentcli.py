@@ -20,7 +20,12 @@ OUTSIDE_RUN = (
     "humans use `orch ask` or `orch backlog`."
 )
 ASK_TEXT_KEYS: dict[str, type] = {"question": str, "context": str, "option": list, "suggest": str}
-BACKLOG_TEXT_KEYS: dict[str, type] = {"title": str, "details": str}
+BACKLOG_TEXT_KEYS: dict[str, type] = {
+    "title": str,
+    "details": str,
+    "files": tuple,
+    "affects": tuple,
+}
 
 
 class InputError(Exception):
@@ -75,7 +80,7 @@ def free_text_from_stdin(sub: str, a: argparse.Namespace) -> None:
     flag = "--" + req
 
     def default(k: str) -> object:
-        return [] if keys[k] is list else ""
+        return [] if keys[k] is list else None if keys[k] is tuple else ""
 
     if getattr(a, req) is not None:
         for k in keys:
@@ -106,11 +111,11 @@ def free_text_from_stdin(sub: str, a: argparse.Namespace) -> None:
         if k not in obj:
             continue
         v = obj[k]
-        if kind is list:
+        if kind is list or kind is tuple:
             if not isinstance(v, list) or not all(isinstance(o, str) for o in v):
                 raise InputError(f'"{k}" must be an array of strings')
             for n, o in enumerate(v, 1):
-                if "=" not in o:
+                if kind is list and "=" not in o:
                     raise InputError(f'"{k}" element {n} must look like "K=text"')
                 check_encodable(k, o)
         else:
