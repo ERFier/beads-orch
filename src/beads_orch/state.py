@@ -699,6 +699,29 @@ def _merge_list_key(where: str, base, mine, disk, saver: str):
     return out
 
 
+def flagged(i: dict) -> bool:
+    """True when the issue's metadata `release_after_merge` is exactly the string "true".
+
+    Only that comparison is made; the value is never used otherwise (ADR-0103 Decision 6)."""
+    meta = i.get("metadata") if isinstance(i, dict) else None
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return False
+    return isinstance(meta, dict) and meta.get("release_after_merge") == "true"
+
+
+def write_release_trigger(s: dict, db: str, source: str, after: str | None) -> bool:
+    """Write the release trigger `<db>:<source>` unless that key exists; True when written."""
+    sec = s.setdefault("release_triggers", {})
+    k = f"{db}:{source}"
+    if k in sec:
+        return False
+    sec[k] = {"db": db, "source": source, "after": after, "at": util.utc_z()}
+    return True
+
+
 def save_state(s):
     changed_tickets: list[str] = []
     merged_doc: list[dict] = []
