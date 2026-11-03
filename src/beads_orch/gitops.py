@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
@@ -1124,11 +1125,70 @@ def _stage_backends(db: str, stage: str) -> list[str]:
     return getter(db, stage) if getter else ["shell"]
 
 
-def _failed(cmd: str, out: str, tail: str) -> str:
+_COLLECTION_FAILURE = re.compile(
+    r"Different tests were collected between|collection failure"
+    r"|errors? during collection|ERROR collecting|worker 'gw\d+' crashed"
+    r"|node down: Not properly terminated",
+    re.IGNORECASE,
+)
+
+
+def collection_failure(out: str) -> str:
+    """The marker of a gate failure that is no test failure (xdist collection mismatch, a
+    collection error, a crashed worker), else "". A rerun cannot show it again (ny9l)."""
+    m = _COLLECTION_FAILURE.search(out)
+    return m.group(0) if m else ""
+
+
+_WORKER_ID = re.compile(r"(?:^|::)gw\d+$")
+_REPORT_READ_LIMIT = 8 * 1024 * 1024
+
+
+def report_collection_failure(directory: str) -> str:
+    """ "collection failure" when the JUnit report in `directory` has failures and every one is
+    a worker id (`::gw3`) or says `collection failure`, else "". Never raises (ny9l)."""
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return ""
+    return files_collection_failure([os.path.join(directory, n) for n in names])
+
+
+def files_collection_failure(paths: Sequence[str]) -> str:
+    """The same rule over the given JUnit files (non-`.xml`, links, oversize ones skipped)."""
+    try:
+        failing = 0
+        for path in paths:
+            if (
+                not path.endswith(".xml")
+                or os.path.islink(path)
+                or not os.path.isfile(path)
+                or os.path.getsize(path) > _REPORT_READ_LIMIT
+            ):
+                continue
+            with open(path, "rb") as f:
+                root = ET.fromstring(f.read())  # noqa: S314 (own report, size capped)
+            for case in root.iter("testcase"):
+                bad = [c for c in case if c.tag in ("failure", "error")]
+                if not bad:
+                    continue
+                failing += 1
+                label = f"{case.get('classname') or ''}::{case.get('name') or ''}"
+                said = any("collection failure" in (c.get("message") or "") for c in bad)
+                if not said and not _WORKER_ID.search(label):
+                    return ""
+        return "collection failure" if failing else ""
+    except Exception:  # noqa: BLE001 - a report must not change the gate result
+        return ""
+
+
+def _failed(cmd: str, out: str, tail: str, why: str = "") -> str:
     """Gate failure finding: failing test ids (display only), the reproduce command, the tail."""
     ids = gate_test_ids(out)
     named = f" Failing tests: {', '.join(ids)}." if ids else ""
-    return f"Acceptance gate failed ({cmd}).{named} Reproduce with: {cmd}.\n{tail}"
+    why = why or collection_failure(out)
+    cause = f" Collection problem, not a test failure ({why}); no rerun." if why else ""
+    return f"Acceptance gate failed ({cmd}).{cause}{named} Reproduce with: {cmd}.\n{tail}"
 
 
 class GateRun(NamedTuple):
@@ -1321,10 +1381,13 @@ def _execute_gate(
     if check_failed and gate_kind == "code":
         why = f"Attempt check failed ({check}). Reproduce with: {check}.\n{out[-2500:]}"
         return False, why, "code", None
-    if setup_failed or gate_kind != "code" or not has_rerun:
+    broken = collection_failure(out)
+    if not broken and files is not None and files.report and gate_kind == "code":
+        broken = report_collection_failure(files.report)
+    if setup_failed or gate_kind != "code" or not has_rerun or broken:
         if setup_failed:
             return False, f"gate setup failed (exit {rc})\n{out[-2500:]}", gate_kind, None
-        return False, _failed(cmd, out, out[-2500:]), gate_kind, None
+        return False, _failed(cmd, out, out[-2500:], broken), gate_kind, None
     first = _failed(cmd, out, out[-1200:])
     rc2, out2, setup_failed2, kind2, _ = once(rerun_cmd, True, False)
     if rc2 is None:
