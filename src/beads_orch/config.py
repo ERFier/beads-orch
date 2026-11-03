@@ -6,7 +6,6 @@ the dispatcher's home: runtime data goes to <home>/.orchestra/.
 
 from __future__ import annotations
 
-import math
 import os
 import re
 import string
@@ -179,7 +178,9 @@ def _check_gate_keys(general: dict, repos: dict) -> None:
             f"got {idle!r}"
         )
     factor = general.get("gate_hang_factor", DEFAULT_GATE_HANG_FACTOR)
-    if not _is_number(factor, (int, float)) or not (math.isfinite(factor) and 1 <= factor <= 100):
+    # The chained comparison also rejects NaN and inf; math.isfinite would raise OverflowError
+    # on a huge TOML integer, which is not a float.
+    if not _is_number(factor, (int, float)) or not 1 <= factor <= 100:
         raise ConfigError(
             f"orch.toml: [general] gate_hang_factor must be a number from 1 to 100, got {factor!r}"
         )

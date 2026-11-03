@@ -39,16 +39,20 @@ def test_req538_defaults(tmp_path, capsys, fresh_config):
 
 
 @pytest.mark.parametrize(
-    ("value", "key"),
+    ("key", "value"),
     [
-        ("30", "gate_hang_idle_s"),
-        ("59", "gate_hang_idle_s"),
-        ("86401", "gate_hang_idle_s"),
-        ("true", "gate_hang_idle_s"),
-        ('"600"', "gate_hang_idle_s"),
+        ("gate_hang_idle_s", "30"),
+        ("gate_hang_idle_s", "59"),
+        ("gate_hang_idle_s", "86401"),
+        ("gate_hang_idle_s", "true"),
+        ("gate_hang_idle_s", '"600"'),
+        ("gate_hang_factor", "0.5"),
+        ("gate_hang_factor", "101"),
+        # a valid TOML integer too large for a float must be a ConfigError, not an OverflowError
+        ("gate_hang_factor", "1" + "0" * 400),
     ],
 )
-def test_req538_stretch_out_of_range(tmp_path, capsys, fresh_config, value, key):
+def test_req538_stretch_out_of_range(tmp_path, capsys, fresh_config, key, value):
     p = write(tmp_path, f"[general]\n{key} = {value}")
     with pytest.raises(ConfigError, match=key):
         Config().load(p)
