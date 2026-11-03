@@ -252,6 +252,13 @@ def test_req237_missing_checker_is_an_environment_failure(repo, cfg):
     assert (ok, kind) == (False, "env")
 
 
+_CHECK_SCRIPT = (
+    '[ -z "${ORCH_GATE_PHASES:-}" ] || printf \'begin check\\n\' >> "$ORCH_GATE_PHASES"\n'
+    "{ true\n} && s=0 || s=$?\n"
+    '[ -z "${ORCH_GATE_PHASES:-}" ] || printf \'end check %s\\n\' "$s" >> "$ORCH_GATE_PHASES"\n'
+    '[ "$s" = 0 ] || { printf check > "$ORCH_GATE_STATUS"; exit "$s"; }\n'
+    "true"
+)
 _CHECK_TAIL = '} || { s=$?; printf check > "$ORCH_GATE_STATUS"; exit "$s"; }'
 
 
@@ -332,7 +339,7 @@ def test_req236_b_ticket_text_and_result_file_never_choose_the_check(
     monkeypatch.setattr(gitops, "sh", lambda argv, **kw: (seen.append(argv), real(argv, **kw))[1])
     ok, _, _ = gitops.run_gate("db", issue, str(repo))
     assert ok and not pwned.exists()
-    assert [a[2] for a in seen if a[0] == "bash"] == ["{ true\n" + _CHECK_TAIL + "\ntrue"]
+    assert [a[2] for a in seen if a[0] == "bash"] == [_CHECK_SCRIPT]
 
 
 @POSIX

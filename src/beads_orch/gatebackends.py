@@ -271,7 +271,7 @@ def run_local(
     profile: bool = True,
 ) -> LocalRun:
     """Run one local backend's argv as a gate process (the process part of `_gate_once`)."""
-    from . import gitops, journal, pool, progress, schedule
+    from . import gatephases, gitops, journal, pool, progress, schedule
     from .util import TERM_ENV, temp_env
 
     gitops._gate_readings.value = None
@@ -279,8 +279,21 @@ def run_local(
     gitops._gate_started.value = None
     run_dir = gitops.make_run_temp(gitops.run_root(), "gate")
     status = ""
+    reader: gatephases.Reader | None = None
+    phases = gatephases.Phases()
+    peak_rss_mb = cpu_s = None
+    rc: int | None = None
     try:
         extra = dict(request.env) | temp_env(run_dir) | TERM_ENV
+        if run_dir is not None:
+            phase_file = run_dir / "phases"
+            try:
+                os.close(os.open(phase_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+            except OSError as e:
+                log(f"gate phase file not created: {e}")
+            else:
+                extra["ORCH_GATE_PHASES"] = str(phase_file)
+                reader = gatephases.Reader(phase_file)
         act = schedule.current() if profile else schedule.Active()
         gitops._gate_profile.value = (
             act.gate_workers,
@@ -321,21 +334,31 @@ def run_local(
                 group=True,
                 extra_env=extra or None,
                 nice=act.nice,
+                watch=None if reader is None else (lambda: phases.apply(reader.read())),
             )
-        gitops._gate_readings.value = (
-            getattr(r, "peak_rss_mb", None),
-            getattr(r, "cpu_s", None),
-        )
+        rc = r.returncode
+        peak_rss_mb, cpu_s = getattr(r, "peak_rss_mb", None), getattr(r, "cpu_s", None)
         word = gitops._status_word(status) if status and r.returncode else ""
         setup_failed = bool(request.setup) and word == "setup"
         check_failed = bool(request.check) and word == "check"
     except subprocess.TimeoutExpired as e:
-        gitops._gate_readings.value = (getattr(e, "peak_rss_mb", None), None)
+        peak_rss_mb = getattr(e, "peak_rss_mb", None)
         return LocalRun(
             None, gitops._as_text(e.stdout) + gitops._as_text(e.stderr), False, False, ""
         )
     finally:
         try:
+            if reader is not None:
+                end = (journal.now(), time.monotonic())
+                try:
+                    phases.apply(reader.read(end))
+                except Exception as e:  # noqa: BLE001 - a measurement never changes a result
+                    log(f"gate phases not read: {type(e).__name__}")
+                done = phases.finish(end, rc)
+                phases.log_dropped(f"{ticket or db}: {stage or 'gate'}")
+            else:
+                done = None
+            gitops._gate_readings.value = (peak_rss_mb, cpu_s, done)
             if status:
                 gitops._remove_status(status)
         finally:
@@ -454,7 +477,7 @@ def _run_once(
     if local:
         t0, m0 = gitops._take_started((t0, m0))  # the wait for admission is not run time
     end, seconds = journal.now(), time.monotonic() - m0
-    peak_rss_mb, cpu_s = gitops._take_readings() if local else (None, None)
+    peak_rss_mb, cpu_s, _phases = gitops._take_readings() if local else (None, None, None)
     workers, nice, cpus = gitops._take_profile() if local else (None, 0, None)
     outcome = _outcome(result.status)
     try:

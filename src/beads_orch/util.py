@@ -549,6 +549,15 @@ def _decode(b: bytes | str | None) -> str:
 
 
 # `scrub=` stays on the `def sh(` line: tests/test_req_agent_env.py finds scrub= call sites by text.
+class GateHung(subprocess.TimeoutExpired):
+    """A gate stopped by a watch because it showed no activity (ADR-0108)."""
+
+    def __init__(self, cmd, timeout, idle_s: int, after_s: int) -> None:
+        super().__init__(cmd, timeout)
+        self.idle_s = idle_s
+        self.after_s = after_s
+
+
 def atomic_write(path: Path, data: str | bytes, *, mode: int | None = None) -> None:
     """Write `path` atomically: a temp file in its directory, fsync, then `os.replace`.
 
@@ -582,7 +591,7 @@ def atomic_write(path: Path, data: str | bytes, *, mode: int | None = None) -> N
 
 
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
-       run_id=None, label="", unset=(), nice=None, binary=False):
+       run_id=None, label="", unset=(), nice=None, binary=False, watch=None):
 # fmt: on
     """Run cmd and capture its output.
 
@@ -594,6 +603,9 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     binary: (group=False) stdout and stderr stay bytes, undecoded.
     nice: (group=True, POSIX) priority of the child's process group, set right after the start
     (ADR-0045 D7); a failure is logged and the run continues.
+    watch: (group=True) called on the first wake-up at least 1 s after the last call and once
+    after the leader ended. A TimeoutExpired (GateHung) from it ends the run like the deadline;
+    any other exception is logged once and disables the watch (ADR-0108).
     """
     cmd = resolve(cmd)
     env = os.environ.copy()
@@ -658,6 +670,21 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     err_t.start()
 
     deadline = None if timeout is None else time.monotonic() + timeout
+    watching = watch
+    last_watch = time.monotonic()
+
+    def _watch() -> None:
+        nonlocal watching
+        if watching is None:
+            return
+        try:
+            watching()
+        except subprocess.TimeoutExpired:
+            raise
+        except Exception as e:  # noqa: BLE001 - a measurement never changes a result
+            log(f"watch of {label or cmd[0]} disabled: {type(e).__name__}")
+            watching = None
+
     try:
         while True:
             if deadline is None:
@@ -673,7 +700,11 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
             if cpu != -1.0:
                 break
             cpu = None
+            if watching is not None and time.monotonic() - last_watch >= 1.0:
+                last_watch = time.monotonic()
+                _watch()
             time.sleep(slice_t)
+        _watch()
     except (subprocess.TimeoutExpired, KeyboardInterrupt) as exc:
         _kill_tree(p)
         unregister(run)

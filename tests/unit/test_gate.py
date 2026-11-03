@@ -9,15 +9,31 @@ import pytest
 from beads_orch.gitops import gate_script, gate_test_ids
 
 
+def _marks(name):
+    guard = '[ -z "${ORCH_GATE_PHASES:-}" ] || printf '
+    begin = f"{guard}'begin {name}\\n' >> \"$ORCH_GATE_PHASES\"\n"
+    end = (
+        f'}} && s=0 || s=$?\n{guard}\'end {name} %s\\n\' "$s" >> "$ORCH_GATE_PHASES"\n'
+        f'[ "$s" = 0 ] || {{ printf {name} > "$ORCH_GATE_STATUS"; exit "$s"; }}\n'
+    )
+    return begin, end
+
+
+_BEGIN_SETUP, _END_SETUP = _marks("setup")
+_BEGIN_CHECK, _END_CHECK = _marks("check")
+
+
+def test_req533_no_setup_no_check():
+    assert gate_script("", "cmd", "") == "cmd"
+
+
 def test_no_setup_returns_command_unchanged():
     assert gate_script("", "pytest") == "pytest"
     assert gate_script("", "a || b; c") == "a || b; c"
 
 
 def test_exact_script():
-    assert gate_script("export A=1", "x") == (
-        '{ export A=1\n} || { s=$?; printf setup > "$ORCH_GATE_STATUS"; exit "$s"; }\nx'
-    )
+    assert gate_script("export A=1", "x") == (f"{_BEGIN_SETUP}{{ export A=1\n{_END_SETUP}x")
 
 
 # --- run_gate / status file ---
@@ -60,6 +76,7 @@ def test_run_gate_without_setup_argv_exact(monkeypatch, tmp_path):
     assert env == (
         {"ORCH_GATE_SCOPE": "attempt"}
         | dict.fromkeys(("TMPDIR", "TEMP", "TMP"), str(tmp))
+        | {"ORCH_GATE_PHASES": str(tmp.parent / "phases")}
         | {"COLUMNS": "200", "LINES": "50"}
     )
     assert tmp.parent.parent == gitops.run_root() and tmp.parent.name.startswith("gate-")
@@ -601,15 +618,12 @@ def test_gate_flaky_is_a_known_event():
 
 # --- attempt check (ADR-0040) ---
 
-_CHECK_FAIL = '} || { s=$?; printf check > "$ORCH_GATE_STATUS"; exit "$s"; }'
-_SETUP_FAIL = '} || { s=$?; printf setup > "$ORCH_GATE_STATUS"; exit "$s"; }'
-
 
 def test_req236_a_script_with_check():
     assert gate_script("export A=1", "x", "chk") == (
-        f"{{ export A=1\n{_SETUP_FAIL}\n{{ chk\n{_CHECK_FAIL}\nx"
+        f"{_BEGIN_SETUP}{{ export A=1\n{_END_SETUP}{_BEGIN_CHECK}{{ chk\n{_END_CHECK}x"
     )
-    assert gate_script("", "x", "chk") == f"{{ chk\n{_CHECK_FAIL}\nx"
+    assert gate_script("", "x", "chk") == f"{_BEGIN_CHECK}{{ chk\n{_END_CHECK}x"
     # Key missing or empty
     assert gate_script("export A=1", "x", "") == gate_script("export A=1", "x")
     assert gate_script("", "x", "") == "x"

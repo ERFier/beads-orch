@@ -726,12 +726,15 @@ def gate_script(setup: str, command: str, check: str = "") -> str:
     their failure through ORCH_GATE_STATUS.
     """
     head = ""
-    if setup:
-        fail = '} || { s=$?; printf setup > "$ORCH_GATE_STATUS"; exit "$s"; }'
-        head = f"{{ {setup}\n{fail}\n"
-    if check:
-        fail = '} || { s=$?; printf check > "$ORCH_GATE_STATUS"; exit "$s"; }'
-        head += f"{{ {check}\n{fail}\n"
+    for name, body in (("setup", setup), ("check", check)):
+        if not body:
+            continue
+        mark = '[ -z "${ORCH_GATE_PHASES:-}" ] || printf '
+        begin = f"{mark}'begin {name}\\n' >> \"$ORCH_GATE_PHASES\"\n"
+        end = f'{mark}\'end {name} %s\\n\' "$s" >> "$ORCH_GATE_PHASES"'
+        ok = f"}} && s=0 || s=$?\n{end}\n"
+        fail = f'[ "$s" = 0 ] || {{ printf {name} > "$ORCH_GATE_STATUS"; exit "$s"; }}\n'
+        head += f"{begin}{{ {body}\n{ok}{fail}"
     return head + command
 
 
@@ -879,7 +882,7 @@ def _remove_gate_files(f: GateFiles) -> None:
             log(f"gate report directory not removed: {e}")
 
 
-_gate_readings = threading.local()  # (peak_rss_mb, cpu_s) of this thread's last _gate_once
+_gate_readings = threading.local()  # (peak_rss_mb, cpu_s, phases) of this thread's last _gate_once
 
 
 _gate_profile = threading.local()  # (gate_workers, nice, cpus) of this thread's last _gate_once
@@ -895,9 +898,9 @@ def _take_started(default: tuple[datetime, float]) -> tuple[datetime, float]:
     return got
 
 
-def _take_readings() -> tuple[float | None, float | None]:
+def _take_readings() -> tuple[float | None, float | None, list[dict] | None]:
     """The readings of the last `_gate_once` of this thread, cleared by the read."""
-    got = getattr(_gate_readings, "value", None) or (None, None)
+    got = getattr(_gate_readings, "value", None) or (None, None, None)
     _gate_readings.value = None
     return got
 
@@ -1350,7 +1353,7 @@ def _execute_gate(
             info["output"] = out[-2500:]
         t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
         end, seconds = journal.now(), time.monotonic() - m0
-        peak_rss_mb, cpu_s = _take_readings()
+        peak_rss_mb, cpu_s, _phases = _take_readings()
         gate_workers, nice, cpus = _take_profile()
         kind = None
         if rc is None:
