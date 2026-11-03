@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import math
 import os
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -187,18 +186,8 @@ def _write_activity() -> None:
             if text == _last_text:
                 return
             path.parent.mkdir(parents=True, exist_ok=True)
-            temp = None
-            try:
-                with tempfile.NamedTemporaryFile(
-                    mode="w", encoding="utf-8", dir=path.parent, delete=False
-                ) as f:
-                    temp = Path(f.name)
-                    f.write(text)
-                os.replace(temp, path)
-                _last_text = text
-            finally:
-                if temp is not None:
-                    temp.unlink(missing_ok=True)
+            util.atomic_write(path, text)
+            _last_text = text
     except Exception as exc:  # noqa: BLE001 - activity is best effort
         _warn("activity file not written", exc)
 
