@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -99,3 +100,29 @@ def test_foreign_entries_named(tmp_path):
     (b / "awk").write_text("x")
     with pytest.raises(ValueError, match="awk, git"):
         write_agent_wrapper(b, python="/v/python", import_dir="/s")
+
+
+@pytest.mark.skipif(WINDOWS, reason="POSIX permission bits")
+def test_write_modes_wrapper_executable_and_nothing_else(tmp_path):
+    b = tmp_path / "bin"
+    write_agent_wrapper(b, python="/v/python", import_dir="/s")
+    assert stat.S_IMODE((b / "orch-agent").stat().st_mode) == 0o755
+    for e in b.iterdir():
+        if e.name != "orch-agent":
+            assert not e.stat().st_mode & 0o111
+    # rewriting keeps the mode, even over a looser or tighter existing file
+    (b / "orch-agent").chmod(0o666)
+    write_agent_wrapper(b, python="/v/python", import_dir="/s")
+    assert stat.S_IMODE((b / "orch-agent").stat().st_mode) == 0o755
+
+
+@pytest.mark.skipif(WINDOWS, reason="symlinks")
+def test_write_does_not_follow_symlink_at_wrapper_name(tmp_path):
+    outside = tmp_path / "outside"
+    outside.write_text("secret")
+    b = tmp_path / "bin"
+    b.mkdir()
+    (b / "orch-agent").symlink_to(outside)
+    write_agent_wrapper(b, python="/v/python", import_dir="/s")
+    assert outside.read_text() == "secret"
+    assert not (b / "orch-agent").is_symlink()

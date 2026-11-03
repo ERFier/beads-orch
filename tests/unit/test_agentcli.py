@@ -174,3 +174,30 @@ def test_req17_h_depends_on(tmp_path, monkeypatch, capsys, bad):
     assert e.value.code == 2
     assert '"depends_on" must be a list of strings' in capsys.readouterr().err
     assert target.read_bytes() == b"previous"
+
+
+def test_write_result_crash_before_replace_keeps_old_file_valid(tmp_path, monkeypatch):
+    target = tmp_path / ".orch-result.json"
+    target.write_text(json.dumps({"status": "old"}))
+
+    def crash(src, dst):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(agentcli.os, "replace", crash)
+    with pytest.raises(KeyboardInterrupt):
+        agentcli.write_result({"status": "done"}, target)
+    assert json.loads(target.read_text()) == {"status": "old"}
+    assert [e.name for e in tmp_path.iterdir()] == [".orch-result.json"]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="symlinks")
+def test_write_result_does_not_follow_symlink_at_target_or_temp_names(tmp_path):
+    outside = tmp_path / "outside"
+    outside.write_text("secret")
+    d = tmp_path / "d"
+    d.mkdir()
+    (d / ".orch-result.json.tmp").symlink_to(outside)
+    (d / ".orch-result.json").symlink_to(outside)
+    agentcli.write_result({"status": "done"}, d / ".orch-result.json")
+    assert outside.read_text() == "secret"
+    assert json.loads((d / ".orch-result.json").read_text()) == {"status": "done"}
