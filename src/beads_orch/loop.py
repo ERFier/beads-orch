@@ -1118,7 +1118,7 @@ def _exec_restart(s, restart, release, stopping=lambda: False):
     if stopping():
         pipeline.restart_cancelled(s, restart.db, *_kind_arg(restart))
         return release
-    log(f"pipeline {restart.db}: restarting orch ({' '.join(argv)})")
+    log(f"{restart.kind.prefix} {restart.db}: restarting orch ({' '.join(argv)})")
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
@@ -1611,6 +1611,7 @@ def run(once=False, max_tickets=None):
             if "pipeline" in schedule.current().hold:
                 return
             now = datetime.now(UTC)
+            pipeline.drop_orphans(s)
             for db in pipeline.pipeline_repos():
                 if stop_requested[0] or restarts:
                     break

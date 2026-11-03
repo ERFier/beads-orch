@@ -1320,18 +1320,48 @@ def _collect_triggers(s, db: str, e: dict, now: datetime) -> bool:
 
 
 def _drop_triggers(s, db: str) -> bool:
-    """Drop the triggers of a repo without a release table, one log line each."""
+    """Drop triggers and requests of a repo without a release table, one log line each."""
+    changed = False
     sec = s.get("release_triggers")
-    if not isinstance(sec, dict):
-        return False
-    keys = sorted(k for k in sec if isinstance(k, str) and k.startswith(f"{db}:"))
-    for k in keys:
-        r = sec[k]
-        source = r.get("source") if isinstance(r, dict) else None
-        shown = one_line(clean(source if isinstance(source, str) else k[len(db) + 1 :]), 100)
-        log(f"release {db}: flag of {shown} ignored: no release pipeline")
-        del sec[k]
-    return bool(keys)
+    if isinstance(sec, dict):
+        for k in sorted(k for k in sec if isinstance(k, str) and k.startswith(f"{db}:")):
+            r = sec[k]
+            source = r.get("source") if isinstance(r, dict) else None
+            shown = one_line(clean(source if isinstance(source, str) else k[len(db) + 1 :]), 100)
+            log(f"release {db}: flag of {shown} ignored: no release pipeline")
+            del sec[k]
+            changed = True
+    reqs = s.get(RELEASE.requests)
+    if isinstance(reqs, dict):
+        for k in sorted(k for k in reqs if isinstance(k, str) and k.startswith(f"{db}:")):
+            r = reqs[k]
+            action = one_line(clean(str(r.get("action") if isinstance(r, dict) else None)), 20)
+            log(f"release {db}: request {action} refused: no release pipeline")
+            del reqs[k]
+            changed = True
+    return changed
+
+
+def drop_orphans(s) -> None:
+    """Drop release triggers and requests of repos with no release table (ADR-0103 D6).
+
+    Covers repos that have no pipeline table at all, which no tick visits. Never raises.
+    """
+    try:
+        dbs = {
+            k.partition(":")[0]
+            for name in ("release_triggers", RELEASE.requests)
+            for k in (s.get(name) if isinstance(s.get(name), dict) else {})
+            if isinstance(k, str)
+        }
+        changed = False
+        for db in sorted(dbs):
+            if db not in RELEASE.tables():
+                changed = _drop_triggers(s, db) or changed
+        if changed:
+            save_state(s)
+    except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
+        log(f"release: dropping orphan flags failed: {type(ex).__name__}")
 
 
 def _start_condition(s, db: str, e: dict, now: datetime) -> None:
@@ -1635,6 +1665,7 @@ def tick(
         halted[0] = True
         halt()
 
+    drop_orphans(s)
     for db in pipeline_repos():
         restart = tick_repo(s, db, now, started_at=started_at, halt=_halt, stopping=stopping)
         if halted[0]:

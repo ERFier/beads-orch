@@ -151,3 +151,14 @@ def test_trigger_for_a_repo_without_release_table_is_dropped(env, monkeypatch):
     tick(s)
     assert s["release_triggers"] == {}
     assert "release app: flag of t-1 ignored: no release pipeline" in env.logs
+
+
+def test_flags_and_requests_of_a_repo_without_any_table_are_dropped(env, monkeypatch):
+    monkeypatch.setattr(C, "releases", {})
+    monkeypatch.setattr(C, "pipelines", {})
+    s = state(trigger("t-1"))
+    s["release_requests"] = {"app:1": {"action": "start", "at": "x"}}
+    tick(s)
+    assert s["release_triggers"] == {} and s["release_requests"] == {}
+    assert "release app: flag of t-1 ignored: no release pipeline" in env.logs
+    assert "release app: request start refused: no release pipeline" in env.logs
