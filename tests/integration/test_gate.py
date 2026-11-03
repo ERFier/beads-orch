@@ -794,3 +794,60 @@ def test_req265_recorded_command_and_fingerprint_do_not_depend_on_admission(monk
         return seen, [r.command for r in runs], gitops.gate_fingerprint("", "echo hi")
 
     assert run_once(False) == run_once(True)
+
+
+@pytest.mark.parametrize(
+    "out",
+    [
+        "Different tests were collected between gw0 and gw1\n",
+        "_____ ERROR collecting tests/unit/test_x.py _____\n",
+        "=== short test summary info ===\nERROR tests/x.py\n"
+        "!!! Interrupted: 1 error during collection !!!\n",
+        "==== ERRORS ====\n... ERRORS during collection\n",
+        "[gw1] node down: Not properly terminated\n",
+        "worker 'gw2' crashed while running 'tests/x.py::t'\n",
+    ],
+)
+def test_collection_failure_is_not_rerun(jr, cfg, out):
+    cfg["gate_rerun"] = "RERUN"
+    jr.script([(1, out, False), (0, "", False)], seconds=(1, 1))
+    ok, why, _kind = gitops.run_gate("db", _issue(), "/x")
+    assert ok is False
+    assert "Collection problem" in why
+    assert [r["flaky"] for r in jr.journal()] == [False]
+
+
+def test_plain_test_failure_is_still_rerun(jr, cfg):
+    cfg["gate_rerun"] = "RERUN"
+    jr.script(
+        [(1, "FAILED tests/x.py::test_a - assert 0\n", False), (0, "", False)], seconds=(1, 1)
+    )
+    ok, _why, _kind = gitops.run_gate("db", _issue(), "/x")
+    assert ok is True
+    assert [r["flaky"] for r in jr.journal()][-1] is True
+
+
+_CASES = {
+    "workers": '<testcase classname="" name="::gw{n}"><error message="{m}"/></testcase>',
+    "plain": '<testcase classname="t" name="a"><error message="collection failure"/></testcase>',
+}
+
+
+@pytest.mark.parametrize("kind", ["workers", "plain"])
+def test_merge_gate_report_of_collection_failures_is_not_rerun(jr, cfg, monkeypatch, kind):
+    cfg["gate_rerun"] = "RERUN"
+    cases = "".join(_CASES[kind].format(n=n, m="boom") for n in (1, 2))
+    seen = []
+
+    def once(db, path, setup, command, timeout, *, env=None, **kw):
+        seen.append(command)
+        report = env["ORCH_GATE_REPORT"]
+        with open(os.path.join(report, "r.xml"), "w") as f:
+            f.write(f"<testsuite>{cases}</testsuite>")
+        return 1, "FAILED nothing readable\n", False, False
+
+    monkeypatch.setattr(gitops, "_gate_once", once)
+    ok, why, _kind = gitops.run_gate("db", _issue(), "/x", merge=True)
+    assert ok is False and seen == [seen[0]] and "RERUN" not in seen
+    assert "Collection problem" in why and "collection failure" in why
+    assert [r["flaky"] for r in jr.journal()] == [False]
