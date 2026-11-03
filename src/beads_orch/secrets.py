@@ -8,6 +8,8 @@ import types
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
+from .feature_registry import Feature, register_feature
+
 Key = tuple[str, str]
 SECRET_KEYS: tuple[Key, ...] = (
     ("notify", "ntfy_url"),
@@ -268,3 +270,18 @@ def _lookup(ref: Ref, key: Key | None, service: str) -> tuple[str, str]:
     raise SecretError(
         f"{prefix}secret '{ref.name}' not found ({text})", name=ref.name, places=text
     ) from None
+
+
+register_feature(
+    Feature(
+        "secrets",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/secrets.md, docs/adr/0035-secrets.md",
+        summary="secret values are referenced from the environment or the keyring, never stored",
+        default_on=True,
+        tunes=("secrets.keyring_service",),
+        commands=("secret",),
+    ),
+    module=__name__,
+)

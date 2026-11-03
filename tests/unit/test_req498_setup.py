@@ -1,0 +1,72 @@
+"""The setup and extension mechanisms are registered features with guide pages (REQ-498)."""
+
+from __future__ import annotations
+
+import string
+from importlib import resources
+
+from beads_orch import doctor, hooks
+from beads_orch.config import Config
+from beads_orch.doctor import Context
+
+PAGES = {
+    "secrets": "secrets.md",
+    "prompt-overrides": "prompts-and-plugins.md",
+    "plugins": "prompts-and-plugins.md",
+    "notifications": "notifications.md",
+    "container-engine": "container-engine.md",
+    "team-config": "layered-config.md",
+    "repo-config": "layered-config.md",
+}
+KEPT = {
+    "notifications": ("0.1.0", ("notify.ntfy_url", "notify.channels")),
+    "container-engine": ("0.46", ("containers",)),
+    "team-config": ("0.47.0", ("team",)),
+    "repo-config": ("0.47.0", ("repos.*.repo_config",)),
+}
+
+
+def test_req498_setup_registered():
+    found = {f.name: f for f in hooks.builtin_features()}
+    for name in ("secrets", "prompt-overrides", "plugins"):
+        assert found[name].default_on is True
+        assert found[name].since == "0.49.0"
+    for name, (since, keys) in KEPT.items():
+        assert (found[name].since, found[name].keys) == (since, keys)
+    assert found["notifications"].commands == ("notify",)
+    for name, page in PAGES.items():
+        assert found[name].docs.split(",")[0] == f"docs/guide/how/{page}"
+
+
+def test_req498_setup_owned_by_implementing_module():
+    owners = {
+        "secrets": "beads_orch.secrets",
+        "plugins": "beads_orch.hooks",
+        "prompt-overrides": "beads_orch.agents",
+        "notifications": "beads_orch.notify",
+        "container-engine": "beads_orch.containers",
+        "team-config": "beads_orch.layers",
+        "repo-config": "beads_orch.layers",
+    }
+    hooks.builtin_features()
+    for name, module in owners.items():
+        assert hooks._FEATURE_MODULES[name] == module
+    assert {"beads_orch.secrets", "beads_orch.hooks"} <= set(hooks.BUILTIN_FEATURE_MODULES)
+
+
+def test_req498_plain_workspace(tmp_path):
+    template = resources.files("beads_orch").joinpath("templates/orch.toml")
+    path = tmp_path / "orch.toml"
+    text = string.Template(template.read_text(encoding="utf-8")).substitute(
+        repo='"sys"', base_branch='"main"', test_command='"true"'
+    )
+    path.write_text(text, encoding="utf-8")
+    cfg = Config().load(path)
+    lines = doctor.run(
+        Context(cfg=cfg, config_error=None, repos=(), tools=()), only=["config-coverage"]
+    )
+    default_on = [f.name for f in hooks.builtin_features() if f.default_on]
+    assert default_on
+    said = " ".join(f"{line.label} {line.message} {line.hint}" for line in lines)
+    named = [n for n in default_on if f"{n} (since" in said]
+    assert not named

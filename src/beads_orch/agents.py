@@ -1176,3 +1176,18 @@ hooks.register_feature(
     ),
     module=__name__,
 )
+
+
+hooks.register_feature(
+    hooks.Feature(
+        "prompt-overrides",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/prompts-and-plugins.md, docs/reference/prompts.md",
+        summary="bundled prompts can be overridden per workspace and listed with orch prompts",
+        default_on=True,
+        tunes=("workspace.prompts_dir",),
+        commands=("prompts",),
+    ),
+    module=__name__,
+)
