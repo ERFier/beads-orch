@@ -59,6 +59,24 @@ def test_req339_ok_counts(feature_context):
     assert line.message == "1 features set up, 1 not applicable"
 
 
+def test_req339_default_on_feature(feature_context):
+    def boom(cfg):
+        raise RuntimeError("must not be called")
+
+    [baseline] = run(feature_context, only=["config-coverage"])
+    add_feature(
+        "gate-debt",
+        default_on=True,
+        keys=(),
+        applies=boom,
+        configured=boom,
+        check=boom,
+    )
+    [line] = run(feature_context, only=["config-coverage"])
+    assert line == baseline
+    assert not names([line], "gate-debt")
+
+
 def test_req339_never_fail(feature_context):
     add_feature("missing")
     add_feature(

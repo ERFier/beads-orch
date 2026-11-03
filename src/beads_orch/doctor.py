@@ -472,6 +472,8 @@ def _config_coverage(ctx: Context) -> list[Result]:
     configured_count = 0
     not_applicable_count = 0
     for feature in features():
+        if feature.default_on:
+            continue
         try:
             applies = True if feature.applies is None else feature.applies(cfg)
             if type(applies) is not bool:
