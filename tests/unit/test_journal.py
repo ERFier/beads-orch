@@ -217,6 +217,36 @@ def test_req396_backend_fields(jd):
     assert rows[0]["gate_s"] == 1.3
 
 
+@pytest.mark.req("REQ-535")
+def test_req535_older_lines(jd):
+    phases = [
+        {"name": "ruff", "start": T0, "end": T0, "duration_s": 1.26, "rc": None},
+        {
+            "name": "pytest",
+            "start": journal.iso(T0),
+            "end": journal.iso(T0),
+            "duration_s": 2,
+            "rc": 1,
+        },
+    ]
+    assert _gate(resources=False) is True
+    assert _gate(resources=False, phases=None) is True
+    assert _gate(resources=False, outcome="reused") is True
+    assert _gate(resources=False, phases=phases) is True
+    old, none, reused, new = journal.read()
+    assert "phases" not in old and "phases" not in none and "phases" not in reused
+    assert [(p["name"], p["start"], p["duration_s"], p["rc"]) for p in new["phases"]] == [
+        ("ruff", journal.iso(T0), 1.3, None),
+        ("pytest", journal.iso(T0), 2.0, 1),
+    ]
+    assert set(new["phases"][0]) == {"name", "start", "end", "duration_s", "rc"}
+    # the readers take lines with and without phases alike
+    rows = journal.summarize([old, new], lambda ln: ln["repo"], gates=True)
+    assert rows[0]["gate_s"] == 2.6
+    assert journal.gate_profile(old) == journal.gate_profile(new)
+    assert journal.gate_scope(old) == journal.gate_scope(new)
+
+
 @pytest.mark.req("REQ-325")
 def test_req325_field(jd):
     assert _gate(resources=False) is True

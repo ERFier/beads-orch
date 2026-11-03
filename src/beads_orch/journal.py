@@ -223,6 +223,22 @@ def _step_line(step: dict) -> dict:
     }
 
 
+def _phase_line(phase: dict) -> dict:
+    """One phase of a gate line: name, start, end (journal time form), duration_s, rc."""
+    rc = phase.get("rc")
+    return {
+        "name": _cut(phase.get("name"), 80),
+        "start": _phase_time(phase.get("start")),
+        "end": _phase_time(phase.get("end")),
+        "duration_s": _measured(phase.get("duration_s"), 1),
+        "rc": rc if isinstance(rc, int) and not isinstance(rc, bool) else None,
+    }
+
+
+def _phase_time(value: object) -> str | None:
+    return iso(value) if isinstance(value, datetime) else _cut(value, 40)
+
+
 def append_gate(
     *,
     ticket: str,
@@ -250,10 +266,12 @@ def append_gate(
     backend: str | None = None,
     steps: list[dict] | None = None,
     fallback_of: str | None = None,
+    phases: list[dict] | None = None,
 ) -> bool:
     """Append one gate line (ADR-0022 Decision 2, ADR-0028 Decision 5).
 
-    `backend`, `steps` and `fallback_of` (ADR-0079) are written only when given.
+    `backend`, `steps` and `fallback_of` (ADR-0079) are written only when given; so is `phases`
+    (ADR-0108, REQ-535), a list of `name`, `start`, `end`, `duration_s`, `rc` in begin order.
 
     False when the journal is off or failed.
     """
@@ -283,6 +301,8 @@ def append_gate(
         line["steps"] = [_step_line(x) for x in steps[:50] if isinstance(x, dict)]
     if fallback_of is not None:
         line["fallback_of"] = _cut(fallback_of, _NAME)
+    if phases is not None:
+        line["phases"] = [_phase_line(x) for x in phases[:50] if isinstance(x, dict)]
     line |= {
         "host": _host(host),
         "cpus": _count(cpus),
