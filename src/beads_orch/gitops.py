@@ -79,7 +79,17 @@ from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .state import OID_RE, IdNumber, flagged, q_all, save_state, tstate, write_release_trigger
-from .util import bug_batch_of, git, log, make_run_temp, remove_run_temp, run_temp, sh, utc_z
+from .util import (
+    bug_batch_of,
+    git,
+    log,
+    make_run_temp,
+    remove_run_temp,
+    replan_of,
+    run_temp,
+    sh,
+    utc_z,
+)
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
 
@@ -2380,7 +2390,7 @@ def finish_merged(db: str, tid: str, s: dict) -> bool:
     ce = change_epic(db, tid, s)
     if ce is not None:
         k, rec = ce
-        name = rec.get("integration_branch") or integration_branch(k)
+        name = rec.get("integration_branch") or integration_branch(k, rec)
         if not _merged_into(rp, name, base_of(db)):
             return False
         return _finish_change_merge(db, tid, s, i, k, rec, name, base_of(db), what="recovered: ")
@@ -3018,7 +3028,8 @@ def merge_keys(db: str, tid: str, target: str, s: dict) -> set[str]:
     ce = change_epic(db, tid, s)
     if ce is not None:
         keys.add(pool.target_key(db, base_of(db)))
-        keys.add(pool.target_key(db, ce[1].get("integration_branch") or integration_branch(ce[0])))
+        name = ce[1].get("integration_branch") or integration_branch(ce[0], ce[1])
+        keys.add(pool.target_key(db, name))
     return keys
 
 
@@ -3192,10 +3203,19 @@ def reopen_after_merge_failure(db, i, s, why):
     log(f"{tid}: sent back — {why.splitlines()[0]}")
 
 
-def integration_branch(k: str) -> str:
-    """Name of the integration branch for the record key `k` = "<db>:<path>" (ADR-0019)."""
+def integration_branch(k: str, rec: dict | None = None) -> str:
+    """Name of the integration branch for the record key `k` = "<db>:<path>" (ADR-0019).
+
+    A `replan/<ticket>` record builds on `<prefix>/replan-<ticket>` with the prefix stored in
+    the record (ADR-0105, REQ-522)."""
     path = PurePosixPath(k.split(":", 1)[1])
     prefixes = C.general.get("branch_prefixes", {})
+    replanned = replan_of(k)
+    if replanned:
+        stored = rec.get("branch_prefix") if isinstance(rec, dict) else None
+        prefix = stored if isinstance(stored, str) and stored else None
+        prefix = prefix or prefixes.get("feature", "feature")
+        return f"{prefix}/replan-{replanned}"
     batch = bug_batch_of(k)
     if batch:  # a bug batch builds on a fix branch (ADR-0097)
         return f"{prefixes.get('fix', 'fix')}/bugs-{batch}"
@@ -3213,7 +3233,7 @@ def ensure_integration(db: str, k: str, rec: dict) -> bool:
     named = rec.get("integration_branch")
     if isinstance(named, str) and named and exists(named):
         return True
-    name = integration_branch(k)
+    name = integration_branch(k, rec)
     folder = PurePosixPath(k.split(":", 1)[1]).name
     why = None
     if (
@@ -3253,8 +3273,25 @@ def change_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict
         members = rec.get("tickets")
         if not isinstance(members, dict | list | tuple):
             members = {}
-        if tid in members or (epic and root_of(tid) == epic):
+        if tid in members or (epic and (root_of(tid) == epic or tid.startswith(epic + "."))):
             return k, rec
+    return None
+
+
+def replan_record_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict] | None:
+    """The open `replan` record whose epic is `tid`, else None (ADR-0105, REQ-522).
+
+    A `blocked` record is skipped unless `held` is true."""
+    specs = s.get("specs") or {}
+    for k in sorted(specs):
+        rec = specs[k]
+        if not k.startswith(f"{db}:") or not isinstance(rec, dict):
+            continue
+        if rec.get("format") != "replan" or rec.get("integration") is not True:
+            continue
+        if rec.get("done") or (rec.get("blocked") and not held) or rec.get("epic") != tid:
+            continue
+        return k, rec
     return None
 
 
@@ -3354,7 +3391,7 @@ def ticket_base(db: str, i: dict, s: dict) -> str:
     if found is None:
         return base_of(db)
     k, rec = found
-    return rec.get("integration_branch") or integration_branch(k)
+    return rec.get("integration_branch") or integration_branch(k, rec)
 
 
 def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
@@ -3368,6 +3405,22 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
     if held_change(db, tid, s) is not None:
         return None
     found = change_of(db, tid, s)
+    if found is None:
+        own = replan_record_of(db, tid, s, held=True)
+        if own is not None:
+            rec = own[1]
+            if rec.get("conflict") or rec.get("blocked"):
+                return None
+            if not wt_path(db, tid).exists():
+                if not ensure_integration(db, own[0], rec):
+                    return None
+                branch = rec["integration_branch"]
+                with pool.claim({pool.target_key(db, branch)}, wait=False) as ok:
+                    if ok and sync_integration(db, own[0], rec)[0] in ("conflict", "retry"):
+                        return None
+                if not ok:
+                    log(f"{tid}: {branch} is merging; base merge left to its merges")
+                return worktree(db, i, st, base=branch)
     if found is not None and not wt_path(db, tid).exists() and resolution_of(db, tid, s) is None:
         k, rec = found
         if not ensure_integration(db, k, rec):
@@ -3397,7 +3450,7 @@ def approval_branch(db: str, tid: str, i: dict, s: dict) -> str:
     """The integration branch of a change epic, else the ticket's branch; read-only."""
     ce = change_epic(db, tid, s)
     if ce:
-        return ce[1].get("integration_branch") or integration_branch(ce[0])
+        return ce[1].get("integration_branch") or integration_branch(ce[0], ce[1])
     rec = (s.get("tickets") or {}).get(key(db, tid))
     branch = rec.get("branch") if isinstance(rec, dict) else None
     return branch if isinstance(branch, str) and branch else branch_name(i)
