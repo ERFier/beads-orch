@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import re
 import string
 from importlib import resources
+
+import pytest
 
 from beads_orch import doctor, hooks
 from beads_orch.config import Config
@@ -70,3 +73,27 @@ def test_req498_plain_workspace(tmp_path):
     said = " ".join(f"{line.label} {line.message} {line.hint}" for line in lines)
     named = [n for n in default_on if f"{n} (since" in said]
     assert not named
+
+
+@pytest.mark.parametrize("name", ["orch.toml", "orch-workspace.toml"])
+def test_req498_templates_only_gain_guide_pages_in_hints(tmp_path, name):
+    template = resources.files("beads_orch").joinpath(f"templates/{name}")
+    path = tmp_path / "orch.toml"
+    text = string.Template(template.read_text(encoding="utf-8")).safe_substitute(
+        repo='"sys"', base_branch='"main"', test_command='"true"'
+    )
+    path.write_text(text, encoding="utf-8")
+    cfg = Config().load(path)
+    lines = doctor.run(
+        Context(cfg=cfg, config_error=None, repos=(), tools=()), only=["config-coverage"]
+    )
+    by_name = {f.name: f for f in hooks.builtin_features()}
+    assert lines
+    for line in lines:
+        assert line.status != "fail"
+        feature = by_name[line.message.split(" ", 1)[0]]
+        assert not feature.default_on
+        assert feature.docs.split(",")[0].strip().startswith("docs/guide/how/")
+        stripped = re.sub(r"docs/guide/how/[\w.-]+\.md,? ?", "", line.hint)
+        assert "docs/guide/how" not in stripped
+        assert stripped.startswith(("add ", "set ")) or "see" in stripped
