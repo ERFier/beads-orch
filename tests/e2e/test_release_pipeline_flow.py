@@ -100,6 +100,13 @@ def _events(ws):
     ]
 
 
+def _pass(ws, snaps):
+    """One loop pass; records the pipeline state entries of both runs after it."""
+    ws.orch("run", "--once")
+    st = _state(ws)
+    snaps.append((st.get("pipeline", {}).get(REPO), st.get("release_pipeline", {}).get(REPO)))
+
+
 def _proposal(ws):
     found = [i for i, x in ws.issues(REPO).items() if x["title"] == "Propose role-routing"]
     return found[0] if found else None
@@ -109,6 +116,7 @@ def _proposal(ws):
 @pytest.mark.req("REQ-515")
 def test_req515_flagged_merge_releases_while_change_pipeline_proposes(workspace):
     ws = _setup(workspace)
+    snaps: list = []
     cand = _candidate(ws, "role routing")
     tid = ws.bd(
         REPO, "create", "Update readme", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true"
@@ -121,7 +129,7 @@ def test_req515_flagged_merge_releases_while_change_pipeline_proposes(workspace)
 
     # the loop dispatches and gates the ticket; it waits for the human's approval
     for _ in range(6):
-        ws.orch("run", "--once")
+        _pass(ws, snaps)
         if "ready-to-merge" in (ws.issues(REPO)[tid].get("labels") or []) or _pending(ws, tid):
             break
     assert ws.issues(REPO)[tid]["status"] != "closed"
@@ -141,10 +149,10 @@ def test_req515_flagged_merge_releases_while_change_pipeline_proposes(workspace)
     _edit(ws, lambda s: s.setdefault("pipeline_requests", {}).__setitem__(key, req))
 
     ws.orch("approve", tid)
-    ws.orch("run", "--once")  # merges the approved ticket and writes the trigger
+    _pass(ws, snaps)  # merges the approved ticket and writes the trigger
     assert ws.issues(REPO)[tid]["status"] == "closed"
     for _ in range(12):
-        ws.orch("run", "--once")
+        _pass(ws, snaps)
         done = _tagged(ws) and _proposal(ws) is not None
         if done and not _state(ws).get("release_triggers"):
             break
@@ -191,9 +199,38 @@ def test_req515_flagged_merge_releases_while_change_pipeline_proposes(workspace)
     assert starts[0].endswith("tag=")  # the tag did not exist yet: gate-start < tag < follow-up
     # neither run was held or paused by the other; the release ended without a human step
     assert run["state"] == "done" and run.get("hold") is None
-    assert _state(ws)["pipeline"][REPO].get("hold") is None
-    assert not [i for i in ws.issues(REPO).values() if i["title"].lower().startswith("hold")]
-    assert _state(ws)["pipeline"][REPO]["steps"] == ["close-candidates", "follow-up", "propose"]
+    change = _state(ws)["pipeline"][REPO]
+    assert change.get("hold") is None
+    assert change["steps"] == ["close-candidates", "follow-up", "propose"]
+    # The release run runs its steps within one pass (it ends "done" in the pass that merges the
+    # ticket), so no end-of-pass snapshot shows it mid-run; the change run, at propose, is active
+    # and unpaused in every pass in which the release run has its entry, and the release run
+    # ran to done meanwhile.
+    live = ("running", "waiting")
+    both = [
+        (c, r)
+        for c, r in snaps
+        if c
+        and r
+        and c["state"] in live
+        and c["steps"][c["index"]] == "propose"
+        and r["state"] == "done"
+        and r["by"] == [tid]
+    ]
+    assert both, [(c and c["state"], r and r["state"]) for c, r in snaps]
+    for c, r in both:
+        assert not c["paused"] and not r["paused"]
+        assert c["hold"] is None and r["hold"] is None
+    for c, r in snaps:
+        assert not (c and c["paused"]) and not (r and r["paused"])
+        assert not (c and c["state"] == "held") and not (r and r["state"] == "held")
+    # no hold ticket of either pipeline, open or closed
+    assert not [
+        i
+        for i in ws.issues(REPO).values()
+        if i["title"].startswith(("Pipeline of ", "Release pipeline of "))
+        and " held at " in i["title"]
+    ]
 
 
 def _tagged(ws):
