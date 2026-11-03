@@ -179,6 +179,7 @@ def append_agent(
     cpu_s: float | None = None,
     resources: bool = True,
     host: str | None = None,
+    prompt: dict | None = None,
 ) -> bool:
     """Append one agent line (ADR-0022 Decision 2); False when the journal is off or failed."""
     if not enabled():
@@ -208,6 +209,8 @@ def append_agent(
     cleaned = clean_usage(usage)
     if cleaned is not None:
         d["usage"] = cleaned
+    if prompt is not None:  # REQ-532: size and cuts of the start prompt; absent in older lines
+        d["prompt"] = prompt
     if resources:
         d.update(_resources(peak_rss_mb, cpu_s))
     return append(d)

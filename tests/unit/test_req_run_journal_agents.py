@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import agents, config, journal
+from beads_orch import agents, budget, config, journal, kinds, specs
 from beads_orch.config import Config
 
 TOML = """
@@ -191,3 +191,181 @@ def test_req113_c_models_are_sorted_unique_capped_cut_and_printable():
 def test_req113_c_unknown_keys_never_reach_the_line():
     got = journal.clean_usage({"input": 1, "evil": "x", "prompt": "PROMPT-MARK"})
     assert set(got) == set(journal.USAGE_KEYS)
+
+
+def _fitted(body_lines):
+    notes = agents.Part("synthetic", "ticket-notes", "\n\n## Ticket notes\n" + body_lines)
+    head = agents.Part("synthetic", "ticket", "# Role\nwork \u754c\n")
+    return budget.fit([head, notes], 12800, config.PROMPT_CAP_DEFAULTS, "app-24")
+
+
+def test_req532_run_without_cuts_has_an_empty_cut_list(lines, monkeypatch):
+    monkeypatch.setattr(config.C, "tools", {"claude-haiku": {"context_tokens": 128000}})
+    fitted = _fitted("entry: " + "x" * 2000 + "\n")
+    prompt = "".join(p.text for p in fitted.parts)
+    info = kinds._prompt_info("claude-haiku", prompt, fitted)
+    assert info["cut"] == []
+    agents._journal_run(
+        "r", "app-24", "claude-haiku", Strat(), "impl", 1, "s", None, _run(), "agent", False, info
+    )
+    assert lines[0]["prompt"] == info
+
+
+def test_req532_run_with_cut_notes(lines, monkeypatch):
+    monkeypatch.setattr(config.C, "tools", {"claude-haiku": {"context_tokens": 128000}})
+    big = "".join(f"entry-{i:03d}: " + "x" * 2000 + "\n" for i in range(200))
+    fitted = _fitted(big)
+    prompt = "".join(p.text for p in fitted.parts)
+    info = kinds._prompt_info("claude-haiku", prompt, fitted)
+    agents._journal_run(
+        "r", "app-24", "claude-haiku", Strat(), "impl", 1, "s", None, _run(), "agent", False, info
+    )
+    got = lines[0]["prompt"]
+    assert got["cut"] == ["ticket-notes"]
+    assert got["context_tokens"] == 128000
+    assert got["budget"] == 12800
+    assert got["bytes"] == len(prompt.encode("utf-8"))
+    assert got["tokens"] == budget.estimate(prompt)
+
+
+def test_req532_line_carries_prompt_only_when_given(cfg, monkeypatch):
+    written = []
+    monkeypatch.setattr(journal, "enabled", lambda: True)
+    monkeypatch.setattr(journal, "append", lambda d: written.append(d) or True)
+    kw = {
+        "ticket": "t-1", "repo": "r", "role": None, "kind": None, "tool": "t", "provider": "p",
+        "model": None, "attempt": 1, "rerun": False, "session": None,
+        "start": datetime.now(UTC), "end": datetime.now(UTC), "duration_s": 1.0, "exit": 0,
+        "cls": None, "status": "done", "log": None, "transcript": None, "usage": None,
+    }  # fmt: skip
+    journal.append_agent(**kw)
+    journal.append_agent(**kw, prompt={"bytes": 1, "cut": []})
+    assert "prompt" not in written[0]
+    assert written[1]["prompt"] == {"bytes": 1, "cut": []}
+
+
+@pytest.fixture
+def work_run(cfg, monkeypatch, tmp_path):
+    """`kinds.process_work` with a real `run_agent`; only the process start is faked.
+
+    The first run ends `unfinished`, so a continuation of the same attempt follows.
+    """
+    from contextlib import contextmanager
+
+    (tmp_path / "p" / "role.md").write_text("Role $TICKET 界\n")
+    cfg.roles["dev"] = {"prompt": "role.md", "kind": "work"}
+    monkeypatch.setattr(
+        config.C, "tools", {"claude-haiku": {"cmd": ["x"], "context_tokens": 128000}}
+    )
+    h = type("H", (), {})()
+    h.sent, h.kinds = [], ["unfinished", "done"]
+
+    class Cmd(Strat):
+        def env(self):
+            return {}
+
+        def command(self, cmd, prompt, session, resume):
+            h.sent.append(prompt)
+            return ["x"]
+
+    @contextmanager
+    def lease(*a):
+        yield (tmp_path, [])
+
+    def run_once(*a, **kw):
+        return _run(
+            result_error=None,
+            stdout="",
+            stderr="",
+            seconds=1.0,
+            leftovers=[],
+            engine_objects=[],
+            restored=[],
+            ok=True,
+        )
+
+    for name, val in {
+        "_select_tool": lambda *a, **k: "claude-haiku",
+        "claimed": lambda db, tid: True,
+        "reference_lease": lease,
+        "ticket_base": lambda *a: "develop",
+        "ticket_worktree": lambda *a: (tmp_path, "feature/x"),
+        "resolution_of": lambda *a: None,
+        "sync_with_base": lambda *a, **k: True,
+        "set_status": lambda *a: None,
+        "route_questions": lambda *a: False,
+        "handle_unavailable": lambda *a, **k: True,  # ends process_work right after the run
+        "all_dbs": lambda: ["r"],
+        "_change_epic": lambda *a: "",
+        "_issue_snapshot": lambda *a: set(),
+        "issue": lambda db, tid: {"id": tid, "title": "T", "notes": h.notes},
+    }.items():
+        monkeypatch.setattr(kinds, name, val, raising=False)
+    monkeypatch.setattr(specs, "spec_ref", lambda i, db: None)
+    monkeypatch.setattr(agents, "q_all", lambda: [])
+    monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
+    monkeypatch.setattr(agents, "memories_text", lambda db: "")
+    monkeypatch.setattr(agents.hooks, "STRATEGIES", {"evil": Cmd()}, raising=False)
+    monkeypatch.setattr(agents, "tool_strategy", lambda tool: "evil")
+    monkeypatch.setattr(agents, "guarded_state", lambda *a, **k: None)
+    monkeypatch.setattr(agents, "issue", lambda db, tid: {})
+    monkeypatch.setattr(agents, "_run_once", run_once)
+    seq = iter(h.kinds)
+    monkeypatch.setattr(agents, "_classify_run", lambda *a: (next(seq), None, None))
+    monkeypatch.setattr(agents, "_starting", lambda *a: "")
+    h.notes = ""
+    h.go = lambda: kinds.process_work(
+        "r", {"id": "app-24", "title": "T", "notes": h.notes}, "dev",
+        {"kind": "work", "prompt": "role.md"},
+        {"index": {}, "tickets": {}, "reviews": {}},
+    )  # fmt: skip
+    return h
+
+
+@pytest.mark.parametrize(("big", "cut"), [(True, ["ticket-notes"]), (False, [])])
+def test_req532_work_run_and_its_continuation_carry_the_prompt(lines, work_run, big, cut):
+    work_run.notes = "".join(f"n-{i:03d}: " + "x" * 2000 + "\n" for i in range(200)) if big else "n"
+    work_run.go()
+    first, second = lines
+    assert [first["rerun"], second["rerun"]] == [False, True]
+    got = first["prompt"]
+    assert got == second["prompt"]
+    assert got["cut"] == cut
+    assert got["bytes"] == len(work_run.sent[0].encode("utf-8"))
+    assert got["context_tokens"] == 128000
+    assert got["budget"] == 12800
+    assert got["tokens"] == budget.estimate(work_run.sent[0])
+
+
+def test_req532_rank_run_passes_no_prompt_info(monkeypatch):
+    """A kind without ticket context (rank) starts its agent without `prompt_info`."""
+    import contextlib
+    from types import SimpleNamespace
+
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def run_agent(db, tool, prompt, *a, **k):
+        seen.append(k)
+        raise Stop
+
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "tool")
+    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
+    monkeypatch.setattr(kinds, "save_state", lambda s: None)
+    monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext("snap"))
+    monkeypatch.setattr(kinds, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr(kinds, "result_path", lambda snap: "/nowhere/r.json")
+    monkeypatch.setattr(kinds, "render", lambda rc, db, snap=None, **kw: "ranker prompt")
+    monkeypatch.setattr(kinds, "run_agent", run_agent)
+    monkeypatch.setattr(
+        kinds.candidates, "build_input", lambda s, now, covered=(): SimpleNamespace(spent=[])
+    )
+    monkeypatch.setattr(kinds.candidates, "trim_input", lambda inp, n: None)
+    monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "{}")
+    s = {"index": {}, "tickets": {}, "candidates": {"v": 1}}
+    with pytest.raises(Stop):
+        kinds.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
+    assert seen
+    assert not seen[0].get("prompt_info")
