@@ -2600,6 +2600,9 @@ def _lowest_containing_tag(db: str, commit: str) -> str | None:
     return min(found)[1] if found else None
 
 
+_VERSIONED_TITLE_RE = re.compile(r"\(v\d+\.\d+\.\d+\)\s*$")
+
+
 def _follow_up_version(ctx: StepContext, tag: str) -> Outcome | None:
     """Retitle each contained open `(unreleased)` ticket to `(<tag>)`; a failure is a hold.
 
@@ -2617,7 +2620,14 @@ def _follow_up_version(ctx: StepContext, tag: str) -> Outcome | None:
             if not _contained(db, rec, tag):
                 log(f"pipeline {db}: follow-up: {tid} not in {tag}, kept")
                 continue
-            if issue(db, tid).get("status") == "closed":
+            commit = rec.get("commit")
+            earlier = _lowest_containing_tag(db, commit) if commit else None
+            row = issue(db, tid)
+            if earlier is not None and earlier != tag:
+                log(f"pipeline {db}: follow-up: {tid} already released in {earlier}, not versioned")
+            elif _VERSIONED_TITLE_RE.search(str(row.get("title") or "")):
+                log(f"pipeline {db}: follow-up: {tid} already carries a version, not versioned")
+            elif row.get("status") == "closed":
                 log(f"pipeline {db}: follow-up: {tid} closed before {tag}, not versioned")
             else:
                 title_set(
