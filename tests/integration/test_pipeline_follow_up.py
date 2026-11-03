@@ -646,3 +646,31 @@ def test_req520_a_lower_looking_odd_tag_does_not_beat_a_real_release_tag(env):
     git(env.repo, "tag", "-a", "v0.10.0", "-m", "real")
     git(env.repo, "tag", "-a", "v0.9.9", "-m", "real")
     assert pipeline._lowest_containing_tag("sys", env.tip) == "v0.9.9"  # numeric, not textual
+
+
+@pytest.mark.req("REQ-513")
+def test_followup_earlier_release_and_versioned_title_are_not_reversioned(env):
+    env.config.releases["sys"] = {"steps": ["follow-up"]}
+    git(env.repo, "tag", "-a", "v0.48.0", "-m", "v0.48.0")
+    old = commit(env.repo, {"next.txt": "x\n"}, "after v0.48.0")
+    git(env.repo, "tag", "-a", "v0.49.0", "-m", "v0.49.0")
+    x = _filed(env, "x")  # contained in v0.48.0, hand-finished release never recorded it
+    y = beads.bd_create("sys", "Workflow follow-up of y (v0.48.0) — completed", "d", [], 2, None)
+    z = _filed(env, "z")  # contained only in v0.49.0
+    s = {"specs": {}}
+    s["pipeline"] = {
+        "sys": {
+            "v": 1,
+            "unreleased": [
+                {"ticket": x, "name": "x", "run": RUN, "commit": env.tip},
+                {"ticket": y, "name": "y", "run": RUN, "commit": old},
+                {"ticket": z, "name": "z", "run": RUN, "commit": old},
+            ],
+        }
+    }
+    _release_state(s)
+    pipeline.tick(s, NOW, **NEVER)
+    assert _title(x) == "Workflow follow-up of x (unreleased)"
+    assert _title(y) == "Workflow follow-up of y (v0.48.0) — completed"
+    assert _title(z) == "Workflow follow-up of z (v0.49.0)"
+    assert s["pipeline"]["sys"]["unreleased"] == []
