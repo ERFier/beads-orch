@@ -2262,6 +2262,18 @@ def _moved(ref: str, expected: str, actual: str | None) -> Outcome:
     return _fail(f"{ref} moved since the release commit ({expected} != {actual})")
 
 
+def _rb_movable(ctx: StepContext, target: str) -> bool:
+    """The release branch may move: the change kind asks gitops, the release kind its table."""
+    if ctx.kind is CHANGE:
+        return release_movable(ctx.db, target)
+    return bool(
+        "release" in ctx.cfg.get("steps", ())
+        and target
+        and target == ctx.cfg.get("release_branch")
+        and target != base_of(ctx.db)
+    )
+
+
 def _release_merge(
     ctx: StepContext, rel: dict, rb: str, directory: str, filename: str
 ) -> Outcome | None:
@@ -2282,9 +2294,9 @@ def _release_merge(
             if bad.startswith("!")
             else f"release commit changes {bad} outside the changelog"
         )
-    if not release_movable(db, rb):
+    if not _rb_movable(ctx, rb):
         return _fail(f"{rb} is not a branch orch may move")
-    ok, kind, why = merge_into(db, branch, rb, allowed=lambda b: release_movable(db, b))
+    ok, kind, why = merge_into(db, branch, rb, allowed=lambda b: _rb_movable(ctx, b))
     if not ok:
         return _fail(f"merge into {rb} failed ({kind}): {why}")
     new = _rev(db, f"refs/heads/{rb}")
@@ -2491,7 +2503,7 @@ def _release_steps(ctx: StepContext) -> Outcome:
         branch = base if base_key in busy else rb
         waited.append(branch)
         # persist the recorded release before a long wait, so a hard kill resumes from it
-        _put(ctx.s, db, e)
+        _put(ctx.s, db, e, ctx.kind)
         save_state(ctx.s)
         log(f"pipeline {db}: release waits for the merge queue of {one_line(clean(branch), 200)}")
 
@@ -2518,12 +2530,20 @@ def _release_steps(ctx: StepContext) -> Outcome:
         if out is not None:
             return out
     e["version"], e["tag"] = rel["version"], rel["tag"]
+    if ctx.kind is RELEASE:
+        e["last"] = {
+            "version": rel["version"],
+            "tag": rel["tag"],
+            "run": e["run"],
+            "at": iso(ctx.now),
+        }
     change = _released_changes(e)
     _info(
         "released",
         f"released v{safe(rel['version'], 100)}, tag {safe(rel['tag'], 100)}"
         + (f", {change}" if change else ""),
         db,
+        ctx.kind,
     )
     return Outcome("done", f"released v{rel['version']}")
 
