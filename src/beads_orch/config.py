@@ -9,7 +9,9 @@ from __future__ import annotations
 import os
 import re
 import string
+import sys
 import tempfile
+import time
 import unicodedata
 from collections.abc import Callable
 from importlib import resources
@@ -1029,6 +1031,11 @@ RELEASE_PLACEHOLDERS = ("version", "tag", "repo")
 _DEPRECATION_WARNED: set[str] = set()
 
 
+def _warn_stderr(text: str) -> None:
+    """One log line on stderr, so machine-readable stdout (`--json`) stays valid."""
+    print(f"[orch {time.strftime('%H:%M:%S')}] {text}", file=sys.stderr, flush=True)
+
+
 def deprecated_release_text(db: str) -> str:
     return (
         f"[repos.{db}.pipeline] steps: release steps in the change pipeline are deprecated; "
@@ -1056,7 +1063,7 @@ def _check_releases(repos: dict, pipelines: dict[str, dict]) -> dict[str, dict]:
             )
         if "release" in steps and db not in _DEPRECATION_WARNED:
             _DEPRECATION_WARNED.add(db)
-            log(deprecated_release_text(db))
+            _warn_stderr(deprecated_release_text(db))
     return out
 
 

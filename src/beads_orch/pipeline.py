@@ -2842,7 +2842,14 @@ def _follow_up_applies(cfg: Config) -> bool:
 
 
 def _follow_up_configured(cfg: Config) -> bool:
-    return all("follow-up" in steps for steps in _pipeline_steps(cfg).values())
+    releases = getattr(cfg, "releases", {})
+
+    def has_follow_up(db: str, steps: list[str]) -> bool:
+        table = releases.get(db)
+        rsteps = table.get("steps", []) if isinstance(table, dict) else []
+        return "follow-up" in steps or "follow-up" in rsteps
+
+    return all(has_follow_up(db, steps) for db, steps in _pipeline_steps(cfg).items())
 
 
 hooks.register_feature(
@@ -2866,6 +2873,14 @@ def _release_check(cfg: Config) -> list[str]:
     ]
 
 
+def _release_applies(cfg: Config) -> bool:
+    if getattr(cfg, "releases", {}):
+        return True
+    return any(
+        "release" in steps or "trigger-release" in steps for steps in _pipeline_steps(cfg).values()
+    )
+
+
 hooks.register_feature(
     hooks.Feature(
         "release-pipeline",
@@ -2873,6 +2888,8 @@ hooks.register_feature(
         ("repos.*.release",),
         docs="docs/extending.md, Release pipeline (`[repos.<db>.release]`)",
         summary="a repo runs its releases through a separate configured release pipeline",
+        applies=_release_applies,
+        configured=_release_applies,
         check=_release_check,
     )
 )

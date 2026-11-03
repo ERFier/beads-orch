@@ -83,7 +83,7 @@ def test_req519_old_configuration(tmp_path, capsys):
     cfg = load(tmp_path, pipe=pipe, steps=None)
     load(tmp_path, pipe=pipe, steps=None)
     text = config.deprecated_release_text("app")
-    assert capsys.readouterr().out.count(text) == 1
+    assert capsys.readouterr().err.count(text) == 1
     assert pipeline._release_check(cfg) == [text]
     assert "use trigger-release (ADR-0103)" in text
 
@@ -91,3 +91,9 @@ def test_req519_old_configuration(tmp_path, capsys):
 def test_req519_both_places(tmp_path):
     with pytest.raises(ConfigError, match="release belongs in only one of"):
         load(tmp_path, pipe=PIPE.format(steps='["release"]'))
+
+
+def test_req519_no_release_no_feature_line(tmp_path):
+    cfg = load(tmp_path, pipe=PIPE.format(steps='["follow-up"]'), steps=None)
+    assert not pipeline._release_applies(cfg)
+    assert pipeline._release_check(cfg) == []
