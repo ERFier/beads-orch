@@ -1,1 +1,0 @@
-A change merge now carries the `Reviewed-by` trailer like a ticket merge, and a ticket merge no longer raises when closing the ticket fails after the branch moved; both merge paths finish through one shared epilogue.

@@ -6,6 +6,52 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.48.0] - 2026-11-03
+
+### Added
+
+- An answer can name tickets the blocked ticket must wait for: the answerer's optional `depends_on` result field adds validated blocking dependencies, so a ticket whose answer says "rerun after X merges" no longer reruns and fails before X is merged.
+- The candidate ranking now also sees open bugs and untriaged backlog tickets. It can batch bugs into one integration branch that merges into the base branch once, attach bugs to a change, and turn design-sized bugs into candidates; `orch backlog` records `--file` and `--affects`.
+
+### Changed
+
+- Pipeline configuration now requires `command:install` to be followed immediately by `restart-self`.
+
+### Fixed
+
+- A Codex run that prints `ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to continue.` now pauses the `openai` provider as a quota limit and reopens the ticket without counting an attempt, instead of failing the run; the notification names the provider and the reason.
+- A change merge now carries the `Reviewed-by` trailer like a ticket merge, and a ticket merge no longer raises when closing the ticket fails after the branch moved; both merge paths finish through one shared epilogue.
+- A concurrent reorder of the pinned candidates by an operator now survives a job that consumes a pin; if both reorder differently, the saver's order wins and a warning names the dropped order.
+- A malformed bug-batch record in the state no longer stops the spec sync.
+- A pipeline wait that has cleared now advances within one poll interval even while tickets or merges fill every job slot, also with `max_parallel = 1`: ticks of cheap pipeline steps take no slot, ticks of long steps (`command:`, `release`, `follow-up`, plugin steps) still count against `max_parallel`, and a tick skipped for lack of a slot is logged. `orch status` lists running pipeline ticks under Jobs, and `orch pipeline` (and `--json`) shows the time of the last tick.
+- A ticket whose work was merged is now closed even when a blocking dependency was added during its run; the open blockers are logged instead of the close failing with a dispatcher error.
+- After a crash between creating an OpenSpec archive ticket, change ticket or planning ticket and recording it, orch now adopts the existing ticket instead of creating a duplicate.
+- After a hard crash between creating a review ticket and saving its request, the restart now adopts that review instead of resetting the ticket, so the ticket no longer waits for an orphaned review forever.
+- An agent run or gate that waits for admission no longer keeps its job slot; another job may start, and the waiting start gets the next free slot before new jobs.
+- An expedited unit now goes first in its merge queue instead of waiting behind higher-priority ready-to-merge tickets.
+- Every hold for a human (merge blocked by the environment, a held pipeline) now emits the `needs_human` hook event together with its notification, as the plain needs-human hold already did.
+- Every merge of a base branch into a branch (dispatch sync, integration branches, the release merge-back, the review preview) now runs with the repository's git hooks and rerere switched off, so no repository hook code runs in orch's own merges.
+- Expediting a candidate now expedites the change ticket the pipeline creates from its batch: the new mark sits where the candidate's mark is, and the log says `expedite: <candidate> -> change <epic>`.
+- Fix id allocation when an ID immediately follows an ANSI escape sequence.
+- Gates and agent runs now get a fixed `COLUMNS=200` and `LINES=50`, so output that wraps at the terminal width (such as argparse help) no longer differs with the width of the pane orch runs in.
+- Log and journal merge gate runs discarded because the target branch moved, naming the new target commit.
+- Operator changes written while a running job saves its own copy of the state are no longer lost: expedite marks and candidate pins are merged per entry (also when the last mark is removed), a newer manual pause survives a stale quota expiry, and every concurrent change is logged naming the saving job, the entries or fields involved and, as a warning, any change that was lost.
+- Orch-created tickets are found again by an `orch-key` marker after a crash, so a restart no longer leaves a duplicate.
+- Podman pods that podman-compose creates without a compose project label are now matched by their exact name `pod_<project>`: a sweep after an agent run no longer removes the pod of a running lease, and lease teardown and the clean-up at start no longer leave pods behind.
+- Questions for an answer agent now run before new work and are no longer held by the WIP limit; `orch questions` counts them, `orch status` marks them as answer agent, and `[general] question_wait_minutes` (default 60, `0` off) logs a question that has waited too long.
+- Release gate now reruns a failing run with `gate_rerun`, classifies environment failures and journals reruns exactly like every other gate (stage `rerun`, `rerun_of` `release`).
+- Test-suite fix: the leaked-process guard no longer fails a run whose last child is still exiting.
+- The `orch doctor` live probe now starts the agent CLI with the same environment scrub as real agent runs.
+- The candidate ranking no longer fails with `Argument list too long` on a large backlog: the cap now applies to the whole rendered ranking prompt (120,000 bytes, below the Linux limit of 131,072 bytes for one argument), and the ranking lists what it left out.
+- The ranking ticket is now created at priority 0 so it no longer waits behind P1/P2 work while the propose step waits for it.
+- The three writers of `state.json` (state save, id allocation, remote run count) now share one read and one write under the state lock; loading or saving a corrupt or non-object `state.json` fails with the same `cannot read state.json` error everywhere.
+- `gate_cpu_target` now limits the gates' own CPU share: only running gates count against it, while `cpu_target` still applies to every start.
+- `orch candidates` now shows for every row whether it is applied, applied automatically at the current autonomy level, or needs `orch candidates accept`; the footer counts the rows that need accept and names their numbers, and at autonomy 0 it says that accept is refused. `--json` adds the per-row fields `state`, `needs_accept` and `auto`, and the top-level `needs_accept` list.
+- `orch status` lists a ticket that carries both `needs-human` and `human-task` (such as a pipeline hold) once instead of twice; the header counts still count it under each label.
+- `orch status` now lists running summary and pipeline jobs under Jobs, and shows waiting starts even when no job runs.
+- orch refuses to move any branch it is not allowed to move, and the release branch is now moved through the same guarded path (branch lock, compare-and-swap) as other branches.
+
+
 ## [0.47.0] - 2026-11-02
 
 ### Added
