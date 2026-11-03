@@ -19,6 +19,10 @@ version=$2
 printf 'Release %s\\n' "$version" >> NEWS.rst
 for f in changelog.d/*.md; do git rm -q "$f"; done
 """
+# Test-local gate: logs each start with what exists at that moment (proposal ticket, tag).
+GATE = """#!/bin/bash
+echo "$PWD proposal=$(grep -c 'Propose role-routing' {db}) tag=$(git tag --list v0.2.0)" >> {log}
+"""
 # The fake implementer of "Update readme" writes no fragment: this wrapper adds the `added`
 # fragment for the implementer role only (the first prompt line names the role).
 WRAPPER = (
@@ -44,10 +48,16 @@ def _setup(workspace):
     tools.mkdir()
     (tools / "towncrier").write_text(FAKE_TOWNCRIER, encoding="utf-8")
     (tools / "towncrier").chmod(0o755)
+    gate = tools / "gate.sh"
+    gate.write_text(
+        GATE.format(db=ws.root / REPO / ".beads" / "db.json", log=ws.root / "gate.log"),
+        encoding="utf-8",
+    )
+    gate.chmod(0o755)
     toml = ws.sys / "orch.toml"
     text = toml.read_text(encoding="utf-8").replace(
         'test_command = "true"\nadr_dir = "docs/adr"',
-        f'test_command = "true"\ngate_setup = "export PATH={tools}:$PATH"\nadr_dir = "docs/adr"',
+        f'test_command = "{gate}"\ngate_setup = "export PATH={tools}:$PATH"\nadr_dir = "docs/adr"',
         1,
     )
     for tool in ("fake", "qwen"):
@@ -168,6 +178,21 @@ def test_req515_flagged_merge_releases_while_change_pipeline_proposes(workspace)
     follow_done = events.index(("release-pipeline", "follow-up", "done"))
     assert release_done < follow_done
     assert ("pipeline", "release", "done") not in events  # the change pipeline did not release
+    # Order by events. REQ-512: the change tick runs first in the same pass (proposal.md: the
+    # release pipeline "runs in the same loop pass as the change pipeline"; design.md: the release
+    # tick runs "after the change tick of the same pass"), so proposal-created < release-gate-start.
+    starts = [
+        x
+        for x in (ws.root / "gate.log").read_text(encoding="utf-8").splitlines()
+        if "release" in x.split()[0]
+    ]
+    assert len(starts) == 1, starts
+    assert "proposal=1" in starts[0]  # the proposal existed when the release gate started
+    assert starts[0].endswith("tag=")  # the tag did not exist yet: gate-start < tag < follow-up
+    # neither run was held or paused by the other; the release ended without a human step
+    assert run["state"] == "done" and run.get("hold") is None
+    assert _state(ws)["pipeline"][REPO].get("hold") is None
+    assert not [i for i in ws.issues(REPO).values() if i["title"].lower().startswith("hold")]
     assert _state(ws)["pipeline"][REPO]["steps"] == ["close-candidates", "follow-up", "propose"]
 
 
