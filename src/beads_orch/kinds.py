@@ -70,6 +70,7 @@ from .gitops import (
     KeepError,
     _head,
     auto_merge,
+    change_candidate_ids,
     change_of,
     commit_all,
     commit_body,
@@ -1255,6 +1256,27 @@ def _rank_fail(db, tid, why):
     needs_human(db, tid, why)
 
 
+def _merged_candidates(s) -> set[tuple[str, str]]:
+    """(db, id) of the candidates named by every merged change; close-candidates closes them.
+
+    A ranking triggered by a change merge can run before that step, so its input leaves them out.
+    """
+    out: set[tuple[str, str]] = set()
+    recs = s.get("specs")
+    for k, r in recs.items() if isinstance(recs, dict) else []:
+        if (
+            not (isinstance(k, str) and ":" in k and isinstance(r, dict))
+            or r.get("done") is not True
+        ):
+            continue
+        db = k.split(":", 1)[0]
+        try:
+            out.update((db, x) for x in change_candidate_ids(s, db, k))
+        except Exception as e:  # noqa: BLE001 - a lookup failure only keeps the row in the input
+            log(f"candidates: candidate ids of {k} unreadable: {type(e).__name__}")
+    return out
+
+
 @kind("rank")
 def process_rank(db, i, role, rc, s):
     """Run the candidate ranker and store its ranking (ADR-0025 Decision 4, steps 1-10 and 12)."""
@@ -1281,7 +1303,7 @@ def process_rank(db, i, role, rc, s):
             "trigger": "adopted",
         }
     try:
-        inp = candidates.build_input(s, now)
+        inp = candidates.build_input(s, now, _merged_candidates(s))
     except candidates.CandidatesError as e:
         return _rank_fail(db, tid, f"rank input unavailable: {e}")
     spent_lines = candidates.drop_pins(s, inp.spent)

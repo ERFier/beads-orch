@@ -82,7 +82,9 @@ def test_req269_answer_and_rank_at_once_use_their_own_slot(two_slots, monkeypatc
     )
     monkeypatch.setattr(kinds.candidates, "open_ticket", lambda s: None)
     monkeypatch.setattr(
-        kinds.candidates, "build_input", lambda s, now: kinds.candidates.RankInput(doc={}, spent=())
+        kinds.candidates,
+        "build_input",
+        lambda s, now, covered=(): kinds.candidates.RankInput(doc={}, spent=()),
     )
     monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "")
     monkeypatch.setattr(
