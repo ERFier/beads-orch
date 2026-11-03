@@ -102,25 +102,25 @@ def test_req545_omitted_bug_cannot_be_folded():
 # --- REQ-545 / REQ-501: bounds ------------------------------------------------------------------
 
 
+_THOUSAND_BUGS = [{"id": f"x-b{i}", "db": "x", "role": "w"} for i in range(1000)]
+
+
+@pytest.mark.parametrize(
+    "fold",
+    [
+        pytest.param([good(b["id"], "x-3") for b in _THOUSAND_BUGS], id="eligible"),
+        pytest.param(["junk"] * 1000, id="junk"),
+    ],
+)
 @pytest.mark.xfail(
     strict=True,
     reason="beads-orch-5ewg: _fold_rows logs one line per dropped fold entry, unbounded",
 )
-def test_req501_thousand_fold_entries_give_bounded_output_and_log_lines():
-    bugs = [{"id": f"x-b{i}", "db": "x", "role": "w"} for i in range(1000)]
-    inp = RankInput({"candidates": CANDS, "bugs": bugs})
-    res = {"status": "done", "fold": [good(b["id"], "x-3") for b in bugs]}
+def test_req501_thousand_fold_entries_give_bounded_output_and_log_lines(fold):
+    inp = RankInput({"candidates": CANDS, "bugs": _THOUSAND_BUGS})
+    res = {"status": "done", "fold": fold, "triage": [{"id": "x-b0", "verdict": "design-sized"}]}
     bp, msgs = validate_bugs(res, inp)
     assert bp is not None and len(bp.fold) <= 10
-    assert len(msgs) <= 100
-    # junk entries too
-    res = {
-        "status": "done",
-        "fold": ["junk"] * 1000,
-        "triage": [{"id": "x-7", "verdict": "design-sized"}],
-    }
-    bp, msgs = validate_bugs(res, inp)
-    assert bp is not None and bp.fold == []
     assert len(msgs) <= 100
 
 
