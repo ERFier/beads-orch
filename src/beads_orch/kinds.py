@@ -664,8 +664,7 @@ def _choose_for(s, db, tid, role, rc, build, **kw) -> str | None:
             core: int | None = budget.core_tokens(build(), tid)
         except Exception:  # noqa: BLE001 - an unknown size here just waits
             core = None
-        _select_tool(s, db, tid, role, rc, core_tokens=core, **kw)
-        return None
+        return _select_tool(s, db, tid, role, rc, core_tokens=core, **kw)
     core = _core_of(db, tid, build)
     if core is None:
         return None
@@ -1202,31 +1201,34 @@ def process_review(db, i, role, rc, s):
     floor = review_floor(s, db, rc, tid)
     if pick_tool(s, db, rid, rc, avoid_family=avoid, floor=floor) is None:
         # every provider paused: decide before touching the checkout (REQ-528 or wait)
-        _choose_for(
-            s,
-            db,
-            rid,
-            role,
-            rc,
-            lambda: _review_parts(
-                rc,
+        if (
+            _choose_for(
+                s,
                 db,
-                (),
-                tid,
-                impl,
-                st_impl,
-                rid=rid,
-                branch=branch,
-                base=base,
-                path=path,
-                merge_resolution="",
-                snap=C.snap,
-                run_time=_run_time(),
-            ),
-            avoid_family=avoid,
-            floor=floor,
-        )
-        return
+                rid,
+                role,
+                rc,
+                lambda: _review_parts(
+                    rc,
+                    db,
+                    (),
+                    tid,
+                    impl,
+                    st_impl,
+                    rid=rid,
+                    branch=branch,
+                    base=base,
+                    path=path,
+                    merge_resolution="",
+                    snap=C.snap,
+                    run_time=_run_time(),
+                ),
+                avoid_family=avoid,
+                floor=floor,
+            )
+            is None
+        ):
+            return
     base_state, conflicts = ensure_base(db, path, base=base)
     if base_state == "conflict":
         s["reviews"].pop(key(db, rid), None)
