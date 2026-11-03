@@ -1129,7 +1129,7 @@ The `release` step is opt-in and for towncrier projects. It keeps its progress i
 
 If a release has already made its release merge and tag but cannot complete, `orch pipeline skip release` keeps that tag for later steps and logs `pipeline <db>: release skipped; keeping <tag> for later steps`. A skipped step logs `<step> skipped: nothing released in this run`; `restart-self` without an install logs `restart-self skipped: nothing installed in this run`.
 
-The release needs no `orch approve`: step 1 checked that the release branch is contained in the base, so the merges bring only the changelog; the human approved the change itself. **orch never pushes:** push the branches and the tag yourself. The release branch `chore/release-<version>` stays, like ticket branches.
+The release needs no `orch approve`: step 1 checked that the release branch is contained in the run's commit (ADR-0102), which the release commit is built on, so the merges bring only the changelog; the human approved the change itself. **orch never pushes:** push the branches and the tag yourself. The release branch `chore/release-<version>` stays, like ticket branches.
 
 ### Workflow follow-up (ADR-0062, ADR-0073)
 
