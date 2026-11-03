@@ -23,7 +23,17 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, agent_env, beads, containers, gitops, journal, openspec, secrets
+from . import (
+    __version__,
+    agent_env,
+    beads,
+    containers,
+    gitops,
+    journal,
+    openspec,
+    secrets,
+    skills,
+)
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
@@ -820,6 +830,45 @@ def _openspec(ctx: Context) -> list[Result]:
     if resolve_program(first) is None:
         return [Result("fail", f"{first} not found on PATH", f"install {first} or add it to PATH")]
     return [Result("ok", f"{first} resolves; version not probed")]
+
+
+def _skills_dir(ctx: Context) -> list[Result]:
+    skills_dir = getattr(_cfg(ctx), "skills_dir", None)
+    if skills_dir is None or not skills_dir.is_dir():
+        return [Result("ok", "no skills_dir")]
+
+    results: list[Result] = []
+    matches = 0
+    for skill in skills.bundled():
+        path = skills_dir / skill.name / "SKILL.md"
+        if not path.exists() and not path.is_symlink():
+            continue
+        data = _read_regular(path, 1 << 20)
+        text: str | None = None
+        if data is not None and len(data) <= 1 << 20:
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                text = None
+        if text is None:
+            results.append(
+                Result(
+                    "warn", f"skills_dir file {skill.name}/SKILL.md is not a readable regular file"
+                )
+            )
+        elif text != skill.text:
+            results.append(
+                Result(
+                    "warn",
+                    f"skills_dir override {skill.name} differs from the bundled skill of orch "
+                    f"{__version__}; it gets no bundled changes",
+                    f"compare it with the bundled skill {skill.name}, take what applies, or "
+                    "delete the override to use the bundled skill",
+                )
+            )
+        else:
+            matches += 1
+    return results or [Result("ok", f"{matches} overrides match the bundled skills")]
 
 
 def _prompts_dir(ctx: Context) -> list[Result]:
@@ -1814,6 +1863,12 @@ _BUILTINS: tuple[Check, ...] = (
         "host",
         _prompts_dir,
         doc="prompts_dir copies match the bundled prompts.",
+    ),
+    Check(
+        "skills-dir",
+        "host",
+        _skills_dir,
+        doc="skills_dir copies match the bundled skills.",
     ),
     Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
     Check(

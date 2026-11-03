@@ -314,16 +314,37 @@ def test_req267_cpu_check(harness, load, running):
 def test_req355_gate_share(harness):
     h = harness(cpu_target=90, gate_cpu_target=60, max_gates=2)
     h.reading = pool.Readings(None, None, 3.5, 6)
-    with h.adm.admit(_need(cores=3.5), "A: merge gate"):
+    with h.adm.admit(_need(cores=3.0), "A: merge gate"):
         gate_entered, _ = h.start(_need(cores=1), "B: attempt gate")
         h.waiting()
         assert not gate_entered.is_set()
         assert h.logs == [
-            "B: attempt gate waits: cpu: busy 3.5 of 6 cores, need 1.0, gate target 60 %"
+            "B: attempt gate waits: cpu: gates 3.0 of 3.6 cores, need 1.0, gate share 60 %"
         ]
         agent_entered, _ = h.start(_need(cores=0.4, gate=False), "C: agent run")
         assert agent_entered.wait(5)
         assert not gate_entered.is_set()
+
+
+def test_req355_agents_and_outside_load_do_not_count(harness):
+    h = harness(cpu_target=90, gate_cpu_target=70, max_gates=2)
+    h.reading = pool.Readings(None, None, 2.2, 6)
+    with h.adm.admit(_need(cores=2.1), "A: merge gate"):
+        with h.adm.admit(_need(cores=0.3, gate=False), "B: agent run"):
+            with h.adm.admit(_need(cores=0.3, gate=False), "C: agent run"):
+                gate_entered, _ = h.start(_need(cores=2.0), "D: attempt gate")
+                assert gate_entered.wait(5)
+                assert h.logs == []
+
+
+def test_req355_machine_target_still_applies(harness):
+    h = harness(cpu_target=90, gate_cpu_target=60, max_gates=2)
+    h.reading = pool.Readings(None, None, 4.8, 6)
+    with h.adm.admit(_need(cores=0.3, gate=False), "A: agent run"):
+        gate_entered, _ = h.start(_need(cores=1), "B: attempt gate")
+        h.waiting()
+        assert not gate_entered.is_set()
+        assert h.logs == ["B: attempt gate waits: cpu: busy 4.8 of 6 cores, need 1.0, target 90 %"]
 
 
 def test_req355_unset_keeps_cpu_target(harness):

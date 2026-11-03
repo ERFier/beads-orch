@@ -204,7 +204,51 @@ def _npm_test_script(path: Path) -> bool:
         return False
 
 
+_SPEC_GLOB_DIR = "specs"
+_DECISION_SOURCES = (
+    "docs/adr",
+    "doc/adr",
+    "adr",
+    "docs/decisions",
+    "decisions",
+    "docs/decisions.md",
+    "DECISIONS.md",
+)
+
+
+def detect_inventory(cwd: Path) -> dict:
+    """Return what `orch init` detects in cwd; writes nothing, starts no process but git."""
+    base, base_ok = detect_base_branch(cwd)
+    gate, gate_ok = detect_gate(cwd)
+    spec_formats: list[str] = []
+    if (cwd / "openspec").is_dir():
+        spec_formats.append("openspec")
+    specs_dir = cwd / _SPEC_GLOB_DIR
+    if (cwd / ".specify").is_dir() or (
+        specs_dir.is_dir() and any(d.joinpath("spec.md").is_file() for d in specs_dir.iterdir())
+    ):
+        spec_formats.append("speckit")
+    programs = sorted(
+        {s.probe_program for s in hooks.STRATEGIES.values() if s.probe_program is not None}
+    )
+    return {
+        "base_branch": {"value": base, "detected": base_ok},
+        "test_command": {"value": gate, "detected": gate_ok},
+        "beads": (cwd / ".beads").is_dir(),
+        "spec_formats": spec_formats,
+        "decision_sources": [d for d in _DECISION_SOURCES if (cwd / d).exists()],
+        "agent_programs": {p: util.program_path(p) is not None for p in programs},
+    }
+
+
 def cmd_init(a):
+    detect, as_json = getattr(a, "detect", False), getattr(a, "json", False)
+    if detect and as_json:
+        print(json.dumps(detect_inventory(Path.cwd()), indent=2))
+        return
+    if detect or as_json:
+        print("orch init: --detect and --json go together", file=sys.stderr)
+        raise SystemExit(2)
     target = Path.cwd() / CONFIG_NAME
     if target.exists() and not a.force:
         sys.exit(f"{target} exists; use --force to overwrite.")
@@ -3131,6 +3175,10 @@ def build_parser():
     x.add_argument(
         "--workspace", action="store_true", help="write the multi-repo workspace template"
     )
+    x.add_argument(
+        "--detect", action="store_true", help="with --json: print what init detects, write nothing"
+    )
+    x.add_argument("--json", action="store_true", help="with --detect: print JSON")
     x.set_defaults(f=cmd_init, needs_config=False)
 
     x = sub.add_parser("plan", help="turn a request or a spec into tickets")
