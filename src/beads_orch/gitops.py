@@ -2280,6 +2280,56 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     return True, "", ""
 
 
+def _merged_into(rp, branch: str, target: str) -> bool:
+    """True when `merge_into` merged `branch`: its tip is a non-first parent of a merge commit
+    on `target` above the tip. A branch nothing was merged from never counts."""
+    tip = _head(str(rp), f"refs/heads/{branch}")
+    if not tip:
+        return False
+    r = git(
+        "rev-list", "--merges", "--parents", "--ancestry-path", f"{tip}..refs/heads/{target}",
+        cwd=rp, check=False,
+    )  # fmt: skip
+    return r.returncode == 0 and any(tip in ln.split()[2:] for ln in r.stdout.splitlines())
+
+
+def finish_merged(db: str, tid: str, s: dict) -> bool:
+    """Crash recovery: close a ticket whose branch `merge_into` already merged into its target.
+
+    The source and target are those of `do_merge`: a pending change epic merges its integration
+    branch into the base, any other ticket its branch into `ticket_base`. Runs the post-merge
+    bookkeeping; False when nothing was merged or the close failed, so the caller reopens the
+    ticket as before.
+    """
+    i = issue(db, tid)
+    if not i or i.get("status") == "closed":
+        return False
+    rp = ref_dir(db)
+    ce = change_epic(db, tid, s)
+    if ce is not None:
+        k, rec = ce
+        name = rec.get("integration_branch") or integration_branch(k)
+        if not _merged_into(rp, name, base_of(db)):
+            return False
+        return _finish_change_merge(db, tid, s, i, k, rec, name, base_of(db), what="recovered: ")
+    st = tstate(s, db, tid)
+    branch = st.get("branch") or branch_name(i)
+    target = ticket_base(db, i, s)
+    if not _merged_into(rp, branch, target):
+        return False
+    dscope = "base"
+    found = change_of(db, tid, s, held=True)
+    if found is not None and target != base_of(db):
+        dscope = f"change:{PurePosixPath(found[0].split(':', 1)[1]).name}"
+    if not _after_merge(
+        db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}",
+        what="recovered: ",
+    ):  # fmt: skip
+        return False
+    remove_worktree(db, tid, branch)
+    return True
+
+
 def _prepare_decision(db: str, tid: str, i: dict, st: dict, dscope: str) -> str | None:
     """Create the ticket's decision record before a merge; the error text, or None."""
     if not st.get("decision"):
@@ -2431,16 +2481,21 @@ def _merge_change(
                 continue
             log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
         return False, why, "moved" if kind == "conflict" else kind
+    _finish_change_merge(db, tid, s, epic_issue, k, rec, name, base)
+    return True, "", ""
+
+
+def _finish_change_merge(
+    db, tid, s, epic_issue, k, rec, name: str, base: str, *, what: str = ""
+) -> bool:
+    """The bookkeeping after a change merge; the integration branch stays until it is done."""
     rec["change_merge"] = "merged"
     decisions.promote_change(s, db, PurePosixPath(k.split(":", 1)[1]).name)
-    r = git("branch", "-D", name, cwd=rp, check=False)
-    if r.returncode:
-        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
     msg = (
         f"change {safe(name, 100)} merged into {safe(base, 100)}: "
         f"{ticket_text(db, tid, epic_issue.get('title'))}"
     )
-    if _after_merge(
+    if not _after_merge(
         db,
         tid,
         epic_issue,
@@ -2451,10 +2506,14 @@ def _merge_change(
         close_reason=f"Change merged into {base}",
         notify=("change-merged", msg),
         before_close=lambda: _test_budget(db, tid, k, rec, s=s),
-        what=f"change {name} ",
+        what=f"{what}change {name} ",
     ):
-        rec["done"] = True
-    return True, "", ""
+        return False
+    rec["done"] = True
+    r = git("branch", "-D", name, cwd=repo_path(db), check=False)
+    if r.returncode:
+        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
+    return True
 
 
 TEST_DEBT_LABEL = "test-debt"
@@ -2638,33 +2697,42 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
     except Exception as e:  # noqa: BLE001
         _budget_failed(tid, e)
     try:
-        open_ = next(
-            (
-                x
-                for x in open_issues(db)
-                if has_label(db, x, TEST_DEBT_LABEL) and x.get("id") not in own
-            ),
+        before = {str(x.get("id")) for x in open_issues(db)}
+
+        def stale() -> str | None:  # an open debt ticket filed before it carried an orch-key
+            return next(
+                (
+                    str(x["id"])
+                    for x in open_issues(db)
+                    if has_label(db, x, TEST_DEBT_LABEL) and x.get("id") not in own
+                ),
+                None,
+            )
+
+        new = ensure_ticket(
+            db,
+            f"test-debt:{db}:{tid}",
+            f"Pay test debt of change {name}",
+            test_debt_text(db, tid, name, res, budget_s, budget_e2e, data),
+            ["openspec-candidate", TEST_DEBT_LABEL],
+            2,
             None,
+            "task",
+            create=bd_create,
+            closed_ok=False,
+            legacy=stale,
         )
-        if open_ is not None:
+        if new not in before:  # an open ticket of this debt is reused, never created twice
+            log(f"{db}: filed {new} (test budget of change {name} exceeded)")
+        else:
             block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
             notes_append(
                 db,
-                open_["id"],
+                new,
                 f"Change {name} (epic {tid}) also exceeded the test budget: {note}\n\n"
                 f"```json\n{block}\n```",
             )
-            log(f"{db}: noted test budget of change {name} on {open_['id']}")
-        else:
-            new = bd_create(
-                db,
-                f"Pay test debt of change {name}",
-                test_debt_text(db, tid, name, res, budget_s, budget_e2e, data),
-                ["openspec-candidate", TEST_DEBT_LABEL],
-                prio=2,
-                itype="task",
-            )
-            log(f"{db}: filed {new} (test budget of change {name} exceeded)")
+            log(f"{db}: noted test budget of change {name} on {new}")
     except Exception as e:  # noqa: BLE001
         _budget_failed(tid, e)
 

@@ -1,1 +1,0 @@
-The three writers of `state.json` (state save, id allocation, remote run count) now share one read and one write under the state lock; loading or saving a corrupt or non-object `state.json` fails with the same `cannot read state.json` error everywhere.

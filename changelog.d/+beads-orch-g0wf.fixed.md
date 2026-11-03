@@ -1,1 +1,0 @@
-Operator changes written while a running job saves its own copy of the state are no longer lost: expedite marks and candidate pins are merged per entry (also when the last mark is removed), a newer manual pause survives a stale quota expiry, and every concurrent change is logged naming the saving job, the entries or fields involved and, as a warning, any change that was lost.

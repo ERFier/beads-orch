@@ -1707,6 +1707,84 @@ def test_interrupted_review_request_with_unparsable_create_output_is_adopted(
     assert {"awaiting-review", "ready-to-merge"} & set(issues[t1]["labels"])
 
 
+@pytest.mark.parametrize("mode", ["base", "integration-member", "change-epic"])
+def test_recovery_closes_a_ticket_whose_branch_was_merged_before_the_crash(workspace, mode):
+    """A branch already merged into its target (base, integration branch, or a change's
+    integration branch into the base) by a killed run closes the ticket at restart: no
+    reopening and no agent run; an unmerged branch is reopened as before."""
+    ws = workspace()
+    repo = "csaf-toolkit"
+    integ = "feature/crash-change"
+    specs = {}
+    tids = {}
+    log(ws, repo, "branch", integ, "develop")
+    for name, merge in (("merged", True), ("unmerged", False)):
+        t = ws.bd(
+            repo, "create", f"Crashed {name}", "-t", "task", "-l", "role:arch",
+            "-d", "TEST: true", "-p", "1",
+        )["id"]  # fmt: skip
+        ws.bd(repo, "update", t, "--status", "in_progress")
+        tids[name] = t
+        if mode == "change-epic":
+            if not merge:
+                continue
+            branch, target = integ, "develop"
+            specs[f"{repo}:openspec/changes/crash-change"] = {
+                "integration": True, "integration_branch": integ, "epic": t,
+                "change_merge": "pending", "tickets": [],
+            }  # fmt: skip
+        else:
+            branch = f"feature/{t}-crashed-{name}"
+            target = integ if mode == "integration-member" else "develop"
+        if mode == "integration-member" and merge:
+            epic = ws.bd(repo, "create", "Epic", "-t", "epic", "-d", "x", "-p", "3")["id"]
+            specs[f"{repo}:openspec/changes/crash-change"] = {
+                "integration": True, "integration_branch": integ, "tickets": [t],
+                "epic": epic, "change_merge": "pending",
+            }  # fmt: skip
+        for args in (
+            ("checkout", "-q", *(() if branch == integ else ("-b",)), branch,
+             *(() if branch == integ else (target,))),
+            ("commit", "-q", "--allow-empty", "-m", f"work {name}"),
+            ("checkout", "-q", target),
+            *((("merge", "-q", "--no-ff", "-m", f"Merge {name}", branch),) if merge else ()),
+            ("checkout", "-q", "develop"),
+        ):  # fmt: skip
+            log(ws, repo, *args)
+    _seed_running_marker(ws, repo, tids["merged"], 999999, runs=True, extra=[tids["unmerged"]])
+    sp = _orch_state_path(ws)
+    state = json.loads(sp.read_text(encoding="utf-8"))
+    state["specs"] = specs
+    sp.write_text(json.dumps(state), encoding="utf-8")
+
+    out = ws.orch("run", "--once")
+
+    issues = ws.issues(repo)
+    assert issues[tids["merged"]]["status"] == "closed", out
+    assert f"{tids['merged']}: recovered: " in out
+    assert f"recovered interrupted run: {tids['merged']}" not in out
+    # the only line about the merged ticket is the recovery; no agent run, no attempt
+    assert [
+        ln for ln in out.splitlines() if tids["merged"] in ln and "(csaf-toolkit)" not in ln
+    ] == [ln for ln in out.splitlines() if f"{tids['merged']}: recovered: " in ln]
+    assert (
+        "attempts"
+        not in json.dumps(
+            json.loads(sp.read_text(encoding="utf-8"))
+            .get("tickets", {})
+            .get(f"{repo}:{tids['merged']}", {})
+        )
+        or json.loads(sp.read_text(encoding="utf-8"))["tickets"][f"{repo}:{tids['merged']}"][
+            "attempts"
+        ]
+        == 0
+    )
+    if mode == "change-epic":
+        assert log(ws, repo, "branch", "--list", integ).strip() == ""
+    else:
+        assert f"recovered interrupted run: {tids['unmerged']}" in out
+
+
 def test_recovery_of_a_kill_with_two_jobs(workspace):
     """Killed with two jobs: both `runs` entries are recovered at the next start."""
     ws = workspace()
@@ -3854,7 +3932,8 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # gate command as metadata `test` and every gate run reads it with one more bd show
     # 44 (was 40): beads-orch-x6g9, every merge now runs in the merge queue job, which reads the
     # ticket once more (`bd show`) before it merges
-    assert names.count("show") <= 44, names.count("show")
+    # 45 (was 44): beads-orch-3cs4.7, cmd_backlog reads the ticket to repair a missing link
+    assert names.count("show") <= 45, names.count("show")
     # 287 (was 283): the one-time migration of ticket records (REQ-414) reads `bd list` once
     # for open and once for hold-labelled closed tickets in each database without the marker
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
@@ -3864,7 +3943,9 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 297 (was 296): beads-orch-3cs4.6, orch ask creates its question through beads.ensure_ticket,
     # whose find_keyed reads `bd list` once per ask (crash-replay idempotency; approved in
     # beads-orch-3cs4.10/.11/.12)
-    assert len(names) <= 297, len(names)
+    # 299 (was 297): beads-orch-3cs4.7, the extra bd show of cmd_backlog and ensure_ticket lookups
+    # 305 (was 299): beads-orch-3cs4.8, the remaining orch-created tickets look up their key first
+    assert len(names) <= 305, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):

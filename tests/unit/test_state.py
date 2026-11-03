@@ -974,6 +974,48 @@ def test_ensure_ticket_reuses_the_ticket_of_a_key_after_lost_state(store):
     assert store.rows[0]["description"].endswith("\n\norch-key: human:r1:0")
 
 
+def test_backlog_and_flaky_tickets_are_found_again_with_and_without_a_marker(store, monkeypatch):
+    from beads_orch import beads, cli
+
+    monkeypatch.setattr(cli, "agent_db", lambda a: "db")
+    monkeypatch.setattr(cli, "bd_create", beads.bd_create)
+    monkeypatch.setattr(cli, "dep_add", beads.dep_add)
+    monkeypatch.setattr(cli, "issue", lambda db, tid: {"id": tid, "dependencies": []})
+    monkeypatch.setattr(beads, "bd", lambda *a, **k: None)
+    args = SimpleNamespace(title="Find", details="more", from_="x-1", type="task")
+    cli.cmd_backlog(args)
+    cli.cmd_backlog(args)
+    assert [r["title"] for r in store.rows] == ["Find"]  # the replay reused the marked ticket
+    store.rows.append(  # a finding of an older orch: title and backlog label, no marker
+        {"id": "old", "title": "Flaky tests in the db gate", "labels": ["backlog"],
+         "description": "x", "status": "open", "parent": None}
+    )  # fmt: skip
+    assert beads.flaky_note("db", "t-1", "pytest", "tail") == "old"
+    store.rows.pop()
+    first = beads.flaky_note("db", "t-1", "pytest", "tail")
+    assert beads.flaky_note("db", "t-2", "pytest", "tail") == first
+    assert len(store.rows) == 2
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_backlog_reuses_a_pre_marker_finding_and_repairs_only_a_missing_link(
+    store, monkeypatch, capsys, linked
+):
+    from beads_orch import cli
+
+    deps = [{"id": "x-1", "dependency_type": "discovered-from"}] if linked else []
+    monkeypatch.setattr(cli, "agent_db", lambda a: "db")
+    monkeypatch.setattr(cli, "dep_add", lambda *a: store.links.append(a) or True)
+    monkeypatch.setattr(cli, "issue", lambda db, tid: {"id": tid, "dependencies": deps})
+    store.rows.append(
+        {"id": "old", "title": "Find", "labels": ["backlog"], "status": "open", "parent": None,
+         "description": "more\n\nFound while working on x-1."}
+    )  # fmt: skip
+    cli.cmd_backlog(SimpleNamespace(title="Find", details="more", from_="x-1", type="task"))
+    assert capsys.readouterr().out.strip() == "old" and store.created == []
+    assert store.links == ([] if linked else [("db", "old", "x-1", "discovered-from")])
+
+
 def test_ensure_ticket_with_closed_ok_false_creates_a_new_ticket_for_a_new_episode(store):
     from beads_orch import beads
 
@@ -1239,3 +1281,130 @@ def test_ask_reuse_replay_after_lost_question_state_reuses_the_ticket(asks, monk
     assert len(asks.store.created) == 1
     assert list(asks.saved) == ["t1"]
     assert "orch-key: question-reuse:db:b-1:e-1" in asks.store.rows[0]["description"]
+
+
+@pytest.fixture
+def keyed(store, monkeypatch):
+    from beads_orch import beads, kinds, pipeline
+
+    monkeypatch.setattr(kinds, "bd_create", beads.bd_create)
+    monkeypatch.setattr(pipeline, "bd_create", beads.bd_create)
+    return store
+
+
+def test_replayed_mirror_and_threat_requests_reuse_their_ticket(keyed, monkeypatch):
+    from beads_orch import kinds
+    from beads_orch.config import C
+
+    monkeypatch.setattr(C, "system", "sys", raising=False)
+    monkeypatch.setattr(kinds, "dep_add", lambda *a: True)
+    monkeypatch.setattr(kinds, "q_save", lambda q: None)
+    monkeypatch.setattr(kinds, "q_format", lambda q: "question text")
+    q = {
+        "id": "a-9",
+        "db": "a",
+        "blocks": "a-1",
+        "question": "Which?",
+        "asked_for": "system",
+        "mirror": None,
+    }
+    blocked = {"id": "a-1", "priority": 2, "dependencies": []}
+    kinds.complete_ask(q, blocked)
+    q["mirror"] = None  # the state save was lost: the replay asks again
+    kinds.complete_ask(q, blocked)
+    assert [r["description"].splitlines()[-1] for r in keyed.rows] == ["orch-key: mirror:a:a-9"]
+
+    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
+    monkeypatch.setattr(kinds, "label_value", lambda i, p: None)
+    monkeypatch.setattr(kinds, "_threat_change", lambda *a: None)
+    keyed.rows.clear()
+    res = {"new_threats": ["spoofing of X", "tampering of Y", "spoofing of X"]}
+    for _ in range(2):
+        kinds._file_new_threats("a", "a-5", "a-1", {"priority": 2}, res)
+    keys = [r["description"].splitlines()[-1] for r in keyed.rows]
+    assert len(keys) == 2 and len(set(keys)) == 2  # one ticket per distinct threat text
+    assert all(k.startswith("orch-key: threat:a:a-5:") for k in keys)
+
+
+def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkeypatch):
+    from beads_orch import pipeline
+
+    ranking = {"batches": [{"name": "b-1", "candidates": []}], "where": {}}
+    monkeypatch.setattr(pipeline.candidates, "entry", lambda s: ranking)
+    monkeypatch.setattr(
+        pipeline, "_proposal_target", lambda ctx, b: ("openspec", "openspec/changes/b-1", "true")
+    )
+    monkeypatch.setattr(pipeline, "metadata_support", lambda db: False)
+    monkeypatch.setattr(pipeline, "write_gate_command", lambda *a: None)
+    monkeypatch.setattr(pipeline, "dep_add", lambda *a, **k: True)
+    monkeypatch.setattr(pipeline, "_carry_expedite", lambda *a: None)
+    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+
+    def entry():
+        return {
+            "batch": "b-1",
+            "run": "r1",
+            "proposal": None,
+            "ticket": None,
+            "change_ticket": None,
+            "steps": ["propose"],
+            "index": 0,
+        }
+
+    def ctx(e):
+        return pipeline.StepContext(
+            db="sys",
+            step="propose",
+            arg="",
+            index=0,
+            entry=e,
+            data={},
+            cfg={"propose_role": "proposer"},
+            s={},
+            now=None,
+        )
+
+    assert pipeline._create_proposal(ctx(entry()), "b-1") is None
+    assert pipeline._create_proposal(ctx(entry()), "b-1") is None  # state lost: replay
+    keys = [r["description"].splitlines()[-1] for r in keyed.rows]
+    assert keys == ["orch-key: change:r1:b-1", "orch-key: propose:r1:0:b-1"]
+
+
+def _unkeyed_creations(source: str, fname: str) -> list[str]:
+    """Direct `bd_create` calls (except `cli.py:cmd_plan`) and `create_child` without key=."""
+    import ast
+
+    found: list[str] = []
+
+    def scan(node, fn):
+        for child in ast.iter_child_nodes(node):
+            cur = child.name if isinstance(child, ast.FunctionDef) else fn
+            if isinstance(child, ast.Call):
+                f = child.func
+                name = f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
+                # `orch plan` files the ticket a person asked for
+                if name == "bd_create" and (fname, fn) != ("cli.py", "cmd_plan"):
+                    found.append(f"{fname}:{child.lineno} bd_create in {fn}")
+                if name == "create_child" and not any(k.arg == "key" for k in child.keywords):
+                    found.append(f"{fname}:{child.lineno} create_child without key")
+            scan(child, cur)
+
+    scan(ast.parse(source), None)
+    return found
+
+
+def test_every_orch_created_ticket_goes_through_a_key():
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
+    unkeyed: list[str] = []
+    for path in sorted(src.glob("*.py")):
+        if path.name != "beads.py":
+            unkeyed += _unkeyed_creations(path.read_text(encoding="utf-8"), path.name)
+    assert unkeyed == []
+
+    # a callback handed to ensure_ticket is no exception: its direct bd_create is rejected
+    bad = (
+        "def create(*a):\n    return bd_create(*a)\nensure_ticket(db, k, t, d, [], create=create)\n"
+    )
+    assert _unkeyed_creations(bad, "x.py") == ["x.py:2 bd_create in create"]

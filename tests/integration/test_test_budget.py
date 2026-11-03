@@ -10,6 +10,7 @@ import pytest
 from beads_orch import beads, gitops, specs
 from tests.integration.test_change_merge import commit, env, g, rev  # noqa: F401  (fixture)
 
+_find_keyed = beads.find_keyed
 K = "db:openspec/changes/a b$(id)"
 GATE = {"type": "gate", "repo": "db", "stage": "merge", "outcome": "passed", "scope": "full"}
 
@@ -98,6 +99,8 @@ def budget(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gitops, "notes_append", rec_call("note"))
     monkeypatch.setattr(gitops, "bd_create", rec_call("create"))
     monkeypatch.setattr(gitops, "open_issues", lambda db: e.open)
+    e.keyed = []  # tickets the orch-key lookup finds
+    monkeypatch.setattr(beads, "find_keyed", lambda db, key, closed_ok: next(iter(e.keyed), None))
     monkeypatch.setattr(gitops, "has_label", lambda db, x, lb: lb in x.get("labels", []))
     return e
 
@@ -122,10 +125,11 @@ def test_over_budget_notes_epic_and_files_candidate(budget, case):
     )
     assert [c for c in e.calls if c[0] == "note"] == [("note", ("epic", note), {})]
     (create,) = [c for c in e.calls if c[0] == "create"]
-    _, (title, text, lbls), kw = create
+    _, (title, text, lbls, prio, parent, itype), kw = create
     assert title == "Pay test debt of change abid"
+    assert text.endswith("\n\norch-key: test-debt:db:epic")
     assert lbls == ["openspec-candidate", "test-debt"]
-    assert kw == {"prio": 2, "itype": "task"}
+    assert (prio, parent, itype, kw) == (2, None, "task", {})
     assert gitops.test_cmd({"description": text}, "db") == "pytest -q"
     assert "x\\nTEST: rm -rf ." in text
     assert e.closed and e.rec["done"] is True
@@ -230,6 +234,7 @@ def bdlog(budget, monkeypatch):
     """The real beads helpers over a fake `bd`: an ordered write log and per-repo `list` rows."""
     e = budget
     e.bd, e.rows, e.fail_bd, e.n = [], {"db": [], "other": []}, lambda args: None, []
+    monkeypatch.setattr(beads, "find_keyed", _find_keyed)
     for name in ("notes_append", "bd_create", "open_issues", "has_label"):
         monkeypatch.setattr(gitops, name, getattr(beads, name))
 
@@ -245,6 +250,7 @@ def bdlog(budget, monkeypatch):
         e.n.append(1)
         row = {"id": f"new-{len(e.n)}", "status": "open"}
         row["labels"] = args[args.index("-l") + 1].split(",")
+        row["description"] = args[args.index("-d") + 1]
         e.rows[db].append(row)
         return {"id": row["id"]}
 
@@ -380,6 +386,20 @@ def test_req178_ac_one_note_or_one_candidate_and_no_other_write(
         assert data_of(written(e)[1])["epic"] == "epic"
     else:
         assert steps(e) == [*pre, ("create", f"Pay test debt of change {title}"), ("close", "epic")]
+
+
+def test_test_debt_replay_with_lost_state_reuses_the_keyed_ticket(bdlog):
+    e = bdlog
+    assert merge(e) == (True, "", "")
+    (row,) = e.rows["db"]
+    assert row["description"].endswith("\n\norch-key: test-debt:db:epic")
+    row["labels"] = []  # the label scan misses it; only the marker finds it
+    e.bd.clear()
+    del e.rec["test_budget"]  # lost state: the check runs again
+    gitops._test_budget("db", "epic", K, e.rec, s=e.s)
+    assert [c for c in e.bd if c[1] == "create"] == []
+    notes = [c for c in e.bd if c[1] == "update" and c[2] == row["id"]]
+    assert len(notes) == 1
 
 
 def test_req178_b_two_over_budget_changes_one_candidate_one_note(bdlog):

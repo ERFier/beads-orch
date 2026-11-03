@@ -1,1 +1,1 @@
-Orch-created tickets are found again by an `orch-key` marker after a crash, so a restart no longer leaves a duplicate.
+Every ticket orch creates (hold, human, follow-up, review, conflict-resolution, question, backlog and debt tickets) now carries an `orch-key:` marker and is looked up before it is created, so a crash between creating the ticket and saving state no longer leaves a duplicate.

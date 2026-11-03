@@ -2199,6 +2199,10 @@ When a change adds an opt-in `orch.toml` setting without which an orch function 
 
 Migration: none.
 
+### Creating a ticket from a plugin or kind
+
+Create tickets that orch makes on its own through `beads.ensure_ticket(db, key, title, desc, lbls, ..., closed_ok=...)` (or `create_child(..., key=...)`), not `bd_create`, so a retry after a crash reuses the ticket. Give the key one logical operation (a test fails on `bd_create` or an unkeyed `create_child` in orch's own modules), add whatever tells episodes apart (a run id, an index, a round, `key_part(text)` for free text), and pass `closed_ok=False` when a later episode with the same key must get a new ticket. The marker is the last description line, `orch-key: <key>`. See "Creating tickets once" in the architecture page.
+
 ## 4. Changing orch itself — with orch
 
 beads-orch is developed with its own workflow. Add it to your workspace like any project repo; run `orch init --workspace` in the system repo and the generated skeleton's `orch.toml` contains a commented `[repos.beads-orch]` block. For a single-repo setup, run `orch init` inside the beads-orch checkout to get a single-repo config. Then:
