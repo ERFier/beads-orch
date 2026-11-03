@@ -1,1 +1,0 @@
-`orch skills` now skips unsafe, non-regular or oversized skill overrides with a message, replaces a symlinked `SKILL.md` on `--force` without touching its target, and still lists the bundled skills when `orch.toml` has a syntax error.

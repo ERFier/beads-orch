@@ -6,6 +6,34 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.49.0] - 2026-11-03
+
+### Added
+
+- A release pipeline per repo (`[repos.<db>.release]`) releases what is on the base branch when `orch release start`, the step `trigger-release` or a merged ticket flagged with `orch release after` requests it; its holds no longer hold the change pipeline.
+- `orch spec-context` prints the agent context for OpenSpec (`openspec/config.yaml`, with `--write`) and Spec Kit; `orch skills install` installs bundled skills for onboarding and operating orch; `orch init --detect --json` prints the project inventory.
+
+### Changed
+
+- Internal: one parser for stored timestamps; stored formats unchanged.
+- Internal: one terminal sanitiser for agent text; output unchanged.
+- Internal: shared step-kind lookup and config-file locator.
+- State, progress, pool, result and wrapper files are written with fsync before the atomic replace.
+- The `release` step in `[repos.<db>.pipeline] steps` is deprecated: it still works and logs a warning; move it to `[repos.<db>.release]`.
+- `orch spec-constitution` is deprecated in favour of `orch spec-context --format speckit` and will be removed in the next release.
+
+### Fixed
+
+- A merge gate that fails at pytest collection (xdist "Different tests were collected", a pytest collection error, a crashed worker, or a JUnit report whose only failures are worker ids or "collection failure") is no longer rerun without `-n`, so it can no longer pass as flaky; the send-back reason names the collection problem.
+- A release now checks that the release branch is contained in the change's commit before its gate runs, so a base that moved on after the change merge holds at once with `merge <release_branch> into <base> first`, instead of after a long release gate.
+- A ticket flagged `release_after_merge` that is reopened and merged again no longer requests a second release once its first request was taken.
+- Crash recovery closes an interrupted ticket whose branch was already merged into its target instead of starting a new agent run on it.
+- Every ticket orch creates (hold, human, follow-up, review, conflict-resolution, question, backlog and debt tickets) now carries an `orch-key:` marker and is looked up before it is created, so a crash between creating the ticket and saving state no longer leaves a duplicate.
+- Tab after `orch candidates accept` now offers the row numbers of the current ranking and `all`, each with its row's action; numbers already typed are left out.
+- The spec-context doctor check no longer passes a base branch that starts with `-` to git as an option; it skips such a repo.
+- `orch skills` now skips unsafe, non-regular or oversized skill overrides with a message, replaces a symlinked `SKILL.md` on `--force` without touching its target, and still lists the bundled skills when `orch.toml` has a syntax error.
+
+
 ## [0.48.0] - 2026-11-03
 
 ### Added
