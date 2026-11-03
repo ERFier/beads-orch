@@ -1014,14 +1014,14 @@ def _run_agent(
             if kind == "unfinished"
             else REPAIR_MSG.format(error=run["result_error"], path=result_path(cwd))
         ).replace("$ORCH", C.orch_cmd)
+        sent = message
         try:
             if strategy.sessions:
                 cmd2 = strategy.command(t["cmd"], message, session, True)
             else:
                 session = str(uuid.uuid4())
-                cmd2 = strategy.command(
-                    t["cmd"], prompt + "\n\n## Previous run\n\n" + message, session, False
-                )
+                sent = prompt + "\n\n## Previous run\n\n" + message
+                cmd2 = strategy.command(t["cmd"], sent, session, False)
         except Exception as e:  # noqa: BLE001 - a plugin strategy must not stop the loop
             log(f"{tid}: strategy {strategy.name} failed: {type(e).__name__}")
             cmd2 = None
@@ -1036,7 +1036,7 @@ def _run_agent(
             jsession = session if strategy.sessions else None
             _journal_run(
                 db, tid, tool, strategy, role, attempt, jsession, cwd, run, kind, True,
-                step, prompt if cmd2 is None or not strategy.sessions else message,
+                step, sent,
             )  # fmt: skip
     meta = {
         "kind": kind,
