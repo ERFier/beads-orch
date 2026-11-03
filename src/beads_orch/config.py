@@ -582,6 +582,7 @@ class Config:
         self.plugins = data.get("plugins", {})
         self.system = self.workspace["system_repo"]
         self.pipelines = _check_pipelines(self.repos, self.roles)
+        self.releases = _check_releases(self.repos, self.pipelines)
         _check_candidates(
             data.get("candidates"), self.roles, self.repos, self.system, self.pipelines
         )
@@ -964,6 +965,137 @@ def _check_placeholders(where: str, key: str, template: str, allowed: tuple[str,
             raise ConfigError(f"{where} {key}: unknown placeholder {{{name}}}; allowed: {names}")
 
 
+def _check_commands_human(where: str, table: dict, allowed: tuple[str, ...]) -> tuple[dict, dict]:
+    """Check the `commands` and `human` sub-tables shared by pipeline and release tables."""
+    cmds = table.get("commands", {})
+    if not isinstance(cmds, dict):
+        raise ConfigError(f"{where} commands must be a table, got {cmds!r}")
+    for name, v in cmds.items():
+        if not PIPELINE_NAME_RE.fullmatch(name):
+            raise ConfigError(f"{where} commands: bad name {name!r}")
+        if not isinstance(v, str) or not v:
+            raise ConfigError(f"{where} commands.{name} must be a non-empty string, got {v!r}")
+        _check_placeholders(where, f"commands.{name}", v, allowed)
+    human = table.get("human", {})
+    if not isinstance(human, dict):
+        raise ConfigError(f"{where} human must be a table, got {human!r}")
+    for name, v in human.items():
+        if not PIPELINE_NAME_RE.fullmatch(name):
+            raise ConfigError(f"{where} human: bad name {name!r}")
+        if not isinstance(v, str):
+            raise ConfigError(f"{where} human.{name} must be a string, got {v!r}")
+    return cmds, human
+
+
+def _check_step_order(
+    where: str, commands_table: str, steps: list[str], cmds: dict, refused: tuple[str, ...] = ()
+) -> None:
+    """The step-name and order checks shared by pipeline and release tables (ADR-0103)."""
+    seen: list[str] = []
+    for step in steps:
+        if not STEP_NAME_RE.fullmatch(step):
+            raise ConfigError(f"{where} steps: bad step name {step!r}")
+        if step in refused:
+            raise ConfigError(f"{where} steps: `{step}` is not allowed in the release pipeline")
+        if step in seen:
+            raise ConfigError(f"{where} steps: step {step!r} appears twice")
+        if step.startswith("command:") and step[8:] not in cmds:
+            raise ConfigError(
+                f"{where} steps: step {step!r} has no command; add {step[8:]} = "
+                f'"..." to {commands_table}'
+            )
+        if step in ("approve-proposal", "plan") and "propose" not in seen:
+            raise ConfigError(f"{where} steps: step {step!r} needs a propose step before it")
+        if step == "follow-up" and "release" in steps and "release" not in seen:
+            raise ConfigError(f"{where} steps: step {step!r} needs a release step before it")
+        if step == "command:install" and (
+            len(seen) + 1 >= len(steps) or steps[len(seen) + 1] != "restart-self"
+        ):
+            raise ConfigError(
+                f"{where} steps: step 'command:install' must be directly followed by 'restart-self'"
+            )
+        seen.append(step)
+
+
+RELEASE_REFUSED_STEPS = (
+    "close-candidates",
+    "propose",
+    "approve-proposal",
+    "plan",
+    "trigger-release",
+)
+RELEASE_KEYS = ("commands", "human", "release_branch", "steps", "timeout_s", "version_command")
+RELEASE_PLACEHOLDERS = ("version", "tag", "repo")
+_DEPRECATION_WARNED: set[str] = set()
+
+
+def deprecated_release_text(db: str) -> str:
+    return (
+        f"[repos.{db}.pipeline] steps: release steps in the change pipeline are deprecated; "
+        f"move them to [repos.{db}.release] and use trigger-release (ADR-0103)"
+    )
+
+
+def _check_releases(repos: dict, pipelines: dict[str, dict]) -> dict[str, dict]:
+    """Validate `[repos.<db>.release]` (ADR-0103 Decisions 2 and 7) and the cross-table rules."""
+    out: dict[str, dict] = {}
+    for db, repo in repos.items():
+        if isinstance(repo, dict) and "release" in repo:
+            out[db] = _check_release_table(db, repo)
+    for db, pipe in pipelines.items():
+        steps = pipe["steps"]
+        if "release" in steps and db in out:
+            raise ConfigError(
+                "orch.toml: release belongs in only one of "
+                f"[repos.{db}.pipeline] and [repos.{db}.release]"
+            )
+        if "trigger-release" in steps and db not in out:
+            raise ConfigError(
+                f"orch.toml: [repos.{db}.pipeline] steps: step 'trigger-release' needs "
+                f"a [repos.{db}.release] table (ADR-0103)"
+            )
+        if "release" in steps and db not in _DEPRECATION_WARNED:
+            _DEPRECATION_WARNED.add(db)
+            log(deprecated_release_text(db))
+    return out
+
+
+def _check_release_table(db: str, repo: dict) -> dict:
+    where = f"orch.toml: [repos.{db}.release]"
+    table = repo["release"]
+    if not isinstance(table, dict):
+        raise ConfigError(f"{where} must be a table, got {table!r}")
+    for k in table:
+        if k not in RELEASE_KEYS:
+            raise ConfigError(f"{where} unknown key {k!r}; known: {', '.join(RELEASE_KEYS)}")
+    steps = table.get("steps")
+    if not isinstance(steps, list) or not steps or not all(isinstance(x, str) for x in steps):
+        raise ConfigError(f"{where} steps must be a non-empty list of step names, got {steps!r}")
+    if "release" not in steps:
+        raise ConfigError(f"{where} steps: the release pipeline needs a `release` step")
+    cmds, human = _check_commands_human(where, table, RELEASE_PLACEHOLDERS)
+    _check_step_order(where, f"[repos.{db}.release.commands]", steps, cmds, RELEASE_REFUSED_STEPS)
+    rb = table.get("release_branch", PIPELINE_DEFAULTS["release_branch"])
+    if "release_branch" in table and (not isinstance(rb, str) or not BRANCH_RE.fullmatch(rb)):
+        raise ConfigError(f"{where} release_branch must be a branch name, got {rb!r}")
+    if rb == repo.get("base_branch", "main"):
+        raise ConfigError(f"{where} release_branch {rb!r} must differ from base_branch")
+    if "version_command" in table:
+        v = table["version_command"]
+        if not isinstance(v, str) or not v:
+            raise ConfigError(f"{where} version_command must be a non-empty string, got {v!r}")
+        _check_placeholders(where, "version_command", v, ("repo",))
+    if "timeout_s" in table and not _is_int(table["timeout_s"], 1):
+        raise ConfigError(f"{where} timeout_s must be an integer >= 1, got {table['timeout_s']!r}")
+    return {
+        **table,
+        "steps": list(steps),
+        "commands": dict(cmds),
+        "human": dict(human),
+        "release_branch": rb,
+    }
+
+
 def _check_pipelines(repos: dict, roles: dict) -> dict[str, dict]:
     """Validate `[repos.<db>.pipeline]` strictly (ADR-0026 Decision 4); defaults filled in."""
     out: dict[str, dict] = {}
@@ -996,45 +1128,8 @@ def _check_pipeline_table(db: str, repo: dict, roles: dict) -> dict:
     steps = table.get("steps")
     if not isinstance(steps, list) or not steps or not all(isinstance(x, str) for x in steps):
         raise ConfigError(f"{where} steps must be a non-empty list of step names, got {steps!r}")
-    cmds = table.get("commands", {})
-    if not isinstance(cmds, dict):
-        raise ConfigError(f"{where} commands must be a table, got {cmds!r}")
-    for name, v in cmds.items():
-        if not PIPELINE_NAME_RE.fullmatch(name):
-            raise ConfigError(f"{where} commands: bad name {name!r}")
-        if not isinstance(v, str) or not v:
-            raise ConfigError(f"{where} commands.{name} must be a non-empty string, got {v!r}")
-        _check_placeholders(where, f"commands.{name}", v, PIPELINE_PLACEHOLDERS["commands"])
-    human = table.get("human", {})
-    if not isinstance(human, dict):
-        raise ConfigError(f"{where} human must be a table, got {human!r}")
-    for name, v in human.items():
-        if not PIPELINE_NAME_RE.fullmatch(name):
-            raise ConfigError(f"{where} human: bad name {name!r}")
-        if not isinstance(v, str):
-            raise ConfigError(f"{where} human.{name} must be a string, got {v!r}")
-    seen: list[str] = []
-    for step in steps:
-        if not STEP_NAME_RE.fullmatch(step):
-            raise ConfigError(f"{where} steps: bad step name {step!r}")
-        if step in seen:
-            raise ConfigError(f"{where} steps: step {step!r} appears twice")
-        if step.startswith("command:") and step[8:] not in cmds:
-            raise ConfigError(
-                f"{where} steps: step {step!r} has no command; add {step[8:]} = "
-                f'"..." to [repos.{db}.pipeline.commands]'
-            )
-        if step in ("approve-proposal", "plan") and "propose" not in seen:
-            raise ConfigError(f"{where} steps: step {step!r} needs a propose step before it")
-        if step == "follow-up" and "release" in steps and "release" not in seen:
-            raise ConfigError(f"{where} steps: step {step!r} needs a release step before it")
-        if step == "command:install" and (
-            len(seen) + 1 >= len(steps) or steps[len(seen) + 1] != "restart-self"
-        ):
-            raise ConfigError(
-                f"{where} steps: step 'command:install' must be directly followed by 'restart-self'"
-            )
-        seen.append(step)
+    cmds, human = _check_commands_human(where, table, PIPELINE_PLACEHOLDERS["commands"])
+    _check_step_order(where, f"[repos.{db}.pipeline.commands]", steps, cmds)
     rb = table.get("release_branch", PIPELINE_DEFAULTS["release_branch"])
     if "release_branch" in table and (not isinstance(rb, str) or not BRANCH_RE.fullmatch(rb)):
         raise ConfigError(f"{where} release_branch must be a branch name, got {rb!r}")
