@@ -10,10 +10,19 @@ def _text(name: str) -> str:
 
 
 def test_req478_human_only_decisions():
-    t = _text("orch-operate").lower()
+    raw = _text("orch-operate")
+    # the answer rule: only from ticket, ADRs, decision records
+    rule = next(p for p in raw.split("\n\n") if p.lower().startswith("you may answer"))
+    assert re.search(r"\bonly\b", rule.lower())
+    for source in ("ticket", "adrs", "decision records"):
+        assert source in rule.lower()
+    # the human-only rule: the paragraph naming the human and the list after it
+    m = re.search(r"Send these to the human[^\n]*\n\n((?:- [^\n]*\n?)+)", raw)
+    assert m, "human-only list missing"
+    human = m.group(1).lower()
     for word in ("risk acceptance", "push", "tag", "publish", "product", "priority"):
-        assert word in t
-    assert "orch --config <copy> doctor" in _text("orch-operate")
+        assert word in human
+    assert "orch --config <copy> doctor" in raw
 
 
 def test_req478_candidate_labels():
