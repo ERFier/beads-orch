@@ -2570,6 +2570,8 @@ def _follow_up_dir(db: str, commit: str, name: str) -> str | None:
 def _update_unreleased(s, db: str, fn: Callable[[list[dict]], list[dict]]) -> None:
     """Replace the change entry's `unreleased` by `fn(records)`; the only field it touches."""
     e = entry(s, db)
+    if not e["unreleased"]:
+        return  # nothing recorded: do not create a change entry
     e["unreleased"] = fn(e["unreleased"])
     _put(s, db, e)
 
@@ -2605,7 +2607,7 @@ def _follow_up_version(ctx: StepContext, tag: str) -> Outcome | None:
     entry's records, through `_update_unreleased`.
     """
     e, db = ctx.entry, ctx.db
-    own = ctx.kind is CHANGE
+    own = getattr(ctx, "kind", CHANGE) is CHANGE
     records = list(e["unreleased"] if own else entry(ctx.s, db)["unreleased"])
     done: list[dict] = []
     for rec in records:
@@ -2651,7 +2653,7 @@ def _follow_up(ctx: StepContext) -> Outcome:
         failed = _follow_up_version(ctx, tag)
         if failed is not None:
             return failed
-    if name is None or ctx.kind is RELEASE:
+    if name is None or getattr(ctx, "kind", CHANGE) is RELEASE:
         return _follow_up_done(db, "follow-up skipped: no change in this run")
     batch = _bug_batch(e)
     if batch:
