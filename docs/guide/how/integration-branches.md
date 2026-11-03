@@ -8,7 +8,7 @@ With integration branches, the tickets of one change are merged into one change 
 
 ## When it acts
 
-When a repo sets `integration_branches = true`. Each unit merges into the change branch with its own gate; the final merge into the base runs the repo's full gate, with `integration_test_command` if set.
+When a repo sets `integration_branches = true`. Each unit merges into the change branch with its own gate, which uses `integration_test_command` when set; the final merge into the base branch runs the full gate (`test_command`, with its usual fallback).
 
 ## What you see
 
@@ -17,7 +17,7 @@ When a repo sets `integration_branches = true`. Each unit merges into the change
 
 ## What you can decide
 
-- `integration_branches` turns it on; `integration_test_command` sets the gate of the change branch.
+- `integration_branches` turns it on; `integration_test_command` sets the gate of merges into the change branch.
 - `integration_conflict_role` turns on conflict resolution by an agent; unset, a conflict waits for you.
 - Keys: [Configuration](../../reference/configuration.md).
 
