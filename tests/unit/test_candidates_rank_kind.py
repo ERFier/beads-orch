@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -35,19 +36,25 @@ def test_req293_ranking_run_drops_spent_pins(monkeypatch):
     monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "tool")
     monkeypatch.setattr(kinds, "set_status", lambda *a: None)
     monkeypatch.setattr(kinds, "claimed", lambda *a: True)
-    monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext("snap"))
+    monkeypatch.setattr(
+        kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext(Path("/nowhere/snap"))
+    )
     monkeypatch.setattr(kinds, "all_dbs", lambda: ["sys"])
     monkeypatch.setattr(kinds, "render", lambda *a, **k: "prompt")
-    monkeypatch.setattr(kinds, "result_path", lambda snap: "/nowhere/result.json")
+    monkeypatch.setattr(kinds, "result_path", lambda snap: Path("/nowhere/result.json"))
     monkeypatch.setattr(kinds, "note_run", lambda st, meta: None)
     monkeypatch.setattr(kinds, "log", seen.logs.append)
     monkeypatch.setattr(kinds, "save_state", lambda s: seen.saved.append(copy.deepcopy(s)))
     monkeypatch.setattr(kinds.candidates, "iso", lambda now: "t")
+    monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
     monkeypatch.setattr(
         kinds.candidates,
-        "build_input",
-        lambda s, now, covered=(): RankInput({}, spent=(("x-3", "closed"),)),
+        "build_final_input",
+        lambda *a, **k: RankInput({"candidates": [{}]}, spent=(("x-3", "closed"),)),
     )
+    monkeypatch.setattr(kinds.candidates, "build_bug_input", lambda *a, **k: RankInput({}))
+    monkeypatch.setattr(kinds.candidates, "write_details", lambda *a: [])
+    monkeypatch.setattr(kinds.candidates, "clear_details", lambda *a: None)
 
     class Stop(Exception):
         pass

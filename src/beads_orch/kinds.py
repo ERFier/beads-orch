@@ -11,7 +11,7 @@ import subprocess
 import time
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from . import approval, candidates, confkeys, decisions, shared, specs
 from . import config as _config
@@ -1277,6 +1277,58 @@ def _merged_candidates(s) -> set[tuple[str, str]]:
     return out
 
 
+class _RankEnd(Exception):
+    """A rank step ended the ticket (failure, pause); process_rank returns."""
+
+
+def _rank_prompt(db, tid, rc, snap, step, inp, trim, fields) -> str:
+    """The rendered prompt of one rank step, its input trimmed to what the template leaves."""
+    name = "ranker-bugs.md" if step == "bugs" else "ranker.md"
+    limit = candidates.RANK_STEP_MAX
+    template = len(render(rc, db, snap=snap, RANK_INPUT="", **fields).encode("utf-8"))
+    if limit - template < candidates.RANK_INPUT_MIN:  # a huge custom template: no agent starts
+        _rank_fail(
+            db,
+            tid,
+            f"rank {step} prompt is {template} bytes before any input, over the limit "
+            f"{limit}: shorten prompts/{name}",
+        )
+        raise _RankEnd
+    trim(inp, limit, template)
+    prompt = render(rc, db, snap=snap, RANK_INPUT=candidates.input_text(inp), **fields)
+    size = len(prompt.encode("utf-8"))
+    if size > limit:
+        _rank_fail(
+            db,
+            tid,
+            f"rank {step} prompt is {size} bytes after trimming, over the limit "
+            f"{limit}: shorten prompts/{name}",
+        )
+        raise _RankEnd
+    return prompt
+
+
+def _rank_run(db, tid, tool, role, rc, s, st, snap, root, step, prompt, details, attempt):
+    """Run one rank step with its detail files; the result file and files go afterwards."""
+    try:
+        candidates.write_details(root, details)
+        ok, res, meta = run_agent(
+            db, tool, prompt, snap, tid, role=role, attempt=attempt, s=s, step=step
+        )
+    finally:
+        result_path(snap).unlink(missing_ok=True)
+        candidates.clear_details(root)
+    note_run(st, meta)
+    if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+        raise _RankEnd
+    if meta["kind"] in ("env", "tool"):
+        st["history"].append(f"Env/tool failure ({meta['tool']}): rank")
+        _rank_fail(db, tid, f"environment/tool failure in {meta['tool']}")
+        raise _RankEnd
+    ok = bool(ok) and isinstance(res, dict) and res.get("status") == "done"
+    return ok, res, meta
+
+
 @kind("rank")
 def process_rank(db, i, role, rc, s):
     """Run the candidate ranker and store its ranking (ADR-0025 Decision 4, steps 1-10 and 12)."""
@@ -1302,47 +1354,82 @@ def process_rank(db, i, role, rc, s):
             "since": candidates.iso(now),
             "trigger": "adopted",
         }
+    covered = _merged_candidates(s)
     try:
-        inp = candidates.build_input(s, now, _merged_candidates(s))
+        rows = candidates.gather_rows()
+        pre = candidates.build_final_input(s, now, covered, {}, rows=rows)
+        bug_inp = candidates.build_bug_input(
+            s, [(str(d["db"]), str(d["id"])) for d in pre.details], rows=rows, covered=covered
+        )
     except candidates.CandidatesError as e:
         return _rank_fail(db, tid, f"rank input unavailable: {e}")
-    spent_lines = candidates.drop_pins(s, inp.spent)
+    spent_lines = candidates.drop_pins(s, pre.spent)
     for line in spent_lines:
         log(line)
     if spent_lines:
         save_state(s)
-    with snapshot_lease(all_dbs()) as snap:
-        fields = {"TICKET": tid, "DB": db, "RESULT_PATH": str(result_path(snap))}
-        # the whole rendered prompt is one argv element: fit the input to what the template leaves
-        template = len(render(rc, db, snap=snap, RANK_INPUT="", **fields).encode("utf-8"))
-        candidates.trim_input(inp, candidates.RANK_PROMPT_MAX - template)
-        prompt = render(rc, db, snap=snap, RANK_INPUT=candidates.input_text(inp), **fields)
-        size = len(prompt.encode("utf-8"))
-        if size > candidates.RANK_PROMPT_MAX:  # a huge custom template: never start the agent
-            return _rank_fail(
-                db,
-                tid,
-                f"rank prompt is {size} bytes after trimming, over the limit "
-                f"{candidates.RANK_PROMPT_MAX}: shorten the ranker prompt (prompts/ranker.md)",
-            )
-        ok, res, meta = run_agent(
-            db, tool, prompt, snap, tid, role=role, attempt=st.get("attempts", 0) + 1, s=s
-        )
-    note_run(st, meta)
-    if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+    attempt = st.get("attempts", 0) + 1
+    bug_part = final_part = None
+    final_error = None
+    try:
+        with snapshot_lease(all_dbs()) as snap:
+            root = Path(snap).resolve()
+            fields = {
+                "TICKET": tid,
+                "DB": db,
+                "RESULT_PATH": str(result_path(snap)),
+                "RANK_DETAILS": str(root / candidates.RANK_DIR),
+            }
+
+            def step_run(step, prompt, details):
+                return _rank_run(
+                    db, tid, tool, role, rc, s, st, snap, root, step, prompt, details, attempt
+                )
+
+            if bug_inp.doc.get("bugs"):
+                rc_bugs = {**rc, "prompt": "ranker-bugs.md"}
+                prompt = _rank_prompt(
+                    db, tid, rc_bugs, snap, "bugs", bug_inp, candidates.trim_bugs, fields
+                )
+                digest = candidates.bug_step_digest(candidates.input_text(bug_inp))
+                bug_part = candidates.stored_bug_step(s, digest, bug_inp)
+                if bug_part is not None:
+                    log("candidates: bug step unchanged, reused")
+                else:
+                    ok, res, meta = step_run("bugs", prompt, pre.details)
+                    if ok:
+                        bug_part, msgs = candidates.validate_bugs(res, bug_inp)
+                    else:
+                        bug_part, msgs = None, [f"bug step failed: {meta['kind']}"]
+                    for m in msgs:
+                        log(f"{tid}: ranking {m}")
+                    if bug_part is not None:
+                        candidates.keep_bug_step(s, digest, tid, now, bug_part)
+                        save_state(s)
+            if pre.doc.get("candidates"):
+                folds: dict[str, list[str]] = {}
+                for f in bug_part.fold if bug_part is not None else []:
+                    folds.setdefault(f["candidate"], []).append(f["bug"])
+                final_inp = candidates.build_final_input(s, now, covered, folds, rows=rows)
+                prompt = _rank_prompt(
+                    db, tid, rc, snap, "final", final_inp, candidates.trim_final, fields
+                )
+                ok, res, meta = step_run("final", prompt, final_inp.details)
+                if ok:
+                    final_part, msgs = candidates.validate_final(res, final_inp)
+                    for m in msgs:
+                        log(f"{tid}: ranking {m}")
+                else:
+                    final_error = f"rank failed: {meta.get('result_error') or meta['kind']}"
+    except _RankEnd:
         return
-    if meta["kind"] in ("env", "tool"):
-        st["history"].append(f"Env/tool failure ({meta['tool']}): rank")
-        return _rank_fail(db, tid, f"environment/tool failure in {meta['tool']}")
-    if not ok or not isinstance(res, dict) or res.get("status") != "done":
-        return _rank_fail(db, tid, f"rank failed: {meta.get('result_error') or meta['kind']}")
-    ranking, msgs = candidates.validate(res, inp)
+    ranking, msgs = candidates.combine(bug_part, final_part)
     for m in msgs:
         log(f"{tid}: ranking {m}")
     if ranking is None:
         st["history"].append("Rank failed: no valid batch")
-        return _rank_fail(db, tid, "rank failed: no valid batch")
-    for line in candidates.store(s, db, tid, ranking, now, candidates.bug_origins(inp)):
+        return _rank_fail(db, tid, final_error or "rank failed: no valid batch")
+    for line in candidates.store(s, db, tid, ranking, now, candidates.bug_origins(bug_inp)):
         log(line)
     save_state(s)
     if C.candidates["autonomy"] >= 2:
