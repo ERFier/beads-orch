@@ -2280,29 +2280,42 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     return True, "", ""
 
 
-def finish_merged(db: str, tid: str, s: dict) -> bool:
-    """Crash recovery: close a ticket whose branch `merge_into` already merged into its target.
-
-    The branch counts as merged when its tip is a parent (other than the first) of a merge
-    commit on the target above the tip; a branch nothing was merged from is never closed.
-    Runs the post-merge bookkeeping of `_after_merge`; False when nothing was merged or the
-    close failed, so the caller reopens the ticket as before.
-    """
-    i = issue(db, tid)
-    if not i or i.get("status") == "closed":
-        return False
-    st = tstate(s, db, tid)
-    branch = st.get("branch") or branch_name(i)
-    target = ticket_base(db, i, s)
-    rp = ref_dir(db)
-    tip = _head(rp, f"refs/heads/{branch}")
+def _merged_into(rp, branch: str, target: str) -> bool:
+    """True when `merge_into` merged `branch`: its tip is a non-first parent of a merge commit
+    on `target` above the tip. A branch nothing was merged from never counts."""
+    tip = _head(str(rp), f"refs/heads/{branch}")
     if not tip:
         return False
     r = git(
         "rev-list", "--merges", "--parents", "--ancestry-path", f"{tip}..refs/heads/{target}",
         cwd=rp, check=False,
     )  # fmt: skip
-    if r.returncode != 0 or not any(tip in line.split()[2:] for line in r.stdout.splitlines()):
+    return r.returncode == 0 and any(tip in ln.split()[2:] for ln in r.stdout.splitlines())
+
+
+def finish_merged(db: str, tid: str, s: dict) -> bool:
+    """Crash recovery: close a ticket whose branch `merge_into` already merged into its target.
+
+    The source and target are those of `do_merge`: a pending change epic merges its integration
+    branch into the base, any other ticket its branch into `ticket_base`. Runs the post-merge
+    bookkeeping; False when nothing was merged or the close failed, so the caller reopens the
+    ticket as before.
+    """
+    i = issue(db, tid)
+    if not i or i.get("status") == "closed":
+        return False
+    rp = ref_dir(db)
+    ce = change_epic(db, tid, s)
+    if ce is not None:
+        k, rec = ce
+        name = rec.get("integration_branch") or integration_branch(k)
+        if not _merged_into(rp, name, base_of(db)):
+            return False
+        return _finish_change_merge(db, tid, s, i, k, rec, name, base_of(db), what="recovered: ")
+    st = tstate(s, db, tid)
+    branch = st.get("branch") or branch_name(i)
+    target = ticket_base(db, i, s)
+    if not _merged_into(rp, branch, target):
         return False
     dscope = "base"
     found = change_of(db, tid, s, held=True)
@@ -2468,16 +2481,21 @@ def _merge_change(
                 continue
             log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
         return False, why, "moved" if kind == "conflict" else kind
+    _finish_change_merge(db, tid, s, epic_issue, k, rec, name, base)
+    return True, "", ""
+
+
+def _finish_change_merge(
+    db, tid, s, epic_issue, k, rec, name: str, base: str, *, what: str = ""
+) -> bool:
+    """The bookkeeping after a change merge; the integration branch stays until it is done."""
     rec["change_merge"] = "merged"
     decisions.promote_change(s, db, PurePosixPath(k.split(":", 1)[1]).name)
-    r = git("branch", "-D", name, cwd=rp, check=False)
-    if r.returncode:
-        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
     msg = (
         f"change {safe(name, 100)} merged into {safe(base, 100)}: "
         f"{ticket_text(db, tid, epic_issue.get('title'))}"
     )
-    if _after_merge(
+    if not _after_merge(
         db,
         tid,
         epic_issue,
@@ -2488,10 +2506,14 @@ def _merge_change(
         close_reason=f"Change merged into {base}",
         notify=("change-merged", msg),
         before_close=lambda: _test_budget(db, tid, k, rec, s=s),
-        what=f"change {name} ",
+        what=f"{what}change {name} ",
     ):
-        rec["done"] = True
-    return True, "", ""
+        return False
+    rec["done"] = True
+    r = git("branch", "-D", name, cwd=repo_path(db), check=False)
+    if r.returncode:
+        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
+    return True
 
 
 TEST_DEBT_LABEL = "test-debt"

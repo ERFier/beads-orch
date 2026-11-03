@@ -1707,36 +1707,82 @@ def test_interrupted_review_request_with_unparsable_create_output_is_adopted(
     assert {"awaiting-review", "ready-to-merge"} & set(issues[t1]["labels"])
 
 
-def test_recovery_closes_a_ticket_whose_branch_was_merged_before_the_crash(workspace):
-    """A branch already merged into its base by a killed run closes the ticket at restart: no
-    reopening and no new agent run; an unmerged branch is reopened as before."""
+@pytest.mark.parametrize("mode", ["base", "integration-member", "change-epic"])
+def test_recovery_closes_a_ticket_whose_branch_was_merged_before_the_crash(workspace, mode):
+    """A branch already merged into its target (base, integration branch, or a change's
+    integration branch into the base) by a killed run closes the ticket at restart: no
+    reopening and no agent run; an unmerged branch is reopened as before."""
     ws = workspace()
     repo = "csaf-toolkit"
+    integ = "feature/crash-change"
+    specs = {}
     tids = {}
+    log(ws, repo, "branch", integ, "develop")
     for name, merge in (("merged", True), ("unmerged", False)):
         t = ws.bd(
-            repo, "create", f"Crashed {name}", "-t", "task", "-l", "branch:feature",
+            repo, "create", f"Crashed {name}", "-t", "task", "-l", "role:arch",
             "-d", "TEST: true", "-p", "1",
         )["id"]  # fmt: skip
         ws.bd(repo, "update", t, "--status", "in_progress")
-        branch = f"feature/{t}-crashed-{name}"
+        tids[name] = t
+        if mode == "change-epic":
+            if not merge:
+                continue
+            branch, target = integ, "develop"
+            specs[f"{repo}:openspec/changes/crash-change"] = {
+                "integration": True, "integration_branch": integ, "epic": t,
+                "change_merge": "pending", "tickets": [],
+            }  # fmt: skip
+        else:
+            branch = f"feature/{t}-crashed-{name}"
+            target = integ if mode == "integration-member" else "develop"
+        if mode == "integration-member" and merge:
+            epic = ws.bd(repo, "create", "Epic", "-t", "epic", "-d", "x", "-p", "3")["id"]
+            specs[f"{repo}:openspec/changes/crash-change"] = {
+                "integration": True, "integration_branch": integ, "tickets": [t],
+                "epic": epic, "change_merge": "pending",
+            }  # fmt: skip
         for args in (
-            ("checkout", "-q", "-b", branch, "develop"),
+            ("checkout", "-q", *(() if branch == integ else ("-b",)), branch,
+             *(() if branch == integ else (target,))),
             ("commit", "-q", "--allow-empty", "-m", f"work {name}"),
-            ("checkout", "-q", "develop"),
+            ("checkout", "-q", target),
             *((("merge", "-q", "--no-ff", "-m", f"Merge {name}", branch),) if merge else ()),
+            ("checkout", "-q", "develop"),
         ):  # fmt: skip
             log(ws, repo, *args)
-        tids[name] = t
     _seed_running_marker(ws, repo, tids["merged"], 999999, runs=True, extra=[tids["unmerged"]])
+    sp = _orch_state_path(ws)
+    state = json.loads(sp.read_text(encoding="utf-8"))
+    state["specs"] = specs
+    sp.write_text(json.dumps(state), encoding="utf-8")
 
     out = ws.orch("run", "--once")
 
     issues = ws.issues(repo)
     assert issues[tids["merged"]]["status"] == "closed", out
-    assert f"{tids['merged']}: recovered: merged into" in out
+    assert f"{tids['merged']}: recovered: " in out
     assert f"recovered interrupted run: {tids['merged']}" not in out
-    assert f"recovered interrupted run: {tids['unmerged']}" in out
+    # the only line about the merged ticket is the recovery; no agent run, no attempt
+    assert [
+        ln for ln in out.splitlines() if tids["merged"] in ln and "(csaf-toolkit)" not in ln
+    ] == [ln for ln in out.splitlines() if f"{tids['merged']}: recovered: " in ln]
+    assert (
+        "attempts"
+        not in json.dumps(
+            json.loads(sp.read_text(encoding="utf-8"))
+            .get("tickets", {})
+            .get(f"{repo}:{tids['merged']}", {})
+        )
+        or json.loads(sp.read_text(encoding="utf-8"))["tickets"][f"{repo}:{tids['merged']}"][
+            "attempts"
+        ]
+        == 0
+    )
+    if mode == "change-epic":
+        assert log(ws, repo, "branch", "--list", integ).strip() == ""
+    else:
+        assert f"recovered interrupted run: {tids['unmerged']}" in out
 
 
 def test_recovery_of_a_kill_with_two_jobs(workspace):
