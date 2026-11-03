@@ -41,7 +41,15 @@ from .config import (
     tool_strategy,
     tool_tier,
 )
-from .hooks import BUILTIN_STEP_KINDS, REVIEW_PROVIDERS, STRATEGIES, features, has_key
+from .hooks import (
+    BUILTIN_STEP_KINDS,
+    REVIEW_PROVIDERS,
+    STRATEGIES,
+    Feature,
+    features,
+    has_key,
+    register_feature,
+)
 from .util import child_env, direct_url_editable, git, own_group, program_path, sh, temp_usage
 
 STATUSES = ("ok", "warn", "fail")
@@ -1834,3 +1842,17 @@ _BUILTINS: tuple[Check, ...] = (
 
 for _c in _BUILTINS:
     register(_c)
+
+
+register_feature(
+    Feature(
+        "doctor",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/doctor.md, docs/reference/cli.md",
+        summary="orch doctor checks this host, the configuration and the tools",
+        default_on=True,
+        commands=("doctor",),
+    ),
+    module=__name__,
+)
