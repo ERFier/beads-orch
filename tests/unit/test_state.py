@@ -1375,20 +1375,34 @@ def test_every_orch_created_ticket_goes_through_a_key():
     from pathlib import Path
 
     src = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
-    # `orch plan` files the ticket a person asked for; a `create` callable (in `_test_budget`) is only
-    # passed to ensure_ticket(create=...), which adds the key itself
-    allowed = {("cli.py", "cmd_plan"), ("gitops.py", "_test_budget"), ("gitops.py", "create")}
-    unkeyed = []
+    unkeyed: list[str] = []
+
+    def scan(node, fn, fname, keyed_callbacks):
+        for child in ast.iter_child_nodes(node):
+            cur = child.name if isinstance(child, ast.FunctionDef) else fn
+            if isinstance(child, ast.Call):
+                f = child.func
+                name = f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
+                # `orch plan` files the ticket a person asked for
+                ok = (fname, fn) == ("cli.py", "cmd_plan") or fn in keyed_callbacks
+                if name == "bd_create" and not ok:
+                    unkeyed.append(f"{fname}:{child.lineno} bd_create in {fn}")
+                if name == "create_child" and not any(k.arg == "key" for k in child.keywords):
+                    unkeyed.append(f"{fname}:{child.lineno} create_child without key")
+            scan(child, cur, fname, keyed_callbacks)
+
     for path in sorted(src.glob("*.py")):
         if path.name == "beads.py":
             continue
         tree = ast.parse(path.read_text(encoding="utf-8"))
-        for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
-            for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
-                f = call.func
-                name = f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
-                if name == "bd_create" and (path.name, fn.name) not in allowed:
-                    unkeyed.append(f"{path.name}:{call.lineno} bd_create in {fn.name}")
-                if name == "create_child" and not any(k.arg == "key" for k in call.keywords):
-                    unkeyed.append(f"{path.name}:{call.lineno} create_child without key")
+        # names passed as `create=<name>` to ensure_ticket: ensure_ticket adds the key itself
+        keyed = {
+            k.value.id
+            for c in ast.walk(tree)
+            if isinstance(c, ast.Call)
+            and getattr(c.func, "id", getattr(c.func, "attr", None)) == "ensure_ticket"
+            for k in c.keywords
+            if k.arg == "create" and isinstance(k.value, ast.Name)
+        }
+        scan(tree, None, path.name, keyed)
     assert unkeyed == []

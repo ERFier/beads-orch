@@ -840,7 +840,7 @@ def _plan_mitigations(db, i, res):
     )
     pid = ensure_ticket(
         db,
-        f"mitigations:{tid}:{key_part(lines)}",
+        f"mitigations:{tid}",
         f"Plan security measures from {tid}",
         "Turn these security requirements/measures into tickets "
         f"(security-sensitive, with their IDs):\n\n{lines}",
