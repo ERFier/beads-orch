@@ -2670,14 +2670,15 @@ def bug_step_digest(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def stored_bug_step(s: dict, digest: str, inp: RankInput) -> BugPart | None:
-    """The stored bug step result when its digest is `digest`, revalidated against `inp`."""
+def stored_bug_step(s: dict, digest: str, inp: RankInput) -> tuple[BugPart | None, list[str]]:
+    """The stored bug step result when its digest is `digest`, revalidated against `inp`.
+
+    Returns the part (None when nothing is stored or valid) and the validation messages."""
     e = s.get("candidates")
     stored = e.get("bug_step") if isinstance(e, dict) else None
     if not isinstance(stored, dict) or stored.get("digest") != digest:
-        return None
-    part, _ = validate_bugs(stored.get("result"), inp)
-    return part
+        return None, []
+    return validate_bugs(stored.get("result"), inp)
 
 
 def keep_bug_step(s: dict, digest: str, tid: str, now: datetime, part: BugPart) -> None:

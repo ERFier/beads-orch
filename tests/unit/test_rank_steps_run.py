@@ -219,3 +219,30 @@ def test_req544_both_steps_leave_nothing_behind(run):
     assert [c.details for c in run.calls] == [True, True]
     assert not (run.snap / ".orch-rank").exists()
     assert not (run.snap / ".orch-result.json").exists()
+
+
+def test_req544_unwritable_detail_files_start_no_agent(run, monkeypatch):
+    _rows(run, row(1), bug(7))
+
+    def broken(root, details):
+        raise PermissionError("read-only slot")
+
+    monkeypatch.setattr(kinds.candidates, "write_details", broken)
+    run.go()
+    assert run.calls == []
+    assert run.fails == ["rank input unavailable: detail files"]
+
+
+def test_req544_undeletable_rank_folder_ends_the_ticket_without_a_next_step(run, monkeypatch):
+    _rows(run, row(1), bug(7))
+    real = candidates.clear_details
+
+    def clear(root):
+        if run.calls:  # the cleanup after the agent ran, not the one before it
+            raise PermissionError("locked")
+        real(root)
+
+    monkeypatch.setattr(kinds.candidates, "clear_details", clear)
+    run.go()
+    assert run.steps == ["bugs"]
+    assert run.fails == ["rank input unavailable: detail files"]

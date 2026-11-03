@@ -1310,14 +1310,25 @@ def _rank_prompt(db, tid, rc, snap, step, inp, trim, fields) -> str:
 
 def _rank_run(db, tid, tool, role, rc, s, st, snap, root, step, prompt, details, attempt):
     """Run one rank step with its detail files; the result file and files go afterwards."""
+    unavailable = False
     try:
-        candidates.write_details(root, details)
-        ok, res, meta = run_agent(
-            db, tool, prompt, snap, tid, role=role, attempt=attempt, s=s, step=step
-        )
+        try:
+            candidates.write_details(root, details)
+        except OSError:
+            unavailable = True
+        else:
+            ok, res, meta = run_agent(
+                db, tool, prompt, snap, tid, role=role, attempt=attempt, s=s, step=step
+            )
     finally:
-        result_path(snap).unlink(missing_ok=True)
-        candidates.clear_details(root)
+        try:
+            result_path(snap).unlink(missing_ok=True)
+            candidates.clear_details(root)
+        except OSError:
+            unavailable = True
+    if unavailable:  # REQ-137 (g): no agent without clean detail files, none after a bad step
+        _rank_fail(db, tid, "rank input unavailable: detail files")
+        raise _RankEnd
     note_run(st, meta)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         raise _RankEnd
@@ -1392,9 +1403,11 @@ def process_rank(db, i, role, rc, s):
                     db, tid, rc_bugs, snap, "bugs", bug_inp, candidates.trim_bugs, fields
                 )
                 digest = candidates.bug_step_digest(candidates.input_text(bug_inp))
-                bug_part = candidates.stored_bug_step(s, digest, bug_inp)
+                bug_part, msgs = candidates.stored_bug_step(s, digest, bug_inp)
                 if bug_part is not None:
                     log("candidates: bug step unchanged, reused")
+                    for m in msgs:
+                        log(f"{tid}: ranking {m}")
                 else:
                     ok, res, meta = step_run("bugs", prompt, pre.details)
                     if ok:
