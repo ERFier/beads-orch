@@ -59,16 +59,18 @@ def _is_change_set(node: ast.expr) -> bool:
 
 @pytest.mark.req("REQ-157")
 def test_req157_f_bd_create_only_takes_the_three_label_sets_and_no_parent():
-    calls = [n for n in ast.walk(_tree()) if isinstance(n, ast.Call) and _name(n) == "bd_create"]
+    names = {"bd_create": 0, "ensure_ticket": 1}  # ensure_ticket takes the key first
+    calls = [n for n in ast.walk(_tree()) if isinstance(n, ast.Call) and _name(n) in names]
     assert calls, "no bd_create call found"
     for call in calls:
-        lbls = _arg(call, 3, "lbls")
+        shift = names[_name(call) or ""]
+        lbls = _arg(call, 3 + shift, "lbls")
         assert lbls is not None
         if isinstance(lbls, ast.List) and all(isinstance(x, ast.Constant) for x in lbls.elts):
             assert [x.value for x in lbls.elts] in (HOLD, HUMAN), ast.unparse(call)
         else:
             assert _is_proposal_set(lbls) or _is_change_set(lbls), ast.unparse(call)
-        parent = _arg(call, 5, "parent")
+        parent = _arg(call, 5 + shift, "parent")
         assert isinstance(parent, ast.Constant) and parent.value is None, ast.unparse(call)
 
 
