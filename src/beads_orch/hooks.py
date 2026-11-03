@@ -10,7 +10,7 @@ import importlib
 import importlib.util
 import re
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -38,6 +38,19 @@ BUILTIN_STEP_KINDS = frozenset(
         "human:",
     }
 )
+
+
+def step_kind_key(step: str, kinds: Collection[str]) -> str | None:
+    """The key of `kinds` that serves `step`: the step itself or its `name:` prefix."""
+    if step in kinds:
+        return step
+    if ":" in step:
+        prefix = step.split(":", 1)[0] + ":"
+        if prefix in kinds:
+            return prefix
+    return None
+
+
 GATE_BACKENDS: dict[str, type] = {}
 BUILTIN_GATE_BACKENDS = frozenset({"shell"})
 GATE_BACKEND_RE = re.compile(r"[a-z][a-z0-9-]{0,39}")

@@ -10,6 +10,7 @@ import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 
+from . import util
 from .config import C
 from .util import log, utc_z
 
@@ -85,8 +86,7 @@ def instance_id() -> str:
         _cache[key] = found
         return found
     new = "orch-" + secrets.token_hex(6)
-    tmp.write_text(new + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    util.atomic_write(path, new + "\n")
     log(f"{path}: not an instance id, replaced by {new}")
     _cache[key] = new
     return new

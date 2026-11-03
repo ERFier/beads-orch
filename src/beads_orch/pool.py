@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-import tempfile
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
@@ -616,16 +615,7 @@ class Admission:
             except (OSError, UnicodeError):
                 pass
             path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(
-                mode="w", encoding="utf-8", dir=path.parent, delete=False
-            ) as f:
-                temp = Path(f.name)
-                try:
-                    f.write(text)
-                    f.close()
-                    os.replace(temp, path)
-                finally:
-                    temp.unlink(missing_ok=True)
+            util.atomic_write(path, text)
 
 
 def read_waiting(path: Path) -> list[dict]:

@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
 
+from . import util
 from .beads import bd, bd_close, bd_create, issue, label_add, label_rm, label_value
 from .config import C, is_system_level, key, repo_path, root_of
 from .flow import one_line
@@ -299,9 +300,7 @@ def _read_state_doc(who: str) -> dict:
 
 def _write_state_doc(doc: dict) -> None:
     """The one writer of state.json: temp file, then atomic replace."""
-    tmp = C.state_file.with_name("state.json.tmp")
-    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, C.state_file)
+    util.atomic_write(C.state_file, json.dumps(doc, indent=2, ensure_ascii=False))
 
 
 def _rewrite_state(fn: Callable[[dict], dict], who: str) -> None:
