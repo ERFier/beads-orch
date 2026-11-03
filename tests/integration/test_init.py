@@ -552,3 +552,73 @@ def test_req480_incomplete_options(tmp_path, monkeypatch, opts):
         cmd_init(types.SimpleNamespace(workspace=False, force=False, **opts))
     assert e.value.code == 2
     assert not (tmp_path / "orch.toml").exists()
+
+
+def _detect(monkeypatch, capsys):
+    import json
+
+    cmd_init(types.SimpleNamespace(workspace=False, force=False, detect=True, json=True))
+    return json.loads(capsys.readouterr().out)
+
+
+def test_req480_only_git_is_started(tmp_path, monkeypatch, capsys):
+    import os
+    import stat
+
+    _git_main(tmp_path)
+    marker = tmp_path / "marker"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    for prog in ("claude", "codex"):
+        fake = bin_dir / prog
+        fake.write_text(f"#!/bin/sh\ntouch {marker}\n", encoding="utf-8")
+        fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    started: list[str] = []
+    real_popen = subprocess.Popen
+
+    def recording(args, *a, **k):
+        started.append(args[0] if not isinstance(args, str) else args)
+        return real_popen(args, *a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", recording)
+    monkeypatch.chdir(tmp_path)
+    inv = _detect(monkeypatch, capsys)
+    assert started
+    assert {os.path.basename(p) for p in started} == {"git"}
+    assert not marker.exists()
+    assert inv["agent_programs"] == {"claude": True, "codex": True}
+
+
+def test_req480_non_git_directory(tmp_path, monkeypatch, capsys):
+    work = tmp_path / "plain"
+    work.mkdir()
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    monkeypatch.chdir(work)
+    inv = _detect(monkeypatch, capsys)
+    assert inv["base_branch"]["detected"] is False
+
+
+def test_req480_existing_orch_toml_untouched(tmp_path, monkeypatch, capsys):
+    _git_main(tmp_path)
+    (tmp_path / "orch.toml").write_text("# mine\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    inv = _detect(monkeypatch, capsys)
+    assert inv["base_branch"]["detected"] is True
+    assert (tmp_path / "orch.toml").read_text(encoding="utf-8") == "# mine\n"
+
+
+def test_req480_hostile_layout_does_not_hang(tmp_path, monkeypatch, capsys):
+    import os
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    cwd = tmp_path / "proj"
+    (cwd / "docs").mkdir(parents=True)
+    _git_main(cwd)
+    (cwd / "docs" / "adr").symlink_to(outside, target_is_directory=True)
+    os.mkfifo(cwd / "DECISIONS.md")
+    (cwd / "ünï").mkdir()
+    monkeypatch.chdir(cwd)
+    inv = _detect(monkeypatch, capsys)
+    assert inv["decision_sources"] == ["docs/adr", "DECISIONS.md"]
