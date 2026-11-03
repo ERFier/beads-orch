@@ -77,7 +77,7 @@ from .gatebackends import (
 from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
-from .state import OID_RE, IdNumber, q_all, save_state, tstate
+from .state import OID_RE, IdNumber, flagged, q_all, save_state, tstate, write_release_trigger
 from .util import bug_batch_of, git, log, make_run_temp, remove_run_temp, run_temp, sh, utc_z
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
@@ -2340,6 +2340,11 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}"
     )
     remove_worktree(db, tid, branch)
+    if flagged(i):
+        if found is None and target == base_of(db):
+            write_release_trigger(s, db, str(tid), None)
+        elif found is not None and target != base_of(db):
+            write_release_trigger(s, db, str(tid), k)
     return True, "", ""
 
 
