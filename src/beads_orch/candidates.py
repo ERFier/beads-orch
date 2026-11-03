@@ -21,7 +21,9 @@ from .beads import (
     bd_close,
     bd_create,
     dep_add,
+    ensure_ticket,
     issue,
+    key_part,
     label_add,
     label_rm,
     labels,
@@ -930,18 +932,42 @@ def _set_priority(db: str, tid: str, prio: int) -> None:
     set_priority(db, tid, prio)
 
 
-def _create_candidate(db: str, title: str, desc: str, prio: int, itype: str) -> str:
+def _create_candidate(
+    db: str, title: str, desc: str, prio: int, itype: str, key: str | None = None
+) -> str:
     """The only create of a candidate: labelled openspec-candidate only, no parent."""
     if not title or len(title) > PART_TITLE_MAX or not title.isprintable() or title[0] == "-":
         raise ValueError(f"not a candidate title: {title!r}")
-    return bd_create(db, title, desc, [LABEL], prio, None, itype)
+    return ensure_ticket(
+        db,
+        key or f"candidate:{key_part(title + chr(0) + desc)}",
+        title,
+        desc,
+        [LABEL],
+        prio,
+        None,
+        itype,
+        create=bd_create,
+        closed_ok=False,
+    )
 
 
 def _create_bug_batch_epic(db: str, name: str, prio: int) -> str:
     """The only create of a bug-batch epic: type epic, no labels, no parent (ADR-0097 D7)."""
     if not _BATCH_NAME.fullmatch(name):
         raise ValueError(f"not a batch name: {name!r}")
-    return bd_create(db, f"Bug batch {name}", "", [], prio, None, "epic")
+    return ensure_ticket(
+        db,
+        f"bug-batch:{db}:{name}",
+        f"Bug batch {name}",
+        "",
+        [],
+        prio,
+        None,
+        "epic",
+        create=bd_create,
+        closed_ok=False,
+    )
 
 
 def _set_parent(db: str, tid: str, epic: str) -> None:
@@ -979,8 +1005,9 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
     c["v"] = 1
     c["requested_at"] = iso(now)
     cfg = C.candidates
-    tid = bd_create(
+    tid = ensure_ticket(
         C.system,
+        "rank-candidates",
         "Rank the open OpenSpec candidates",
         "orch ranks the open candidates (label openspec-candidate) of this workspace "
         "and stores the result; see `orch candidates`.\n\nTrigger: " + one_line(trigger, 300),
@@ -988,6 +1015,8 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
         0,
         None,
         "chore",
+        create=bd_create,
+        closed_ok=False,
     )
     c["open"] = {"db": C.system, "id": tid, "since": iso(now), "trigger": trigger}
     return True, C.system, tid
@@ -1916,7 +1945,9 @@ def _apply_split(p: dict, where: dict[str, str], tid: str) -> None:
     for title in p["parts"] or []:
         new = _reusable(db, title, marker)
         if new is None:
-            new = _create_candidate(db, title, desc, prio, itype)
+            new = _create_candidate(
+                db, title, desc, prio, itype, f"split:{db}:{tid}:{o}:{key_part(title)}"
+            )
             if not id_ok(new):
                 raise ValueError("created id is not usable")
             if _text(oi, "notes"):

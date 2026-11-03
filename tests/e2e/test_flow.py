@@ -3866,7 +3866,8 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # whose find_keyed reads `bd list` once per ask (crash-replay idempotency; approved in
     # beads-orch-3cs4.10/.11/.12)
     # 299 (was 297): beads-orch-3cs4.7, the extra bd show of cmd_backlog and ensure_ticket lookups
-    assert len(names) <= 299, len(names)
+    # 305 (was 299): beads-orch-3cs4.8, the remaining orch-created tickets look up their key first
+    assert len(names) <= 305, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):

@@ -40,7 +40,9 @@ def test_req357_record_fields(ws, monkeypatch):
         "decision",
     ]
     assert not any(label.startswith("role:") for label in row["labels"])
-    assert row["description"] == f"{' '.join(text.split())}\n\nSource: ticket x-1, ADR ADR-0074"
+    body, marker = row["description"].rsplit("\n\n", 1)
+    assert body == f"{' '.join(text.split())}\n\nSource: ticket x-1, ADR ADR-0074"
+    assert marker.startswith("orch-key: decision:")
     assert len(row["title"]) <= 80 and text.startswith(row["title"])
     assert sha == decisions.digest(row["title"], row["description"])
 

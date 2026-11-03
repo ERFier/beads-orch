@@ -188,5 +188,5 @@ def test_req357_record_of_architect_ticket(workspace):
     row = row[0] if isinstance(row, list) else row
     assert row["issue_type"] == "decision" and not row.get("parent")
     assert sorted(row["labels"]) == ["area:import", "change:x", "decision"]
-    assert row["description"].endswith("Source: ticket app-7, ADR ADR-0012")
+    assert "\n\nSource: ticket app-7, ADR ADR-0012\n\norch-key: decision:" in row["description"]
     assert st["decision"]["sha"] == decisions.digest(row["title"], row["description"])

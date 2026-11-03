@@ -2638,21 +2638,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
     except Exception as e:  # noqa: BLE001
         _budget_failed(tid, e)
     try:
-        made: list[str] = []
-
-        def create(db_, title_, desc_, _lbls, prio_, parent_, itype_) -> str:
-            made.append(
-                bd_create(
-                    db_,
-                    title_,
-                    desc_,
-                    ["openspec-candidate", TEST_DEBT_LABEL],
-                    prio_,
-                    parent_,
-                    itype_,
-                )
-            )
-            return made[0]
+        before = {str(x.get("id")) for x in open_issues(db)}
 
         def stale() -> str | None:  # an open debt ticket filed before it carried an orch-key
             return next(
@@ -2673,11 +2659,11 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
             2,
             None,
             "task",
-            create=create,
+            create=bd_create,
             closed_ok=False,
             legacy=stale,
         )
-        if made:
+        if new not in before:  # an open ticket of this debt is reused, never created twice
             log(f"{db}: filed {new} (test budget of change {name} exceeded)")
         else:
             block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
