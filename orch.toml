@@ -319,11 +319,10 @@ kind = "openspec-archive"
 # ticket, and the next release versions it.
 # 2026-11-03: v0.48.0 (pool-admission + bug-batches) released (finished by hand); the
 # three release steps removed again.
-# 2026-11-03 ~14:40 UTC (user): release with the change merge of release-pipeline (epic yz6g,
-# queued run). Uses the old "release" step on purpose: the running orch is 0.48.0, which has
-# no [repos.<db>.release] yet. Remove the three steps after that release (move to
-# [repos.beads-orch.release] then).
-steps = ["close-candidates", "release", "command:install", "restart-self", "follow-up", "propose", "plan"]
+# 2026-11-03 ~14:40 UTC (user): released v0.49.0 with the change merge of release-pipeline
+# through the old "release" step (orch was 0.48.0); the three steps removed again after it.
+# Since 0.49.0 a release belongs in [repos.beads-orch.release] (ADR-0103).
+steps = ["close-candidates", "follow-up", "propose", "plan"]
 # parallel-changes follow-up (beads-orch-zfrj): propose the next change while one is in flight,
 # two planned changes in flight since 2026-10-30 (user decision, without the one-day measurement first).
 # 2 -> 3 on 2026-11-02 ~09:05 UTC (user decision): the expedited change bug-batches (qgqn, 8k9x)
