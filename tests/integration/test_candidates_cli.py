@@ -800,3 +800,21 @@ def test_req502_json_lists_bug_batches_triage_overlaps_and_accept_takes_tr_key(w
     code, out, _ = _run(ws, "candidates", "accept", str(n))
     assert _table(out) == [f"{n}: skipped"] and code == 1
     assert _writes(ws) == before
+
+
+def test_display_records_a_close_row_whose_candidates_are_closed_as_done(ws):
+    ws.bd(SYS, "create", "gone", "-t", "task", "-l", "openspec-candidate")
+    ws.bd(SYS, "create", "kept", "-t", "task", "-l", "openspec-candidate")
+    gone, kept = sorted(ws.issues(SYS))
+    ws.bd(SYS, "close", gone)
+    r = _ranking()
+    r["batches"] = []
+    r["housekeeping"] = [
+        {"type": "close", "ids": [gone], "target": kept, "parts": None, "reason": "dup"}
+    ]
+    r["where"] = {gone: SYS, kept: SYS}
+    _put(ws, r)
+    code, out, _ = _run(ws, "candidates", "--json")
+    assert code == 0 and _cand(ws)["applied"] == ["hk:0"]
+    rows = json.loads(out)["rows"]
+    assert [x["applied"] for x in rows if x["key"] == "hk:0"] == [True]
