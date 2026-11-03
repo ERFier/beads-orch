@@ -172,3 +172,76 @@ def test_follow_up_of_a_bug_batch_has_nothing_to_do(monkeypatch):
     )
     assert pipeline._follow_up(ctx).state == "done"
     assert logs == ["follow-up: nothing to do for bug batch gate-bugs"]
+
+
+C1, C2 = "a" * 40, "b" * 40
+
+
+@pytest.mark.req("REQ-513")
+@pytest.mark.parametrize(
+    ("commit", "contained", "versioned", "kept"),
+    [(C1, True, True, False), (C2, False, False, True), (None, False, True, False)],
+    ids=["contained", "not-contained", "no-commit"],
+)
+def test_req513_follow_up_versions_only_contained_records(
+    monkeypatch, commit, contained, versioned, kept
+):
+    from datetime import datetime
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(pipeline, "log", lambda m: None)
+    monkeypatch.setattr(pipeline, "_is_ancestor", lambda db, old, new: contained)
+    monkeypatch.setattr(pipeline, "ref_dir", lambda db: ".")
+    monkeypatch.setattr(pipeline, "git", lambda *a, **k: SimpleNamespace(returncode=0))
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"status": "open"})
+    titled = []
+    monkeypatch.setattr(pipeline, "title_set", lambda db, tid, title, note: titled.append(title))
+    e = pipeline.entry({}, "db")
+    rec = {"ticket": "t-1", "name": "chg", "run": "0123456789ab"}
+    if commit:
+        rec["commit"] = commit
+    e["unreleased"] = [rec]
+    e["run"] = "r1"
+    ctx = pipeline.StepContext(
+        db="db",
+        step="follow-up",
+        arg="",
+        index=0,
+        entry=e,
+        data={},
+        cfg={},
+        s={},
+        now=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+    assert pipeline._follow_up_version(ctx, "v1.0.0") is None
+    assert titled == (["Workflow follow-up of chg (v1.0.0)"] if versioned else [])
+    assert e["unreleased"] == ([rec] if kept else [])
+
+
+@pytest.mark.req("REQ-520")
+def test_req520_lowest_containing_tag(monkeypatch):
+    from types import SimpleNamespace
+
+    calls = []
+
+    def fake_git(*args, **kw):
+        calls.append(args)
+        return SimpleNamespace(stdout="v0.50.0\nv0.49.0\nv1.0.0-rc1\nvx\nv0.9.10\n")
+
+    monkeypatch.setattr(pipeline, "git", fake_git)
+    monkeypatch.setattr(pipeline, "ref_dir", lambda db: ".")
+    assert pipeline._lowest_containing_tag("db", C1) == "v0.9.10"
+    assert calls == [("tag", "--contains", C1, "--list", "v*")]
+    monkeypatch.setattr(pipeline, "git", lambda *a, **k: SimpleNamespace(stdout="\n"))
+    assert pipeline._lowest_containing_tag("db", C1) is None
+
+
+@pytest.mark.req("REQ-520")
+def test_req520_lowest_of_two_tags(monkeypatch):
+    from types import SimpleNamespace
+
+    monkeypatch.setattr(pipeline, "ref_dir", lambda db: ".")
+    monkeypatch.setattr(
+        pipeline, "git", lambda *a, **k: SimpleNamespace(stdout="v0.50.0\nv0.49.0\n")
+    )
+    assert pipeline._lowest_containing_tag("db", C1) == "v0.49.0"
