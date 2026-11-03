@@ -10,7 +10,7 @@ A candidate is a Beads ticket for an idea that is not yet an OpenSpec change. It
 ## The label rule
 
 - Use only `openspec-candidate` for candidates.
-- Keep the label `backlog` for `orch backlog`: it files out-of-scope findings found during a run, linked with `discovered-from`. Never add it to a candidate and never use it to park an idea.
+- Keep the label `backlog` for `orch backlog --from <ticket> --title <title>`: it files out-of-scope findings found during a run, linked with `discovered-from`. Never add it to a candidate and never use it to park an idea.
 
 ## Steps
 

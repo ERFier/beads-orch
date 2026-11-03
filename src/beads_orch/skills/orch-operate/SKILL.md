@@ -34,7 +34,7 @@ If unsure, leave the question open and tell the human. Never push, tag or publis
 - `orch pipeline` shows each repo's change pipeline and any held step. A failing step holds it with a `needs-human` ticket: fix the cause, then `orch pipeline resume`.
 - `orch pipeline pause` stops before the next step; `orch pipeline skip <step>` passes the current step without running it. Skipping a step the human configured is their decision: ask first.
 - `orch pause <provider>` and `orch unpause` control provider and dispatch pauses.
-- `orch expedite <ticket>` runs a ticket tree first; `orch unexpedite` removes the mark.
+- `orch expedite <ticket>` runs a ticket tree first; `orch unexpedite <ticket>` removes the mark.
 
 ## After a release
 

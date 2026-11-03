@@ -21,7 +21,7 @@ orch sets `needs-human` with the cause in the log and the notification. Read the
 
 ## Flaky tests
 
-Replay the gate twice. If it passes once and fails once, file the test with `orch backlog --from <ticket>` and name the test; do not skip or delete it. `orch metrics --tests` shows the slowest tests.
+Replay the gate twice. If it passes once and fails once, file the test with `orch backlog --from <ticket> --title <title>` and name the test; do not skip or delete it. `orch metrics --tests` shows the slowest tests.
 
 ## Lost runs
 
