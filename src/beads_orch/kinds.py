@@ -12,8 +12,9 @@ import time
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
+from typing import Any
 
-from . import approval, candidates, confkeys, decisions, shared, specs
+from . import approval, budget, candidates, confkeys, decisions, shared, specs
 from . import config as _config
 from . import strategies as _strategies
 from . import util as _util
@@ -24,7 +25,6 @@ from .agents import (
     render_parts,
     result_path,
     run_agent,
-    ticket_context,
     ticket_context_parts,
 )
 from .beads import (
@@ -570,6 +570,31 @@ def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
     return True
 
 
+def _kib(size_bytes: int) -> str:
+    """Bytes as KiB with at most one decimal (80, 50, 12.5)."""
+    return f"{size_bytes / 1024:.1f}".removesuffix(".0")
+
+
+def _fit(db, tid, tool, parts):
+    """The unfitted parts without a tool, else their budget.Fitted for that tool."""
+    if tool is None:
+        return parts
+    return budget.fit(parts, budget.budget_of(tool), budget.caps_of(db), tid)
+
+
+def _refused_over(db, tid, tool, fitted) -> bool:
+    """When the core does not fit: needs-human (REQ-528), ticket open, no agent, no attempt."""
+    if not fitted.over:
+        return False
+    why = (
+        f"ticket context {_kib(fitted.core_tokens * 4)} KiB over the budget "
+        f"{_kib(budget.budget_of(tool) * 4)} KiB of tool {tool}; split or compact the ticket"
+    )
+    needs_human(db, tid, why)
+    set_status(db, tid, "open")
+    return True
+
+
 # ------------------------------------------------------------------ work
 
 
@@ -606,21 +631,22 @@ def process_work(db, i, role, rc, s):
         old = st.get("findings")
         st["findings"] = note + (f"\n\n{old}" if old else "")
     with reference_lease(rc, db) as (snap, refs):
-        prompt = "".join(
-            p.text
-            for p in work_prompt_parts(
-                db,
-                i,
-                st,
-                rc,
-                refs=refs,
-                snap=snap,
-                TICKET=tid,
-                BRANCH=branch,
-                BASE=base,
-                RESULT_PATH=str(result_path(path)),
-            )
+        fitted = work_prompt_parts(
+            db,
+            i,
+            st,
+            rc,
+            refs=refs,
+            snap=snap,
+            tool=tool,
+            TICKET=tid,
+            BRANCH=branch,
+            BASE=base,
+            RESULT_PATH=str(result_path(path)),
         )
+        if _refused_over(db, tid, tool, fitted):
+            return
+        prompt = "".join(p.text for p in fitted.parts)
         ok, res, meta = run_agent(
             db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1, s=s
         )
@@ -872,6 +898,76 @@ def review_note(tool: str) -> str:
     return f"Reviewed with {tool} ({', '.join(parts)})" if parts else f"Reviewed with {tool}"
 
 
+def _review_parts(
+    rc,
+    db,
+    refs,
+    tid: str,
+    impl: dict,
+    st_impl: dict,
+    *,
+    rid: str,
+    branch: str,
+    base: str,
+    path,
+    merge_resolution: str = "",
+    snap=None,
+) -> list[Part]:
+    """The unfitted parts of a review prompt."""
+    parts = render_parts(
+        rc,
+        db,
+        refs,
+        snap,
+        TICKET=tid,
+        REVIEW=rid,
+        BRANCH=branch,
+        BASE=base,
+        GATE_RESULT=gate_result(st_impl),
+        RESULT_PATH=str(result_path(path)),
+    )
+    ctx = ticket_context_parts(db, impl, {})
+    parts.append(ctx[0]._replace(text="\n\n" + ctx[0].text))
+    parts.extend(ctx[1:])
+    if merge_resolution:
+        parts.append(Part("merge resolution", "merge-resolution", f"\n\n{merge_resolution}"))
+    return parts
+
+
+def review_prompt_parts(
+    rc,
+    db,
+    refs,
+    tid: str,
+    impl: dict,
+    st_impl: dict,
+    *,
+    rid: str,
+    branch: str,
+    base: str,
+    path,
+    merge_resolution: str = "",
+    snap=None,
+    tool: str | None = None,
+) -> Any:
+    """The parts of a review prompt; fitted to the budget of `tool` when one is given."""
+    parts = _review_parts(
+        rc,
+        db,
+        refs,
+        tid,
+        impl,
+        st_impl,
+        rid=rid,
+        branch=branch,
+        base=base,
+        path=path,
+        merge_resolution=merge_resolution,
+        snap=snap,
+    )
+    return _fit(db, tid, tool, parts)
+
+
 def review_prompt(
     rc,
     db,
@@ -894,23 +990,21 @@ def review_prompt(
     reach the reviewer (ADR-0036). `merge_resolution` is the `## Merge resolution` section of a
     resolution ticket (ADR-0038), appended when not empty.
     """
-    return (
-        render(
-            rc,
-            db,
-            refs,
-            snap,
-            TICKET=tid,
-            REVIEW=rid,
-            BRANCH=branch,
-            BASE=base,
-            GATE_RESULT=gate_result(st_impl),
-            RESULT_PATH=str(result_path(path)),
-        )
-        + "\n\n"
-        + ticket_context(db, impl, {})
-        + (f"\n\n{merge_resolution}" if merge_resolution else "")
+    parts = _review_parts(
+        rc,
+        db,
+        refs,
+        tid,
+        impl,
+        st_impl,
+        rid=rid,
+        branch=branch,
+        base=base,
+        path=path,
+        merge_resolution=merge_resolution,
+        snap=snap,
     )
+    return "".join(p.text for p in parts)
 
 
 def _path_list(paths: list[str]) -> str:
@@ -1016,7 +1110,7 @@ def process_review(db, i, role, rc, s):
     if not claimed(db, rid):
         return
     with reference_lease(rc, db) as (snap, refs):
-        prompt = review_prompt(
+        fitted = review_prompt_parts(
             rc,
             db,
             refs,
@@ -1029,7 +1123,11 @@ def process_review(db, i, role, rc, s):
             path=path,
             merge_resolution=merge_resolution_section(db, tid, s, base=base, path=path),
             snap=snap,
+            tool=tool,
         )
+        if _refused_over(db, rid, tool, fitted):
+            return
+        prompt = "".join(p.text for p in fitted.parts)
         ok, res, meta = run_agent(
             db,
             tool,
@@ -1176,6 +1274,16 @@ def _file_new_threats(db, rid, tid, impl, res, s=None):
 # ------------------------------------------------------------------ answer
 
 
+def answer_prompt_parts(rc, db, q, blocked, *, snap, tool: str | None = None) -> Any:
+    """The parts of an answer prompt; fitted to the budget of `tool` when one is given."""
+    parts = render_parts(rc, db, snap=snap, RESULT_PATH=str(result_path(snap)))
+    parts.append(Part("question", "question", "\n\n## Question\n" + q_format(q)))
+    parts.append(Part("question", "question", f"\n\n## Ticket it blocks ({q['db']})\n"))
+    ctx = ticket_context_parts(q["db"], blocked, {})
+    parts.extend(ctx)
+    return _fit(db, q.get("blocks", ""), tool, parts)
+
+
 @kind("answer")
 def process_answer(db, i, role, rc, s):
     q = q_by_ticket(db, i["id"])
@@ -1194,13 +1302,10 @@ def process_answer(db, i, role, rc, s):
         return
     blocked = issue(q["db"], q["blocks"])
     with snapshot_lease(all_dbs()) as snap:
-        prompt = (
-            render(rc, db, snap=snap, RESULT_PATH=str(result_path(snap)))
-            + "\n\n## Question\n"
-            + q_format(q)
-            + f"\n\n## Ticket it blocks ({q['db']})\n"
-            + ticket_context(q["db"], blocked, {})
-        )
+        fitted = answer_prompt_parts(rc, db, q, blocked, snap=snap, tool=tool)
+        if _refused_over(db, i["id"], tool, fitted):
+            return
+        prompt = "".join(p.text for p in fitted.parts)
         ok, res, meta = run_agent(db, tool, prompt, snap, i["id"], role=role, s=s)
     if handle_unavailable(db, i["id"], rc, s, meta, has_result=res is not None):
         return
@@ -1407,9 +1512,10 @@ def meta_prompt_parts(
     ref=None,
     kept=None,
     run_time: frozenset[str] = frozenset(),
+    tool: str | None = None,
     **kw,
-) -> list[Part]:
-    """The parts of a `plan`/`replan` prompt; `_process_meta` sends their plain concatenation."""
+) -> Any:
+    """The parts of a `plan`/`replan` prompt; fitted to the budget of `tool` when one is given."""
     parts = render_parts(rc, db, snap=snap, run_time=run_time, **kw)
     if ref:
         if "SNAPSHOT" in run_time:
@@ -1436,13 +1542,22 @@ def meta_prompt_parts(
                 "and name the files or commits to take.",
             )
         )
-    return parts
+    return _fit(db, i["id"], tool, parts)
 
 
 def work_prompt_parts(
-    db, i, st, rc, *, refs, snap, run_time: frozenset[str] = frozenset(), **kw
-) -> list[Part]:
-    """The parts of a `work` prompt; `_process_work` sends their plain concatenation."""
+    db,
+    i,
+    st,
+    rc,
+    *,
+    refs,
+    snap,
+    run_time: frozenset[str] = frozenset(),
+    tool: str | None = None,
+    **kw,
+) -> Any:
+    """The parts of a `work` prompt; fitted to the budget of `tool` when one is given."""
     parts = render_parts(rc, db, refs, snap, run_time=run_time, **kw)
     ctx = ticket_context_parts(db, i, st)
     parts.append(ctx[0]._replace(text="\n\n" + ctx[0].text))
@@ -1450,7 +1565,7 @@ def work_prompt_parts(
     earlier = _earlier_attempt(db, i["id"])
     if earlier:
         parts.append(Part("earlier attempt refs (git)", "earlier-attempt", earlier))
-    return parts
+    return _fit(db, i["id"], tool, parts)
 
 
 def _process_meta(db, i, role, rc, s, kind_name):
@@ -1473,23 +1588,24 @@ def _process_meta(db, i, role, rc, s, kind_name):
     ref = specs.spec_ref(i, db)
     view = None
     with snapshot_lease(all_dbs()) as snap:
-        prompt = "".join(
-            p.text
-            for p in meta_prompt_parts(
-                db,
-                i,
-                st,
-                rc,
-                s,
-                kind_name,
-                snap=snap,
-                ref=ref,
-                kept=kept,
-                TICKET=tid,
-                DB=db,
-                RESULT_PATH=str(result_path(snap)),
-            )
+        fitted = meta_prompt_parts(
+            db,
+            i,
+            st,
+            rc,
+            s,
+            kind_name,
+            snap=snap,
+            ref=ref,
+            kept=kept,
+            tool=tool,
+            TICKET=tid,
+            DB=db,
+            RESULT_PATH=str(result_path(snap)),
         )
+        if _refused_over(db, tid, tool, fitted):
+            return
+        prompt = "".join(p.text for p in fitted.parts)
         ok, res, meta = run_agent(
             db,
             tool,

@@ -114,3 +114,174 @@ def test_req419_field_shown(cfg, source):
 def test_req419_no_gate_command(cfg):
     i = {"id": "r-1", "title": "T", "description": "D", "notes": "N"}
     assert "## Gate command" not in agents.ticket_context("r", i, {})
+
+
+# ------------------------------------------------------------------ review and answer (ADR-0107)
+
+BIG_LINES = "".join(f"note line {n} " + "x" * 40 + "\n" for n in range(2000))  # ~100 KB
+
+
+def _review_kw(tmp_path):
+    return {
+        "rid": "r-1.r",
+        "branch": "feature/r-1",
+        "base": "develop",
+        "path": tmp_path,
+    }
+
+
+def test_req525_review_parts_equal_todays_text(cfg, tmp_path):
+    impl = {"id": "r-1", "title": "T", "description": "D", "notes": "N"}
+    st = {"last_gate": {"command": "pytest", "commit": "abc1234def", "passed": True}}
+    rc = {"prompt": "role.md"}
+    for merge in ("", "## Merge resolution\n\nConflicted: a.py\n"):
+        got = kinds.review_prompt_parts(
+            rc, "r", (), "r-1", impl, st, merge_resolution=merge, **_review_kw(tmp_path)
+        )
+        old = (
+            agents.render(
+                rc,
+                "r",
+                (),
+                None,
+                TICKET="r-1",
+                REVIEW="r-1.r",
+                BRANCH="feature/r-1",
+                BASE="develop",
+                GATE_RESULT=kinds.gate_result(st),
+                RESULT_PATH=str(agents.result_path(tmp_path)),
+            )
+            + "\n\n"
+            + agents.ticket_context("r", impl, {})
+            + (f"\n\n{merge}" if merge else "")
+        )
+        assert "".join(p.text for p in got) == old
+        assert (
+            kinds.review_prompt(
+                rc, "r", (), "r-1", impl, st, merge_resolution=merge, **_review_kw(tmp_path)
+            )
+            == old
+        )
+        assert [p.kind for p in got].count("merge-resolution") == bool(merge)
+
+
+def test_req525_answer_parts_equal_todays_text(cfg, tmp_path):
+    q = {"id": "q-1", "db": "r", "blocks": "r-1", "question": "Which?", "options": {"A": "a"}}
+    blocked = {"id": "r-1", "title": "T", "description": "D", "notes": "N"}
+    got = kinds.answer_prompt_parts({"prompt": "role.md"}, "r", q, blocked, snap=tmp_path)
+    old = (
+        agents.render(
+            {"prompt": "role.md"}, "r", snap=tmp_path, RESULT_PATH=str(agents.result_path(tmp_path))
+        )
+        + "\n\n## Question\n"
+        + kinds.q_format(q)
+        + "\n\n## Ticket it blocks (r)\n"
+        + agents.ticket_context("r", blocked, {})
+    )
+    assert "".join(p.text for p in got) == old
+
+
+class _Stop(Exception):
+    pass
+
+
+@pytest.fixture
+def run(cfg, monkeypatch, tmp_path):
+    """Drive one process function with its collaborators stubbed; returns the harness."""
+    from contextlib import contextmanager
+
+    h = type("H", (), {})()
+    h.humans, h.statuses, h.prompts, h.calls = [], [], [], []
+    h.tmp = tmp_path
+
+    def run_agent(db, tool, prompt, *a, **kw):
+        h.prompts.append(prompt)
+        raise _Stop
+
+    @contextmanager
+    def lease(*a):
+        yield (tmp_path, [])
+
+    @contextmanager
+    def snaplease(*a):
+        yield tmp_path
+
+    monkeypatch.setattr(kinds, "run_agent", run_agent)
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "t1")
+    monkeypatch.setattr(kinds, "claimed", lambda db, tid: True)
+    monkeypatch.setattr(kinds, "reference_lease", lease)
+    monkeypatch.setattr(kinds, "snapshot_lease", snaplease)
+    monkeypatch.setattr(kinds, "all_dbs", lambda: ["r"])
+    monkeypatch.setattr(kinds, "ticket_base", lambda *a: "develop")
+    monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: h.humans.append((tid, why)))
+    monkeypatch.setattr(kinds, "set_status", lambda db, tid, status: h.statuses.append(status))
+    monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: (tmp_path, "feature/x"))
+    monkeypatch.setattr(kinds, "resolution_of", lambda *a: None)
+    monkeypatch.setattr(kinds, "sync_with_base", lambda *a, **k: True)
+    monkeypatch.setattr(kinds, "keep_replanned", lambda *a: None)
+    monkeypatch.setattr(kinds, "_change_epic", lambda *a: "")
+    monkeypatch.setattr(kinds, "_issue_snapshot", lambda *a: set())
+    monkeypatch.setattr(specs, "spec_ref", lambda i, db: None)
+    monkeypatch.setattr(kinds, "issue", lambda db, tid: {"id": tid, "title": "T", **h.ticket})
+    monkeypatch.setattr(kinds.shared, "adopt", lambda *a: None)
+    monkeypatch.setattr(kinds, "worktree", lambda *a, **k: (tmp_path, "feature/x"))
+    monkeypatch.setattr(kinds, "ensure_base", lambda *a, **k: ("ok", []))
+    monkeypatch.setattr(kinds, "review_avoid_family", lambda *a: None)
+    monkeypatch.setattr(kinds, "review_floor", lambda *a: None)
+    monkeypatch.setattr(kinds, "merge_resolution_section", lambda *a, **k: "")
+    monkeypatch.setattr(
+        kinds,
+        "q_by_ticket",
+        lambda db, tid: {"id": "q-1", "db": "r", "blocks": "r-1", "question": "?"},
+    )
+    h.ticket = {}
+    h.state = {"index": {}, "tickets": {}, "reviews": {}}
+
+    def go(kind_name):
+        i = {"id": "r-1", "title": "T", **h.ticket}
+        rc = {"prompt": "role.md"}
+        s = h.state
+        if kind_name in ("work", "answer"):
+            fn = {"work": kinds.process_work, "answer": kinds.process_answer}[kind_name]
+            return fn("r", i, "dev", rc, s)
+        if kind_name == "review":
+            s["reviews"]["r:r-1.r"] = "r-1"
+            monkeypatch.setattr(kinds, "key", lambda db, tid: f"{db}:{tid}")
+            return kinds.process_review("r", {**i, "id": "r-1.r"}, "reviewer", rc, s)
+        return kinds._process_meta("r", i, "planner", rc, s, kind_name)
+
+    h.go = go
+    return h
+
+
+def test_req528_core_over_the_budget(run):
+    run.ticket = {"description": "d" * 80_000}
+    run.go("work")  # run_agent would raise _Stop
+    assert run.prompts == []
+    [(tid, why)] = run.humans
+    assert tid == "r-1"
+    assert "ticket context" in why
+    assert "KiB over the budget 50 KiB of tool t1" in why
+    assert "split or compact the ticket" in why
+    assert why.startswith("ticket context 78.")
+    assert run.state["tickets"]["r:r-1"]["attempts"] == 0
+    assert run.statuses == ["open"]
+
+
+def test_req528_not_an_environment_failure(run):
+    run.ticket = {"description": "d" * 80_000}
+    run.state["paused"] = {}
+    run.go("work")
+    assert "environment/tool failure" not in run.humans[0][1]
+    assert run.state["paused"] == {}
+
+
+@pytest.mark.parametrize("kind_name", ["work", "plan", "replan", "review", "answer"])
+def test_req525_oversized_notes_are_cut_in_the_sent_prompt(run, kind_name):
+    run.ticket = {"description": "D", "notes": BIG_LINES}
+    with pytest.raises(_Stop):
+        run.go(kind_name)
+    [sent] = run.prompts
+    assert "[cut by orch: ticket-notes" in sent
+    assert len(sent.encode()) < 52_000
+    assert run.humans == []

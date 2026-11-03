@@ -32,7 +32,9 @@ CUT_ORDER: tuple[str, ...] = (
     "answers",
     "findings",
 )
-CORE_KINDS = frozenset({"role-prompt", "ticket", "gate-command", "earlier-attempt"})
+CORE_KINDS = frozenset(
+    {"role-prompt", "ticket", "gate-command", "earlier-attempt", "merge-resolution", "question"}
+)
 
 
 class Part(Protocol):
