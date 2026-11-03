@@ -58,7 +58,7 @@ def ws(tmp_path, monkeypatch):
         c.calls.append((db, args))
         assert args[0] in ALLOWED, f"graph must not call bd {args[0]}"
         if args[0] == "show":
-            return [r for r in c.rows[db] if r["id"] == args[1]]
+            return [r for r in c.rows[db] if r["id"] in args[1:]]
         if db in c.fail and args[0] == "list":
             raise RuntimeError("bd list: database unreachable")
         return list(c.rows[db])
@@ -145,7 +145,7 @@ def test_req437_hostile_dependency_id(ws, capsys, target):
     assert json.loads(out)["relations"] == [
         {"from": "app:app-1", "to": "app:app-2", "rel": "blocks"}
     ]
-    shown = [args[1] for _, args in ws.calls if args[0] == "show"]
+    shown = [i for _, args in ws.calls if args[0] == "show" for i in args[1:]]
     assert target not in shown
 
 
@@ -154,7 +154,14 @@ def test_req437_dependencies_from_show_only_for_safe_ids(ws, capsys):
     ws.rows["app"][0]["dependencies"] = []
     rc, _, _ = graph(capsys, ws)
     assert rc == 0
-    assert [args[1] for _, args in ws.calls if args[0] == "show"] == ["b-1"]
+    assert [args[1:] for _, args in ws.calls if args[0] == "show"] == [("b-1",)]
+
+
+def test_req437_dependencies_in_one_show_call_per_repo(ws, capsys):
+    rc, _, _ = graph(capsys, ws)
+    assert rc == 0
+    shows = [(db, args[1:]) for db, args in ws.calls if args[0] == "show"]
+    assert sorted(shows) == [("app", ("app-1", "app-2")), ("b", ("b-1",))]
 
 
 HOSTILE = 'x"];y[z' + "\n" + "<y>"
@@ -211,4 +218,4 @@ def test_req437_show_failure_for_one_repo_reports_and_continues(ws, capsys, monk
     assert {i["id"] for i in doc["instances"]} == {"app:app-1", "app:app-2", "b:b-1"}
     lines = [x for x in err.splitlines() if x]
     assert len(lines) == 1 and lines[0].startswith("graph: app: ")
-    assert [a for d, a in ws.calls if a[0] == "show" and d == "app"] == [("show", "app-1")]
+    assert [a for d, a in ws.calls if a[0] == "show" and d == "app"] == [("show", "app-1", "app-2")]

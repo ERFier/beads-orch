@@ -539,28 +539,35 @@ def _reason(exc: Exception) -> str:
     return one_line(str(exc) or type(exc).__name__, 200)
 
 
+_SHOW_BATCH = 100  # ids per `bd show` call
+
+
 def _with_dependencies(
     rows_by_db: dict[str, list[dict]], selected: Mapping[str, list[dict]], problems: list[str]
 ) -> dict[str, list[dict]]:
     """Rows of `rows_by_db` where each selected row without `dependencies` got them from bd show.
 
-    Only ids that pass `_id_ok` reach `bd show`; a failing call is one problem line per repo.
+    One batched `bd show <id>...` per repo (not one call per ticket); only ids that pass
+    `_id_ok` reach it; a failing call is one problem line per repo.
     """
     extra: dict[tuple[str, str], list] = {}
-    failed: set[str] = set()
     for db, rows in selected.items():
+        ids: list[str] = []
         for r in rows:
             tid = _id(r)
-            if "dependencies" in r or not _id_ok(tid) or db in failed:
-                continue
-            try:
-                shown = beads.issue(db, tid)
-            except _BD_ERRORS as exc:
-                failed.add(db)
-                problems.append(f"graph: {db}: {_reason(exc)}")
-                continue
-            deps = shown.get("dependencies") if isinstance(shown, dict) else None
-            extra[(db, tid)] = deps if isinstance(deps, list) else []
+            if "dependencies" not in r and _id_ok(tid):
+                ids.append(tid)
+        try:
+            for n in range(0, len(ids), _SHOW_BATCH):
+                batch = ids[n : n + _SHOW_BATCH]
+                shown = beads.bd(db, "show", *batch, js=True)
+                shown_rows = shown if isinstance(shown, list) else [shown]
+                found = {_id(x): x.get("dependencies") for x in shown_rows if isinstance(x, dict)}
+                for tid in batch:
+                    deps = found.get(tid)
+                    extra[(db, tid)] = deps if isinstance(deps, list) else []
+        except _BD_ERRORS as exc:
+            problems.append(f"graph: {db}: {_reason(exc)}")
     return {
         db: [
             {**r, "dependencies": extra[(db, tid)]}
