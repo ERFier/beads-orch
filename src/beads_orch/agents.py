@@ -1160,3 +1160,18 @@ def install_fingerprint(dist=None, pkg_dir: Path | None = None) -> tuple:
     if not direct_url_editable(direct_url):
         parts.append(("files", _package_files(pkg_dir)))
     return tuple(parts)
+
+
+hooks.register_feature(
+    hooks.Feature(
+        "roles-and-tools",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/roles-and-tools.md, docs/reference/configuration.md",
+        summary="each ticket role runs a prompt with a configured tool, with cross-family review",
+        default_on=True,
+        tunes=("roles.*", "tools.*"),
+        prompts=("worker.md",),
+    ),
+    module=__name__,
+)
