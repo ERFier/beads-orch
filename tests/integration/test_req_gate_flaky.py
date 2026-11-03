@@ -28,6 +28,7 @@ def test_req52_b_flaky_note_keeps_the_last_2000(workspace, tmp_path, monkeypatch
     nid = flaky_note(DB, "x-1", "pytest", tail)
     (call,) = _note_calls(log)
     assert call[3].endswith("\n```\n" + tail[-2000:] + "\n```")
+    assert "- pytest: 1x, first" in call[3]
     assert "a" not in call[3].split("```\n", 1)[1]
     assert ws.issues(DB)[nid]["notes"] == call[3]
 

@@ -123,7 +123,7 @@ def _bd_log(path):
 
 
 def _note_calls(path):
-    return [a for a in _bd_log(path) if a[:1] == ["update"] and "--append-notes" in a]
+    return [a for a in _bd_log(path) if a[:1] == ["update"] and "--notes" in a]
 
 
 # ------------------------------------------------------------------ REQ-51
@@ -151,7 +151,7 @@ def test_req51_b_handlers_returning_false_or_fail_do_not_change_the_verdict(work
 
 def test_req51_c_failing_note_update_is_logged_and_ticket_passes(workspace, tmp_path, monkeypatch):
     ws = _flaky_workspace(workspace)
-    monkeypatch.setenv("FAKE_BD_FAIL", "--append-notes")
+    monkeypatch.setenv("FAKE_BD_FAIL", "--notes")
     tid = _docs_ticket(ws, _once_fail(tmp_path))
     out = ws.orch("run", "--once")
     assert f"{tid}: could not record flaky gate:" in out
@@ -183,7 +183,7 @@ def test_req51_e_flaky_test_named_in_the_log_and_the_note(workspace, tmp_path, m
     assert f"{tid}: gate flaky: {named} (" in out
     assert _passed(ws, tid)
     (call,) = _note_calls(log)
-    assert call[3].split("\n", 1)[0] == named
+    assert f"- {named}: 1x, first " in call[3] and f" {tid}, last " in call[3]
     seen = [json.loads(x) for x in (ws.sys / "plugins" / "seen.jsonl").read_text().splitlines()]
     assert seen[0]["tests"] == [named]
 
@@ -239,9 +239,9 @@ def test_req52_a_hostile_output_is_one_argv_element(workspace, tmp_path, monkeyp
     calls = _note_calls(log)
     assert len(calls) == 1
     argv = calls[0]
-    assert len(argv) == 4 and argv[2] == "--append-notes"
+    assert len(argv) == 4 and argv[2] == "--notes"
     assert argv[1] in ws.issues(DB) and ws.issues(DB)[argv[1]]["title"] == TITLE
-    assert tid in argv[3] and "\n".join(lines) in argv[3]
+    assert tid in argv[3] and "\n".join(lines) in argv[3]  # fence is longer than the ``` line
     assert ws.issues(DB)[argv[1]]["notes"] == argv[3]
     assert not list(tmp_path.rglob("pwned"))
 
@@ -287,9 +287,10 @@ def test_req52_f_option_like_ids_never_lead_the_note_or_reach_argv(
     assert _passed(ws, tid)
     (call,) = _note_calls(log)
     note = call[3]
-    first = note.split("\n", 1)[0]
-    assert note.startswith("tests/a.py::t")
-    assert "--help" not in first and "-x" not in first
+    first = note.split("\n", 2)[1]
+    assert first.startswith("- tests/a.py::t: 1x")
+    summary = note.split("Newest output (", 1)[0]
+    assert "--help" not in summary and "- -x" not in summary
     assert not any(a.startswith("--help") for a in _bd_log(log) for a in a)
 
 
@@ -301,4 +302,5 @@ def test_req52_g_no_summary_lines_note_starts_with_the_iso_date(workspace, tmp_p
     ws.orch("run", "--once")
     assert _passed(ws, tid)
     (call,) = _note_calls(log)
-    assert call[3].startswith(date.today().isoformat() + f" {tid} ")
+    assert f"first {date.today().isoformat()} {tid}, last " in call[3]
+    assert f"Newest output ({date.today().isoformat()} {tid}):" in call[3]
