@@ -1,1 +1,0 @@
-Podman pods that podman-compose creates without a compose project label are now matched by their exact name `pod_<project>`: a sweep after an agent run no longer removes the pod of a running lease, and lease teardown and the clean-up at start no longer leave pods behind.

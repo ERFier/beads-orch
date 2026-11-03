@@ -98,6 +98,8 @@ BUILTIN_FEATURE_MODULES: tuple[str, ...] = (
     "beads_orch.pool",
     "beads_orch.schedule",
     "beads_orch.loop",
+    "beads_orch.decisions",
+    "beads_orch.state",
 )
 FEATURE_COMMAND_RE = re.compile(r"^[a-z][a-z0-9-]{0,39}$")
 FEATURE_PROMPT_RE = re.compile(r"^[a-z0-9-]{1,40}\.md$")

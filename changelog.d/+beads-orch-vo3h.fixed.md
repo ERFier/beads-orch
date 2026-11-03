@@ -1,1 +1,0 @@
-Every merge of a base branch into a branch (dispatch sync, integration branches, the release merge-back, the review preview) now runs with the repository's git hooks and rerere switched off, so no repository hook code runs in orch's own merges.
