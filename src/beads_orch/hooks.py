@@ -92,6 +92,8 @@ BUILTIN_FEATURE_MODULES: tuple[str, ...] = (
     "beads_orch.journal",
     "beads_orch.graph",
     "beads_orch.doctor",
+    "beads_orch.secrets",
+    "beads_orch.hooks",
 )
 EVENTS = {
     "merged",
@@ -305,3 +307,17 @@ def load_plugins() -> None:
             _config._check_review_providers(C)
         except _config.ConfigError as e:
             raise SystemExit(f"orch: {e}") from None
+
+
+register_feature(
+    Feature(
+        "plugins",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/prompts-and-plugins.md, docs/extending.md",
+        summary="Python plugins add hooks, channels and other extension points",
+        default_on=True,
+        tunes=("plugins",),
+    ),
+    module=__name__,
+)

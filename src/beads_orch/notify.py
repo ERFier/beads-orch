@@ -251,7 +251,9 @@ register_feature(
         "notifications",
         "0.1.0",
         ("notify.ntfy_url", "notify.channels"),
-        docs="README.md, [notify]",
+        docs="docs/guide/how/notifications.md, docs/reference/configuration.md",
+        tunes=("notify",),
+        commands=("notify",),
         summary="orch sends notifications to channels such as ntfy",
         configured=lambda cfg: (
             has_key(cfg.raw, "notify.ntfy_url")
