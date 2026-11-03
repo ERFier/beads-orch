@@ -700,9 +700,10 @@ hooks.register_feature(
         "review-requests",
         since="0.47.0",
         keys=("repos.*.review_requests",),
-        docs="docs/extending.md",
+        docs="docs/guide/how/review-requests.md, docs/extending.md",
         summary="review requests on a git host for units waiting for approval",
         applies=lambda cfg: any(approval.mode(db, cfg) is not False for db in cfg.repos),
         configured=lambda cfg: hooks.has_key(cfg.raw, "repos.*.review_requests"),
-    )
+    ),
+    module=__name__,
 )

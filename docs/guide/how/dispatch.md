@@ -1,0 +1,26 @@
+# Dispatch
+Features: `parallel-dispatch`, `schedule-profiles`
+
+## What it does
+
+`orch run` starts several jobs at once: agents, gates and merges. A pool limits how many run together and lets a start wait until the host has room. Schedule profiles change those limits by time of day.
+
+## When it acts
+
+Every pass of `orch run`, before a job starts. A start that has to wait gives its slot back, so other work is not blocked behind it. A profile applies from the moment its window opens.
+
+## What you see
+
+- `orch status` shows the running jobs, the active profile and why a start waits.
+- `orch queue` shows which tickets start next and, with `--all`, why others wait.
+- The run journal records each admission wait.
+
+## What you can decide
+
+- `tools.*.max_parallel` limits agents per tool; `profiles.*.max_parallel`, `max_gates`, `cpu_target`, `gate_cpu_target` and `memory_reserve_mb` limit the whole run.
+- `schedule.windows.*` picks a profile by weekday and time; `profiles.*.hold` holds kinds of work; `profiles.*.nice` lowers process priority.
+- All keys are in [Configuration](../../reference/configuration.md). The commands `run`, `status` and `queue` are in [CLI](../../reference/cli.md).
+
+## Details
+
+[ADR-0046](../../adr/0046-parallel-dispatch.md), [ADR-0072](../../adr/0072-gate-cpu-share.md), [ADR-0098](../../adr/0098-pool-admission.md) and the spec [parallel-dispatch](../../../openspec/specs/parallel-dispatch/spec.md).
