@@ -283,11 +283,11 @@ def test_req137_a_closed_recently(world):
     ]
     got = build(w).doc["closed_recently"]
     assert [c["id"] for c in got] == ["x-4", "x-3", "x-8"]
-    assert len(got[1]["reason"]) == 300
+    assert len(got[1]["reason"]) == 120
     assert got[0]["reason"] == ""
     w.rows = [closed(i, closed_at=(NOW - timedelta(minutes=i)).isoformat()) for i in range(1, 61)]
     got = build(w).doc["closed_recently"]
-    assert len(got) == 50 and got[0]["id"] == "x-1"
+    assert len(got) == 30 and got[0]["id"] == "x-1"
 
 
 @pytest.mark.parametrize(

@@ -5,12 +5,14 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+import os
 import re
+import shutil
 import subprocess
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TypeGuard
 
 from . import hooks, journal, specs
@@ -64,7 +66,7 @@ TITLE_MAX = 200
 TEXT_MAX = 1200
 LINKS_MAX = 10
 CLOSED_DAYS = 7
-CLOSED_MAX = 50
+CLOSED_MAX = 30
 CHANGES_MAX = 30
 OMITTED_MAX = 300
 OMITTED_TITLE_MAX = 80
@@ -73,7 +75,16 @@ OMITTED_TITLE_MAX = 80
 RANK_PROMPT_MAX = 120_000
 INPUT_MAX = RANK_PROMPT_MAX  # the input alone; kinds.process_rank subtracts the template
 LINK_TITLE_MAX = 300
-REASON_CLOSED_MAX = 300
+REASON_CLOSED_MAX = 120
+# rank steps (ADR-0109): prompt budget, summary byte range, detail text cut
+RANK_STEP_MAX = 51_200
+SUMMARY_MIN = 200
+SUMMARY_MAX = 600
+DETAIL_TEXT_MAX = 8_000
+SUMMARY_TITLE_MAX = 120
+SUMMARY_LINKS_MAX = 10
+SUMMARY_BUGS_MAX = 10
+RANK_DIR = ".orch-rank"
 CUT_NOTE = " [cut by orch]"
 
 _warned_versions: set[str] = set()
@@ -91,6 +102,9 @@ def iso(now: datetime) -> str:
 class RankInput:
     doc: dict  # the input document handed to the ranking agent
     spent: tuple[tuple[str, str], ...] = ()  # (id, reason) of pins used up, in pin order
+    # final step only: the full detail per candidate (position = file number) and folded bug ids
+    details: list[dict] = dataclasses.field(default_factory=list)
+    folds: dict[str, list[str]] = dataclasses.field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -1211,11 +1225,21 @@ def _detail(db: str, row: dict) -> dict | None:
         "priority": _int_or_none(d.get("priority", row.get("priority"))),
         "type": _cut(d.get("issue_type"), 40) if d.get("issue_type") is not None else None,
         "created": _cut(d.get("created_at"), 40) if d.get("created_at") is not None else None,
-        "description": _cut(d.get("description"), TEXT_MAX),
-        "notes": _cut(d.get("notes"), TEXT_MAX),
+        "description": _cut(d.get("description"), DETAIL_TEXT_MAX),
+        "notes": _cut(d.get("notes"), DETAIL_TEXT_MAX),
         "batch": _cut(batch, TITLE_MAX) if batch is not None else None,
         "links": _links(d),
+        "text_chars": len(_str_or_none(d.get("description")) or "")
+        + len(_str_or_none(d.get("notes")) or ""),
     }
+
+
+def _old_row(d: dict) -> dict:
+    """The row of the single-step input: text cut at TEXT_MAX, no text_chars."""
+    row = {k: v for k, v in d.items() if k != "text_chars"}
+    row["description"] = _cut(d["description"], TEXT_MAX)
+    row["notes"] = _cut(d["notes"], TEXT_MAX)
+    return row
 
 
 def _omit(db: str, row: dict) -> dict:
@@ -1370,6 +1394,68 @@ def trim_input(inp: RankInput, limit: int) -> None:
         omitted_bugs.pop()
 
 
+_TAIL_KEYS = ("closed_recently", "expedited", "pinned", "previous", "changes")
+
+
+def _open_sorted(
+    rows: list[tuple[str, dict]], covered: Collection[tuple[str, str]]
+) -> list[tuple[str, dict]]:
+    return sorted(
+        ((db, r) for db, r in rows if is_candidate(r) and (db, r.get("id")) not in covered),
+        key=lambda x: (
+            _int_or_none(x[1].get("priority")) is None,
+            _int_or_none(x[1].get("priority")) or 0,
+            x[1]["id"],
+            x[0],
+        ),
+    )
+
+
+def _split_open(open_rows: list[tuple[str, dict]]) -> tuple[list[dict], list[dict]]:
+    """(details of the first CANDIDATES_MAX readable rows, omitted rows): one bd show each."""
+    details: list[dict] = []
+    omitted: list[dict] = []
+    for n, (db, r) in enumerate(open_rows):
+        d = _detail(db, r) if n < CANDIDATES_MAX else None
+        if d is None:
+            if len(omitted) < OMITTED_MAX:
+                omitted.append(_omit(db, r))
+        else:
+            details.append(d)
+    return details, omitted
+
+
+def _live_pins(e: dict, rows: list[tuple[str, dict]]) -> tuple[list[str], list[tuple[str, str]]]:
+    spent: list[tuple[str, str]] = []
+    live: list[str] = []
+    for cid in e["pinned"]:
+        why = pin_spent(cid, [r for _, r in rows if r.get("id") == cid])
+        if why is None:
+            live.append(cid)
+        else:
+            spent.append((cid, why))
+    return live, spent
+
+
+def _head(
+    s: dict, now: datetime, rows: list[tuple[str, dict]], seed: dict[str, dict[str, str]]
+) -> tuple[dict, list[tuple[str, str]]]:
+    """The parts both input forms share, and the pins used up."""
+    e = entry(s)
+    in_batch = {cid: b["name"] for b in reversed(e["batches"]) for cid in b["candidates"]}
+    cfg = getattr(C, "candidates", {})
+    live, spent = _live_pins(e, rows)
+    return {
+        "now": iso(now),
+        "autonomy": cfg.get("autonomy", 0) if isinstance(cfg, dict) else 0,
+        "closed_recently": _closed(rows, now),
+        "expedited": _expedited(s),
+        "pinned": [{"id": cid, "batch": in_batch.get(cid)} for cid in live],
+        "previous": _previous_doc(e),
+        "changes": _changes(s, seed),
+    }, spent
+
+
 def build_input(
     s: dict, now: datetime, covered: Collection[tuple[str, str]] = frozenset()
 ) -> RankInput:
@@ -1381,24 +1467,8 @@ def build_input(
     dbs = list(all_dbs())
     rows = _rows_of(dbs)
     seed = {db: specs.parents_of(r for d, r in rows if d == db) for db in dbs}
-    open_rows = sorted(
-        ((db, r) for db, r in rows if is_candidate(r) and (db, r.get("id")) not in covered),
-        key=lambda x: (
-            _int_or_none(x[1].get("priority")) is None,
-            _int_or_none(x[1].get("priority")) or 0,
-            x[1]["id"],
-            x[0],
-        ),
-    )
-    candidates: list[dict] = []
-    omitted: list[dict] = []
-    for n, (db, r) in enumerate(open_rows):
-        d = _detail(db, r) if n < CANDIDATES_MAX else None
-        if d is None:
-            if len(omitted) < OMITTED_MAX:
-                omitted.append(_omit(db, r))
-        else:
-            candidates.append(d)
+    details, omitted = _split_open(_open_sorted(rows, covered))
+    candidates = [_old_row(d) for d in details]
     planned = planned_ids(s)
     bug_rows = sorted(
         ((db, r) for db, r in rows if is_bug_row(r, planned.get(db, set()))),
@@ -1411,35 +1481,209 @@ def build_input(
     )
     bugs = [_bug_row(db, r) for db, r in bug_rows[:BUGS_MAX]]
     omitted_bugs = [_omit(db, r) for db, r in bug_rows[BUGS_MAX : BUGS_MAX + OMITTED_MAX]]
-    e = entry(s)
-    in_batch = {cid: b["name"] for b in reversed(e["batches"]) for cid in b["candidates"]}
-    cfg = getattr(C, "candidates", {})
-    autonomy = cfg.get("autonomy", 0) if isinstance(cfg, dict) else 0
-    spent: list[tuple[str, str]] = []
-    live: list[str] = []
-    for cid in e["pinned"]:
-        why = pin_spent(cid, [r for _, r in rows if r.get("id") == cid])
-        if why is None:
-            live.append(cid)
-        else:
-            spent.append((cid, why))
+    head, spent = _head(s, now, rows, seed)
     doc = {
         "v": 1,
-        "now": iso(now),
-        "autonomy": autonomy,
+        "now": head["now"],
+        "autonomy": head["autonomy"],
         "candidates": candidates,
         "omitted": omitted,
         "bugs": bugs,
         "omitted_bugs": omitted_bugs,
-        "closed_recently": _closed(rows, now),
-        "expedited": _expedited(s),
-        "pinned": [{"id": cid, "batch": in_batch.get(cid)} for cid in live],
-        "previous": _previous_doc(e),
-        "changes": _changes(s, seed),
+        **{k: head[k] for k in _TAIL_KEYS},
     }
     inp = RankInput(doc, spent=tuple(spent))
     trim_input(inp, INPUT_MAX)
     return inp
+
+
+def summary_cap(room: int, n: int) -> int:
+    """Bytes per summary: floor(room / n) clamped to SUMMARY_MIN..SUMMARY_MAX (REQ-543)."""
+    if n <= 0:
+        return SUMMARY_MAX
+    return max(SUMMARY_MIN, min(SUMMARY_MAX, room // n))
+
+
+def _json(obj: object) -> str:
+    return json.dumps(obj, ensure_ascii=True, indent=1).replace("`", "\\u0060")
+
+
+def _size(obj: dict) -> int:
+    """Bytes of the object's JSON text in the input's form (ASCII-escaped, backticks escaped)."""
+    return len(_json(obj))
+
+
+def summary(
+    detail: dict, folds: list[str], cap: int, detail_name: str, *, now: datetime | None = None
+) -> dict:
+    """The bounded summary of one candidate (design Decision 3); size at most `cap` bytes.
+
+    The fixed fields come first and the goal gets what is left. When the fixed fields alone
+    exceed the cap, links and then bugs shrink from the end.
+    """
+    created = parse_time(detail.get("created"))
+    age = max(0, (now - created).days) if now is not None and created is not None else None
+    links = [
+        {"type": link.get("type"), "id": link.get("id")}
+        for link in detail.get("links", [])[:SUMMARY_LINKS_MAX]
+        if isinstance(link, dict)
+    ]
+    bugs = [_cut(b, TITLE_MAX) for b in folds[:SUMMARY_BUGS_MAX]]
+    out: dict = {
+        "id": detail.get("id"),
+        "db": detail.get("db"),
+        "title": _cut(detail.get("title"), SUMMARY_TITLE_MAX),
+        "priority": detail.get("priority"),
+        "type": detail.get("type"),
+        "age_d": age,
+        "batch": detail.get("batch"),
+        "links": links,
+        "bugs": bugs,
+        "text_chars": detail.get("text_chars", 0),
+        "goal": "",
+        "detail": detail_name,
+    }
+    text = " ".join(str(detail.get("description") or "").split())
+    out["goal"] = CUT_NOTE if text else ""  # room for the goal's marker
+    while _size(out) > cap and (links or bugs):
+        (links or bugs).pop()
+    for key in ("title", "batch", "id"):  # still too big: byte-measured cuts (non-ASCII, long ids)
+        value = out[key]
+        if key == "id":
+            out["goal"] = ""  # the id outranks the goal's marker
+        if _size(out) <= cap or not isinstance(value, str):
+            continue
+        lo, hi = 0, len(value)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            out[key] = value[:mid] + CUT_NOTE
+            if _size(out) <= cap:
+                lo = mid
+            else:
+                hi = mid - 1
+        out[key] = value[:lo] + CUT_NOTE
+        if _size(out) > cap:  # not even the bare marker fits
+            out[key] = ""
+
+    def goal(k: int) -> str:
+        return text if k >= len(text) else text[:k] + CUT_NOTE
+
+    out["goal"] = text
+    if _size(out) <= cap:
+        return out
+    lo, hi = 0, len(text)  # the largest cut length that fits; goal(0) is the bare marker
+    out["goal"] = goal(0)
+    if _size(out) > cap:
+        out["goal"] = ""
+        return out
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        out["goal"] = goal(mid)
+        if _size(out) <= cap:
+            lo = mid
+        else:
+            hi = mid - 1
+    out["goal"] = goal(lo)
+    return out
+
+
+def detail_name(n: int) -> str:
+    return f"{RANK_DIR}/c{n}.json"
+
+
+def clear_details(root: Path) -> None:
+    """Remove root/.orch-rank; nothing when missing; a symlink is unlinked, never followed."""
+    p = root / RANK_DIR
+    if p.is_symlink() or p.is_file():
+        p.unlink()
+    elif p.is_dir():
+        shutil.rmtree(p)
+
+
+def write_details(root: Path, details: list[dict]) -> list[str]:
+    """Write c<n>.json per position (never named after an id); return the relative names."""
+    clear_details(root)  # a planted symlink or file is removed, never followed
+    folder = root / RANK_DIR
+    folder.mkdir(parents=True, exist_ok=False)
+    names = []
+    for n, d in enumerate(details):
+        fd = os.open(
+            folder / f"c{n}.json", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644
+        )
+        with os.fdopen(fd, "w", encoding="ascii") as f:
+            f.write(input_text(RankInput(d)))
+        names.append(detail_name(n))
+    return names
+
+
+def build_final_input(
+    s: dict,
+    now: datetime,
+    covered: Collection[tuple[str, str]],
+    folds: dict[str, list[str]],
+) -> RankInput:
+    """The final rank step input: a summary per candidate, details kept for write_details."""
+    dbs = list(all_dbs())
+    rows = _rows_of(dbs)
+    seed = {db: specs.parents_of(r for d, r in rows if d == db) for db in dbs}
+    details, omitted = _split_open(_open_sorted(rows, covered))
+    head, spent = _head(s, now, rows, seed)
+    doc = {
+        "v": 1,
+        "now": head["now"],
+        "autonomy": head["autonomy"],
+        "candidates": [
+            summary(d, folds.get(d["id"], []), SUMMARY_MAX, detail_name(n), now=now)
+            for n, d in enumerate(details)
+        ],
+        "omitted": omitted,
+        **{k: head[k] for k in _TAIL_KEYS},
+    }
+    return RankInput(doc, spent=tuple(spent), details=details, folds=dict(folds))
+
+
+def trim_final(inp: RankInput, limit: int, template: int) -> None:
+    """Fit template + input into `limit` bytes (design Decision 5, final step).
+
+    Order: closed_recently from the oldest, changes from the oldest, summaries (cap computed
+    from the room, lowest priority to omitted below the floor), omitted from the end.
+    expedited, pinned and previous are never trimmed.
+    """
+    doc = inp.doc
+    closed, changes, omitted = doc.get("closed_recently"), doc.get("changes"), doc.get("omitted")
+    if not (isinstance(closed, list) and isinstance(changes, list) and isinstance(omitted, list)):
+        return
+    now = parse_time(doc.get("now"))
+    details = inp.details
+    keep = len(details)
+    del closed[CLOSED_MAX:]
+    del changes[: max(0, len(changes) - CHANGES_MAX)]
+
+    def render(k: int, cap: int) -> int:
+        doc["candidates"] = [
+            summary(d, inp.folds.get(d["id"], []), cap, detail_name(n), now=now)
+            for n, d in enumerate(details[:k])
+        ]
+        return template + len(input_text(inp).encode())
+
+    while closed and render(keep, SUMMARY_MIN) > limit:
+        closed.pop()
+    while changes and render(keep, SUMMARY_MIN) > limit:
+        changes.pop(0)
+    while keep and render(keep, SUMMARY_MIN) > limit:
+        keep -= 1
+        last = details.pop()
+        if len(omitted) < OMITTED_MAX:
+            omitted.append(_omit(last["db"], last))
+    cap = SUMMARY_MIN
+    if keep:
+        room = limit - render(0, SUMMARY_MIN)
+        cap = summary_cap(room, keep)
+        while cap > SUMMARY_MIN and render(keep, cap) > limit:
+            cap = max(SUMMARY_MIN, cap - 10)
+    render(keep, cap)
+    while omitted and template + len(input_text(inp).encode()) > limit:
+        omitted.pop()
 
 
 @dataclass(frozen=True)
