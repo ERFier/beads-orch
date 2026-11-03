@@ -128,6 +128,15 @@ def test_req245_b_planner_parent_rule(tmp_path, monkeypatch):
     assert "If the ticket belongs to a work package" not in rendered
 
 
+@pytest.mark.req("REQ-497")
+def test_req497_rendered_planner_prompt(tmp_path):
+    rendered = _render_in_process(tmp_path, "planner.md")
+    assert "docs/guide/how/" in rendered
+    assert "feature registration" in rendered
+    raw = _raw(next(p for p in PROMPTS if p.name == "planner.md"))
+    assert raw.splitlines()[0] == FIRST_LINES["planner.md"]
+
+
 @pytest.mark.parametrize("prompt", PROMPTS, ids=lambda p: p.name)
 def test_result_writing_prompts_carry_the_rules(tmp_path, prompt):
     raw = _raw(prompt)
