@@ -9,7 +9,7 @@ import os
 import re
 import shutil
 import subprocess
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
@@ -116,6 +116,26 @@ class Ranking:
     triage: list[dict] = dataclasses.field(default_factory=list)  # {"id", "verdict", "reason"}
     overlaps: list[dict] = dataclasses.field(default_factory=list)  # {"id", "with", "reason"}
     bug_where: dict[str, str] = dataclasses.field(default_factory=dict)  # bug id -> database
+
+
+@dataclass(frozen=True)
+class BugPart:
+    """The validated result of the bug step (ADR-0109)."""
+
+    fold: list[dict] = dataclasses.field(default_factory=list)  # {"bug", "candidate", "reason"}
+    bug_batches: list[dict] = dataclasses.field(default_factory=list)
+    triage: list[dict] = dataclasses.field(default_factory=list)
+    overlaps: list[dict] = dataclasses.field(default_factory=list)
+    bug_where: dict[str, str] = dataclasses.field(default_factory=dict)  # bug id -> database
+
+
+@dataclass(frozen=True)
+class FinalPart:
+    """The validated result of the final step: batches without bugs, and housekeeping."""
+
+    batches: list[dict]
+    housekeeping: list[dict]
+    where: dict[str, str]  # candidate id -> database
 
 
 def bug_where(inp: RankInput) -> dict[str, tuple[str, str | None]]:
@@ -927,6 +947,182 @@ def validate(res: object, inp: RankInput) -> tuple[Ranking | None, list[str]]:
     return ranking, msgs
 
 
+_FOLD_KEYS = ("bug", "candidate", "reason")
+_BUG_TOP_KEYS = ("status", "summary", "fold", "bug_batches", "triage", "overlaps")
+_FINAL_TOP_KEYS = ("status", "summary", "batches", "housekeeping")
+_FINAL_IGNORED = ("bugs", "bug_batches", "triage", "overlaps")
+_FOLD_MAX = 10
+
+
+def _fold_rows(
+    v: object,
+    bugs: dict[str, tuple[str, str | None]],
+    where: dict[str, str],
+    btaken: dict[str, str],
+    msgs: list[str],
+    unknown: _Unknown,
+) -> list[dict]:
+    out: list[dict] = []
+    per: dict[str, int] = {}
+    for k, x in enumerate(v if isinstance(v, list) else [], 1):
+        bug, cand = (x.get("bug"), x.get("candidate")) if isinstance(x, dict) else (None, None)
+        if not isinstance(x, dict):
+            msgs.append(f"dropped fold #{k}: not an object")
+        elif not isinstance(bug, str) or bug not in bugs or bugs[bug][1] is None:
+            msgs.append(f"dropped fold #{k}: {_t(bug)} is not a bug row with a role")
+        elif not isinstance(cand, str) or cand not in where:
+            msgs.append(f"dropped fold #{k}: {_t(cand)} is not an indexed candidate")
+        elif bugs[bug][0] != where[cand]:
+            msgs.append(f"dropped fold #{k}: bug {bug} and candidate {cand} are in different repos")
+        elif bug in btaken:
+            msgs.append(f"dropped fold #{k}: bug {bug} already in {btaken[bug]}")
+        elif per.get(cand, 0) >= _FOLD_MAX:
+            msgs.append(f"dropped fold #{k}: more than {_FOLD_MAX} bugs folded into {cand}")
+        else:
+            unknown.check(x, _FOLD_KEYS, f"fold[{k - 1}].")
+            per[cand] = per.get(cand, 0) + 1
+            btaken[bug] = f"a fold into {cand}"
+            out.append({"bug": bug, "candidate": cand, "reason": _reason(x.get("reason"))})
+    return out
+
+
+def validate_bugs(res: object, inp: RankInput) -> tuple[BugPart | None, list[str]]:
+    """Keep the valid part of a bug step result (ADR-0109 Decision 4); pure, no I/O."""
+    msgs: list[str] = []
+    if not isinstance(res, dict) or res.get("status") != "done":
+        return None, msgs
+    unknown = _Unknown(msgs)
+    unknown.check(res, _BUG_TOP_KEYS, "")
+    where = open_where(inp)
+    bugs = bug_where(inp)
+    btaken: dict[str, str] = {}
+    fold = _fold_rows(res.get("fold"), bugs, where, btaken, msgs, unknown)
+    bug_batches: list[dict] = []
+    names: set[str] = set()
+    raw_bb = res.get("bug_batches")
+    raw_bb = raw_bb if isinstance(raw_bb, list) else []
+    for k, bb in enumerate(raw_bb[:MAX_BATCHES], 1):
+        kept_bb = _bug_batch(k, bb, bugs, btaken, names, msgs, unknown)
+        if kept_bb is None:
+            continue
+        bug_batches.append(kept_bb)
+        names.add(kept_bb["name"])
+        btaken.update({x: f"bug batch {kept_bb['name']}" for x in kept_bb["bugs"]})
+    if len(raw_bb) > MAX_BATCHES:
+        msgs.append(f"dropped {len(raw_bb) - MAX_BATCHES} bug batches beyond {MAX_BATCHES}")
+    triage = _triage_verdicts(res.get("triage"), bugs, msgs, unknown)
+    # The bug step input has no `changes` (Decision 4): an overlap names candidates and bugs only.
+    overlaps = _overlap_rows(res.get("overlaps"), bugs, where, set(), msgs, unknown)
+    if unknown.more:
+        msgs.append(f"ignored {unknown.more} more unknown fields")
+    if not (fold or bug_batches or triage or overlaps):
+        return None, msgs
+    used = set(btaken)
+    used.update(x["id"] for x in triage)
+    for o in overlaps:
+        used.add(o["id"])
+        if o["with"] in bugs:
+            used.add(o["with"])
+    return BugPart(fold, bug_batches, triage, overlaps, {x: bugs[x][0] for x in sorted(used)}), msgs
+
+
+def validate_final(res: object, inp: RankInput) -> tuple[FinalPart | None, list[str]]:
+    """Keep the valid part of a final step result; bug fields are ignored with one log line."""
+    msgs: list[str] = []
+    if not isinstance(res, dict) or res.get("status") != "done":
+        return None, msgs
+    unknown = _Unknown(msgs)
+    unknown.check(res, _FINAL_TOP_KEYS + _FINAL_IGNORED, "")
+    where = open_where(inp)
+    raw = res.get("batches")
+    raw = raw if isinstance(raw, list) else []
+    ignored = [f for f in _FINAL_IGNORED if f in res]
+    batches: list[dict] = []
+    taken: dict[str, str] = {}
+    names: set[str] = set()
+    for k, b in enumerate(raw[:MAX_BATCHES], 1):
+        if isinstance(b, dict) and "bugs" in b:
+            b = {x: y for x, y in b.items() if x != "bugs"}
+            if "bugs" not in ignored:
+                ignored.insert(0, "bugs")
+        kept = _batch(k, b, where, taken, names, msgs, unknown)
+        if kept is None:
+            continue
+        batches.append(kept)
+        names.add(kept["name"])
+        taken.update({x: kept["name"] for x in kept["candidates"]})
+    if len(raw) > MAX_BATCHES:
+        msgs.append(f"dropped {len(raw) - MAX_BATCHES} batches beyond {MAX_BATCHES}")
+    if ignored:
+        msgs.append(f"final step bug fields ignored: {', '.join(ignored)}")
+    housekeeping = _proposals(res.get("housekeeping"), where, msgs, unknown)
+    if unknown.more:
+        msgs.append(f"ignored {unknown.more} more unknown fields")
+    if not batches:
+        return None, msgs
+    used = set(taken)
+    for p in housekeeping:
+        used.update(x for x in p.get("ids", []) if x in where)
+        if p.get("target") in where:
+            used.add(p["target"])
+    return FinalPart(batches, housekeeping, {x: where[x] for x in sorted(used)}), msgs
+
+
+def combine(
+    bug_part: BugPart | None, final_part: FinalPart | None
+) -> tuple[Ranking | None, list[str]]:
+    """The Ranking `store` takes from the two step results (ADR-0109 Decision 6)."""
+    msgs: list[str] = []
+    bp = bug_part if bug_part is not None else BugPart()
+    batches = [dict(b) for b in (final_part.batches if final_part else [])]
+    folded: dict[str, list[str]] = {}
+    for f in bp.fold:
+        folded.setdefault(f["candidate"], []).append(f["bug"])
+    in_batch = {c for b in batches for c in b["candidates"]}
+    for f in bp.fold:
+        if f["candidate"] not in in_batch:
+            msgs.append(
+                f"dropped fold of bug {f['bug']} into {f['candidate']}: "
+                f"{f['candidate']} is in no batch"
+            )
+    used_bugs: set[str] = set()
+    for b in batches:
+        all_ids = [(c, x) for c in b["candidates"] for x in folded.get(c, [])]
+        for c, x in all_ids[_BUG_BATCH_MAX:]:
+            msgs.append(
+                f"dropped folded bug {x} of {c} in batch {b['name']}: over {_BUG_BATCH_MAX}"
+            )
+        ids = [x for _, x in all_ids[:_BUG_BATCH_MAX]]
+        if ids:
+            b["bugs"] = ids
+            used_bugs.update(ids)
+    names = {b["name"] for b in batches}
+    bug_batches: list[dict] = []
+    for bb in bp.bug_batches:
+        if bb["name"] in names:
+            msgs.append(f"dropped bug batch {bb['name']}: name taken by a change batch")
+        else:
+            bug_batches.append(bb)
+            used_bugs.update(bb["bugs"])
+    if not (batches or bug_batches or bp.triage):
+        return None, msgs
+    used_bugs.update(x["id"] for x in bp.triage)
+    for o in bp.overlaps:
+        used_bugs.add(o["id"])
+        if o["with"] in bp.bug_where:
+            used_bugs.add(o["with"])
+    ranking = Ranking(
+        batches,
+        list(final_part.housekeeping) if final_part else [],
+        dict(final_part.where) if final_part else {},
+        bug_batches,
+        list(bp.triage),
+        list(bp.overlaps),
+        {x: bp.bug_where[x] for x in sorted(used_bugs) if x in bp.bug_where},
+    )
+    return ranking, msgs
+
+
 def _add_label(db: str, tid: str, label: str) -> None:
     """The only label add of this module: a batch label or `openspec-candidate`, never a role."""
     if label != LABEL and not _BATCH_LABEL.fullmatch(label):
@@ -1495,6 +1691,89 @@ def build_input(
     inp = RankInput(doc, spent=tuple(spent))
     trim_input(inp, INPUT_MAX)
     return inp
+
+
+def _index_row(d: dict, name: str | None) -> dict:
+    return {
+        "id": d["id"],
+        "db": d["db"],
+        "title": _cut(d.get("title"), OMITTED_TITLE_MAX),
+        "priority": d.get("priority"),
+        "detail": name,
+    }
+
+
+def build_bug_input(
+    s: dict,
+    detailed: Sequence[tuple[str, str]] = (),
+    *,
+    rows: list[tuple[str, dict]] | None = None,
+    covered: Collection[tuple[str, str]] = frozenset(),
+) -> RankInput:
+    """The bug step input (ADR-0109 Decision 4): candidate index and bug rows, no time or state.
+
+    `detailed` are the (db, id) of the final step's detail files, in file order (c0, c1, ...);
+    an index row of another candidate gets detail null. `rows` are the bd rows already
+    gathered (no new bd call then).
+    """
+    pos = {k: n for n, k in enumerate(detailed)}
+    if rows is None:
+        rows = _rows_of(list(all_dbs()))
+    index = [
+        {
+            "id": _cut(r["id"], TITLE_MAX),
+            "db": db,
+            "title": r.get("title"),
+            "priority": _int_or_none(r.get("priority")),
+        }
+        for db, r in _open_sorted(rows, covered)[:CANDIDATES_MAX]
+    ]
+    planned = planned_ids(s)
+    bug_rows = sorted(
+        ((db, r) for db, r in rows if is_bug_row(r, planned.get(db, set()))),
+        key=lambda x: (
+            _int_or_none(x[1].get("priority")) is None,
+            _int_or_none(x[1].get("priority")) or 0,
+            x[1]["id"],
+            x[0],
+        ),
+    )
+    doc = {
+        "v": 1,
+        "candidates": [
+            _index_row(
+                d, detail_name(pos[k]) if (k := (str(d["db"]), str(d["id"]))) in pos else None
+            )
+            for d in index
+        ],
+        "bugs": [_bug_row(db, r) for db, r in bug_rows[:BUGS_MAX]],
+        "omitted_bugs": [_omit(db, r) for db, r in bug_rows[BUGS_MAX : BUGS_MAX + OMITTED_MAX]],
+    }
+    return RankInput(doc)
+
+
+def trim_bugs(inp: RankInput, limit: int, template: int) -> None:
+    """Fit template + bug step input into `limit` bytes (design Decision 5, bug step).
+
+    Order: bug rows from the end into omitted_bugs, index rows from the end into nothing,
+    omitted_bugs from the end.
+    """
+    doc = inp.doc
+    bugs, omitted_bugs, cands = doc.get("bugs"), doc.get("omitted_bugs"), doc.get("candidates")
+    if not (isinstance(bugs, list) and isinstance(omitted_bugs, list) and isinstance(cands, list)):
+        return
+
+    def over() -> bool:
+        return template + len(input_text(inp).encode()) > limit
+
+    while bugs and over():
+        last = bugs.pop()
+        if len(omitted_bugs) < OMITTED_MAX:
+            omitted_bugs.append(_omit(last["db"], last))
+    while cands and over():
+        cands.pop()
+    while omitted_bugs and over():
+        omitted_bugs.pop()
 
 
 def summary_cap(room: int, n: int) -> int:
