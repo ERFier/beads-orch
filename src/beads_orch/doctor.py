@@ -23,7 +23,18 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, agent_env, beads, confkeys, containers, gitops, journal, secrets
+from . import (
+    __version__,
+    agent_env,
+    beads,
+    confkeys,
+    containers,
+    gitops,
+    journal,
+    openspec,
+    secrets,
+    skills,
+)
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .config import (
@@ -834,6 +845,45 @@ def _openspec(ctx: Context) -> list[Result]:
     return [Result("ok", f"{first} resolves; version not probed")]
 
 
+def _skills_dir(ctx: Context) -> list[Result]:
+    skills_dir = getattr(_cfg(ctx), "skills_dir", None)
+    if skills_dir is None or not skills_dir.is_dir():
+        return [Result("ok", "no skills_dir")]
+
+    results: list[Result] = []
+    matches = 0
+    for skill in skills.bundled():
+        path = skills_dir / skill.name / "SKILL.md"
+        if not path.exists() and not path.is_symlink():
+            continue
+        data = _read_regular(path, 1 << 20)
+        text: str | None = None
+        if data is not None and len(data) <= 1 << 20:
+            try:
+                text = data.decode("utf-8")
+            except UnicodeDecodeError:
+                text = None
+        if text is None:
+            results.append(
+                Result(
+                    "warn", f"skills_dir file {skill.name}/SKILL.md is not a readable regular file"
+                )
+            )
+        elif text != skill.text:
+            results.append(
+                Result(
+                    "warn",
+                    f"skills_dir override {skill.name} differs from the bundled skill of orch "
+                    f"{__version__}; it gets no bundled changes",
+                    f"compare it with the bundled skill {skill.name}, take what applies, or "
+                    "delete the override to use the bundled skill",
+                )
+            )
+        else:
+            matches += 1
+    return results or [Result("ok", f"{matches} overrides match the bundled skills")]
+
+
 def _prompts_dir(ctx: Context) -> list[Result]:
     prompts_dir = _cfg(ctx).prompts_dir
     if prompts_dir is None or not prompts_dir.is_dir():
@@ -1224,6 +1274,44 @@ def _decisions_file(ctx: Context) -> list[Result]:
             f"run orch decisions import, then remove decisions_file from repo {db}",
         )
     ]
+
+
+def _spec_context(ctx: Context) -> list[Result]:
+    db = _item(ctx)
+    path = repo_path(db)
+    base = base_of(db)
+    hint = f"orch spec-context --repo {db} --format openspec --write"
+    if not base or base.startswith("-"):
+        return []
+    try:
+        found = git("cat-file", "-e", f"{base}:openspec", cwd=path, check=False, timeout=10)
+        if found.returncode != 0:
+            return []
+        shown = git(
+            "show",
+            f"{base}:openspec/config.yaml",
+            cwd=path,
+            check=False,
+            timeout=10,
+            binary=True,
+        )
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        return [
+            Result("warn", f"cannot read openspec/config.yaml of {base}: {_clean(str(exc), 200)}")
+        ]
+    text = ""
+    if shown.returncode == 0:
+        raw = shown.stdout if isinstance(shown.stdout, bytes) else str(shown.stdout).encode()
+        text = raw[:51200].decode("utf-8", "replace")
+    if shown.returncode != 0 or not openspec.has_context(text):
+        return [
+            Result(
+                "warn",
+                f"openspec/config.yaml on {base} is missing or has no context",
+                hint,
+            )
+        ]
+    return [Result("ok", f"openspec/config.yaml on {base} has a context")]
 
 
 def _repo(ctx: Context) -> list[Result]:
@@ -1793,6 +1881,12 @@ _BUILTINS: tuple[Check, ...] = (
         _prompts_dir,
         doc="prompts_dir copies match the bundled prompts.",
     ),
+    Check(
+        "skills-dir",
+        "host",
+        _skills_dir,
+        doc="skills_dir copies match the bundled skills.",
+    ),
     Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
     Check(
         "windows-path",
@@ -1807,6 +1901,12 @@ _BUILTINS: tuple[Check, ...] = (
         "repo",
         _decisions_file,
         doc="A repo does not still set the deprecated decisions_file.",
+    ),
+    Check(
+        "spec-context",
+        "repo",
+        _spec_context,
+        doc="An OpenSpec repo's config.yaml on the base branch has a context.",
     ),
     Check("beads-db", "repo", _beads_db, doc="Each repo's Beads database lists issues."),
     Check(

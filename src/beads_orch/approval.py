@@ -19,7 +19,7 @@ from .beads import all_issues, bd, labels
 from .config import APPROVAL_DEFAULTS, GATE_STAGES, C, Config, base_of, key, repo_path
 from .hooks import Feature, register_feature
 from .state import tstate
-from .util import git, utc_z
+from .util import clean_text, git, utc_z
 
 Mode = bool | Literal["policy"]
 
@@ -439,17 +439,7 @@ def _is_code(path: str) -> bool:
 
 def clean(text: str) -> str:
     """Make text safe for a terminal: keep newlines, tabs become spaces, drop CR, mask the rest."""
-    out = []
-    for c in text:
-        if c == "\n":
-            out.append(c)
-        elif c == "\t":
-            out.append(" ")
-        elif c == "\r":
-            continue
-        else:
-            out.append(c if c.isprintable() else "?")
-    return "".join(out)
+    return clean_text(text)
 
 
 def decision_text(entry: dict) -> str:

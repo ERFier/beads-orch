@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import uuid
 import weakref
 from collections.abc import Sequence
@@ -40,9 +41,11 @@ from . import (
     hooks,
     journal,
     kinds,
+    openspec,
     pipeline,
     progress,
     secrets,
+    skills,
     speckit,
     specs,
     strategies,
@@ -202,7 +205,51 @@ def _npm_test_script(path: Path) -> bool:
         return False
 
 
+_SPEC_GLOB_DIR = "specs"
+_DECISION_SOURCES = (
+    "docs/adr",
+    "doc/adr",
+    "adr",
+    "docs/decisions",
+    "decisions",
+    "docs/decisions.md",
+    "DECISIONS.md",
+)
+
+
+def detect_inventory(cwd: Path) -> dict:
+    """Return what `orch init` detects in cwd; writes nothing, starts no process but git."""
+    base, base_ok = detect_base_branch(cwd)
+    gate, gate_ok = detect_gate(cwd)
+    spec_formats: list[str] = []
+    if (cwd / "openspec").is_dir():
+        spec_formats.append("openspec")
+    specs_dir = cwd / _SPEC_GLOB_DIR
+    if (cwd / ".specify").is_dir() or (
+        specs_dir.is_dir() and any(d.joinpath("spec.md").is_file() for d in specs_dir.iterdir())
+    ):
+        spec_formats.append("speckit")
+    programs = sorted(
+        {s.probe_program for s in hooks.STRATEGIES.values() if s.probe_program is not None}
+    )
+    return {
+        "base_branch": {"value": base, "detected": base_ok},
+        "test_command": {"value": gate, "detected": gate_ok},
+        "beads": (cwd / ".beads").is_dir(),
+        "spec_formats": spec_formats,
+        "decision_sources": [d for d in _DECISION_SOURCES if (cwd / d).exists()],
+        "agent_programs": {p: util.program_path(p) is not None for p in programs},
+    }
+
+
 def cmd_init(a):
+    detect, as_json = getattr(a, "detect", False), getattr(a, "json", False)
+    if detect and as_json:
+        print(json.dumps(detect_inventory(Path.cwd()), indent=2))
+        return
+    if detect or as_json:
+        print("orch init: --detect and --json go together", file=sys.stderr)
+        raise SystemExit(2)
     target = Path.cwd() / CONFIG_NAME
     if target.exists() and not a.force:
         sys.exit(f"{target} exists; use --force to overwrite.")
@@ -277,8 +324,50 @@ def cmd_plan(a):
     print(tid)
 
 
+def cmd_spec_context(a):
+    """Print the agent context of a repo: a Spec Kit constitution or an OpenSpec config.yaml."""
+    repo = a.repo or C.system
+    if repo not in C.repos:
+        print(f"spec-context: unknown repo {one_line(repo, 64)!r}", file=sys.stderr)
+        return 2
+    write = getattr(a, "write", False)
+    if write and a.format == "speckit":
+        print(
+            "spec-context: --write is for --format openspec; write a Spec Kit constitution "
+            "with /speckit.constitution",
+            file=sys.stderr,
+        )
+        return 2
+    text = speckit.constitution(repo) if a.format == "speckit" else openspec.config_text(repo)
+    if not write:
+        print(text, end="")
+        return 0
+    target = repo_path(repo) / "openspec" / "config.yaml"
+    try:
+        old = target.read_text(encoding="utf-8") if target.exists() else None
+        merged = openspec.merge_config(old, text, bool(getattr(a, "force", False)))
+    except (ValueError, OSError) as e:
+        print(f"spec-context: {e}", file=sys.stderr)
+        return 1
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=target.parent, prefix=".config.yaml.")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
+            f.write(merged)
+        os.replace(tmp, target)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    print(target)
+    return 0
+
+
 def cmd_spec_constitution(a):
-    print(speckit.constitution(a.repo or C.system), end="")
+    print(
+        "orch: spec-constitution is deprecated, use spec-context --format speckit", file=sys.stderr
+    )
+    a.format = "speckit"
+    return cmd_spec_context(a)
 
 
 def _defer_notification(db, tid, blocked) -> bool:
@@ -2575,6 +2664,39 @@ def cmd_prompts(a):
         print(f"copied {n}")
 
 
+def _skills_resolved(a) -> tuple[list, list[str]]:
+    """Resolve the skills with the workspace's skills_dir if an orch.toml loads, else bundled."""
+    skills_dir = None
+    try:
+        with contextlib.redirect_stdout(sys.stderr):
+            path = find_config(a.config)
+            skills_dir = C.load(path).skills_dir
+    except SystemExit:
+        pass  # no orch.toml: bundled skills only
+    except (ConfigError, tomllib.TOMLDecodeError) as e:
+        print(f"orch skills: {e}; using the bundled skills", file=sys.stderr)
+    return skills.resolved(skills_dir)
+
+
+def cmd_skills(a):
+    """List the resolved skills, or install them into a directory (ADR-0091)."""
+    found, messages = _skills_resolved(a)
+    for m in messages:
+        print(m, file=sys.stderr)
+    if a.action == "list":
+        for s in found:
+            print(f"{s.name}  {s.source}  {s.description}")
+        return
+    targets = ("claude", "agents") if a.target == "all" else (a.target,)
+    results = skills.install(Path(a.dir), found, targets, a.force, a.check)
+    bad = False
+    for path, state in results:
+        print(f"{state}  {path}")
+        bad = bad or state in ("differs", "missing")
+    if bad:
+        raise SystemExit(1)
+
+
 PROMPT_RUN_TIME = ("BRANCH", "RESULT_PATH", "REFERENCE", "SNAPSHOT", "SYSTEM_DIR")
 
 
@@ -3062,6 +3184,10 @@ def build_parser():
     x.add_argument(
         "--workspace", action="store_true", help="write the multi-repo workspace template"
     )
+    x.add_argument(
+        "--detect", action="store_true", help="with --json: print what init detects, write nothing"
+    )
+    x.add_argument("--json", action="store_true", help="with --detect: print JSON")
     x.set_defaults(f=cmd_init, needs_config=False)
 
     x = sub.add_parser("plan", help="turn a request or a spec into tickets")
@@ -3088,6 +3214,29 @@ def build_parser():
     )
     _arg(x, "repos", "--repo", help="repo to write the constitution for (default: the system repo)")
     x.set_defaults(f=cmd_spec_constitution)
+
+    x = sub.add_parser(
+        "spec-context",
+        help="print the agent context of a repo: a Spec Kit constitution or OpenSpec config.yaml",
+    )
+    _arg(x, "repos", "--repo", help="repo to print the context for (default: the system repo)")
+    _arg(
+        x,
+        "none",
+        "--format",
+        required=True,
+        choices=["speckit", "openspec"],
+        help="speckit: the constitution; openspec: the text of openspec/config.yaml",
+    )
+    x.add_argument(
+        "--write",
+        action="store_true",
+        help="merge the openspec context into openspec/config.yaml of the repo; no commit",
+    )
+    x.add_argument(
+        "--force", action="store_true", help="with --write, replace an existing context and rules"
+    )
+    x.set_defaults(f=cmd_spec_context)
 
     x = sub.add_parser("run", help="dispatch ready tickets to agents")
     x.add_argument("--once", action="store_true", help="run one pass, then stop")
@@ -3399,6 +3548,15 @@ def build_parser():
         "shell", choices=["bash", "zsh", "fish"], help="the shell to print the script for"
     )
     x.set_defaults(f=cmd_completion, needs_config=False)
+    x = sub.add_parser("skills", help="list or install the agent skills")
+    ks = x.add_subparsers(dest="action", required=True, metavar="ACTION", help="what to do")
+    ks.add_parser("list", help="list the resolved skills with source and description")
+    y = ks.add_parser("install", help="write the skills into .claude/skills and .agents/skills")
+    y.add_argument("--target", choices=["claude", "agents", "all"], default="all")
+    _arg(y, "path", "--dir", default=".", metavar="D", help="directory to install into")
+    y.add_argument("--force", action="store_true", help="overwrite differing files")
+    y.add_argument("--check", action="store_true", help="write nothing; exit 1 if stale")
+    x.set_defaults(f=cmd_skills, needs_config=False)
     x = sub.add_parser("prompts", help="list bundled prompts or copy them for customisation")
     _arg(
         x,
