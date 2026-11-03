@@ -410,7 +410,11 @@ def _unreleased_of(v: object, db: str) -> list[dict]:
             check_change_name(name)
         except ValueError:
             continue
-        out.append({"ticket": ticket, "name": name, "run": run})
+        rec = {"ticket": ticket, "name": name, "run": run}
+        commit = x.get("commit")
+        if isinstance(commit, str) and _COMMIT_RE.fullmatch(commit):
+            rec["commit"] = commit
+        out.append(rec)
     for gone in out[:-UNRELEASED_MAX]:
         log(f"pipeline {db}: follow-up: {gone['ticket']} no longer tracked")
     return out[-UNRELEASED_MAX:]
@@ -2563,12 +2567,56 @@ def _follow_up_dir(db: str, commit: str, name: str) -> str | None:
     return found[-1] if found else None
 
 
-def _follow_up_version(e: dict, db: str, tag: str) -> Outcome | None:
-    """Retitle each recorded open `(unreleased)` ticket to `(<tag>)`; a failure is a hold."""
-    for rec in list(e["unreleased"]):
+def _update_unreleased(s, db: str, fn: Callable[[list[dict]], list[dict]]) -> None:
+    """Replace the change entry's `unreleased` by `fn(records)`; the only field it touches."""
+    e = entry(s, db)
+    if not e["unreleased"]:
+        return  # nothing recorded: do not create a change entry
+    e["unreleased"] = fn(e["unreleased"])
+    _put(s, db, e)
+
+
+def _contained(db: str, rec: dict, tag: str) -> bool:
+    """A record is contained in `tag` when its commit is an ancestor; no commit counts as yes."""
+    commit = rec.get("commit")
+    if commit is None:
+        return True
+    ref = f"refs/tags/{tag}"
+    if git(
+        "rev-parse", "--verify", "-q", f"{ref}^{{commit}}", cwd=ref_dir(db), check=False
+    ).returncode:
+        return True  # the tag is not in the repo: nothing to compare with, as before
+    return _is_ancestor(db, commit, ref)
+
+
+def _lowest_containing_tag(db: str, commit: str) -> str | None:
+    """The lowest `v<x>.<y>.<z>` tag that contains `commit`, or None."""
+    r = git("tag", "--contains", commit, "--list", "v*", cwd=ref_dir(db))
+    found = []
+    for line in r.stdout.split("\n"):
+        m = _RELEASE_TAG_RE.fullmatch(line.strip())
+        if m:
+            found.append(((int(m[1]), int(m[2]), int(m[3])), line.strip()))
+    return min(found)[1] if found else None
+
+
+def _follow_up_version(ctx: StepContext, tag: str) -> Outcome | None:
+    """Retitle each contained open `(unreleased)` ticket to `(<tag>)`; a failure is a hold.
+
+    Records whose commit is not in the tag stay recorded. A release run works on the change
+    entry's records, through `_update_unreleased`.
+    """
+    e, db = ctx.entry, ctx.db
+    own = getattr(ctx, "kind", CHANGE) is CHANGE
+    records = list(e["unreleased"] if own else entry(ctx.s, db)["unreleased"])
+    done: list[dict] = []
+    for rec in records:
         tid = rec["ticket"]
         try:
             check_change_name(rec["name"])
+            if not _contained(db, rec, tag):
+                log(f"pipeline {db}: follow-up: {tid} not in {tag}, kept")
+                continue
             if issue(db, tid).get("status") == "closed":
                 log(f"pipeline {db}: follow-up: {tid} closed before {tag}, not versioned")
             else:
@@ -2580,9 +2628,21 @@ def _follow_up_version(e: dict, db: str, tag: str) -> Outcome | None:
                 )
                 log(f"pipeline {db}: follow-up: {tid} versioned as {tag}")
         except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
+            _drop_records(ctx, own, done)
             return _fail(f"follow-up: {tid} not versioned: {type(ex).__name__}")
-        e["unreleased"] = e["unreleased"][1:]
+        done.append(rec)
+    _drop_records(ctx, own, done)
     return None
+
+
+def _drop_records(ctx: StepContext, own: bool, done: list[dict]) -> None:
+    def keep(records: list[dict]) -> list[dict]:
+        return [r for r in records if r not in done]
+
+    if own:
+        ctx.entry["unreleased"] = keep(ctx.entry["unreleased"])
+    else:
+        _update_unreleased(ctx.s, ctx.db, keep)
 
 
 def _follow_up(ctx: StepContext) -> Outcome:
@@ -2590,10 +2650,10 @@ def _follow_up(ctx: StepContext) -> Outcome:
     e, db = ctx.entry, ctx.db
     tag, name = e["tag"], e["name"]
     if tag and isinstance(tag, str):
-        failed = _follow_up_version(e, db, tag)
+        failed = _follow_up_version(ctx, tag)
         if failed is not None:
             return failed
-    if name is None:
+    if name is None or getattr(ctx, "kind", CHANGE) is RELEASE:
         return _follow_up_done(db, "follow-up skipped: no change in this run")
     batch = _bug_batch(e)
     if batch:
@@ -2629,6 +2689,13 @@ def _follow_up(ctx: StepContext) -> Outcome:
         for rec in e["unreleased"]:
             if rec["run"] == run:
                 return _follow_up_done(db, f"created {rec['ticket']}")
+        try:
+            tag = _lowest_containing_tag(db, commit)
+        except (OSError, subprocess.SubprocessError) as ex:
+            return _fail(f"follow-up: git failed: {type(ex).__name__}")
+        recorded = tag is None
+    else:
+        recorded = False
     text = follow_up_text(name, tag, run, path, commit, section)
     try:
         tid = ensure_ticket(
@@ -2644,10 +2711,11 @@ def _follow_up(ctx: StepContext) -> Outcome:
         )
     except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
         return _fail(f"follow-up ticket not created: {type(ex).__name__}")
-    if tag is None:
-        e["unreleased"] = [*e["unreleased"], {"ticket": tid, "name": name, "run": run}][
-            -UNRELEASED_MAX:
-        ]
+    if recorded:
+        e["unreleased"] = [
+            *e["unreleased"],
+            {"ticket": tid, "name": name, "run": run, "commit": commit},
+        ][-UNRELEASED_MAX:]
     spec = ctx.s.get("specs", {}).get(e["change"]) if e["change"] else None
     target = _id_or_none(spec.get("change_ticket")) if isinstance(spec, dict) else None
     if target is not None:
@@ -3075,7 +3143,18 @@ hooks.step_kind("restart-self", builtin=True)(_restart_self)
 
 
 def _trigger_release(ctx: StepContext) -> Outcome:
-    """`trigger-release`: placeholder until the trigger-release ticket replaces it (ADR-0103)."""
+    """`trigger-release`: request a release for this run (ADR-0103 Decision 3)."""
+    s, db, run = ctx.s, ctx.db, ctx.entry["run"]
+    if not isinstance(s.get("release_triggers"), dict):
+        s["release_triggers"] = {}
+    key = f"{db}:run:{run}"
+    if key not in s["release_triggers"]:
+        s["release_triggers"][key] = {
+            "db": db,
+            "source": f"run:{run}",
+            "after": None,
+            "at": iso(ctx.now),
+        }
     return Outcome("done", "release requested")
 
 
