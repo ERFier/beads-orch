@@ -769,7 +769,9 @@ def process_work(db, i, role, rc, s):
 
     review_role = rc.get("review_role", "")
     if review_role and "security-sensitive" in labels(i):
-        review_role = confkeys.default("general.security_review_role")
+        review_role = C.general.get(
+            "security_review_role", confkeys.default("general.security_review_role")
+        )
     if review_role:
         title = f"Review {i.get('title', '')}"[:72]
         head = f"Review of {tid} on branch {branch}."
@@ -955,7 +957,9 @@ def process_review(db, i, role, rc, s):
             impl = issue(db, tid)
             expected = C.roles.get(role_of(impl) or "", {}).get("review_role", "")
             if "security-sensitive" in labels(impl):
-                expected = confkeys.default("general.security_review_role")
+                expected = C.general.get(
+                    "security_review_role", confkeys.default("general.security_review_role")
+                )
             if "awaiting-review" not in labels(impl) or not expected or role != expected:
                 log(f"{rid}: review_of {tid} is not a review orch requested; ignored")
                 tid = None

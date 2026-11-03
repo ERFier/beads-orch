@@ -672,7 +672,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
                     cmd,
                     cwd=cwd,
                     check=False,
-                    timeout=confkeys.default("general.timeout_s"),
+                    timeout=C.general.get("timeout_s", confkeys.default("general.timeout_s")),
                     extra_env=env,
                     group=True,
                     **agent_env.agent_env(C.data),
@@ -780,7 +780,7 @@ def _classify_run(db, tid, cwd, strategy, run):
     )
     detail: str | None = None
     if res is None:
-        n = confkeys.default("general.timeout_s")
+        n = C.general.get("timeout_s", confkeys.default("general.timeout_s"))
         if kind in ("quota", "network"):
             detail = failure.detail if failure is not None else None
         elif kind == "protocol":

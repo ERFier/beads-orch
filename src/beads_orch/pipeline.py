@@ -1822,7 +1822,9 @@ def _journal_command(
 
 
 def _timeout(ctx: StepContext) -> int:
-    return ctx.cfg.get("timeout_s") or confkeys.default("general.timeout_s")
+    return ctx.cfg.get("timeout_s") or C.general.get(
+        "timeout_s", confkeys.default("general.timeout_s")
+    )
 
 
 def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict | Outcome:

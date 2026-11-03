@@ -27,7 +27,13 @@ LOCK = "openspec/changes/archive/.openspec-archive.lock"
 
 def _run(cmd, cwd):
     try:
-        r = sh(cmd, cwd=cwd, check=False, timeout=confkeys.default("general.timeout_s"), group=True)
+        r = sh(
+            cmd,
+            cwd=cwd,
+            check=False,
+            timeout=C.general.get("timeout_s", confkeys.default("general.timeout_s")),
+            group=True,
+        )
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
         return False, repr(e)
     output = r.stdout + r.stderr
