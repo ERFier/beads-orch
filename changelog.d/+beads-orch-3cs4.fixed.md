@@ -1,0 +1,1 @@
+Every ticket orch creates (hold, human, follow-up, review, conflict-resolution, question, backlog and debt tickets) now carries an `orch-key:` marker and is looked up before it is created, so a crash between creating the ticket and saving state no longer leaves a duplicate.
