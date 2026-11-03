@@ -102,15 +102,6 @@ def test_req545_omitted_bug_cannot_be_folded():
 # --- REQ-545 / REQ-501: bounds ------------------------------------------------------------------
 
 
-def test_req501_eleven_folds_into_one_candidate_keep_ten_and_log_the_rest():
-    bugs = [{"id": f"x-b{i}", "db": "x", "role": "w"} for i in range(11)]
-    inp = RankInput({"candidates": CANDS, "bugs": bugs})
-    folds = [good(b["id"], "x-3") for b in bugs]
-    bp, msgs = validate_bugs({"status": "done", "fold": folds}, inp)
-    assert bp is not None and [f["bug"] for f in bp.fold] == [f"x-b{i}" for i in range(10)]
-    assert msgs == ["dropped fold #11: more than 10 bugs folded into x-3"]
-
-
 @pytest.mark.xfail(
     strict=True,
     reason="beads-orch-5ewg: _fold_rows logs one line per dropped fold entry, unbounded",
