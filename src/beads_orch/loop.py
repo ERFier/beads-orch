@@ -84,7 +84,7 @@ from .gitops import (
     route_merge_failure,
     ticket_base,
 )
-from .hooks import KINDS, emit, load_plugins
+from .hooks import KINDS, Feature, emit, load_plugins, register_feature
 from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred, usable_tools
 from .notify import event as notify_event
 from .notify import safe, ticket_text
@@ -1828,3 +1828,18 @@ def run(once=False, max_tickets=None):
                 finally:
                     pool.uninstall_pool()
             release()
+
+
+register_feature(
+    Feature(
+        "expedite",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/dispatch-order.md, docs/reference/configuration.md",
+        summary="a work in progress limit and expedite put chosen work first",
+        default_on=True,
+        tunes=("general.wip_limit",),
+        commands=("expedite", "unexpedite"),
+    ),
+    module=__name__,
+)
