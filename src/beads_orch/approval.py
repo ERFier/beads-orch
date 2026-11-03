@@ -672,6 +672,7 @@ register_feature(
         default_on=True,
         tunes=("repos.*.require_approval", "repos.*.approval"),
         commands=("approve", "pending"),
+        prompts=("summary.md",),
     ),
     module=__name__,
 )

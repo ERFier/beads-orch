@@ -1,5 +1,4 @@
 # Questions and answers
-
 Features: `questions`
 
 ## What it does

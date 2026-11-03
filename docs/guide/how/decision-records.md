@@ -1,5 +1,4 @@
 # Decision records
-
 Features: `decision-records`
 
 ## What it does

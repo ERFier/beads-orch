@@ -1,5 +1,4 @@
 # Model tiers
-
 Features: `model-tiers`
 
 ## What it does

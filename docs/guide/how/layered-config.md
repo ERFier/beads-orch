@@ -1,5 +1,4 @@
 # Layered configuration
-
 Features: `team-config`, `repo-config`
 
 ## What it does

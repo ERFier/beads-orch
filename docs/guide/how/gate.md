@@ -1,5 +1,4 @@
 # The gate
-
 Features: `acceptance-gate`, `gate-backends`
 
 ## What it does

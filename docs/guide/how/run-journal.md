@@ -1,5 +1,4 @@
 # Run journal
-
 Features: `run-journal`
 
 ## What it does

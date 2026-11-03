@@ -1,5 +1,4 @@
 # Notifications
-
 Features: `notifications`
 
 ## What it does

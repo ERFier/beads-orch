@@ -1,5 +1,4 @@
 # State in Beads
-
 Features: `state-in-beads`
 
 ## What it does

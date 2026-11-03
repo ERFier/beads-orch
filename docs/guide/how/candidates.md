@@ -1,5 +1,4 @@
 # Candidates
-
 Features: `candidate-ranking`
 
 ## What it does

@@ -1,5 +1,4 @@
 # Integration branches
-
 Features: `integration-branches`, `gate-scope`
 
 ## What it does

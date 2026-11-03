@@ -1,5 +1,4 @@
 # Threat modelling
-
 Features: `threat-modelling`
 
 ## What it does

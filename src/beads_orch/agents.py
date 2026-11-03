@@ -1172,7 +1172,7 @@ hooks.register_feature(
         summary="each ticket role runs a prompt with a configured tool, with cross-family review",
         default_on=True,
         tunes=("roles.*", "tools.*"),
-        prompts=("worker.md",),
+        prompts=("worker.md", "tester.md"),
     ),
     module=__name__,
 )
@@ -1186,8 +1186,13 @@ hooks.register_feature(
         docs="docs/guide/how/prompts-and-plugins.md, docs/reference/prompts.md",
         summary="bundled prompts can be overridden per workspace and listed with orch prompts",
         default_on=True,
-        tunes=("workspace.prompts_dir",),
-        commands=("prompts",),
+        tunes=(
+            "workspace.prompts_dir",
+            "workspace.skills_dir",
+            "repos.*.notes",
+            "repos.*.role_notes_dir",
+        ),
+        commands=("prompts", "skills"),
     ),
     module=__name__,
 )

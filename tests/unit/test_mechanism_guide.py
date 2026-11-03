@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
 import re
 from pathlib import Path
 
 import pytest
 
-from beads_orch import hooks
+from beads_orch import cli, confkeys, hooks
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE_DIR = ROOT / "docs" / "guide" / "how"
@@ -318,3 +319,28 @@ def test_req496_stale_exemption():
     out = check(commands={"init"}, exempt={"init": " "})
     assert out == ["exemption init has no reason"]
     assert check(exempt={"gone": "r"}) == ["exemption gone no longer exists"]
+
+
+def _public_commands() -> set[str]:
+    parser = cli.build_parser()
+    sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
+    return set(sub.choices) - set(cli.HIDDEN_COMMANDS)
+
+
+def test_req495_real_tree():
+    pages = {p.name: p.read_text(encoding="utf-8") for p in sorted(PAGE_DIR.glob("*.md"))}
+    prompts = {p.name: p.read_text(encoding="utf-8") for p in sorted(PROMPT_DIR.glob("*.md"))}
+    problems = guide_problems(
+        pages,
+        hooks.builtin_features(),
+        _public_commands(),
+        {k.path for k in confkeys.KEYS},
+        prompts,
+        EXEMPT,
+    )
+    assert problems == []
+
+
+def test_req495_release_pipeline_is_builtin():
+    names = {f.name for f in hooks.builtin_features()}
+    assert {"release-pipeline", "change-pipeline", "follow-up"} <= names

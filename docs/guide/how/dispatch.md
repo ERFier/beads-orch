@@ -1,5 +1,4 @@
 # Dispatch
-
 Features: `parallel-dispatch`, `schedule-profiles`
 
 ## What it does

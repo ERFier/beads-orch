@@ -1,6 +1,5 @@
 # Change pipeline
-
-Features: `change-pipeline`, `follow-up`
+Features: `change-pipeline`, `release-pipeline`, `follow-up`
 
 ## What it does
 
@@ -21,8 +20,8 @@ On every loop pass, for each repo that lists `pipeline.steps`. A step runs once 
 
 - `repos.<db>.pipeline.steps` and the other `pipeline` keys choose the steps, the release command and the timeouts.
 - `repos.<db>.openspec_validate` is the command that checks a proposal.
-- Keys: [Configuration](../../reference/configuration.md). Commands `pipeline` and `plan`: [CLI](../../reference/cli.md).
+- Keys: [Configuration](../../reference/configuration.md). `repos.<db>.release` configures the separate release pipeline. Commands `pipeline`, `plan` and `release`: [CLI](../../reference/cli.md).
 
 ## Details
 
-[ADR-0026](../../adr/0026-change-pipeline.md) (the pipeline and its release step), [ADR-0062](../../adr/0062-workflow-followups.md) (follow-up), [ADR-0073](../../adr/0073-followup-at-release.md) and the spec [change-pipeline](../../../openspec/specs/change-pipeline/spec.md).
+[ADR-0026](../../adr/0026-change-pipeline.md) (the pipeline and its release step), [ADR-0062](../../adr/0062-workflow-followups.md) (follow-up), [ADR-0103](../../adr/0103-release-pipeline.md) (release pipeline), [ADR-0073](../../adr/0073-followup-at-release.md) and the spec [change-pipeline](../../../openspec/specs/change-pipeline/spec.md).

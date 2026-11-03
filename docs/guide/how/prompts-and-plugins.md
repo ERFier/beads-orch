@@ -1,5 +1,4 @@
 # Prompts and plugins
-
 Features: `prompt-overrides`, `plugins`
 
 ## What it does
