@@ -613,3 +613,23 @@ def test_watch_raising_another_error_does_not_change_the_result(monkeypatch):
     assert (
         r.returncode is None and r.stdout == "out" and len(calls) == 1
     )  # disabled after the first failure
+
+
+def test_group_scan_sums_cpu_of_the_group(tmp_path, monkeypatch):
+    monkeypatch.setattr(util.os, "sysconf", lambda name: 100 if name == "SC_CLK_TCK" else 4096)
+
+    def proc(pid, pgid, ticks):
+        d = tmp_path / str(pid)
+        d.mkdir()
+        # state, ppid, pgrp, session, tty, tpgid, flags, minflt, cminflt, majflt, cmajflt, ut, st, ...
+        fields = f"S 1 {pgid} 1 0 0 0 0 0 0 0 {ticks[0]} {ticks[1]} {ticks[2]} {ticks[3]} 20"
+        (d / "stat").write_text(f"{pid} (a b) {fields}\n")
+        (d / "statm").write_text("10 5 0 0 0 0 0\n")
+
+    proc(10, 10, (100, 50, 25, 25))
+    proc(11, 10, (10, 0, 0, 0))
+    proc(12, 99, (999, 0, 0, 0))
+    (tmp_path / "self").mkdir()
+    assert util.group_scan(10, tmp_path) == (2 * 5 * 4096, {10: 2.0, 11: 0.1})
+    assert util.group_rss(10, tmp_path) == 2 * 5 * 4096
+    assert util.group_scan(10, tmp_path / "missing") is None

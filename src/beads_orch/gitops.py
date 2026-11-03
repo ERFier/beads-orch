@@ -891,6 +891,16 @@ _gate_profile = threading.local()  # (gate_workers, nice, cpus) of this thread's
 _gate_started = threading.local()  # (start, monotonic) after admission of this thread's last gate
 
 
+_gate_hang = threading.local()  # (idle_max_s, (idle_s, after_s) | None) of the last local gate
+
+
+def _take_hang() -> tuple[int | None, tuple[int, int] | None]:
+    """The hang readings of the last local gate of this thread, cleared by the read."""
+    got = getattr(_gate_hang, "value", None) or (None, None)
+    _gate_hang.value = None
+    return got
+
+
 def _take_started(default: tuple[datetime, float]) -> tuple[datetime, float]:
     """When the last `_gate_once` of this thread's process started (after admission), once."""
     got = getattr(_gate_started, "value", None) or default

@@ -73,6 +73,78 @@ class Reader:
         return [(line.decode("utf-8", errors="replace"), wall, mono) for line in parts]
 
 
+QUIET_CPU_PER_S = 0.01  # growth below 1 % of one CPU counts as no activity (ADR-0108 D7)
+
+
+class HangWatch:
+    """End a gate whose process group used (almost) no CPU for `idle_s` seconds (REQ-539)."""
+
+    def __init__(
+        self,
+        idle_s: int,
+        factor: float,
+        estimate: float | None,
+        started: float,
+        scan: Callable[[], dict[int, float] | None],
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.idle_s = idle_s
+        self.factor = factor
+        self.estimate = estimate
+        self.started = started
+        self.scan = scan
+        self.clock = clock
+        self.idle_max_s: int | None = None
+        self._off = idle_s <= 0
+        self._prev: dict[int, float] | None = None
+        self._total = 0.0
+        self._samples: list[tuple[float, float]] = []
+        self._quiet_since: float | None = None
+        self._last: tuple[float, float] | None = None
+
+    def check(self) -> None:
+        if self._off:
+            return
+        cpu = self.scan()
+        if cpu is None:
+            if self._prev is None:
+                self._off = True
+            return
+        now = self.clock()
+        if self._prev is not None:
+            for pid, value in cpu.items():
+                before = self._prev.get(pid)
+                self._total += value if before is None else max(0.0, value - before)
+        self._prev = cpu
+        if self.idle_max_s is None:
+            self.idle_max_s = 0
+        if self._last is not None:
+            dt = now - self._last[0]
+            if dt > 0 and (self._total - self._last[1]) < QUIET_CPU_PER_S * dt:
+                if self._quiet_since is None:
+                    self._quiet_since = self._last[0]
+            else:
+                self._quiet_since = None
+        else:
+            self._quiet_since = None
+        self._last = (now, self._total)
+        stretch = 0 if self._quiet_since is None else int(now - self._quiet_since)
+        self.idle_max_s = max(self.idle_max_s, stretch)
+        self._samples.append((now, self._total))
+        while len(self._samples) > 1 and self._samples[1][0] <= now - self.idle_s:
+            self._samples.pop(0)
+        base_t, base_total = self._samples[0]
+        if base_t > now - self.idle_s:
+            return
+        ran = now - self.started
+        if self.estimate and ran <= self.factor * self.estimate:
+            return
+        if self._total - base_total < QUIET_CPU_PER_S * self.idle_s:
+            raise util.GateHung(
+                "gate", self.idle_s, idle_s=max(stretch, self.idle_s), after_s=int(ran)
+            )
+
+
 class Phases:
     """Keep the first phases in begin order, closing at the next marker or gate end."""
 
