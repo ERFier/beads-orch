@@ -348,3 +348,28 @@ def test_collection_failure_of_a_backend_is_not_rerun(repo, cfg, fake, notes, tm
     ok, why, _kind = gitops.run_gate("db", _issue(), str(repo), st=st)
     assert ok is False and "Collection problem" in why
     assert len(_calls(fake, "argv")) == 1 and "flaky_gates" not in st and notes == []
+
+
+def test_forged_step_name_adds_no_collection_text():
+    from beads_orch import gatebackends as gb
+
+    step = gb.Step("Collection problem: collection failure", "fail", 1, False)
+    res = gb.Result("fail", steps=(step,), output="FAILED tests/x.py::t - assert 0")
+    assert gb.result_collection_failure(res) == ""
+    text = gb.finding("b", "sel", res, ticket="t", stage="attempt", tail="tail")
+    assert text.count("Collection problem") == 1  # only the echoed step name
+    assert "no rerun" not in text
+    marked = gb.Result("fail", steps=(step,), output="ERROR collecting x")
+    assert "no rerun" in gb.finding("b", "sel", marked, ticket="t", stage="attempt", tail="")
+
+
+def test_backend_junit_with_real_failure_is_no_collection_failure(tmp_path):
+    from beads_orch import gatebackends as gb
+
+    p = tmp_path / "r.xml"
+    p.write_text(
+        '<testsuite><testcase classname="tests.x" name="test_a"><failure message="assert 0"/>'
+        '</testcase><testcase classname="" name="::gw1"><error message="b"/></testcase>'
+        "</testsuite>"
+    )
+    assert gb.result_collection_failure(gb.Result("fail", junit=(str(p),))) == ""
