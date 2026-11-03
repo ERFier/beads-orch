@@ -1875,9 +1875,9 @@ def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict 
         return _fail(f"tag v{version} exists; the existing tag is unchanged")
     if _rev(db, f"refs/heads/{rb}") is None:
         return _fail(f"branch {rb} not found")
-    r = git(
-        "merge-base", "--is-ancestor", f"refs/heads/{rb}", f"refs/heads/{base}", cwd=rp, check=False
-    )
+    # the release commit is built on the run's commit, so the release branch must be contained
+    # in that commit (not only in the base tip, which may have moved on since the change merge)
+    r = git("merge-base", "--is-ancestor", f"refs/heads/{rb}", commit, cwd=rp, check=False)
     if r.returncode != 0:
         return _fail(f"{rb} has commits that {base} lacks; merge {rb} into {base} first")
     return {"version": version, "branch": f"{_chore_prefix()}/release-{version}"}
