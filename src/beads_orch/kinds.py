@@ -584,6 +584,17 @@ def _fit(db, tid, tool, parts):
     return budget.fit(parts, budget.budget_of(tool), budget.caps_of(db), tid)
 
 
+def _prompt_info(tool, prompt, fitted) -> dict[str, Any]:
+    """The `prompt` object of the journal line of a fitted run (REQ-532)."""
+    return {
+        "bytes": len(prompt.encode("utf-8")),
+        "tokens": budget.estimate(prompt),
+        "budget": budget.budget_of(tool),
+        "context_tokens": _config.context_tokens(tool),
+        "cut": sorted({c.kind for c in fitted.cuts}),
+    }
+
+
 def _refused_over(db, tid, tool, fitted, cleanup=None) -> bool:
     """When the core does not fit: needs-human (REQ-528), ticket open, no agent, no attempt.
 
@@ -670,8 +681,9 @@ def process_work(db, i, role, rc, s):
             return
         prompt = "".join(p.text for p in fitted.parts)
         ok, res, meta = run_agent(
-            db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1, s=s
-        )
+            db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1, s=s,
+            prompt_info=_prompt_info(tool, prompt, fitted),
+        )  # fmt: skip
     note_run(st, meta)
     routed = route_questions(db, i, role, rc, s)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
@@ -1160,6 +1172,7 @@ def process_review(db, i, role, rc, s):
             role=role,
             attempt=tstate(s, db, rid).get("attempts", 0) + 1,
             s=s,
+            prompt_info=_prompt_info(tool, prompt, fitted),
         )
     note_run(tstate(s, db, rid), meta)
     unavailable = handle_unavailable(db, rid, rc, s, meta, has_result=res is not None)
@@ -1328,7 +1341,10 @@ def process_answer(db, i, role, rc, s):
         if _refused_over(db, i["id"], tool, fitted):
             return
         prompt = "".join(p.text for p in fitted.parts)
-        ok, res, meta = run_agent(db, tool, prompt, snap, i["id"], role=role, s=s)
+        ok, res, meta = run_agent(
+            db, tool, prompt, snap, i["id"], role=role, s=s,
+            prompt_info=_prompt_info(tool, prompt, fitted),
+        )  # fmt: skip
     if handle_unavailable(db, i["id"], rc, s, meta, has_result=res is not None):
         return
     if q.get("stop") in STOP_CAUSES:
@@ -1642,6 +1658,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             role=role,
             attempt=st.get("attempts", 0) + 1,
             s=s,
+            prompt_info=_prompt_info(tool, prompt, fitted),
         )
         if ref and kind_name == "plan":
             view = specs.folder_view(ref, snap)  # the planner's own slot, read while leased
