@@ -4522,20 +4522,28 @@ def _candidate_row_label(r: candidates.Row) -> str:
 
 @_completer(with_args=True)
 def _complete_candidate_rows(parsed_args) -> dict[str, str]:
-    """Row numbers of the ranking `orch candidates` shows, plus `all`; numbers already typed are
-    left out. Reads the stored ranking only: no ticket is opened, no state is written."""
+    """Row numbers of the shown table `orch candidates` displayed, plus `all`; numbers already
+    typed are left out. Numbers follow the shown binding, as `accept` resolves them, not the live
+    ranking. Reads state only: no ticket is opened, no state is written."""
     if C.candidates["autonomy"] == 0:
         return {}  # accept refuses everything at autonomy 0
     s = load_state()
     e = candidates.entry(s)
-    if e["ticket"] is None:
+    shown = e["shown"]
+    if e["ticket"] is None or shown is None:
         return {}
-    rs = candidates.rows(e, candidates._expedited(s))
+    if shown["ticket"] != e["ticket"] or shown["at"] != e["at"]:
+        return {}  # accept refuses a stale table
     typed = [t for t in (getattr(parsed_args, "items", None) or []) if isinstance(t, str)]
     if "all" in typed:
         return {}
-    out = {str(r.n): _candidate_row_label(r) for r in rs if str(r.n) not in typed}
-    if rs and not typed:
+    by_key = {r.key: r for r in candidates.rows(e, candidates._expedited(s))}
+    keys = shown["keys"]
+    if any(k not in by_key for k in keys):
+        return {}  # accept refuses a table whose rows changed
+    taken = {int(t) for t in typed if t.isascii() and t.isdigit()}
+    out = {str(n): _candidate_row_label(by_key[k]) for n, k in enumerate(keys, 1) if n not in taken}
+    if not typed:
         out["all"] = "every row shown"  # accept refuses all mixed with row numbers
     return out
 

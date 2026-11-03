@@ -704,8 +704,9 @@ def test_req374_candidates_and_decision_records(cws):
     assert tab(cws, f"orch decisions accept --repo {TOOLKIT} ") == [dec]
 
 
-def put_ranking(ws, names=("alpha", "beta")):
-    """A stored ranking with one batch per name, each holding one open candidate."""
+def put_ranking(ws, names=("alpha", "beta"), shown=True):
+    """A stored ranking with one batch per name, each holding one open candidate. Unless `shown`
+    is False, the table was displayed in the order of `names`, so `accept` numbers it so."""
     rows = [
         {
             "name": name,
@@ -716,15 +717,19 @@ def put_ranking(ws, names=("alpha", "beta")):
         }
         for name in names
     ]
+    ticket = make(ws, TOOLKIT, "rank", "role:rank")
     ranking = {
         "v": 1,
         "at": "2026-11-03T10:00:00Z",
         "db": TOOLKIT,
-        "ticket": make(ws, TOOLKIT, "rank", "role:rank"),
+        "ticket": ticket,
         "batches": rows,
         "housekeeping": [],
         "where": {c: TOOLKIT for b in rows for c in b["candidates"]},
     }
+    if shown:
+        keys = [f"batch:{name}" for name in names]
+        ranking["shown"] = {"ticket": ticket, "at": ranking["at"], "keys": keys}
     (ws.data / "state.json").write_text(json.dumps({"candidates": ranking}))
 
 
@@ -749,16 +754,44 @@ def test_accept_offers_row_numbers_and_all_with_descriptions(cws):
         "all:every row shown",
     ]
     assert tab(cws, "orch candidates accept 1 ") == ["2"]  # typed numbers are not offered again
+    assert tab(cws, "orch candidates accept 01 ") == ["2"]  # 01 is row 1 to accept
     assert tab(cws, "orch candidates accept all ") == []  # all takes no other word
     assert (cws.data / "state.json").read_bytes() == before  # no state written
 
 
-@pytest.mark.parametrize("ranked", [False, True], ids=["no ranking", "autonomy 0"])
-def test_accept_offers_nothing_without_a_ranking_or_at_autonomy_0(cws, ranked):
-    put_ranking(cws)
-    set_autonomy(cws, 0 if ranked else 1)
-    if not ranked:
+def test_accept_offers_the_shown_table_order_not_the_live_one(cws):
+    put_ranking(cws, names=("beta", "alpha"))  # the table shown ranks beta first
+    set_autonomy(cws, 1)
+    rows = json.loads((cws.data / "state.json").read_text())
+    rows["candidates"]["batches"].reverse()  # the live ranking now lists alpha first
+    (cws.data / "state.json").write_text(json.dumps(rows))
+    zsh = {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
+    assert tab(cws, "orch candidates accept ", shell="zsh", env_extra=zsh) == [  # noqa: S604
+        "1:batch beta",
+        "2:batch alpha",
+        "all:every row shown",
+    ]
+
+
+def test_accept_offers_all_for_a_shown_empty_ranking(cws):
+    put_ranking(cws, names=())
+    set_autonomy(cws, 1)
+    assert tab(cws, "orch candidates accept ") == ["all"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no ranking", "autonomy 0", "table never shown", "table from an older ranking"],
+)
+def test_accept_offers_nothing_without_a_shown_ranking_or_at_autonomy_0(cws, case):
+    put_ranking(cws, shown=case != "table never shown")
+    set_autonomy(cws, 0 if case == "autonomy 0" else 1)
+    if case == "no ranking":
         (cws.data / "state.json").write_text(json.dumps({"candidates": {"v": 1}}))
+    if case == "table from an older ranking":
+        state = json.loads((cws.data / "state.json").read_text())
+        state["candidates"]["shown"]["at"] = "2026-11-02T10:00:00Z"
+        (cws.data / "state.json").write_text(json.dumps(state))
     assert tab(cws, "orch candidates accept ") == []
 
 
