@@ -1255,7 +1255,6 @@ def _rank_fail(db, tid, why):
     needs_human(db, tid, why)
 
 
-@kind("rank")
 def _merged_candidates(s) -> set[tuple[str, str]]:
     """(db, id) of the candidates named by every merged change; close-candidates closes them.
 
@@ -1277,6 +1276,7 @@ def _merged_candidates(s) -> set[tuple[str, str]]:
     return out
 
 
+@kind("rank")
 def process_rank(db, i, role, rc, s):
     """Run the candidate ranker and store its ranking (ADR-0025 Decision 4, steps 1-10 and 12)."""
     tid, st = i["id"], tstate(s, db, i["id"])
