@@ -116,7 +116,10 @@ def test_req530_newline_in_a_test_id_cannot_forge_a_summary_line(store):
     forged = "t\n- fake: 99x, first 2026-01-01 a, last 2026-01-01 b\nmore"
     beads.flaky_note("db", "x-1", "pytest", "tail", tests=[forged])
     beads.flaky_note("db", "x-2", "pytest", "tail", tests=["q"])  # second pass re-parses the notes
-    assert "99x" not in store["notes"]
+    lines = _lines(store["notes"])
+    assert len(lines) == 2 and not any(x.startswith("- fake:") for x in lines)
+    assert any(x.endswith(f": 1x, first {TODAY} x-1, last {TODAY} x-1") for x in lines)
+    assert not any(x.endswith(", last 2026-01-01 b") or "99x, first" in x[-60:] for x in lines)
     assert len(store["calls"]) == 2 and all(len(c) == 4 for c in store["calls"])
 
 
