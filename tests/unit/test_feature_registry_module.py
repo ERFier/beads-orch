@@ -2,21 +2,34 @@
 
 from __future__ import annotations
 
-import importlib
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
 from beads_orch import feature_registry, hooks
 
+SCRIPT = """
+import sys
+sys.path.insert(0, sys.argv[1])
+import beads_orch.feature_registry
+print("\\n".join(sorted(m for m in sys.modules if m.split(".")[0] == "beads_orch")))
+"""
+
 
 def test_req498_registry_is_a_leaf(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Unit tests start no process: re-import the module in a clean beads_orch namespace.
-    for name in [m for m in sys.modules if m.split(".")[0] == "beads_orch"]:
-        monkeypatch.delitem(sys.modules, name)
-    importlib.import_module("beads_orch.feature_registry")
-    loaded = sorted(m for m in sys.modules if m.split(".")[0] == "beads_orch")
-    assert loaded == ["beads_orch", "beads_orch.feature_registry"]
+    # The import-isolation contract needs a fresh interpreter, so this one test lifts the
+    # unit tier's process guard (ADR-0020) that the autouse fixture installed.
+    monkeypatch.undo()
+    src = Path(feature_registry.__file__).resolve().parent.parent
+    out = subprocess.run(
+        [sys.executable, "-I", "-c", SCRIPT, str(src)],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    assert out.split() == ["beads_orch", "beads_orch.feature_registry"]
 
 
 def test_req498_hooks_reexports_the_registry() -> None:
