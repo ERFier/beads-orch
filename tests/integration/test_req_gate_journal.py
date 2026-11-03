@@ -292,3 +292,25 @@ def test_req334_gate_line_host(repo, cfg, tmp_path, monkeypatch, named):  # noqa
     if named:
         assert line["host"] == "xeon-vm"
     assert "secret-box-7" not in journal.path().read_text()
+
+
+# ------------------------------------------------------------------ REQ-535
+
+
+@pytest.mark.req("REQ-535")
+def test_req535_merge_gate_with_phases(repo, cfg, monkeypatch, tmp_path):  # noqa: F811
+    monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
+    cmd = (
+        'echo "begin ruff" >> "$ORCH_GATE_PHASES"; '
+        'echo "begin mypy" >> "$ORCH_GATE_PHASES"; '
+        'echo "begin pytest" >> "$ORCH_GATE_PHASES"; exit 1'
+    )
+    ok, _why, _kind = gitops.run_gate("db", _issue(cmd), str(repo), merge=True)
+    assert ok is False
+    (line,) = [x for x in journal.read() if x["type"] == "gate"]
+    phases = line["phases"]
+    assert [p["name"] for p in phases] == ["ruff", "mypy", "pytest"]
+    assert [p["rc"] for p in phases] == [None, None, 1]
+    for p in phases:
+        assert set(p) == {"name", "start", "end", "duration_s", "rc"}
+        assert p["start"] <= p["end"]
