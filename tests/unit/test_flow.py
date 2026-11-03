@@ -8,7 +8,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from beads_orch import flow
+from beads_orch import flow, state
 from beads_orch.flow import STAGES, Candidate, order, stage, trees, waiting, wip_count
 
 NO_HOLD = Mock(return_value=99)
@@ -435,6 +435,36 @@ def test_req548_wip_count_counts_a_waiting_new_ticket_once():
 def test_req548_non_bool_new_is_not_new(value):
     runs = {"j": {"kind": "ticket", "db": "a", "tid": "a-1", "new": value}}
     assert wip_count({"a": []}, runs, lambda *a: False) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"kind": "agent", "db": "a", "tid": "a-1", "new": True},
+        {"kind": "ticket", "db": 3, "tid": "a-1", "new": True},
+        {"kind": "ticket", "db": "a", "tid": None, "new": True},
+        {"kind": "ticket", "db": None, "tid": "a-1", "new": True},
+        "not a dict",
+    ],
+)
+def test_req548_wip_count_ignores_other_entries(entry):
+    assert wip_count({"a": []}, {"j": entry}, lambda *a: False) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ({"new": True}, True),
+        ({"new": 1}, False),
+        ({"new": "true"}, False),
+        ({"new": False}, False),
+        ({}, False),
+        ("new", False),
+        (None, False),
+    ],
+)
+def test_req548_is_new_is_true_only_for_literal_true(entry, expected):
+    assert state.is_new(entry) is expected
 
 
 def test_order_keeps_as_many_new_rows_as_free_places():
