@@ -10,7 +10,7 @@ import pytest
 from beads_orch import flow
 from beads_orch.flow import Candidate, expedite_rank, order, prune, stage
 
-NO_HOLD = Mock(return_value=False)
+NO_HOLD = Mock(return_value=99)
 
 
 def cand(tid, index=0, kind="work", **fields):
@@ -101,7 +101,7 @@ def test_req108_d_order_is_a_subset_of_rows_for_random_permutations():
         rng.shuffle(rows)
         open_rows = [{"id": f"t{n}"} for n in range(1, 9)]
         for hold in (False, True):
-            result = order(list(rows), s, open_rows, marks, Mock(return_value=hold))
+            result = order(list(rows), s, open_rows, marks, Mock(return_value=0 if hold else 99))
             assert all(c in rows for c in result)
             assert len({c.issue["id"] for c in result}) == len(result)
             if not hold:
@@ -126,7 +126,7 @@ def test_req108_d_expedite_does_not_skip_a_hold_for_other_rows():
     """The hold drops only unmarked stage 4; a marked row stays and ranks first."""
     marks = [{"db": "a", "kind": "ticket", "id": "t2", "since": "s"}]
     rows = [cand("t1", 0), cand("t2", 1)]
-    result = order(rows, {}, [], marks, Mock(return_value=True))
+    result = order(rows, {}, [], marks, Mock(return_value=0))
     assert [c.issue["id"] for c in result] == ["t2"]
     assert flow.expedite_rank(rows[1], marks, {}) == 0
 
@@ -329,6 +329,6 @@ def test_req301_skipped_reasons(order_loop, monkeypatch, case, expected):
 
 def test_answer_ticket_goes_ahead_of_older_new_work_and_past_the_wip_hold():
     rows = [cand("t1", 0), cand("t2", 1), cand("q1", 2, "answer")]
-    hold = Mock(return_value=True)
+    hold = Mock(return_value=0)
     assert [c.issue["id"] for c in order(rows, {}, [], [], hold)] == ["q1"]
     assert [c.issue["id"] for c in order(rows, {}, [], [], NO_HOLD)] == ["q1", "t1", "t2"]
