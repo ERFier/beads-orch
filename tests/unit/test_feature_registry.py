@@ -128,11 +128,36 @@ def test_req338_plugin_feature_without_new_fields():
     assert f.tunes == f.commands == f.prompts == ()
 
 
+def _snapshot_registries():
+    """Copy every module-level dict and list of hooks, including the lists inside dicts."""
+    saved = []
+    for name, value in vars(hooks).items():
+        if isinstance(value, dict):
+            inner = {k: (v, list(v) if isinstance(v, list) else None) for k, v in value.items()}
+            saved.append((name, value, inner))
+        elif isinstance(value, list):
+            saved.append((name, value, list(value)))
+    return saved
+
+
+def _restore_registries(saved):
+    for _name, value, content in saved:
+        if isinstance(value, dict):
+            value.clear()
+            for k, (v, inner) in content.items():
+                value[k] = v
+                if inner is not None:
+                    v[:] = inner
+        else:
+            value[:] = content
+
+
 def test_req338_all_builtin_features(monkeypatch):
     names = [*hooks.BUILTIN_FEATURE_MODULES, "beads_orch.cli"]
     import beads_orch
 
     saved = {n: sys.modules.pop(n) for n in names if n in sys.modules}
+    registries = _snapshot_registries()
     monkeypatch.setattr(
         hooks, "load_plugins", lambda *a, **k: pytest.fail("load_plugins must not run")
     )
@@ -144,6 +169,7 @@ def test_req338_all_builtin_features(monkeypatch):
         sys.modules.update(saved)
         for n, mod in saved.items():
             setattr(beads_orch, n.rpartition(".")[2], mod)
+        _restore_registries(registries)
     assert {"team-config", "repo-config", "review-requests"} <= found
 
 
