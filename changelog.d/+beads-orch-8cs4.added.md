@@ -1,1 +1,0 @@
-A release pipeline per repo (`[repos.<db>.release]`) releases what is on the base branch when `orch release start`, the step `trigger-release` or a merged ticket flagged with `orch release after` requests it; its holds no longer hold the change pipeline.
