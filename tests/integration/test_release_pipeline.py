@@ -314,3 +314,78 @@ def test_req516_skip_in_the_release_pipeline(env, monkeypatch):
     e = s["release_pipeline"]["sys"]
     assert e["state"] == "done" and e["tag"] == "v0.49.0"
     assert env.outputs == ["v0.49.0\n"]
+
+
+def refs(path: Path) -> dict[str, str]:
+    out = git(path, "for-each-ref", "--format=%(refname) %(objectname)")
+    return dict(line.split(" ") for line in out.splitlines())
+
+
+def add_bare_remote(env, tmp_path):
+    bare = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    git(env.repo, "remote", "add", "origin", str(bare))
+    return bare
+
+
+@pytest.mark.req("REQ-512")
+def test_req512_release_run_writes_no_remote_ref_and_moves_no_tag(env, tmp_path):
+    bare = add_bare_remote(env, tmp_path)
+    git(env.repo, "tag", "-a", "v0.47.0", "-m", "older")
+    release_table(env, FULL_STEPS[:2], commands={"install": "echo {tag}"})
+    before, remote_before = refs(env.repo), refs(bare)
+    s = {"release_triggers": dict(TRIGGER)}
+    drive(s, 2)
+    assert s["release_pipeline"]["sys"]["tag"] == "v0.49.0"
+    after = refs(env.repo)
+    changed = {r for r in after.keys() | before.keys() if after.get(r) != before.get(r)}
+    assert changed == {
+        "refs/heads/main",
+        "refs/heads/develop",
+        "refs/heads/chore/release-0.49.0",
+        "refs/tags/v0.49.0",
+    }
+    for tag in ("refs/tags/v0.47.0", "refs/tags/v0.48.0"):
+        assert after[tag] == before[tag]  # no existing tag moved
+    assert not [r for r in after if r.startswith("refs/remotes/")]
+    assert refs(bare) == remote_before == {}  # nothing reached the remote
+    assert not {"push", "pull", "ls-remote"} & {a[0] for a in env.calls if a}
+    assert not [a for a in env.calls if str(bare) in " ".join(a)]  # the remote was never named
+    assert not [a for a in env.calls if a[0] == "remote" and a[1] != "remove"]
+
+
+@pytest.mark.req("REQ-512")
+def test_req512_held_release_run_writes_no_remote_ref_and_moves_no_tag(env, tmp_path, monkeypatch):
+    bare = add_bare_remote(env, tmp_path)
+    release_table(env, ["release", "command:install"], commands={"install": "echo {tag}"})
+    move_after_tag(env, monkeypatch)  # the merge back conflicts: the run holds after the tag
+    before = refs(env.repo)
+    s = {"release_pipeline": {"sys": run_entry(env, ["release", "command:install"])}}
+    tick(s)
+    assert s["release_pipeline"]["sys"]["state"] == "held"
+    after = refs(env.repo)
+    assert after["refs/tags/v0.48.0"] == before["refs/tags/v0.48.0"]
+    assert {r for r in after if r.startswith("refs/tags/")} == {
+        "refs/tags/v0.48.0",
+        "refs/tags/v0.49.0",
+    }
+    assert refs(bare) == {} and not [r for r in after if r.startswith("refs/remotes/")]
+    request(s, "resume")
+    tick(s)  # the resumed run never repeats the tag
+    assert refs(env.repo)["refs/tags/v0.49.0"] == after["refs/tags/v0.49.0"]
+    assert refs(bare) == {}
+
+
+@pytest.mark.req("REQ-512")
+def test_req512_existing_newer_tag_stays_and_the_release_takes_the_next_version(env):
+    release_table(env, ["release"])
+    s = {"release_pipeline": {"sys": run_entry(env, ["release"])}}
+    git(env.repo, "tag", "-a", "v0.49.0", "-m", "taken", env.tip)
+    before = refs(env.repo)
+    tick(s)
+    e = s["release_pipeline"]["sys"]
+    assert e["state"] == "done" and e["tag"] == "v0.50.0"
+    after = refs(env.repo)
+    assert after["refs/tags/v0.49.0"] == before["refs/tags/v0.49.0"]
+    assert after["refs/tags/v0.48.0"] == before["refs/tags/v0.48.0"]
+    assert not [r for r in after if r.startswith("refs/remotes/")]
