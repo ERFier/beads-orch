@@ -1,0 +1,28 @@
+# Change pipeline
+
+Features: `change-pipeline`, `follow-up`
+
+## What it does
+
+A repo with a pipeline takes a change from request to release in ordered steps: propose, approve the proposal, plan tickets, merge, then optionally release and follow up. Each step is a built-in kind, a command or a human gate.
+
+## When it acts
+
+On every loop pass, for each repo that lists `pipeline.steps`. A step runs once its predecessor is done; a human step waits for `orch approve` or an answer.
+
+## What you see
+
+- A change ticket, then the proposal and the planned tickets below it.
+- `orch pipeline` shows each repo's current step; `orch plan` turns a request or a spec into tickets.
+- The `release` step builds the changelog, merges the release branch, creates the tag `v<version>` and never pushes. `follow-up` then files a ticket for the change's follow-up checks.
+- A pause or a failed step ends in `needs-human` with a comment.
+
+## What you can decide
+
+- `repos.<db>.pipeline.steps` and the other `pipeline` keys choose the steps, the release command and the timeouts.
+- `repos.<db>.openspec_validate` is the command that checks a proposal.
+- Keys: [Configuration](../../reference/configuration.md). Commands `pipeline` and `plan`: [CLI](../../reference/cli.md).
+
+## Details
+
+[ADR-0026](../../adr/0026-change-pipeline.md) (the pipeline and its release step), [ADR-0062](../../adr/0062-workflow-followups.md) (follow-up), [ADR-0073](../../adr/0073-followup-at-release.md) and the spec [change-pipeline](../../../openspec/specs/change-pipeline/spec.md).
