@@ -6,7 +6,6 @@ import argparse
 import json
 import os
 import sys
-import tempfile
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -160,14 +159,7 @@ def result_target(cwd: Path, env: Mapping[str, str] = os.environ) -> Path:
 
 
 def write_result(obj: dict, target: Path) -> None:
-    fd, name = tempfile.mkstemp(dir=target.parent, prefix=".orch-result.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(json.dumps(obj, ensure_ascii=False))
-        os.replace(name, target)
-    finally:
-        if os.path.exists(name):
-            os.unlink(name)
+    util.atomic_write(target, json.dumps(obj, ensure_ascii=False))
 
 
 def cmd_result(a):

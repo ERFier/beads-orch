@@ -470,7 +470,8 @@ def test_req125_d_preplanted_tmp_symlink_is_not_followed(cws, monkeypatch):
     monkeypatch.chdir(cws.sys)
     assert list(cli._complete_approve(parsed_args=None)) == ids
     assert target.read_text() == "keep"
-    assert not cache_file(cws).exists()
+    # the temp name is random now (mkstemp), so the preplanted name is never used
+    assert cache_file(cws).is_file() and not cache_file(cws).is_symlink()
 
 
 def test_req125_d_oversized_cache_is_ignored(cws):
