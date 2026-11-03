@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 import beads_orch
 
-from . import agent_env, approval, containers, hooks, journal, pool, progress, strategies
+from . import agent_env, approval, confkeys, containers, hooks, journal, pool, progress, strategies
 from .beads import (
     GATE_KEY,
     HOLD_LABELS,
@@ -672,7 +672,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
                     cmd,
                     cwd=cwd,
                     check=False,
-                    timeout=C.general.get("timeout_s", 3600),
+                    timeout=confkeys.default("general.timeout_s"),
                     extra_env=env,
                     group=True,
                     **agent_env.agent_env(C.data),
@@ -780,7 +780,7 @@ def _classify_run(db, tid, cwd, strategy, run):
     )
     detail: str | None = None
     if res is None:
-        n = C.general.get("timeout_s", 3600)
+        n = confkeys.default("general.timeout_s")
         if kind in ("quota", "network"):
             detail = failure.detail if failure is not None else None
         elif kind == "protocol":

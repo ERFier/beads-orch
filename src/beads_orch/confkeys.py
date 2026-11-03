@@ -7,6 +7,7 @@ This module describes keys; it does not read, resolve or merge configuration.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from . import config, secrets
 
@@ -687,6 +688,18 @@ def lookup(path: str) -> Key | None:
         if _matches(pattern, parts) and (len(pattern) == len(parts) or key.path in _TABLE_KEYS):
             matches.append((len(pattern), sum(p != "*" for p in pattern), key))
     return max(matches, key=lambda item: item[:2])[2] if matches else None
+
+
+def default(path: str) -> Any:
+    """Return the catalog default of a declared key; read-only.
+
+    Callers use this instead of repeating the default as a literal. Raises
+    KeyError when the path is undeclared or declares no default.
+    """
+    key = lookup(path)
+    if key is None or key.default is NO_DEFAULT:
+        raise KeyError(f"no catalog default for {path!r}")
+    return key.default
 
 
 def allowed(path: str, scope: str) -> bool:

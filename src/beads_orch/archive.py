@@ -10,7 +10,7 @@ from __future__ import annotations
 import shlex
 import subprocess
 
-from . import openspec
+from . import confkeys, openspec
 from .beads import claimed, set_status
 from .config import C
 from .gitops import commit_all, merge_or_hold, repo_path, ticket_worktree, wt_path
@@ -27,7 +27,7 @@ LOCK = "openspec/changes/archive/.openspec-archive.lock"
 
 def _run(cmd, cwd):
     try:
-        r = sh(cmd, cwd=cwd, check=False, timeout=C.general.get("timeout_s", 3600), group=True)
+        r = sh(cmd, cwd=cwd, check=False, timeout=confkeys.default("general.timeout_s"), group=True)
     except (subprocess.TimeoutExpired, FileNotFoundError) as e:
         return False, repr(e)
     output = r.stdout + r.stderr
