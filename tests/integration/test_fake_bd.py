@@ -902,6 +902,7 @@ class TestFakeBdVersion:
             "  --assignee <name>\n"
             "  --claim\n"
             "  --append-notes <text>\n"
+            "  --notes <text>\n"
             "  -d, --description <text>\n"
             "  --set-metadata <k=v>\n"
             "  --unset-metadata <k>\n"
