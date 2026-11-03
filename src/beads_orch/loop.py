@@ -42,6 +42,7 @@ from .beads import (
     HOLD_LABELS,
     bd_close,
     bd_create,
+    ensure_ticket,
     has_label,
     is_epic,
     issue,
@@ -1050,17 +1051,24 @@ def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
     m = statistics.median(d["duration_s"] for d in w)
     if m <= target:
         return
-    if any(has_label(db, x, DEBT_LABEL) for x in open_issues(db)):
-        return
+
+    def earlier() -> str | None:  # an open debt ticket filed before it carried an orch-key
+        return next((str(x["id"]) for x in open_issues(db) if has_label(db, x, DEBT_LABEL)), None)
+
     last = next((x for x in reversed(w) if isinstance(x.get("tests"), dict)), None)
     previous = _unchanged_debt_ticket(db, entry) if after is not None else None
-    tid = bd_create(
+    tid = ensure_ticket(
         db,
+        f"gate-debt:{db}",
         f"Reduce gate time of {db}",
         gate_debt_text(db, m, target, window, last, previous, journal.gate_profile(w[-1])),
         [DEBT_LABEL, f"role:{role}"],
-        prio=2,
-        itype="task",
+        2,
+        None,
+        "task",
+        create=bd_create,
+        closed_ok=False,
+        legacy=earlier,
     )
     s.setdefault("gate_debt", {})[db] = {"ticket": tid, "filed": journal.iso(journal.now())}
     log(
