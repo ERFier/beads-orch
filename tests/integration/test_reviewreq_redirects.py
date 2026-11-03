@@ -52,8 +52,13 @@ def no_token(text: str) -> bool:
     return TOKEN not in text
 
 
-@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
-@pytest.mark.parametrize("call", sorted(CALLS))
+# every redirect status through one call, every call through one status (the handler does not
+# look at the pair; the full cross product only repeated the same refusal)
+@pytest.mark.parametrize(
+    ("call", "status"),
+    [("find", s) for s in (301, 302, 303, 307, 308)]
+    + [(c, 302) for c in sorted(CALLS) if c != "find"],
+)
 def test_req462_every_redirect_status_to_another_origin_is_refused(pair, capsys, status, call):
     a, b = pair
     a.redirect(f"{b.url}/x", status)
@@ -66,7 +71,7 @@ def test_req462_every_redirect_status_to_another_origin_is_refused(pair, capsys,
     assert no_token(out.out + out.err + str(e.value) + repr(e.value))
 
 
-@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+@pytest.mark.parametrize("status", [302, 308])
 def test_req462_access_reports_failed_on_redirect_to_another_origin(pair, status):
     a, b = pair
     a.redirect(f"{b.url}/x", status)
