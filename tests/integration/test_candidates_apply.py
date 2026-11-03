@@ -1149,3 +1149,27 @@ def test_req506_bug_batch_merge_never_pushes_or_tags(python_bd, env, monkeypatch
     assert "push" not in verbs and "tag" not in verbs
     assert not any(x in ("push", "tag", "--tags") for args in seen for x in args)
     assert _git(repo, "tag", "--list") == ""
+
+
+def test_close_row_with_all_candidates_closed_is_already_done_and_recorded(env):
+    a, b = mk(env, "a"), mk(env, "b")
+    env.bd(DB, "close", a)
+    s = state(env, hk=[{"type": "close", "ids": [a], "target": b}])
+    env.log.write_text("")
+    assert apply(s, ["hk:0"], stale=False, path="accept") == [("hk:0", "already done")]
+    assert writes(env) == [] and s["candidates"]["applied"] == ["hk:0"]
+
+
+def test_settle_closed_records_only_close_rows_whose_candidates_are_all_closed(env):
+    a, b, c = mk(env, "a"), mk(env, "b"), mk(env, "c")
+    env.bd(DB, "close", a)
+    s = state(
+        env,
+        hk=[
+            {"type": "close", "ids": [a], "target": b},
+            {"type": "close", "ids": [a, c], "target": b},
+            {"type": "link", "ids": [a, b]},
+        ],
+    )
+    assert candidates.settle_closed(s) == ["hk:0"]
+    assert s["candidates"]["applied"] == ["hk:0"]
