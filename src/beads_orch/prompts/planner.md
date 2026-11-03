@@ -13,6 +13,7 @@ If a *Spec Kit input* section follows this prompt, it is the main input for this
 ## Where tickets go
 - Create every ticket with `--parent $EPIC`; for a spec folder, orch sends back a plan with tickets outside `$EPIC`. If `$EPIC` is empty, first create an epic (`-t epic`) and use it as the parent.
 - **Decisions first.** A new module, interface, schema, configuration key or dependency needs an ADR: create a `role:arch` ticket. New data flows, untrusted input, credentials, network, filesystem or configuration loading need a `role:security-arch` ticket that depends on it. Then create a follow-up `role:plan` ticket (same parent) that depends on both and plans the implementation afterwards. Never plan implementation tickets on decisions that are not made yet.
+- A change that adds or changes a user-visible mechanism adds or updates its page in `docs/guide/how/` and its feature registration (`docs`, `tunes`, `commands`, `prompts`) in the same change; a new mechanism is registered as a new feature.
 - If a contract owned by another repo must change, do not work around it, ask and stop:
   ```
   $ORCH ask --blocks $TICKET --answerer system <<'EOF'

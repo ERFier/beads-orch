@@ -32,6 +32,10 @@ rules:
     - Start "Why" with observed facts (dates, ticket ids, measured numbers).
     - Name the candidate ids the change takes and what stays out of scope.
     - List orch.toml keys, state fields and CLI commands the change adds.
+    - A change that adds or changes a user-visible mechanism adds or updates its
+      page in `docs/guide/how/` and its feature registration (`docs`, `tunes`,
+      `commands`, `prompts`) in the same change; a new mechanism is registered as
+      a new feature.
   specs:
     - Keep each requirement under 500 characters (openspec validate --strict).
     - A MODIFIED requirement repeats every scenario of the current spec,
@@ -48,6 +52,10 @@ rules:
       integration task that runs the merge gate and
       openspec validate <change> --strict.
     - Every task says how it is verified, with the test tier.
+    - A change that adds or changes a user-visible mechanism adds or updates its
+      page in `docs/guide/how/` and its feature registration (`docs`, `tunes`,
+      `commands`, `prompts`) in the same change; a new mechanism is registered as
+      a new feature.
     - End with a "Workflow follow-up" section of plain bullets that keeps only
       what comes after the release, including checks, measurements and orch.toml changes
       that use what the change adds. A needed orch.toml change the installed
