@@ -1369,13 +1369,19 @@ def trim_input(inp: RankInput, limit: int) -> None:
         omitted_bugs.pop()
 
 
-def build_input(s: dict, now: datetime) -> RankInput:
-    """Gather the ranking input document (ADR-0025 Decision 3)."""
+def build_input(
+    s: dict, now: datetime, covered: Collection[tuple[str, str]] = frozenset()
+) -> RankInput:
+    """Gather the ranking input document (ADR-0025 Decision 3).
+
+    `covered` holds (db, id) of candidates a merged change names: `close-candidates` closes
+    them, so the ranking never sees them as open (they would become housekeeping closes).
+    """
     dbs = list(all_dbs())
     rows = _rows_of(dbs)
     seed = {db: specs.parents_of(r for d, r in rows if d == db) for db in dbs}
     open_rows = sorted(
-        ((db, r) for db, r in rows if is_candidate(r)),
+        ((db, r) for db, r in rows if is_candidate(r) and (db, r.get("id")) not in covered),
         key=lambda x: (
             _int_or_none(x[1].get("priority")) is None,
             _int_or_none(x[1].get("priority")) or 0,
