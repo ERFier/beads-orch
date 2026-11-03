@@ -5,10 +5,8 @@ from __future__ import annotations
 import copy
 import importlib.metadata
 import json
-import os
 import re
 import stat
-import sys
 import tomllib
 import unicodedata
 from collections.abc import Iterator, Mapping
@@ -627,16 +625,7 @@ _MACHINE_ONLY = ("host", "schedule", "profiles")
 
 def user_path(env: Mapping[str, str] | None = None, *, windows: bool | None = None) -> Path:
     """Locate the user file; an empty `ORCH_USER_CONFIG` counts as unset."""
-    if env is None:
-        env = os.environ
-    if windows is None:
-        windows = sys.platform == "win32"
-    if override := env.get("ORCH_USER_CONFIG"):
-        return Path(override)
-    if windows:
-        return Path(env["APPDATA"]) / "orch" / "user.toml"
-    base = Path(xdg) if (xdg := env.get("XDG_CONFIG_HOME")) else Path.home() / ".config"
-    return base / "orch" / "user.toml"
+    return schedule.config_file("ORCH_USER_CONFIG", "user.toml", env, windows=windows)
 
 
 def read_file(path: Path, scope: str) -> Layer | None:
