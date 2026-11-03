@@ -1,1 +1,0 @@
-A Codex run that prints `ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to continue.` now pauses the `openai` provider as a quota limit and reopens the ticket without counting an attempt, instead of failing the run; the notification names the provider and the reason.
