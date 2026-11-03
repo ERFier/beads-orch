@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import uuid
 import weakref
 from collections.abc import Sequence
@@ -2664,7 +2665,7 @@ def _skills_resolved(a) -> tuple[list, list[str]]:
             skills_dir = C.load(path).skills_dir
     except SystemExit:
         pass  # no orch.toml: bundled skills only
-    except ConfigError as e:
+    except (ConfigError, tomllib.TOMLDecodeError) as e:
         print(f"orch skills: {e}; using the bundled skills", file=sys.stderr)
     return skills.resolved(skills_dir)
 
