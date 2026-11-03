@@ -1111,7 +1111,7 @@ def _exec_restart(s, restart, release, stopping=lambda: False):
     """Re-execute orch (ADR-0026 Decision 7); returns the lock release when the exec failed."""
     argv = restart.argv
     if stopping():
-        pipeline.restart_cancelled(s, restart.db)
+        pipeline.restart_cancelled(s, restart.db, restart.kind)
         return release
     log(f"pipeline {restart.db}: restarting orch ({' '.join(argv)})")
     for stream in (sys.stdout, sys.stderr):
@@ -1127,7 +1127,7 @@ def _exec_restart(s, restart, release, stopping=lambda: False):
         os.execv(sys.executable, argv)  # noqa: S606 - fixed argv, no shell
     except OSError as ex:
         release = _acquire_lock(C.data / "orch.lock")
-        pipeline.restart_failed(s, restart.db, ex)
+        pipeline.restart_failed(s, restart.db, ex, restart.kind)
         return release
     return release
 
