@@ -10,12 +10,14 @@ import stat
 import subprocess
 import sys
 import sysconfig
+import tempfile
 import threading
 import time
 import unicodedata
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
@@ -34,6 +36,22 @@ SCRUBBED_VARS = (
     "CONTAINER_CONNECTION",
     "CONTAINER_SSHKEY",
 )
+
+
+def parse_time(v: object) -> datetime | None:
+    """A stored UTC timestamp ('...Z' or '...+00:00') as an aware datetime; None if not one."""
+    if not isinstance(v, str):
+        return None
+    try:
+        t = datetime.fromisoformat(v.strip())
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def utc_z(t: datetime | None = None) -> str:
+    """`YYYY-MM-DDTHH:MM:SSZ` of t (default now) in UTC."""
+    return (t or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 _log_lock = threading.Lock()
@@ -514,6 +532,38 @@ def _decode(b: bytes | str | None) -> str:
 
 
 # `scrub=` stays on the `def sh(` line: tests/test_req_agent_env.py finds scrub= call sites by text.
+def atomic_write(path: Path, data: str | bytes, *, mode: int | None = None) -> None:
+    """Write `path` atomically: a temp file in its directory, fsync, then `os.replace`.
+
+    A reader never sees a partial file; on any error the temp file is removed and the error
+    raised. The parent directory is not created. `mode` sets the permissions (else 0o600).
+    """
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        Path(tmp).unlink(missing_ok=True)
+        raise
+    if os.name != "nt":
+        try:
+            dfd = os.open(path.parent, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(dfd)
+        except OSError:
+            pass
+        finally:
+            os.close(dfd)
+
+
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
        run_id=None, label="", unset=(), nice=None, binary=False):
 # fmt: on
@@ -650,6 +700,9 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
 
 
 TEMP_VARS = ("TMPDIR", "TEMP", "TMP")
+# Keep terminal-width-sensitive child output stable regardless of the operator's pane size
+# (beads-orch-lu9q).
+TERM_ENV = {"COLUMNS": "200", "LINES": "50"}
 _live_runs: set[str] = set()
 _live_lock = threading.Lock()
 

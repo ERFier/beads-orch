@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
-from . import approval, candidates, decisions, shared, specs
+from . import approval, candidates, confkeys, decisions, shared, specs
 from . import config as _config
 from . import strategies as _strategies
 from . import util as _util
@@ -769,7 +769,9 @@ def process_work(db, i, role, rc, s):
 
     review_role = rc.get("review_role", "")
     if review_role and "security-sensitive" in labels(i):
-        review_role = C.general.get("security_review_role", "security-review")
+        review_role = C.general.get(
+            "security_review_role", confkeys.default("general.security_review_role")
+        )
     if review_role:
         title = f"Review {i.get('title', '')}"[:72]
         head = f"Review of {tid} on branch {branch}."
@@ -955,7 +957,9 @@ def process_review(db, i, role, rc, s):
             impl = issue(db, tid)
             expected = C.roles.get(role_of(impl) or "", {}).get("review_role", "")
             if "security-sensitive" in labels(impl):
-                expected = C.general.get("security_review_role", "security-review")
+                expected = C.general.get(
+                    "security_review_role", confkeys.default("general.security_review_role")
+                )
             if "awaiting-review" not in labels(impl) or not expected or role != expected:
                 log(f"{rid}: review_of {tid} is not a review orch requested; ignored")
                 tid = None
@@ -1254,15 +1258,19 @@ def process_rank(db, i, role, rc, s):
     if spent_lines:
         save_state(s)
     with snapshot_lease(all_dbs()) as snap:
-        prompt = render(
-            rc,
-            db,
-            snap=snap,
-            TICKET=tid,
-            DB=db,
-            RESULT_PATH=str(result_path(snap)),
-            RANK_INPUT=candidates.input_text(inp),
-        )
+        fields = {"TICKET": tid, "DB": db, "RESULT_PATH": str(result_path(snap))}
+        # the whole rendered prompt is one argv element: fit the input to what the template leaves
+        template = len(render(rc, db, snap=snap, RANK_INPUT="", **fields).encode("utf-8"))
+        candidates.trim_input(inp, candidates.RANK_PROMPT_MAX - template)
+        prompt = render(rc, db, snap=snap, RANK_INPUT=candidates.input_text(inp), **fields)
+        size = len(prompt.encode("utf-8"))
+        if size > candidates.RANK_PROMPT_MAX:  # a huge custom template: never start the agent
+            return _rank_fail(
+                db,
+                tid,
+                f"rank prompt is {size} bytes after trimming, over the limit "
+                f"{candidates.RANK_PROMPT_MAX}: shorten the ranker prompt (prompts/ranker.md)",
+            )
         ok, res, meta = run_agent(
             db, tool, prompt, snap, tid, role=role, attempt=st.get("attempts", 0) + 1, s=s
         )
@@ -1915,7 +1923,7 @@ def summarize(db: str, tid: str, s: dict) -> None:
     """
     st = tstate(s, db, tid)
     sm = st["approval_summary"]
-    now = lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    now = _util.utc_z
     try:
         rc = C.roles["summary"]
         tool = pick_tool(s, db, tid, rc)

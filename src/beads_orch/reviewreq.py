@@ -15,7 +15,6 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from http.client import HTTPException
 from typing import Any, ClassVar
 from urllib.parse import quote, urljoin, urlsplit
@@ -23,7 +22,7 @@ from urllib.parse import quote, urljoin, urlsplit
 from . import approval, hooks, secrets
 from .config import C, Config
 from .state import OID_RE, approval_of, key
-from .util import log
+from .util import log, utc_z
 
 MAX_BYTES = 1024 * 1024
 TIMEOUT = 30
@@ -513,7 +512,7 @@ def _fail(db: str, tid: str, title: str, rec: dict, reason: str) -> None:
 
     log(f"review request: {db}/{approval.clean(tid)}: {reason}")
     if rec.get("error") != reason:
-        rec["error_at"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rec["error_at"] = utc_z()
         rec["error"] = reason
         event(
             "needs-human",
@@ -620,7 +619,7 @@ def read_approval(db: str, i: dict, s: dict) -> bool:
     by = one_line(f"{table.get('provider', '')}:{chosen[0]}", 64)
     s.setdefault("approvals", {})[key(db, tid)] = {
         "by": by,
-        "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "at": utc_z(),
         "tip": tip,
     }
     log(f"review request: {db}/{approval.clean(tid)}: approved by {by} at {tip[:12]}")

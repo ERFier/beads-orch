@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 
 from beads_orch import state as S
@@ -272,3 +274,40 @@ def test_orch_questions_counts_agent_answered_questions(qs, capsys):
     S.q_save({**S.q_all()[0], "id": "qc", "answerer": None})
     cli.cmd_questions(Namespace(triaged=False, all=False))
     assert "1 waiting for an answer agent" in capsys.readouterr().out
+
+
+def _slow_setup(monkeypatch):
+    from beads_orch import loop
+
+    logs: list[str] = []
+    monkeypatch.setattr(loop, "log", logs.append)
+    monkeypatch.setattr(loop, "_SLOW_QUESTIONS", set())
+    monkeypatch.setattr(C, "general", {"question_wait_minutes": 60}, raising=False)
+    return loop, logs
+
+
+def test_slow_agent_question_is_logged_once(qs, monkeypatch):
+    loop, logs = _slow_setup(monkeypatch)
+    _q("qa", "slow", answerer="opus")
+    _q("qh", "for the human", answerer="human")
+    young = time.mktime(time.strptime("2026-10-25 10:30", "%Y-%m-%d %H:%M"))
+    old = time.mktime(time.strptime("2026-10-25 11:30", "%Y-%m-%d %H:%M"))
+    exact = time.mktime(time.strptime("2026-10-25 11:00", "%Y-%m-%d %H:%M"))
+    loop.log_slow_questions(S.q_all(), young)
+    loop.log_slow_questions(S.q_all(), exact)
+    assert logs == []
+    loop.log_slow_questions(S.q_all(), old)
+    loop.log_slow_questions(S.q_all(), old)
+    assert len(logs) == 1 and "question qa for opus has waited 90 min for t-1" in logs[0]
+
+
+def test_slow_question_same_id_in_two_dbs_logs_each_once(qs, monkeypatch):
+    loop, logs = _slow_setup(monkeypatch)
+    _q("qa", "slow", answerer="opus", db="r")
+    _q("qa", "slow", answerer="opus", db="s")
+    old = time.mktime(time.strptime("2026-10-25 11:30", "%Y-%m-%d %H:%M"))
+    questions = [q for q in S.q_all() if q["id"] == "qa"]
+    assert sorted(q["db"] for q in questions) == ["r", "s"]
+    loop.log_slow_questions(questions, old)
+    loop.log_slow_questions(questions, old)
+    assert len(logs) == 2

@@ -19,7 +19,7 @@ Observations (proposal "Why", all of 2026-11-01):
 
 Code facts this decision fits (develop `5bee8a4b`, re-checked on `f3f39a60`):
 
-- `candidates.build_input` reads every repo with one `bd list --all` (`_rows_of`), keeps candidate rows sorted by priority and id, calls `issue()` for the first `CANDIDATES_MAX` (100) (text cut to `TEXT_MAX` 1200), lists the rest in `omitted` (at most `OMITTED_MAX` 300), then drops candidates from the end until `input_text` is at most `INPUT_MAX` (200 000) characters.
+- `candidates.build_input` reads every repo with one `bd list --all` (`_rows_of`), keeps candidate rows sorted by priority and id, calls `issue()` for the first `CANDIDATES_MAX` (100) (text cut to `TEXT_MAX` 1200), lists the rest in `omitted` (at most `OMITTED_MAX` 300), then drops candidates from the end until `input_text` is at most `INPUT_MAX` (120 000, amended from 200 000: the rendered prompt must stay below the 131 072-byte argv limit, see ADR-0025 Decision 3) characters.
 - `candidates.validate` accepts only candidate ids of the input. A result without a valid batch is a failed run; the previous ranking stays.
 - `candidates.apply` applies by key (`batch:<name>`, `hk:<n>`, `KEY_RE`). Every label write goes through `_add_label` (only `batch:*`), every create through `_create_candidate`; a unit test checks this with an AST walk. ADR-0025 Decision 7 lists "a write to an issue that is not an open candidate" under "Never".
 - `cli.cmd_backlog` writes `details` plus `Found while working on <id>.`, labels the ticket `backlog`, gives it priority 4 and reuses an open ticket with the same title (`find_backlog`). `orch-agent backlog` fills the same arguments from stdin JSON.
@@ -88,7 +88,7 @@ Rejected:
 
 ### Decision 2: Budget order: bug rows go first (REQ-500)
 
-When `input_text` is over `INPUT_MAX`, orch first moves bug rows from the end of `bugs` into `omitted_bugs`. Only then does it trim candidates as today, and then the omitted lists. Candidates stay the ranking's main input.
+When the input is over its cap (`INPUT_MAX`, and `RANK_PROMPT_MAX` minus the template when rendering), orch first moves bug rows from the end of `bugs` into `omitted_bugs`. Only then does it trim candidates as today, and then the omitted lists. Candidates stay the ranking's main input.
 
 Rejected: **trimming candidates first,** which would let a bug backlog push the planned work out of the ranking.
 

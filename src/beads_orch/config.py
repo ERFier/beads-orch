@@ -143,6 +143,12 @@ def _check_general(general: dict) -> None:
             raise ConfigError(
                 f"orch.toml: [general] wip_limit must be an integer >= 0, got {value!r}"
             )
+    if "question_wait_minutes" in general:
+        value = general["question_wait_minutes"]
+        if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+            raise ConfigError(
+                f"orch.toml: [general] question_wait_minutes must be an integer >= 0, got {value!r}"
+            )
     if "journal" in general and not isinstance(general["journal"], bool):
         raise ConfigError(
             f"orch.toml: [general] journal must be true or false, got {general['journal']!r}"

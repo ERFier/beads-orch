@@ -8,11 +8,11 @@ import re
 import secrets
 import subprocess
 from collections.abc import Iterable
-from datetime import UTC, datetime
 from pathlib import Path
 
+from . import util
 from .config import C
-from .util import log
+from .util import log, utc_z
 
 INSTANCE_RE = re.compile(r"^orch-[0-9a-f]{12}$")
 SHARED_FIELDS = (
@@ -86,8 +86,7 @@ def instance_id() -> str:
         _cache[key] = found
         return found
     new = "orch-" + secrets.token_hex(6)
-    tmp.write_text(new + "\n", encoding="utf-8")
-    os.replace(tmp, path)
+    util.atomic_write(path, new + "\n")
     log(f"{path}: not an instance id, replaced by {new}")
     _cache[key] = new
     return new
@@ -213,7 +212,7 @@ def migrate(s: dict) -> None:
         write(todo, s)
         if any(k in _retry or k not in _last_written for k in todo) or db in _unsupported:
             continue
-        done[db] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+        done[db] = utc_z()
         log(f"state: {len(todo)} ticket records of {db} written to Beads")
 
 

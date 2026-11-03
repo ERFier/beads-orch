@@ -32,7 +32,7 @@ from .beads import (
 from .config import C, Config, all_dbs, integration_branches, root_of
 from .flow import one_line, valid_mark
 from .state import save_state
-from .util import change_name_of, log
+from .util import change_name_of, log, parse_time, utc_z
 
 LABEL = "openspec-candidate"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -66,7 +66,10 @@ CLOSED_MAX = 50
 CHANGES_MAX = 30
 OMITTED_MAX = 300
 OMITTED_TITLE_MAX = 80
-INPUT_MAX = 200_000
+# The rendered rank prompt (template + input, UTF-8 bytes) is one argv element; Linux caps it at
+# MAX_ARG_STRLEN = 131_072, so the cap keeps headroom below that (ADR-0025 Decision 3).
+RANK_PROMPT_MAX = 120_000
+INPUT_MAX = RANK_PROMPT_MAX  # the input alone; kinds.process_rank subtracts the template
 LINK_TITLE_MAX = 300
 REASON_CLOSED_MAX = 300
 CUT_NOTE = " [cut by orch]"
@@ -79,7 +82,7 @@ def id_ok(x: object) -> TypeGuard[str]:
 
 
 def iso(now: datetime) -> str:
-    return now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc_z(now)
 
 
 @dataclass(frozen=True)
@@ -1001,7 +1004,7 @@ def due(e: dict, cfg: dict, done_keys: list[str], now: datetime) -> tuple[str | 
         return f"change finished: {text}", new_seen
     hours = cfg.get("every_h")
     if hours:
-        times = [t for t in (_parse_time(e.get("at")), _parse_time(e.get("requested_at"))) if t]
+        times = [t for t in (parse_time(e.get("at")), parse_time(e.get("requested_at"))) if t]
         if not times or now - max(times) >= timedelta(hours=hours):
             return f"every_h: the last ranking is older than {hours} h", new_seen
     return None, new_seen
@@ -1185,16 +1188,6 @@ def _detail(db: str, row: dict) -> dict | None:
     }
 
 
-def _parse_time(v: object) -> datetime | None:
-    if not isinstance(v, str):
-        return None
-    try:
-        t = datetime.fromisoformat(v)
-    except ValueError:
-        return None
-    return t if t.tzinfo else t.replace(tzinfo=UTC)
-
-
 def _omit(db: str, row: dict) -> dict:
     title = _cut(row.get("title"), OMITTED_TITLE_MAX)
     return {"id": _cut(row["id"], TITLE_MAX), "db": db, "title": title}
@@ -1216,7 +1209,7 @@ def _closed(rows: list[tuple[str, dict]], now: datetime) -> list[dict]:
     for db, r in rows:
         if r.get("status") != "closed" or LABEL not in _labels_of(r):
             continue
-        t = _parse_time(r.get("closed_at"))
+        t = parse_time(r.get("closed_at"))
         if t is None or now - t > timedelta(days=CLOSED_DAYS):
             continue
         found.append(
@@ -1317,6 +1310,36 @@ def input_text(inp: RankInput) -> str:
     return json.dumps(inp.doc, ensure_ascii=True, indent=1).replace("`", "\\u0060")
 
 
+def trim_input(inp: RankInput, limit: int) -> None:
+    """Cut the input document to at most `limit` characters (ASCII, so also bytes).
+
+    Order (ADR-0097): bug rows to omitted_bugs, then candidates to omitted, then the omitted
+    lists themselves.
+    """
+    doc = inp.doc
+    bugs, omitted_bugs = doc.get("bugs"), doc.get("omitted_bugs")
+    cands, omitted = doc.get("candidates"), doc.get("omitted")
+    if not (
+        isinstance(bugs, list)
+        and isinstance(omitted_bugs, list)
+        and isinstance(cands, list)
+        and isinstance(omitted, list)
+    ):
+        return
+    while bugs and len(input_text(inp)) > limit:
+        last = bugs.pop()
+        if len(omitted_bugs) < OMITTED_MAX:
+            omitted_bugs.append(_omit(last["db"], last))
+    while cands and len(input_text(inp)) > limit:
+        last = cands.pop()
+        if len(omitted) < OMITTED_MAX:
+            omitted.append(_omit(last["db"], last))
+    while omitted and len(input_text(inp)) > limit:
+        omitted.pop()
+    while omitted_bugs and len(input_text(inp)) > limit:
+        omitted_bugs.pop()
+
+
 def build_input(s: dict, now: datetime) -> RankInput:
     """Gather the ranking input document (ADR-0025 Decision 3)."""
     dbs = list(all_dbs())
@@ -1379,18 +1402,7 @@ def build_input(s: dict, now: datetime) -> RankInput:
         "changes": _changes(s, seed),
     }
     inp = RankInput(doc, spent=tuple(spent))
-    while bugs and len(input_text(inp)) > INPUT_MAX:
-        last = bugs.pop()
-        if len(omitted_bugs) < OMITTED_MAX:
-            omitted_bugs.append(_omit(last["db"], last))
-    while candidates and len(input_text(inp)) > INPUT_MAX:
-        last = candidates.pop()
-        if len(omitted) < OMITTED_MAX:
-            omitted.append(_omit(last["db"], last))
-    while omitted and len(input_text(inp)) > INPUT_MAX:
-        omitted.pop()
-    while omitted_bugs and len(input_text(inp)) > INPUT_MAX:
-        omitted_bugs.pop()
+    trim_input(inp, INPUT_MAX)
     return inp
 
 
@@ -1484,7 +1496,7 @@ def _s(x: object, n: int = 200) -> str:
 
 
 def _when(v: object) -> str:
-    t = _parse_time(v)
+    t = parse_time(v)
     return t.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC") if t else _s(v, 40)
 
 
@@ -1504,6 +1516,47 @@ def _hk_text(p: dict) -> str:
         parts = " | ".join(_s(x, PART_TITLE_MAX) for x in (p["parts"] or []))
         return f"split  {ids} into: {parts}"
     return f"link   {ids}" + (f" ↔ {target}" if target else "")
+
+
+_NEEDS = "needs accept"
+
+
+def _auto_set(e: dict, autonomy: int) -> set[str]:
+    """The keys orch applies by itself at this level (auto_keys at levels 2 and 3)."""
+    return set(auto_keys(e)) if autonomy >= 2 else set()
+
+
+def _state(r: Row, auto: set[str]) -> str:
+    """One state per row: 'applied', 'auto' (applied by orch at the next pass) or 'needs_accept'."""
+    if r.applied:
+        return "applied"
+    return "auto" if r.key in auto else "needs_accept"
+
+
+def _state_line(state: str, autonomy: int) -> str | None:
+    """The indented line under a row that is not applied yet; None for an applied row."""
+    if state == "applied":
+        return None
+    if state == "auto":
+        return f"        applied automatically at autonomy {autonomy} (pending until the next pass)"
+    return f"        {_NEEDS}"
+
+
+def _footer(rs: list[Row], states: dict[str, str], autonomy: int) -> list[str]:
+    """The count of rows that need accept, with their numbers, and the closing line."""
+    need = [str(r.n) for r in rs if states[r.key] == "needs_accept"]
+    if not need:
+        out = ["No row needs accept."]
+    else:
+        out = [f"Needs accept: rows {', '.join(need)} ({len(need)} of {len(rs)} rows)."]
+    if autonomy == 0:
+        out.append(
+            "Autonomy 0: orch writes nothing to candidates, and orch candidates accept is "
+            "refused ([candidates] autonomy)."
+        )
+    else:
+        out.append("Accept with: orch candidates accept <n> ... | all")
+    return out
 
 
 def _open_line(o: dict | None, needs_human: bool) -> str | None:
@@ -1546,6 +1599,13 @@ def render_table(
     if expedited:
         out.append("Expedited (fixed; orch expedite):")
         out += [f"   {_s(m['kind'])} {_s(m['id'])} ({_s(m['db'])})" for m in expedited]
+    auto = _auto_set(e, autonomy)
+    states = {r.key: _state(r, auto) for r in rs}
+
+    def tail(r: Row) -> list[str]:
+        line = _state_line(states[r.key], autonomy)
+        return [] if line is None else [line]
+
     batches = [r for r in rs if r.key.startswith("batch:")]
     if batches or e["pinned"]:
         out.append("Batches:")
@@ -1554,7 +1614,7 @@ def render_table(
         marker = "pinned" if r.pinned else "expedited" if r.expedited else ""
         out.append(
             f"{r.n:>3}  {_s(b['name']):<14}  {_s(b['size']) or '-'}  {marker:<9}  "
-            f"{_ids_text(b['candidates'], e['pinned'])}"
+            f"{_ids_text(b['candidates'], e['pinned'])}" + ("  applied" if r.applied else "")
         )
         if b["blocked_by"]:
             out.append(f"        blocked by: {_ids_text(b['blocked_by'])}")
@@ -1562,6 +1622,7 @@ def render_table(
             out.append(f"        bugs: {_ids_text(b['bugs'])}")
         if b["reason"]:
             out.append(f"        {_reason(b['reason'])}")
+        out += tail(r)
     out += [f"   pinned candidate {_s(n, 200)} is not in this ranking" for n in missing_pinned(e)]
     bb = [r for r in rs if r.key.startswith("bugs:")]
     if bb:
@@ -1571,6 +1632,7 @@ def render_table(
         out.append(f"{r.n:>3}  {text}  applied" if r.applied else f"{r.n:>3}  {text}")
         if r.item["reason"]:
             out.append(f"        {_reason(r.item['reason'])}")
+        out += tail(r)
     tr = [r for r in rs if r.key.startswith("tr:")]
     if tr:
         out.append("Verdicts:")
@@ -1579,6 +1641,7 @@ def render_table(
         out.append(f"{r.n:>3}  {text}  applied" if r.applied else f"{r.n:>3}  {text}")
         if r.item["reason"]:
             out.append(f"        {_reason(r.item['reason'])}")
+        out += tail(r)
     if e.get("overlaps"):
         out.append("Overlaps (information only, no key):")
     for o in e.get("overlaps", []):
@@ -1592,10 +1655,8 @@ def render_table(
         out.append(f"{r.n:>3}  {text:<40}  applied" if r.applied else f"{r.n:>3}  {text}")
         if r.item["reason"]:
             out.append(f"        {_reason(r.item['reason'])}")
-    if autonomy == 0:
-        out.append("Autonomy 0: orch writes nothing to candidates ([candidates] autonomy).")
-    else:
-        out.append("Accept with: orch candidates accept <n> ... | all")
+        out += tail(r)
+    out += _footer(rs, states, autonomy)
     return out
 
 
@@ -1609,11 +1670,21 @@ def render_json(
 ) -> dict:
     """The object of `orch candidates --json`; strings cleaned like the table's."""
     o = e["open"]
+    auto = _auto_set(e, autonomy)
+    states = {r.key: _state(r, auto) for r in rs}
     rows_out: list[dict] = []
     for r in rs:
         p = r.item
         common = {"n": r.n, "key": r.key}
-        flags = {"pinned": r.pinned, "expedited": r.expedited, "applied": r.applied}
+        state = states[r.key]
+        flags = {
+            "pinned": r.pinned,
+            "expedited": r.expedited,
+            "applied": r.applied,
+            "state": state,
+            "needs_accept": state == "needs_accept",
+            "auto": state == "auto",
+        }
         if r.key.startswith("batch:"):
             body = {
                 "type": "batch",
@@ -1668,6 +1739,7 @@ def render_json(
         "expedited": [{k: _s(m[k]) for k in ("db", "kind", "id", "since")} for m in expedited],
         "pinned": [_s(x) for x in e["pinned"]],
         "missing_pinned": [_s(x) for x in missing_pinned(e)],
+        "needs_accept": [r["n"] for r in rows_out if r["needs_accept"]],
         "rows": rows_out,
         "bug_batches": [r for r in rows_out if r["key"].startswith("bugs:")],
         "triage": [r for r in rows_out if r["key"].startswith("tr:")],

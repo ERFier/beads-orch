@@ -168,7 +168,7 @@ bd_create(
 
 A cut string ends with ` [cut by orch]`.
 
-**Overall cap.** If the rendered JSON exceeds `INPUT_MAX = 200_000` characters, candidates are moved from the end of `candidates` to `omitted` until it fits.
+**Overall cap.** The cap applies to the rendered prompt (template plus input, UTF-8 bytes), not to the input alone: the prompt is one argv element and Linux refuses elements over `MAX_ARG_STRLEN` = 131,072 bytes (amended 2026-11-02; the original `INPUT_MAX = 200_000` could never be reached, the agent failed with E2BIG). `RANK_PROMPT_MAX = 120_000` keeps headroom; `INPUT_MAX` equals it and `kinds.process_rank` trims the input with `candidates.trim_input` to `RANK_PROMPT_MAX` minus the rendered template. If the prompt would exceed it, candidates are moved from the end of `candidates` to `omitted` until it fits.
 
 **Fencing untrusted text.** The whole input is one JSON document. It is never Markdown that ticket text could break out of:
 
@@ -605,7 +605,7 @@ on_change_merged = false    # rank after every finished change
 - **The ranking ticket obeys the WIP limit.** A requested ranking can wait behind reviews. `orch candidates rank` names `orch expedite <id>`.
 - **Stale numbers.** `accept` refuses when the ranking or the shown order changed. The human runs `orch candidates` again.
 - **Stale batch labels** at level 1 stay until `accept all` or level 2 removes them.
-- **Large backlogs.** Over 100 open candidates, or over 200,000 characters of input, the rest is listed as `omitted` and cannot be batched in that run.
+- **Large backlogs.** Over 100 open candidates, or over 120,000 bytes of rendered prompt, the rest is listed as `omitted` and cannot be batched in that run.
 - **No new runtime dependency** (ADR-0004): `dataclasses`, `datetime`, `json`, `re`, `typing`.
 - **Security surfaces** (the threat model is owned by the dependent `role:security-arch` ticket):
   - **Untrusted input to an agent:** candidate titles, descriptions, notes, link titles and close reasons are written by people and agents. They reach the ranker only as one JSON document with control characters and backticks escaped, under a heading that calls them data. The role's tool is read-only, and the run happens in the snapshot.

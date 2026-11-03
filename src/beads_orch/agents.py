@@ -8,7 +8,6 @@ import os
 import stat
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 import uuid
@@ -20,7 +19,18 @@ from typing import NamedTuple
 
 import beads_orch
 
-from . import agent_env, approval, containers, hooks, journal, pool, progress, strategies
+from . import (
+    agent_env,
+    approval,
+    confkeys,
+    containers,
+    hooks,
+    journal,
+    pool,
+    progress,
+    strategies,
+    util,
+)
 from .beads import (
     GATE_KEY,
     HOLD_LABELS,
@@ -64,7 +74,7 @@ from .gitops import (
     test_line,
 )
 from .state import decisions_text, memories_text, q_all, q_open_for
-from .util import direct_url_editable, git, log, program_path, run_temp, sh, temp_env
+from .util import TERM_ENV, direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
 GIT_CHECK_TIMEOUT_S = 30
 
@@ -639,6 +649,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
             "ORCH_RUN_ID": run_id,
             "ORCH_RESULT_FILE": str(rf),
         }
+        | TERM_ENV
     )
     exc = None
     leftovers = []
@@ -671,7 +682,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
                     cmd,
                     cwd=cwd,
                     check=False,
-                    timeout=C.general.get("timeout_s", 3600),
+                    timeout=C.general.get("timeout_s", confkeys.default("general.timeout_s")),
                     extra_env=env,
                     group=True,
                     **agent_env.agent_env(C.data),
@@ -779,7 +790,7 @@ def _classify_run(db, tid, cwd, strategy, run):
     )
     detail: str | None = None
     if res is None:
-        n = C.general.get("timeout_s", 3600)
+        n = C.general.get("timeout_s", confkeys.default("general.timeout_s"))
         if kind in ("quota", "network"):
             detail = failure.detail if failure is not None else None
         elif kind == "protocol":
@@ -1085,7 +1096,7 @@ def agent_wrapper_files(python: str, import_dir: str, windows: bool) -> dict[str
 def write_agent_wrapper(
     bin_dir: Path, python: str | None = None, import_dir: str | None = None
 ) -> None:
-    """Write the wrapper files into bin_dir via temp file + os.replace (REQ-15, REQ-16)."""
+    """Write the wrapper files into bin_dir via util.atomic_write (REQ-15, REQ-16)."""
     python = sys.executable if python is None else python
     if import_dir is None:
         import_dir = str(Path(beads_orch.__file__).parent.parent)
@@ -1097,18 +1108,9 @@ def write_agent_wrapper(
             f"{bin_dir} holds entries other than the orch-agent wrapper: {', '.join(foreign)}"
         )
     for name, content in files.items():
-        fd, tmp = tempfile.mkstemp(dir=bin_dir, prefix=".orch-agent.", suffix=".tmp")
-        replaced = False
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(content.encode("utf-8"))
-            if name == "orch-agent":
-                os.chmod(tmp, 0o755)  # noqa: S103 - the agent must execute it
-            os.replace(tmp, bin_dir / name)
-            replaced = True
-        finally:
-            if not replaced:
-                Path(tmp).unlink(missing_ok=True)
+        # the agent must execute the wrapper
+        mode = 0o755 if name == "orch-agent" else None  # noqa: S103
+        util.atomic_write(bin_dir / name, content, mode=mode)
 
 
 def _package_files(pkg_dir: Path) -> tuple[tuple[str, int, int], ...]:

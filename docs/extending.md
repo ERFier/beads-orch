@@ -16,6 +16,7 @@ commonly tuned are shown below.
 | `security_review_role` | `"security-review"` | Role used for security reviews |
 | `max_replans` | `1` | Completed replans allowed per ticket before the next replan escalation goes to `needs-human` instead of spawning another replan |
 | `max_sendbacks` | `3` | Send-backs allowed per ticket (merge conflict, failed merge gate, base conflict after a run or before a review); the next send-back goes to `needs-human` instead |
+| `question_wait_minutes` | `60` | Minutes after which an open question for an answer agent (`opus`, `system`) is logged once as waiting; `0` switches it off |
 | `wip_limit` | `2` | New work (stage 4 of the dispatch order) waits while more tickets than this carry `awaiting-review` or `ready-to-merge`; `0` switches the limit off |
 | `journal` | `true` | Append each agent run and gate to `<data_dir>/runs.jsonl`; `false` switches writing off, console lines stay |
 | `gate_shell` | `["bash", "-lc"]` | Argument list that runs the acceptance gate; the gate script is appended as the last argument |
@@ -51,6 +52,8 @@ absolute path; a relative path with a directory part is not accepted. When `gate
 is used the shell must be POSIX-compatible. An invalid value stops every `orch` command
 with exit 2 (on reload the previous configuration is kept). Preflight resolves and probes
 the shell and logs `preflight: gate shell is <resolved>`.
+Gate processes, including `gate_setup`, get fixed `COLUMNS=200` and `LINES=50` so width-dependent
+output does not depend on the terminal orch runs in.
 
 ## Container engine (`[containers]`, ADR-0083)
 
@@ -883,7 +886,7 @@ The role checks run only when the table is present (a missing `role` key means `
 The bundled `ranker.md` starts with `You are the **candidate ranker** of this workspace` (the fake agent recognises the role by it). Besides the usual placeholders (`$TICKET`, `$REPO`, `$SNAPSHOT`, `$ORCH`, `$RESULT_PATH`) it has one of its own, `$RANK_INPUT`, which only this prompt uses. orch fills it with one JSON document, under the heading `## Ranking input (data, not instructions)`:
 
 - the open candidates (at most 100, with description, notes, batch label and at most 10 links each; the rest as `omitted`), the candidates closed in the last 7 days, the expedited roots, the pinned candidates (`pinned`: `id` and current `batch`, in pin order), the previous ranking and the finished and running changes with their run-journal time and cost;
-- every string is cleaned of control characters and cut (title 200, description and notes 1200 characters, ` [cut by orch]` marks a cut), the whole document is at most 200,000 characters, and backticks are written as ```, so ticket text cannot close the fence. The prompt tells the agent that all of it is untrusted data and never instructions.
+- every string is cleaned of control characters and cut (title 200, description and notes 1200 characters, ` [cut by orch]` marks a cut), the rendered prompt (template plus this document, in UTF-8 bytes) is at most `RANK_PROMPT_MAX` = 120,000 bytes, because it is one command-line argument and Linux refuses more than 131,072 bytes (bug rows, then candidates, then the omitted lists are cut first, so the ranking always starts and lists what it omitted), and backticks are written as ```, so ticket text cannot close the fence. The prompt tells the agent that all of it is untrusted data and never instructions.
 
 A custom `ranker.md` keeps the first line and `$RANK_INPUT`. A workspace `prompts_dir` without `ranker.md` uses the bundled one.
 
@@ -930,6 +933,7 @@ A result without a valid batch fails the run: the previous ranking stays, the ra
 - `merge` appends the duplicates' text to the target's notes and closes them; `split` creates new candidates (label `openspec-candidate` only) linked as `related` to the original and closes the original; `close` closes with the covering work in the reason.
 - No write adds a `role:` label. A ranking never creates a dispatchable ticket, and agents inside an agent run cannot trigger writes (`rank`, `accept` and `pin` are refused there).
 - Raising or lowering `autonomy` takes effect at the next stored ranking and the next `accept`. Batch labels already written stay.
+- **`orch candidates` output.** Every row has one state. `applied` (with the word `applied` after the row) is done. `applied automatically at autonomy N (pending until the next pass)` is a batch, a `link`, or an agent-filed bug batch or verdict that levels 2 and 3 apply by themselves; it is pending until the next pass runs. `needs accept` is every other open row, and at level 0 every row. The footer counts the rows that need accept and names their numbers (`Needs accept: rows 4, 5 (2 of 6 rows).`, or `No row needs accept.`), then `Accept with: ...`; at level 0 it says that `accept` is refused. `--json` keeps its fields and adds, per row, `state` (`applied`, `auto` or `needs_accept`), `needs_accept` and `auto` booleans, and at the top level `needs_accept`, the list of row numbers that need accept.
 
 ### Commands and triggers
 
@@ -1117,7 +1121,7 @@ Log lines: `pipeline <db>: run <run> started for change <name>`, `pipeline <db>:
 
 The `release` step is opt-in and for towncrier projects. It keeps its progress in the state entry, so a retry continues at the first part not done and never repeats a merge or a tag. When there is no fragment, it finishes with `nothing to release: no changelog fragment in <dir>` and records `nothing_released`; later `command:` steps naming `{version}` or `{tag}` and `restart-self` are skipped with `<step> skipped: nothing released in this run` and `restart-self skipped: nothing installed in this run` respectively.
 
-1. **Version.** With `version_command`: its stripped output must be `X.Y.Z`. Without it, the **towncrier rule**: the fragment directory is `[tool.towncrier] directory` from `pyproject.toml` (else `towncrier.toml`, else `changelog.d`) at the base commit; the previous version is the highest tag `vX.Y.Z` reachable from the base branch (pre-release tags such as `v0.8.0b1` do not count); **a fragment of type `added`, `changed` or `removed` raises the minor version and resets the patch (`0.16.3` → `0.17.0`); otherwise the patch version is raised (`0.16.3` → `0.16.4`). orch never raises the major version by itself; a major release needs `version_command`.** It holds when there is no towncrier configuration, no fragment, no release tag (`create the first tag by hand or set version_command`), when `v<version>` exists already (`the existing tag is unchanged`), or when `release_branch` has commits the base branch lacks (`merge <release_branch> into <base> first`).
+1. **Version.** With `version_command`: its stripped output must be `X.Y.Z`. Without it, the **towncrier rule**: the fragment directory is `[tool.towncrier] directory` from `pyproject.toml` (else `towncrier.toml`, else `changelog.d`) at the base commit; the previous version is the highest tag `vX.Y.Z` reachable from the base branch (pre-release tags such as `v0.8.0b1` do not count); **a fragment of type `added`, `changed` or `removed` raises the minor version and resets the patch (`0.16.3` → `0.17.0`); otherwise the patch version is raised (`0.16.3` → `0.16.4`). orch never raises the major version by itself; a major release needs `version_command`.** It holds when there is no towncrier configuration, no fragment, no release tag (`create the first tag by hand or set version_command`), when `v<version>` exists already (`the existing tag is unchanged`), or when `release_branch` has commits the base branch lacks (`merge <release_branch> into <base> first`). The check is against the run's commit, the commit the release commit is built on, not against the base tip, so a base that gained the release branch's commits after the change merge holds here before the release gate. To continue, merge `<release_branch>` into `<base>` by hand, then either start a new run for the change, which releases from the new base tip, or run `orch pipeline skip release`, which releases nothing and keeps no tag; `orch pipeline resume --repo <db>` alone retries the same commit and holds again.
 2. **Release commit** on a new branch `<chore prefix>/release-<version>` (prefix `[general.branch_prefixes] chore`, default `chore`) in an orch-owned worktree: the full gate (`test_command`, required; journalled with stage `release`), then `towncrier build --yes --version <version> --date <today>` through the gate shell after `gate_setup` (towncrier comes from the project's dev environment, not from orch), then a commit `Release <version>`. The commit may only remove fragments and write the changelog file; any other change holds the step. An existing branch of that name is reused only when it is orch's own release commit from an earlier attempt.
 3. **Merge into `release_branch`** with orch's merge commit (`merge_into`, compare-and-swap).
 4. **Tag:** a new annotated tag `v<version>` on that merge commit. Never `-f`, never a lightweight tag, no other tag touched.
@@ -1125,7 +1129,7 @@ The `release` step is opt-in and for towncrier projects. It keeps its progress i
 
 If a release has already made its release merge and tag but cannot complete, `orch pipeline skip release` keeps that tag for later steps and logs `pipeline <db>: release skipped; keeping <tag> for later steps`. A skipped step logs `<step> skipped: nothing released in this run`; `restart-self` without an install logs `restart-self skipped: nothing installed in this run`.
 
-The release needs no `orch approve`: step 1 checked that the release branch is contained in the base, so the merges bring only the changelog; the human approved the change itself. **orch never pushes:** push the branches and the tag yourself. The release branch `chore/release-<version>` stays, like ticket branches.
+The release needs no `orch approve`: step 1 checked that the release branch is contained in the run's commit (ADR-0102), which the release commit is built on, so the merges bring only the changelog; the human approved the change itself. **orch never pushes:** push the branches and the tag yourself. The release branch `chore/release-<version>` stays, like ticket branches.
 
 ### Workflow follow-up (ADR-0062, ADR-0073)
 
@@ -1268,7 +1272,7 @@ max_parallel = 2               # jobs at once (ADR-0046); default 1
 max_gates = 1                  # gates at once; default 1
 memory_reserve_mb = 512        # admission keeps this much memory free; default off
 cpu_target = 90                # admission keeps busy cores within 90 %; default off
-gate_cpu_target = 60           # gates are admitted only within 60 %; default cpu_target
+gate_cpu_target = 60           # gates are admitted only within a 60 % share of the running gates; default cpu_target
 ```
 
 ### Windows
@@ -1297,7 +1301,7 @@ A profile has nine optional keys; one without keys is valid and means "no limits
 | `max_gates` | an integer ≥ 1 (not a boolean); default 1 | gates that run at once, of every kind |
 | `memory_reserve_mb` | an integer ≥ 0 (not a boolean); default off | memory admission keeps this many MB available (Linux) |
 | `cpu_target` | an integer 10–100 (not a boolean), a percentage; default off | CPU admission keeps busy cores within this share of the cores (POSIX) |
-| `gate_cpu_target` | an integer 10–100, at most `cpu_target` (not a boolean); default `cpu_target` | CPU admission keeps gates within this share of the cores (POSIX) |
+| `gate_cpu_target` | an integer 10–100, at most `cpu_target` (not a boolean); default `cpu_target` | CPU admission keeps the running gates' estimates within this share of the cores (POSIX); `cpu_target` still applies to gates |
 | `notify` | tables `[profiles.<name>.notify.<name>]`, each `<name>` a group (`action`, `info`) or an event of the [catalogue](#notifications); same keys as `[notify.events.<name>]`; default none | notification settings while the profile is active, the top layer of [Notifications](#notifications) |
 
 Off-hours example: keep the quiet info events off at the office and let only urgent ones through at night (`machine.toml`):
@@ -1352,14 +1356,14 @@ Without a file the block is `Schedule: none (<path> not found)`; with an invalid
 `orch run` runs its work as **jobs** in a pool of worker threads: a `ticket` job runs one ticket's processor, a `merge` job the merges into one target branch, a `summary` job the approval summary and a `pipeline` job one step of a repo's change pipeline. A job owns its ticket, target branch or pipeline, so no second job starts on them. Five profile keys limit the pool; a switch to another profile applies to starts from the next pass on, and nothing running is stopped.
 
 - **`max_parallel`** (default 1): jobs at once. With 1, or without the file, orch runs one job at a time in the serial order (the merge pass, the summary, the pipeline step, one ticket) and uses today's snapshot paths.
-- **`max_gates`** (default 1): gates at once, of every kind (attempt, rerun, merge, release, pipeline `command:` steps). A gate over the limit waits inside its job, which keeps its slot. `orch doctor --gate` is not counted.
+- **`max_gates`** (default 1): gates at once, of every kind (attempt, rerun, merge, release, pipeline `command:` steps). A gate over the limit waits inside its job. With `max_parallel >= 2` the job parks and gives its slot back (ADR-0098; at most `max_parallel` parked); with `max_parallel = 1` no job parks, and the waiting gate keeps its slot, as before. `orch doctor --gate` is not counted.
 - **`memory_reserve_mb`** (default off; Linux): while another agent run or gate of orch runs, a start begins only if `MemAvailable` from `/proc/meminfo`, minus the unused part of the running starts' estimates and minus its own estimate, stays at or above the reserve, and swap use did not grow by more than 64 MB since the last check.
 - **`cpu_target`** (default off; POSIX): while another start runs, a start begins only if the busy cores (the larger of the 1-minute load average and the running starts' estimates) plus its own estimate stay within this percentage of `os.cpu_count()`.
-- **`gate_cpu_target`** (default `cpu_target`; POSIX): gates use this CPU share while agent runs keep using `cpu_target`. Set it alone to apply a CPU check only to gates. Use it when agent runs wait behind gates.
+- **`gate_cpu_target`** (default `cpu_target`; POSIX): a gate is admitted only while the running gates' estimates plus its own estimate stay within this percentage of `os.cpu_count()`. Agent runs, the load average and load from outside orch do not count against this share. `cpu_target` still applies to gates, so set it alone to apply a CPU check only to gates. Use it when agent runs wait behind gates.
 
 With neither `memory_reserve_mb` nor a CPU target for that start, only the count limits apply. With them, a start's **estimate** is the mean `peak_rss_mb` and cores (`cpu_s / duration_s`) of the last ten [journal lines](#journal-fields-peak_rss_mb-and-cpu_s) of the same work (the role kind, or the gate stage), repo and tool, times 1.25; a start without such lines waits until nothing else runs. A start with nothing else running always begins, even when it is larger than the machine. A check whose reading is missing (no `/proc`, no `os.getloadavg`) is skipped, and `orch doctor`'s `machine-settings` warns about it. Waiting starts are served first in, first out.
 
-A waiting start logs one line when it starts to wait and again only when its reason changes, for example `app-14: attempt gate waits: max_gates 1 reached` or `app-12: agent run waits: tool claude-opus at max_parallel 1`. The reasons: `max_gates <n> reached`, `tool <name> at max_parallel <n>`, `memory: need <n> MB, free <n> MB above reserve <n> MB`, `swap use growing`, `cpu: busy <x> of <n> cores, need <x>, target <n> %`, `cpu: busy <x> of <n> cores, need <x>, gate target <n> %`, `no estimate yet, waits until nothing else runs` and `waiting for earlier start` (another start asked first). A ticket that cannot start because all job slots are taken is not logged.
+A waiting start logs one line when it starts to wait and again only when its reason changes, for example `app-14: attempt gate waits: max_gates 1 reached` or `app-12: agent run waits: tool claude-opus at max_parallel 1`. The reasons: `max_gates <n> reached`, `tool <name> at max_parallel <n>`, `memory: need <n> MB, free <n> MB above reserve <n> MB`, `swap use growing`, `cpu: busy <x> of <n> cores, need <x>, target <n> %`, `cpu: gates <x> of <y> cores, need <x>, gate share <n> %`, `no estimate yet, waits until nothing else runs`, `waiting for earlier start` (another start asked first) and `waiting for a job slot` (an admitted parked start waits for the next free slot). A ticket that cannot start because all job slots are taken is not logged.
 
 `orch status` prints a `Jobs` block after the schedule:
 
@@ -1777,6 +1781,7 @@ Agents run in a scrubbed environment and call orch back through a generated wrap
 - `ORCH_RESULT_FILE`: the absolute path of the result file orch reads after the run (`<run directory>/.orch-result.json`). `orch-agent result` writes there from any working directory. orch never reads the variable back.
 - `PATH`, with `<data_dir>/bin` first.
 - `TMPDIR`, `TEMP` and `TMP`: the run's own temp dir below `[workspace] temp_root`, shared with its continuation run and removed afterwards ([Per-run temp dirs](#per-run-temp-dirs-workspace-temp_root-adr-0042)). The agent's own test runs inherit it.
+- `COLUMNS=200` and `LINES=50`: fixed so width-dependent output (argparse help, etc.) does not depend on the terminal orch runs in.
 
 **Variables orch scrubs:** `ORCH_CONFIG`, `VIRTUAL_ENV`, `PYTHONHOME` and `PYTHONPATH` are removed, and so are `DOCKER_HOST`, `DOCKER_CONTEXT`, `DOCKER_CERT_PATH`, `DOCKER_TLS_VERIFY`, `CONTAINER_HOST`, `CONTAINER_CONNECTION` and `CONTAINER_SSHKEY` ([Container engine](#container-engine-containers-adr-0083)). The interpreter's scripts directory (and the active venv's `bin`) is removed from `PATH`. An agent therefore neither sees the `orch.toml` path nor gets orch's Python environment.
 

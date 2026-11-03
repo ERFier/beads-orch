@@ -32,6 +32,7 @@ poll_s               = 30
 security_review_role = "security-review"   # replaces the review role for tickets labeled security-sensitive
 # max_sendbacks        = 3    # send-backs per ticket before it goes to needs-human
 # wip_limit            = 2    # new work waits while more tickets are in review or merge; 0 = off
+# question_wait_minutes = 60 # log an open question for an answer agent waiting longer than this; 0 = off
 # journal              = true # append each agent run and gate to <data_dir>/runs.jsonl
 
 # Branch prefix by Beads issue type; a label branch:<prefix> overrides it.

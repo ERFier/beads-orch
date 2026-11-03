@@ -146,7 +146,10 @@ def test_table_for_a_prepared_ranking(ws):
     assert "Housekeeping:" in lines
     hk = [x for x in lines if "close  sys-4  covered by sys-12" in x][0]
     assert hk.startswith("  3  ") and hk.endswith("applied")
-    assert lines[-1] == "Autonomy 0: orch writes nothing to candidates ([candidates] autonomy)."
+    assert lines[-1] == (
+        "Autonomy 0: orch writes nothing to candidates, and orch candidates accept is "
+        "refused ([candidates] autonomy)."
+    )
     assert "\x1b" not in out
     shown = _cand(ws)["shown"]
     assert shown == {

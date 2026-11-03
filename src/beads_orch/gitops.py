@@ -17,11 +17,11 @@ import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
-from . import approval, decisions, flow, hooks, journal, pool
+from . import approval, confkeys, decisions, flow, hooks, journal, pool
 from .beads import (
     all_issues,
     bd_close,
@@ -77,7 +77,7 @@ from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .state import OID_RE, IdNumber, q_all, save_state, tstate
-from .util import bug_batch_of, git, log, make_run_temp, remove_run_temp, run_temp, sh
+from .util import bug_batch_of, git, log, make_run_temp, remove_run_temp, run_temp, sh, utc_z
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
 
@@ -1182,7 +1182,7 @@ def gate_request(
         changed=changed,
         report_dir=files.report if files is not None else "",
         env=dict(files.env) if files is not None else {},
-        timeout_s=C.general.get("timeout_s", 3600),
+        timeout_s=C.general.get("timeout_s", confkeys.default("general.timeout_s")),
         resources=(
             {
                 "gate_workers": act.gate_workers,
@@ -1227,7 +1227,7 @@ def _execute_gate(
     `info["output"]` is the last 2500 characters of the output of the last run, on every path.
     """
     setup = C.repos[db].get("gate_setup", "")
-    timeout = C.general.get("timeout_s", 3600)
+    timeout = C.general.get("timeout_s", confkeys.default("general.timeout_s"))
     bstage = backend_stage or ("attempt" if stage == "attempt" else "base")
     if _stage_backends(db, bstage) != ["shell"]:
         request = gate_request(
@@ -2814,7 +2814,7 @@ def _record_summary(db: str, tid: str, s: dict) -> tuple[str, str | None]:
         "text": None,
         "reason": reason,
         "tool": None,
-        "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "at": utc_z(),
     }
     return status, reason
 
@@ -3041,7 +3041,7 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
     st.pop("review_tool", None)
     st["history"].append(f"Sent back: {why[:300]}")
     count = st.get("sendbacks", 0)
-    limit = C.general.get("max_sendbacks", 3)
+    limit = C.general.get("max_sendbacks", confkeys.default("general.max_sendbacks"))
     if not isinstance(count, int) or isinstance(count, bool) or count < 0 or count >= limit:
         label_rm(db, tid, "ready-to-merge")
         needs_human(db, tid, f"send-back limit reached: {first}", i.get("title"))

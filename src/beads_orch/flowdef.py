@@ -286,14 +286,8 @@ def drift(definition: Definition | None = None) -> list[str]:
 
 
 def _kind_key(step: str) -> str | None:
-    kinds = hooks.BUILTIN_STEP_KINDS | hooks.STEP_KINDS.keys()
-    if step in kinds:
-        return step
-    if ":" in step:
-        prefix = step.split(":", 1)[0] + ":"
-        if prefix in kinds:
-            return prefix
-    return None
+    # Builtins are named too: flowdef renders before pipeline.py has registered them.
+    return hooks.step_kind_key(step, hooks.BUILTIN_STEP_KINDS | hooks.STEP_KINDS.keys())
 
 
 def _pipeline(cfg: Config, db: str) -> Level:

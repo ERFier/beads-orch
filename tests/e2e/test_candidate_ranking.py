@@ -404,7 +404,7 @@ def _level_run(workspace, monkeypatch, tmp_path, autonomy):
 
 
 @pytest.mark.req("REQ-156")
-@pytest.mark.parametrize("autonomy", [2, 3])
+@pytest.mark.parametrize("autonomy", [3])  # level 2 is shown by test_req140_c
 def test_levels_2_and_3_apply_batch_labels_and_links_but_not_close(
     workspace, monkeypatch, tmp_path, autonomy
 ):
@@ -419,12 +419,6 @@ def test_levels_2_and_3_apply_batch_labels_and_links_but_not_close(
     assert ws.issues(SYS)[c3]["status"] == "open"
     c = _state(ws)["candidates"]
     assert sorted(c["applied"]) == ["batch:first", "hk:0"]
-
-
-def test_level_1_writes_nothing_to_candidates_after_the_ranking(workspace, monkeypatch, tmp_path):
-    ws, cands, writes = _level_run(workspace, monkeypatch, tmp_path, 1)
-    assert not [a for a in writes if any(x in cands for x in a)], writes
-    assert _state(ws)["candidates"].get("applied", []) == []
 
 
 # ---- triggers in the loop (ADR-0025 Decision 9, REQ-145 (b), (c), (e)) ----

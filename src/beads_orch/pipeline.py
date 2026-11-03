@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TypeGuard
 
-from . import __version__, agents, candidates, config, hooks, pool, progress
+from . import __version__, agents, candidates, config, confkeys, hooks, pool, progress
 from .agents import install_fingerprint
 from .approval import clean
 from .beads import (
@@ -937,14 +937,8 @@ def proposal_text(
 
 
 def _kind_key(step: str) -> str | None:
-    kinds = hooks.STEP_KINDS
-    if step in kinds:
-        return step
-    if ":" in step:
-        prefix = step.split(":", 1)[0] + ":"
-        if prefix in kinds:
-            return prefix
-    return None
+    # Registered keys only: run_step indexes hooks.STEP_KINDS[key].
+    return hooks.step_kind_key(step, hooks.STEP_KINDS)
 
 
 def run_step(ctx: StepContext) -> Outcome:
@@ -1671,7 +1665,7 @@ def _command(ctx: StepContext) -> Outcome:
     tip = merge if isinstance(merge, str) and merge else e.get("commit")
     if not isinstance(tip, str) or not tip:
         return Outcome("fail", "no commit to run the command at", command=cmd)
-    timeout = ctx.cfg.get("timeout_s") or C.general.get("timeout_s", 3600)
+    timeout = _timeout(ctx)
     before = _fingerprint()
     with throwaway_clone(db, "_pipeline-" + slug(ctx.arg), tip) as path:
         run = run_command(db, path, cmd, timeout, ticket=ctx.arg)
@@ -1822,7 +1816,9 @@ def _journal_command(
 
 
 def _timeout(ctx: StepContext) -> int:
-    return ctx.cfg.get("timeout_s") or C.general.get("timeout_s", 3600)
+    return ctx.cfg.get("timeout_s") or C.general.get(
+        "timeout_s", confkeys.default("general.timeout_s")
+    )
 
 
 def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict | Outcome:
@@ -1873,9 +1869,9 @@ def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict 
         return _fail(f"tag v{version} exists; the existing tag is unchanged")
     if _rev(db, f"refs/heads/{rb}") is None:
         return _fail(f"branch {rb} not found")
-    r = git(
-        "merge-base", "--is-ancestor", f"refs/heads/{rb}", f"refs/heads/{base}", cwd=rp, check=False
-    )
+    # the release commit is built on the run's commit, so the release branch must be contained
+    # in that commit (not only in the base tip, which may have moved on since the change merge)
+    r = git("merge-base", "--is-ancestor", f"refs/heads/{rb}", commit, cwd=rp, check=False)
     if r.returncode != 0:
         return _fail(f"{rb} has commits that {base} lacks; merge {rb} into {base} first")
     return {"version": version, "branch": f"{_chore_prefix()}/release-{version}"}
@@ -2483,7 +2479,7 @@ def _carry_expedite(s: dict, db: str, candidate_ids: list, change_ticket: str | 
             for x in marks
         ):
             return
-        since = datetime.now(UTC).isoformat(timespec="seconds")
+        since = iso(datetime.now(UTC))
         mark = {"db": db, "kind": "ticket", "id": change_ticket, "since": since}
         s["expedited"] = [*marks[:i], mark, *marks[i:]]
         save_state(s)

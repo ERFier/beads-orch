@@ -277,3 +277,86 @@ def test_req502_mixed_origin_batch_not_auto_but_accept_all_applies_it():
 def test_req502_unknown_origin_counts_as_not_agent_filed():
     e = _bug_e({}, bug_batches=[_bb("fix", "x-8")], triage=[_tr("x-8")])
     assert cand.auto_keys(e) == ["batch:a"]
+
+
+# --- row states: applied, applied automatically at autonomy N, or needs accept ---
+
+
+def _hk(kind, *ids):
+    return {"type": kind, "ids": list(ids), "target": None, "parts": None, "reason": ""}
+
+
+def _state_e(applied=()):
+    e = _bug_e({"x-8": "agent"}, bug_batches=[_bb("fix", "x-8")])
+    e["housekeeping"] = [_hk("link", "x-2", "x-3"), _hk("close", "x-4")]
+    e["applied"] = list(applied)
+    return e
+
+
+def _states(e, autonomy):
+    rs = cand.rows(e, [])
+    js = cand.render_json(e, rs, autonomy=autonomy, expedited=[])
+    return {r["key"]: r["state"] for r in js["rows"]}, js
+
+
+def test_row_state_per_level_batches_and_link_auto_only_from_level_2():
+    expected = {
+        0: {"batch:a", "hk:0", "hk:1", "bugs:fix"},
+        1: {"batch:a", "hk:0", "hk:1", "bugs:fix"},
+    }
+    for level in (0, 1):
+        states, js = _states(_state_e(), level)
+        assert set(states.values()) == {"needs_accept"}
+        assert set(js["needs_accept"]) == {1, 2, 3, 4} and set(states) == expected[level]
+    for level in (2, 3):
+        states, js = _states(_state_e(), level)
+        assert states == {
+            "batch:a": "auto",
+            "hk:0": "auto",
+            "hk:1": "needs_accept",
+            "bugs:fix": "auto",
+        }
+        assert js["needs_accept"] == [4]
+
+
+def test_applied_row_is_applied_and_not_counted_as_needing_accept():
+    states, js = _states(_state_e(applied=["hk:0"]), 2)
+    assert states["hk:0"] == "applied"
+    row = next(r for r in js["rows"] if r["key"] == "hk:0")
+    assert row["applied"] is True and row["needs_accept"] is False and row["auto"] is False
+    assert js["needs_accept"] == [4]
+
+
+def test_json_row_flags_keep_the_existing_fields():
+    _, js = _states(_state_e(), 2)
+    row = next(r for r in js["rows"] if r["key"] == "hk:1")
+    assert row["needs_accept"] is True and row["auto"] is False and row["applied"] is False
+    assert row["pinned"] is False and row["expedited"] is False and row["type"] == "close"
+
+
+def test_table_names_each_state_and_counts_the_rows_that_need_accept():
+    e = _state_e()
+    lines = cand.render_table(e, cand.rows(e, []), autonomy=2, expedited=[])
+    assert "        applied automatically at autonomy 2 (pending until the next pass)" in lines
+    assert lines.count("        needs accept") == 1
+    assert lines[-2] == "Needs accept: rows 4 (1 of 4 rows)."
+    assert lines[-1] == "Accept with: orch candidates accept <n> ... | all"
+
+
+def test_table_says_no_row_needs_accept_when_all_are_automatic_or_applied():
+    e = _state_e(applied=["hk:1"])
+    e["housekeeping"] = [_hk("link", "x-2", "x-3")]
+    lines = cand.render_table(e, cand.rows(e, []), autonomy=2, expedited=[])
+    assert lines[-2] == "No row needs accept."
+    assert lines[-1] == "Accept with: orch candidates accept <n> ... | all"
+
+
+def test_table_at_level_0_says_accept_is_refused_and_counts_all_rows():
+    e = _state_e()
+    lines = cand.render_table(e, cand.rows(e, []), autonomy=0, expedited=[])
+    assert lines[-2] == "Needs accept: rows 1, 2, 3, 4 (4 of 4 rows)."
+    assert lines[-1] == (
+        "Autonomy 0: orch writes nothing to candidates, and orch candidates accept is "
+        "refused ([candidates] autonomy)."
+    )
+    assert not any(x.startswith("Accept with") for x in lines)

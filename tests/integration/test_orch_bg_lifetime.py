@@ -93,7 +93,7 @@ def test_child_ends_itself_when_worker_died_before_arming(tmp_path):
     child_code = (
         "import sys, time\\n"
         "from pathlib import Path\\n"
-        "from tests.e2e.test_flow import _die_with_parent\\n"
+        "from tests.conftest import _die_with_parent\\n"
         "while not Path(sys.argv[2]).exists():\\n"
         "    time.sleep(0.05)\\n"
         "_die_with_parent(int(sys.argv[1]))\\n"
@@ -115,5 +115,38 @@ def test_child_ends_itself_when_worker_died_before_arming(tmp_path):
         assert not _pid_gone(child_pid), "child must still wait for the release"
         release.write_text("")  # the child now arms PDEATHSIG as an orphan
         assert _wait_gone(child_pid), "orphaned child did not end itself"
+    finally:
+        _stop(worker, child_pid)
+
+
+def test_no_orphan_after_worker_sigkill_via_run_with_deadline(tmp_path):
+    """A test's orch child started by run_with_deadline must not outlive a SIGKILLed worker."""
+    stub = tmp_path / "stub"
+    (stub / "beads_orch").mkdir(parents=True)
+    (stub / "beads_orch" / "__init__.py").write_text("")
+    pidfile = tmp_path / "child.pid"
+    (stub / "beads_orch" / "__main__.py").write_text(
+        f"import os, time\nopen({str(pidfile)!r}, 'w').write(str(os.getpid()))\ntime.sleep(600)\n"
+    )
+    code = (
+        "import os, sys, time\n"
+        "from pathlib import Path\n"
+        "from tests.conftest import run_with_deadline\n"
+        "env = {**os.environ, 'PYTHONPATH': sys.argv[2]}\n"
+        "run_with_deadline([sys.executable, '-m', 'beads_orch'], timeout=300, what='stub',"
+        " cwd=Path(sys.argv[1]), env=env)\n"
+    )
+    worker = _start_worker(code, tmp_path, stub)
+    child_pid = None
+    try:
+        for _ in range(300):  # the stub writes its pid once it runs
+            if pidfile.exists() and pidfile.read_text():
+                break
+            time.sleep(0.1)
+        child_pid = int(pidfile.read_text())
+        assert not _pid_gone(child_pid), "stub exited on its own"
+        worker.kill()
+        worker.wait(timeout=PROC_DEADLINE)
+        assert _wait_gone(child_pid), "run_with_deadline child outlived its SIGKILLed worker"
     finally:
         _stop(worker, child_pid)

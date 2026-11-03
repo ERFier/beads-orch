@@ -1,0 +1,1 @@
+Questions for an answer agent now run before new work and are no longer held by the WIP limit; `orch questions` counts them, `orch status` marks them as answer agent, and `[general] question_wait_minutes` (default 60, `0` off) logs a question that has waited too long.
