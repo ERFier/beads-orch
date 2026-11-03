@@ -126,8 +126,17 @@ def test_store_persists_converted_pins_and_logs_dropped_names(monkeypatch):
 # --- REQ-144 (b) store and validate leave the human order alone; REQ-147 (c) log text ---
 
 
+def validate(res, inp):
+    """The final step and `combine`: the ranking the old single step gave for batches only."""
+    from beads_orch.candidates import combine, validate_final
+
+    part, msgs = validate_final(res, inp)
+    ranking, more = combine(None, part)
+    return ranking, msgs + more
+
+
 def _validated(**top):
-    from beads_orch.candidates import RankInput, validate
+    from beads_orch.candidates import RankInput
 
     inp = RankInput({"candidates": [{"id": "x-1", "db": "x"}], "omitted": []})
     res = {"status": "done", "batches": [_b("a", "x-1")], **top}
@@ -161,7 +170,7 @@ def test_req144_b_result_naming_new_pins_does_not_add_any(monkeypatch):
 
 
 def test_req147_c_dropped_batch_name_with_escape_is_cleaned_and_cut_in_the_log_text():
-    from beads_orch.candidates import RankInput, validate
+    from beads_orch.candidates import RankInput
 
     inp = RankInput({"candidates": [{"id": "x-1", "db": "x"}], "omitted": []})
     name = "\x1b[31m" + "N" * 300
