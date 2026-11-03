@@ -259,5 +259,6 @@ register_feature(
             or bool(HOOKS.get("notify"))
         ),
         check=_feature_check,
-    )
+    ),
+    module=__name__,
 )

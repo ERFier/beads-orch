@@ -3684,7 +3684,8 @@ register_feature(
         summary="a repo with integration branches gates them with integration_test_command",
         applies=lambda cfg: bool(_integration_repos(cfg)),
         configured=_gate_scope_configured,
-    )
+    ),
+    module=__name__,
 )
 
 

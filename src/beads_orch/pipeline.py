@@ -2844,7 +2844,8 @@ hooks.register_feature(
         docs="docs/extending.md, Change pipeline (`[repos.<db>.pipeline]`)",
         summary="a repo runs its changes through a configured pipeline of steps",
         check=_pipeline_check,
-    )
+    ),
+    module=__name__,
 )
 hooks.register_feature(
     hooks.Feature(
@@ -2855,5 +2856,6 @@ hooks.register_feature(
         summary="a repo pipeline lists the follow-up step",
         applies=_follow_up_applies,
         configured=_follow_up_configured,
-    )
+    ),
+    module=__name__,
 )
