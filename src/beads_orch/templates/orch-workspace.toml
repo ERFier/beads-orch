@@ -17,6 +17,7 @@ worktree_root = ".orch-worktrees"
 snapshot_root = ".orch-snapshot"
 # temp_root   = ".orch-tmp"      # per-run temp dirs of gates and agents, outside every worktree
 # prompts_dir = "orch-prompts"   # optional overrides; `orch prompts --copy <name>` copies a bundled one there
+# skills_dir = "skills"          # optional: <name>/SKILL.md here replaces or extends a bundled skill
 
 [plugins]
 # Extensions: Python modules on the import path and/or files relative to this file.
