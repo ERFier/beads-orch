@@ -1281,3 +1281,114 @@ def test_ask_reuse_replay_after_lost_question_state_reuses_the_ticket(asks, monk
     assert len(asks.store.created) == 1
     assert list(asks.saved) == ["t1"]
     assert "orch-key: question-reuse:db:b-1:e-1" in asks.store.rows[0]["description"]
+
+
+@pytest.fixture
+def keyed(store, monkeypatch):
+    from beads_orch import beads, kinds, pipeline
+
+    monkeypatch.setattr(kinds, "bd_create", beads.bd_create)
+    monkeypatch.setattr(pipeline, "bd_create", beads.bd_create)
+    return store
+
+
+def test_replayed_mirror_and_threat_requests_reuse_their_ticket(keyed, monkeypatch):
+    from beads_orch import kinds
+    from beads_orch.config import C
+
+    monkeypatch.setattr(C, "system", "sys", raising=False)
+    monkeypatch.setattr(kinds, "dep_add", lambda *a: True)
+    monkeypatch.setattr(kinds, "q_save", lambda q: None)
+    monkeypatch.setattr(kinds, "q_format", lambda q: "question text")
+    q = {
+        "id": "a-9",
+        "db": "a",
+        "blocks": "a-1",
+        "question": "Which?",
+        "asked_for": "system",
+        "mirror": None,
+    }
+    blocked = {"id": "a-1", "priority": 2, "dependencies": []}
+    kinds.complete_ask(q, blocked)
+    q["mirror"] = None  # the state save was lost: the replay asks again
+    kinds.complete_ask(q, blocked)
+    assert [r["description"].splitlines()[-1] for r in keyed.rows] == ["orch-key: mirror:a:a-9"]
+
+    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
+    monkeypatch.setattr(kinds, "label_value", lambda i, p: None)
+    monkeypatch.setattr(kinds, "_threat_change", lambda *a: None)
+    keyed.rows.clear()
+    res = {"new_threats": ["spoofing of X", "tampering of Y", "spoofing of X"]}
+    for _ in range(2):
+        kinds._file_new_threats("a", "a-5", "a-1", {"priority": 2}, res)
+    keys = [r["description"].splitlines()[-1] for r in keyed.rows]
+    assert len(keys) == 2 and len(set(keys)) == 2  # one ticket per distinct threat text
+    assert all(k.startswith("orch-key: threat:a:a-5:") for k in keys)
+
+
+def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkeypatch):
+    from beads_orch import pipeline
+
+    ranking = {"batches": [{"name": "b-1", "candidates": []}], "where": {}}
+    monkeypatch.setattr(pipeline.candidates, "entry", lambda s: ranking)
+    monkeypatch.setattr(
+        pipeline, "_proposal_target", lambda ctx, b: ("openspec", "openspec/changes/b-1", "true")
+    )
+    monkeypatch.setattr(pipeline, "metadata_support", lambda db: False)
+    monkeypatch.setattr(pipeline, "write_gate_command", lambda *a: None)
+    monkeypatch.setattr(pipeline, "dep_add", lambda *a, **k: True)
+    monkeypatch.setattr(pipeline, "_carry_expedite", lambda *a: None)
+    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+
+    def entry():
+        return {
+            "batch": "b-1",
+            "run": "r1",
+            "proposal": None,
+            "ticket": None,
+            "change_ticket": None,
+            "steps": ["propose"],
+            "index": 0,
+        }
+
+    def ctx(e):
+        return pipeline.StepContext(
+            db="sys",
+            step="propose",
+            arg="",
+            index=0,
+            entry=e,
+            data={},
+            cfg={"propose_role": "proposer"},
+            s={},
+            now=None,
+        )
+
+    assert pipeline._create_proposal(ctx(entry()), "b-1") is None
+    assert pipeline._create_proposal(ctx(entry()), "b-1") is None  # state lost: replay
+    keys = [r["description"].splitlines()[-1] for r in keyed.rows]
+    assert keys == ["orch-key: change:r1:b-1", "orch-key: propose:r1:0:b-1"]
+
+
+def test_every_orch_created_ticket_goes_through_a_key():
+    import ast
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
+    # `orch plan` files the ticket a person asked for; a `create` callable (in `_test_budget`) is only
+    # passed to ensure_ticket(create=...), which adds the key itself
+    allowed = {("cli.py", "cmd_plan"), ("gitops.py", "_test_budget"), ("gitops.py", "create")}
+    unkeyed = []
+    for path in sorted(src.glob("*.py")):
+        if path.name == "beads.py":
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for fn in (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)):
+            for call in (n for n in ast.walk(fn) if isinstance(n, ast.Call)):
+                f = call.func
+                name = f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
+                if name == "bd_create" and (path.name, fn.name) not in allowed:
+                    unkeyed.append(f"{path.name}:{call.lineno} bd_create in {fn.name}")
+                if name == "create_child" and not any(k.arg == "key" for k in call.keywords):
+                    unkeyed.append(f"{path.name}:{call.lineno} create_child without key")
+    assert unkeyed == []
