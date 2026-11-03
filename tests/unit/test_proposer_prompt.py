@@ -35,6 +35,15 @@ def test_prompt_names_data_folder_and_candidates_rules():
     assert "Candidates: <id>, <id>" in text
 
 
+def test_req473_rendered_proposer_prompt():
+    text = PROMPT.read_text(encoding="utf-8")
+    assert text.splitlines()[0] == FIRST
+    assert "openspec/config.yaml" in text
+    assert "constitution" in text
+    assert "Candidates:" in text
+    assert "Workflow follow-up" in text
+
+
 def test_req329_proposer_rule():
     text = PROMPT.read_text(encoding="utf-8")
     assert "numbered task of `tasks.md`" in text

@@ -1024,15 +1024,7 @@ def _q_text(text: object) -> str:
     Newlines stay, tabs become spaces, CR is dropped, other non-printables become ?. The indent
     keeps agent text from forging a `[id] (...)` header or an `Answer (...)` line.
     """
-    out = []
-    for c in "" if text is None else str(text):
-        if c == "\n":
-            out.append("\n    ")
-        elif c == "\t":
-            out.append(" ")
-        elif c != "\r":
-            out.append(c if c.isprintable() else "?")
-    return "".join(out)
+    return util.clean_text(text, indent="    ")
 
 
 def q_clean(q: Mapping) -> dict:

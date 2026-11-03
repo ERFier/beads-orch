@@ -288,6 +288,7 @@ def test_req306_navigation() -> None:
         "docs/guide/changes",
         "docs/specs",
         "docs/guide/candidates",
+        "docs/guide/skills",
         "docs/guide/operations",
     ]
     how = next(t for t in trees if t["caption"] == "How orch works")
