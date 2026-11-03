@@ -1,6 +1,6 @@
 # ADR-0097: Bug batches and triage in the candidate ranking
 
-Status: Accepted · Date: 2026-11-02 · Candidate `beads-orch-qgqn` · Spec `openspec/changes/bug-batches` · Amends [ADR-0025](0025-candidate-ranking.md) Decision 3 (the input gains `bugs` and `omitted_bugs`), Decision 4 (new result fields; a result with only bug batches or triage verdicts is valid) and Decision 7 (writes to bugs and backlog tickets, the widened `_add_label`, the new `_remove_label`, the bug-batch epic create, the priority and parent writes) · Builds on [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (integration branches, `merge_into`), [ADR-0026](0026-change-pipeline.md) (change pipeline, `release` step), [ADR-0075](0075-parallel-changes.md) (changes in flight), [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency) and ADR-0044 Decision 5 (functional rules go to OpenSpec specs)
+Status: Accepted · Date: 2026-11-02 · Candidate `beads-orch-qgqn` · Spec `openspec/changes/bug-batches` · Amended by [ADR-0109](0109-rank-steps.md) (Decisions 2, 4 and 9: bug rows are budgeted in a separate bug step, which returns `fold`, `bug_batches`, `triage` and `overlaps`; batch bugs come from folds) · Amends [ADR-0025](0025-candidate-ranking.md) Decision 3 (the input gains `bugs` and `omitted_bugs`), Decision 4 (new result fields; a result with only bug batches or triage verdicts is valid) and Decision 7 (writes to bugs and backlog tickets, the widened `_add_label`, the new `_remove_label`, the bug-batch epic create, the priority and parent writes) · Builds on [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (integration branches, `merge_into`), [ADR-0026](0026-change-pipeline.md) (change pipeline, `release` step), [ADR-0075](0075-parallel-changes.md) (changes in flight), [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency) and ADR-0044 Decision 5 (functional rules go to OpenSpec specs)
 
 ## Context
 
@@ -88,6 +88,8 @@ Rejected:
 
 ### Decision 2: Budget order: bug rows go first (REQ-500)
 
+> **Amended by [ADR-0109](0109-rank-steps.md) (2026-11-03).** Bug rows are budgeted in the bug step only, against its own `RANK_STEP_MAX` of 51 200 bytes: bug rows move to `omitted_bugs` first, then candidate index rows, then `omitted_bugs` shrinks. Bug rows never take room from the final step.
+
 When the input is over its cap (`INPUT_MAX`, and `RANK_PROMPT_MAX` minus the template when rendering), orch first moves bug rows from the end of `bugs` into `omitted_bugs`. Only then does it trim candidates as today, and then the omitted lists. Candidates stay the ranking's main input.
 
 Rejected: **trimming candidates first,** which would let a bug backlog push the planned work out of the ranking.
@@ -101,6 +103,8 @@ Rejected: **trimming candidates first,** which would let a bug backlog push the 
 Rejected: **treating every `backlog` ticket as agent-filed.** A human-filed `backlog` ticket without `--from` would lose its human protection.
 
 ### Decision 4: New result fields beside `batches` (REQ-501, modified "Ranking results are validated")
+
+> **Amended by [ADR-0109](0109-rank-steps.md) (2026-11-03).** `bug_batches`, `triage` and `overlaps` come from the bug step's result, which also gains `fold` (a bug is part of a candidate's work). The final step's result no longer carries them: its `batches[].bugs`, `bug_batches`, `triage` and `overlaps` are ignored with one log line, and a batch's `bugs` are filled from the folds of its candidates.
 
 The result gains three top-level fields, and a change batch may carry `bugs`:
 
@@ -192,6 +196,8 @@ After the merge, orch counts it as a change merge named `bugs-<name>`. That star
 Rejected: **a separate pipeline kind for bug batches.** It would duplicate release, install and restart.
 
 ### Decision 9: Bugs of a change batch (REQ-507)
+
+> **Amended by [ADR-0109](0109-rank-steps.md) (2026-11-03).** A change batch's `bugs` come from the bug step's folds of its candidates (candidate and fold order, at most 10), not from the final ranker. `propose` and `plan` handle them as below.
 
 `propose` adds the batch's bug rows as `bugs` to the batch JSON of the proposer prompt, under the existing untrusted-data heading. `proposer.md` asks for a `Bugs: <id>, <id>` line and asks not to plan tasks for those bugs; its first line is unchanged.
 

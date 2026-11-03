@@ -1,6 +1,6 @@
 # ADR-0025: Candidate ranking and autonomy levels
 
-Status: Accepted · Date: 2026-10-19 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0007 (agent-facing commands, refusal inside an agent run), ADR-0015/ADR-0016 (strategies, failure classes, tool lists), ADR-0017 (`$RESULT_PATH`), ADR-0019 (integration branches, change merge), ADR-0021 (dispatch order, WIP limit, expedite), ADR-0022 (run journal, `orch metrics`), ADR-0023 (doctor, CLI help and completion registry), ADR-0024 (format; a kind with a loop step) · Amended by ADR-0097 (Decisions 3, 4 and 7: bug rows in the input, bug batches and triage in the result, writes to bugs and backlog tickets)
+Status: Accepted · Date: 2026-10-19 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0007 (agent-facing commands, refusal inside an agent run), ADR-0015/ADR-0016 (strategies, failure classes, tool lists), ADR-0017 (`$RESULT_PATH`), ADR-0019 (integration branches, change merge), ADR-0021 (dispatch order, WIP limit, expedite), ADR-0022 (run journal, `orch metrics`), ADR-0023 (doctor, CLI help and completion registry), ADR-0024 (format; a kind with a loop step) · Amended by ADR-0097 (Decisions 3, 4 and 7: bug rows in the input, bug batches and triage in the result, writes to bugs and backlog tickets) and [ADR-0109](0109-rank-steps.md) (Decisions 3 and 4: a bug step and a final step, each within 51 200 bytes, with per-candidate summaries)
 
 ## Context
 
@@ -140,6 +140,8 @@ bd_create(
 
 ### 3. The context orch builds
 
+> **Amended by [ADR-0109](0109-rank-steps.md) (2026-11-03).** The input is split into a bug step and a final step (`build_bug_input`, `build_final_input`). The final step sees one orch-built summary per candidate instead of its description and notes, with the full detail in a file `.orch-rank/c<n>.json` of the snapshot (`$RANK_DETAILS`), and no bug row. Each step prompt has at most `RANK_STEP_MAX` = 51 200 bytes with a fixed trim order; `RANK_PROMPT_MAX`, `INPUT_MAX` and `trim_input` ("Overall cap" below) go away.
+
 `candidates.build_input(s, now) -> RankInput` gathers the data. `input_text(inp) -> str` renders it as the value of `$RANK_INPUT`. The agent does not query `bd` (rejected alternative).
 
 **Sources, in this order:**
@@ -213,6 +215,8 @@ The prompt then:
 **Placeholders:** the existing `$TICKET`, `$REPO`, `$SNAPSHOT`, `$ORCH` and `$RESULT_PATH`, and the new `$RANK_INPUT`, passed by `process_rank` as a keyword to `render`. No ticket context is appended: the ranking ticket's text is orch's own and adds nothing.
 
 ### 4. Result schema, validation and the run (design Decision 2)
+
+> **Amended by [ADR-0109](0109-rank-steps.md) (2026-11-03).** One ranking ticket makes up to two `run_agent` calls in one snapshot lease: the bug step (`ranker-bugs.md`, skipped or reused when its input is unchanged) and the final step (`ranker.md`). The final result keeps `batches` and `housekeeping`; its bug fields are ignored with one log line. `candidates.combine` builds the stored `Ranking` from both results before step 10 below.
 
 **Schema** (the result file, `"status": "done"` as for every bundled role):
 
