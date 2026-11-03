@@ -28,6 +28,14 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 ```
 
 ```{toctree}
+:caption: How orch works
+:hidden:
+:glob:
+
+/docs/guide/how/*
+```
+
+```{toctree}
 :caption: Architecture
 :hidden:
 

@@ -3214,10 +3214,27 @@ hooks.register_feature(
         "change-pipeline",
         "0.17.0",
         ("repos.*.pipeline",),
-        docs="docs/extending.md, Change pipeline (`[repos.<db>.pipeline]`)",
+        docs="docs/guide/how/change-pipeline.md, docs/extending.md",
         summary="a repo runs its changes through a configured pipeline of steps",
+        tunes=(
+            "repos.*.openspec_validate",
+            "repos.*.openspec_archive",
+            "repos.*.changelog_dir",
+            "repos.*.level",
+            "repos.*.schemas_dir",
+            "repos.*.contracts_file",
+        ),
+        commands=("pipeline", "plan"),
+        prompts=(
+            "proposer.md",
+            "planner.md",
+            "architect.md",
+            "system-architect.md",
+            "system-planner.md",
+        ),
         check=_pipeline_check,
-    )
+    ),
+    module=__name__,
 )
 
 
@@ -3243,21 +3260,24 @@ hooks.register_feature(
         "release-pipeline",
         "0.49.0",
         ("repos.*.release",),
-        docs="docs/extending.md, Release pipeline (`[repos.<db>.release]`)",
+        docs="docs/guide/how/change-pipeline.md, docs/extending.md",
         summary="a repo runs its releases through a separate configured release pipeline",
+        commands=("release",),
         applies=_release_applies,
         configured=_release_applies,
         check=_release_check,
-    )
+    ),
+    module=__name__,
 )
 hooks.register_feature(
     hooks.Feature(
         "follow-up",
         "0.39.0",
         ("repos.*.pipeline.steps",),
-        docs="docs/extending.md, Built-in step kinds",
+        docs="docs/guide/how/change-pipeline.md, docs/extending.md",
         summary="a repo pipeline lists the follow-up step",
         applies=_follow_up_applies,
         configured=_follow_up_configured,
-    )
+    ),
+    module=__name__,
 )

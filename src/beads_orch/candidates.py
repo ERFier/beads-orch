@@ -2277,9 +2277,13 @@ hooks.register_feature(
         "candidate-ranking",
         "0.16.0",
         ("roles.rank", "candidates.role"),
-        docs="docs/extending.md, Candidate ranking (`[candidates]`, `[roles.rank]`)",
+        docs="docs/guide/how/candidates.md, docs/extending.md",
         summary="orch candidates ranks spec candidates with a role of kind rank",
+        tunes=("candidates",),
+        commands=("candidates", "backlog"),
+        prompts=("ranker.md",),
         configured=_ranking_configured,
         check=_ranking_check,
-    )
+    ),
+    module=__name__,
 )
