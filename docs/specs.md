@@ -92,8 +92,14 @@ Both tools work on their own branch. Planners read the base branch, so merge the
 
 ## Agent instructions
 
-**Spec Kit.** `orch spec-constitution --repo <repo>` prints a short constitution that points to `AGENTS.md`, `DEVELOPMENT.md`, `CONTRIBUTING.md` and the ADRs instead of restating them.
+`orch spec-context --repo <repo> --format speckit|openspec` prints the agent context of a repo; without `--repo` it uses the system repo.
 
-**OpenSpec** writes its own agent instructions. Check them once against your `AGENTS.md`, and make sure nothing tells agents to run `/opsx:apply` or `/opsx:archive`.
+**Spec Kit.** `--format speckit` prints a short constitution that points to `AGENTS.md`, `DEVELOPMENT.md`, `CONTRIBUTING.md` and the ADRs instead of restating them. Write it with `/speckit.constitution`; `--write` is refused for this format.
+
+**OpenSpec.** `--format openspec` prints the text of `openspec/config.yaml`: a context and per-artifact rules that tell agents how this workspace works and that nothing may run `/opsx:apply` or `/opsx:archive`. `--write` merges it into `openspec/config.yaml` of the repo, keeping other keys, and commits nothing. An existing context and rules are kept; `--force` replaces them. Review and commit the file yourself. A repo can override the text with its own `openspec-config.yaml` in `prompts_dir` (see [Extending](extending.md#2-custom-prompts)).
+
+`orch doctor` warns (check `spec-context`) when a repo with an `openspec` folder has no `openspec/config.yaml` with a context on its base branch, and prints the `--write` command that fixes it.
+
+`orch spec-constitution` is deprecated in favour of `orch spec-context --format speckit`; it still works, prints a notice on stderr and will be removed in the next release.
 
 The `## Workflow follow-up` section is guidance for a human after the change is released; it does not get its own ticket during planning. A plan that files the workflow follow-up as a ticket of the change is sent back.
