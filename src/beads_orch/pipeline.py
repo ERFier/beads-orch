@@ -1512,6 +1512,10 @@ def _tick_repo(
     cheap_only: bool = False,
     kind: Kind = CHANGE,
 ) -> Restart | None:
+    if db not in kind.tables():
+        if kind is RELEASE and _drop_triggers(s, db):
+            save_state(s)
+        return None
     before = entry(s, db) if kind is CHANGE else entry(s, db, kind)
     e = copy.deepcopy(before)
     handled = False
@@ -1539,7 +1543,9 @@ def _tick_repo(
             return None
         is_command = _kind_key(e["steps"][e["index"]]) == "command:"
         if is_command:
-            if _agent_hold_wait(db, e, stopping, kind):
+            # the change kind keeps the three-argument call (tests replace this function)
+            wait = _agent_hold_wait(db, e, stopping, *(() if kind is CHANGE else (kind,)))
+            if wait:
                 return None
         else:
             release_agent_hold(db, kind)
@@ -1595,16 +1601,11 @@ def tick_repo(
 
     kinds = (kind,) if kind else KINDS
     for k in kinds:
-        if k is CHANGE and kind is None and db not in C.pipelines:
-            continue
-        if k is RELEASE and db not in k.tables():
-            try:
+        try:
+            if k is RELEASE and db not in k.tables():
                 if _drop_triggers(s, db):
                     save_state(s)
-            except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
-                log(f"release {db}: tick failed: {type(ex).__name__}")
-            continue
-        try:
+                continue
             restart = _tick_repo(s, db, now, started_at, _halt, stopping, cheap_only, k)
         except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
             log(f"{k.prefix} {db}: tick failed: {type(ex).__name__}")
