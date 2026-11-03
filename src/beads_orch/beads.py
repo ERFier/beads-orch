@@ -540,6 +540,14 @@ def _flaky_parse(notes: str) -> dict[str, list]:
     return stats
 
 
+_FLAKY_LINEBREAK = re.compile(r"[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]+")
+
+
+def _flaky_name(name: str) -> str:
+    """A test id on one line: line breaks become a space, so it cannot forge a summary line."""
+    return _FLAKY_LINEBREAK.sub(" ", name)[:FLAKY_NAME_MAX]
+
+
 def _flaky_render(stats: dict[str, list], today: str, tid: str, tail: str) -> str:
     items = sorted(stats.items())  # test ascending, then newest last date first (stable)
     items.sort(key=lambda kv: kv[1][3], reverse=True)
@@ -582,7 +590,7 @@ def flaky_note(db: str, tid: str, cmd: str, tail: str, tests: Sequence[str] = ()
     )
     stats = _flaky_parse(str(issue(db, nid).get("notes") or ""))
     today = date.today().isoformat()
-    names = [t[:FLAKY_NAME_MAX] for t in tests if t] or [cmd[:FLAKY_NAME_MAX]]
+    names = [_flaky_name(t) for t in tests if t] or [_flaky_name(cmd)]
     for name in dict.fromkeys(names):
         cur = stats.get(name)
         if cur is None:
