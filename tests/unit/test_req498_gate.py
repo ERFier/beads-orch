@@ -72,7 +72,7 @@ def test_req494_gate_pages_shape(page: str) -> None:
     text = raw.decode("utf-8")
     lines = text.splitlines()
     assert lines[0].startswith("# ")
-    assert lines[2] == "Features: " + ", ".join(f"`{n}`" for n in PAGES[page])
+    assert lines[1] == "Features: " + ", ".join(f"`{n}`" for n in PAGES[page])
     positions = [text.index(h + "\n") for h in HEADINGS]
     assert positions == sorted(positions)
     assert "reference/configuration.md" in text
