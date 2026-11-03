@@ -623,3 +623,26 @@ def test_req518_release_held(env):
     assert s["release_pipeline"]["sys"]["state"] == "held"
     assert s["pipeline"]["sys"]["state"] == "done"
     assert ("change", "plan") in env.steps
+
+
+@pytest.mark.req("REQ-520")
+@pytest.mark.parametrize(
+    "bad",
+    ["v1.0", "v1.0.0-rc1", "v1.0.0.1", "vx.y.z", "V1.0.0", "1.0.0", "v1.0.0+build", "v1.0.z"],
+)
+def test_req520_a_tag_not_matching_the_version_form_is_never_chosen(env, bad):
+    git(env.repo, "tag", "-a", bad, "-m", "not a release tag")
+    assert pipeline._lowest_containing_tag("sys", env.tip) is None
+    e = tick(start(env, tag=None, run=RUN))
+    [raw] = tickets(env)
+    assert raw["title"] == f"Workflow follow-up of {NAME} (unreleased)"
+    assert [r["ticket"] for r in e["unreleased"]] == [raw["id"]]
+
+
+@pytest.mark.req("REQ-520")
+def test_req520_a_lower_looking_odd_tag_does_not_beat_a_real_release_tag(env):
+    for odd in ("v0.0.1-rc1", "v0.1", "v0.0.0.9"):
+        git(env.repo, "tag", "-a", odd, "-m", "odd")
+    git(env.repo, "tag", "-a", "v0.10.0", "-m", "real")
+    git(env.repo, "tag", "-a", "v0.9.9", "-m", "real")
+    assert pipeline._lowest_containing_tag("sys", env.tip) == "v0.9.9"  # numeric, not textual
