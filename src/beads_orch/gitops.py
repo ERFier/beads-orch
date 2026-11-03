@@ -2280,6 +2280,43 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     return True, "", ""
 
 
+def finish_merged(db: str, tid: str, s: dict) -> bool:
+    """Crash recovery: close a ticket whose branch `merge_into` already merged into its target.
+
+    The branch counts as merged when its tip is a parent (other than the first) of a merge
+    commit on the target above the tip; a branch nothing was merged from is never closed.
+    Runs the post-merge bookkeeping of `_after_merge`; False when nothing was merged or the
+    close failed, so the caller reopens the ticket as before.
+    """
+    i = issue(db, tid)
+    if not i or i.get("status") == "closed":
+        return False
+    st = tstate(s, db, tid)
+    branch = st.get("branch") or branch_name(i)
+    target = ticket_base(db, i, s)
+    rp = ref_dir(db)
+    tip = _head(rp, f"refs/heads/{branch}")
+    if not tip:
+        return False
+    r = git(
+        "rev-list", "--merges", "--parents", "--ancestry-path", f"{tip}..refs/heads/{target}",
+        cwd=rp, check=False,
+    )  # fmt: skip
+    if r.returncode != 0 or not any(tip in line.split()[2:] for line in r.stdout.splitlines()):
+        return False
+    dscope = "base"
+    found = change_of(db, tid, s, held=True)
+    if found is not None and target != base_of(db):
+        dscope = f"change:{PurePosixPath(found[0].split(':', 1)[1]).name}"
+    if not _after_merge(
+        db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}",
+        what="recovered: ",
+    ):  # fmt: skip
+        return False
+    remove_worktree(db, tid, branch)
+    return True
+
+
 def _prepare_decision(db: str, tid: str, i: dict, st: dict, dscope: str) -> str | None:
     """Create the ticket's decision record before a merge; the error text, or None."""
     if not st.get("decision"):

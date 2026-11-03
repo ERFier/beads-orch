@@ -1707,6 +1707,38 @@ def test_interrupted_review_request_with_unparsable_create_output_is_adopted(
     assert {"awaiting-review", "ready-to-merge"} & set(issues[t1]["labels"])
 
 
+def test_recovery_closes_a_ticket_whose_branch_was_merged_before_the_crash(workspace):
+    """A branch already merged into its base by a killed run closes the ticket at restart: no
+    reopening and no new agent run; an unmerged branch is reopened as before."""
+    ws = workspace()
+    repo = "csaf-toolkit"
+    tids = {}
+    for name, merge in (("merged", True), ("unmerged", False)):
+        t = ws.bd(
+            repo, "create", f"Crashed {name}", "-t", "task", "-l", "branch:feature",
+            "-d", "TEST: true", "-p", "1",
+        )["id"]  # fmt: skip
+        ws.bd(repo, "update", t, "--status", "in_progress")
+        branch = f"feature/{t}-crashed-{name}"
+        for args in (
+            ("checkout", "-q", "-b", branch, "develop"),
+            ("commit", "-q", "--allow-empty", "-m", f"work {name}"),
+            ("checkout", "-q", "develop"),
+            *((("merge", "-q", "--no-ff", "-m", f"Merge {name}", branch),) if merge else ()),
+        ):  # fmt: skip
+            log(ws, repo, *args)
+        tids[name] = t
+    _seed_running_marker(ws, repo, tids["merged"], 999999, runs=True, extra=[tids["unmerged"]])
+
+    out = ws.orch("run", "--once")
+
+    issues = ws.issues(repo)
+    assert issues[tids["merged"]]["status"] == "closed", out
+    assert f"{tids['merged']}: recovered: merged into" in out
+    assert f"recovered interrupted run: {tids['merged']}" not in out
+    assert f"recovered interrupted run: {tids['unmerged']}" in out
+
+
 def test_recovery_of_a_kill_with_two_jobs(workspace):
     """Killed with two jobs: both `runs` entries are recovered at the next start."""
     ws = workspace()
