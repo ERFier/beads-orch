@@ -1271,6 +1271,8 @@ def _spec_context(ctx: Context) -> list[Result]:
     path = repo_path(db)
     base = base_of(db)
     hint = f"orch spec-context --repo {db} --format openspec --write"
+    if not base or base.startswith("-"):
+        return []
     try:
         found = git("cat-file", "-e", f"{base}:openspec", cwd=path, check=False, timeout=10)
         if found.returncode != 0:
