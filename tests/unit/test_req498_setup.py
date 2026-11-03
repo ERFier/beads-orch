@@ -75,6 +75,28 @@ def test_req498_plain_workspace(tmp_path):
     assert not named
 
 
+# The rows the bundled templates produced before the guide pages existed; the only
+# difference allowed now is the guide page in front of the docs pointer in the hint.
+BASELINE = [
+    (
+        "warn",
+        "config-coverage",
+        "change-pipeline (since 0.17.0) is not set up: a repo runs its changes "
+        "through a configured pipeline of steps",
+        "add repos.*.pipeline; see docs/extending.md",
+        "docs/guide/how/change-pipeline.md",
+    ),
+    (
+        "warn",
+        "config-coverage",
+        "review-requests (since 0.47.0) is not set up: review requests on a git host "
+        "for units waiting for approval",
+        "add repos.*.review_requests; see docs/extending.md",
+        "docs/guide/how/review-requests.md",
+    ),
+]
+
+
 @pytest.mark.parametrize("name", ["orch.toml", "orch-workspace.toml"])
 def test_req498_templates_only_gain_guide_pages_in_hints(tmp_path, name):
     template = resources.files("beads_orch").joinpath(f"templates/{name}")
@@ -87,13 +109,10 @@ def test_req498_templates_only_gain_guide_pages_in_hints(tmp_path, name):
     lines = doctor.run(
         Context(cfg=cfg, config_error=None, repos=(), tools=()), only=["config-coverage"]
     )
-    by_name = {f.name: f for f in hooks.builtin_features()}
-    assert lines
+    actual = []
     for line in lines:
-        assert line.status != "fail"
-        feature = by_name[line.message.split(" ", 1)[0]]
-        assert not feature.default_on
-        assert feature.docs.split(",")[0].strip().startswith("docs/guide/how/")
-        stripped = re.sub(r"docs/guide/how/[\w.-]+\.md,? ?", "", line.hint)
-        assert "docs/guide/how" not in stripped
-        assert stripped.startswith(("add ", "set ")) or "see" in stripped
+        page = re.search(r"docs/guide/how/[\w.-]+\.md", line.hint)
+        assert page, line.hint
+        stripped = line.hint.replace(page.group(0) + ", ", "", 1)
+        actual.append((line.status, line.label, line.message, stripped, page.group(0)))
+    assert actual == BASELINE
