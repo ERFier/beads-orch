@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import C
+from .hooks import Feature, register_feature
 from .state import state_lock
 from .util import log, parse_time
 
@@ -1328,3 +1329,18 @@ def _local_date(when: datetime | None) -> str:
         return f"{when.astimezone():%Y-%m-%d}"
     except (OverflowError, ValueError, OSError):
         return "-"
+
+
+register_feature(
+    Feature(
+        "run-journal",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/run-journal.md, docs/reference/configuration.md",
+        summary="orch records every run and gate in an append-only journal",
+        default_on=True,
+        tunes=("general.journal",),
+        commands=("logs", "metrics"),
+    ),
+    module=__name__,
+)

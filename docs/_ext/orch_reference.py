@@ -8,6 +8,27 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
+from beads_orch import hooks
+
+
+def _page_title(page: str) -> str:
+    """Read a guide's title relative to the repository, falling back to its path."""
+    path = Path(__file__).resolve().parents[2] / page
+    if path.is_file():
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("# "):
+                return line[2:].strip()
+    return page
+
+
+def _guide_links(features: list[hooks.Feature]) -> str:
+    links = []
+    for feature in features:
+        page = feature.docs.split(",", 1)[0].strip()
+        if page:
+            links.append(f"[{md_escape(_page_title(page))}](/{page})")
+    return ", ".join(links) or "-"
+
 
 def md_escape(text: str) -> str:
     """Escape resource text before inserting it into MyST Markdown."""
@@ -17,9 +38,14 @@ def md_escape(text: str) -> str:
     return re.sub(r"^(\s*)(#|:::)", r"\1\\\2", text, flags=re.MULTILINE)
 
 
-def cli_markdown(parser: argparse.ArgumentParser) -> str:
+def cli_markdown(
+    parser: argparse.ArgumentParser, *, features: list[hooks.Feature] | None = None
+) -> str:
     """Describe global arguments followed by sorted public command paths."""
     from beads_orch.cli import HIDDEN_COMMANDS
+
+    if features is None:
+        features = hooks.builtin_features()
 
     def arguments(p: argparse.ArgumentParser) -> list[str]:
         lines = []
@@ -50,10 +76,16 @@ def cli_markdown(parser: argparse.ArgumentParser) -> str:
     collect(parser)
     lines = ["## Global options", "", md_escape(parser.description or ""), "", *arguments(parser)]
     for name, (child, help_text) in sorted(commands.items()):
+        guides = []
+        if " " not in name:
+            for feature in features:
+                if name in feature.commands:
+                    guides.extend(["Guide: " + _guide_links([feature]), ""])
         lines.extend(
             [
                 "## " + md_escape(name),
                 "",
+                *guides,
                 md_escape(child.format_usage().strip()),
                 "",
                 md_escape(help_text or ""),
@@ -87,12 +119,17 @@ def _comment(line: str) -> tuple[str, str]:
     return line.strip(), ""
 
 
-def config_markdown(templates: dict[str, str]) -> str:
+def config_markdown(
+    templates: dict[str, str], *, features: list[hooks.Feature] | None = None
+) -> str:
     """List template assignments by section, preserving placeholders and examples.
 
     The "Scopes" column comes from the key catalog (ADR-0086); `-` marks an undeclared key.
     """
     from beads_orch import confkeys
+
+    if features is None:
+        features = hooks.builtin_features()
 
     def scopes_of(path: str) -> str:
         key = confkeys.lookup(path)
@@ -107,7 +144,8 @@ def config_markdown(templates: dict[str, str]) -> str:
 
         def flush(rows: list[list[str]]) -> None:
             for row in rows:
-                lines.append("| " + " | ".join(md_escape(cell) for cell in row) + " |")
+                cells = [*(md_escape(cell) for cell in row[:-1]), row[-1]]
+                lines.append("| " + " | ".join(cells) + " |")
             rows.clear()
 
         for raw in template.splitlines():
@@ -125,20 +163,23 @@ def config_markdown(templates: dict[str, str]) -> str:
                         "",
                         "### " + md_escape(code),
                         "",
-                        "| Key | Default or example | Comment | Optional | Scopes |",
-                        "| --- | --- | --- | --- | --- |",
+                        "| Key | Default or example | Comment | Optional | Scopes | Guide |",
+                        "| --- | --- | --- | --- | --- | --- |",
                     ]
                 )
             elif array := re.fullmatch(r"\[\[([^\]]+)\]\]", code):
                 section = array[1].strip()  # keys of an array of tables belong to its path
             elif match := re.fullmatch(r"([\w-]+)\s*=\s*(.*)", code):
+                path = f"{section}.{match[1]}".strip(".")
+                guide_path = re.sub(r"^(repos|tools)\.[^.]+", r"\1.*", path)
                 rows.append(
                     [
                         match[1],
                         match[2],
                         comment,
                         "yes" if optional or section_optional else "no",
-                        scopes_of(f"{section}.{match[1]}".strip(".")),
+                        scopes_of(path),
+                        _guide_links(hooks.features_of_key(guide_path, features)),
                     ]
                 )
             elif code and not optional and rows:
@@ -150,12 +191,17 @@ def config_markdown(templates: dict[str, str]) -> str:
     return "\n".join(lines)
 
 
-def prompts_markdown(prompts: dict[str, str]) -> str:
+def prompts_markdown(
+    prompts: dict[str, str], *, features: list[hooks.Feature] | None = None
+) -> str:
     """List prompt role lines, leaving placeholder names literal."""
-    lines = ["| File | First line |", "| --- | --- |"]
+    if features is None:
+        features = hooks.builtin_features()
+    lines = ["| File | First line | Guide |", "| --- | --- | --- |"]
     for name, prompt in sorted(prompts.items()):
         first = prompt.splitlines()[0] if prompt else ""
-        lines.append(f"| {md_escape(name)} | {md_escape(first or 'input fragment')} |")
+        guide = _guide_links([feature for feature in features if name in feature.prompts])
+        lines.append(f"| {md_escape(name)} | {md_escape(first or 'input fragment')} | {guide} |")
     return "\n".join(lines) + "\n"
 
 

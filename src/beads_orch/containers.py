@@ -772,9 +772,10 @@ hooks.register_feature(
         "container-engine",
         since="0.46",
         keys=("containers",),
-        docs="docs/extending.md",
+        docs="docs/guide/how/container-engine.md, docs/extending.md",
         summary="orch drives a rootless or remote container engine",
         applies=_configured,
         configured=_configured,
-    )
+    ),
+    module=__name__,
 )
