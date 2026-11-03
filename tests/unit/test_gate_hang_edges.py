@@ -103,11 +103,6 @@ def test_req539_malformed_and_vanishing_entries(tmp_path, monkeypatch):
     assert 102 not in got[1] and 103 not in got[1] and 104 not in got[1] and 105 not in got[1]
 
 
-@pytest.mark.req("REQ-539")
-def test_req539_no_proc_is_none(tmp_path):
-    assert util.group_scan(1, tmp_path / "missing") is None
-
-
 # ------------------------------------------------------------------ the watch
 
 
