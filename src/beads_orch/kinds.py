@@ -432,6 +432,13 @@ def usable_tools(rc: dict) -> list[str]:
     return result
 
 
+def _fitting(tools: list[str], core_tokens: int | None) -> list[str]:
+    """`tools` without those whose budget cannot hold `core_tokens` (all when it is None)."""
+    if core_tokens is None:
+        return tools
+    return [t for t in tools if budget.budget_of(t) >= core_tokens]
+
+
 def pick_tool(
     s: dict,
     db: str,
@@ -440,11 +447,13 @@ def pick_tool(
     *,
     avoid_family: str | None = None,
     floor: str | None = None,
+    core_tokens: int | None = None,
 ) -> str | None:
     """choose_tool(usable_tools(rc), paused_providers(s), last), last being the ticket's
-    stored session tool; never creates a ticket entry."""
+    stored session tool; never creates a ticket entry. With `core_tokens`, a tool whose
+    prompt budget is below it is unavailable for this ticket (ADR-0107 Decision 6)."""
     return choose_tool(
-        usable_tools(rc),
+        _fitting(usable_tools(rc), core_tokens),
         paused_providers(s),
         _session_tool(s, db, tid),
         avoid_family=avoid_family,
@@ -476,17 +485,51 @@ def review_floor(s: dict, db: str, rc: dict, impl_tid: str) -> str | None:
     return role_tier
 
 
+def _over_why(core_tokens: int, tool: str) -> str:
+    return (
+        f"ticket context {_kib(core_tokens * 4)} KiB over the budget "
+        f"{_kib(budget.budget_of(tool) * 4)} KiB of tool {tool}; split or compact the ticket"
+    )
+
+
 def _select_tool(
-    s, db, tid, role, rc, *, avoid_family: str | None = None, floor: str | None = None
+    s,
+    db,
+    tid,
+    role,
+    rc,
+    *,
+    avoid_family: str | None = None,
+    floor: str | None = None,
+    core_tokens: int | None = None,
 ):
-    """pick_tool plus the log lines; None (ticket set open) when every provider is paused."""
-    tool = pick_tool(s, db, tid, rc, avoid_family=avoid_family, floor=floor)
+    """pick_tool plus the log lines; None (ticket set open) when every provider is paused.
+
+    With `core_tokens`, a role whose tools all have a budget below it gets needs-human
+    (REQ-528: no attempt, no pause) and None; the tool named is the one with the largest
+    budget, the first in list order on a tie."""
+    usable = usable_tools(rc)
+    if core_tokens is not None and usable and not _fitting(usable, core_tokens):
+        largest = max(usable, key=budget.budget_of)
+        needs_human(db, tid, _over_why(core_tokens, largest))
+        set_status(db, tid, "open")
+        return None
+    tool = pick_tool(
+        s, db, tid, rc, avoid_family=avoid_family, floor=floor, core_tokens=core_tokens
+    )
     if tool is None:
         set_status(db, tid, "open")
         log(f"{tid}: no available tool for role {role}")
         return None
     old = _session_tool(s, db, tid)
-    if old is not None and old != tool:
+    unfiltered = (
+        pick_tool(s, db, tid, rc, avoid_family=avoid_family, floor=floor)
+        if core_tokens is not None
+        else tool
+    )
+    if unfiltered is not None and unfiltered != tool:
+        log(f"{tid}: switching {unfiltered} → {tool} (budget)")
+    elif old is not None and old != tool:
         log(f"{tid}: switching {old} → {tool}")
     below = False
     if floor in TIERS:
@@ -603,13 +646,46 @@ def _refused_over(db, tid, tool, fitted, cleanup=None) -> bool:
         return False
     if cleanup:
         cleanup()
-    why = (
-        f"ticket context {_kib(fitted.core_tokens * 4)} KiB over the budget "
-        f"{_kib(budget.budget_of(tool) * 4)} KiB of tool {tool}; split or compact the ticket"
-    )
-    needs_human(db, tid, why)
+    needs_human(db, tid, _over_why(fitted.core_tokens, tool))
     set_status(db, tid, "open")
     return True
+
+
+def _core_of(db, tid, build) -> int | None:
+    """Core size of the parts `build()` returns, built with the run-time placeholders literal
+    (as `orch prompts show`). When they cannot be built the ticket gets needs-human (no
+    attempt, no claim) and None is returned: no tool is chosen on an unknown size."""
+    try:
+        return budget.core_tokens(build(), tid)
+    except Exception as e:  # noqa: BLE001 - reported, never a way past the budget
+        log(f"{tid}: core size not estimated: {type(e).__name__}: {e}")
+        needs_human(db, tid, f"prompt size could not be estimated: {type(e).__name__}")
+        set_status(db, tid, "open")
+        return None
+
+
+def _choose_for(s, db, tid, role, rc, build, **kw) -> str | None:
+    """The tool for a run, or None (the ticket is handled: open, needs-human or waiting).
+
+    With a usable tool the core is estimated loudly (a failure is needs-human, no claim). With
+    every provider paused it is estimated silently: no tool fitting is needs-human (REQ-528),
+    fitting tools that are all paused, or an estimate that fails, wait."""
+    if pick_tool(s, db, tid, rc, **kw) is None:
+        try:
+            core: int | None = budget.core_tokens(build(), tid)
+        except Exception:  # noqa: BLE001 - an unknown size here just waits
+            core = None
+        return _select_tool(s, db, tid, role, rc, core_tokens=core, **kw)
+    core = _core_of(db, tid, build)
+    if core is None:
+        return None
+    return _select_tool(s, db, tid, role, rc, core_tokens=core, **kw)
+
+
+def _run_time() -> frozenset[str]:
+    from .cli import PROMPT_RUN_TIME
+
+    return frozenset(PROMPT_RUN_TIME)
 
 
 def _drop_worktree(db, tid, st, branch) -> None:
@@ -630,7 +706,24 @@ def _reset_checkout(path) -> None:
 @kind("work")
 def process_work(db, i, role, rc, s):
     tid, st = i["id"], tstate(s, db, i["id"])
-    tool = _select_tool(s, db, tid, role, rc)
+    tool = _choose_for(
+        s,
+        db,
+        tid,
+        role,
+        rc,
+        lambda: work_prompt_parts(
+            db,
+            i,
+            st,
+            rc,
+            refs=(),
+            snap=C.snap,
+            run_time=_run_time(),
+            TICKET=tid,
+            BASE=ticket_base(db, i, s),
+        ),
+    )
     if tool is None:
         return
     got = ticket_worktree(db, i, s)
@@ -946,6 +1039,7 @@ def _review_parts(
     path,
     merge_resolution: str = "",
     snap=None,
+    run_time: frozenset[str] = frozenset(),
 ) -> list[Part]:
     """The unfitted parts of a review prompt."""
     parts = render_parts(
@@ -953,6 +1047,7 @@ def _review_parts(
         db,
         refs,
         snap,
+        run_time=run_time,
         TICKET=tid,
         REVIEW=rid,
         BRANCH=branch,
@@ -1114,17 +1209,38 @@ def process_review(db, i, role, rc, s):
     base = ticket_base(db, impl, s)
     worktree_path, branch = worktree(db, impl, st_impl, base=base)
     path = str(worktree_path)
-    tool = _select_tool(
-        s,
-        db,
-        rid,
-        role,
-        rc,
-        avoid_family=review_avoid_family(s, db, rc, tid),
-        floor=review_floor(s, db, rc, tid),
-    )
-    if tool is None:
-        return
+    avoid = review_avoid_family(s, db, rc, tid)
+    floor = review_floor(s, db, rc, tid)
+    if pick_tool(s, db, rid, rc, avoid_family=avoid, floor=floor) is None:
+        # every provider paused: decide before touching the checkout (REQ-528 or wait)
+        if (
+            _choose_for(
+                s,
+                db,
+                rid,
+                role,
+                rc,
+                lambda: _review_parts(
+                    rc,
+                    db,
+                    (),
+                    tid,
+                    impl,
+                    st_impl,
+                    rid=rid,
+                    branch=branch,
+                    base=base,
+                    path=path,
+                    merge_resolution="",
+                    snap=C.snap,
+                    run_time=_run_time(),
+                ),
+                avoid_family=avoid,
+                floor=floor,
+            )
+            is None
+        ):
+            return
     base_state, conflicts = ensure_base(db, path, base=base)
     if base_state == "conflict":
         s["reviews"].pop(key(db, rid), None)
@@ -1139,6 +1255,33 @@ def process_review(db, i, role, rc, s):
         ):
             log(f"{tid}: {base} conflicts with the branch, sent back before review")
         set_status(db, tid, "open")
+        return
+    tool = _choose_for(
+        s,
+        db,
+        rid,
+        role,
+        rc,
+        lambda: _review_parts(
+            rc,
+            db,
+            (),
+            tid,
+            impl,
+            st_impl,
+            rid=rid,
+            branch=branch,
+            base=base,
+            path=path,
+            merge_resolution=merge_resolution_section(db, tid, s, base=base, path=path),
+            snap=C.snap,
+            run_time=_run_time(),
+        ),
+        avoid_family=avoid,
+        floor=floor,
+    )
+    if tool is None:
+        _reset_checkout(path)
         return
     # the claim follows ensure_base: a conflict closes the review ticket without running it
     if not claimed(db, rid):
@@ -1309,9 +1452,11 @@ def _file_new_threats(db, rid, tid, impl, res, s=None):
 # ------------------------------------------------------------------ answer
 
 
-def answer_prompt_parts(rc, db, q, blocked, *, snap, tool: str | None = None) -> Any:
+def answer_prompt_parts(
+    rc, db, q, blocked, *, snap, tool: str | None = None, run_time: frozenset[str] = frozenset()
+) -> Any:
     """The parts of an answer prompt; fitted to the budget of `tool` when one is given."""
-    parts = render_parts(rc, db, snap=snap, RESULT_PATH=str(result_path(snap)))
+    parts = render_parts(rc, db, snap=snap, run_time=run_time, RESULT_PATH=str(result_path(snap)))
     parts.append(Part("question", "question", "\n\n## Question\n" + q_format(q)))
     parts.append(Part("question", "question", f"\n\n## Ticket it blocks ({q['db']})\n"))
     ctx = ticket_context_parts(q["db"], blocked, {})
@@ -1330,7 +1475,21 @@ def process_answer(db, i, role, rc, s):
             "read the question in this ticket, answer it in the ticket it blocks "
             "and close this one",
         )
-    tool = _select_tool(s, db, i["id"], role, rc)
+    tool = _choose_for(
+        s,
+        db,
+        i["id"],
+        role,
+        rc,
+        lambda: answer_prompt_parts(
+            rc,
+            db,
+            q,
+            issue(q["db"], q["blocks"]),
+            snap=C.snap,
+            run_time=_run_time(),
+        ),
+    )
     if tool is None:
         return
     if not claimed(db, i["id"]):
@@ -1608,9 +1767,6 @@ def work_prompt_parts(
 
 def _process_meta(db, i, role, rc, s, kind_name):
     tid, st = i["id"], tstate(s, db, i["id"])
-    tool = _select_tool(s, db, tid, role, rc)
-    if tool is None:
-        return
     kept = None
     if kind_name == "replan":
         try:
@@ -1618,6 +1774,29 @@ def _process_meta(db, i, role, rc, s, kind_name):
         except KeepError as e:  # the branch stays: nothing is replanned over unkept work
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
+    tool = _choose_for(
+        s,
+        db,
+        tid,
+        role,
+        rc,
+        lambda: meta_prompt_parts(
+            db,
+            i,
+            st,
+            rc,
+            s,
+            kind_name,
+            snap=C.snap,
+            ref=specs.spec_ref(i, db),
+            kept=kept,
+            run_time=_run_time(),
+            TICKET=tid,
+            DB=db,
+        ),
+    )
+    if tool is None:
+        return
     epic = _change_epic(db, tid) if kind_name == "plan" else ""
     snap_ids = _issue_snapshot(db) if kind_name == "replan" or epic else set()
     before = snap_ids or set()
