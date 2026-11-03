@@ -307,6 +307,68 @@ def test_req264_merges_into_different_targets_at_once(
     _finish(p, out)
 
 
+def _gate_waits_run(ws, tmp_path, monkeypatch, procs):
+    """A's merge gate runs, B's attempt gate waits for it, C is ready: C's agent must start.
+
+    Returns (agent events, gate events, orch output, B, C) after C's agent started and before the
+    marker is released; the caller asserts, then `_release` ends the run.
+    """
+    _ticket(ws, "A")
+    _two_ready_to_merge(ws, 1)
+    _settings(tmp_path, monkeypatch, 2, max_gates=1)
+    marker = tmp_path / "gate-go"
+    gates = _wrap_gate(ws, tmp_path, str(marker))
+    events, go = _wrap_tool(ws, tmp_path)
+    t1, t2 = _ticket(ws, "B"), _ticket(ws, "C")
+    p = _start_orch_bg(ws, "run", "--once")
+    procs.append(p)
+    out = _OutputWatcher(p)
+    _wait(lambda: any(e.startswith("start") for e in _events(events)), p, "first agent", out)
+    b = _events(events)[0].split()[1]
+    c = t2 if b == t1 else t1
+    _wait(lambda: _events(gates) == ["gate-start A"], p, "A's merge gate starts", out)
+    _go(go, b)  # B's agent ends; its attempt gate finds max_gates reached and parks the job
+    _wait(lambda: f"start {c}" in _events(events), p, "C's agent starts", out)
+    return events, gates, go, marker, p, out, b, c
+
+
+def _release(go, marker, p, out, *tids):
+    _go(go, *tids)
+    marker.write_text("", encoding="utf-8")
+    _finish(p, out)
+
+
+def test_req508_agent_starts_while_a_gate_waits(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    events, gates, go, marker, p, out, b, c = _gate_waits_run(
+        ws, tmp_path, monkeypatch, _no_leftovers
+    )
+    # C's agent started while A's gate still holds the only gate slot and B's gate waits.
+    assert [e.split()[0] for e in _events(gates)] == ["gate-start"]
+    assert f"end {c}" not in _events(events)
+    _release(go, marker, p, out, c)
+    text = out.text() + out.err_text()
+    assert len(re.findall(rf"{b}: attempt gate waits: max_gates 1 reached", text)) == 1, text
+
+
+def test_req265_second_gate_waits(workspace, tmp_path, monkeypatch, _no_leftovers):
+    ws = workspace()
+    events, gates, go, marker, p, out, b, c = _gate_waits_run(
+        ws, tmp_path, monkeypatch, _no_leftovers
+    )
+    # B is parked, so another ticket's job started in its slot; B's gate has not ended.
+    assert [e.split()[0] for e in _events(gates)] == ["gate-start"]
+    _release(go, marker, p, out, c)
+    ev = [e.split()[0] for e in _events(gates)]
+    assert ev == ["gate-start", "gate-end"]  # A's merge gate, never overlapped
+    lines = (out.text() + out.err_text()).splitlines()
+
+    def at(needle):
+        return next(i for i, line in enumerate(lines) if needle in line)
+
+    assert at(f"{c} (") < at("merge gate passed") < at(f"{b}: attempt gate passed")
+
+
 def _hold_profile(ws, settings):
     # Replace the file atomically: a reload must never read a half-written profile.
     tmp = settings.with_name("machine.toml.new")

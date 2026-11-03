@@ -1631,10 +1631,13 @@ def run(once=False, max_tickets=None):
         def idle_wait(limit: float) -> None:
             _wake.clear()
             end = time.monotonic() + limit
+            parked = jobs.parks()
             while not _wake.is_set() and not stop_requested[0]:
                 left = end - time.monotonic()
                 if left <= 0 or collect(min(left, SLICE_S)):
                     break
+                if jobs.parks() != parked:
+                    break  # a job parked: its slot is free, offer work again
 
         def offer(kind, keys, fn, *, db=None, tid=None, mark=None):
             nonlocal job_counter
