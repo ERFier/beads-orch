@@ -72,3 +72,27 @@ def test_req448_absent_machine_file_gives_no_schedule(tmp_path: Path, monkeypatc
     assert loaded.machine_raw is None and loaded.machine_version is None
     schedule.start(path, data=loaded.machine_raw, version=loaded.machine_version)
     assert schedule._SETTINGS is None
+
+
+@pytest.mark.parametrize(
+    ("env", "windows", "base"),
+    [
+        ({"XDG_CONFIG_HOME": "/xdg"}, False, Path("/xdg/orch")),
+        ({}, False, Path("/home-dir/.config/orch")),
+        ({"APPDATA": "/appdata"}, True, Path("/appdata/orch")),
+    ],
+)
+def test_user_and_machine_files_share_a_directory(env, windows, base, monkeypatch) -> None:
+    monkeypatch.setattr(Path, "home", lambda: Path("/home-dir"))
+    from beads_orch.layers import user_path
+
+    assert user_path(env, windows=windows) == base / "user.toml"
+    assert schedule.settings_path(env, windows=windows) == base / "machine.toml"
+
+
+def test_empty_override_counts_as_unset_for_both_files() -> None:
+    from beads_orch.layers import user_path
+
+    env = {"ORCH_USER_CONFIG": "", "ORCH_MACHINE_CONFIG": "", "XDG_CONFIG_HOME": "/xdg"}
+    assert user_path(env, windows=False) == Path("/xdg/orch/user.toml")
+    assert schedule.settings_path(env, windows=False) == Path("/xdg/orch/machine.toml")

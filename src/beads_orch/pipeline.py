@@ -937,14 +937,8 @@ def proposal_text(
 
 
 def _kind_key(step: str) -> str | None:
-    kinds = hooks.STEP_KINDS
-    if step in kinds:
-        return step
-    if ":" in step:
-        prefix = step.split(":", 1)[0] + ":"
-        if prefix in kinds:
-            return prefix
-    return None
+    # Registered keys only: run_step indexes hooks.STEP_KINDS[key].
+    return hooks.step_kind_key(step, hooks.STEP_KINDS)
 
 
 def run_step(ctx: StepContext) -> Outcome:
