@@ -655,7 +655,7 @@ def test_followup_earlier_release_and_versioned_title_are_not_reversioned(env):
     old = commit(env.repo, {"next.txt": "x\n"}, "after v0.48.0")
     git(env.repo, "tag", "-a", "v0.49.0", "-m", "v0.49.0")
     x = _filed(env, "x")  # contained in v0.48.0, hand-finished release never recorded it
-    y = beads.bd_create("sys", "Workflow follow-up of y (v0.48.0)", "d", [], 2, None)
+    y = beads.bd_create("sys", "Workflow follow-up of y (v0.48.0) — completed", "d", [], 2, None)
     z = _filed(env, "z")  # contained only in v0.49.0
     s = {"specs": {}}
     s["pipeline"] = {
@@ -671,6 +671,6 @@ def test_followup_earlier_release_and_versioned_title_are_not_reversioned(env):
     _release_state(s)
     pipeline.tick(s, NOW, **NEVER)
     assert _title(x) == "Workflow follow-up of x (unreleased)"
-    assert _title(y) == "Workflow follow-up of y (v0.48.0)"
+    assert _title(y) == "Workflow follow-up of y (v0.48.0) — completed"
     assert _title(z) == "Workflow follow-up of z (v0.49.0)"
     assert s["pipeline"]["sys"]["unreleased"] == []

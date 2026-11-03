@@ -2600,7 +2600,7 @@ def _lowest_containing_tag(db: str, commit: str) -> str | None:
     return min(found)[1] if found else None
 
 
-_VERSIONED_TITLE_RE = re.compile(r"\(v\d+\.\d+\.\d+\)\s*$")
+_VERSIONED_TITLE_RE = re.compile(r"\(v\d+\.\d+\.\d+\)")
 
 
 def _follow_up_version(ctx: StepContext, tag: str) -> Outcome | None:
