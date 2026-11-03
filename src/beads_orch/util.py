@@ -133,6 +133,23 @@ def guard_console() -> None:
             setattr(sys, name, _GuardedStream(stream))
 
 
+def clean_text(text: object, *, indent: str = "") -> str:
+    """Make untrusted text safe for a terminal or log.
+
+    None becomes an empty string. Newlines stay and are followed by `indent`, tabs become spaces,
+    CR is dropped and every other non-printable character becomes `?`.
+    """
+    out = []
+    for c in "" if text is None else str(text):
+        if c == "\n":
+            out.append("\n" + indent)
+        elif c == "\t":
+            out.append(" ")
+        elif c != "\r":
+            out.append(c if c.isprintable() else "?")
+    return "".join(out)
+
+
 def log(msg: str) -> None:
     with _log_lock:  # lines of different threads never interleave
         line = f"[orch {time.strftime('%H:%M:%S')}] {msg}\n"
