@@ -615,7 +615,8 @@ register_feature(
         summary="a pinned team configuration file, from a git commit or an installed package",
         applies=lambda cfg: "team" in cfg.raw,
         check=_team_problems,
-    )
+    ),
+    module=__name__,
 )
 
 
@@ -858,7 +859,8 @@ register_feature(
         configured=lambda cfg: any(
             isinstance(entry, dict) and "repo_config" in entry for entry in cfg.repos.values()
         ),
-    )
+    ),
+    module=__name__,
 )
 
 

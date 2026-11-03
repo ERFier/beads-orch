@@ -2203,5 +2203,6 @@ hooks.register_feature(
         summary="orch candidates ranks spec candidates with a role of kind rank",
         configured=_ranking_configured,
         check=_ranking_check,
-    )
+    ),
+    module=__name__,
 )

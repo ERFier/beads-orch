@@ -33,7 +33,8 @@ hooks.register_feature(
         summary="pluggable gate backends per stage",
         applies=lambda cfg: any(name != "shell" for name in hooks.GATE_BACKENDS),
         configured=lambda cfg: hooks.has_key(cfg.raw, "repos.*.gate_backends"),
-    )
+    ),
+    module=__name__,
 )
 
 

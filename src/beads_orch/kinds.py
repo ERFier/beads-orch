@@ -1995,5 +1995,6 @@ register_feature(
         summary="roles request a model tier, orch derives the tools",
         applies=lambda cfg: any(isinstance(t, dict) and "tier" in t for t in cfg.tools.values()),
         configured=lambda cfg: any(isinstance(r, dict) and "tier" in r for r in cfg.roles.values()),
-    )
+    ),
+    module=__name__,
 )
