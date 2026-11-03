@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
+from beads_orch import beads
 from beads_orch import candidates as cand
 from beads_orch.config import C
 
@@ -28,6 +29,7 @@ def env(monkeypatch):
         return "sys-9"
 
     monkeypatch.setattr(cand, "bd_create", create)
+    monkeypatch.setattr(beads, "open_issues", lambda db: [])
 
 
 logs: list[str] = []
@@ -40,7 +42,7 @@ def _open_state():
 
 def test_req145_a_trigger_one_line():
     cand.request({}, "a\nb" + "c" * 400, NOW)
-    assert creates[0][2].endswith("Trigger: a")
+    assert creates[0][2].splitlines()[-3] == "Trigger: a"
 
 
 def test_req145_a_open_in_progress_no_create(monkeypatch):
