@@ -52,6 +52,7 @@ from . import (
     util,
 )
 from .beads import (
+    RELEASE_AFTER_KEY,
     bd,
     bd_create,
     change_value_ok,
@@ -65,10 +66,14 @@ from .beads import (
     key_part,
     label_rm,
     labels,
+    metadata_support,
     one,
     open_descendants,
     open_issues,
+    read_back_metadata,
     role_of,
+    set_metadata,
+    unset_metadata,
 )
 from .config import (
     AGENT_ANSWERERS,
@@ -2228,7 +2233,10 @@ def _candidates_show(a) -> int:
     with contextlib.redirect_stdout(sys.stderr) if a.json else contextlib.nullcontext():
         for line in lines:
             log(line)  # on stderr with --json, so stdout stays one JSON document
-    if lines:
+    if e["ticket"] is not None and candidates.settle_closed(s):
+        save_state(s)  # housekeeping closes that are already done are not asked of the operator
+        e = candidates.entry(s)
+    elif lines:
         e = candidates.entry(s)
     marks = candidates._expedited(s)
     rs = candidates.rows(e, marks)
@@ -2633,6 +2641,231 @@ def _pipeline_write(a) -> int:
 def cmd_pipeline(a) -> None:
     """Show the pipelines, or write one request; a failure raises SystemExit."""
     code = _pipeline_show(a) if a.action is None else _pipeline_write(a)
+    if code:
+        raise SystemExit(code)
+
+
+def _rl_json(s, db: str) -> dict:
+    e = pipeline.entry(s, db, pipeline.RELEASE)
+    active = bool(e["run"]) and e["state"] != "done"
+    step = e["steps"][e["index"]] if active and e["index"] < len(e["steps"]) else None
+    return {
+        "db": db,
+        "run": e["run"] if active else None,
+        "by": e["by"] if active else [],
+        "step": step,
+        "state": e["state"] if active else None,
+        "since": e["since"] if active else None,
+        "paused": e["paused"],
+        "hold": e["hold"],
+        "pending": e["pending"],
+        "last": e["last"],
+        "requests": _rl_requests(s, db),
+    }
+
+
+def _rl_requests(s, db: str) -> list[dict]:
+    sec = s.get(pipeline.RELEASE.requests)
+    out = []
+    for k in sorted(k for k in sec if isinstance(k, str)) if isinstance(sec, dict) else []:
+        r = sec[k]
+        if k.startswith(f"{db}:") and isinstance(r, dict) and r.get("db") == db:
+            out.append({x: r.get(x) if isinstance(r.get(x), str) else None for x in _RL_REQ_KEYS})
+    return out
+
+
+_RL_REQ_KEYS = ("action", "step", "at")
+
+
+def _rl_table(s, db: str) -> list[str]:
+    d = _pl_text(db, 80)
+    j = _rl_json(s, db)
+    if j["run"]:
+        by = ", ".join(_pl_text(x, 100) for x in j["by"]) or pipeline.RELEASE_START_SOURCE
+        head = f"Release pipeline of {d}: run {_pl_text(j['run'], 20)} by {by}"
+        if j["paused"]:
+            head += " (paused)"
+        lines = [
+            head,
+            f"  step {_pl_text(j['step'] or 'none', 60)}, {j['state']}"
+            f" since {_pl_when(j['since'])}",
+        ]
+    else:
+        lines = [f"Release pipeline of {d}: no run" + (" (paused)" if j["paused"] else "")]
+    h = j["hold"]
+    if h:
+        lines.append(
+            f"  Hold: {_pl_text(h['reason'])}" + (f" → ticket {h['ticket']}" if h["ticket"] else "")
+        )
+    p = j["pending"]
+    if p:
+        by = ", ".join(_pl_text(x, 100) for x in p["by"])
+        lines.append(f"  Pending: by {by}, since {_pl_when(p['at'])}")
+    else:
+        lines.append("  Pending: none")
+    last = j["last"]
+    if last and last.get("tag"):
+        lines.append(
+            f"  Last: {_pl_text(last.get('version'), 40)} (tag {_pl_text(last['tag'], 40)})"
+        )
+    else:
+        lines.append("  Last: none")
+    reqs = j["requests"]
+    if reqs:
+        shown = [
+            f"{' '.join(_pl_text(x, 40) for x in (r['action'], r['step']) if x)}"
+            f" ({_pl_when(r['at'])})"
+            for r in reqs
+        ]
+        lines.append("  Requests: " + ", ".join(shown))
+    return lines
+
+
+def _release_dbs() -> list[str]:
+    return [db for db in all_dbs() if db in getattr(C, "releases", {})]
+
+
+def _release_show(a) -> int:
+    s = load_state()
+    dbs = _release_dbs()
+    if a.repo is not None:
+        dbs = [db for db in dbs if db == a.repo]
+    if a.json:
+        print(json.dumps({"v": 1, "repos": [_rl_json(s, db) for db in dbs]}))
+    elif dbs:
+        print("\n".join("\n".join(_rl_table(s, db)) for db in dbs))
+    else:
+        print("No repo has a release pipeline ([repos.<db>.release]).")
+    return 0
+
+
+def _release_repo(a) -> tuple[str | None, int]:
+    action = a.action
+    dbs = _release_dbs()
+    if a.repo:
+        if a.repo not in dbs:
+            print(
+                f"orch release {action}: {_pl_text(a.repo, 80)} has no release pipeline "
+                f"([repos.{_pl_text(a.repo, 80)}.release])",
+                file=sys.stderr,
+            )
+            return None, 1
+        return a.repo, 0
+    if len(dbs) == 1:
+        return dbs[0], 0
+    if dbs:
+        print(
+            f"orch release {action}: several repos have a release pipeline; pass --repo",
+            file=sys.stderr,
+        )
+        return None, 2
+    print(f"orch release {action}: no repo has a release pipeline", file=sys.stderr)
+    return None, 1
+
+
+def _release_refusal(a, s, db: str) -> str | None:
+    e = pipeline.entry(s, db, pipeline.RELEASE)
+    name = _pl_text(db, 80)
+    if a.action == "resume" and not (e["paused"] or e["state"] == "held"):
+        return f"orch release resume: the release pipeline of {name} is neither paused nor held"
+    if a.action == "skip":
+        active = e["state"] != "done"
+        cur = e["steps"][e["index"]] if active and e["index"] < len(e["steps"]) else None
+        if a.step != cur:
+            return (
+                f"orch release skip: the release pipeline of {name} is at "
+                f"{_pl_text(cur or 'no step', 60)}, not {_pl_text(a.step, 60)}"
+            )
+    return None
+
+
+def _release_write(a) -> int:
+    s = load_state()
+    db, code = _release_repo(a)
+    if db is None:
+        return code
+    why = _release_refusal(a, s, db)
+    if why:
+        print(why, file=sys.stderr)
+        return 1
+    now = datetime.now(UTC)
+    key = f"{db}:{now.strftime('%Y%m%dT%H%M%S%f')}Z:{uuid.uuid4().hex[:8]}"
+    req = {"db": db, "action": a.action, "at": candidates.iso(now)}
+    if a.action == "skip":
+        req["step"] = a.step
+    section = pipeline.RELEASE.requests
+    if not isinstance(s.get(section), dict):
+        s[section] = {}
+    s[section][key] = req
+    save_state(s)
+    print(
+        f"Requested {a.action} for the release pipeline of {_pl_text(db, 80)}; "
+        "orch run applies it at its next pass."
+    )
+    return 0
+
+
+def _release_after(a) -> int:
+    """Set or remove `release_after_merge` on a ticket (ADR-0103 Decision 6)."""
+    tid = a.id
+    _check_ticket_id(tid)
+    db = a.repo or find_db(tid, load_state())
+    if db is None:
+        print(f"orch release after: ticket {tid} is in no repo of this workspace", file=sys.stderr)
+        return 1
+    if db not in getattr(C, "releases", {}):
+        print(
+            f"orch release after: {_pl_text(db, 80)} has no release pipeline "
+            f"([repos.{_pl_text(db, 80)}.release])",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        i = issue(db, tid)
+    except (OSError, subprocess.SubprocessError, RuntimeError) as ex:
+        print(f"orch release after: cannot read {tid}: {type(ex).__name__}", file=sys.stderr)
+        return 1
+    if not i:
+        print(f"orch release after: ticket {tid} is not in {_pl_text(db, 80)}", file=sys.stderr)
+        return 1
+    if i.get("status") == "closed":
+        print(f"orch release after: {tid} is closed; use orch release start", file=sys.stderr)
+        return 1
+    if not metadata_support(db):
+        print(
+            f"orch release after: bd of {_pl_text(db, 80)} has no issue metadata; "
+            "use orch release start",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        if a.off:
+            unset_metadata(db, tid, RELEASE_AFTER_KEY)
+        else:
+            set_metadata(db, tid, RELEASE_AFTER_KEY, "true")
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as ex:
+        print(f"orch release after: bd failed: {type(ex).__name__}", file=sys.stderr)
+        return 1
+    stored = read_back_metadata(db, tid, RELEASE_AFTER_KEY, "true")
+    if stored == a.off:
+        print(f"orch release after: {tid} did not read back as expected", file=sys.stderr)
+        return 1
+    print(
+        f"{tid}: release after merge removed"
+        if a.off
+        else f"{tid}: a release starts after it merges"
+    )
+    return 0
+
+
+def cmd_release(a) -> None:
+    """Show the release pipelines, or write one request or one flag; failure raises SystemExit."""
+    if a.action is None:
+        code = _release_show(a)
+    elif a.action == "after":
+        code = _release_after(a)
+    else:
+        code = _release_write(a)
     if code:
         raise SystemExit(code)
 
@@ -3404,7 +3637,14 @@ def build_parser():
     )
     cs.add_parser("rank", help="create a ranking ticket unless one is open")
     y = cs.add_parser("accept", help="apply the shown rows with these numbers, or all of them")
-    _arg(y, "none", "items", nargs="+", metavar="N|all", help="row numbers from orch candidates")
+    _arg(
+        y,
+        "candidate-rows",
+        "items",
+        nargs="+",
+        metavar="N|all",
+        help="row numbers from orch candidates",
+    )
     y = cs.add_parser(
         "pin",
         help="put the batches of these candidates first",
@@ -3489,6 +3729,36 @@ def build_parser():
             help="the repo (default: the only one with a pipeline)",
         )
     x.set_defaults(f=cmd_pipeline)
+    x = sub.add_parser("release", help="show and control the release pipeline of each repo")
+    x.add_argument("--json", action="store_true", help="print the release pipelines as JSON")
+    _arg(x, "repos", "--repo", metavar="DB", help="the repo (default: all with a release table)")
+    ps = x.add_subparsers(
+        dest="action", required=False, metavar="ACTION", help="without one: show the pipelines"
+    )
+    for name, text in (
+        ("start", "ask for a release run (the source is orch release start)"),
+        ("pause", "stop the release pipeline before its next step"),
+        ("resume", "continue a paused or held release pipeline"),
+        ("skip", "pass the current step of the release run without running it"),
+        ("after", "flag a ticket so a release starts after it merges, or remove the flag"),
+    ):
+        y = ps.add_parser(name, help=text, description=text)
+        if name == "skip":
+            _arg(y, "steps", "step", metavar="STEP", help="the current step of the run")
+        if name == "after":
+            _arg(y, "none", "id", metavar="ID", help="the open ticket to flag")
+            y.add_argument(
+                "--off", action="store_true", help="remove the flag instead of setting it"
+            )
+        _arg(
+            y,
+            "repos",
+            "--repo",
+            metavar="DB",
+            default=argparse.SUPPRESS,
+            help="the repo (default: the only one with a release table)",
+        )
+    x.set_defaults(f=cmd_release)
     x = sub.add_parser("secret", help="store and check the secrets orch.toml refers to")
     ps = x.add_subparsers(
         dest="action", required=True, metavar="ACTION", help="what to do with the secret"
@@ -4241,6 +4511,46 @@ def _complete_candidates(parsed_args) -> dict[str, str]:
     )
 
 
+def _candidate_row_label(r: candidates.Row) -> str:
+    """The short action of a ranking row, as `orch candidates` names it."""
+    item = r.item
+    if r.key.startswith("batch:"):
+        return f"batch {item.get('name')}"
+    if r.key.startswith("bugs:"):
+        return f"bug batch {item.get('name')}"
+    if r.key.startswith("tr:"):
+        return f"verdict {item.get('id')}: {item.get('verdict')}"
+    return candidates._hk_text(item)
+
+
+@_completer(with_args=True)
+def _complete_candidate_rows(parsed_args) -> dict[str, str]:
+    """Row numbers of the shown table `orch candidates` displayed, plus `all`; numbers already
+    typed are left out. Numbers follow the shown binding, as `accept` resolves them, not the live
+    ranking. Reads state only: no ticket is opened, no state is written."""
+    if C.candidates["autonomy"] == 0:
+        return {}  # accept refuses everything at autonomy 0
+    s = load_state()
+    e = candidates.entry(s)
+    shown = e["shown"]
+    if e["ticket"] is None or shown is None:
+        return {}
+    if shown["ticket"] != e["ticket"] or shown["at"] != e["at"]:
+        return {}  # accept refuses a stale table
+    typed = [t for t in (getattr(parsed_args, "items", None) or []) if isinstance(t, str)]
+    if "all" in typed:
+        return {}
+    by_key = {r.key: r for r in candidates.rows(e, candidates._expedited(s))}
+    keys = shown["keys"]
+    if any(k not in by_key for k in keys):
+        return {}  # accept refuses a table whose rows changed
+    taken = {int(t) for t in typed if t.isascii() and t.isdigit()}
+    out = {str(n): _candidate_row_label(by_key[k]) for n, k in enumerate(keys, 1) if n not in taken}
+    if not typed:
+        out["all"] = "every row shown"  # accept refuses all mixed with row numbers
+    return out
+
+
 @_completer(with_args=True)
 def _complete_decisions(parsed_args) -> dict[str, str]:
     s = load_state()
@@ -4340,8 +4650,12 @@ def _complete_batches() -> list[str]:
 def _complete_steps(parsed_args) -> list[str]:
     s = load_state()
     out: list[str] = []
+    release = getattr(parsed_args, "cmd", None) == "release"
     for db in _complete_dbs(parsed_args):
-        e = pipeline.entry(s, db) if db in C.pipelines else None
+        if release:
+            e = pipeline.entry(s, db, pipeline.RELEASE) if db in C.releases else None
+        else:
+            e = pipeline.entry(s, db) if db in C.pipelines else None
         if e and e["state"] != "done" and e["index"] < len(e["steps"]):
             out.append(e["steps"][e["index"]])
     return list(dict.fromkeys(out))
@@ -4355,6 +4669,7 @@ _COMPLETERS = {
     "expedite-tickets": _complete_expedite_tickets,
     "unexpedite-tickets": _complete_unexpedite_tickets,
     "candidates": _complete_candidates,
+    "candidate-rows": _complete_candidate_rows,
     "decisions": _complete_decisions,
     "providers": _complete_providers,
     "paused": _complete_paused,
@@ -4383,6 +4698,11 @@ REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
         ("pipeline", "pause"),
         ("pipeline", "resume"),
         ("pipeline", "skip"),
+        ("release", "start"),
+        ("release", "pause"),
+        ("release", "resume"),
+        ("release", "skip"),
+        ("release", "after"),
     }
 )
 READ_ONLY_COMMANDS = frozenset(

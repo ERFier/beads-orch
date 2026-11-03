@@ -16,3 +16,13 @@ An applied `bugs:<name>` key of the [candidate ranking](candidates.md#bug-batche
 2. **Members.** Each bug builds on the integration branch and merges into it with `integration_test_command`.
 3. **One merge.** When every member is closed, the epic merges into the base branch once, with the full merge gate and the repo's approval rule. There is no archive ticket and no spec folder.
 4. **Pipeline.** The merge counts as a change merge named `bugs-<name>`, so release and the other steps run. Steps without work (`close-candidates`, `follow-up`) log that and pass. A bug batch takes no `max_changes` slot.
+
+## A replanned ticket's mini change
+
+A replan of a ticket outside a change and a bug batch can also build on one integration branch (needs `integration_branches`, [ADR-0105](../adr/0105-replanned-mini-change.md)). Unlike a planned change, it has no spec folder and no epic of its own, and unlike a bug batch it takes no archive step and no pipeline run.
+
+1. **Record and branch.** When a replan ends with two or more open sub-tickets, none of them started, orch records `<db>:replan/<ticket>` and the sub-tickets build on `<prefix>/replan-<ticket>` (`feature/replan-<ticket>` for a feature).
+2. **Members.** Each sub-ticket merges into the integration branch with `integration_test_command`.
+3. **One merge.** The replanned ticket is not a member. When its sub-tickets are closed it runs once more and merges into the base branch once, with the full merge gate and the repo's approval rule. Orch then deletes the integration branch. If you close the ticket by hand, the record is finished and the branch stays.
+4. **Direct path.** Otherwise each sub-ticket merges into the base branch one by one, and the log says why: `no integration branches`, `one sub-ticket` or `<id> already started`.
+5. **No pipeline.** A mini change starts no release or other pipeline step.

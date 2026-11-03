@@ -937,7 +937,7 @@ def _rank_run(world, monkeypatch, template_size):
     )
     monkeypatch.setattr(kinds, "_rank_fail", lambda db, tid, why: fails.append(why))
     monkeypatch.setattr(kinds, "run_agent", run_agent)
-    monkeypatch.setattr(kinds.candidates, "build_input", lambda s, now: build(w))
+    monkeypatch.setattr(kinds.candidates, "build_input", lambda s, now, covered=(): build(w))
     s = {"index": {}, "tickets": {}, "candidates": {"v": 1}}
     try:
         kinds.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
@@ -961,3 +961,10 @@ def test_rank_with_oversized_template_fails_without_starting_the_agent(
     prompts, fails = _rank_run(world, monkeypatch, template_size)
     assert not prompts
     assert len(fails) == 1 and "shorten the ranker prompt" in fails[0]
+
+
+def test_build_input_leaves_out_candidates_a_merged_change_covers(world):
+    w, _ = world
+    w.rows = [row(1), row(2)]
+    ids = [c["id"] for c in build_input({}, NOW, {("x", "x-1")}).doc["candidates"]]
+    assert ids == ["x-2"]

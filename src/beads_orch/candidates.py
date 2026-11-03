@@ -34,7 +34,7 @@ from .beads import (
 from .config import C, Config, all_dbs, integration_branches, root_of
 from .flow import one_line, valid_mark
 from .state import save_state
-from .util import change_name_of, log, parse_time, utc_z
+from .util import change_name_of, log, parse_time, replan_of, utc_z
 
 LABEL = "openspec-candidate"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -1025,6 +1025,7 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
 def due(e: dict, cfg: dict, done_keys: list[str], now: datetime) -> tuple[str | None, list[str]]:
     """(trigger text or None, the new done_seen); pure (ADR-0025 Decision 9)."""
     seen = e.get("done_seen")
+    done_keys = [k for k in done_keys if replan_of(k) is None]  # ADR-0105
     new_seen = sorted(done_keys)
     new = [] if seen is None else sorted(set(done_keys) - set(seen))
     if cfg.get("on_change_merged") and new:
@@ -1369,13 +1370,19 @@ def trim_input(inp: RankInput, limit: int) -> None:
         omitted_bugs.pop()
 
 
-def build_input(s: dict, now: datetime) -> RankInput:
-    """Gather the ranking input document (ADR-0025 Decision 3)."""
+def build_input(
+    s: dict, now: datetime, covered: Collection[tuple[str, str]] = frozenset()
+) -> RankInput:
+    """Gather the ranking input document (ADR-0025 Decision 3).
+
+    `covered` holds (db, id) of candidates a merged change names: `close-candidates` closes
+    them, so the ranking never sees them as open (they would become housekeeping closes).
+    """
     dbs = list(all_dbs())
     rows = _rows_of(dbs)
     seed = {db: specs.parents_of(r for d, r in rows if d == db) for db in dbs}
     open_rows = sorted(
-        ((db, r) for db, r in rows if is_candidate(r)),
+        ((db, r) for db, r in rows if is_candidate(r) and (db, r.get("id")) not in covered),
         key=lambda x: (
             _int_or_none(x[1].get("priority")) is None,
             _int_or_none(x[1].get("priority")) or 0,
@@ -1844,6 +1851,10 @@ class _Skip(Exception):
     """A key that is not applied and not a failure."""
 
 
+class _Done(Exception):
+    """A key whose effect already holds (its candidates are closed): recorded as applied."""
+
+
 class _Failed(RuntimeError):
     """A write that `bd` refused without raising."""
 
@@ -2100,6 +2111,41 @@ def _apply_triage(s: dict, n: int, t: dict, e: dict, tid: str) -> None:
         _set_priority(db, bid, 1)
 
 
+def _all_closed(where: dict[str, str], ids: object) -> bool:
+    """True when every id is known and closed in Beads (read live, never from the ranking)."""
+    if not isinstance(ids, list) or not ids:
+        return False
+    dbs = list(all_dbs())
+    for x in dict.fromkeys(ids):
+        db = where.get(x)
+        if not id_ok(x) or db not in dbs:
+            return False
+        try:
+            i = issue(db, x)
+        except _ERRORS:
+            return False
+        if not isinstance(i, dict) or i.get("status") != "closed" or i.get("id", x) != x:
+            return False
+    return True
+
+
+def settle_closed(s: dict) -> list[str]:
+    """Record every unapplied housekeeping close whose candidates are all closed as applied."""
+    e = entry(s)
+    settled = [
+        f"hk:{i}"
+        for i, p in enumerate(e["housekeeping"])
+        if p["type"] == "close"
+        and f"hk:{i}" not in e["applied"]
+        and _all_closed(e["where"], p["ids"])
+    ]
+    if settled:
+        if not isinstance(s.get("candidates"), dict):
+            s["candidates"] = {}
+        s["candidates"]["applied"] = list(e["applied"]) + settled
+    return settled
+
+
 def _apply_hk(i: int, p: dict, where: dict[str, str], tid: str) -> None:
     typ = p["type"]
     if typ == "link":
@@ -2113,6 +2159,8 @@ def _apply_hk(i: int, p: dict, where: dict[str, str], tid: str) -> None:
     elif typ == "close":
         target = p["target"] if isinstance(p["target"], str) else ""
         prefix = f"Covered by {one_line(clean(target), 100)} (candidate ranking {tid}): "
+        if _all_closed(where, p["ids"]):
+            raise _Done
         for cid, (db, _) in _live(where, list(dict.fromkeys(p["ids"]))).items():
             bd_close(db, cid, _reason_of(prefix, p["reason"]))
     elif typ == "merge":
@@ -2174,6 +2222,15 @@ def apply(s: dict, keys: list[str], *, stale: bool, path: str) -> list[tuple[str
                 if not 0 <= n < len(e["housekeeping"]):
                     raise _Skip("no such action")
                 _apply_hk(n, e["housekeeping"][n], e["where"], tid)
+        except _Done:
+            done.append(key)
+            if not isinstance(s.get("candidates"), dict):
+                s["candidates"] = {}
+            s["candidates"]["applied"] = list(done)
+            save_state(s)
+            log(f"candidates: {_lg(key)} already done ({path}, ranking {tid})")
+            out.append((key, "already done"))
+            continue
         except _Skip as x:
             log(f"candidates: {_lg(key)} skipped: {x}")
             out.append((key, "skipped"))
