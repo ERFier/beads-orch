@@ -4057,6 +4057,8 @@ register_feature(
             "repos.*.gate_rules",
             "repos.*.reuse_gate_results",
             "general.gate_shell",
+            "general.gate_hang_idle_s",
+            "general.gate_hang_factor",
         ),
         commands=("gate",),
     ),
