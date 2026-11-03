@@ -88,6 +88,9 @@ BUILTIN_FEATURE_MODULES: tuple[str, ...] = (
     "beads_orch.loop",
     "beads_orch.decisions",
     "beads_orch.state",
+    "beads_orch.journal",
+    "beads_orch.graph",
+    "beads_orch.doctor",
 )
 EVENTS = {
     "merged",
