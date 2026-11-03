@@ -1482,13 +1482,15 @@ def restart_failed(s, db: str, ex: BaseException) -> None:
 
 def check_steps(cfg: Config) -> None:
     """Raise ConfigError for the first step that no built-in or plugin step kind resolves."""
-    for db, table in cfg.pipelines.items():
-        for step in table["steps"]:
-            if _kind_key(step) is None:
-                raise ConfigError(
-                    f"[repos.{db}.pipeline] steps: unknown step {step!r} "
-                    "(no built-in or plugin step kind)"
-                )
+    tables = [("pipeline", cfg.pipelines), ("release", getattr(cfg, "releases", {}))]
+    for name, group in tables:
+        for db, table in group.items():
+            for step in table["steps"]:
+                if _kind_key(step) is None:
+                    raise ConfigError(
+                        f"[repos.{db}.{name}] steps: unknown step {step!r} "
+                        "(no built-in or plugin step kind)"
+                    )
 
 
 if check_steps not in config.POST_LOAD_CHECKS:
@@ -2804,6 +2806,14 @@ def _restart_self(ctx: StepContext) -> Outcome:
 hooks.step_kind("restart-self", builtin=True)(_restart_self)
 
 
+def _trigger_release(ctx: StepContext) -> Outcome:
+    """`trigger-release`: placeholder until the trigger-release ticket replaces it (ADR-0103)."""
+    return Outcome("done", "release requested")
+
+
+hooks.step_kind("trigger-release", builtin=True)(_trigger_release)
+
+
 def _pipeline_steps(cfg: Config) -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     pipelines = cfg.pipelines if isinstance(cfg.pipelines, dict) else {}
@@ -2832,7 +2842,14 @@ def _follow_up_applies(cfg: Config) -> bool:
 
 
 def _follow_up_configured(cfg: Config) -> bool:
-    return all("follow-up" in steps for steps in _pipeline_steps(cfg).values())
+    releases = getattr(cfg, "releases", {})
+
+    def has_follow_up(db: str, steps: list[str]) -> bool:
+        table = releases.get(db)
+        rsteps = table.get("steps", []) if isinstance(table, dict) else []
+        return "follow-up" in steps or "follow-up" in rsteps
+
+    return all(has_follow_up(db, steps) for db, steps in _pipeline_steps(cfg).items())
 
 
 hooks.register_feature(
@@ -2843,6 +2860,37 @@ hooks.register_feature(
         docs="docs/extending.md, Change pipeline (`[repos.<db>.pipeline]`)",
         summary="a repo runs its changes through a configured pipeline of steps",
         check=_pipeline_check,
+    )
+)
+
+
+def _release_check(cfg: Config) -> list[str]:
+    releases = getattr(cfg, "releases", {})
+    return [
+        config.deprecated_release_text(db)
+        for db, steps in _pipeline_steps(cfg).items()
+        if "release" in steps and db not in releases
+    ]
+
+
+def _release_applies(cfg: Config) -> bool:
+    if getattr(cfg, "releases", {}):
+        return True
+    return any(
+        "release" in steps or "trigger-release" in steps for steps in _pipeline_steps(cfg).values()
+    )
+
+
+hooks.register_feature(
+    hooks.Feature(
+        "release-pipeline",
+        "0.49.0",
+        ("repos.*.release",),
+        docs="docs/extending.md, Release pipeline (`[repos.<db>.release]`)",
+        summary="a repo runs its releases through a separate configured release pipeline",
+        applies=_release_applies,
+        configured=_release_applies,
+        check=_release_check,
     )
 )
 hooks.register_feature(

@@ -103,7 +103,14 @@ def _run(ws, *args, env=None):
         encoding="utf-8",
         env=None if env is None else os.environ | env,
     )
-    return r.returncode, r.stdout, r.stderr
+    # The shared STEPS fixture deliberately uses the deprecated in-pipeline `release`
+    # (ADR-0103 Decision 7); drop the one-line deprecation notice from stderr.
+    err = "".join(
+        line
+        for line in r.stderr.splitlines(keepends=True)
+        if "release steps in the change pipeline are deprecated" not in line
+    )
+    return r.returncode, r.stdout, err
 
 
 def _requests(ws):
@@ -205,6 +212,21 @@ def test_state_text_is_masked_and_json_parses(workspace):
     assert code == 0 and "\x1b" not in out and "‮" not in out and "bad" in out
     code, out, _ = _run(ws, "pipeline", "--json")
     assert code == 0 and json.loads(out)["repos"][0]["db"] == REPO
+
+
+def test_req519_cli_warns_once_on_stderr(workspace):
+    ws = _setup(workspace)
+    _put(ws, pipeline=_entry(), candidates=RANKING)
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "pipeline", "--json"],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    assert r.returncode == 0
+    assert r.stderr.count("release steps in the change pipeline are deprecated") == 1
+    assert json.loads(r.stdout)["repos"][0]["db"] == REPO
 
 
 def test_display_writes_nothing(workspace):
