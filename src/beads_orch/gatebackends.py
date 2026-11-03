@@ -477,7 +477,7 @@ def _run_once(
     if local:
         t0, m0 = gitops._take_started((t0, m0))  # the wait for admission is not run time
     end, seconds = journal.now(), time.monotonic() - m0
-    peak_rss_mb, cpu_s, _phases = gitops._take_readings() if local else (None, None, None)
+    peak_rss_mb, cpu_s, phases = gitops._take_readings() if local else (None, None, None)
     workers, nice, cpus = gitops._take_profile() if local else (None, 0, None)
     outcome = _outcome(result.status)
     try:
@@ -498,6 +498,7 @@ def _run_once(
                 shown_name,
                 [_step_line(s) for s in result.steps],
                 fallback_of,
+                phases,
             )
         )
     except Exception as e:  # noqa: BLE001 - a report must not change the gate result

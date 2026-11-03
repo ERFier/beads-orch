@@ -1226,6 +1226,7 @@ class GateRun(NamedTuple):
     backend: str | None = None  # set for every run of a stage that is not ["shell"] (ADR-0079)
     steps: list[dict] | None = None  # the bounded steps of that run
     fallback_of: str | None = None  # the remote backend a `local` fallback stands for
+    phases: list[dict] | None = None  # the phases the gate reported (ADR-0108), if any
 
 
 def gate_request(
@@ -1353,7 +1354,7 @@ def _execute_gate(
             info["output"] = out[-2500:]
         t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
         end, seconds = journal.now(), time.monotonic() - m0
-        peak_rss_mb, cpu_s, _phases = _take_readings()
+        peak_rss_mb, cpu_s, phases = _take_readings()
         gate_workers, nice, cpus = _take_profile()
         kind = None
         if rc is None:
@@ -1379,6 +1380,7 @@ def _execute_gate(
                         gate_workers,
                         nice,
                         cpus,
+                        phases=phases,
                     )
                 )
             except Exception as e:  # noqa: BLE001 - a report must not change the gate result
@@ -1684,6 +1686,7 @@ def _journal_run(
         backend=run.backend,
         steps=run.steps if run.backend is not None else None,
         fallback_of=run.fallback_of,
+        phases=run.phases,
     )
 
 
