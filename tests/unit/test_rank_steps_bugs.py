@@ -91,8 +91,9 @@ def test_req545_folded_candidate_in_no_batch_is_logged():
     assert msgs == ["dropped fold of bug x-7 into x-3: x-3 is in no batch"]
 
 
-def test_req545_fold_needs_role_indexed_candidate_and_at_most_ten():
-    many = [{"id": f"x-2{i}", "db": "x", "role": "w"} for i in range(12)]
+@pytest.mark.parametrize("count", [11, 12])
+def test_req545_fold_needs_role_indexed_candidate_and_at_most_ten(count):
+    many = [{"id": f"x-2{i}", "db": "x", "role": "w"} for i in range(count)]
     inp = RankInput({"candidates": CANDS, "bugs": BUGS + many})
     res = {"status": "done", "fold": [fold("x-8"), fold("x-7", "x-99"), "x"]}
     res["fold"] += [fold(b["id"]) for b in many]
@@ -101,7 +102,7 @@ def test_req545_fold_needs_role_indexed_candidate_and_at_most_ten():
     assert msgs[0] == "dropped fold #1: x-8 is not a bug row with a role"
     assert msgs[1] == "dropped fold #2: x-99 is not an indexed candidate"
     assert msgs[2] == "dropped fold #3: not an object"
-    assert sum("more than 10 bugs" in m for m in msgs) == 2
+    assert sum("more than 10 bugs" in m for m in msgs) == count - 10
 
 
 def test_combine_orders_folded_bugs_by_candidate_then_fold():
