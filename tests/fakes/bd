@@ -94,13 +94,17 @@ if c == "create":
         store_metadata(d["i"][i], meta)
     save(); out(d["i"][i])
 elif c == "show":
-    if a[1] not in d["i"]: sys.exit(1)
-    issue = dict(d["i"][a[1]])
-    issue["dependencies"] = dependencies(issue)
-    issue["dependents"] = [dependency(other["id"], dep["dependency_type"])
-                           for other in d["i"].values() if other["id"] != a[1]
-                           for dep in dependencies(other) if dep["id"] == a[1]]
-    out([issue])
+    ids = [x for x in a[1:] if not x.startswith("--")]
+    if not ids or any(x not in d["i"] for x in ids): sys.exit(1)
+    shown = []
+    for sid in ids:
+        issue = dict(d["i"][sid])
+        issue["dependencies"] = dependencies(issue)
+        issue["dependents"] = [dependency(other["id"], dep["dependency_type"])
+                               for other in d["i"].values() if other["id"] != sid
+                               for dep in dependencies(other) if dep["id"] == sid]
+        shown.append(issue)
+    out(shown)
 elif c == "comments" and a[1:2] == ["add"]:
     if a[2] not in d["i"]: sys.exit(1)
     comment = {"text": a[3]}
