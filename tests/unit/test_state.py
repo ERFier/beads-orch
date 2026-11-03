@@ -1370,39 +1370,41 @@ def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkey
     assert keys == ["orch-key: change:r1:b-1", "orch-key: propose:r1:0:b-1"]
 
 
-def test_every_orch_created_ticket_goes_through_a_key():
+def _unkeyed_creations(source: str, fname: str) -> list[str]:
+    """Direct `bd_create` calls (except `cli.py:cmd_plan`) and `create_child` without key=."""
     import ast
-    from pathlib import Path
 
-    src = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
-    unkeyed: list[str] = []
+    found: list[str] = []
 
-    def scan(node, fn, fname, keyed_callbacks):
+    def scan(node, fn):
         for child in ast.iter_child_nodes(node):
             cur = child.name if isinstance(child, ast.FunctionDef) else fn
             if isinstance(child, ast.Call):
                 f = child.func
                 name = f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
                 # `orch plan` files the ticket a person asked for
-                ok = (fname, fn) == ("cli.py", "cmd_plan") or fn in keyed_callbacks
-                if name == "bd_create" and not ok:
-                    unkeyed.append(f"{fname}:{child.lineno} bd_create in {fn}")
+                if name == "bd_create" and (fname, fn) != ("cli.py", "cmd_plan"):
+                    found.append(f"{fname}:{child.lineno} bd_create in {fn}")
                 if name == "create_child" and not any(k.arg == "key" for k in child.keywords):
-                    unkeyed.append(f"{fname}:{child.lineno} create_child without key")
-            scan(child, cur, fname, keyed_callbacks)
+                    found.append(f"{fname}:{child.lineno} create_child without key")
+            scan(child, cur)
 
+    scan(ast.parse(source), None)
+    return found
+
+
+def test_every_orch_created_ticket_goes_through_a_key():
+    from pathlib import Path
+
+    src = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
+    unkeyed: list[str] = []
     for path in sorted(src.glob("*.py")):
-        if path.name == "beads.py":
-            continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        # names passed as `create=<name>` to ensure_ticket: ensure_ticket adds the key itself
-        keyed = {
-            k.value.id
-            for c in ast.walk(tree)
-            if isinstance(c, ast.Call)
-            and getattr(c.func, "id", getattr(c.func, "attr", None)) == "ensure_ticket"
-            for k in c.keywords
-            if k.arg == "create" and isinstance(k.value, ast.Name)
-        }
-        scan(tree, None, path.name, keyed)
+        if path.name != "beads.py":
+            unkeyed += _unkeyed_creations(path.read_text(encoding="utf-8"), path.name)
     assert unkeyed == []
+
+    # a callback handed to ensure_ticket is no exception: its direct bd_create is rejected
+    bad = (
+        "def create(*a):\n    return bd_create(*a)\nensure_ticket(db, k, t, d, [], create=create)\n"
+    )
+    assert _unkeyed_creations(bad, "x.py") == ["x.py:2 bd_create in create"]
