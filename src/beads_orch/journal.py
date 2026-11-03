@@ -1036,6 +1036,88 @@ def scope_rows(lines: list[dict]) -> list[dict]:
     ]
 
 
+UNMARKED = "(unmarked)"
+
+
+def _gate_phase_times(ln: dict) -> list[tuple[str, float]] | None:
+    """(name, duration) of each valid phase of a gate line, plus `(unmarked)` when the gate's
+    own duration is known; None for a line without `phases` (ADR-0108)."""
+    if ln.get("type") != "gate":
+        return None
+    raw = ln.get("phases")
+    if not isinstance(raw, list) or not raw:
+        return None
+    out: list[tuple[str, float]] = []
+    for p in raw:
+        name = p.get("name") if isinstance(p, dict) else None
+        dur = p.get("duration_s") if isinstance(p, dict) else None
+        if isinstance(name, str) and name and _fin(dur):
+            out.append((name, float(dur)))  # type: ignore[arg-type]
+    if not out:
+        return None
+    total = ln.get("duration_s")
+    if _fin(total):
+        out.append((UNMARKED, max(0.0, float(total) - sum(d for _, d in out))))  # type: ignore[arg-type]
+    return out
+
+
+def phase_rows(lines: list[dict]) -> list[dict]:
+    """One row per repo, stage, scope and phase name over the gate lines with `phases`:
+    `gates`, `median_s` and `total_s`; `(unmarked)` is the gate time outside the phases, never
+    below 0. Rows are sorted by total, largest first (REQ-536)."""
+    acc: dict[tuple[str, str, str, str], list[float]] = {}
+    for ln in lines:
+        times = _gate_phase_times(ln)
+        if times is None:
+            continue
+        repo, stage = ln.get("repo"), ln.get("stage")
+        key = (
+            repo if isinstance(repo, str) else "-",
+            stage if isinstance(stage, str) else "-",
+            gate_scope(ln) or "-",
+        )
+        for name, dur in times:
+            acc.setdefault((*key, name), []).append(dur)
+    rows: list[dict[str, Any]] = []
+    for (repo, stage, scope, name), durs in acc.items():
+        total = _finite_or_none(sum(durs))
+        median = _finite_or_none(_median(durs))
+        rows.append(
+            {
+                "repo": repo,
+                "stage": stage,
+                "scope": scope,
+                "phase": name,
+                "gates": len(durs),
+                "median_s": None if median is None else round(median, 1),
+                "total_s": None if total is None else round(total, 1),
+            }
+        )
+    rows.sort(
+        key=lambda r: (-float(r["total_s"] or 0), r["repo"], r["stage"], r["scope"], r["phase"])
+    )
+    return rows
+
+
+def debt_phases(window_lines: list[dict]) -> dict[str, dict] | None:
+    """Per phase name of the debt window: the number of gates with it and their median
+    duration, plus `(unmarked)`; None when no window line carries `phases` (REQ-537)."""
+    acc: dict[str, list[float]] = {}
+    for ln in window_lines:
+        for name, dur in _gate_phase_times(ln) or []:
+            acc.setdefault(name, []).append(dur)
+    if not acc:
+        return None
+    out = {}
+    for name in sorted(acc, key=lambda n: (n == UNMARKED, n)):
+        median = _finite_or_none(_median(acc[name]))
+        out[name] = {
+            "gates": len(acc[name]),
+            "median_s": None if median is None else round(median, 1),
+        }
+    return out
+
+
 def host_filter(lines: list[dict], host: str) -> list[dict]:
     """The lines whose valid `host` is `host`; `unknown` keeps those without a valid host."""
     if host == UNKNOWN_HOST:
