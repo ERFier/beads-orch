@@ -601,14 +601,9 @@ def dispatch_order(
                 s or {},
                 _open(db),
                 (s or {}).get("expedited") or [],
-                partial(_free_places, wip, len(cands)),
+                lambda: 0 if wip() else len(cands),  # noqa: B023 (called inside order)
             )
             yield from ((db, c) for c in ordered)
-
-
-def _free_places(wip: Callable[[], bool], rows: int) -> int:
-    """Stand-in for the WIP count: no free place while `wip()` holds, else all `rows`."""
-    return 0 if wip() else rows
 
 
 def next_ticket(
