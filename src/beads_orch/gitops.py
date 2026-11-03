@@ -17,7 +17,7 @@ import time
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
@@ -77,7 +77,7 @@ from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .state import OID_RE, IdNumber, q_all, save_state, tstate
-from .util import bug_batch_of, git, log, make_run_temp, remove_run_temp, run_temp, sh
+from .util import bug_batch_of, git, log, make_run_temp, remove_run_temp, run_temp, sh, utc_z
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
 
@@ -2791,7 +2791,7 @@ def _record_summary(db: str, tid: str, s: dict) -> tuple[str, str | None]:
         "text": None,
         "reason": reason,
         "tool": None,
-        "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "at": utc_z(),
     }
     return status, reason
 

@@ -16,6 +16,7 @@ import unicodedata
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import NamedTuple
 
@@ -34,6 +35,22 @@ SCRUBBED_VARS = (
     "CONTAINER_CONNECTION",
     "CONTAINER_SSHKEY",
 )
+
+
+def parse_time(v: object) -> datetime | None:
+    """A stored UTC timestamp ('...Z' or '...+00:00') as an aware datetime; None if not one."""
+    if not isinstance(v, str):
+        return None
+    try:
+        t = datetime.fromisoformat(v.strip())
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def utc_z(t: datetime | None = None) -> str:
+    """`YYYY-MM-DDTHH:MM:SSZ` of t (default now) in UTC."""
+    return (t or datetime.now(UTC)).astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 _log_lock = threading.Lock()
