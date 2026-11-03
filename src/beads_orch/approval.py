@@ -12,14 +12,13 @@ import re
 import subprocess
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
-from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Literal
 
 from .beads import all_issues, bd, labels
 from .config import APPROVAL_DEFAULTS, GATE_STAGES, C, Config, base_of, key, repo_path
 from .state import tstate
-from .util import git
+from .util import git, utc_z
 
 Mode = bool | Literal["policy"]
 
@@ -605,7 +604,7 @@ def _to_entry(d: Decision, fp: dict) -> dict:
         "rules": list(d.rules),
         "contributions": [[n, p] for n, p in d.contributions],
         "fingerprint": fp,
-        "decided_at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "decided_at": utc_z(),
         "error": d.error,
     }
 

@@ -105,7 +105,7 @@ from .state import (
     valid_approval,
 )
 from .strategies import provider_of
-from .util import abort_registered, clear_abort, log, sweep_run_temps
+from .util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
 
 # Windows: lock a byte far beyond the JSON content so the payload at offset 0 is readable.
 _LOCK_OFFSET = 1 << 20
@@ -680,7 +680,7 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
             sm.update(
                 status="skipped",
                 reason="no longer waiting",
-                at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                at=utc_z(),
             )
             log(f"{tid}: summary skipped: no longer waiting")
         save_state(s)
