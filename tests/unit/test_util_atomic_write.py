@@ -65,9 +65,10 @@ SYMLINKS = pytest.mark.skipif(os.name == "nt", reason="symlinks")
 
 @SYMLINKS
 @pytest.mark.parametrize(
-    "temp_name", ["state.json.tmp", f"state.json.{os.getpid()}.tmp", f"instance.{os.getpid()}.tmp"]
+    "temp_name", ["state.json.tmp", "state.json.{pid}.tmp", "instance.{pid}.tmp"]
 )
 def test_atomic_write_ignores_symlink_at_old_fixed_temp_names(tmp_path, temp_name):
+    temp_name = temp_name.format(pid=os.getpid())
     outside = tmp_path / "outside"
     outside.write_text("secret")
     d = tmp_path / "d"
@@ -82,8 +83,9 @@ def test_atomic_write_ignores_symlink_at_old_fixed_temp_names(tmp_path, temp_nam
     assert os.readlink(d / temp_name) == str(outside)
 
 
-@pytest.mark.parametrize("temp_name", ["state.json.tmp", f"state.json.{os.getpid()}.tmp"])
+@pytest.mark.parametrize("temp_name", ["state.json.tmp", "state.json.{pid}.tmp"])
 def test_atomic_write_does_not_overwrite_file_at_old_fixed_temp_names(tmp_path, temp_name):
+    temp_name = temp_name.format(pid=os.getpid())
     (tmp_path / temp_name).write_text("planted")
     util.atomic_write(tmp_path / "state.json", "new")
     assert (tmp_path / temp_name).read_text() == "planted"
