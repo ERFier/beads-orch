@@ -164,6 +164,15 @@ def test_req437_dependencies_in_one_show_call_per_repo(ws, capsys):
     assert sorted(shows) == [("app", ("app-1", "app-2")), ("b", ("b-1",))]
 
 
+def test_req437_one_show_call_for_more_than_100_ids(ws, capsys):
+    ids = [f"app-{n}" for n in range(3, 253)]
+    ws.rows["app"] += [row(i) for i in ids]
+    rc, _, _ = graph(capsys, ws)
+    assert rc == 0
+    shows = [args[1:] for db, args in ws.calls if db == "app" and args[0] == "show"]
+    assert shows == [("app-1", "app-2", *ids)]
+
+
 HOSTILE = 'x"];y[z' + "\n" + "<y>"
 
 
