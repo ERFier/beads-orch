@@ -22,6 +22,7 @@ def main() -> int:
                 "status": outcome,
                 "steps": options.get("steps", []),
                 "failed_tests": options.get("failed_tests", []),
+                "output": options.get("output", ""),
             }
         )
     )

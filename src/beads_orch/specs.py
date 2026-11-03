@@ -28,6 +28,7 @@ from .beads import (
     change_value_ok,
     create_child,
     dep_add,
+    ensure_ticket,
     is_epic,
     issue,
     label_add,
@@ -45,7 +46,7 @@ from .config import (
     repo_path,
     root_of,
 )
-from .state import tstate
+from .state import flagged, tstate, write_release_trigger
 from .util import bug_batch_of, git, log
 
 SPEC_LINE = re.compile(r"^Spec:\s*(?:(?P<repo>[\w.-]+):)?(?P<path>[^\s:]+)\s*$", re.MULTILINE)
@@ -487,9 +488,11 @@ def _closed(repo, tid):
     return issue(repo, tid).get("status") == "closed"
 
 
-def _finish(repo, k, rec, why):
+def _finish(s, repo, k, rec, why):
     epic = rec.get("epic")
     if epic and not _closed(repo, epic):
+        if flagged(issue(repo, epic)):
+            write_release_trigger(s, repo, str(epic), None)
         bd_close(repo, epic, why)
     rec["done"] = True
     log(f"{k}: {why}")
@@ -498,13 +501,13 @@ def _finish(repo, k, rec, why):
 def _change_merge(s, repo, k, rec, why):
     """Finish a folder; with an integration branch the epic first goes through the change merge."""
     if not rec.get("integration_branch"):
-        _finish(repo, k, rec, why)
+        _finish(s, repo, k, rec, why)
         return
     state = rec.get("change_merge")
     if state == "pending":
         return  # waits for approval or a human
     if state == "merged":
-        _finish(repo, k, rec, f"Change merged into {base_of(repo)}")
+        _finish(s, repo, k, rec, f"Change merged into {base_of(repo)}")
         return
     epic = rec["epic"]
     rec["change_merge"] = "pending"
@@ -583,8 +586,9 @@ def sync_specs(s):
                 _change_merge(s, repo, k, rec, "Change archived; living specs updated")
             continue
         role = "system-spec-archive" if level_of(repo) == "system" else "spec-archive"
-        aid = bd_create(
+        aid = ensure_ticket(
             repo,
+            f"archive:{k}:{rec.get('epic') or ''}",
             f"Archive OpenSpec change {PurePosixPath(path).name}",
             "All tickets of this change are merged. Archive it with the OpenSpec CLI, "
             f"so its delta specs become part of the living specs.\n\nSpec: {path}",
@@ -596,6 +600,8 @@ def sync_specs(s):
             3,
             rec.get("epic"),
             "chore",
+            create=bd_create,
+            closed_ok=False,
             inherit_labels=False,
         )
         rec["archive_ticket"] = aid
@@ -677,23 +683,31 @@ def _change_ticket(db: str, ref: Ref, given: str | None) -> str:
     ):
         return given
     name = PurePosixPath(ref.path).name
-    for i in all_issues(db):  # an unrecorded epic left by a crash before the state write
-        if (
-            i.get("title") == f"Change {name}"
-            and (i.get("issue_type") or i.get("type")) == "epic"
-            and i.get("status") != "closed"
-            and (not change_value_ok(name) or f"change:{name}" in (i.get("labels") or []))
-        ):
-            log(f"{ref.key}: adopting existing change ticket {i['id']}")
-            return str(i["id"])
-    return bd_create(
+
+    def legacy() -> str | None:  # an unrecorded epic left by a crash before the state write
+        for i in all_issues(db):
+            if (
+                i.get("title") == f"Change {name}"
+                and (i.get("issue_type") or i.get("type")) == "epic"
+                and i.get("status") != "closed"
+                and (not change_value_ok(name) or f"change:{name}" in (i.get("labels") or []))
+            ):
+                log(f"{ref.key}: adopting existing change ticket {i['id']}")
+                return str(i["id"])
+        return None
+
+    return ensure_ticket(
         db,
+        f"change-ticket:{ref.key}",
         f"Change {name}",
         f"The change ticket of the spec folder {name}: every ticket planned for it lives below.",
         [f"change:{name}"] if change_value_ok(name) else [],
         2,
         None,
         "epic",
+        create=bd_create,
+        closed_ok=False,
+        legacy=legacy,
     )
 
 
@@ -751,8 +765,20 @@ def plan_change(
     if tid:
         log(f"{ref.key}: adopting existing planning ticket {tid}")
     elif entry.get("change_ticket"):
-        tid, _ = create_child(db, ptitle, body, lbls, 1, under, "task", None)
+        tid, _ = create_child(
+            db, ptitle, body, lbls, 1, under, "task", None, key=f"plan:{ref.key}:{verb}"
+        )
     else:
-        tid = bd_create(db, ptitle, body, lbls, 1, parent)
+        tid = ensure_ticket(
+            db,
+            f"plan:{ref.key}:{verb}",
+            ptitle,
+            body,
+            lbls,
+            1,
+            parent,
+            create=bd_create,
+            closed_ok=False,
+        )
     entry["open_plan"] = tid
     return tid

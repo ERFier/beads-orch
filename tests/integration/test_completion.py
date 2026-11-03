@@ -470,7 +470,8 @@ def test_req125_d_preplanted_tmp_symlink_is_not_followed(cws, monkeypatch):
     monkeypatch.chdir(cws.sys)
     assert list(cli._complete_approve(parsed_args=None)) == ids
     assert target.read_text() == "keep"
-    assert not cache_file(cws).exists()
+    # the temp name is random now (mkstemp), so the preplanted name is never used
+    assert cache_file(cws).is_file() and not cache_file(cws).is_symlink()
 
 
 def test_req125_d_oversized_cache_is_ignored(cws):
@@ -701,6 +702,97 @@ def test_req374_candidates_and_decision_records(cws):
     (cws.data / "state.json").write_text(json.dumps({"decisions": {TOOLKIT: {reg: entry}}}))
     assert tab(cws, "orch candidates pin ") == [cand]
     assert tab(cws, f"orch decisions accept --repo {TOOLKIT} ") == [dec]
+
+
+def put_ranking(ws, names=("alpha", "beta"), shown=True):
+    """A stored ranking with one batch per name, each holding one open candidate. Unless `shown`
+    is False, the table was displayed in the order of `names`, so `accept` numbers it so."""
+    rows = [
+        {
+            "name": name,
+            "candidates": [make(ws, TOOLKIT, f"cand {name}", "openspec-candidate")],
+            "size": "S",
+            "blocked_by": [],
+            "reason": f"because {name}",
+        }
+        for name in names
+    ]
+    ticket = make(ws, TOOLKIT, "rank", "role:rank")
+    ranking = {
+        "v": 1,
+        "at": "2026-11-03T10:00:00Z",
+        "db": TOOLKIT,
+        "ticket": ticket,
+        "batches": rows,
+        "housekeeping": [],
+        "where": {c: TOOLKIT for b in rows for c in b["candidates"]},
+    }
+    if shown:
+        keys = [f"batch:{name}" for name in names]
+        ranking["shown"] = {"ticket": ticket, "at": ranking["at"], "keys": keys}
+    (ws.data / "state.json").write_text(json.dumps({"candidates": ranking}))
+
+
+RANK_ROLE = '\n[roles.rank]\nlevel = "system"\nkind = "rank"\ntool = "fake"\nprompt = "ranker.md"\n'
+
+
+def set_autonomy(ws, autonomy):
+    """Enable the [candidates] table with a rank role, as `accept` needs (ADR-0025)."""
+    toml = ws.sys / "orch.toml"
+    toml.write_text(toml.read_text() + RANK_ROLE + f"\n[candidates]\nautonomy = {autonomy}\n")
+
+
+def test_accept_offers_row_numbers_and_all_with_descriptions(cws):
+    put_ranking(cws)
+    set_autonomy(cws, 1)
+    before = (cws.data / "state.json").read_bytes()
+    assert tab(cws, "orch candidates accept ") == ["1", "2", "all"]
+    zsh = {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
+    assert tab(cws, "orch candidates accept ", shell="zsh", env_extra=zsh) == [  # noqa: S604
+        "1:batch alpha",
+        "2:batch beta",
+        "all:every row shown",
+    ]
+    assert tab(cws, "orch candidates accept 1 ") == ["2"]  # typed numbers are not offered again
+    assert tab(cws, "orch candidates accept 01 ") == ["2"]  # 01 is row 1 to accept
+    assert tab(cws, "orch candidates accept all ") == []  # all takes no other word
+    assert (cws.data / "state.json").read_bytes() == before  # no state written
+
+
+def test_accept_offers_the_shown_table_order_not_the_live_one(cws):
+    put_ranking(cws, names=("beta", "alpha"))  # the table shown ranks beta first
+    set_autonomy(cws, 1)
+    rows = json.loads((cws.data / "state.json").read_text())
+    rows["candidates"]["batches"].reverse()  # the live ranking now lists alpha first
+    (cws.data / "state.json").write_text(json.dumps(rows))
+    zsh = {"_ARGCOMPLETE_SUPPRESS_SPACE": "1"}
+    assert tab(cws, "orch candidates accept ", shell="zsh", env_extra=zsh) == [  # noqa: S604
+        "1:batch beta",
+        "2:batch alpha",
+        "all:every row shown",
+    ]
+
+
+def test_accept_offers_all_for_a_shown_empty_ranking(cws):
+    put_ranking(cws, names=())
+    set_autonomy(cws, 1)
+    assert tab(cws, "orch candidates accept ") == ["all"]
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["no ranking", "autonomy 0", "table never shown", "table from an older ranking"],
+)
+def test_accept_offers_nothing_without_a_shown_ranking_or_at_autonomy_0(cws, case):
+    put_ranking(cws, shown=case != "table never shown")
+    set_autonomy(cws, 0 if case == "autonomy 0" else 1)
+    if case == "no ranking":
+        (cws.data / "state.json").write_text(json.dumps({"candidates": {"v": 1}}))
+    if case == "table from an older ranking":
+        state = json.loads((cws.data / "state.json").read_text())
+        state["candidates"]["shown"]["at"] = "2026-11-02T10:00:00Z"
+        (cws.data / "state.json").write_text(json.dumps(state))
+    assert tab(cws, "orch candidates accept ") == []
 
 
 def seeded(ws):

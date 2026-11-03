@@ -270,6 +270,7 @@ def _holds(db: str, tid: str) -> bool:
 
 
 GATE_KEY = "test"
+RELEASE_AFTER_KEY = "release_after_merge"
 METADATA_FLAGS = (
     ("create", "--metadata"),
     ("update", "--set-metadata"),
@@ -484,8 +485,23 @@ def flaky_note(db: str, tid: str, cmd: str, tail: str, tests: Sequence[str] = ()
     With `tests` the entry starts with their ids on a line of their own (display only).
     """
     title = f"Flaky tests in the {db} gate"
-    ids = sorted(x["id"] for x in find_backlog(db, title))
-    nid = ids[0] if ids else bd_create(db, title, FLAKY_DESC, ["backlog"], 3, itype="bug")
+
+    def earlier() -> str | None:  # a ticket filed before it carried an orch-key
+        ids = sorted(x["id"] for x in find_backlog(db, title))
+        return ids[0] if ids else None
+
+    nid = ensure_ticket(
+        db,
+        f"flaky:{db}",
+        title,
+        FLAKY_DESC,
+        ["backlog"],
+        3,
+        None,
+        "bug",
+        closed_ok=False,
+        legacy=earlier,
+    )
     text = f"{date.today().isoformat()} {tid} {cmd}\n```\n{tail[-2000:]}\n```"
     if tests:
         text = ", ".join(tests) + "\n" + text

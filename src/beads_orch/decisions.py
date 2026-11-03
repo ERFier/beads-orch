@@ -55,6 +55,7 @@ def create(
     adr: str | None,
     areas: list[str],
     change: str | None,
+    key: str | None = None,
 ) -> tuple[str, str]:
     """Create one closed-later decision record; return its id and the digest of its stored text."""
     text = " ".join(clean(text).split())
@@ -65,7 +66,17 @@ def create(
     if change is not None and change_value_ok(change):
         labels.append(f"change:{change}")
     desc = f"{text}\n\nSource: {source}"
-    rid = beads.bd_create(db, title, desc, labels, 4, None, "decision")
+    rid = beads.ensure_ticket(
+        db,
+        key or f"decision:{beads.key_part(source + chr(0) + text)}",
+        title,
+        desc,
+        labels,
+        4,
+        None,
+        "decision",
+        create=beads.bd_create,
+    )
     row = beads.issue(db, rid)
     return rid, digest(row.get("title") or "", row.get("description") or "")
 
@@ -333,7 +344,13 @@ def ensure_record(db: str, tid: str, st: dict, change: str | None) -> None:
         return
     source = f"ticket {tid}" + (f", ADR {d['adr']}" if d.get("adr") else "")
     rid, sha = create(
-        db, d["text"], source=source, adr=d.get("adr"), areas=d.get("areas") or [], change=change
+        db,
+        d["text"],
+        source=source,
+        adr=d.get("adr"),
+        areas=d.get("areas") or [],
+        change=change,
+        key=f"decision:{db}:{tid}",
     )
     if not _id_ok(rid) or not _SHA_RE.fullmatch(sha):
         raise ValueError("decision record id or digest is invalid")
@@ -531,6 +548,7 @@ def import_entries(
                 adr=e.adr,
                 areas=[],
                 change=None,
+                key=f"decision-import:{db}:{e.key}",
             )
             register(
                 s,

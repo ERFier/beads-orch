@@ -14,14 +14,15 @@ import subprocess
 import tempfile
 import threading
 import time
+import xml.etree.ElementTree as ET
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple
 
-from . import approval, decisions, flow, hooks, journal, pool
+from . import approval, confkeys, decisions, flow, hooks, journal, pool
 from .beads import (
     all_issues,
     bd_close,
@@ -76,8 +77,8 @@ from .gatebackends import (
 from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
-from .state import OID_RE, IdNumber, q_all, save_state, tstate
-from .util import bug_batch_of, git, log, make_run_temp, remove_run_temp, run_temp, sh
+from .state import OID_RE, IdNumber, flagged, q_all, save_state, tstate, write_release_trigger
+from .util import bug_batch_of, git, log, make_run_temp, remove_run_temp, run_temp, sh, utc_z
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
 
@@ -1124,11 +1125,70 @@ def _stage_backends(db: str, stage: str) -> list[str]:
     return getter(db, stage) if getter else ["shell"]
 
 
-def _failed(cmd: str, out: str, tail: str) -> str:
+_COLLECTION_FAILURE = re.compile(
+    r"Different tests were collected between|collection failure"
+    r"|errors? during collection|ERROR collecting|worker 'gw\d+' crashed"
+    r"|node down: Not properly terminated",
+    re.IGNORECASE,
+)
+
+
+def collection_failure(out: str) -> str:
+    """The marker of a gate failure that is no test failure (xdist collection mismatch, a
+    collection error, a crashed worker), else "". A rerun cannot show it again (ny9l)."""
+    m = _COLLECTION_FAILURE.search(out)
+    return m.group(0) if m else ""
+
+
+_WORKER_ID = re.compile(r"(?:^|::)gw\d+$")
+_REPORT_READ_LIMIT = 8 * 1024 * 1024
+
+
+def report_collection_failure(directory: str) -> str:
+    """ "collection failure" when the JUnit report in `directory` has failures and every one is
+    a worker id (`::gw3`) or says `collection failure`, else "". Never raises (ny9l)."""
+    try:
+        names = sorted(os.listdir(directory))
+    except OSError:
+        return ""
+    return files_collection_failure([os.path.join(directory, n) for n in names])
+
+
+def files_collection_failure(paths: Sequence[str]) -> str:
+    """The same rule over the given JUnit files (non-`.xml`, links, oversize ones skipped)."""
+    try:
+        failing = 0
+        for path in paths:
+            if (
+                not path.endswith(".xml")
+                or os.path.islink(path)
+                or not os.path.isfile(path)
+                or os.path.getsize(path) > _REPORT_READ_LIMIT
+            ):
+                continue
+            with open(path, "rb") as f:
+                root = ET.fromstring(f.read())  # noqa: S314 (own report, size capped)
+            for case in root.iter("testcase"):
+                bad = [c for c in case if c.tag in ("failure", "error")]
+                if not bad:
+                    continue
+                failing += 1
+                label = f"{case.get('classname') or ''}::{case.get('name') or ''}"
+                said = any("collection failure" in (c.get("message") or "") for c in bad)
+                if not said and not _WORKER_ID.search(label):
+                    return ""
+        return "collection failure" if failing else ""
+    except Exception:  # noqa: BLE001 - a report must not change the gate result
+        return ""
+
+
+def _failed(cmd: str, out: str, tail: str, why: str = "") -> str:
     """Gate failure finding: failing test ids (display only), the reproduce command, the tail."""
     ids = gate_test_ids(out)
     named = f" Failing tests: {', '.join(ids)}." if ids else ""
-    return f"Acceptance gate failed ({cmd}).{named} Reproduce with: {cmd}.\n{tail}"
+    why = why or collection_failure(out)
+    cause = f" Collection problem, not a test failure ({why}); no rerun." if why else ""
+    return f"Acceptance gate failed ({cmd}).{cause}{named} Reproduce with: {cmd}.\n{tail}"
 
 
 class GateRun(NamedTuple):
@@ -1182,7 +1242,7 @@ def gate_request(
         changed=changed,
         report_dir=files.report if files is not None else "",
         env=dict(files.env) if files is not None else {},
-        timeout_s=C.general.get("timeout_s", 3600),
+        timeout_s=C.general.get("timeout_s", confkeys.default("general.timeout_s")),
         resources=(
             {
                 "gate_workers": act.gate_workers,
@@ -1227,7 +1287,7 @@ def _execute_gate(
     `info["output"]` is the last 2500 characters of the output of the last run, on every path.
     """
     setup = C.repos[db].get("gate_setup", "")
-    timeout = C.general.get("timeout_s", 3600)
+    timeout = C.general.get("timeout_s", confkeys.default("general.timeout_s"))
     bstage = backend_stage or ("attempt" if stage == "attempt" else "base")
     if _stage_backends(db, bstage) != ["shell"]:
         request = gate_request(
@@ -1321,10 +1381,13 @@ def _execute_gate(
     if check_failed and gate_kind == "code":
         why = f"Attempt check failed ({check}). Reproduce with: {check}.\n{out[-2500:]}"
         return False, why, "code", None
-    if setup_failed or gate_kind != "code" or not has_rerun:
+    broken = collection_failure(out)
+    if not broken and files is not None and files.report and gate_kind == "code":
+        broken = report_collection_failure(files.report)
+    if setup_failed or gate_kind != "code" or not has_rerun or broken:
         if setup_failed:
             return False, f"gate setup failed (exit {rc})\n{out[-2500:]}", gate_kind, None
-        return False, _failed(cmd, out, out[-2500:]), gate_kind, None
+        return False, _failed(cmd, out, out[-2500:], broken), gate_kind, None
     first = _failed(cmd, out, out[-1200:])
     rc2, out2, setup_failed2, kind2, _ = once(rerun_cmd, True, False)
     if rc2 is None:
@@ -2277,7 +2340,62 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}"
     )
     remove_worktree(db, tid, branch)
+    if flagged(i):
+        if found is None and target == base_of(db):
+            write_release_trigger(s, db, str(tid), None)
+        elif found is not None and target != base_of(db):
+            write_release_trigger(s, db, str(tid), k)
     return True, "", ""
+
+
+def _merged_into(rp, branch: str, target: str) -> bool:
+    """True when `merge_into` merged `branch`: its tip is a non-first parent of a merge commit
+    on `target` above the tip. A branch nothing was merged from never counts."""
+    tip = _head(str(rp), f"refs/heads/{branch}")
+    if not tip:
+        return False
+    r = git(
+        "rev-list", "--merges", "--parents", "--ancestry-path", f"{tip}..refs/heads/{target}",
+        cwd=rp, check=False,
+    )  # fmt: skip
+    return r.returncode == 0 and any(tip in ln.split()[2:] for ln in r.stdout.splitlines())
+
+
+def finish_merged(db: str, tid: str, s: dict) -> bool:
+    """Crash recovery: close a ticket whose branch `merge_into` already merged into its target.
+
+    The source and target are those of `do_merge`: a pending change epic merges its integration
+    branch into the base, any other ticket its branch into `ticket_base`. Runs the post-merge
+    bookkeeping; False when nothing was merged or the close failed, so the caller reopens the
+    ticket as before.
+    """
+    i = issue(db, tid)
+    if not i or i.get("status") == "closed":
+        return False
+    rp = ref_dir(db)
+    ce = change_epic(db, tid, s)
+    if ce is not None:
+        k, rec = ce
+        name = rec.get("integration_branch") or integration_branch(k)
+        if not _merged_into(rp, name, base_of(db)):
+            return False
+        return _finish_change_merge(db, tid, s, i, k, rec, name, base_of(db), what="recovered: ")
+    st = tstate(s, db, tid)
+    branch = st.get("branch") or branch_name(i)
+    target = ticket_base(db, i, s)
+    if not _merged_into(rp, branch, target):
+        return False
+    dscope = "base"
+    found = change_of(db, tid, s, held=True)
+    if found is not None and target != base_of(db):
+        dscope = f"change:{PurePosixPath(found[0].split(':', 1)[1]).name}"
+    if not _after_merge(
+        db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}",
+        what="recovered: ",
+    ):  # fmt: skip
+        return False
+    remove_worktree(db, tid, branch)
+    return True
 
 
 def _prepare_decision(db: str, tid: str, i: dict, st: dict, dscope: str) -> str | None:
@@ -2431,16 +2549,21 @@ def _merge_change(
                 continue
             log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
         return False, why, "moved" if kind == "conflict" else kind
+    _finish_change_merge(db, tid, s, epic_issue, k, rec, name, base)
+    return True, "", ""
+
+
+def _finish_change_merge(
+    db, tid, s, epic_issue, k, rec, name: str, base: str, *, what: str = ""
+) -> bool:
+    """The bookkeeping after a change merge; the integration branch stays until it is done."""
     rec["change_merge"] = "merged"
     decisions.promote_change(s, db, PurePosixPath(k.split(":", 1)[1]).name)
-    r = git("branch", "-D", name, cwd=rp, check=False)
-    if r.returncode:
-        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
     msg = (
         f"change {safe(name, 100)} merged into {safe(base, 100)}: "
         f"{ticket_text(db, tid, epic_issue.get('title'))}"
     )
-    if _after_merge(
+    if not _after_merge(
         db,
         tid,
         epic_issue,
@@ -2451,10 +2574,14 @@ def _merge_change(
         close_reason=f"Change merged into {base}",
         notify=("change-merged", msg),
         before_close=lambda: _test_budget(db, tid, k, rec, s=s),
-        what=f"change {name} ",
+        what=f"{what}change {name} ",
     ):
-        rec["done"] = True
-    return True, "", ""
+        return False
+    rec["done"] = True
+    r = git("branch", "-D", name, cwd=repo_path(db), check=False)
+    if r.returncode:
+        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
+    return True
 
 
 TEST_DEBT_LABEL = "test-debt"
@@ -2638,33 +2765,42 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
     except Exception as e:  # noqa: BLE001
         _budget_failed(tid, e)
     try:
-        open_ = next(
-            (
-                x
-                for x in open_issues(db)
-                if has_label(db, x, TEST_DEBT_LABEL) and x.get("id") not in own
-            ),
+        before = {str(x.get("id")) for x in open_issues(db)}
+
+        def stale() -> str | None:  # an open debt ticket filed before it carried an orch-key
+            return next(
+                (
+                    str(x["id"])
+                    for x in open_issues(db)
+                    if has_label(db, x, TEST_DEBT_LABEL) and x.get("id") not in own
+                ),
+                None,
+            )
+
+        new = ensure_ticket(
+            db,
+            f"test-debt:{db}:{tid}",
+            f"Pay test debt of change {name}",
+            test_debt_text(db, tid, name, res, budget_s, budget_e2e, data),
+            ["openspec-candidate", TEST_DEBT_LABEL],
+            2,
             None,
+            "task",
+            create=bd_create,
+            closed_ok=False,
+            legacy=stale,
         )
-        if open_ is not None:
+        if new not in before:  # an open ticket of this debt is reused, never created twice
+            log(f"{db}: filed {new} (test budget of change {name} exceeded)")
+        else:
             block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
             notes_append(
                 db,
-                open_["id"],
+                new,
                 f"Change {name} (epic {tid}) also exceeded the test budget: {note}\n\n"
                 f"```json\n{block}\n```",
             )
-            log(f"{db}: noted test budget of change {name} on {open_['id']}")
-        else:
-            new = bd_create(
-                db,
-                f"Pay test debt of change {name}",
-                test_debt_text(db, tid, name, res, budget_s, budget_e2e, data),
-                ["openspec-candidate", TEST_DEBT_LABEL],
-                prio=2,
-                itype="task",
-            )
-            log(f"{db}: filed {new} (test budget of change {name} exceeded)")
+            log(f"{db}: noted test budget of change {name} on {new}")
     except Exception as e:  # noqa: BLE001
         _budget_failed(tid, e)
 
@@ -2791,7 +2927,7 @@ def _record_summary(db: str, tid: str, s: dict) -> tuple[str, str | None]:
         "text": None,
         "reason": reason,
         "tool": None,
-        "at": datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "at": utc_z(),
     }
     return status, reason
 
@@ -3018,7 +3154,7 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
     st.pop("review_tool", None)
     st["history"].append(f"Sent back: {why[:300]}")
     count = st.get("sendbacks", 0)
-    limit = C.general.get("max_sendbacks", 3)
+    limit = C.general.get("max_sendbacks", confkeys.default("general.max_sendbacks"))
     if not isinstance(count, int) or isinstance(count, bool) or count < 0 or count >= limit:
         label_rm(db, tid, "ready-to-merge")
         needs_human(db, tid, f"send-back limit reached: {first}", i.get("title"))

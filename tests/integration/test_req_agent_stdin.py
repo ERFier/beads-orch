@@ -13,6 +13,7 @@ import pytest
 
 import beads_orch
 from beads_orch.agents import render, write_agent_wrapper
+from beads_orch.beads import key_part
 from beads_orch.config import C
 from tests.conftest import PROC_DEADLINE
 
@@ -340,6 +341,7 @@ def test_req504_finding_with_files(workspace):
     (f,) = findings(ws)
     assert f["description"] == (
         f"D\n\nFiles: src/beads_orch/gitops.py\nAffects: setting\n\nFound while working on {tid}."
+        f"\n\norch-key: backlog:{tid}:{key_part('F')}"
     )
 
 
@@ -349,7 +351,9 @@ def test_req504_old_form(workspace):
     r = run_agent(ws, "backlog", "--from", tid, "--title", "T", "--details", "D")
     assert r.returncode == 0, r.stderr
     (f,) = findings(ws)
-    assert f["description"] == f"D\n\nFound while working on {tid}."
+    assert f["description"] == (
+        f"D\n\nFound while working on {tid}.\n\norch-key: backlog:{tid}:{key_part('T')}"
+    )
 
 
 @pytest.mark.parametrize(

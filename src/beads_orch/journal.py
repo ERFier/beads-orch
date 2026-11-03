@@ -18,12 +18,12 @@ from typing import Any
 
 from .config import C
 from .state import state_lock
-from .util import log
+from .util import log, parse_time
 
 SCHEMA_VERSION = 1
 FILE_NAME = "runs.jsonl"
 _MAX_LINE = 2**20
-_TYPES = ("agent", "gate", "pipeline", "gate_discarded")
+_TYPES = ("agent", "gate", "pipeline", "release-pipeline", "gate_discarded")
 SCOPES = ("attempt", "integration", "full")
 _NAME = 200
 _PATH = 4096
@@ -368,7 +368,7 @@ def debt_window(lines: list[dict], repo: str, after: datetime | None, size: int)
         d = line.get("duration_s")
         if type(d) not in (int, float) or not math.isfinite(d) or d < 0:  # type: ignore[arg-type, operator]
             continue
-        start = _parse_time(line.get("start"))
+        start = parse_time(line.get("start"))
         if start is None or (after is not None and start <= after):
             continue
         out.append(line)
@@ -394,7 +394,7 @@ def _budget_gate(line: object, repo: str) -> bool:
         and _fin(line.get("duration_s"))
         and line["duration_s"] >= 0
         and isinstance(line.get("ticket"), str)
-        and _parse_time(line.get("start")) is not None
+        and parse_time(line.get("start")) is not None
     )
 
 
@@ -483,11 +483,11 @@ def _budget_pick(
     change = [line for line in gates if line["ticket"] in change_tickets]
     if not change:
         return None
-    first = _parse_time(change[0]["start"])
+    first = parse_time(change[0]["start"])
     earlier = [
         line
         for line in gates
-        if line["ticket"] not in change_tickets and _parse_time(line["start"]) < first  # type: ignore[operator]
+        if line["ticket"] not in change_tickets and parse_time(line["start"]) < first  # type: ignore[operator]
     ]
     return change[-1], earlier
 
@@ -536,6 +536,7 @@ def _estimate(gate_tests: dict, ref_tests: dict, duration_s: float) -> float | N
 
 def append_pipeline(
     *,
+    kind: str = "pipeline",
     repo: str,
     run: str | None,
     change: str | None,
@@ -552,7 +553,7 @@ def append_pipeline(
         return False
     return append(
         {
-            "type": "pipeline",
+            "type": kind if kind in ("pipeline", "release-pipeline") else "pipeline",
             "repo": _cut(repo, _NAME),
             "run": _cut(run, _NAME),
             "change": _cut(change, _NAME),
@@ -1128,7 +1129,7 @@ def test_tables(
                     repos.add(ln["repo"])
                 t = trend.setdefault(name, {"times": [], "first": None})
                 t["times"].append(dur)
-                when = _parse_time(start)
+                when = parse_time(start)
                 if when is not None and (t["first"] is None or when < t["first"]):
                     t["first"] = when
     rows = [
@@ -1213,13 +1214,3 @@ def _local_date(when: datetime | None) -> str:
         return f"{when.astimezone():%Y-%m-%d}"
     except (OverflowError, ValueError, OSError):
         return "-"
-
-
-def _parse_time(v: object) -> datetime | None:
-    if not isinstance(v, str):
-        return None
-    try:
-        t = datetime.fromisoformat(v.strip())
-    except ValueError:
-        return None
-    return t if t.tzinfo else t.replace(tzinfo=UTC)

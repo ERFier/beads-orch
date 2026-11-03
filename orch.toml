@@ -46,16 +46,23 @@ integration_conflict_role = "merge-resolve"   # base conflicts on feature/<chang
 # PYTHONPATH must be absolute: a relative "src" would let pytest import the venv's editable
 # install (the main checkout) instead of the worktree.
 gate_setup       = '. ~/.venvs/beads-orch-gate/bin/activate && export PYTHONPATH="$PWD/src"'
+# --dist worksteal (2026-11-03, user decision on the gate-time problem, beads-orch-m63x): with
+# xdist's default 'load' scheduling each worker first gets a contiguous ~1/24 of the collection and
+# never gives it back; tests/e2e sorts first, so two workers held all ~1,070 s of e2e tests while
+# the other four idled (gate used ~2 of 10 cores even alone). worksteal lets idle workers take work.
 # Merge gate: every tier in parallel (pytest-xdist), then the serial pass (ADR-0020), then the
 # strict docs build (ADR-0058; 32.0 s median, Gate cost line of docs/adr/0058-docs-site.md). The
 # site goes only below $ORCH_GATE_REPORT, never into a tracked path.
-test_command     = 'ruff check . && ruff format --check . && mypy && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" -m "not serial" --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --junitxml="$ORCH_GATE_REPORT/serial.xml" && python -m sphinx -W --keep-going -q -b html -c docs . "$ORCH_GATE_REPORT/site"'
+test_command     = 'ruff check . && ruff format --check . && mypy && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" --dist worksteal -m "not serial" --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --junitxml="$ORCH_GATE_REPORT/serial.xml" && python -m sphinx -W --keep-going -q -b html -c docs . "$ORCH_GATE_REPORT/site"'
 # Ticket merges into a feature/<change> branch: only the unit tier plus the integration/e2e
 # modules affected by the change (ORCH_GATE_CHANGED); the change merge into develop and the
 # release run test_command.
-integration_test_command = 'ruff check . && ruff format --check . && mypy && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" -m "not serial" --orch-affected --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/serial.xml"'
-# File a gate-debt ticket (role test) when the median full merge gate exceeds 5 minutes.
-gate_target_s    = 300
+integration_test_command = 'ruff check . && ruff format --check . && mypy && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" --dist worksteal -m "not serial" --orch-affected --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/serial.xml"'
+# File a gate-debt ticket (role test) when the median full merge gate exceeds the target.
+# 300 -> 3600 on 2026-11-03 (user decision): per-ticket trims could not reach 300 s (four tickets
+# saved ~30 s summed while the suite grew 44 %); a hand-run e2e->integration demotion pass replaces
+# them. Put back to 300 when that pass ends (supervisor handover).
+gate_target_s    = 3600
 # Test budget per change (ADR-0029): file a test-debt candidate when a change adds more than
 # 30 s to the full merge gate or more than 5 tests in tests/e2e.
 test_budget_s    = 30
@@ -63,7 +70,7 @@ test_budget_e2e  = 5
 # Attempt gate without a TEST: line: unit and integration tiers in parallel, then their serial tests; the merge gate runs every tier (ADR-0020).
 # Static checks of every attempt gate, before the TEST: line or attempt_test_command (ADR-0040).
 attempt_check_command = 'ruff check . && ruff format --check . && mypy'
-attempt_test_command = 'python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" -m "(unit or integration) and not serial" && python -m pytest -q -m "(unit or integration) and serial"'
+attempt_test_command = 'python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" -m "(unit or integration) and not serial" --dist worksteal && python -m pytest -q -m "(unit or integration) and serial"'
 # A failed gate is rerun once with only the failed tests; a pass is reported as flaky (ADR-0013).
 gate_rerun       = 'ruff check . && ruff format --check . && mypy && python -m pytest -q --lf --lfnf=none'
 adr_dir          = "docs/adr"
@@ -85,7 +92,7 @@ notes = "The dispatcher itself: a stdlib-only Python package. The running dispat
 [[repos.beads-orch.gate_rules]]
 name    = "docs"
 paths   = ["docs/**", "openspec/**", "changelog.d/**", "*.md"]
-command = 'ruff check . && ruff format --check . && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" --junitxml="$ORCH_GATE_REPORT/par.xml" tests/unit tests/integration/test_extending.py && python -m sphinx -W --keep-going -q -b html -c docs . "$ORCH_GATE_REPORT/site"'
+command = 'ruff check . && ruff format --check . && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" --dist worksteal --junitxml="$ORCH_GATE_REPORT/par.xml" tests/unit tests/integration/test_extending.py && python -m sphinx -W --keep-going -q -b html -c docs . "$ORCH_GATE_REPORT/site"'
 stages  = ["integration", "base"]
 
 # Container engine for agent and gate containers (ADR container-engine, follow-up beads-orch-d2u8,
@@ -310,8 +317,12 @@ kind = "openspec-archive"
 # run's release. Unreleased changelog fragments accumulate meanwhile. Since 0.44.0
 # (followup-at-release) "follow-up" stays: without a release it files an "(unreleased)"
 # ticket, and the next release versions it.
-# 2026-11-02 (user, 19:45 UTC): release with the change merge of pool-admission (epic psay);
-# bug-batches merged unreleased. Remove the three steps after that release.
+# 2026-11-03: v0.48.0 (pool-admission + bug-batches) released (finished by hand); the
+# three release steps removed again.
+# 2026-11-03 ~14:40 UTC (user): release with the change merge of release-pipeline (epic yz6g,
+# queued run). Uses the old "release" step on purpose: the running orch is 0.48.0, which has
+# no [repos.<db>.release] yet. Remove the three steps after that release (move to
+# [repos.beads-orch.release] then).
 steps = ["close-candidates", "release", "command:install", "restart-self", "follow-up", "propose", "plan"]
 # parallel-changes follow-up (beads-orch-zfrj): propose the next change while one is in flight,
 # two planned changes in flight since 2026-10-30 (user decision, without the one-day measurement first).

@@ -7,6 +7,7 @@ This module describes keys; it does not read, resolve or merge configuration.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import Any
 
 from . import config, secrets
 
@@ -85,6 +86,12 @@ KEYS: tuple[Key, ...] = (
         "policy",
         help="Directory of workspace prompt overrides.",
         since="0.1.0",
+    ),
+    Key(
+        "workspace.skills_dir",
+        "policy",
+        help="Directory of workspace skill overrides.",
+        since="0.47.0",
     ),
     Key(
         "plugins.modules",
@@ -485,6 +492,29 @@ KEYS: tuple[Key, ...] = (
         help="Command that reads the release version.",
         since="0.17.0",
     ),
+    Key("repos.*.release", "policy", help="Release pipeline configuration.", since="0.49.0"),
+    Key("repos.*.release.steps", "policy", help="Ordered release steps.", since="0.49.0"),
+    Key(
+        "repos.*.release.release_branch",
+        "policy",
+        default="main",
+        help="Branch the release step merges into.",
+        since="0.49.0",
+    ),
+    Key(
+        "repos.*.release.timeout_s",
+        "policy",
+        help="Release timeout; falls back to general.timeout_s.",
+        since="0.49.0",
+    ),
+    Key(
+        "repos.*.release.version_command",
+        "policy",
+        help="Command that reads the release version.",
+        since="0.49.0",
+    ),
+    Key("repos.*.release.commands", "policy", help="Release command steps.", since="0.49.0"),
+    Key("repos.*.release.human", "policy", help="Release human steps.", since="0.49.0"),
     Key("tools.*.cmd", "exec", help="Agent program and argument list.", since="0.1.0"),
     Key("tools.*.args", "exec", help="Additional tool arguments."),
     Key(
@@ -661,6 +691,8 @@ _TABLE_KEYS = frozenset(
         "repos.*.gate_backend_options",
         "repos.*.pipeline.commands",
         "repos.*.pipeline.human",
+        "repos.*.release.commands",
+        "repos.*.release.human",
         "profiles.*.notify",
         "notify.ntfy_url",
         "notify.ntfy_token",
@@ -687,6 +719,18 @@ def lookup(path: str) -> Key | None:
         if _matches(pattern, parts) and (len(pattern) == len(parts) or key.path in _TABLE_KEYS):
             matches.append((len(pattern), sum(p != "*" for p in pattern), key))
     return max(matches, key=lambda item: item[:2])[2] if matches else None
+
+
+def default(path: str) -> Any:
+    """Return the catalog default of a declared key; read-only.
+
+    Callers use this instead of repeating the default as a literal. Raises
+    KeyError when the path is undeclared or declares no default.
+    """
+    key = lookup(path)
+    if key is None or key.default is NO_DEFAULT:
+        raise KeyError(f"no catalog default for {path!r}")
+    return key.default
 
 
 def allowed(path: str, scope: str) -> bool:

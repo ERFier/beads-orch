@@ -16,7 +16,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
 
-from .beads import bd, bd_close, bd_create, issue, label_add, label_rm, label_value
+from . import util
+from .beads import bd, bd_close, bd_create, ensure_ticket, issue, label_add, label_rm, label_value
 from .config import C, is_system_level, key, repo_path, root_of
 from .flow import one_line
 from .hooks import emit
@@ -35,6 +36,10 @@ _DICT_SECTIONS = (
     "candidates",
     "pipeline",
     "pipeline_requests",
+    "release_pipeline",
+    "release_requests",
+    "release_triggers",
+    "release_requested",
     "approvals",
     "runs",
     "ids",
@@ -299,9 +304,7 @@ def _read_state_doc(who: str) -> dict:
 
 def _write_state_doc(doc: dict) -> None:
     """The one writer of state.json: temp file, then atomic replace."""
-    tmp = C.state_file.with_name("state.json.tmp")
-    tmp.write_text(json.dumps(doc, indent=2, ensure_ascii=False), encoding="utf-8")
-    os.replace(tmp, C.state_file)
+    util.atomic_write(C.state_file, json.dumps(doc, indent=2, ensure_ascii=False))
 
 
 def _rewrite_state(fn: Callable[[dict], dict], who: str) -> None:
@@ -697,6 +700,34 @@ def _merge_list_key(where: str, base, mine, disk, saver: str):
     return out
 
 
+def flagged(i: dict) -> bool:
+    """True when the issue's metadata `release_after_merge` is exactly the string "true".
+
+    Only that comparison is made; the value is never used otherwise (ADR-0103 Decision 6)."""
+    meta = i.get("metadata") if isinstance(i, dict) else None
+    if isinstance(meta, str):
+        try:
+            meta = json.loads(meta)
+        except ValueError:
+            return False
+    return isinstance(meta, dict) and meta.get("release_after_merge") == "true"
+
+
+def write_release_trigger(s: dict, db: str, source: str, after: str | None) -> bool:
+    """Write the release trigger `<db>:<source>` once per source; True when written.
+
+    `release_requested` remembers every source that ever wrote a trigger, so a trigger taken
+    into a pending request or a run is not written again (REQ-515 "at most once")."""
+    sec = s.setdefault("release_triggers", {})
+    done = s.setdefault("release_requested", {})
+    k = f"{db}:{source}"
+    if k in sec or k in done:
+        return False
+    done[k] = {"at": util.utc_z()}
+    sec[k] = {"db": db, "source": source, "after": after, "at": util.utc_z()}
+    return True
+
+
 def save_state(s):
     changed_tickets: list[str] = []
     merged_doc: list[dict] = []
@@ -1025,15 +1056,7 @@ def _q_text(text: object) -> str:
     Newlines stay, tabs become spaces, CR is dropped, other non-printables become ?. The indent
     keeps agent text from forging a `[id] (...)` header or an `Answer (...)` line.
     """
-    out = []
-    for c in "" if text is None else str(text):
-        if c == "\n":
-            out.append("\n    ")
-        elif c == "\t":
-            out.append(" ")
-        elif c != "\r":
-            out.append(c if c.isprintable() else "?")
-    return "".join(out)
+    return util.clean_text(text, indent="    ")
 
 
 def q_clean(q: Mapping) -> dict:
@@ -1106,16 +1129,18 @@ def add_pending_decision(q, text):
     epic, change = _decision_tree(q, target)
     role = "system-arch" if is_system_level(target) else "arch"
     entry = f"{q['question']} → {text}"
-    doc = bd_create(
+    doc = ensure_ticket(
         target,
+        f"decision-doc:{q['db']}:{q['id']}",
         f"Document decision from {q['id']}",
         f"A question was answered with project-wide effect:\n\n- {entry}\n\n"
         "Record it in the result field `decision` of this ticket, with an ADR if it is an "
         "architecture decision (a new ADR if it changes an accepted one).",
         [f"role:{role}", "branch:docs", *([change] if change else [])],
         3,
-        parent=epic,
-        itype="chore",
+        epic,
+        "chore",
+        create=bd_create,
     )
     C.pending.mkdir(parents=True, exist_ok=True)
     with (C.pending / f"{target}.jsonl").open("a", encoding="utf-8") as f:

@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from pathlib import PurePosixPath
 
-from . import approval, candidates, decisions, shared, specs
+from . import approval, candidates, confkeys, decisions, shared, specs
 from . import config as _config
 from . import strategies as _strategies
 from . import util as _util
@@ -38,7 +38,9 @@ from .beads import (
     create_child,
     dep_add,
     depends_transitively,
+    ensure_ticket,
     issue,
+    key_part,
     label_add,
     label_rm,
     label_value,
@@ -170,13 +172,16 @@ def triage_stop(db: str, tid: str, role: str, rc: dict, st: dict, cause: str, wh
     }
     try:
         blocked = issue(db, tid)
-        q["id"] = bd_create(
+        q["id"] = ensure_ticket(
             db,
+            f"question:{db}:{tid}:{cause}",
             f"Question: {q['question'][:60]}",
             q_format({**q, "id": "new"}),
             ["question", f"role:{triage}"],
             blocked.get("priority", 2),
             root_of(tid),
+            create=bd_create,
+            closed_ok=False,
         )
         q_save(q)
         complete_ask(q, blocked)
@@ -229,12 +234,14 @@ def complete_ask(q: dict, blocked: dict | None = None) -> None:
     if q["id"] not in blocks_ids(blocked):
         dep_add(db, q["blocks"], q["id"])
     if q.get("asked_for") == "system" and db != C.system and not q.get("mirror"):
-        mid = bd_create(
+        mid = ensure_ticket(
             C.system,
+            f"mirror:{db}:{q['id']}",
             f"Question from {db}: {q['question'][:50]}",
             q_format({**q, "id": "new"}),
             ["question", "role:answer-system"],
             blocked.get("priority", 2),
+            create=bd_create,
         )
         q["mirror"] = {"db": C.system, "id": mid}
         q_save(q)
@@ -653,6 +660,7 @@ def process_work(db, i, role, rc, s):
             tid,
             "bug",
             root_of(tid),
+            key=f"defect-fix:{tid}",
         )
         if not below:
             dep_add(db, tid, fix)
@@ -769,7 +777,9 @@ def process_work(db, i, role, rc, s):
 
     review_role = rc.get("review_role", "")
     if review_role and "security-sensitive" in labels(i):
-        review_role = C.general.get("security_review_role", "security-review")
+        review_role = C.general.get(
+            "security_review_role", confkeys.default("general.security_review_role")
+        )
     if review_role:
         title = f"Review {i.get('title', '')}"[:72]
         head = f"Review of {tid} on branch {branch}."
@@ -828,14 +838,17 @@ def _plan_mitigations(db, i, res):
         else f"- {m}"
         for m in mitigations
     )
-    pid = bd_create(
+    pid = ensure_ticket(
         db,
+        f"mitigations:{tid}",
         f"Plan security measures from {tid}",
         "Turn these security requirements/measures into tickets "
         f"(security-sensitive, with their IDs):\n\n{lines}",
         [f"role:{plan_role}"],
         i.get("priority", 2),
         root_of(tid),
+        create=bd_create,
+        closed_ok=False,
     )
     dep_add(db, pid, tid)
     log(f"{tid}: {len(mitigations)} measure(s) → planning ticket {pid}")
@@ -955,7 +968,9 @@ def process_review(db, i, role, rc, s):
             impl = issue(db, tid)
             expected = C.roles.get(role_of(impl) or "", {}).get("review_role", "")
             if "security-sensitive" in labels(impl):
-                expected = C.general.get("security_review_role", "security-review")
+                expected = C.general.get(
+                    "security_review_role", confkeys.default("general.security_review_role")
+                )
             if "awaiting-review" not in labels(impl) or not expected or role != expected:
                 log(f"{rid}: review_of {tid} is not a review orch requested; ignored")
                 tid = None
@@ -1116,6 +1131,7 @@ def _file_new_threats(db, rid, tid, impl, res, s=None):
         )
         member = None if trole != "security-arch" else _threat_change(db, tid, s, t)
         title = f"Update threat model: {text[:50]}"
+        tkey = f"threat:{db}:{rid}:{key_part(text)}"
         desc = (
             f"Found in security review {rid} of {tid} ({db}):\n\n{text}\n\n"
             "Check and update the DFD, the STRIDE threat model, the requirements and "
@@ -1129,10 +1145,29 @@ def _file_new_threats(db, rid, tid, impl, res, s=None):
                 lbls = ["role:security-arch", "branch:docs", f"change:{v}"]
             else:
                 lbls = ["role:security-arch", "branch:docs"]
-            nid = bd_create(db, title, desc, lbls, prio, epic["id"], "chore", inherit_labels=False)
+            nid = ensure_ticket(
+                db,
+                tkey,
+                title,
+                desc,
+                lbls,
+                prio,
+                epic["id"],
+                "chore",
+                create=bd_create,
+                inherit_labels=False,
+            )
         else:
-            nid = bd_create(
-                target, title, desc, [f"role:{trole}", "branch:docs"], prio, itype="chore"
+            nid = ensure_ticket(
+                target,
+                tkey,
+                title,
+                desc,
+                [f"role:{trole}", "branch:docs"],
+                prio,
+                None,
+                "chore",
+                create=bd_create,
             )
         log(f"{rid}: new threat → {target}/{nid}" + (f" (change {member[1]})" if member else ""))
 
@@ -1846,11 +1881,26 @@ def process_delegate(db, i, role, rc, s):
         f"System references: {C.system} ({sysr.get('adr_dir')}, "
         f"{sysr.get('contracts_file')}, {sysr.get('security_dir')})."
     )
-    epic = bd_create(
-        target, i.get("title", tid), desc, [f"upstream:{tid}"], i.get("priority", 2), itype="epic"
+    epic = ensure_ticket(
+        target,
+        f"wp-epic:{db}:{tid}",
+        i.get("title", tid),
+        desc,
+        [f"upstream:{tid}"],
+        i.get("priority", 2),
+        None,
+        "epic",
+        create=bd_create,
     )
-    plan = bd_create(
-        target, f"Refine work package {tid}", desc, ["role:plan"], i.get("priority", 2), epic
+    plan = ensure_ticket(
+        target,
+        f"wp-plan:{db}:{tid}",
+        f"Refine work package {tid}",
+        desc,
+        ["role:plan"],
+        i.get("priority", 2),
+        epic,
+        create=bd_create,
     )
     s["wps"][tid] = {"db": target, "epic": epic}
     label_add(db, tid, "awaiting-repo")
@@ -1919,7 +1969,7 @@ def summarize(db: str, tid: str, s: dict) -> None:
     """
     st = tstate(s, db, tid)
     sm = st["approval_summary"]
-    now = lambda: datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    now = _util.utc_z
     try:
         rc = C.roles["summary"]
         tool = pick_tool(s, db, tid, rc)

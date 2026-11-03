@@ -21,7 +21,9 @@ from .beads import (
     bd_close,
     bd_create,
     dep_add,
+    ensure_ticket,
     issue,
+    key_part,
     label_add,
     label_rm,
     labels,
@@ -32,7 +34,7 @@ from .beads import (
 from .config import C, Config, all_dbs, integration_branches, root_of
 from .flow import one_line, valid_mark
 from .state import save_state
-from .util import change_name_of, log
+from .util import change_name_of, log, parse_time, utc_z
 
 LABEL = "openspec-candidate"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
@@ -82,7 +84,7 @@ def id_ok(x: object) -> TypeGuard[str]:
 
 
 def iso(now: datetime) -> str:
-    return now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return utc_z(now)
 
 
 @dataclass(frozen=True)
@@ -930,18 +932,42 @@ def _set_priority(db: str, tid: str, prio: int) -> None:
     set_priority(db, tid, prio)
 
 
-def _create_candidate(db: str, title: str, desc: str, prio: int, itype: str) -> str:
+def _create_candidate(
+    db: str, title: str, desc: str, prio: int, itype: str, key: str | None = None
+) -> str:
     """The only create of a candidate: labelled openspec-candidate only, no parent."""
     if not title or len(title) > PART_TITLE_MAX or not title.isprintable() or title[0] == "-":
         raise ValueError(f"not a candidate title: {title!r}")
-    return bd_create(db, title, desc, [LABEL], prio, None, itype)
+    return ensure_ticket(
+        db,
+        key or f"candidate:{key_part(title + chr(0) + desc)}",
+        title,
+        desc,
+        [LABEL],
+        prio,
+        None,
+        itype,
+        create=bd_create,
+        closed_ok=False,
+    )
 
 
 def _create_bug_batch_epic(db: str, name: str, prio: int) -> str:
     """The only create of a bug-batch epic: type epic, no labels, no parent (ADR-0097 D7)."""
     if not _BATCH_NAME.fullmatch(name):
         raise ValueError(f"not a batch name: {name!r}")
-    return bd_create(db, f"Bug batch {name}", "", [], prio, None, "epic")
+    return ensure_ticket(
+        db,
+        f"bug-batch:{db}:{name}",
+        f"Bug batch {name}",
+        "",
+        [],
+        prio,
+        None,
+        "epic",
+        create=bd_create,
+        closed_ok=False,
+    )
 
 
 def _set_parent(db: str, tid: str, epic: str) -> None:
@@ -979,8 +1005,9 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
     c["v"] = 1
     c["requested_at"] = iso(now)
     cfg = C.candidates
-    tid = bd_create(
+    tid = ensure_ticket(
         C.system,
+        "rank-candidates",
         "Rank the open OpenSpec candidates",
         "orch ranks the open candidates (label openspec-candidate) of this workspace "
         "and stores the result; see `orch candidates`.\n\nTrigger: " + one_line(trigger, 300),
@@ -988,6 +1015,8 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
         0,
         None,
         "chore",
+        create=bd_create,
+        closed_ok=False,
     )
     c["open"] = {"db": C.system, "id": tid, "since": iso(now), "trigger": trigger}
     return True, C.system, tid
@@ -1004,7 +1033,7 @@ def due(e: dict, cfg: dict, done_keys: list[str], now: datetime) -> tuple[str | 
         return f"change finished: {text}", new_seen
     hours = cfg.get("every_h")
     if hours:
-        times = [t for t in (_parse_time(e.get("at")), _parse_time(e.get("requested_at"))) if t]
+        times = [t for t in (parse_time(e.get("at")), parse_time(e.get("requested_at"))) if t]
         if not times or now - max(times) >= timedelta(hours=hours):
             return f"every_h: the last ranking is older than {hours} h", new_seen
     return None, new_seen
@@ -1188,16 +1217,6 @@ def _detail(db: str, row: dict) -> dict | None:
     }
 
 
-def _parse_time(v: object) -> datetime | None:
-    if not isinstance(v, str):
-        return None
-    try:
-        t = datetime.fromisoformat(v)
-    except ValueError:
-        return None
-    return t if t.tzinfo else t.replace(tzinfo=UTC)
-
-
 def _omit(db: str, row: dict) -> dict:
     title = _cut(row.get("title"), OMITTED_TITLE_MAX)
     return {"id": _cut(row["id"], TITLE_MAX), "db": db, "title": title}
@@ -1219,7 +1238,7 @@ def _closed(rows: list[tuple[str, dict]], now: datetime) -> list[dict]:
     for db, r in rows:
         if r.get("status") != "closed" or LABEL not in _labels_of(r):
             continue
-        t = _parse_time(r.get("closed_at"))
+        t = parse_time(r.get("closed_at"))
         if t is None or now - t > timedelta(days=CLOSED_DAYS):
             continue
         found.append(
@@ -1506,7 +1525,7 @@ def _s(x: object, n: int = 200) -> str:
 
 
 def _when(v: object) -> str:
-    t = _parse_time(v)
+    t = parse_time(v)
     return t.astimezone(UTC).strftime("%Y-%m-%d %H:%M UTC") if t else _s(v, 40)
 
 
@@ -1926,7 +1945,9 @@ def _apply_split(p: dict, where: dict[str, str], tid: str) -> None:
     for title in p["parts"] or []:
         new = _reusable(db, title, marker)
         if new is None:
-            new = _create_candidate(db, title, desc, prio, itype)
+            new = _create_candidate(
+                db, title, desc, prio, itype, f"split:{db}:{tid}:{o}:{key_part(title)}"
+            )
             if not id_ok(new):
                 raise ValueError("created id is not usable")
             if _text(oi, "notes"):

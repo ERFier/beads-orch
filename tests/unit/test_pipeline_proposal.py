@@ -166,7 +166,7 @@ def propose_env(monkeypatch):
         out.created.append((title, desc, lbls, parent, itype))
         return "ct-1"
 
-    def create_child(db, title, desc, lbls, prio, parent, itype, fallback, metadata=None):
+    def create_child(db, title, desc, lbls, prio, parent, itype, fallback, metadata=None, key=None):
         if out.fail_child:
             out.fail_child -= 1
             raise RuntimeError("no")
@@ -184,6 +184,8 @@ def propose_env(monkeypatch):
         pipeline, "write_gate_command", lambda db, tid, cmd: out.fallbacks.append(tid)
     )
     monkeypatch.setattr(pipeline, "bd_create", bd_create)
+    monkeypatch.setattr(beads, "all_issues", lambda db: [])
+    monkeypatch.setattr(beads, "open_issues", lambda db: [])
     monkeypatch.setattr(pipeline, "create_child", create_child)
     monkeypatch.setattr(pipeline, "dep_add", dep_add)
 
@@ -323,7 +325,7 @@ def test_req243_e_the_proposal_is_created_below_the_change_ticket_without_fallba
     env = propose_env
     seen = []
 
-    def create_child(db, title, desc, lbls, prio, parent, itype, fallback, metadata=None):
+    def create_child(db, title, desc, lbls, prio, parent, itype, fallback, metadata=None, key=None):
         seen.append((parent, fallback))
         return f"{parent}.1", True
 

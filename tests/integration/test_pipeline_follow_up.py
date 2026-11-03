@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import subprocess
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -52,7 +52,7 @@ def env(tmp_path, monkeypatch):
     bindir.mkdir()
     install_fakes(bindir, fallback=True)
     monkeypatch.setenv("PATH", f"{bindir}:/usr/bin:/bin")
-    out = SimpleNamespace(repo=repo, tip=tip, logs=[])
+    out = SimpleNamespace(repo=repo, tip=tip, logs=[], steps=[])
     config = SimpleNamespace(
         wt_root=tmp_path / "wt",
         repos={"sys": {}},
@@ -60,7 +60,9 @@ def env(tmp_path, monkeypatch):
         logs=tmp_path / "logs",
         general={"timeout_s": 60},
         pipelines={"sys": {"steps": ["follow-up"]}},
+        releases={},
     )
+    out.config = config
     for mod in (gitops, pipeline):
         monkeypatch.setattr(mod, "C", config)
     for mod in (gitops, pipeline, beads):
@@ -151,7 +153,7 @@ def test_req326_unreleased(env, steps):
     assert any(
         d.get("id") == chg or d.get("depends_on_id") == chg for d in (i.get("dependencies") or [])
     ), i
-    assert e["unreleased"] == [{"ticket": i["id"], "name": NAME, "run": RUN}]
+    assert e["unreleased"] == [{"ticket": i["id"], "name": NAME, "run": RUN, "commit": env.tip}]
 
 
 @pytest.mark.req("REQ-356")
@@ -477,3 +479,170 @@ def test_req356_missing_ticket_holds_and_skip_keeps_record(env):
     assert why is None
     assert e["state"] == "done" and e["hold"] is None
     assert [r["ticket"] for r in e["unreleased"]] == ["gone-1"]
+
+
+def _tag_after(env, name="v0.49.0"):
+    """Tag the commit after `env.tip`; returns a commit that the tag does not contain."""
+    env.tip = env.tip
+    git(env.repo, "tag", "-a", name, "-m", name)
+    return commit(env.repo, {"later.txt": "x\n"}, "after the tag")
+
+
+def _release_state(s, **entry):
+    e = {
+        "v": 1,
+        "seen": [],
+        "run": "r2",
+        "steps": ["follow-up"],
+        "index": 0,
+        "state": "running",
+        "tag": "v0.49.0",
+    }
+    e.update(entry)
+    s["release_pipeline"] = {"sys": e}
+    return e
+
+
+def _filed(env, name):
+    return beads.bd_create("sys", f"Workflow follow-up of {name} (unreleased)", "d", [], 2, None)
+
+
+@pytest.mark.req("REQ-513")
+def test_req513_earlier_merges(env):
+    env.config.releases["sys"] = {"steps": ["follow-up"]}
+    git(env.repo, "tag", "-a", "v0.49.0", "-m", "v0.49.0")
+    x, y = _filed(env, "x"), _filed(env, "y")
+    s = {"specs": {}}
+    s["pipeline"] = {
+        "sys": {
+            "v": 1,
+            "unreleased": [
+                {"ticket": x, "name": "x", "run": RUN, "commit": env.tip},
+                {"ticket": y, "name": "y", "run": RUN, "commit": env.tip},
+            ],
+        }
+    }
+    _release_state(s)
+    pipeline.tick(s, NOW, **NEVER)
+    e = s["release_pipeline"]["sys"]
+    assert e["state"] == "done" and e["message"] == "follow-up skipped: no change in this run"
+    assert _title(x) == "Workflow follow-up of x (v0.49.0)"
+    assert _title(y) == "Workflow follow-up of y (v0.49.0)"
+    assert s["pipeline"]["sys"]["unreleased"] == []
+    assert len(tickets(env)) == 2
+
+
+@pytest.mark.req("REQ-513")
+def test_req513_change_merged_after_the_run_started(env):
+    env.config.releases["sys"] = {"steps": ["follow-up"]}
+    git(env.repo, "tag", "-a", "v0.49.0", "-m", "v0.49.0")
+    later = commit(env.repo, {"later.txt": "x\n"}, "after the tag")
+    x, z = _filed(env, "x"), _filed(env, "z")
+    rec_z = {"ticket": z, "name": "z", "run": RUN, "commit": later}
+    s = {
+        "specs": {},
+        "pipeline": {
+            "sys": {
+                "v": 1,
+                "unreleased": [{"ticket": x, "name": "x", "run": RUN, "commit": env.tip}, rec_z],
+            }
+        },
+    }
+    _release_state(s)
+    pipeline.tick(s, NOW, **NEVER)
+    assert s["release_pipeline"]["sys"]["state"] == "done"
+    assert _title(x) == "Workflow follow-up of x (v0.49.0)"
+    assert _title(z) == "Workflow follow-up of z (unreleased)"
+    assert s["pipeline"]["sys"]["unreleased"] == [rec_z]
+
+
+@pytest.mark.req("REQ-520")
+def test_req520_release_ran_first(env):
+    git(env.repo, "tag", "-a", "v0.49.0", "-m", "v0.49.0")
+    git(env.repo, "tag", "-a", "v0.50.0", "-m", "v0.50.0")
+    git(env.repo, "tag", "-a", "v1.0.0-rc1", "-m", "rc")
+    e = tick(start(env, tag=None, run=RUN))
+    assert e["state"] == "done"
+    [raw] = tickets(env)
+    assert raw["title"] == f"Workflow follow-up of {NAME} (v0.49.0)"
+    assert e["message"] == f"created {raw['id']}"
+    assert e["unreleased"] == []
+
+
+@pytest.mark.req("REQ-520")
+def test_req520_not_yet_released(env):
+    git(env.repo, "tag", "-a", "v0.49.0", "-m", "v0.49.0")
+    tip = commit(env.repo, {f"{ARCHIVE}/tasks.md": TASKS + "\n- Later\n"}, "later")
+    env.tip = tip  # the run's commit is newer than the tag
+    e = tick(start(env, tag=None, run=RUN))
+    [raw] = tickets(env)
+    assert raw["title"] == f"Workflow follow-up of {NAME} (unreleased)"
+    assert e["unreleased"] == [{"ticket": raw["id"], "name": NAME, "run": RUN, "commit": tip}]
+
+
+def _change_and_release(env, change_steps):
+    for name in ("close-candidates", "propose", "plan"):
+
+        def fn(ctx, name=name):
+            env.steps.append((ctx.kind.name, name))
+            return pipeline.Outcome("done", "ok")
+
+        hooks.step_kind(name, builtin=True)(fn)
+    hooks.step_kind("trigger-release", builtin=True)(pipeline._trigger_release)
+    env.config.pipelines["sys"] = {"steps": change_steps}
+    env.config.releases["sys"] = {"steps": ["noop"]}
+    s = start(env, tag=None, run=RUN, steps=change_steps)
+    s["pipeline"]["sys"]["unreleased"] = []
+    return s
+
+
+def _drive(s, n=8):
+    for i in range(n):
+        pipeline.tick(s, NOW + timedelta(seconds=i), **NEVER)
+
+
+@pytest.mark.req("REQ-518")
+def test_req518_release_after_every_change(env):
+    steps = ["close-candidates", "follow-up", "trigger-release", "propose", "plan"]
+    s = _change_and_release(env, steps)
+    hooks.step_kind("noop", builtin=True)(lambda ctx: pipeline.Outcome("done", "ok"))
+    _drive(s)
+    assert s["pipeline"]["sys"]["state"] == "done"
+    assert ("change", "propose") in env.steps and ("change", "plan") in env.steps
+    assert s["release_pipeline"]["sys"]["by"] == [f"run:{RUN}"]
+    assert s["release_pipeline"]["sys"]["state"] == "done"
+
+
+@pytest.mark.req("REQ-518")
+def test_req518_release_held(env):
+    steps = ["close-candidates", "follow-up", "trigger-release", "propose", "plan"]
+    s = _change_and_release(env, steps)
+    env.config.releases["sys"] = {"steps": ["blocked"]}
+    hooks.step_kind("blocked", builtin=True)(lambda ctx: pipeline.Outcome("fail", "stuck"))
+    _drive(s)
+    assert s["release_pipeline"]["sys"]["state"] == "held"
+    assert s["pipeline"]["sys"]["state"] == "done"
+    assert ("change", "plan") in env.steps
+
+
+@pytest.mark.req("REQ-520")
+@pytest.mark.parametrize(
+    "bad",
+    ["v1.0", "v1.0.0-rc1", "v1.0.0.1", "vx.y.z", "V1.0.0", "1.0.0", "v1.0.0+build", "v1.0.z"],
+)
+def test_req520_a_tag_not_matching_the_version_form_is_never_chosen(env, bad):
+    git(env.repo, "tag", "-a", bad, "-m", "not a release tag")
+    assert pipeline._lowest_containing_tag("sys", env.tip) is None
+    e = tick(start(env, tag=None, run=RUN))
+    [raw] = tickets(env)
+    assert raw["title"] == f"Workflow follow-up of {NAME} (unreleased)"
+    assert [r["ticket"] for r in e["unreleased"]] == [raw["id"]]
+
+
+@pytest.mark.req("REQ-520")
+def test_req520_a_lower_looking_odd_tag_does_not_beat_a_real_release_tag(env):
+    for odd in ("v0.0.1-rc1", "v0.1", "v0.0.0.9"):
+        git(env.repo, "tag", "-a", odd, "-m", "odd")
+    git(env.repo, "tag", "-a", "v0.10.0", "-m", "real")
+    git(env.repo, "tag", "-a", "v0.9.9", "-m", "real")
+    assert pipeline._lowest_containing_tag("sys", env.tip) == "v0.9.9"  # numeric, not textual

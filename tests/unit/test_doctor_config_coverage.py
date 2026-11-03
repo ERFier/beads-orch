@@ -6,6 +6,7 @@ import pytest
 
 import beads_orch.kinds  # noqa: F401  (register features before fixtures snapshot them)
 import beads_orch.layers  # noqa: F401
+import beads_orch.reviewreq  # noqa: F401
 from beads_orch import doctor, hooks
 from beads_orch.config import Config
 from beads_orch.doctor import Context, run
@@ -259,7 +260,8 @@ def test_repo_shaped_config_is_ok(tmp_path, monkeypatch):
         '[notify]\nntfy_url = "https://ntfy.example/x"\n'
         '[repos.app]\npath = "app"\nintegration_branches = true\n'
         'integration_test_command = "true"\n'
-        '[repos.app.pipeline]\nsteps = ["propose", "release", "follow-up"]\n'
+        '[repos.app.pipeline]\nsteps = ["propose", "trigger-release"]\n'
+        '[repos.app.release]\nsteps = ["release", "follow-up"]\n'
         'release_branch = "release"\n'
         '[repos.app.review_requests]\nprovider = "github"\nproject = "acme/app"\n'
         'api_url = "http://127.0.0.1:9"\ntoken = { secret = "gh-token" }\n'
@@ -267,6 +269,18 @@ def test_repo_shaped_config_is_ok(tmp_path, monkeypatch):
     )
     got = coverage(load_context(tmp_path, roles=PROPOSE + RANK, extra=extra))
     assert [line.status for line in got] == ["ok"]
+
+
+def test_req519_old_release_config_warns(tmp_path):
+    from beads_orch import config
+
+    extra = (
+        '[repos.app]\npath = "app"\n'
+        '[repos.app.pipeline]\nsteps = ["release", "follow-up"]\nrelease_branch = "release"\n'
+    )
+    got = names(coverage(load_context(tmp_path, extra=extra)), "release")
+    assert [line.status for line in got] == ["warn"]
+    assert config.deprecated_release_text("app") in got[0].message
 
 
 PLUGIN_REMOTE_CACHE = """

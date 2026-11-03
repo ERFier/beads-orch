@@ -25,6 +25,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     candidates,
     containers,
     flow,
+    gitops,
     journal,
     kinds,
     pipeline,
@@ -42,6 +43,7 @@ from .beads import (
     HOLD_LABELS,
     bd_close,
     bd_create,
+    ensure_ticket,
     has_label,
     is_epic,
     issue,
@@ -105,7 +107,7 @@ from .state import (
     valid_approval,
 )
 from .strategies import provider_of
-from .util import abort_registered, clear_abort, log, sweep_run_temps
+from .util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
 
 # Windows: lock a byte far beyond the JSON content so the payload at offset 0 is readable.
 _LOCK_OFFSET = 1 << 20
@@ -680,7 +682,7 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
             sm.update(
                 status="skipped",
                 reason="no longer waiting",
-                at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                at=utc_z(),
             )
             log(f"{tid}: summary skipped: no longer waiting")
         save_state(s)
@@ -1050,17 +1052,24 @@ def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
     m = statistics.median(d["duration_s"] for d in w)
     if m <= target:
         return
-    if any(has_label(db, x, DEBT_LABEL) for x in open_issues(db)):
-        return
+
+    def earlier() -> str | None:  # an open debt ticket filed before it carried an orch-key
+        return next((str(x["id"]) for x in open_issues(db) if has_label(db, x, DEBT_LABEL)), None)
+
     last = next((x for x in reversed(w) if isinstance(x.get("tests"), dict)), None)
     previous = _unchanged_debt_ticket(db, entry) if after is not None else None
-    tid = bd_create(
+    tid = ensure_ticket(
         db,
+        f"gate-debt:{db}",
         f"Reduce gate time of {db}",
         gate_debt_text(db, m, target, window, last, previous, journal.gate_profile(w[-1])),
         [DEBT_LABEL, f"role:{role}"],
-        prio=2,
-        itype="task",
+        2,
+        None,
+        "task",
+        create=bd_create,
+        closed_ok=False,
+        legacy=earlier,
     )
     s.setdefault("gate_debt", {})[db] = {"ticket": tid, "filed": journal.iso(journal.now())}
     log(
@@ -1098,13 +1107,18 @@ def _gate_debt(s: dict) -> None:
         _debt_seen = sig
 
 
+def _kind_arg(restart) -> tuple:
+    """The kind of a restart as an extra argument; nothing for the change pipeline."""
+    return () if restart.kind is pipeline.CHANGE else (restart.kind,)
+
+
 def _exec_restart(s, restart, release, stopping=lambda: False):
     """Re-execute orch (ADR-0026 Decision 7); returns the lock release when the exec failed."""
     argv = restart.argv
     if stopping():
-        pipeline.restart_cancelled(s, restart.db)
+        pipeline.restart_cancelled(s, restart.db, *_kind_arg(restart))
         return release
-    log(f"pipeline {restart.db}: restarting orch ({' '.join(argv)})")
+    log(f"{restart.kind.prefix} {restart.db}: restarting orch ({' '.join(argv)})")
     for stream in (sys.stdout, sys.stderr):
         try:
             stream.flush()
@@ -1118,7 +1132,7 @@ def _exec_restart(s, restart, release, stopping=lambda: False):
         os.execv(sys.executable, argv)  # noqa: S606 - fixed argv, no shell
     except OSError as ex:
         release = _acquire_lock(C.data / "orch.lock")
-        pipeline.restart_failed(s, restart.db, ex)
+        pipeline.restart_failed(s, restart.db, ex, *_kind_arg(restart))
         return release
     return release
 
@@ -1219,6 +1233,15 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     save_state(s)
     log(f"recovered interrupted run: {tid}, adopted review {rid}")
     return True
+
+
+def _finish_merged(db: str, tid: str, s: dict) -> bool:
+    """Close an interrupted ticket whose branch was merged before the crash (never raises)."""
+    try:
+        return gitops.finish_merged(db, tid, s)
+    except Exception as e:  # noqa: BLE001 - a failing check falls back to the normal recovery
+        log(f"{tid}: merged-branch check failed: {one_line(str(e))}")
+        return False
 
 
 def _sweep_temp() -> None:
@@ -1489,9 +1512,12 @@ def run(once=False, max_tickets=None):
 
                         needs_human(rdb, rtid, "several reviews of an interrupted run")
                     elif not holds:
-                        set_status(rdb, rtid, "open")
-                        if not adopted:
-                            log(f"recovered interrupted run: {rtid}")
+                        if not adopted and _finish_merged(rdb, rtid, s):
+                            pass
+                        else:
+                            set_status(rdb, rtid, "open")
+                            if not adopted:
+                                log(f"recovered interrupted run: {rtid}")
             remove_run(s, stale_id)
         if stale:
             s.pop("running", None)
@@ -1508,6 +1534,9 @@ def run(once=False, max_tickets=None):
                 continue
             if who == mine:
                 if not HOLD_LABELS & set(labels(ci)):
+                    if _finish_merged(cdb, ctid, s):
+                        recovered.add(ctid)
+                        continue
                     run_bd(cdb, "update", ctid, "--status", "open", "--assignee", "", check=False)
                     recovered.add(ctid)
                     log(f"recovered interrupted run: {ctid} (claim)")
@@ -1582,6 +1611,7 @@ def run(once=False, max_tickets=None):
             if "pipeline" in schedule.current().hold:
                 return
             now = datetime.now(UTC)
+            pipeline.drop_orphans(s)
             for db in pipeline.pipeline_repos():
                 if stop_requested[0] or restarts:
                     break

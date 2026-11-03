@@ -11,6 +11,7 @@ worktree_root = ".orch-worktrees"
 snapshot_root = ".orch-snapshot"
 # temp_root   = ".orch-tmp"      # per-run temp dirs of gates and agents, outside every worktree
 # prompts_dir = "orch-prompts"   # optional: `orch prompts --copy <name>` copies a bundled prompt here
+# skills_dir = "skills"          # optional: <name>/SKILL.md here replaces or extends a bundled skill
 
 [plugins]
 modules = []
@@ -330,9 +331,13 @@ prompt = "proposer.md"
 
 # Change pipeline (orch pipeline): uncomment to run steps after each finished change; see docs/extending.md.
 # [repos.$repo.pipeline]
-# steps = ["close-candidates", "release", "command:install", "restart-self", "propose", "approve-proposal", "plan", "follow-up"]
-# release_branch = "main"            # used by a "release" step
-# [repos.$repo.pipeline.commands]
+# steps = ["close-candidates", "follow-up", "trigger-release", "propose", "approve-proposal", "plan"]
+
+# Release pipeline (orch release): releases the base branch on request; see docs/extending.md.
+# [repos.$repo.release]
+# steps = ["release", "command:install", "restart-self", "follow-up"]
+# release_branch = "main"
+# [repos.$repo.release.commands]
 # install = "pipx install --force 'my-tool @ git+file://{repo}@{tag}'"
 
 # Container engine: uncomment to let orch reach a rootless Podman or a remote engine; see docs/extending.md.

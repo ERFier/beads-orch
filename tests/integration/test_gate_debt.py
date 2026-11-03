@@ -186,6 +186,15 @@ def test_req174_c_open_debt_ticket_blocks_filing(env):
     assert len(debt_tickets(env)) == 1
 
 
+def test_gate_debt_replay_with_lost_state_reuses_the_keyed_ticket(env):
+    fill()
+    loop._gate_debt({})  # the state of this pass is lost
+    (t,) = debt_tickets(env)
+    assert t["description"].endswith(f"\n\norch-key: gate-debt:{DB}")
+    loop._gate_debt({})
+    assert len(calls(env, "create")) == 1 and len(debt_tickets(env)) == 1
+
+
 def test_req174_c_refile_needs_window_new_lines_after_close(env):
     fill()
     s = {}
@@ -341,9 +350,13 @@ def test_no_tests_in_window_gives_fixed_line(env):
     fill()
     loop._gate_debt({})
     (t,) = debt_tickets(env)
-    assert t["description"].endswith(
-        "No gate in the window reported per-test data; a gate command can write JUnit XML into "
-        "the directory named by ORCH_GATE_REPORT."
+    assert (
+        t["description"]
+        .removesuffix(f"\n\norch-key: gate-debt:{DB}")
+        .endswith(
+            "No gate in the window reported per-test data; a gate command can write JUnit XML into "
+            "the directory named by ORCH_GATE_REPORT."
+        )
     )
     assert "```" not in t["description"]
     assert f"is 200 s; the target is 100 s ([repos.{DB}] gate_target_s" in t["description"]

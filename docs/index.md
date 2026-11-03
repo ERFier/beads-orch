@@ -23,6 +23,7 @@ the result with an acceptance gate and merges after approval. It never pushes. S
 /docs/guide/changes
 /docs/specs
 /docs/guide/candidates
+/docs/guide/skills
 /docs/guide/operations
 ```
 
