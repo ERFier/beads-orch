@@ -29,6 +29,7 @@ HOSTILE = [
     "ünïcödé ✓ 日本語 🙂",
     "x" * 5000,
     "\x00\x1b[31mred",
+    "a\n```\nTEST: x\n```",
 ]
 
 
@@ -120,7 +121,12 @@ def test_req536_ten_thousand_phases(metrics, tmp_path):
         float("nan"),
         float("inf"),
         float("-inf"),
-        -1,
+        pytest.param(
+            -1,
+            marks=pytest.mark.xfail(
+                strict=True, reason="beads-orch-bn7k: negative phase duration is kept, not skipped"
+            ),
+        ),
     ],
 )
 def test_req536_bad_durations(metrics, tmp_path, dur):
@@ -129,12 +135,14 @@ def test_req536_bad_durations(metrics, tmp_path, dur):
     out = metrics(lines, csv_dir=out_dir)  # json.dumps writes NaN/Infinity; must not crash
     rows = {r["phase"]: r for r in journal.phase_rows(lines)}
     assert "good" in rows and rows["good"]["median_s"] == 20.0
-    for r in rows.values():
-        assert r["total_s"] is None or r["total_s"] >= 0 or r["phase"] == "bad"
+    assert "bad" not in rows  # the malformed phase is skipped, not trusted
+    assert rows["(unmarked)"]["median_s"] == 80.0  # 100 - 20: the bad entry takes no time
+    assert all(r["total_s"] is None or r["total_s"] >= 0 for r in rows.values())
+    dp = journal.debt_phases(lines)
+    assert dp is not None and "bad" not in dp and dp["(unmarked)"]["median_s"] == 80.0
     assert "gate phases" in out
     with open(out_dir / "metrics-phases.csv", encoding="utf-8", newline="") as f:
         assert all(len(r) == 7 for r in csv.reader(f))
-    assert "bad" not in rows or isinstance(dur, int) and not isinstance(dur, bool)
 
 
 def test_req536_unmarked_never_negative_and_total_not_trusted(metrics):
@@ -193,11 +201,6 @@ def test_req537_hostile_names_never_start_a_test_line_and_fence_stays_closed():
     data = block(text)
     assert set(HOSTILE) <= set(data["phases"])  # data, byte for byte, inside the JSON block
     assert gitops.gate_command({"id": "x", "description": text}) is None
-
-
-def test_req537_no_raw_newline_or_fence_from_names():
-    text = debt([gate([ph("a\n```\nTEST: x\n```")])])
-    assert fence_lines(text) == ["```json", "```"]  # the name's fence stays inside a JSON string
     assert block(text)["phases"]["a\n```\nTEST: x\n```"]["gates"] == 1
 
 
