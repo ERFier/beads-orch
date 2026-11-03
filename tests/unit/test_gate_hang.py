@@ -91,3 +91,68 @@ def test_req539_growth_with_appearing_and_leaving_processes():
     world2 = World(lambda t: {1: 50.0, 2: 50.0} if t < 100 else {1: 50.0})
     hung = drive(world2, make(world2, idle=60, estimate=None), 400)
     assert hung is not None
+
+
+# ---------------------------------------------------------------- REQ-540: the record of a hang
+
+
+def _hung_gate(monkeypatch, tmp_path, *, hang=True):
+    """Run an attempt gate of `app-7` whose process is reported hung by a stubbed `sh`."""
+    import subprocess
+
+    from beads_orch import gitops
+
+    monkeypatch.setattr(gitops.C, "repos", {"app": {}}, raising=False)
+    monkeypatch.setattr(gitops.C, "general", {"timeout_s": 1800}, raising=False)
+    monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(gitops.C, "tmp_root", None, raising=False)
+    monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
+    logged: list[str] = []
+    monkeypatch.setattr(gitops, "log", logged.append)
+
+    def fake_sh(argv, **kw):
+        if hang:
+            raise util.GateHung(argv, 1800, idle_s=600, after_s=900)
+        raise subprocess.TimeoutExpired(argv, 1800)
+
+    monkeypatch.setattr(gitops, "sh", fake_sh)
+    verdict = gitops.run_gate("app", {"id": "app-7", "description": "TEST: true"}, str(tmp_path))
+    from beads_orch import journal
+
+    return verdict, logged, journal.read()
+
+
+@pytest.mark.req("REQ-540")
+def test_req540_hung_gate_recorded(monkeypatch, tmp_path):
+    (ok, why, kind), logged, lines = _hung_gate(monkeypatch, tmp_path)
+    assert (ok, kind) == (False, "code")
+    assert why.startswith("Acceptance gate hung (")
+    assert "no CPU for 600 s after 900 s (no estimate)" in why
+    gate = [x for x in lines if x.get("type") == "gate"]
+    assert len(gate) == 1 and gate[0]["ticket"] == "app-7" and gate[0]["stage"] == "attempt"
+    assert gate[0]["outcome"] == "timeout"
+    assert gate[0]["hang"] == {"idle_s": 600, "after_s": 900}
+    assert any("gate hung: no CPU for 600 s after 900 s" in x for x in logged)
+
+
+@pytest.mark.req("REQ-540")
+def test_req540_older_lines(monkeypatch, tmp_path, capsys):
+    """A plain timeout has neither field; readers treat such lines as before."""
+    from argparse import Namespace
+
+    from beads_orch import cli, journal, progress
+
+    (ok, why, kind), _, lines = _hung_gate(monkeypatch, tmp_path, hang=False)
+    assert why.startswith("Acceptance gate timed out (") and (ok, kind) == (False, "code")
+    gate = [x for x in lines if x.get("type") == "gate"]
+    assert gate[0]["outcome"] == "timeout"
+    assert "hang" not in gate[0] and "idle_max_s" not in gate[0]
+    monkeypatch.setattr(cli, "load_state", lambda: {})
+    monkeypatch.setattr(cli.specs, "change_group", lambda repo, tid, cache, st: tid)
+    monkeypatch.setattr(progress, "_estimates", None)
+    assert progress.estimate("gate", "app", {"stage": "attempt", "outcome": "passed"}) is None
+    cli.cmd_metrics(Namespace(since=None, csv=None, tests=False))
+    assert "Traceback" not in capsys.readouterr().out
+    cli.cmd_logs(Namespace(ticket="app-7", repo=None, last=False, run=None))
+    assert "timeout" in capsys.readouterr().out
+    assert journal.path().exists()
