@@ -248,18 +248,32 @@ def now() -> datetime:
     return datetime.now(UTC)
 
 
-def settings_path(env: Mapping[str, str] | None = None, *, windows: bool | None = None) -> Path:
-    """Locate settings using only the environment and, for the XDG fallback, home."""
+def config_file(
+    var: str,
+    filename: str,
+    env: Mapping[str, str] | None = None,
+    *,
+    windows: bool | None = None,
+) -> Path:
+    """Locate a per-user config file using only the environment and, for XDG, home.
+
+    An empty override variable `var` counts as unset.
+    """
     if env is None:
         env = os.environ
     if windows is None:
         windows = sys.platform == "win32"
-    if override := env.get("ORCH_MACHINE_CONFIG"):
+    if override := env.get(var):
         return Path(override)
     if windows:
-        return Path(env["APPDATA"]) / "orch" / "machine.toml"
+        return Path(env["APPDATA"]) / "orch" / filename
     base = Path(xdg) if (xdg := env.get("XDG_CONFIG_HOME")) else Path.home() / ".config"
-    return base / "orch" / "machine.toml"
+    return base / "orch" / filename
+
+
+def settings_path(env: Mapping[str, str] | None = None, *, windows: bool | None = None) -> Path:
+    """Locate settings using only the environment and, for the XDG fallback, home."""
+    return config_file("ORCH_MACHINE_CONFIG", "machine.toml", env, windows=windows)
 
 
 def _table(value: object, path: Path, key: str) -> dict[str, object]:
