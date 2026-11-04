@@ -356,4 +356,6 @@ def test_req170_g_pipeline_command_step_gets_no_gate_variable(env, tmp_path, mon
 
     monkeypatch.setattr(gitops, "sh", spy)
     gitops.run_command("db", env, "true", 30)
-    assert seen and not any(e and any(k.startswith("ORCH_GATE_") for k in e) for e in seen)
+    # ORCH_GATE_PHASES is offered to every local gate run (REQ-533); the files are not
+    names = {k for e in seen if e for k in e if k.startswith("ORCH_GATE_")}
+    assert seen and names <= {"ORCH_GATE_PHASES"}

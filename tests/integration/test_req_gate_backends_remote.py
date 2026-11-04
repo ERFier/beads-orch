@@ -121,3 +121,14 @@ def test_req392_wait_never_passes(repo, cfg, fake, sleeps, monkeypatch):
     ok, why, kind = _merge(repo)
     assert (ok, kind) == (False, "code") and "timed out" in why
     assert sum(sleeps) >= 20
+
+
+@pytest.mark.req("REQ-539")
+def test_req539_remote_backend(repo, cfg, fake, sleeps, monkeypatch):
+    _remote(cfg)
+    monkeypatch.setattr(
+        gatebackends, "run_local", lambda *a, **k: pytest.fail("a remote backend has no watch")
+    )
+    gitops._gate_hang.value = None
+    _merge(repo)
+    assert gitops._take_hang() == (None, None)

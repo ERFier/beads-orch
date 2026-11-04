@@ -290,6 +290,7 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md), [ADR-0
 | `state.py` | dispatcher state, questions (with system mirrors), pending decisions, memories, `state_lock()` |
 | `journal.py` | run journal (ADR-0022): appends agent and gate lines to `<data_dir>/runs.jsonl` under the state lock, reads them back skipping malformed lines, `clean_usage`, `summarize` for `orch metrics`; gate scopes (ADR-0028): `SCOPES`, `gate_scope` (old lines read by stage), the bounded JUnit reader `junit_summary` (`REPORT_*` limits), `scope_rows` and `test_tables` for `orch metrics` and `--tests`, and `debt_window` for the gate-debt check; test budget (ADR-0034, amending ADR-0029): `budget_gates` and `test_budget` compute `est_s` from JUnit test counts and `noise_s` from earlier gate durations; `test_tables` adds both to the `budget` table; stdlib plus `config`, `util` and `state.state_lock`; used by `gitops`, `agents` and `cli` |
 | `approval.py` | merge approval (ADR-0024): `mode` (`true`/`false`/`"policy"`), the policy settings, `inputs` (labels, `git diff --numstat` of `base...branch`, review rounds, send-backs and flaky gates from state), the pure `decide` (rules `label`, `path`, `diff-size`, `adr-dir`, `security-dir`, `schemas-dir`, `orch-toml`, `loaded-file` and `inputs-unavailable` in `RULES` order, and the risk score; `loaded-file` from `Policy.loaded`, the `[plugins] files` entries and `prompts_dir` resolved from `C.home` and kept only inside the repo, ADR-0047), `evaluate`/`needs_human_approval` with the stored `approval` decision, `decision_text` and `clean` (a caller of `util.clean_text`); uses no agent output; stdlib plus `config`, `util`, `beads` and `state.tstate`; used by `gitops`, `agents`, `kinds`, `loop` and `cli` |
+| `gatephases.py` | bounded phase-file reader, strict marker parser and orch-stamped journal phase list (ADR-0108, REQ-534, REQ-535); stdlib plus `journal` and `util` only |
 | `gatebackends.py` | gate backends (ADR-0079): `Request`, `Result`, `Step`, `read_result` (bounded untrusted backend output), `LocalBackend`/`RemoteBackend`, the built-in `shell` backend, `run_local`, `run_stage` (the backends of a stage in order, rerun, remote polling and fallbacks) and the `gate-backends` feature |
 | `containers.py` | the container engine (ADR-0083): the only module that starts engine or compose programs; `settings` (the `[containers]` table with defaults), `workspace_id`, `engine_call`/`compose_call` (argument lists, timeouts, the endpoint only in child processes), `variant` (`rootless-local`, `rootful-local`, `remote`; refuses the rest) and `EngineError`; imports `util`, `config`, `hooks` and `secrets`; the `container-engine` feature |
 | `gitops.py` | worktrees (`worktree`, `ticket_worktree`), snapshot, base sync and base check (`sync_with_base`, `ensure_base`, `unresolved_merge`), commit conventions, acceptance gate with its rule choice by changed paths (`changed_paths`, `glob_match`, `choose_rules`, `compose`, ADR-0061), merge (`do_merge`, `merge_into`, `_move_branch`, `checkouts_of`, `movable`, `route_merge_failure`), integration branches (`ticket_base`, `change_of`, `change_epic`, `integration_branch`, `ensure_integration`, `sync_integration`, `resolution_of`, `auto_merge`, `check_changes`), send-backs (`send_back`), `needs_human`, the gate command accessor `gate_command` (ADR-0082: metadata key `test`, else the first `TEST:` line of the description), the `Candidates:` reader (`parse_candidates_line`, `_hand_written`, `change_candidates`, `change_candidate_ids`, ADR-0034) the test budget (`_test_budget`, `test_debt_text`, ADR-0029/0034) the integration branch of a mini change `<prefix>/replan-<ticket>` (`open_replan_change`, called after a completed replan; `integration_branch(k, rec)` reads the record's `branch_prefix`, ADR-0105) and the integration branch of a bug batch `<fix prefix>/bugs-<name>` (`change_of` finds its members through the plan record's `tickets` map, ADR-0097) |
@@ -642,6 +643,32 @@ raises `ValueError`.
   `test-debt` issue (R-138 and R-139, accepted); it is advice for candidate ranking, not a merge
   guard. The `test-budget` doctor check warns when a budget is configured without journaling or
   integration branches; it never fails.
+
+### Gate phases and the hang check (ADR-0108)
+
+- **Phase file.** Every local gate run gets `ORCH_GATE_PHASES`, the path of an empty regular file in
+  the run's own temp dir (outside the worktree, removed with it). A gate command in any language may
+  append the lines `begin <name>` and `end <name> <rc>`; orch never parses the command string. orch
+  reads the new bytes once per second while the gate runs and once at the end, and stamps each line
+  with its own clock, so the gate never supplies a time.
+- **Bounds.** orch reads at most 64 KiB and keeps at most 50 phases. It accepts only the two line
+  forms, with names matching `[A-Za-z0-9_.:/-]{1,80}` and an `rc` from 0 to 255, and drops every
+  other line (the count is logged once). A missing, unreadable or non-regular file means no phases.
+  Phase data never changes a gate's result, its reuse fingerprint or its recorded command.
+- **`setup` and `check` markers.** When the repo sets `gate_setup` or an `attempt_check_command`,
+  orch's own gate script writes the phases `setup` and `check`.
+- **Journal.** A gate line gets `phases` (`name`, `start`, `end`, `duration_s`, `rc`, in `begin`
+  order) only when at least one phase was read. `orch metrics` shows them in a gate-phase table
+  (`metrics-phases.csv` with `--csv`); a gate-debt ticket carries the phase medians.
+- **Hang check.** A local gate is hung when it has run longer than `gate_hang_factor` times its
+  usual duration (the estimate; with no estimate this condition always holds) and the CPU time of its
+  process group, read from `/proc`, grew by less than 1 % of one CPU over the last
+  `gate_hang_idle_s` (default 600; `0` turns the check off). Without `/proc` readings, and for
+  remote gate backends, the check is off and `timeout_s` applies. orch then ends the process group
+  as on a timeout.
+- **Report.** The journal line keeps outcome `timeout` and adds `hang` (`idle_s`, `after_s`); every
+  local gate line records `idle_max_s`, its longest stretch below the CPU threshold. The log line
+  and the finding say `gate hung: no CPU for N s after M s (usually X)`.
 
 ### Gate reuse
 
