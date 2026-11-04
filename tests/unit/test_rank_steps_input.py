@@ -238,3 +238,34 @@ def test_req544_detail_file_is_escaped_data(world, tmp_path):
     got = json.loads(raw)["description"]
     assert got.startswith("```") and "## Ranking input" in got
     assert [p.name for p in (tmp_path / ".orch-rank").iterdir()] == ["c0.json"]
+
+
+def test_req543_summary_at_floor_keeps_the_id(world):
+    world.rows = [row(i) for i in range(100)]
+    world.details = {f"x-{i}": {"title": "t" * 80, "description": "d " * 600} for i in range(100)}
+    inp = build_final_input({}, NOW, frozenset(), {})
+    trim_final(inp, 21_000, 0)
+    cands = inp.doc["candidates"]
+    assert cands and all(c["id"] for c in cands)
+    assert all(size(c) <= SUMMARY_MIN for c in cands)
+
+
+def test_req543_summary_at_floor_keeps_age_zero():
+    base = {"id": "x-1", "db": "d", "title": "t" * 80, "priority": 2, "type": "task"}
+    created = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
+    today = summary(
+        {**base, "created": created, "description": "d " * 600},
+        [],
+        SUMMARY_MIN,
+        ".orch-rank/c99.json",
+        now=NOW,
+    )
+    assert today["age_d"] == 0
+    assert today["id"]
+    assert size(today) <= SUMMARY_MIN
+    undated = summary(
+        {**base, "description": "d " * 600}, [], SUMMARY_MIN, ".orch-rank/c99.json", now=NOW
+    )
+    assert undated.get("age_d") is None
+    assert undated["id"]
+    assert size(undated) <= SUMMARY_MIN
