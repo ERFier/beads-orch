@@ -123,7 +123,7 @@ def test_req515_flagged_merge_releases_while_change_pipeline_proposes(workspace)
     )["id"]
     out = ws.orch("release", "after", tid)
     assert tid in out
-    assert ws.issues(REPO)[tid]["metadata"]["release_after_merge"] == "true"
+    assert ws.issues(REPO)[tid]["metadata"]["release_after_merge"] is True
     develop_before = _git(ws, "rev-parse", "develop")
     main_before = _git(ws, "rev-parse", "main")
 

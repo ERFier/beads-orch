@@ -315,6 +315,8 @@ def read_back_metadata(db: str, tid: str, key: str, value: str) -> bool:
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
         return False
     stored = meta.get(key) if isinstance(meta, dict) else None
+    if key == RELEASE_AFTER_KEY and value == "true" and stored is True:
+        return True  # real bd stores a bare `true` as the JSON boolean (ADR-0103 Decision 6)
     return isinstance(stored, str) and stored == value
 
 
