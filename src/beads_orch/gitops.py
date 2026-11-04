@@ -1085,11 +1085,42 @@ def _names_id(line: str, tid: str) -> bool:
     return re.search(pat, line) is not None
 
 
+_FENCE_RE = re.compile(r"^[ \t>*+-]*(?P<fence>`{3,}|~{3,})")
+
+
+def _outside_fences(text: str) -> str:
+    """`text` with every line of a fenced code block emptied, so an example in a fence is never
+    a declaration. Line count and positions are kept. An unclosed fence hides the rest of the
+    text, which fails closed (the declarations are then missing)."""
+    out: list[str] = []
+    opened: str | None = None
+    for line in text.split("\n"):
+        m = _FENCE_RE.match(line)
+        if opened is None:
+            if m:
+                opened = m.group("fence")
+                out.append("")
+            else:
+                out.append(line)
+            continue
+        out.append("")
+        # a closing fence: the same character, at least as long, nothing else on the line
+        if (
+            m
+            and m.group("fence")[0] == opened[0]
+            and len(m.group("fence")) >= len(opened)
+            and not line[m.end() :].strip()
+        ):
+            opened = None
+    return "\n".join(out)
+
+
 def _coverage_lines(text: str) -> dict[str, list[tuple[str, str, bool]]]:
     """Every `Coverage:` line per id, in order: `(kind, rest, column0)`, `kind` lower-cased.
-    Indented, list-item or quoted lines count too (so they cannot hide a conflict)."""
+    Indented, list-item or quoted lines count too (so they cannot hide a conflict). Lines in
+    fenced code blocks are not declarations."""
     lines: dict[str, list[tuple[str, str, bool]]] = {}
-    for m in COVERAGE_LINE_RE.finditer(text):
+    for m in COVERAGE_LINE_RE.finditer(_outside_fences(text)):
         lines.setdefault(m.group("id"), []).append(
             (m.group("kind").lower(), m.group("rest").strip(), not m.group("pre"))
         )
