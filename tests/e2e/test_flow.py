@@ -3422,6 +3422,26 @@ def test_codex_out_of_credits_in_a_review_waits_while_openai_is_paused(workspace
     assert "openai" in _paused(ws)
 
 
+@pytest.mark.parametrize("copies", [1, 2])
+def test_codex_out_of_credits_after_hook_lines_in_a_review_is_a_quota_stop(
+    workspace, tmp_path, copies
+):
+    """Hook-trace lines around the literal (once or twice), no result: quota, no attempt."""
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "codex")
+    hooks_ = "hook: SessionStart\nhook: SessionStart Completed\nhook: UserPromptSubmit"
+    text = "\n".join([hooks_] + [CODEX_CREDITS] * copies + ["hook: Stop Completed"])
+    marker = _role_hook(tmp_path, "**code reviewer**", text, dump)
+    _rerun_ticket(ws, marker)
+    ws.orch("run", "--max", "2")
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    _assert_untouched(ws, review, ["review", "role:review"])
+    entry = _paused(ws)["openai"]
+    assert entry["cls"] == "quota" and entry["detail"] == CODEX_CREDITS
+    assert len(_runs_of(dump, review)) == 1
+
+
 def test_quota_in_an_answer_run_keeps_the_answer_ticket_and_its_role(workspace, tmp_path):
     ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
     hook.write_text(
