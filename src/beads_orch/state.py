@@ -715,7 +715,8 @@ def _merge_list_key(where: str, base, mine, disk, saver: str):
 
 
 def flagged(i: dict) -> bool:
-    """True when the issue's metadata `release_after_merge` is exactly the string "true".
+    """True when the issue's metadata `release_after_merge` is the string "true" or the JSON
+    boolean true (real bd stores a bare `true` as a boolean).
 
     Only that comparison is made; the value is never used otherwise (ADR-0103 Decision 6)."""
     meta = i.get("metadata") if isinstance(i, dict) else None
@@ -724,7 +725,10 @@ def flagged(i: dict) -> bool:
             meta = json.loads(meta)
         except ValueError:
             return False
-    return isinstance(meta, dict) and meta.get("release_after_merge") == "true"
+    if not isinstance(meta, dict):
+        return False
+    v = meta.get("release_after_merge")
+    return v is True or v == "true"
 
 
 def write_release_trigger(s: dict, db: str, source: str, after: str | None) -> bool:

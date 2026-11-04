@@ -151,7 +151,7 @@ def test_req515_change_ticket(env, monkeypatch):
 @pytest.mark.req("REQ-515")
 @pytest.mark.parametrize(
     "meta", [{}, {"release_after_merge": "True"}, {"release_after_merge": "1"},
-             {"release_after_merge": "yes"}, {"release_after_merge": True}]
+             {"release_after_merge": "yes"}, {"release_after_merge": 1}]
 )  # fmt: skip
 def test_req515_merge_without_flag(env, meta):
     env.meta.update(meta)
@@ -212,7 +212,6 @@ def _recorded_argv(monkeypatch):
         {"release_after_merge": "TRUE"},
         {"release_after_merge": "true "},
         {"release_after_merge": "true\n"},
-        {"release_after_merge": True},
         {"release_after_merge": 1},
         {"release_after_merge": ["true"]},
         {"release_after_merge": {"v": "true"}},
@@ -233,8 +232,9 @@ def test_req515_odd_flag_values_write_no_trigger(env, monkeypatch, meta):
 
 @pytest.mark.req("REQ-515")
 @pytest.mark.parametrize("wrap", [False, True])
-def test_req515_exact_true_triggers_also_as_a_json_string(env, monkeypatch, wrap):
-    env.meta = json.dumps(FLAG) if wrap else dict(FLAG)
+@pytest.mark.parametrize("flag", [FLAG, {"release_after_merge": True}])
+def test_req515_exact_true_triggers_also_as_a_json_string(env, monkeypatch, wrap, flag):
+    env.meta = json.dumps(flag) if wrap else dict(flag)
     calls = _recorded_argv(monkeypatch)
     ticket_branch(env, "app-7", "develop")
     assert gitops.do_merge("app", "app-7", env.s)[0] is True

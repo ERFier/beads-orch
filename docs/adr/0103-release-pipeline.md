@@ -157,7 +157,7 @@ Rejected:
 
 `orch release after <id> [--repo R] [--off]` checks four things: the ticket's repo has a release pipeline; the ticket is open; `metadata_support(db)` is true; the command does not run inside an agent run (`REFUSED_ACTIONS_IN_AGENT_RUN` gets `("release", "start")`, `("release", "after")`, `("release", "pause")`, `("release", "resume")` and `("release", "skip")`). Then it runs `set_metadata(db, id, "release_after_merge", "true")` and reads it back, or `unset_metadata` with `--off`.
 
-Evaluation reads only the string value `"true"`:
+Evaluation reads only the string `"true"` or the JSON boolean `true` (real bd stores a bare `release_after_merge=true` as a boolean; the read-back after `orch release after` accepts both too); every other value is false:
 - **Direct ticket.** `do_merge` writes the trigger `<db>:<id>` with `after = null` after a successful merge into `base_of(db)`, for a ticket that is not in a change. It uses the issue it read for the merge.
 - **Ticket below a change.** `do_merge` writes the trigger with `after` = the change's spec record key after a successful merge into the integration branch.
 - **Change ticket.** `specs._finish` reads the epic (the change ticket) before it closes it and writes the trigger with `after = null`.
@@ -204,7 +204,7 @@ Rejected: **`orch pipeline start release`.** `start <batch>` already takes a bat
 - **No push, no tag move.** The release step is the same code with the same guarantees (ADR-0026 Decision 6, ADR-0050). The only new writes are state sections and one metadata key.
 - **Branch moves only through `merge_into`.** Unchanged; the release kind uses the existing release helpers and the compare-and-swap rules of the release step.
 - **Hooks and ticks never stop the loop.** The release tick runs inside the same `try`/`except` per repo as the change tick (REQ-158 (g)). No new hook event.
-- **Agent output is untrusted.** The flag is a boolean selector read as the exact string `"true"` and never becomes an argument. Ticket text never becomes a command (Decision 6). The flag only requests a run of steps the operator configured.
+- **Agent output is untrusted.** The flag is a boolean selector read as the string `"true"` or the JSON boolean `true` (nothing else) and never becomes an argument. Ticket text never becomes a command (Decision 6). The flag only requests a run of steps the operator configured.
 - **No runtime dependency** (ADR-0004).
 
 ## Consequences and risks
