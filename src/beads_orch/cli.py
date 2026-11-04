@@ -979,7 +979,7 @@ def _pipeline_lines(
         )
     marks = s.get("expedited")
     marks = [m for m in marks if flow.valid_mark(m)] if isinstance(marks, list) else []
-    waiting = flow.waiting(open_by_db, has_label)
+    waiting, running_new = flow.wip_count(open_by_db, runs(s), has_label)
     lines: list[str] = []
     if cands or waiting:
         parts = []
@@ -1004,19 +1004,20 @@ def _pipeline_lines(
             lines.append(
                 f"Changes in flight: {_pl_text(db, 80)} {len(in_flight)}/{maximum} ({names})"
             )
-    if waiting:
+    if waiting or running_new:
         limit = C.general.get("wip_limit", 2)
+        text = f"in review or merge {len(waiting)}, new running {len(running_new)}"
         if limit == 0:
-            lines.append(f"{len(waiting)} in review or merge (no limit)")
+            text += " (no limit)"
         else:
-            text = f"{len(waiting)}/{limit} in review or merge"
-            if len(waiting) > limit and any(
+            text += f", limit {limit}"
+            if len(waiting) + len(running_new) >= limit and any(
                 flow.stage(c, s, open_by_db.get(c.db, [])) == 4
                 and flow.expedite_rank(c, marks, s) == len(marks)
                 for c in cands
             ):
-                text += ", new work held"
-            lines.append(text)
+                text += ": new work held"
+        lines.append(text)
     shown = []
     for m in marks:
         tree = 0
@@ -1027,6 +1028,7 @@ def _pipeline_lines(
         shown.append(f"{m['id']} ({tree} open)")
     if shown:
         lines.append("Expedited: " + ", ".join(shown))
+        lines.append("expedite reorders only; other work still starts")
     return lines
 
 
@@ -1092,6 +1094,17 @@ def _job_lines(s) -> tuple[list[str], set[str]]:
             line += f" (est. {', '.join(est)})"
         out.append(line)
     return out, tids
+
+
+def _refusal_line() -> str | None:
+    """The loop's reason for not starting a dispatchable ticket (dispatch-refusal.json)."""
+    from . import pool
+
+    row = pool.read_refusal(C.data / "dispatch-refusal.json")
+    if row is None:
+        return None
+    who = one_line(row.get("ticket") or "a ticket", 80)
+    return f"Not starting: {who} is dispatchable but refused: {one_line(row.get('reason'), 160)}"
 
 
 def _activity_lines(now: datetime) -> list[str]:
@@ -1265,6 +1278,9 @@ def cmd_status(a):
         print("Jobs: none")
     if job_lines:
         print("\n".join(job_lines))
+    refusal = _refusal_line()
+    if refusal:
+        print(refusal)
     activity_lines = _activity_lines(now)
     if activity_lines:
         print("\n".join(activity_lines))
@@ -1414,7 +1430,7 @@ def _queue_waiting(db, rows, ready_ids, ordered, skipped, s, questions, wip_text
 def _queue_reason_text(reason: str, detail: str) -> str:
     text = _queue_detail(reason, detail)
     if reason == "wip":
-        return f"{text} in review or merge"
+        return text
     if reason == "in-progress":
         return "in progress" + (f" (job {text})" if text else "")
     if reason == "question":
@@ -1504,7 +1520,7 @@ def cmd_queue(a):
             for d in all_dbs():
                 if d not in open_by_db:
                     open_by_db[d] = open_issues(d)
-            held = len(flow.waiting(open_by_db, has_label))
+            held, running_new = flow.wip_count(open_by_db, runs(s), has_label)
             waiting = _queue_waiting(
                 db,
                 open_by_db[db],
@@ -1513,7 +1529,8 @@ def cmd_queue(a):
                 [e for e in skipped if any(r.get("id") == e[0] for r in ready_by_db[db])],
                 s,
                 questions,
-                f"{held}/{C.general.get('wip_limit', 2)}",
+                f"{len(held)} in review or merge, {len(running_new)} new running, "
+                f"wip_limit {C.general.get('wip_limit', 2)}",
             )
         out_repos.append((db, nexts, waiting))
     if a.json:
@@ -1564,6 +1581,9 @@ def cmd_queue(a):
         if not nexts:
             print("nothing to start")
         if a.all:
+            refusal = _refusal_line()
+            if refusal:
+                print(refusal)
             print("Waiting:")
             for t, r, why, d in waiting:
                 print(f"  {one_line(t, 80)} {one_line(r, 64)}: {_queue_reason_text(why, d)}")
@@ -2233,7 +2253,10 @@ def _candidates_show(a) -> int:
     with contextlib.redirect_stdout(sys.stderr) if a.json else contextlib.nullcontext():
         for line in lines:
             log(line)  # on stderr with --json, so stdout stays one JSON document
-    if lines:
+    if e["ticket"] is not None and candidates.settle_closed(s):
+        save_state(s)  # housekeeping closes that are already done are not asked of the operator
+        e = candidates.entry(s)
+    elif lines:
         e = candidates.entry(s)
     marks = candidates._expedited(s)
     rs = candidates.rows(e, marks)

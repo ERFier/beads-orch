@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import C
+from .hooks import Feature, register_feature
 from .state import state_lock
 from .util import log, parse_time
 
@@ -179,6 +180,8 @@ def append_agent(
     cpu_s: float | None = None,
     resources: bool = True,
     host: str | None = None,
+    step: str | None = None,
+    prompt_bytes: int | None = None,
 ) -> bool:
     """Append one agent line (ADR-0022 Decision 2); False when the journal is off or failed."""
     if not enabled():
@@ -210,6 +213,10 @@ def append_agent(
         d["usage"] = cleaned
     if resources:
         d.update(_resources(peak_rss_mb, cpu_s))
+    if step is not None:
+        d["step"] = _cut(step, _NAME)
+    if prompt_bytes is not None:
+        d["prompt_bytes"] = prompt_bytes
     return append(d)
 
 
@@ -1214,3 +1221,18 @@ def _local_date(when: datetime | None) -> str:
         return f"{when.astimezone():%Y-%m-%d}"
     except (OverflowError, ValueError, OSError):
         return "-"
+
+
+register_feature(
+    Feature(
+        "run-journal",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/run-journal.md, docs/reference/configuration.md",
+        summary="orch records every run and gate in an append-only journal",
+        default_on=True,
+        tunes=("general.journal",),
+        commands=("logs", "metrics"),
+    ),
+    module=__name__,
+)

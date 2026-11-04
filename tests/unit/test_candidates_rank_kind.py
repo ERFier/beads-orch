@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import copy
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -21,9 +22,12 @@ def test_req501_ranker_prompt_bug_contract(tmp_path):
         "You rank and batch the open OpenSpec candidates below and propose housekeeping. "
         "You change NOTHING."
     )
-    for field in ("bug_batches", "triage", "overlaps", "design-sized", "bugs"):
-        assert f'"{field}"' in prompt
-    assert "## Bugs" in prompt
+    assert "## Bugs" not in prompt and "$RANK_DETAILS" in prompt
+    (tmp_path / "b").mkdir()
+    bugs = _render_in_process(tmp_path / "b", "ranker-bugs.md")
+    assert bugs.splitlines()[0].startswith("You are the **bug folder** of this workspace")
+    for field in ("fold", "bug_batches", "triage", "overlaps", "design-sized", "bugs"):
+        assert f'"{field}"' in bugs
 
 
 @pytest.mark.req("REQ-293")
@@ -32,17 +36,25 @@ def test_req293_ranking_run_drops_spent_pins(monkeypatch):
     monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "tool")
     monkeypatch.setattr(kinds, "set_status", lambda *a: None)
     monkeypatch.setattr(kinds, "claimed", lambda *a: True)
-    monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext("snap"))
+    monkeypatch.setattr(
+        kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext(Path("/nowhere/snap"))
+    )
     monkeypatch.setattr(kinds, "all_dbs", lambda: ["sys"])
     monkeypatch.setattr(kinds, "render", lambda *a, **k: "prompt")
-    monkeypatch.setattr(kinds, "result_path", lambda snap: "/nowhere/result.json")
+    monkeypatch.setattr(kinds, "result_path", lambda snap: Path("/nowhere/result.json"))
     monkeypatch.setattr(kinds, "note_run", lambda st, meta: None)
     monkeypatch.setattr(kinds, "log", seen.logs.append)
     monkeypatch.setattr(kinds, "save_state", lambda s: seen.saved.append(copy.deepcopy(s)))
     monkeypatch.setattr(kinds.candidates, "iso", lambda now: "t")
+    monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
     monkeypatch.setattr(
-        kinds.candidates, "build_input", lambda s, now: RankInput({}, spent=(("x-3", "closed"),))
+        kinds.candidates,
+        "build_final_input",
+        lambda *a, **k: RankInput({"candidates": [{}]}, spent=(("x-3", "closed"),)),
     )
+    monkeypatch.setattr(kinds.candidates, "build_bug_input", lambda *a, **k: RankInput({}))
+    monkeypatch.setattr(kinds.candidates, "write_details", lambda *a: [])
+    monkeypatch.setattr(kinds.candidates, "clear_details", lambda *a: None)
 
     class Stop(Exception):
         pass
@@ -86,3 +98,9 @@ def test_req145_a_creates_when_none_open(monkeypatch):
     c = s["candidates"]
     assert c["requested_at"] == stamp and c["v"] == 1
     assert c["open"] == {"db": "sys", "id": "sys-9", "since": stamp, "trigger": "requested"}
+
+
+def test_merged_candidates_come_from_done_changes_only(monkeypatch):
+    monkeypatch.setattr(kinds, "change_candidate_ids", lambda s, db, k: [f"{k[-1]}-1"])
+    s = {"specs": {"sys:a": {"done": True}, "sys:b": {"done": False}, "bad": {"done": True}}}
+    assert kinds._merged_candidates(s) == {("sys", "a-1")}

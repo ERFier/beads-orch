@@ -5,6 +5,7 @@ This reference lists the keys in the bundled configuration templates; see
 shows where each key may be set; it is generated from the key catalog (`confkeys.KEYS`, ADR-0086),
 and `-` would mark a key the catalog does not declare. [Scopes and layers](#scopes-and-layers)
 explains the columns' meaning.
+The Guide column links to the feature's short guide page.
 
 ## Scopes and layers
 

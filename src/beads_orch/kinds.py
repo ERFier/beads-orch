@@ -11,10 +11,11 @@ import subprocess
 import time
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 
 from . import approval, candidates, confkeys, decisions, shared, specs
 from . import config as _config
+from . import gitops as _gitops
 from . import strategies as _strategies
 from . import util as _util
 from .agents import (
@@ -69,6 +70,7 @@ from .gitops import (
     KeepError,
     _head,
     auto_merge,
+    change_candidate_ids,
     change_of,
     commit_all,
     commit_body,
@@ -580,6 +582,7 @@ def process_work(db, i, role, rc, s):
         return
     got = ticket_worktree(db, i, s)
     if got is None:
+        log(f"{tid}: no agent started: no worktree (change blocked, in conflict or not ready)")
         return
     # the claim follows the worktree on purpose: a ticket without one is not set in_progress
     if not claimed(db, tid):
@@ -1254,6 +1257,90 @@ def _rank_fail(db, tid, why):
     needs_human(db, tid, why)
 
 
+def _merged_candidates(s) -> set[tuple[str, str]]:
+    """(db, id) of the candidates named by every merged change; close-candidates closes them.
+
+    A ranking triggered by a change merge can run before that step, so its input leaves them out.
+    """
+    out: set[tuple[str, str]] = set()
+    recs = s.get("specs")
+    for k, r in recs.items() if isinstance(recs, dict) else []:
+        if (
+            not (isinstance(k, str) and ":" in k and isinstance(r, dict))
+            or r.get("done") is not True
+        ):
+            continue
+        db = k.split(":", 1)[0]
+        try:
+            out.update((db, x) for x in change_candidate_ids(s, db, k))
+        except Exception as e:  # noqa: BLE001 - a lookup failure only keeps the row in the input
+            log(f"candidates: candidate ids of {k} unreadable: {type(e).__name__}")
+    return out
+
+
+class _RankEnd(Exception):
+    """A rank step ended the ticket (failure, pause); process_rank returns."""
+
+
+def _rank_prompt(db, tid, rc, snap, step, inp, trim, fields) -> str:
+    """The rendered prompt of one rank step, its input trimmed to what the template leaves."""
+    name = "ranker-bugs.md" if step == "bugs" else "ranker.md"
+    limit = candidates.RANK_STEP_MAX
+    template = len(render(rc, db, snap=snap, RANK_INPUT="", **fields).encode("utf-8"))
+    if limit - template < candidates.RANK_INPUT_MIN:  # a huge custom template: no agent starts
+        _rank_fail(
+            db,
+            tid,
+            f"rank {step} prompt is {template} bytes before any input, over the limit "
+            f"{limit}: shorten prompts/{name}",
+        )
+        raise _RankEnd
+    trim(inp, limit, template)
+    prompt = render(rc, db, snap=snap, RANK_INPUT=candidates.input_text(inp), **fields)
+    size = len(prompt.encode("utf-8"))
+    if size > limit:
+        _rank_fail(
+            db,
+            tid,
+            f"rank {step} prompt is {size} bytes after trimming, over the limit "
+            f"{limit}: shorten prompts/{name}",
+        )
+        raise _RankEnd
+    return prompt
+
+
+def _rank_run(db, tid, tool, role, rc, s, st, snap, root, step, prompt, details, attempt):
+    """Run one rank step with its detail files; the result file and files go afterwards."""
+    unavailable = False
+    try:
+        try:
+            candidates.write_details(root, details)
+        except OSError:
+            unavailable = True
+        else:
+            ok, res, meta = run_agent(
+                db, tool, prompt, snap, tid, role=role, attempt=attempt, s=s, step=step
+            )
+    finally:
+        try:
+            result_path(snap).unlink(missing_ok=True)
+            candidates.clear_details(root)
+        except OSError:
+            unavailable = True
+    if unavailable:  # REQ-137 (g): no agent without clean detail files, none after a bad step
+        _rank_fail(db, tid, "rank input unavailable: detail files")
+        raise _RankEnd
+    note_run(st, meta)
+    if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+        raise _RankEnd
+    if meta["kind"] in ("env", "tool"):
+        st["history"].append(f"Env/tool failure ({meta['tool']}): rank")
+        _rank_fail(db, tid, f"environment/tool failure in {meta['tool']}")
+        raise _RankEnd
+    ok = bool(ok) and isinstance(res, dict) and res.get("status") == "done"
+    return ok, res, meta
+
+
 @kind("rank")
 def process_rank(db, i, role, rc, s):
     """Run the candidate ranker and store its ranking (ADR-0025 Decision 4, steps 1-10 and 12)."""
@@ -1279,47 +1366,84 @@ def process_rank(db, i, role, rc, s):
             "since": candidates.iso(now),
             "trigger": "adopted",
         }
+    covered = _merged_candidates(s)
     try:
-        inp = candidates.build_input(s, now)
+        rows = candidates.gather_rows()
+        pre = candidates.build_final_input(s, now, covered, {}, rows=rows)
+        bug_inp = candidates.build_bug_input(
+            s, [(str(d["db"]), str(d["id"])) for d in pre.details], rows=rows, covered=covered
+        )
     except candidates.CandidatesError as e:
         return _rank_fail(db, tid, f"rank input unavailable: {e}")
-    spent_lines = candidates.drop_pins(s, inp.spent)
+    spent_lines = candidates.drop_pins(s, pre.spent)
     for line in spent_lines:
         log(line)
     if spent_lines:
         save_state(s)
-    with snapshot_lease(all_dbs()) as snap:
-        fields = {"TICKET": tid, "DB": db, "RESULT_PATH": str(result_path(snap))}
-        # the whole rendered prompt is one argv element: fit the input to what the template leaves
-        template = len(render(rc, db, snap=snap, RANK_INPUT="", **fields).encode("utf-8"))
-        candidates.trim_input(inp, candidates.RANK_PROMPT_MAX - template)
-        prompt = render(rc, db, snap=snap, RANK_INPUT=candidates.input_text(inp), **fields)
-        size = len(prompt.encode("utf-8"))
-        if size > candidates.RANK_PROMPT_MAX:  # a huge custom template: never start the agent
-            return _rank_fail(
-                db,
-                tid,
-                f"rank prompt is {size} bytes after trimming, over the limit "
-                f"{candidates.RANK_PROMPT_MAX}: shorten the ranker prompt (prompts/ranker.md)",
-            )
-        ok, res, meta = run_agent(
-            db, tool, prompt, snap, tid, role=role, attempt=st.get("attempts", 0) + 1, s=s
-        )
-    note_run(st, meta)
-    if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+    attempt = st.get("attempts", 0) + 1
+    bug_part = final_part = None
+    final_error = None
+    try:
+        with snapshot_lease(all_dbs()) as snap:
+            root = Path(snap).resolve()
+            fields = {
+                "TICKET": tid,
+                "DB": db,
+                "RESULT_PATH": str(result_path(snap)),
+                "RANK_DETAILS": str(root / candidates.RANK_DIR),
+            }
+
+            def step_run(step, prompt, details):
+                return _rank_run(
+                    db, tid, tool, role, rc, s, st, snap, root, step, prompt, details, attempt
+                )
+
+            if bug_inp.doc.get("bugs"):
+                rc_bugs = {**rc, "prompt": "ranker-bugs.md"}
+                prompt = _rank_prompt(
+                    db, tid, rc_bugs, snap, "bugs", bug_inp, candidates.trim_bugs, fields
+                )
+                digest = candidates.bug_step_digest(candidates.input_text(bug_inp))
+                bug_part, msgs = candidates.stored_bug_step(s, digest, bug_inp)
+                if bug_part is not None:
+                    log("candidates: bug step unchanged, reused")
+                    for m in msgs:
+                        log(f"{tid}: ranking {m}")
+                else:
+                    ok, res, meta = step_run("bugs", prompt, pre.details)
+                    if ok:
+                        bug_part, msgs = candidates.validate_bugs(res, bug_inp)
+                    else:
+                        bug_part, msgs = None, [f"bug step failed: {meta['kind']}"]
+                    for m in msgs:
+                        log(f"{tid}: ranking {m}")
+                    if bug_part is not None:
+                        candidates.keep_bug_step(s, digest, tid, now, bug_part)
+                        save_state(s)
+            if pre.doc.get("candidates"):
+                folds: dict[str, list[str]] = {}
+                for f in bug_part.fold if bug_part is not None else []:
+                    folds.setdefault(f["candidate"], []).append(f["bug"])
+                final_inp = candidates.build_final_input(s, now, covered, folds, rows=rows)
+                prompt = _rank_prompt(
+                    db, tid, rc, snap, "final", final_inp, candidates.trim_final, fields
+                )
+                ok, res, meta = step_run("final", prompt, final_inp.details)
+                if ok:
+                    final_part, msgs = candidates.validate_final(res, final_inp)
+                    for m in msgs:
+                        log(f"{tid}: ranking {m}")
+                else:
+                    final_error = f"rank failed: {meta.get('result_error') or meta['kind']}"
+    except _RankEnd:
         return
-    if meta["kind"] in ("env", "tool"):
-        st["history"].append(f"Env/tool failure ({meta['tool']}): rank")
-        return _rank_fail(db, tid, f"environment/tool failure in {meta['tool']}")
-    if not ok or not isinstance(res, dict) or res.get("status") != "done":
-        return _rank_fail(db, tid, f"rank failed: {meta.get('result_error') or meta['kind']}")
-    ranking, msgs = candidates.validate(res, inp)
+    ranking, msgs = candidates.combine(bug_part, final_part)
     for m in msgs:
         log(f"{tid}: ranking {m}")
     if ranking is None:
         st["history"].append("Rank failed: no valid batch")
-        return _rank_fail(db, tid, "rank failed: no valid batch")
-    for line in candidates.store(s, db, tid, ranking, now, candidates.bug_origins(inp)):
+        return _rank_fail(db, tid, final_error or "rank failed: no valid batch")
+    for line in candidates.store(s, db, tid, ranking, now, candidates.bug_origins(bug_inp)):
         log(line)
     save_state(s)
     if C.candidates["autonomy"] >= 2:
@@ -1560,6 +1684,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             ids = specs.clean_ids(listed if isinstance(listed, list) else [])
             _write_test_commands(db, tid, res, _live_created(db, tid, ids, True))
         _replan_depends_on(db, i, st, res)
+        _gitops.open_replan_change(db, i, s)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
 
 
@@ -2041,9 +2166,99 @@ register_feature(
         "model-tiers",
         since="0.47",
         keys=("tools.*.tier", "roles.*.tier"),
-        docs="docs/extending.md",
+        docs="docs/guide/how/model-tiers.md, docs/extending.md",
         summary="roles request a model tier, orch derives the tools",
         applies=lambda cfg: any(isinstance(t, dict) and "tier" in t for t in cfg.tools.values()),
         configured=lambda cfg: any(isinstance(r, dict) and "tier" in r for r in cfg.roles.values()),
-    )
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "provider-pause",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/pauses.md, docs/reference/configuration.md",
+        summary="a provider that hit its usage limit pauses until reset or unpause",
+        default_on=True,
+        tunes=("tools.*.provider",),
+        commands=("pause", "unpause"),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "retries-and-replans",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/retries.md, docs/reference/configuration.md",
+        summary="failed attempts are retried, then replanned, then handed to a human",
+        default_on=True,
+        tunes=(
+            "general.max_attempts",
+            "general.timeout_s",
+            "general.max_replans",
+            "general.max_sendbacks",
+        ),
+        prompts=("replanner.md",),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "review",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/review.md",
+        summary="a reviewer agent checks each accepted change, for several rounds",
+        default_on=True,
+        tunes=("general.max_review_rounds", "roles.*.review_role", "roles.*.cross_family"),
+        prompts=("reviewer.md",),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "questions",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/questions-and-answers.md",
+        summary="agents ask questions that block a ticket until an answerer or a human answers",
+        default_on=True,
+        tunes=(
+            "roles.*.escalate_to",
+            "roles.*.question_triage",
+            "general.question_wait_minutes",
+        ),
+        commands=("ask", "answer", "questions"),
+        prompts=("answerer.md",),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "threat-modelling",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/threat-modelling.md",
+        summary="security agents keep the threat model and review changes against it",
+        default_on=True,
+        tunes=("general.security_review_role", "repos.*.security_dir"),
+        prompts=(
+            "security-architect.md",
+            "security-review.md",
+            "system-security-architect.md",
+        ),
+    ),
+    module=__name__,
 )

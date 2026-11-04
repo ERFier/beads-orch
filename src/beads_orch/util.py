@@ -942,7 +942,21 @@ def bug_batch_of(key: str) -> str | None:
     return None
 
 
+def replan_of(key: str) -> str | None:
+    """The replanned ticket id of a `<db>:replan/<ticket>` record key, else None (ADR-0105)."""
+    parts = key.split(":", 1)[-1].split("/")
+    if len(parts) == 2 and parts[0] == "replan" and parts[1]:
+        return parts[1]
+    return None
+
+
 def change_name_of(key: str) -> str:
-    """The change name of a record key or folder: its last path part; `bugs-<name>` for a batch."""
+    """The change name of a record key or folder: its last path part; `bugs-<name>` for a batch,
+    `replan-<ticket>` for a replan record."""
     batch = bug_batch_of(key)
-    return f"bugs-{batch}" if batch else key.split(":", 1)[-1].split("/")[-1]
+    if batch:
+        return f"bugs-{batch}"
+    replanned = replan_of(key)
+    if replanned:
+        return f"replan-{replanned}"
+    return key.split(":", 1)[-1].split("/")[-1]

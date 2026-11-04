@@ -13,6 +13,7 @@ from . import beads, flowdef, journal, shared
 from .config import C, all_dbs, key, root_of
 from .flow import Candidate, one_line
 from .gitops import _ID_OK
+from .hooks import Feature, register_feature
 
 _BD_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
 HOLD_ORDER = ("needs-human", "awaiting-review", "ready-to-merge", "awaiting-repo")
@@ -544,23 +545,27 @@ def _with_dependencies(
 ) -> dict[str, list[dict]]:
     """Rows of `rows_by_db` where each selected row without `dependencies` got them from bd show.
 
-    Only ids that pass `_id_ok` reach `bd show`; a failing call is one problem line per repo.
+    One batched `bd show <id>...` per repo (not one call per ticket); only ids that pass
+    `_id_ok` reach it; a failing call is one problem line per repo.
     """
     extra: dict[tuple[str, str], list] = {}
-    failed: set[str] = set()
     for db, rows in selected.items():
+        ids: list[str] = []
         for r in rows:
             tid = _id(r)
-            if "dependencies" in r or not _id_ok(tid) or db in failed:
-                continue
-            try:
-                shown = beads.issue(db, tid)
-            except _BD_ERRORS as exc:
-                failed.add(db)
-                problems.append(f"graph: {db}: {_reason(exc)}")
-                continue
-            deps = shown.get("dependencies") if isinstance(shown, dict) else None
-            extra[(db, tid)] = deps if isinstance(deps, list) else []
+            if "dependencies" not in r and _id_ok(tid):
+                ids.append(tid)
+        if not ids:
+            continue
+        try:
+            shown = beads.bd(db, "show", *ids, js=True)
+            shown_rows = shown if isinstance(shown, list) else [shown]
+            found = {_id(x): x.get("dependencies") for x in shown_rows if isinstance(x, dict)}
+            for tid in ids:
+                deps = found.get(tid)
+                extra[(db, tid)] = deps if isinstance(deps, list) else []
+        except _BD_ERRORS as exc:
+            problems.append(f"graph: {db}: {_reason(exc)}")
     return {
         db: [
             {**r, "dependencies": extra[(db, tid)]}
@@ -718,3 +723,17 @@ def collect(mode: Mode) -> tuple[dict, list[str]]:
         doc["instances"] = instances
         doc["relations"] = rels
     return doc, problems
+
+
+register_feature(
+    Feature(
+        "flow-graph",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/flow-graph.md, docs/reference/flow-graph.md",
+        summary="orch prints its built-in flow and the live work as a graph",
+        default_on=True,
+        commands=("flow", "graph"),
+    ),
+    module=__name__,
+)

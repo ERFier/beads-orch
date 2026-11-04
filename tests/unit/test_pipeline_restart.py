@@ -395,14 +395,14 @@ def test_req272_restart_after_a_release(two_slots, monkeypatch):
     monkeypatch.setattr(
         loop, "_run_pipeline_job", lambda *a: pipeline.Restart(["py"], "p"), raising=True
     )
-    pick = loop.next_ticket
+    pick = loop.pick_ticket
 
     def pick_after_restart(paused, paused_until, s, ready_by_db, **k):
         if not seen.is_set():  # hold the second ticket back until the restart is known
             ready_by_db = {d: [r for r in rs if r["id"] != "a-2"] for d, rs in ready_by_db.items()}
         return pick(paused, paused_until, s, ready_by_db, **k)
 
-    monkeypatch.setattr(loop, "next_ticket", pick_after_restart)
+    monkeypatch.setattr(loop, "pick_ticket", pick_after_restart)
     wait = loop.pool.Pool.wait
 
     def wait_and_release(self, timeout):

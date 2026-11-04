@@ -20,7 +20,7 @@ from . import util
 from .beads import bd, bd_close, bd_create, ensure_ticket, issue, label_add, label_rm, label_value
 from .config import C, is_system_level, key, repo_path, root_of
 from .flow import one_line
-from .hooks import emit
+from .hooks import Feature, emit, register_feature
 from .util import log
 
 # ------------------------------------------------------------------ state
@@ -155,6 +155,11 @@ def remove_run(s, job_id: str) -> None:
     """Drop a job from s["runs"]; a missing entry is fine."""
     if isinstance(s.get("runs"), dict):
         s["runs"].pop(job_id, None)
+
+
+def is_new(entry: object) -> bool:
+    """Whether a `runs` entry marks running new work: `new` is exactly True (REQ-548)."""
+    return isinstance(entry, dict) and entry.get("new") is True
 
 
 def runs(s) -> dict[str, dict]:
@@ -567,6 +572,9 @@ def _id_set_merges(base, mine, disk, f) -> bool:
     )
 
 
+_WRITE_ONCE_FIELDS = frozenset({"integration_branch"})
+
+
 def _merge_fields(base, mine, disk):
     """Field-level three-way merge of one record: mine wins on fields it changed, disk's other
     changes (including a removed field) survive; the ``tickets`` record merges as a
@@ -582,6 +590,12 @@ def _merge_fields(base, mine, disk):
             out[f] = _merge_id_sets(base[f], mine[f], disk[f])
             continue
         src = mine if mine_changed else disk
+        if f in _WRITE_ONCE_FIELDS and f not in src:
+            # Once set, a write-once field is never dropped by a merge (beads-orch-mf3l).
+            other = disk if src is mine else mine
+            if f in other:
+                out[f] = copy.deepcopy(other[f])
+            continue
         if f in src:
             out[f] = copy.deepcopy(src[f])
     return out
@@ -1217,3 +1231,30 @@ def memories_text(db):
         if isinstance(m, dict) and m:
             parts.append(f"### {d}\n" + "\n".join(f"- `{k}`: {str(v)[:400]}" for k, v in m.items()))
     return "\n\n".join(parts)
+
+
+register_feature(
+    Feature(
+        "id-allocation",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/id-allocation.md, docs/reference/cli.md",
+        summary="orch ids reserves sequential ids across every local branch",
+        default_on=True,
+        commands=("ids",),
+    ),
+    module=__name__,
+)
+
+
+register_feature(
+    Feature(
+        "state-in-beads",
+        since="0.49.0",
+        keys=(),
+        docs="docs/guide/how/state-in-beads.md",
+        summary="orch keeps shared ticket state in Beads, with a local copy in state.json",
+        default_on=True,
+    ),
+    module=__name__,
+)

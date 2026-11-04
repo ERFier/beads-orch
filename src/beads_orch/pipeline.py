@@ -82,7 +82,7 @@ from .notify import event as notify_event
 from .notify import safe
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import save_state, tstate
-from .util import bug_batch_of, change_name_of, git, log
+from .util import bug_batch_of, change_name_of, git, log, replan_of
 
 C_DEFAULT_VALIDATE = PIPELINE_DEFAULTS["validate_command"]
 STATES = ("running", "waiting", "held", "done")
@@ -1374,7 +1374,7 @@ def _start_condition(s, db: str, e: dict, now: datetime) -> None:
         k
         for k, r in (specs.items() if isinstance(specs, dict) else [])
         if isinstance(k, str) and k.startswith(f"{db}:") and isinstance(r, dict)
-        if r.get("done") is True
+        if r.get("done") is True and replan_of(k) is None
     )
     if e["seen"] is None:
         e["seen"] = done_keys
@@ -1488,6 +1488,41 @@ def agent_start() -> Iterator[bool]:
     """Hold the agent lock for the block; yields whether a new agent job may start."""
     with _agent_lock:
         yield not (_agent_hold or _agent_step or _install_changed)
+
+
+def agent_block_reason() -> str | None:
+    """Why `agent_start` yields False (REQ-154 (i) state in memory); None when it yields True."""
+    with _agent_lock:
+        if _agent_hold:
+            return "agent hold of pipeline " + ", ".join(
+                f"{d} {k.prefix}" for d, k in sorted(_agent_hold, key=lambda x: (x[0], x[1].prefix))
+            )
+        if _agent_step:
+            return "command step running in pipeline " + ", ".join(
+                f"{d} {k.prefix}" for d, k in sorted(_agent_step, key=lambda x: (x[0], x[1].prefix))
+            )
+        if _install_changed:
+            return "installation changed by a command step; orch restarts"
+    return None
+
+
+def sweep_agent_holds(s, owned: set[str]) -> list[str]:
+    """Drop holds nobody will release: the pipeline is not at a `command:` step any more (hold),
+    or no pipeline job runs for it (running step). Returns what was dropped, for the log."""
+    dropped: list[str] = []
+    with _agent_lock:
+        for key in sorted(_agent_hold, key=lambda x: (x[0], x[1].prefix)):
+            db, kind = key
+            e = entry(s, db, kind)
+            at = e["steps"][e["index"]] if e["index"] < len(e["steps"]) else ""
+            if _kind_key(at) != "command:" or e["paused"] or e["state"] in ("done", "held"):
+                _agent_hold.discard(key)
+                dropped.append(f"hold of {db} {kind.prefix}")
+        for key in sorted(_agent_step, key=lambda x: (x[0], x[1].prefix)):
+            if pool.pipeline_key(key[0]) not in owned:
+                _agent_step.discard(key)
+                dropped.append(f"running step of {key[0]} {key[1].prefix}")
+    return dropped
 
 
 def release_agent_hold(db: str | None = None, kind: Kind = CHANGE) -> None:
@@ -2600,6 +2635,9 @@ def _lowest_containing_tag(db: str, commit: str) -> str | None:
     return min(found)[1] if found else None
 
 
+_VERSIONED_TITLE_RE = re.compile(r"\(v\d+\.\d+\.\d+\)")
+
+
 def _follow_up_version(ctx: StepContext, tag: str) -> Outcome | None:
     """Retitle each contained open `(unreleased)` ticket to `(<tag>)`; a failure is a hold.
 
@@ -2617,7 +2655,14 @@ def _follow_up_version(ctx: StepContext, tag: str) -> Outcome | None:
             if not _contained(db, rec, tag):
                 log(f"pipeline {db}: follow-up: {tid} not in {tag}, kept")
                 continue
-            if issue(db, tid).get("status") == "closed":
+            commit = rec.get("commit")
+            earlier = _lowest_containing_tag(db, commit) if commit else None
+            row = issue(db, tid)
+            if earlier is not None and earlier != tag:
+                log(f"pipeline {db}: follow-up: {tid} already released in {earlier}, not versioned")
+            elif _VERSIONED_TITLE_RE.search(str(row.get("title") or "")):
+                log(f"pipeline {db}: follow-up: {tid} already carries a version, not versioned")
+            elif row.get("status") == "closed":
                 log(f"pipeline {db}: follow-up: {tid} closed before {tag}, not versioned")
             else:
                 title_set(
@@ -3204,10 +3249,27 @@ hooks.register_feature(
         "change-pipeline",
         "0.17.0",
         ("repos.*.pipeline",),
-        docs="docs/extending.md, Change pipeline (`[repos.<db>.pipeline]`)",
+        docs="docs/guide/how/change-pipeline.md, docs/extending.md",
         summary="a repo runs its changes through a configured pipeline of steps",
+        tunes=(
+            "repos.*.openspec_validate",
+            "repos.*.openspec_archive",
+            "repos.*.changelog_dir",
+            "repos.*.level",
+            "repos.*.schemas_dir",
+            "repos.*.contracts_file",
+        ),
+        commands=("pipeline", "plan"),
+        prompts=(
+            "proposer.md",
+            "planner.md",
+            "architect.md",
+            "system-architect.md",
+            "system-planner.md",
+        ),
         check=_pipeline_check,
-    )
+    ),
+    module=__name__,
 )
 
 
@@ -3233,21 +3295,24 @@ hooks.register_feature(
         "release-pipeline",
         "0.49.0",
         ("repos.*.release",),
-        docs="docs/extending.md, Release pipeline (`[repos.<db>.release]`)",
+        docs="docs/guide/how/change-pipeline.md, docs/extending.md",
         summary="a repo runs its releases through a separate configured release pipeline",
+        commands=("release",),
         applies=_release_applies,
         configured=_release_applies,
         check=_release_check,
-    )
+    ),
+    module=__name__,
 )
 hooks.register_feature(
     hooks.Feature(
         "follow-up",
         "0.39.0",
         ("repos.*.pipeline.steps",),
-        docs="docs/extending.md, Built-in step kinds",
+        docs="docs/guide/how/change-pipeline.md, docs/extending.md",
         summary="a repo pipeline lists the follow-up step",
         applies=_follow_up_applies,
         configured=_follow_up_configured,
-    )
+    ),
+    module=__name__,
 )

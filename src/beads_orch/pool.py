@@ -13,7 +13,7 @@ from pathlib import Path
 from statistics import mean
 from typing import TYPE_CHECKING
 
-from . import journal, util
+from . import hooks, journal, util
 
 if TYPE_CHECKING:
     from . import schedule
@@ -68,7 +68,7 @@ class Pool:
         self._limit = max_parallel if max_parallel is not None else self._default_limit
         self._condition = threading.Condition()
         self._owned: set[str] = set()
-        self._wanted: dict[str, int] = {}
+        self._wanted: dict[str, dict[str, int]] = {}  # key -> waiting job id -> count
         self._jobs: list[Job] = []
         self._ended: list[Job] = []
         self._parked: dict[int, int] = {}  # thread ident -> park order
@@ -94,9 +94,13 @@ class Pool:
         wait: bool,
         stopping: Callable[[], bool],
         on_wait: Callable[[set[str]], None] | None = None,
+        waiter: str | None = None,
     ) -> Iterator[bool]:
-        """Own keys for the block; yield False when they stayed busy or stopping became true."""
+        """Own keys for the block; yield False when they stayed busy or stopping became true.
+
+        `waiter` names the waiting job (default: the calling thread's job) for `refusal`."""
         keys = frozenset(keys)
+        who = waiter or self._job_of_thread() or "?"
         owned = False
         wanted = False
         notified = False
@@ -114,7 +118,8 @@ class Pool:
                         break
                     if not wanted:
                         for key in keys:
-                            self._wanted[key] = self._wanted.get(key, 0) + 1
+                            row = self._wanted.setdefault(key, {})
+                            row[who] = row.get(who, 0) + 1
                         wanted = True
                     if not notified:
                         notified = True
@@ -133,11 +138,20 @@ class Pool:
                     self._owned.difference_update(keys)
                 if wanted:
                     for key in keys:
-                        if self._wanted[key] <= 1:
-                            del self._wanted[key]
+                        row = self._wanted[key]
+                        if row[who] <= 1:
+                            del row[who]
                         else:
-                            self._wanted[key] -= 1
+                            row[who] -= 1
+                        if not row:
+                            del self._wanted[key]
                 self._condition.notify_all()
+
+    def _job_of_thread(self) -> str | None:
+        """The id of the job whose thread is the caller's (condition held or not)."""
+        ident = threading.get_ident()
+        with self._condition:
+            return next((j.id for j in self._jobs if j.thread.ident == ident), None)
 
     def running(self) -> list[Job]:
         with self._condition:
@@ -216,6 +230,19 @@ class Pool:
         with self._condition:
             return self._parks
 
+    def refusal(self, kind: str, keys: Iterable[str]) -> str | None:
+        """Why `start` would refuse a job of this kind and keys now; None when it would start."""
+        keys = frozenset(keys)
+        with self._condition:
+            for key in sorted(self._owned.intersection(keys)):
+                by = next((j.id for j in self._jobs if key in j.keys), None)
+                return f"key {key} owned by job {by or '?'}"
+            for key in sorted(keys.intersection(self._wanted)):
+                return f"key {key} wanted by job {sorted(self._wanted[key])[0]}"
+            if kind not in SLOT_FREE_KINDS and self.free_slots() == 0:
+                return "no free slot"
+        return None
+
     def start(
         self,
         kind: str,
@@ -228,11 +255,7 @@ class Pool:
     ) -> Job | None:
         keys = frozenset(keys)
         with self._condition:
-            if (
-                self._owned.intersection(keys)
-                or keys.intersection(self._wanted)
-                or (kind not in SLOT_FREE_KINDS and self.free_slots() == 0)
-            ):
+            if self.refusal(kind, keys) is not None:
                 return None
             self._owned.update(keys)
 
@@ -252,13 +275,15 @@ class Pool:
 
             thread = threading.Thread(target=run, name=f"orch-job-{job_id}", daemon=True)
             job = Job(job_id, kind, keys, db, tid, thread)
+            # Register before the thread runs, so its own claim() finds its job id; completion
+            # also takes the condition, so registration still precedes it.
+            self._jobs.append(job)
             try:
                 thread.start()
             except BaseException:
+                self._jobs.remove(job)
                 self._owned.difference_update(keys)
                 raise
-            # Completion also takes the condition, so registration always precedes it.
-            self._jobs.append(job)
             return job
 
     def wait(self, timeout: float | None) -> list[Job]:
@@ -298,23 +323,21 @@ def estimate(
     repo: str,
     tool: str,
     profile: journal.Profile | None = None,
-) -> tuple[float | None, float | None]:
-    """Estimate memory (MB) and CPU (cores) from the last ten measured runs of a key."""
+) -> tuple[float | None, float | None, str]:
+    """Estimate memory (MB), CPU (cores) and the source ("", "work" or "type") of a start.
 
-    def collect(*, match_profile: bool) -> list[tuple[float, float]]:
+    The own key comes first; without a measured line the same work with any tool (agents
+    only), then the same type in the repo (REQ-550).
+    """
+
+    def collect(
+        match: Callable[[dict], bool], *, match_profile: bool = False
+    ) -> list[tuple[float, float]]:
         samples: list[tuple[float, float]] = []
         for line in reversed(lines):
-            if line.get("repo") != repo:
+            if line.get("repo") != repo or not match(line):
                 continue
-            if line.get("type") == "agent":
-                if line.get("kind") != work or line.get("tool") != tool:
-                    continue
-            elif line.get("type") == "gate":
-                if line.get("stage") != work or tool != "":
-                    continue
-                if match_profile and journal.gate_profile(line) != profile:
-                    continue
-            else:
+            if match_profile and journal.gate_profile(line) != profile:
                 continue
             peak, cpu, duration = (line.get(k) for k in ("peak_rss_mb", "cpu_s", "duration_s"))
             if any(isinstance(v, bool) or not isinstance(v, int | float) for v in (peak, cpu)):
@@ -330,15 +353,34 @@ def estimate(
                 break
         return samples
 
-    samples = collect(match_profile=profile is not None and tool == "")
-    if not samples and profile is not None and tool == "":
-        samples = collect(match_profile=False)
-    if not samples:
-        return None, None
-    return (
-        mean(peak for peak, _ in samples) * ESTIMATE_MARGIN,
-        mean(cpu for _, cpu in samples) * ESTIMATE_MARGIN,
-    )
+    def own(line: dict) -> bool:
+        if line.get("type") == "agent":
+            return line.get("kind") == work and line.get("tool") == tool
+        return line.get("type") == "gate" and line.get("stage") == work and tool == ""
+
+    def same_work(line: dict) -> bool:
+        return line.get("type") == "agent" and line.get("kind") == work
+
+    def same_type(line: dict) -> bool:
+        return line.get("type") == ("agent" if tool != "" else "gate")
+
+    with_profile = profile is not None and tool == ""
+    chain: list[tuple[str, list[tuple[float, float]]]] = [
+        ("", collect(own, match_profile=with_profile))
+    ]
+    if with_profile:
+        chain.append(("", collect(own)))
+    if tool != "":
+        chain.append(("work", collect(same_work)))
+    chain.append(("type", collect(same_type)))
+    for source, samples in chain:
+        if samples:
+            return (
+                mean(peak for peak, _ in samples) * ESTIMATE_MARGIN,
+                mean(cpu for _, cpu in samples) * ESTIMATE_MARGIN,
+                source,
+            )
+    return None, None, ""
 
 
 class Estimates:
@@ -372,7 +414,7 @@ class Estimates:
         repo: str,
         tool: str,
         profile: journal.Profile | None = None,
-    ) -> tuple[float | None, float | None]:
+    ) -> tuple[float | None, float | None, str]:
         """Read changed history through the journal reader and estimate one key."""
         return estimate(self.lines(), work, repo, tool, profile)
 
@@ -385,6 +427,16 @@ class Need:
     gate: bool
     mem_mb: float | None
     cores: float | None
+    source: str = ""
+
+
+def _source_note(need: Need) -> str:
+    """The admission reason's note naming a fallback estimate source (REQ-551)."""
+    if need.source == "work":
+        return f" (estimate from {need.work} runs of any tool)"
+    if need.source == "type":
+        return f" (estimate from {'gate' if need.gate else 'agent'} runs)"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -486,6 +538,7 @@ class Admission:
             return ""
         if need.mem_mb is None or need.cores is None:
             return "no estimate yet, waits until nothing else runs"
+        note = _source_note(need)
         if limits.memory_reserve_mb is not None:
             if r.mem_available_mb is not None:
                 headroom = sum(
@@ -496,7 +549,7 @@ class Admission:
                 free = r.mem_available_mb - headroom
                 if free - need.mem_mb < limits.memory_reserve_mb:
                     return (
-                        f"memory: need {need.mem_mb:g} MB, free {free:g} MB "
+                        f"memory: need {need.mem_mb:g} MB{note}, free {free:g} MB "
                         f"above reserve {limits.memory_reserve_mb} MB"
                     )
             if swap:
@@ -508,7 +561,7 @@ class Admission:
                 cap = r.cpus * share / 100
                 if gates + need.cores > cap:
                     return (
-                        f"cpu: gates {gates:.1f} of {cap:.1f} cores, need {need.cores:.1f}, "
+                        f"cpu: gates {gates:.1f} of {cap:.1f} cores, need {need.cores:.1f}{note}, "
                         f"gate share {share} %"
                     )
             cpu_target = limits.cpu_target
@@ -516,7 +569,7 @@ class Admission:
                 busy = max(r.load1, sum(s.need.cores or 0 for s in self._running))
                 if busy + need.cores > r.cpus * cpu_target / 100:
                     return (
-                        f"cpu: busy {busy:.1f} of {r.cpus} cores, need {need.cores:.1f}, "
+                        f"cpu: busy {busy:.1f} of {r.cpus} cores, need {need.cores:.1f}{note}, "
                         f"target {cpu_target} %"
                     )
         return ""
@@ -624,6 +677,32 @@ def read_waiting(path: Path) -> list[dict]:
     except (OSError, ValueError, RecursionError):
         return []
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def write_refusal(path: Path, row: dict | None) -> None:
+    """Publish why the loop refuses to start a dispatchable ticket; None removes the file."""
+    try:
+        if row is None:
+            path.unlink(missing_ok=True)
+            return
+        text = json.dumps(row, indent=2) + "\n"
+        try:
+            if path.read_text(encoding="utf-8") == text:
+                return
+        except (OSError, UnicodeError):
+            pass
+        path.parent.mkdir(parents=True, exist_ok=True)
+        util.atomic_write(path, text)
+    except OSError:
+        pass  # a diagnostic file must never stop the loop
+
+
+def read_refusal(path: Path) -> dict | None:
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return row if isinstance(row, dict) else None
 
 
 _admission: Admission | None = None
@@ -753,3 +832,27 @@ def slot_root(root: Path, k: int) -> Path:
 def slot0_leased() -> bool:
     with _slots_cond:
         return 0 in _slots_leased
+
+
+hooks.register_feature(
+    hooks.Feature(
+        "parallel-dispatch",
+        since="0.48.0",
+        keys=(),
+        docs="docs/guide/how/dispatch.md, docs/reference/configuration.md",
+        summary="jobs run in parallel under pool and admission limits",
+        default_on=True,
+        tunes=(
+            "general.poll_s",
+            "general.branch_prefixes",
+            "tools.*.max_parallel",
+            "profiles.*.max_parallel",
+            "profiles.*.max_gates",
+            "profiles.*.cpu_target",
+            "profiles.*.gate_cpu_target",
+            "profiles.*.memory_reserve_mb",
+        ),
+        commands=("run", "status", "queue"),
+    ),
+    module=__name__,
+)

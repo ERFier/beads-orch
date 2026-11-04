@@ -259,7 +259,7 @@ def test_req352_ranking_sent_once(sent, monkeypatch):
     monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: _lease())
     monkeypatch.setattr(kinds, "all_dbs", lambda: ["app"])
     monkeypatch.setattr(kinds, "render", lambda *a, **k: "prompt")
-    monkeypatch.setattr(kinds, "result_path", lambda snap: "r")
+    monkeypatch.setattr(kinds, "result_path", lambda snap: Path("/nowhere/r"))
     monkeypatch.setattr(kinds, "note_run", lambda *a: None)
     monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
     monkeypatch.setattr(
@@ -267,12 +267,21 @@ def test_req352_ranking_sent_once(sent, monkeypatch):
     )
     monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {"attempts": 0, "history": []})
     monkeypatch.setattr(kinds.candidates, "open_ticket", lambda s: None)
+    monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
     monkeypatch.setattr(
-        kinds.candidates, "build_input", lambda s, now: SimpleNamespace(spent=[], doc={})
+        kinds.candidates,
+        "build_final_input",
+        lambda *a, **k: SimpleNamespace(spent=[], doc={"candidates": [{}]}, details=[]),
+    )
+    monkeypatch.setattr(
+        kinds.candidates, "build_bug_input", lambda *a, **k: SimpleNamespace(doc={})
     )
     monkeypatch.setattr(kinds.candidates, "drop_pins", lambda s, spent: [])
     monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "")
-    monkeypatch.setattr(kinds.candidates, "validate", lambda res, inp: (ranking, []))
+    monkeypatch.setattr(kinds.candidates, "write_details", lambda *a: [])
+    monkeypatch.setattr(kinds.candidates, "clear_details", lambda *a: None)
+    monkeypatch.setattr(kinds.candidates, "validate_final", lambda res, inp: ("part", []))
+    monkeypatch.setattr(kinds.candidates, "combine", lambda bug, final: (ranking, []))
     monkeypatch.setattr(kinds.candidates, "bug_origins", lambda inp: {})
     monkeypatch.setattr(kinds.candidates, "store", lambda *a: [])
     monkeypatch.setattr(C, "candidates", {"autonomy": 1}, raising=False)
@@ -284,7 +293,7 @@ def test_req352_ranking_sent_once(sent, monkeypatch):
 
 @contextmanager
 def _lease():
-    yield None
+    yield Path("/nowhere/snap")
 
 
 @pytest.mark.req("REQ-352")
@@ -309,7 +318,7 @@ def test_req352_provider_resumed_sent_once(sent, monkeypatch):
     monkeypatch.setattr(
         loop,
         "pause_entries",
-        lambda s, now: {"claude": {"expired": False, "until": until, "cls": "quota"}},
+        lambda s, now, covered=(): {"claude": {"expired": False, "until": until, "cls": "quota"}},
     )
     loop._expire_pauses({"paused": {"claude": {}}}, datetime(2026, 2, 1, tzinfo=UTC))
     (n,) = sent
