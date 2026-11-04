@@ -83,7 +83,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(loop.specs, "sync_specs", lambda s: None)
     monkeypatch.setattr(loop, "read_ready", lambda: {})
     monkeypatch.setattr(loop, "notify_human_tasks", lambda *a: None)
-    monkeypatch.setattr(loop, "next_ticket", lambda *a, **k: (None, None, None))
+    monkeypatch.setattr(loop, "pick_ticket", lambda *a, **k: (None,) * 4)
     monkeypatch.setattr(loop.pipeline, "pipeline_repos", lambda: [])
     monkeypatch.setattr(loop.pipeline, "note_start", lambda s: None)
     monkeypatch.setattr(loop, "open_issues", lambda db: [dict(r) for r in rows])

@@ -298,23 +298,21 @@ def estimate(
     repo: str,
     tool: str,
     profile: journal.Profile | None = None,
-) -> tuple[float | None, float | None]:
-    """Estimate memory (MB) and CPU (cores) from the last ten measured runs of a key."""
+) -> tuple[float | None, float | None, str]:
+    """Estimate memory (MB), CPU (cores) and the source ("", "work" or "type") of a start.
 
-    def collect(*, match_profile: bool) -> list[tuple[float, float]]:
+    The own key comes first; without a measured line the same work with any tool (agents
+    only), then the same type in the repo (REQ-550).
+    """
+
+    def collect(
+        match: Callable[[dict], bool], *, match_profile: bool = False
+    ) -> list[tuple[float, float]]:
         samples: list[tuple[float, float]] = []
         for line in reversed(lines):
-            if line.get("repo") != repo:
+            if line.get("repo") != repo or not match(line):
                 continue
-            if line.get("type") == "agent":
-                if line.get("kind") != work or line.get("tool") != tool:
-                    continue
-            elif line.get("type") == "gate":
-                if line.get("stage") != work or tool != "":
-                    continue
-                if match_profile and journal.gate_profile(line) != profile:
-                    continue
-            else:
+            if match_profile and journal.gate_profile(line) != profile:
                 continue
             peak, cpu, duration = (line.get(k) for k in ("peak_rss_mb", "cpu_s", "duration_s"))
             if any(isinstance(v, bool) or not isinstance(v, int | float) for v in (peak, cpu)):
@@ -330,15 +328,34 @@ def estimate(
                 break
         return samples
 
-    samples = collect(match_profile=profile is not None and tool == "")
-    if not samples and profile is not None and tool == "":
-        samples = collect(match_profile=False)
-    if not samples:
-        return None, None
-    return (
-        mean(peak for peak, _ in samples) * ESTIMATE_MARGIN,
-        mean(cpu for _, cpu in samples) * ESTIMATE_MARGIN,
-    )
+    def own(line: dict) -> bool:
+        if line.get("type") == "agent":
+            return line.get("kind") == work and line.get("tool") == tool
+        return line.get("type") == "gate" and line.get("stage") == work and tool == ""
+
+    def same_work(line: dict) -> bool:
+        return line.get("type") == "agent" and line.get("kind") == work
+
+    def same_type(line: dict) -> bool:
+        return line.get("type") == ("agent" if tool != "" else "gate")
+
+    with_profile = profile is not None and tool == ""
+    chain: list[tuple[str, list[tuple[float, float]]]] = [
+        ("", collect(own, match_profile=with_profile))
+    ]
+    if with_profile:
+        chain.append(("", collect(own)))
+    if tool != "":
+        chain.append(("work", collect(same_work)))
+    chain.append(("type", collect(same_type)))
+    for source, samples in chain:
+        if samples:
+            return (
+                mean(peak for peak, _ in samples) * ESTIMATE_MARGIN,
+                mean(cpu for _, cpu in samples) * ESTIMATE_MARGIN,
+                source,
+            )
+    return None, None, ""
 
 
 class Estimates:
@@ -372,7 +389,7 @@ class Estimates:
         repo: str,
         tool: str,
         profile: journal.Profile | None = None,
-    ) -> tuple[float | None, float | None]:
+    ) -> tuple[float | None, float | None, str]:
         """Read changed history through the journal reader and estimate one key."""
         return estimate(self.lines(), work, repo, tool, profile)
 
@@ -385,6 +402,16 @@ class Need:
     gate: bool
     mem_mb: float | None
     cores: float | None
+    source: str = ""
+
+
+def _source_note(need: Need) -> str:
+    """The admission reason's note naming a fallback estimate source (REQ-551)."""
+    if need.source == "work":
+        return f" (estimate from {need.work} runs of any tool)"
+    if need.source == "type":
+        return f" (estimate from {'gate' if need.gate else 'agent'} runs)"
+    return ""
 
 
 @dataclass(frozen=True)
@@ -486,6 +513,7 @@ class Admission:
             return ""
         if need.mem_mb is None or need.cores is None:
             return "no estimate yet, waits until nothing else runs"
+        note = _source_note(need)
         if limits.memory_reserve_mb is not None:
             if r.mem_available_mb is not None:
                 headroom = sum(
@@ -496,7 +524,7 @@ class Admission:
                 free = r.mem_available_mb - headroom
                 if free - need.mem_mb < limits.memory_reserve_mb:
                     return (
-                        f"memory: need {need.mem_mb:g} MB, free {free:g} MB "
+                        f"memory: need {need.mem_mb:g} MB{note}, free {free:g} MB "
                         f"above reserve {limits.memory_reserve_mb} MB"
                     )
             if swap:
@@ -508,7 +536,7 @@ class Admission:
                 cap = r.cpus * share / 100
                 if gates + need.cores > cap:
                     return (
-                        f"cpu: gates {gates:.1f} of {cap:.1f} cores, need {need.cores:.1f}, "
+                        f"cpu: gates {gates:.1f} of {cap:.1f} cores, need {need.cores:.1f}{note}, "
                         f"gate share {share} %"
                     )
             cpu_target = limits.cpu_target
@@ -516,7 +544,7 @@ class Admission:
                 busy = max(r.load1, sum(s.need.cores or 0 for s in self._running))
                 if busy + need.cores > r.cpus * cpu_target / 100:
                     return (
-                        f"cpu: busy {busy:.1f} of {r.cpus} cores, need {need.cores:.1f}, "
+                        f"cpu: busy {busy:.1f} of {r.cpus} cores, need {need.cores:.1f}{note}, "
                         f"target {cpu_target} %"
                     )
         return ""
