@@ -4221,7 +4221,12 @@ def _create_resolution(
         change = label_value(epic, "change:")
         if change is not None:
             lbls.append(f"change:{change}")
-        prio = merge_priority(db, rec, change, load_state())
+        try:
+            marks_state: dict | None = load_state()
+        except Exception as e:  # noqa: BLE001 - an unreadable state only drops the expedite mark
+            log(f"{db}:{k}: state unreadable for priority: {type(e).__name__}")
+            marks_state = None
+        prio = merge_priority(db, rec, change, marks_state)
         desc = (
             f"Merging {flow.one_line(base, 200)} ({heads[0]}) into "
             f"{flow.one_line(name, 200)} ({heads[1]}) conflicts in: {shown}."
