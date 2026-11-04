@@ -721,7 +721,7 @@ def test_req335_hj2_forged_line_joins_no_comparison(forged):
     measured = {"type": "gate", "repo": "r", "stage": "merge", "duration_s": 3}
     good = measured | {"host": "b", "cpus": 6, "nice": 0, "peak_rss_mb": 1000, "cpu_s": 3}
     hostile = measured | {"nice": 0, "peak_rss_mb": 9000, "cpu_s": 90} | forged
-    assert pool.estimate([hostile, good], "merge", "r", "", ("b", 6, 0)) == (1250.0, 1.25)
+    assert pool.estimate([hostile, good], "merge", "r", "", ("b", 6, 0)) == (1250.0, 1.25, "")
 
 
 @pytest.mark.req("REQ-335")
@@ -809,3 +809,15 @@ def test_req336_scope_rows_per_host():
         ("full", "a", 490.0),
         ("full", "b", 610.0),
     ]
+
+
+def test_req547_rank_lines_with_and_without_step_count_under_the_ticket(jd):
+    assert _agent(ticket="rk-1", kind="rank", step="bugs", prompt_bytes=10) is True
+    assert _agent(ticket="rk-1", kind="rank") is True
+    new, old = journal.read()
+    assert new["step"] == "bugs" and new["prompt_bytes"] == 10
+    assert "step" not in old and "prompt_bytes" not in old
+    (row,) = journal.summarize([old, new], lambda ln: ln["ticket"], gates=False)
+    (before,) = journal.summarize([old], lambda ln: ln["ticket"], gates=False)
+    assert row["runs"] == 2 and before["runs"] == 1
+    assert row["agent_s"] == 2 * before["agent_s"] and row["input"] == 2 * before["input"]

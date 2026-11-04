@@ -12,11 +12,12 @@ At every pass of `orch run`, when it chooses what to start. An expedited ticket 
 ## What you see
 
 - `orch queue` lists the tickets in the order orch starts them.
-- `orch status` shows expedited work and the work in progress against the limit.
+- `orch status` shows expedited work and the work in progress against the limit, for example `in review or merge 3, new running 1, limit 2: new work held`. With expedited work it adds `expedite reorders only; other work still starts`.
+- `orch queue --all` gives the reason, for example `1 in review or merge, 1 new running, wip_limit 2`.
 
 ## What you can decide
 
-- `general.wip_limit` caps the work waiting for review and merge; a new start waits while the limit is reached.
+- `general.wip_limit` caps the work waiting for review and merge; tickets in review or merge plus running new work must stay below it, or new work waits. Raise it to start more; `0` turns it off.
 - `orch expedite <id>` puts work first; `orch unexpedite <id>` takes the mark away.
 - The key is in [Configuration](../../reference/configuration.md), the commands `expedite`, `unexpedite` and `queue` in [CLI](../../reference/cli.md).
 

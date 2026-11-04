@@ -11,7 +11,15 @@ from pathlib import Path
 
 import pytest
 
-from tests.e2e.test_flow_change_integration import BRANCH, KEY, REPO, _configure, _plan, _state
+from tests.e2e.test_flow_change_integration import (
+    BRANCH,
+    KEY,
+    REPO,
+    _configure,
+    _git,
+    _plan,
+    _state,
+)
 from tests.integration.test_req_change_integration_names import (
     _assert_held,
     _branches,
@@ -49,6 +57,21 @@ def test_req104_b_flow_foreign_branch_blocks_the_change(workspace):
     ws = workspace()
     _configure(ws)
     subprocess.run(["git", "branch", BRANCH], cwd=ws.root / REPO, check=True)
+    # a commit of its own makes it foreign (a branch at a base commit is adopted, mf3l)
+    _own = _git(
+        ws,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit-tree",
+        "-p",
+        BRANCH,
+        "-m",
+        "own",
+        f"{BRANCH}^{{tree}}",
+    )
+    _git(ws, "update-ref", f"refs/heads/{BRANCH}", _own)
     head = _rev(ws, BRANCH)
     _plan(ws)
     ws.orch("run", "--max", "1")  # the plan ticket

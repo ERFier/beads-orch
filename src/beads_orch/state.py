@@ -157,6 +157,11 @@ def remove_run(s, job_id: str) -> None:
         s["runs"].pop(job_id, None)
 
 
+def is_new(entry: object) -> bool:
+    """Whether a `runs` entry marks running new work: `new` is exactly True (REQ-548)."""
+    return isinstance(entry, dict) and entry.get("new") is True
+
+
 def runs(s) -> dict[str, dict]:
     """The well-formed entries of s["runs"]: dicts whose tid and db are a str or None."""
     return {
@@ -567,6 +572,9 @@ def _id_set_merges(base, mine, disk, f) -> bool:
     )
 
 
+_WRITE_ONCE_FIELDS = frozenset({"integration_branch"})
+
+
 def _merge_fields(base, mine, disk):
     """Field-level three-way merge of one record: mine wins on fields it changed, disk's other
     changes (including a removed field) survive; the ``tickets`` record merges as a
@@ -582,6 +590,12 @@ def _merge_fields(base, mine, disk):
             out[f] = _merge_id_sets(base[f], mine[f], disk[f])
             continue
         src = mine if mine_changed else disk
+        if f in _WRITE_ONCE_FIELDS and f not in src:
+            # Once set, a write-once field is never dropped by a merge (beads-orch-mf3l).
+            other = disk if src is mine else mine
+            if f in other:
+                out[f] = copy.deepcopy(other[f])
+            continue
         if f in src:
             out[f] = copy.deepcopy(src[f])
     return out

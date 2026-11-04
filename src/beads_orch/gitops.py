@@ -930,8 +930,10 @@ def pool_need(work: str, db: str, tool: str, *, gate: bool) -> pool.Need:
             act.gate_workers or _safe(schedule.usable_cpus),
             act.nice or 0,
         )
-    mem, cores = _estimates.estimate(work, db, tool, profile)
-    return pool.Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=mem, cores=cores)
+    mem, cores, source = _estimates.estimate(work, db, tool, profile)
+    return pool.Need(
+        work=work, repo=db, tool=tool, gate=gate, mem_mb=mem, cores=cores, source=source
+    )
 
 
 def _gate_once(
@@ -3244,7 +3246,20 @@ def ensure_integration(db: str, k: str, rec: dict) -> bool:
         or git("check-ref-format", "--branch", name, cwd=cwd, check=False).returncode != 0
     ):
         why = f"change folder name {folder!r} gives no valid branch name ({name})"
-    elif named != name and exists(name):
+    elif (
+        named != name
+        and exists(name)
+        # Its own branch without the record: no commits beyond the base is adopted (mf3l).
+        and git(
+            "merge-base",
+            "--is-ancestor",
+            f"refs/heads/{name}",
+            f"refs/heads/{base_of(db)}",
+            cwd=cwd,
+            check=False,
+        ).returncode
+        != 0
+    ):
         why = f"branch {name} exists and was not created by orch; delete or rename it"
     if why:
         why += f". Remove needs-human from {rec['epic']} to continue."
@@ -3252,6 +3267,8 @@ def ensure_integration(db: str, k: str, rec: dict) -> bool:
         needs_human(db, rec["epic"], why)
         return False
     rec["integration_branch"] = name
+    if exists(name):
+        return True
     r = git("branch", name, f"refs/heads/{base_of(db)}", cwd=cwd, check=False)
     if r.returncode != 0:
         rec.pop("integration_branch", None)
