@@ -1661,6 +1661,38 @@ def _size(obj: dict) -> int:
     return len(_json(obj))
 
 
+def _cut_value(out: dict, key: str, value: str, cap: int, *, keep_one: bool) -> str:
+    """The longest cut of value that keeps out within cap (REQ-543), measured in bytes.
+
+    value[:k] + CUT_NOTE is preferred. With keep_one (ids and db names) the fallback is a bare
+    prefix of at least one character, so the name never goes blank; otherwise it is "".
+    """
+
+    def fits(text: str) -> bool:
+        out[key] = text
+        return _size(out) <= cap
+
+    lo, hi = 0, len(value)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fits(value[:mid] + CUT_NOTE):
+            lo = mid
+        else:
+            hi = mid - 1
+    if fits(value[:lo] + CUT_NOTE):  # lo == 0 is never tested by the search
+        return value[:lo] + CUT_NOTE
+    if not keep_one:
+        return ""
+    lo, hi = 1, len(value)  # one character is kept even when nothing else fits
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fits(value[:mid]):
+            lo = mid
+        else:
+            hi = mid - 1
+    return value[:lo]
+
+
 def summary(
     detail: dict, folds: list[str], cap: int, detail_name: str, *, now: datetime | None = None
 ) -> dict:
@@ -1699,23 +1731,13 @@ def summary(
         for key in ("age_d", "batch", "links", "bugs"):
             if key in out and out[key] in (None, []):
                 del out[key]
-    for key in ("title", "batch", "id"):  # still too big: byte-measured cuts (non-ASCII, long ids)
+    for key in ("title", "batch", "db", "id"):  # still too big: byte-measured cuts
         value = out.get(key)
         if key == "id":
             out["goal"] = ""  # the id outranks the goal's marker
         if _size(out) <= cap or not isinstance(value, str):
             continue
-        lo, hi = 0, len(value)
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            out[key] = value[:mid] + CUT_NOTE
-            if _size(out) <= cap:
-                lo = mid
-            else:
-                hi = mid - 1
-        out[key] = value[:lo] + CUT_NOTE
-        if _size(out) > cap:  # not even the bare marker fits
-            out[key] = ""
+        out[key] = _cut_value(out, key, value, cap, keep_one=key in ("db", "id"))
 
     def goal(k: int) -> str:
         return text if k >= len(text) else text[:k] + CUT_NOTE

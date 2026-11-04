@@ -99,12 +99,18 @@ def test_req543_fixed_fields_exceeding_the_cap_shrink_links_then_bugs():
 @pytest.mark.parametrize("cap", [SUMMARY_MIN, SUMMARY_MAX])
 @pytest.mark.parametrize(
     "kw",
-    [{"title": "\u00e4" * 120}, {"id": "i" * 200, "batch": "b" * 200}, {"title": "\u00e4" * 200}],
+    [
+        {"title": "\u00e4" * 120},
+        {"id": "i" * 200, "batch": "b" * 200},
+        {"title": "\u00e4" * 200},
+        {"db": "d" * 25, "id": "i" * 18},  # the bare id marker no longer fits at the floor
+    ],
 )
 def test_req543_summary_never_exceeds_its_cap(kw, cap):
     d = detail(description="word " * 100, **kw)
     sm = summary(d, ["b-1"], cap, ".orch-rank/c0.json", now=NOW)
     assert size(sm) <= cap
+    assert sm["id"]  # the id is never blanked, only cut
     if cap == SUMMARY_MAX:  # at the floor the bare skeleton may leave no room for a goal
         assert sm["goal"].endswith(candidates.CUT_NOTE)
 
