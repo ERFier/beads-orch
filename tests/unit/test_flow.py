@@ -476,3 +476,19 @@ def test_order_keeps_as_many_new_rows_as_free_places():
     result = order([*new, review, rework, exp], s, [], [mark("root", "ticket")], free)
     assert result == [exp, review, rework, new[0]]
     free.assert_called_once_with()
+
+
+def test_req553_ranking_ticket_while_new_work_is_held():
+    impl, rank = candidate("impl", 0), candidate("rank", 1, "rank")
+    free = Mock(return_value=0)
+    assert order([impl, rank], {}, [], [], free) == [rank]
+    free.assert_called_once_with()
+
+
+def test_req553_rank_keeps_its_place():
+    review, impl = candidate("rv", 2, "review"), candidate("impl", 0)
+    rank = candidate("rank", 1, "rank")
+    free = Mock(return_value=1)
+    # the rank ticket neither takes the one free place nor loses its index order among stage 4
+    assert order([impl, rank, review], {}, [], [], free) == [review, impl, rank]
+    free.assert_called_once_with()

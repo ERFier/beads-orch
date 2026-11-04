@@ -1,6 +1,6 @@
 # ADR-0075: Parallel changes through a plan slot limit and early runs
 
-Status: Accepted · Date: 2026-10-30 · Ticket `beads-orch-qe0f` · Spec `openspec/changes/parallel-changes` · Amends ADR-0026 ("one run at a time per repo" stays; the `plan` step gets a slot limit; early runs) · Builds on ADR-0019 (integration branches, `merge_into`), ADR-0038 (`integration_conflict_role`)
+Status: Accepted · Date: 2026-10-30 · Ticket `beads-orch-qe0f` · Spec `openspec/changes/parallel-changes` · Amends ADR-0026 ("one run at a time per repo" stays; the `plan` step gets a slot limit; early runs) · Builds on ADR-0019 (integration branches, `merge_into`), ADR-0038 (`integration_conflict_role`) · Amended by [ADR-0111](0111-expedite-ranking.md) (Decision 4: a waiting plan of a non-expedited batch parks for an expedited batch; parked proposals go before the rest of the ranking)
 
 ## Context
 
@@ -98,6 +98,8 @@ Rejected:
 - **Holding instead of waiting.** A full slot is a normal state, not a failure.
 
 ### Decision 4: Early runs (REQ-368)
+
+> **Amended by [ADR-0111](0111-expedite-ranking.md) (2026-11-04).** When the `plan` step of a run started by a change merge or early would wait for a change slot, its batch holds no expedited candidate, and `propose` would take a batch with an expedited candidate, the run parks: its merged proposal goes to `pipeline.<db>.parked`, the run ends and an early run starts at `propose` in the same tick. `propose` then takes an expedited batch or parked proposal first, then the oldest parked proposal, then the rest of the ranking; an early run also starts for a parked proposal.
 
 At each tick, after `_start_condition` and `_check_hold`, orch starts an early run with `_begin(e, db, None, pidx, now)` and `e["early"] = True` when all of these hold:
 

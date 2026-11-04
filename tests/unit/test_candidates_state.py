@@ -503,3 +503,33 @@ def test_entry_drops_malformed_bug_items():
     assert [t["id"] for t in e["triage"]] == ["x-2"]
     assert e["overlaps"] == [{"id": "x-1", "with": "x-2", "reason": ""}]
     assert e["bug_where"] == {"x-1": "x"}
+
+
+def test_req552_asked_defaults_empty_drops_bad_ids_and_keeps_the_last_200():
+    assert cand.entry({})["asked"] == []
+    assert cand.entry({"candidates": {"asked": "x"}})["asked"] == []
+    assert cand.entry({"candidates": {"asked": ["x-1", "--all", 3, "x-2"]}})["asked"] == [
+        "x-1",
+        "x-2",
+    ]
+    many = [f"x-{n}" for n in range(250)]
+    assert cand.entry({"candidates": {"asked": many}})["asked"] == many[-200:]
+
+
+@pytest.mark.parametrize("asked", [5, None, {"c-1": 1}, ("c-1",), True])
+def test_req552_asked_that_is_not_a_list_reads_as_empty(asked):
+    assert cand.entry({"candidates": {"asked": asked}})["asked"] == []
+
+
+def test_req552_asked_drops_non_strings_and_bad_ids_keeping_order():
+    raw = ["c-1", 5, None, ["c-2"], {"a": 1}, "c-1\nx", "c-" + "9" * 300, "$(id)", "--x", "c-3", ""]
+    assert cand.entry({"candidates": {"asked": raw}})["asked"] == ["c-1", "c-3"]
+
+
+def test_req552_asked_of_1000_ids_keeps_the_last_200():
+    ids = [f"c-{n}" for n in range(1000)]
+    got = cand.entry({"candidates": {"asked": ids}})["asked"]
+    assert got == ids[-200:] and len(got) == cand.ASKED_MAX == 200
+    mixed = [x for i in ids for x in (i, 7, "bad id")]
+    got = cand.entry({"candidates": {"asked": mixed}})["asked"]
+    assert got == ids[-200:] and all(cand.id_ok(x) for x in got)
