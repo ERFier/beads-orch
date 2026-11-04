@@ -96,8 +96,10 @@ from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
     approval_branch,
     approval_tip,
+    change_epic,
     integration_branch,
     paths_text,
+    ticket_base,
 )
 from .hooks import load_plugins
 from .kinds import claim_deferred, complete_ask, set_notify_deferred
@@ -713,6 +715,71 @@ def _approved_text(ap: dict) -> str:
     )
 
 
+def _ready_marker(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
+    """Whether a ready-to-merge ticket needs a human approval now, its marker, and the tip.
+
+    Read only, the same decision as the merge (gitops.merge_or_hold, hold_for_approval and the
+    merge queue): a change member merges into its change branch without approval; a change
+    epic and a base-branch ticket follow the repo's require_approval mode, a pipeline hold and
+    the stored decision (ADR-0024). Nothing is computed or stored here.
+    """
+    tid = x["id"]
+    try:
+        tip = approval_tip(db, tid, x, s)
+    except (ConfigError, OSError, subprocess.SubprocessError):
+        tip = None
+    if has_label(db, x, "needs-human"):
+        # A merge hold: the merge queue skips the row for every target until
+        # `orch approve` clears the label, whatever the approval mode says.
+        return True, f"needs your approval → orch approve {one_line(approval.clean(tid), 80)}", tip
+    if change_epic(db, tid, s) is None:
+        target = ticket_base(db, x, s)
+        if target != base_of(db):
+            branch = one_line(approval.clean(target), 200)
+            return False, f"no approval needed: merges into its change branch {branch}", tip
+    ap = approval_of(s, db, tid)
+    if ap is not None and tip is not None and ap["tip"] == tip:
+        by = one_line(approval.clean(ap["by"]), 64)
+        return False, f"approved by {by} (tip {tip[:12]}), waiting for the merge queue", tip
+    need = f"needs your approval → orch approve {one_line(approval.clean(tid), 80)}"
+    mode = approval.mode(db)
+    if approval.forced(s, db, tid) or mode is True:
+        return True, need, tip
+    if mode is False:
+        return False, "no approval needed (approval is off for this repo)", tip
+    entry = approval.stored(s, db, tid)
+    if entry is None or tip is None:
+        return False, "not decided yet", tip
+    try:
+        current = entry["fingerprint"] == approval.fingerprint(tip, approval.policy(db))
+    except (ConfigError, OSError, subprocess.SubprocessError):
+        current = False
+    if not current:
+        # Stale: the merge queue recomputes this decision, so no outcome is shown yet.
+        return False, "not decided yet", tip
+    if entry["human"] is True:
+        return True, need, tip
+    return (
+        False,
+        f"no approval needed (policy score {entry['score']}/{entry['threshold']}, "
+        "below the threshold)",
+        tip,
+    )
+
+
+_MARKER_CACHE: dict[tuple[str, str], tuple[bool, str, str | None]] | None = None
+
+
+def _marker_once(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
+    """`_ready_marker`, computed once per (db, ticket) while a command holds the cache."""
+    if _MARKER_CACHE is None:
+        return _ready_marker(db, x, s)
+    key = (db, x["id"])
+    if key not in _MARKER_CACHE:
+        _MARKER_CACHE[key] = _ready_marker(db, x, s)
+    return _MARKER_CACHE[key]
+
+
 def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
     """The labelled summary block of one pending row (ADR-0024 Decision 7)."""
     tickets = s.get("tickets")
@@ -770,15 +837,15 @@ def _request_lines(s: dict, db: str, tid: str) -> list[str]:
 def cmd_pending(a):
     s = load_state()
     rows = []
+    human = False  # an open entry that needs a human, or a closed one to approve again
     for db in all_dbs():
         for x in open_issues(db):
             if not has_label(db, x, "ready-to-merge"):
                 continue
+            needs, marker, now_tip = _ready_marker(db, x, s)
+            human = human or needs
             rows.append(f"{one_line(x['id'], 80)} ({db}): {approval.clean(x.get('title', ''))}")
-            try:
-                now_tip = approval_tip(db, x["id"], x, s)
-            except (ConfigError, OSError, subprocess.SubprocessError):
-                now_tip = None
+            rows.append("   " + marker)
             rows.append(f"   tip {now_tip[:12]}" if now_tip else "   tip unreadable")
             rows += _request_lines(s, db, x["id"])
             entry = approval.stored(s, db, x["id"])
@@ -789,13 +856,17 @@ def cmd_pending(a):
                 rows.append("   " + approval.decision_text(entry))
                 rows += _summary_lines(s, db, x["id"], entry)
     for db in all_dbs():
-        rows += [
+        closed = [
             f"{x['id']} ({db}): {approval.clean(x.get('title', ''))} "
             "(closed — merge with `orch approve` after reopening)"
             for x in closed_with_labels(db)
             if has_label(db, x, "ready-to-merge")
         ]
-    print("\n".join(rows) or "Nothing waiting for approval.")
+        human = human or bool(closed)
+        rows += closed
+    if not human:
+        rows.insert(0, "Nothing waiting for approval.")
+    print("\n".join(rows))
 
 
 def cmd_approve(a):
@@ -893,13 +964,10 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
         elif rec.get("blocked"):
             parts.append(f"held — {rec['blocked']}")
         elif rec.get("change_merge") == "pending":
-            ap = approval_of(s, db, epic) if ready else None
-            if ap:
-                parts.append(_approved_text(ap))
+            if epic_issue is not None and ready:
+                parts.append(_marker_once(db, epic_issue, s)[1])
             elif human:
                 parts.append("held — needs human")
-            elif ready:
-                parts.append(f"waiting for approval → orch approve {one_line(epic, 80)}")
         name = PurePosixPath(k.split(":", 1)[1]).name
         branch = rec.get("integration_branch") or integration_branch(k)
         text = "; ".join(parts)
@@ -931,6 +999,8 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
     ready = has("ready-to-merge")
     if ready:
         lines.append("   Ready to merge: " + ", ".join(one_line(x["id"], 80) for x in ready))
+        for x in ready:
+            lines.append(f"     {one_line(x['id'], 80)}: {_marker_once(db, x, s)[1]}")
         for x in ready:
             entry = approval.stored(s, db, x["id"])
             if entry and entry["human"] is True:
@@ -1171,6 +1241,15 @@ def _activity_lines(now: datetime) -> list[str]:
 
 
 def cmd_status(a):
+    global _MARKER_CACHE
+    _MARKER_CACHE = {}
+    try:
+        _status(a)
+    finally:
+        _MARKER_CACHE = None
+
+
+def _status(a):
     from .loop import _claimed_in_progress, _orphaned_in_progress, read_ready
 
     s = load_state()
@@ -1183,8 +1262,11 @@ def cmd_status(a):
         def has(lb, items=items, db=db):
             return [x for x in items if has_label(db, x, lb)]
 
+        ready_items = has("ready-to-merge")
+        need_approval = sum(1 for x in ready_items if _marker_once(db, x, s)[0])
         print(
-            f"== {db}: {len(items)} open, {len(has('ready-to-merge'))} ready to merge, "
+            f"== {db}: {len(items)} open, {len(ready_items)} ready to merge "
+            f"({need_approval} need your approval), "
             f"{len(has('needs-human'))} need you, {len(has('human-task'))} human tasks, "
             f"{len(has('backlog'))} backlog"
         )
@@ -4039,11 +4121,49 @@ def _argcomplete():
     return argcomplete
 
 
+def _unknown_subcommand(parser: argparse.ArgumentParser, line: str) -> bool:
+    """True when a word before the cursor names no subcommand of the command reached so far.
+
+    argcomplete cannot parse an invalid choice and falls back to the top-level commands, so
+    `orch accept <TAB>` would offer `--help --config ... candidates ...` (beads-orch-zj9a).
+    The words are split the way argcomplete splits them (quotes kept, the word under the
+    cursor left out), so a quoted option value with spaces stays one word.
+    """
+    from argcomplete.lexers import split_line  # lazy: only with the `completion` extra
+
+    words = split_line(line)[3]
+    current, i = parser, 1
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word.startswith("-"):
+            action = next((a for a in current._actions if word in a.option_strings), None)
+            if action is not None and action.nargs != 0 and "=" not in word:
+                i += 1  # the option's value
+            continue
+        subparsers = next(
+            (a for a in current._actions if isinstance(a, argparse._SubParsersAction)), None
+        )
+        if subparsers is None:
+            return False  # positional arguments: nothing to check
+        if word not in subparsers.choices:
+            return True
+        current = subparsers.choices[word]
+    return False
+
+
 def _complete_on_tab(parser: argparse.ArgumentParser) -> None:
     """Answer a Tab (`_ARGCOMPLETE` set); without the extra exit 1 and write nothing."""
     argcomplete = _argcomplete()
     if argcomplete is None:
         raise SystemExit(1)
+    line = os.environ.get("COMP_LINE", "")
+    try:
+        line = line[: int(os.environ["COMP_POINT"])]
+    except (KeyError, ValueError):
+        pass
+    if _unknown_subcommand(parser, line):
+        raise SystemExit(0)  # no candidates: the shell offers nothing
     argcomplete.autocomplete(
         parser,
         default_completer=argcomplete.completers.FilesCompleter(),

@@ -63,14 +63,14 @@ def test_waiting_for_approval(workspace):
         },
     )
     assert _changes(ws.orch("status")) == [
-        f"  feature/x  change x (epic {epic}): waiting for approval → orch approve {epic}"
+        f"  feature/x  change x (epic {epic}): needs your approval → orch approve {epic}"
     ]
 
 
 def test_held_conflict_needs_human_and_blocked(workspace):
     ws = workspace()
     a = _epic(ws, "a")
-    b = _epic(ws, "b", labels="ready-to-merge,needs-human")
+    b = _epic(ws, "b", labels="needs-human")
     c = _epic(ws, "c")
     _specs(
         ws,
