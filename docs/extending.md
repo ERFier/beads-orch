@@ -346,6 +346,27 @@ A problem is logged once, as `<tid>: gate report: <problem>`, built from fixed w
 
 orch removes both after the gate, after a pass, a failure, a timeout or an exception; a failed removal is logged (`gate changed-paths file not removed: …`, `gate report directory not removed: …`). If orch cannot create them, the gate fails as `env` (`gate data files not created: <error>`) without running the command. `ORCH_GATE_STATUS` keeps its meaning (see [Gate setup](#gate-setup-reposdb-gate_setup)).
 
+### Gate phase markers (`ORCH_GATE_PHASES`)
+
+Every local gate run gets `ORCH_GATE_PHASES`, the path of an empty file outside the worktree. A gate appends `begin <name>` lines (and optionally `end <name> <rc>`); orch stamps each line with its own clock, so `orch metrics` can show where gate time goes. An open phase ends at the next `begin` or at the end of the gate. Names match `[A-Za-z0-9_.:/-]{1,80}`, `rc` is 0 to 255; orch reads at most 64 KiB and 50 phases, ignores other lines and non-regular files, and a phase never changes the gate's result. With `gate_setup` or `attempt_check_command` set, orch writes the phases `setup` and `check` itself.
+
+Guard every write so the command also works where the variable is unset (CI, a developer machine). A POSIX shell helper:
+
+```bash
+p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }
+```
+
+```bash
+# Python
+p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }; p ruff && ruff check . && p mypy && mypy && p pytest && pytest
+# Go
+p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }; p vet && go vet ./... && p test && go test ./...
+# TypeScript
+p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }; p tsc && npx tsc --noEmit && p vitest && npx vitest run
+```
+
+**Hang check.** A local gate whose process group uses less than 1 % of one CPU for `[general] gate_hang_idle_s` seconds (default 600; 0 turns the check off; otherwise 60 to 86 400), after it ran `gate_hang_factor` times (default 2; 1 to 100) its usual duration, or at any time when there is no estimate yet, is stopped like a timeout. Its journal line keeps outcome `timeout` and adds `hang`; `idle_max_s` records the longest quiet stretch. Both keys are class `exec`, so a machine layer can set them for a slow host. The check needs `/proc` and applies to local backends only. A gate that legitimately waits quietly for longer than `gate_hang_idle_s` needs a larger value or `0`.
+
 ### Gates in other languages
 
 orch itself is language-neutral: `test_command` and a ticket's `TEST:` line are any command that runs in the gate shell. `orch init` suggests one for pytest, Go, Vitest, Cargo and Maven. This section shows how to give such a gate the JUnit report of [Gate variables and files](#gate-variables-and-files) and how to run only the affected tests. Each option below was checked against the runner's documentation for the version named next to it; check the option again when you upgrade the runner.
@@ -616,7 +637,7 @@ schemas_dir      = "docs/schemas"
 [repos.my-app.approval]
 threshold      = 40                       # a merge needs a human at or above this score
 labels         = ["security-sensitive"]
-paths          = ["AGENTS.md", "CLAUDE.md", ".github/*"]
+paths          = ["AGENTS.md", "CLAUDE.md", ".claude/skills/**", ".agents/skills/**", ".github/*"]
 max_diff_lines = 400
 ```
 
@@ -638,6 +659,7 @@ Labels are written by planner agents and can be removed by any agent with `bd`. 
 - plugin modules imported by name (`[plugins] modules`, e.g. `src/<pkg>/plugins/*`); `[plugins] files` and `prompts_dir` inside the repo already wait through the built-in `loaded-file` rule (below);
 - role notes (`docs/agents/*`);
 - `AGENTS.md`, `CLAUDE.md` and `.gitattributes`;
+- installed skills (`.claude/skills/**`, `.agents/skills/**` and the `[workspace] skills_dir` folder, ADR-0091);
 - `tests/fakes/*`;
 - CI files (`.github/*`);
 - gate scripts (`scripts/gate*`).
