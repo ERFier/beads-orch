@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import signal
+import subprocess
 from datetime import UTC, datetime
 
 import pytest
@@ -219,5 +220,39 @@ def test_req552_a_bd_error_reading_a_marked_id_is_logged_and_writes_no_asked(
     monkeypatch.setattr(loop, "issue", boom)
     s = {"expedited": [_mark("c-1"), _mark("t-1")]}
     _trigger(s)
-    assert logs == ["candidates: trigger failed: OSError"]
+    assert logs == ["candidates: reading sys failed: OSError"] * 2
     assert "asked" not in s.get("candidates", {}) and unranked.creates == []
+
+
+def test_req552_a_missing_id_is_asked_and_does_not_block_a_live_candidate(unranked, monkeypatch):
+    def show(db, i):
+        if i not in unranked.rows:
+            raise subprocess.CalledProcessError(1, ["bd", "show", i])
+        return unranked.rows[i]
+
+    monkeypatch.setattr(loop, "issue", show)
+    s = {"expedited": [_mark("gone-1"), _mark("c-1")]}
+    c = _trigger(s)
+    assert len(unranked.creates) == 1 and "expedited c-1, not in" in unranked.creates[0]
+    assert c["asked"] == ["gone-1", "c-1"]
+
+
+def test_req552_a_pin_without_where_is_found_in_the_second_repo(unranked, monkeypatch):
+    monkeypatch.setattr(C, "repos", {"sys": {}, "other": {}}, raising=False)
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["sys", "other"])
+
+    def show(db, i):
+        if db == "sys":
+            raise subprocess.CalledProcessError(1, ["bd", "show", i])
+        return unranked.rows[i]
+
+    monkeypatch.setattr(loop, "issue", show)
+    c = _trigger({"candidates": {"pins": ["c-2"]}})
+    assert len(unranked.creates) == 1 and "pinned c-2, not in" in unranked.creates[0]
+    assert c["asked"] == ["c-2"]
+
+
+def test_req552_a_row_for_another_id_is_not_the_candidate(unranked, monkeypatch):
+    monkeypatch.setattr(loop, "issue", lambda db, i: _cand_row("other-9"))
+    c = _trigger({"expedited": [_mark("c-1")]})
+    assert unranked.creates == [] and c["asked"] == ["c-1"]

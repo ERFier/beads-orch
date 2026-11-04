@@ -2305,7 +2305,7 @@ def _open_candidate(x: str) -> bool:
             i = issue(db, x)
         except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
             continue
-        if candidates.is_candidate(i) and i.get("id", x) == x:
+        if candidates.is_open_candidate(i, x):
             return True
     return False
 

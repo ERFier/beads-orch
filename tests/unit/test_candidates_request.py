@@ -98,3 +98,14 @@ def test_req552_request_appends_asked_on_creation_and_not_while_open(monkeypatch
     big = {"candidates": {"asked": [f"a-{n}" for n in range(200)]}}
     cand.request(big, "t", NOW, asked=["z-1"])
     assert big["candidates"]["asked"][-1] == "z-1" and len(big["candidates"]["asked"]) == 200
+
+
+def test_req552_a_failed_create_leaves_asked_unchanged(monkeypatch):
+    def boom(*a):
+        raise OSError("bd down")
+
+    monkeypatch.setattr(cand, "bd_create", boom)
+    s = {"candidates": {"asked": ["a-1"]}}
+    with pytest.raises(OSError):
+        cand.request(s, "t", NOW, asked=["a-2"])
+    assert s["candidates"]["asked"] == ["a-1"]

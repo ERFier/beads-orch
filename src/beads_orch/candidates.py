@@ -1179,7 +1179,6 @@ def request(
         s["candidates"] = {}
     c = s["candidates"]
     have = entry(s)["asked"]
-    c["asked"] = [*have, *(x for x in dict.fromkeys(asked) if x not in have)][-ASKED_MAX:]
     c["v"] = 1
     c["requested_at"] = iso(now)
     cfg = C.candidates
@@ -1196,6 +1195,7 @@ def request(
         create=bd_create,
         closed_ok=False,
     )
+    c["asked"] = [*have, *(x for x in dict.fromkeys(asked) if x not in have)][-ASKED_MAX:]
     c["open"] = {"db": C.system, "id": tid, "since": iso(now), "trigger": trigger}
     return True, C.system, tid
 
@@ -1220,6 +1220,11 @@ def due(e: dict, cfg: dict, done_keys: list[str], now: datetime) -> tuple[str | 
 
 class CandidatesError(RuntimeError):
     """The ranking input could not be built."""
+
+
+def is_open_candidate(i: object, ident: str) -> bool:
+    """is_candidate for the row `bd show ident` returned, which must be that very id."""
+    return is_candidate(i) and isinstance(i, dict) and i.get("id", ident) == ident
 
 
 def is_candidate(i: object) -> bool:

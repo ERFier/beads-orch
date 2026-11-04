@@ -658,6 +658,24 @@ def next_ticket(
     return db, i, role
 
 
+def _read_candidate(ident: str, db: str | None) -> bool | None:
+    """True: an open candidate; False: none in any repo; None: unreadable, try next poll."""
+    dbs = [db] if db and db in C.repos else list(all_dbs())
+    failed = False
+    for d in dbs:
+        try:
+            row = issue(d, ident)
+        except subprocess.CalledProcessError:
+            continue  # bd show exits non-zero for an id this repo does not have
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as ex:
+            log(f"candidates: reading {d} failed: {type(ex).__name__}")
+            failed = True
+            continue
+        if candidates.is_open_candidate(row, ident):
+            return True
+    return None if failed else False
+
+
 def _unranked(s, e) -> tuple[str | None, list[str], bool]:
     """(trigger, ids to ask for, state changed) for marked or pinned ids in no ranking (REQ-552).
 
@@ -668,14 +686,10 @@ def _unranked(s, e) -> tuple[str | None, list[str], bool]:
     live: list[tuple[str, str]] = []
     dead: list[str] = []
     for ident, kind, db in found:
-        row = None
-        for d in [db] if db else list(all_dbs()):
-            row = issue(d, ident)
-            if row:
-                break
-        if row and candidates.is_candidate(row):
+        verdict = _read_candidate(ident, db)
+        if verdict is True:
             live.append((ident, kind))
-        else:
+        elif verdict is False:
             dead.append(ident)
     changed = bool(dead)
     if dead:
