@@ -7,11 +7,12 @@ Spec candidates are tickets labeled `openspec-candidate`. A ranking role orders 
 
 ## When it acts
 
-When you run `orch candidates`, and in a pipeline step that takes the next candidate. The ranker runs on demand; it never changes a ticket on its own.
+When you run `orch candidates`, and in a pipeline step that takes the next candidate. The ranker runs on demand, after a change merge or when `every_h` has passed, and when you expedite or pin an open candidate that the ranking does not hold yet (once per id, only with a `rank` role). It never changes a ticket on its own.
 
 ## What you see
 
 - `orch candidates` lists candidates with a rank and a reason, and keeps the ranking in batches.
+- `orch expedite <id>` or `orch candidates pin <id>` on such a candidate prints `<id> is not in the ranking; orch requests a ranking at its next poll`. The ranking ticket is not held by the WIP limit.
 - `orch backlog --from <id>` files a low-priority ticket linked to the one you work on; the same finding is filed once.
 - `orch doctor` hints at the feature while `[candidates]` and `[roles.rank]` are missing.
 
@@ -19,6 +20,7 @@ When you run `orch candidates`, and in a pipeline step that takes the next candi
 
 - `[candidates]` holds the ranking settings, such as the role to use.
 - `[roles.rank]` defines the ranker role (kind `rank`); the bundled prompt is `ranker.md`.
+- Expediting or pinning a new candidate is enough to get it ranked; no `orch candidates rank` is needed.
 - Keys: [Configuration](../../reference/configuration.md). Commands `candidates` and `backlog`: [CLI](../../reference/cli.md).
 
 ## Details
