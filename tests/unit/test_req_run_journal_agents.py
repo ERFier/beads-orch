@@ -191,3 +191,56 @@ def test_req113_c_models_are_sorted_unique_capped_cut_and_printable():
 def test_req113_c_unknown_keys_never_reach_the_line():
     got = journal.clean_usage({"input": 1, "evil": "x", "prompt": "PROMPT-MARK"})
     assert set(got) == set(journal.USAGE_KEYS)
+
+
+def test_req547_rank_runs_journal_step_and_prompt_bytes_other_kinds_do_not(lines, cfg):
+    cfg.roles = {"ranker": {"kind": "rank"}, "impl": {"kind": "work"}}
+    prompt = "rank é prompt"
+    for role, step in (("ranker", "bugs"), ("ranker", "final"), ("impl", "bugs")):
+        agents._journal_run(
+            "r", "r-1", "t", Strat(), role, 1, "s", None, _run(), "agent", False, step, prompt
+        )
+    bugs, final, work = lines
+    assert (bugs["step"], final["step"]) == ("bugs", "final")
+    assert bugs["prompt_bytes"] == final["prompt_bytes"] == len(prompt.encode("utf-8"))
+    assert work["step"] is None and work["prompt_bytes"] is None
+
+
+def test_req547_rank_rerun_without_sessions_journals_the_full_rerun_prompt(lines, cfg, monkeypatch):
+    class NoSessions(Strat):
+        sessions = False
+
+        def command(self, cmd, prompt, session, resume):
+            return ["x", prompt]
+
+        def env(self):
+            return {}
+
+    strat = NoSessions()
+    cfg.roles = {"ranker": {"kind": "rank"}}
+    cfg.tools = {"t": {"cmd": ["x"]}}
+    monkeypatch.setattr(agents, "tool_strategy", lambda tool: "ns")
+    monkeypatch.setattr(agents.hooks, "STRATEGIES", {"ns": strat})
+    monkeypatch.setattr(agents, "guarded_state", lambda *a, **k: None)
+    monkeypatch.setattr(agents, "issue", lambda *a, **k: {})
+    monkeypatch.setattr(agents, "_starting", lambda *a: "start")
+    sent = []
+    runs = iter(
+        [
+            _run(result_error=None, leftovers=[], restored=None, ok=True),
+            _run(result_error=None, leftovers=[], restored=None, ok=True),
+        ]
+    )
+
+    def once(db, tid, tool, cwd, cmd, *a):
+        sent.append(cmd[-1])
+        return next(runs)
+
+    classes = iter(["unfinished", "agent"])
+    monkeypatch.setattr(agents, "_run_once", once)
+    monkeypatch.setattr(agents, "_classify_run", lambda *a: (next(classes), None, None))
+    agents._run_agent("r", "t", "rank é prompt", "/tmp", "r-1", role="ranker", step="final")
+    first, rerun = lines
+    assert first["prompt_bytes"] == len("rank é prompt".encode())
+    assert rerun["rerun"] is True
+    assert rerun["prompt_bytes"] == len(sent[1].encode("utf-8")) > first["prompt_bytes"]

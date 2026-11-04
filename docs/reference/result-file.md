@@ -50,3 +50,21 @@ A `plan` or `replan` result may carry the gate commands of the tickets it create
 - The field is optional: an object from a created ticket id to its command. A non-object is ignored.
 - Each entry is checked: the key must be a ticket the run created and orch accepted, and the value a string of 1 to 2000 characters with no line break or other control character. A bad entry is skipped and logged without its value; the plan still counts.
 - orch writes a good entry to the ticket's metadata key `test` ([Gate command field](../beads.md#gate-command-field)).
+
+## `fold` (rank bug step)
+
+The bug step of a candidate ranking (`ranker-bugs.md`, ADR-0109) puts bugs into the candidates they belong to:
+
+```json
+{"status": "done",
+ "fold": [{"bug": "x-30", "candidate": "x-3", "reason": "…"}],
+ "bug_batches": [], "triage": [], "overlaps": []}
+```
+
+- `bug`: a bug row of the step's input with a non-null `role`. A bug is used at most once across `fold` and `bug_batches`, in result order, `fold` first.
+- `candidate`: a candidate of the input's index, in the same repo as the bug; at most 10 bugs per candidate.
+- `reason`: text, cleaned and cut at 500 characters.
+
+A bad entry is dropped and logged; the rest still counts. orch fills each change batch's `bugs` with the folded bugs of its candidates. `bug_batches`, `triage` and `overlaps` also come only from the bug step. See [Result fields of the bug step](../extending.md#result-fields-of-the-bug-step).
+
+The final step's result (`ranker.md`) is read only for `batches` and `housekeeping`. Its `bugs`, `bug_batches`, `triage`, `overlaps` and each batch's `bugs` are ignored with one log line, so an older custom `ranker.md` that still asks for them keeps working.

@@ -6,7 +6,7 @@ from beads_orch import loop
 from beads_orch.config import C
 
 DB = "csaf-toolkit"
-LINE = "new work waits for {} tickets in review or merge"
+LINE = "new work waits: {} in review or merge, 0 new running, wip_limit 2"
 
 
 def _setup(workspace, monkeypatch, waiting):

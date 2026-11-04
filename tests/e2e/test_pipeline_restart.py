@@ -589,7 +589,9 @@ def test_req154_i_the_summary_job_starts_only_after_the_command_step(
         '\n[roles.summary]\nlevel = "repo"\nkind = "summary"\ntool = "fake"\n'
         'prompt = "summary.md"\n'
     )
-    toml.write_text(text + summary, encoding="utf-8")
+    toml.write_text(
+        text.replace("[general]\n", "[general]\nwip_limit = 3\n", 1) + summary, encoding="utf-8"
+    )
     _setup(ws, ["delay", "command:setup"], plugin=DELAY_PLUGIN, name="setup")
     _finish_change(ws)
     slow = _sleeper(ws, "Slow", 1, hold)

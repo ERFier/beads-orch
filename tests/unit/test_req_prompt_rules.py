@@ -31,6 +31,7 @@ FIRST_LINES = {
     "planner.md": "You are the **repo architect** of `$REPO`, refining work into tickets for this repo (ticket $TICKET). You write no production code here; plain `bd` commands act on this repo's database.",
     "replanner.md": "Ticket $TICKET in repo `$REPO` failed repeatedly; its history is below. Split it so it succeeds. You write no production code; plain `bd` commands act on this repo's database.",
     "ranker.md": "You are the **candidate ranker** of this workspace (ticket $TICKET). You rank and batch the open OpenSpec candidates below and propose housekeeping. You change NOTHING.",
+    "ranker-bugs.md": "You are the **bug folder** of this workspace (ticket $TICKET). You fold open bugs into the OpenSpec candidates they belong to, group the rest and flag design-sized bugs. You change NOTHING.",
     "merge-resolver.md": "You are the **merge resolver** for ticket $TICKET in repo `$REPO`. You work in your own worktree on branch `$BRANCH`, where a merge of the base branch into `$BASE` is in progress; you finish that merge and nothing else.",
     "proposer.md": "You are the **change proposer** of $REPO (ticket $TICKET). You write one OpenSpec change (or Spec Kit feature) for the batch of candidates in the ticket, and nothing else.",
     "reviewer.md": "You are the **code reviewer** for ticket $TICKET in repo `$REPO`. Your working directory is the worktree with the change, branch `$BRANCH`. You change NOTHING. Use `git diff $BASE...HEAD` and `git log $BASE..HEAD`.",
@@ -66,8 +67,8 @@ def test_req25_a_every_prompt_is_recorded():
     assert {p.name for p in PROMPTS} == set(FIRST_LINES)
 
 
-def test_req25_a_the_writers_are_the_expected_sixteen():
-    assert len(_writers()) == 16
+def test_req25_a_the_writers_are_the_expected_seventeen():
+    assert len(_writers()) == 17
     assert SNAPSHOT_ROOT <= {p.name for p in _writers()}
 
 

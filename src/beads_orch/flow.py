@@ -130,11 +130,12 @@ def order(
     s: dict,
     open_rows: list[dict],
     expedited: list[dict],
-    wip: Callable[[], bool],
+    free: Callable[[], int],
 ) -> list[Candidate]:
     """Return a new list ordered by expedite rank, stage, then position in bd ready.
 
-    Non-expedited stage-4 rows are dropped while wip() holds; wip is called at most once.
+    Of the non-expedited stage-4 rows only the first free() stay, in their sorted order; free is
+    called at most once and only when such a row exists.
     """
     if not isinstance(expedited, list):
         expedited = []
@@ -143,8 +144,16 @@ def order(
         ((expedite_rank(c, expedited, s), stage(c, s, open_rows), c) for c in rows),
         key=lambda p: (p[0], p[1], p[2].index),
     )
-    if any(rank == unmarked and n == 4 for rank, n, _ in staged) and wip():
-        staged = [p for p in staged if not (p[0] == unmarked and p[1] == 4)]
+    if any(rank == unmarked and n == 4 for rank, n, _ in staged):
+        room = free()
+        kept: list[tuple[int, int, Candidate]] = []
+        for p in staged:
+            if p[0] == unmarked and p[1] == 4:
+                if room <= 0:
+                    continue
+                room -= 1
+            kept.append(p)
+        staged = kept
     return [c for _, _, c in staged]
 
 
@@ -225,3 +234,25 @@ def age_text(ts: str | None, now: datetime) -> str:
         return f"{hours}h{mm:02d}m"
     days, h = divmod(hours, 24)
     return f"{days}d{h}h"
+
+
+def wip_count(
+    open_by_db: dict[str, list[dict]],
+    runs: dict[str, dict],
+    has: Callable[[str, dict, str], bool],
+) -> tuple[list[str], list[str]]:
+    """Return `(waiting, running_new)`: sorted keys of tickets in review or merge, and of
+    tickets with a running new-work job (`runs` entry with `new` set to True) not already counted.
+    """
+    wait = waiting(open_by_db, has)
+    seen = set(wait)
+    running = {
+        key(e["db"], e["tid"])
+        for e in runs.values()
+        if isinstance(e, dict)
+        and e.get("kind") == "ticket"
+        and e.get("new") is True
+        and isinstance(e.get("db"), str)
+        and isinstance(e.get("tid"), str)
+    }
+    return wait, sorted(running - seen)

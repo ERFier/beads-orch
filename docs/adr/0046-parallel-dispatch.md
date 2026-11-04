@@ -1,6 +1,6 @@
 # ADR-0046: Parallel dispatch: jobs in a worker pool with limits per machine, gate and tool
 
-Status: Accepted · Date: 2026-10-26 · Candidate `beads-orch-dxl` · Spec `openspec/changes/parallel-dispatch` · Amended by ADR-0049 (Decision 6: gate estimates prefer like gates), ADR-0052 (a job claims target keys from inside, wanted keys refused by `Pool.start`; the base sync at dispatch skips a busy integration branch) · Builds on ADR-0045 (machine-local profiles; Decision 3 left `max_parallel`, a memory reserve and a CPU target to `beads-orch-dxl`), ADR-0042 (per-run temp dirs, startup sweep), ADR-0030 (short commands read-only, holds), ADR-0026 (pipeline steps, the release restart), ADR-0019 (integration branches, `merge_into` compare-and-swap), ADR-0015 (provider pauses), ADR-0004 and ADR-0035 (standard library only: no `psutil`), ADR-0044 (risk rating and acceptance band)
+Status: Accepted · Date: 2026-10-26 · Candidate `beads-orch-dxl` · Spec `openspec/changes/parallel-dispatch` · Amended by ADR-0049 (Decision 6: gate estimates prefer like gates), ADR-0052 (a job claims target keys from inside, wanted keys refused by `Pool.start`; the base sync at dispatch skips a busy integration branch), [ADR-0110](0110-dispatch-hold.md) (Decisions 5 and 6: an unknown need falls back to wider history) · Builds on ADR-0045 (machine-local profiles; Decision 3 left `max_parallel`, a memory reserve and a CPU target to `beads-orch-dxl`), ADR-0042 (per-run temp dirs, startup sweep), ADR-0030 (short commands read-only, holds), ADR-0026 (pipeline steps, the release restart), ADR-0019 (integration branches, `merge_into` compare-and-swap), ADR-0015 (provider pauses), ADR-0004 and ADR-0035 (standard library only: no `psutil`), ADR-0044 (risk rating and acceptance band)
 
 Amended by ADR-0098 (Decisions 5–7, 2026-11-02): with `max_parallel` ≥ 2 a start that waits in admission parks its job and gives its slot back, at most `max_parallel` jobs are parked, and an admitted parked start takes the next free slot before new jobs (`waiting for a job slot`).
 
@@ -121,6 +121,8 @@ Rejected:
 - **The maximum instead of the mean.** One outlier, for example a run that hung, would block parallel starts of that work for its next ten runs.
 - **Settings for the window and the margin.** Without measurements they are guesses; they can become keys when the follow-up's numbers show a need.
 
+Amended by [ADR-0110](0110-dispatch-hold.md) (2026-11-03): a key with no such line is no longer without an estimate at once. `pool.estimate` walks a fallback chain and takes the first set with measured lines: the start's own key, then the same work in the repo with any tool (agent runs only), then the same type (agent or gate) in the repo; the window, mean and margin stay the same, and the waiting reason names a fallback source.
+
 ### 6. Admission control before each agent run and gate (REQ-267)
 
 Before an agent run or a gate starts inside a job, `pool.admit(need)` decides. If no other agent or gate of this orch runs, it admits at once: a single run is today's behaviour, and a run larger than the machine still runs alone. Otherwise it admits only when every check that the profile enables and the platform supports passes:
@@ -136,6 +138,8 @@ Rejected:
 - **Admission only at job start.** A ticket job's agent and its gate need very different resources; checking at each start fits the real need.
 - **Holding back a ticket job until its gate would fit.** The gate comes after an agent run of minutes to hours; resources then differ.
 - **Admitting by the load average alone.** It lags by a minute, so several starts in one pass would all see the machine idle; the sum of running estimates closes that gap.
+
+Amended by [ADR-0110](0110-dispatch-hold.md) (2026-11-03): with the fallback chain of Decision 5, only a repo without any measured line of the start's type (agent run or gate) keeps the "unknown need" rule, "waits until nothing else runs"; every other start is checked against its own or its fallback estimate.
 
 ### 7. Waiting is logged once and shown (REQ-268, REQ-274)
 

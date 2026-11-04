@@ -29,16 +29,29 @@ def _runs(ws, role="rank"):
     return [r for r in rows if r["type"] == "agent" and r["role"] == role]
 
 
-def test_rank_ticket_stores_the_ranking_and_closes(workspace, monkeypatch, tmp_path):
+def _add_bug(ws, title="Broken thing"):
+    return ws.bd(SYS, "create", title, "-t", "bug", "-l", "role:impl-simple")["id"]
+
+
+@pytest.mark.parametrize("with_bugs", [False, True], ids=["no-bugs", "bugs"])
+def test_req541_rank_ticket_stores_the_ranking_and_closes(
+    workspace, monkeypatch, tmp_path, with_bugs
+):
     log = tmp_path / "rank.log"
     monkeypatch.setenv("FAKE_RANK_LOG", str(log))
     ws = _setup(workspace)
     cands = [i for i, x in ws.issues(SYS).items() if x["title"].endswith("candidate")]
+    bug = _add_bug(ws) if with_bugs else None
     tid = _rank_ticket(ws)
     out = ws.orch("run", "--once")
-    assert len(_runs(ws)) == 1
-    (seen,) = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
-    assert "snap" in seen["cwd"] or ".orchestra" in seen["cwd"], seen
+    assert len(_runs(ws)) == (2 if with_bugs else 1)
+    seen = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+    # the bug step (only with bug rows) runs first, the candidate ranker is the final step
+    firsts = [x["first"] for x in seen]
+    assert ["**bug folder**" in f for f in firsts] == ([True, False] if with_bugs else [False])
+    assert "**candidate ranker**" in firsts[-1]
+    for x in seen:
+        assert "snap" in x["cwd"] or ".orchestra" in x["cwd"], x
     c = _state(ws)["candidates"]
     assert [b["name"] for b in c["batches"]] == ["all"]
     assert sorted(c["batches"][0]["candidates"]) == sorted(cands)
@@ -48,6 +61,49 @@ def test_rank_ticket_stores_the_ranking_and_closes(workspace, monkeypatch, tmp_p
     assert "Ranked: 1 batches, 0 housekeeping proposals" in json.dumps(t)
     assert f"{tid}: rank done, 1 batches, 0 proposals" in out
     assert all("openspec-candidate" in ws.issues(SYS)[c]["labels"] for c in cands)
+    if with_bugs:
+        # REQ-545: the final step sees no bug row; the bug is folded into the first candidate
+        assert "Broken thing" in seen[0]["prompt"]
+        assert "Broken thing" not in seen[1]["prompt"]
+        assert c["batches"][0]["bugs"] == [bug]
+
+
+def test_req545_candidates_json_shows_the_folded_bug_in_the_batch(workspace):
+    ws = _setup(workspace)
+    bug = _add_bug(ws)
+    _rank_ticket(ws)
+    ws.orch("run", "--once")
+    shown = json.loads(ws.orch("candidates", "--json"))
+    (row,) = shown["rows"]
+    assert row["type"] == "batch" and row["name"] == "all"
+    assert row["bugs"] == [bug]
+
+
+def test_req546_an_unchanged_bug_step_is_reused_and_only_the_final_step_runs(
+    workspace, monkeypatch, tmp_path
+):
+    log = tmp_path / "rank.log"
+    monkeypatch.setenv("FAKE_RANK_LOG", str(log))
+    ws = _setup(workspace)
+    bug = _add_bug(ws)
+    _rank_ticket(ws)
+    out1 = ws.orch("run", "--once")
+    assert "bug step unchanged, reused" not in out1
+    assert len(_logged(log)) == 2
+    assert _state(ws)["candidates"]["bug_step"]["digest"]
+    first_batches = _state(ws)["candidates"]["batches"]
+    # same bugs, same candidates: a second ranking runs the final step only
+    assert ws.issues(SYS)[bug]["status"] == "open"
+    second = _rank_ticket(ws)
+    out2 = ws.orch("run", "--once")
+    rows = _logged(log)
+    assert len(rows) == 3, [r["first"] for r in rows]
+    assert "**candidate ranker**" in rows[2]["first"]
+    assert "candidates: bug step unchanged, reused" in out2
+    assert ws.issues(SYS)[second]["status"] == "closed"
+    c = _state(ws)["candidates"]
+    assert c["ticket"] == second
+    assert c["batches"][0]["bugs"] == [bug] == first_batches[0]["bugs"]
 
 
 def test_a_result_without_a_valid_batch_keeps_the_ranking(workspace, monkeypatch, tmp_path):
@@ -139,9 +195,7 @@ def test_req137_d_placeholders_in_candidate_text_reach_the_prompt_literally(
     doc = prompt.split(HEADING, 1)[1]
     body = doc.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
     cand = json.loads(body)["candidates"][0]
-    assert cand["description"] == (
-        "write to $RESULT_PATH and read $SNAPSHOT and ${RESULT_PATH} $TICKET"
-    )
+    assert cand["goal"] == ("write to $RESULT_PATH and read $SNAPSHOT and ${RESULT_PATH} $TICKET")
     assert "$RESULT_PATH" in body and "$SNAPSHOT" in body
     # the document is a single substitution pass: nothing inside it was expanded
     assert str(ws.root / ".orch-snapshot") not in body
