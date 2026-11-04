@@ -753,10 +753,6 @@ def test_req299_forged_file_is_ignored(ws, forge, tmp_path):
 
 
 @pytest.mark.req("REQ-299")
-@pytest.mark.xfail(
-    reason="beads-orch-rlw4.12: a huge activity depth makes orch status build a huge indent",
-    strict=False,
-)
 def test_req299_huge_depth_does_not_crash_status(ws):
     _activity(ws, [_row(depth=10**12)])
     out = _status(ws, check=False)
