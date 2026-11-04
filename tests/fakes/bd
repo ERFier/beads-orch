@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
-import sys, json, os, time, atexit, re
+import sys, json, os, time, atexit
 a = [x for x in sys.argv[1:] if x != "--json"]
 if a == ["version"]:
     print("bd version 1.3.1 (fake)")
@@ -56,14 +56,15 @@ def save():
     os.replace(tmp, dbf)
 def opt(f, default=None): return a[a.index(f)+1] if f in a else default
 def out(x): print(json.dumps(x))
-TYPED_METADATA = bool(os.environ.get("ORCH_FAKE_BD_TYPED_METADATA"))
-NUMBER = re.compile(r"-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?")
 def values(f): return [a[n + 1] for n, x in enumerate(a) if x == f and n + 1 < len(a)]
 def bad_constant(name): raise ValueError(name)
 def fail(msg): print(msg, file=sys.stderr); sys.exit(1)
 def metadata_value(v):
-    if TYPED_METADATA and (v in ("true", "false") or NUMBER.fullmatch(v)): return json.loads(v)
-    return v
+    # like real bd 1.3.1: a value that is valid JSON is stored typed (true -> boolean true),
+    # anything else, including a quoted string (its quotes stay), as the string it is
+    try: parsed = json.loads(v, parse_constant=bad_constant)
+    except ValueError: return v
+    return v if isinstance(parsed, str) else parsed
 def store_metadata(t, meta):
     if meta: t["metadata"] = dict(sorted(meta.items()))
     else: t.pop("metadata", None)

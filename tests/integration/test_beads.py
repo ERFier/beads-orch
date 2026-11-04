@@ -347,7 +347,6 @@ def test_write_gate_command_reads_back_awkward_values(workspace, fresh_support):
 def test_write_gate_command_typed_value_falls_back(workspace, fresh_support, monkeypatch, capsys):
     ws = workspace()
     tid = _gate_ticket(ws)
-    monkeypatch.setenv("ORCH_FAKE_BD_TYPED_METADATA", "1")
     assert beads.write_gate_command(DB, tid, "true") == "description"
     i = beads.issue(DB, tid)
     assert "test" not in (i.get("metadata") or {})
