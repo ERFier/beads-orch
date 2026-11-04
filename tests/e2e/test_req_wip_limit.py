@@ -59,7 +59,15 @@ def test_req109_invalid_wip_limit_exits_2_without_write(
 
 
 @pytest.mark.req("REQ-548")
-def test_req548_burst_after_a_merge_starts_only_the_free_places(workspace, monkeypatch, tmp_path):
+def test_req548_burst_after_a_merge_starts_one_new_ticket(workspace, monkeypatch, tmp_path):
+    """Scenario "Burst after a merge": WHEN wip_limit is 2 and max_parallel is 4, one ticket
+    carries ready-to-merge, no new work runs, and three new tickets are ready THEN the pass
+    starts exactly one of them, and the next pass starts none while that ticket runs.
+
+    Differs from test_flow.py::test_req548_running_new_work_holds_the_next_new_ticket: that
+    one has a single waiting ticket; this one has three candidates and waits for explicit
+    later passes (ready reads) before checking that no second start happened.
+    """
     machine = tmp_path / "machine.toml"
     machine.write_text(
         '[schedule]\ndefault_profile = "p"\n[profiles.p]\nmax_parallel = 4\n', encoding="utf-8"
