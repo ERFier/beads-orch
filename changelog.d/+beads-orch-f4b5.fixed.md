@@ -1,1 +1,1 @@
-Sub-tickets created by a plan or replan run no longer keep a `needs-human`, `awaiting-review`, `ready-to-merge` or `awaiting-repo` label copied from their parent; orch removes it after the run and logs each removal.
+Sub-tickets created by a plan or replan run no longer keep a `needs-human`, `awaiting-review`, `ready-to-merge` or `awaiting-repo` label (or a `human-task` the parent carried) copied from their parent; orch removes it after the run and logs each removal.

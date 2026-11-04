@@ -1576,7 +1576,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             rows = all_issues(db)
             snap_ids = {x["id"] for x in rows if isinstance(x.get("id"), str)}
             held = {
-                x["id"]: {lb for lb in labels(x) if lb in HOLD_LABELS}
+                x["id"]: {lb for lb in labels(x) if lb in _INHERITED}
                 for x in rows
                 if x.get("id") in (tid, epic)
             }
@@ -1791,6 +1791,9 @@ def _issue_ids(db) -> set[str]:
     return _issue_snapshot(db) or set()
 
 
+_INHERITED = frozenset(HOLD_LABELS) | {"human-task"}
+
+
 def _drop_inherited_labels(
     db,
     tid,
@@ -1805,10 +1808,11 @@ def _drop_inherited_labels(
 
     Visits the listed `created` ids and every other ticket below `tid` (or below the change
     `epic`) that did not exist before the run (`before`; None: the pre-run listing failed). A hold
-    label is removed only from a direct child of `tid` or `epic` that the pre-run listing proves
-    new, that orch has no state record for, that is still open and unclaimed, and (child of the
-    epic) whose parent carried that label when the run started (`held`: parent id -> labels). It
-    is never `human-task` (the planner may set it). For a replan, a descendant of `tid` with
+    label or `human-task` is removed only from a descendant (any depth) that the pre-run listing
+    proves new, that orch has no state record for, that is still open and unclaimed, and (child of
+    the epic or of a pre-existing ticket) whose parent carried that label when the run started
+    (`held`: parent id -> labels). `human-task` goes only when `tid` or the epic carried it, so
+    a `human-task` the planner sets itself stays. For a replan, a descendant of `tid` with
     another role loses role:replan. One log line per removal.
     """
     listed = res.get("created")
@@ -1836,15 +1840,17 @@ def _drop_inherited_labels(
             if (
                 before is not None
                 and x not in before
-                and parent in (tid, epic)
                 and key(db, x) not in known
                 and i.get("status") == "open"
                 and not i.get("assignee")
             ):
                 # a running ticket is never held, so its children inherit nothing to keep
-                allowed = (
-                    HOLD_LABELS if parent == tid else HOLD_LABELS & (held or {}).get(parent, set())
-                )
+                carried = (held or {}).get(parent, set())
+                if parent == tid or (parent != epic and parent not in before):
+                    # the parent is the run ticket or itself new: it held nothing before
+                    allowed = frozenset(HOLD_LABELS) | (carried & {"human-task"})
+                else:
+                    allowed = _INHERITED & carried
                 drop = sorted(lb for lb in lbls if lb in allowed)
             roles = [lb for lb in lbls if lb.startswith("role:")]
             if (

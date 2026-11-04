@@ -105,7 +105,7 @@ def test_plan_siblings_do_not_inherit_hold_labels(workspace, monkeypatch):
     kid = [x for x in ws.issues(DB).values() if x["title"].startswith("Add account")]
     assert kid and plan not in {x["id"] for x in kid}
     assert not {"needs-human", "awaiting-review"} & set(kid[0]["labels"])
-    assert "human-task" in kid[0]["labels"]
+    assert "human-task" not in kid[0]["labels"]
 
 
 def test_req418_failed_pre_run_listing_is_unavailable_not_empty(env, monkeypatch):
