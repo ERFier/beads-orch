@@ -1,6 +1,6 @@
 # Candidates and the change pipeline
 
-Candidates are Beads issues labelled `openspec-candidate`: ideas, not yet changes. orch ranks them, groups them into batches and carries a finished change through release and the next proposal.
+Candidates are Beads issues labelled `openspec-candidate`: ideas that are not yet a change. orch ranks them, groups them into batches and carries a finished change through release and the next proposal.
 
 1. **Ranking.** `orch candidates` shows the stored ranking, `orch candidates rank` creates a ranking ticket that the `rank` role runs. See [Candidate ranking](../extending.md#candidate-ranking-candidates-rolesrank), [ADR-0025](../adr/0025-candidate-ranking.md) and [Candidates](how/candidates.md).
 2. **Batches.** Each batch is one future OpenSpec change. `orch candidates accept all|N` applies batches, and `orch candidates pin ID` keeps chosen ones on top. Pins: [ADR-0056](../adr/0056-pin-lifetime.md).
@@ -23,7 +23,7 @@ Since [ADR-0097](../adr/0097-bug-batches.md) the ranking also sees open bugs and
 The bug step's result, not the final step's, carries:
 
 - **`bug_batches`**: two to ten bugs with a role, from one repo, that merge together. Needs `integration_branches` for the repo; without it the bugs keep the direct path.
-- **`fold`**: bugs folded into a candidate. After the final step orch fills each batch's `bugs` from the folds, so they join its change. With `integration_branches`, the `plan` step moves each eligible member under the change.
+- **`fold`**: bugs folded into a candidate. After the final step orch fills each final batch's `batches[].bugs` from the folds. With `integration_branches`, the `plan` step moves each eligible member under the change.
 - **`triage`**: verdict `design-sized` for a ticket that would change an ADR, architecture, a setting or a contract. Applying it adds a note, replaces the `role:` and `backlog` labels by `openspec-candidate` and sets priority 1 for an agent-filed ticket.
 - **`overlaps`**: bugs touching the same files or contracts as a candidate, bug or running change. Shown only.
 
