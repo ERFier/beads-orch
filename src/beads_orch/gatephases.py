@@ -107,14 +107,16 @@ class HangWatch:
             return
         cpu = self.scan()
         if cpu is None:
-            if self._prev is None:
-                self._off = True
+            # a failed scan turns the check off for the run (ADR-0108 D7): timeout_s decides
+            self._off = True
             return
         now = self.clock()
         if self._prev is not None:
             for pid, value in cpu.items():
                 before = self._prev.get(pid)
-                self._total += value if before is None else max(0.0, value - before)
+                # a pid seen before with less CPU than stored is a new process reusing it
+                grown = value if before is None or value < before else value - before
+                self._total += grown
         self._prev = cpu
         if self.idle_max_s is None:
             self.idle_max_s = 0
