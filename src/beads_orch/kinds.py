@@ -586,7 +586,6 @@ def process_work(db, i, role, rc, s):
         return
     # the claim follows the worktree on purpose: a ticket without one is not set in_progress
     if not claimed(db, tid):
-        log(f"{tid}: no agent started: ticket not claimed")
         return
     worktree_path, branch = got
     path = str(worktree_path)

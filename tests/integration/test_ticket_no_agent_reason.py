@@ -2,29 +2,38 @@
 
 from __future__ import annotations
 
-import pytest
+import json
 
-from beads_orch import kinds
+REPO = "csaf-toolkit"
 
 
-@pytest.mark.parametrize(
-    ("worktree", "claim", "reason"),
-    [
-        (None, True, "no worktree"),
-        (("/tmp/wt", "feature/x"), False, "ticket not claimed"),
-    ],
-)
-def test_dispatch_no_agent_started_reason_is_logged(monkeypatch, worktree, claim, reason):
-    lines: list[str] = []
-    monkeypatch.setattr(kinds, "log", lines.append)
-    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "claude-sonnet")
-    monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: worktree)
-    monkeypatch.setattr(kinds, "claimed", lambda db, tid: claim)
-    monkeypatch.setattr(kinds, "tstate", lambda *a: {})
-    monkeypatch.setattr(
-        kinds, "run_agent", lambda *a, **k: pytest.fail("no agent may start on this path")
+def test_dispatch_no_agent_started_reason_is_logged(workspace):
+    """A replan record in conflict leaves the ticket without a worktree: no agent, and a reason."""
+    ws = workspace()
+    tid = ws.bd(REPO, "create", "Impl", "-l", "role:impl-complex")["id"]
+    state = ws.sys / ".orchestra" / "state.json"
+    state.parent.mkdir(exist_ok=True)
+    state.write_text(
+        json.dumps(
+            {
+                "tickets": {f"{REPO}:{tid}": {"session": {"tool": "qwen"}}},
+                "specs": {
+                    f"{REPO}:replan/{tid}": {
+                        "format": "replan",
+                        "integration": True,
+                        "epic": tid,
+                        "conflict": True,
+                    }
+                },
+            }
+        ),
+        encoding="utf-8",
     )
 
-    kinds.process_work("db", {"id": "t-1"}, "impl-complex", {}, {})
+    out = ws.orch("run", "--once")
 
-    assert any(ln.startswith("t-1: no agent started: ") and reason in ln for ln in lines), lines
+    assert f"{tid}: switching qwen" in out, out
+    assert (
+        f"{tid}: no agent started: no worktree (change blocked, in conflict or not ready)" in out
+    ), out
+    assert "starting" not in out, out
