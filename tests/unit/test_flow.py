@@ -8,10 +8,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from beads_orch import flow
-from beads_orch.flow import STAGES, Candidate, order, stage, trees, waiting
+from beads_orch import flow, state
+from beads_orch.flow import STAGES, Candidate, order, stage, trees, waiting, wip_count
 
-NO_HOLD = Mock(return_value=False)
+NO_HOLD = Mock(return_value=99)
 
 
 def candidate(tid: str, index: int = 0, kind: str = "work", **fields) -> Candidate:
@@ -197,7 +197,7 @@ def test_req108_order_only_returns_given_candidates():
 def test_order_computes_each_stage_once_with_expedited_work(monkeypatch):
     rows = [candidate("t1"), candidate("t2", 1, "review")]
     get_stage = Mock(wraps=stage)
-    wip = Mock(return_value=False)
+    wip = Mock(return_value=99)
     expedited = [{"db": "db", "kind": "ticket", "id": "t1", "since": "now"}]
     monkeypatch.setattr(flow, "stage", get_stage)
     assert order(rows, {}, [], expedited, wip) == rows
@@ -222,7 +222,7 @@ def test_wip_hold_drops_only_stage_four_rows(held):
     new, review = candidate("t1", 0), candidate("t2", 1, "review")
     rework = candidate("t3", 2)
     s = {"tickets": {"db:t3": {"attempts": 1}}}
-    wip = Mock(return_value=held)
+    wip = Mock(return_value=0 if held else 99)
     result = order([new, review, rework], s, [], [], wip)
     assert result == ([review, rework] if held else [review, rework, new])
     wip.assert_called_once_with()
@@ -237,7 +237,7 @@ def test_wip_not_called_without_stage_four_rows():
 
 
 def test_wip_called_once_with_several_stage_four_rows():
-    wip = Mock(return_value=True)
+    wip = Mock(return_value=0)
     rows = [candidate(f"t{n}", n) for n in range(3)]
     assert order(rows, {}, [], [], wip) == []
     wip.assert_called_once_with()
@@ -306,7 +306,7 @@ def test_req108_wip_holds_only_non_expedited_stage_four_rows(held):
     expedited_new, new = candidate("root.1", 5), candidate("new", 0)
     review, rework = candidate("review", 1, "review"), candidate("rework", 2)
     s = {"tickets": {"db:rework": {"attempts": 1}}}
-    wip = Mock(return_value=held)
+    wip = Mock(return_value=0 if held else 99)
     rows = [new, review, rework, expedited_new]
     result = order(rows, s, [], [mark("root", "ticket")], wip)
     assert result == [expedited_new, review, rework] + ([] if held else [new])
@@ -381,7 +381,7 @@ def test_req108_invalid_marks_rank_nothing_and_are_pruned(invalid):
     assert not flow.in_tree(c, invalid, {})
     assert flow.expedite_rank(c, [invalid], {}) == 1
     assert flow.expedite_rank(c, [invalid, mark()], {}) == 1
-    wip = Mock(return_value=True)
+    wip = Mock(return_value=0)
     assert order([c], {}, [], [invalid], wip) == []
     wip.assert_called_once_with()
     folder_exists = Mock(side_effect=AssertionError("invalid mark"))
@@ -418,3 +418,61 @@ def test_expedite_functions_preserve_populated_state_and_marks():
 
 def test_valid_mark_keeps_its_old_name():
     assert flow.valid_mark is flow._valid_mark
+
+
+def test_req548_wip_count_counts_a_waiting_new_ticket_once():
+    runs = {"j": {"kind": "ticket", "db": "a", "tid": "a-1", "new": True}}
+    runs["k"] = {"kind": "ticket", "db": "a", "tid": "a-2", "new": True}
+
+    def has(db, x, lb):
+        return x["id"] == "a-1" and lb == "awaiting-review"
+
+    rows = {"a": [{"id": "a-1"}, {"id": "a-2"}]}
+    assert wip_count(rows, runs, has) == (["a:a-1"], ["a:a-2"])
+
+
+@pytest.mark.parametrize("value", ["true", 1, None, "yes"])
+def test_req548_non_bool_new_is_not_new(value):
+    runs = {"j": {"kind": "ticket", "db": "a", "tid": "a-1", "new": value}}
+    assert wip_count({"a": []}, runs, lambda *a: False) == ([], [])
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"kind": "agent", "db": "a", "tid": "a-1", "new": True},
+        {"kind": "ticket", "db": 3, "tid": "a-1", "new": True},
+        {"kind": "ticket", "db": "a", "tid": None, "new": True},
+        {"kind": "ticket", "db": None, "tid": "a-1", "new": True},
+        "not a dict",
+    ],
+)
+def test_req548_wip_count_ignores_other_entries(entry):
+    assert wip_count({"a": []}, {"j": entry}, lambda *a: False) == ([], [])
+
+
+@pytest.mark.parametrize(
+    ("entry", "expected"),
+    [
+        ({"new": True}, True),
+        ({"new": 1}, False),
+        ({"new": "true"}, False),
+        ({"new": False}, False),
+        ({}, False),
+        ("new", False),
+        (None, False),
+    ],
+)
+def test_req548_is_new_is_true_only_for_literal_true(entry, expected):
+    assert state.is_new(entry) is expected
+
+
+def test_order_keeps_as_many_new_rows_as_free_places():
+    new = [candidate(f"n{k}", k) for k in range(3)]
+    review, rework = candidate("rv", 3, "review"), candidate("rw", 4)
+    exp = candidate("root.1", 5)
+    s = {"tickets": {"db:rw": {"attempts": 1}}}
+    free = Mock(return_value=1)
+    result = order([*new, review, rework, exp], s, [], [mark("root", "ticket")], free)
+    assert result == [exp, review, rework, new[0]]
+    free.assert_called_once_with()

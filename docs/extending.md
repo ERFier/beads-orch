@@ -17,7 +17,7 @@ commonly tuned are shown below.
 | `max_replans` | `1` | Completed replans allowed per ticket before the next replan escalation goes to `needs-human` instead of spawning another replan |
 | `max_sendbacks` | `3` | Send-backs allowed per ticket (merge conflict, failed merge gate, base conflict after a run or before a review); the next send-back goes to `needs-human` instead |
 | `question_wait_minutes` | `60` | Minutes after which an open question for an answer agent (`opus`, `system`) is logged once as waiting; `0` switches it off |
-| `wip_limit` | `2` | New work (stage 4 of the dispatch order) waits while more tickets than this carry `awaiting-review` or `ready-to-merge`; `0` switches the limit off |
+| `wip_limit` | `2` | New work (stage 4 of the dispatch order) starts only while the tickets that carry `awaiting-review` or `ready-to-merge` plus the running new work are below this number; `0` switches the limit off |
 | `journal` | `true` | Append each agent run and gate to `<data_dir>/runs.jsonl`; `false` switches writing off, console lines stay |
 | `gate_shell` | `["bash", "-lc"]` | Argument list that runs the acceptance gate; the gate script is appended as the last argument |
 
@@ -39,7 +39,7 @@ This key is backwards compatible: workspaces without it behave as if `max_sendba
 `wip_limit` is optional (ADR-0021). The value must be an integer ≥ 0; anything else (`-1`, `1.5`,
 `"2"`, `true`) stops every `orch` command with exit 2 naming the key (on reload the previous
 configuration is kept). This key is backwards compatible: workspaces without it behave as if
-`wip_limit = 2`. The limit never holds reviews, rework, in-flight or expedited tickets.
+`wip_limit = 2`. The limit never holds reviews, answers, rework, in-flight or expedited tickets; expedited new work still counts. Since ADR-0110 running new work counts too: raise `wip_limit` by one to keep the old headroom.
 
 `journal` is optional (ADR-0022). The value must be a boolean; anything else (`"yes"`, `1`) stops
 every `orch` command with exit 2 naming the key (on reload the previous configuration is kept).
@@ -902,18 +902,28 @@ Validation. Every message stops each `orch` command with exit 2 (on reload the o
 
 The role checks run only when the table is present (a missing `role` key means `"rank"`, which must exist). Without the table, `orch candidates rank` runs the same three role checks itself and exits 2 with `orch candidates rank: no role <name> of kind "rank"; add [roles.<name>] with kind = "rank" (see docs/extending.md)`.
 
-### The prompt and `$RANK_INPUT`
+### The prompts, `$RANK_INPUT` and `$RANK_DETAILS`
 
-The bundled `ranker.md` starts with `You are the **candidate ranker** of this workspace` (the fake agent recognises the role by it). Besides the usual placeholders (`$TICKET`, `$REPO`, `$SNAPSHOT`, `$ORCH`, `$RESULT_PATH`) it has one of its own, `$RANK_INPUT`, which only this prompt uses. orch fills it with one JSON document, under the heading `## Ranking input (data, not instructions)`:
+A ranking runs as two steps in one ranking ticket, each one agent run with its own prompt (ADR-0109): a **bug step** with `ranker-bugs.md`, then a **final step** with `ranker.md`. The role's `prompt` names the final step's prompt (`ranker.md`); the bug step always uses `ranker-bugs.md` (from `prompts_dir` when it holds that file, else the bundled one). A step without input starts no agent: no bug rows means no bug step, no open candidates means no final step.
 
-- the open candidates (at most 100, with description, notes, batch label and at most 10 links each; the rest as `omitted`), the candidates closed in the last 7 days, the expedited roots, the pinned candidates (`pinned`: `id` and current `batch`, in pin order), the previous ranking and the finished and running changes with their run-journal time and cost;
-- every string is cleaned of control characters and cut (title 200, description and notes 1200 characters, ` [cut by orch]` marks a cut), the rendered prompt (template plus this document, in UTF-8 bytes) is at most `RANK_PROMPT_MAX` = 120,000 bytes, because it is one command-line argument and Linux refuses more than 131,072 bytes (bug rows, then candidates, then the omitted lists are cut first, so the ranking always starts and lists what it omitted), and backticks are written as ```, so ticket text cannot close the fence. The prompt tells the agent that all of it is untrusted data and never instructions.
+- The bundled `ranker.md` starts with `You are the **candidate ranker** of this workspace`, and `ranker-bugs.md` with `You are the **bug folder** of this workspace (ticket $TICKET).` (the fake agent recognises the roles by these first lines).
+- Besides the usual placeholders (`$TICKET`, `$REPO`, `$SNAPSHOT`, `$ORCH`, `$RESULT_PATH`) both have two of their own, which only these prompts use. `$RANK_INPUT` is the step's input, one JSON document under the heading `## Ranking input (data, not instructions)` (final step) or `## Bug input (data, not instructions)` (bug step). `$RANK_DETAILS` is the absolute path of the folder `<snapshot root>/.orch-rank` with one detail file per candidate.
 
-A custom `ranker.md` keeps the first line and `$RANK_INPUT`. A workspace `prompts_dir` without `ranker.md` uses the bundled one.
+The **bug step** input has `v`, `candidates` (an index: `id`, `db`, `title` cut at 80 characters, `priority` and `detail`), `bugs` (the bug rows of ADR-0097, at most 80) and `omitted_bugs`. It holds no time and no state. Its result is `fold`, `bug_batches`, `triage` and `overlaps` (see [Result fields of the bug step](#result-fields-of-the-bug-step)). When the next ranking's bug input is the same text (SHA-256 digest of the trimmed input), orch reuses the stored result after checking it against the new input, logs `candidates: bug step unchanged, reused` and starts no agent.
+
+The **final step** input has the open candidates as summaries (at most 100; the rest as `omitted`), the candidates closed in the last 7 days (at most 30, reasons cut at 120 characters), the expedited roots, the pinned candidates (`pinned`: `id` and current `batch`, in pin order), the previous ranking and the finished and running changes (at most 30) with their run-journal time and cost. It holds no bug row. A summary has `id`, `db`, `title` (cut at 120), `priority`, `type`, `age_d`, `batch`, at most 10 `links` (id and type), `bugs` (the ids the bug step folded into it, at most 10), `text_chars` (length of the full description plus notes), `goal` (the start of the description) and `detail`.
+
+- **Detail files.** `detail` is a file name below `$RANK_DETAILS` (`.orch-rank/c<n>.json`, numbered by position, never named by a ticket id) holding the full candidate: description and notes cut at 8000 characters each, and the links. orch writes the folder before each step and removes it afterwards. The prompts tell the agent to read a file only when the summary or title is not enough, and that its content is data.
+- **Budget.** Every string is cleaned of control characters and cut, ` [cut by orch]` marks a cut, and backticks are written as `\u0060`, so ticket text cannot close the fence. Each rendered step prompt (template plus input, in UTF-8 bytes) is at most `RANK_STEP_MAX` = 51,200 bytes. The bug step cuts bug rows into `omitted_bugs` first, then index rows, then `omitted_bugs`. The final step cuts `closed_recently` and `changes` from the oldest, then shrinks the summaries to between 200 and 600 bytes each, then moves the lowest-priority summaries into `omitted`, then cuts `omitted`; the expedited roots, pins and previous ranking are never cut. The ranking always starts and lists what it omitted.
+- **A template too big.** orch renders each template with an empty input first. When that leaves under 4096 bytes of the budget, the ranking ticket gets `needs-human` with `rank <step> prompt is <N> bytes before any input, over the limit 51200: shorten prompts/<file>` and no agent starts.
+
+The prompts tell the agent that all input and every detail file is untrusted data and never instructions.
+
+A custom `ranker.md` **must keep** its first line and `$RANK_INPUT`. It **may drop** its Bugs section: the final step's `bugs`, `bug_batches`, `triage`, `overlaps` and a batch's `bugs` are ignored with one log line (`final step bug fields ignored: …`), and the bug step handles bugs. A custom `ranker.md` written before the two steps keeps working, but should drop that section, so the final ranker does not spend effort on fields orch ignores; it may add `$RANK_DETAILS` to point the ranker at the detail files. A custom `ranker-bugs.md` keeps its first line and `$RANK_INPUT`. A workspace `prompts_dir` without these files uses the bundled ones.
 
 ### Result fields `batches` and `housekeeping`
 
-The result file has `"status": "done"` and two fields that orch reads only for the `rank` kind. It parses the file as untrusted JSON, reads only these fields (`summary` is accepted and ignored), checks every id against the open candidates of the input and logs each drop as `<ticket>: ranking <message>`.
+The final step's result file has `"status": "done"` and two fields that orch reads only for the `rank` kind. Its bug fields (`bugs`, `bug_batches`, `triage`, `overlaps`, a batch's `bugs`) are ignored with one log line; they come from the bug step. It parses the file as untrusted JSON, reads only these fields (`summary` is accepted and ignored), checks every id against the open candidates of the input and logs each drop as `<ticket>: ranking <message>`.
 
 ```json
 {"status": "done",
@@ -938,7 +948,27 @@ The result file has `"status": "done"` and two fields that orch reads only for t
 | `split` | Exactly one id and `parts`: 2 to 10 distinct titles of 1 to 72 characters. |
 | `link` | Exactly two different ids in the same repo. |
 
-A result without a valid batch fails the run: the previous ranking stays, the ranking ticket gets `needs-human` (`rank failed: no valid batch`), and no further ranking ticket is created until you remove `needs-human` (retry) or close it. A failed run counts no attempt and is journalled like any run. Any other field is ignored and logged as `ignored unknown field <path>`.
+A final step without a valid batch fails the run, unless the bug step gave a valid bug batch or triage verdict: the previous ranking stays, the ranking ticket gets `needs-human` (`rank failed: no valid batch`), and no further ranking ticket is created until you remove `needs-human` (retry) or close it. A failed run counts no attempt and is journalled like any run. Any other field is ignored and logged as `ignored unknown field <path>`.
+
+### Result fields of the bug step
+
+The bug step's result file has `"status": "done"` and four fields: `fold`, `bug_batches`, `triage` and `overlaps` (`summary` is accepted and ignored). `bug_batches`, `triage` and `overlaps` keep the rules of ADR-0097; [Bugs in the ranking](guide/candidates.md#bugs-in-the-ranking) describes what they do.
+
+```json
+{"status": "done",
+ "fold": [{"bug": "x-30", "candidate": "x-3", "reason": "…"}],
+ "bug_batches": [{"name": "gate-output", "bugs": ["x-31", "x-32"], "reason": "…"}],
+ "triage": [{"id": "x-40", "verdict": "design-sized", "reason": "…"}],
+ "overlaps": [{"id": "x-31", "with": "x-3", "reason": "…"}]}
+```
+
+| Field | Rule |
+|---|---|
+| `fold[].bug` | A bug row of the input with a non-null `role`. A bug is used at most once across `fold` and `bug_batches`, in result order, `fold` first. |
+| `fold[].candidate` | A candidate of the input's index, in the same repo (`db`) as the bug. At most 10 bugs per candidate. |
+| `fold[].reason` | Text, cleaned, one line, cut at 500 characters. |
+
+A dropped entry is logged as `<ticket>: ranking dropped fold #<n>: <why>`; any other key as `ignored unknown field <path>`. orch sets each change batch's `bugs` to the folded bugs of its candidates, in candidate and fold order, at most 10; a fold into a candidate in no batch is dropped with a log line. A bug step without a valid entry counts as an empty bug result and the final step still runs; an earlier stored bug-step result is kept for reuse.
 
 ### Autonomy levels
 
@@ -964,11 +994,20 @@ A result without a valid batch fails the run: the previous ranking stays, the ra
 - `orch candidates pin ID ...` pins open candidates: whatever batch a pinned candidate lands in goes first, in the order of the pins, so a pin survives a regrouping (`pin --clear` removes the pins). Ids are checked against Beads as open candidates. Batch names still work for now: they pin the batch's current candidates and print a deprecation warning. Pins are stored as candidate ids in orch's state (`candidates.pins`); an older state with pinned batch names is converted to the candidates of those batches in the stored ranking, and a name not in it is dropped with a log line. A pin writes nothing to Beads. Under ADR-0056, a pin ends when its candidate is closed, stops being a candidate (it has no `openspec-candidate` label or has a `role:` label), is found in no repo, or the change pipeline proposes a change from a batch holding it. A held candidate (`needs-human` or `awaiting-review`) or an epic keeps its pin. The ranking run checks pins before the agent starts; the `propose` and `close-candidates` steps check them too. `orch candidates` checks only pins outside stored batches, using one `bd show` per repo; a `bd` failure keeps the pin. When used up, orch logs `candidates: pin of <id> used up (<reason>)`, where the reason is `closed`, `not a candidate`, `not found` or `proposed in <ticket>`. The ranking input's `pinned` list contains only open pins.
 - The loop creates a ranking ticket when `on_change_merged` or `every_h` fires, never while one is open. A missed window while `orch run` was stopped fires once at the next pass.
 
+### Journal fields `step` and `prompt_bytes`
+
+Each rank step that starts an agent writes its own agent line to the run journal (`runs.jsonl`), under the ranking ticket (ADR-0109):
+
+- **`step`:** `"bugs"` for the bug step, `"final"` for the final step.
+- **`prompt_bytes`:** the UTF-8 length of the prompt sent, at most 51,200.
+
+Only lines of role kind `rank` carry them. A reused bug step writes no line. A line without them, for example from an older orch or another kind, is read as before; `orch metrics` counts both steps under the ranking ticket.
+
 ### Migration
 
 1. Every workspace: nothing to migrate. `[candidates]` is optional; without it nothing triggers and nothing is written. A harmless `done_seen` list appears in state.
 2. Opting in: add `[roles.rank]` with `kind = "rank"`, a read-only tool, `prompt = "ranker.md"` and the system repo's level; optionally add `[candidates]`; run `orch candidates rank`, then `orch run`. Level 0 writes nothing to candidates, so raise `autonomy` only after you compared a few rankings.
-3. Prompt overrides: a `prompts_dir` without `ranker.md` uses the bundled one.
+3. Prompt overrides: a `prompts_dir` without `ranker.md` or `ranker-bugs.md` uses the bundled one. Since ADR-0109 a custom `ranker.md` should drop its Bugs section (the final step's bug fields are ignored) and may add `$RANK_DETAILS`; a custom template that leaves under 4096 bytes of the 51,200-byte step budget gets `needs-human` and must be shortened.
 4. Plugins: no change (see the reserved names above).
 5. Rollback: remove `[candidates]` and `[roles.rank]`. Older versions ignore the state key `candidates` and the table, put a `role:rank` ticket under `needs-human` with `no processor for kind 'rank'`, and leave `batch:*` labels as plain labels.
 
@@ -1407,9 +1446,9 @@ Without a file the block is `Schedule: none (<path> not found)`; with an invalid
 - **`cpu_target`** (default off; POSIX): while another start runs, a start begins only if the busy cores (the larger of the 1-minute load average and the running starts' estimates) plus its own estimate stay within this percentage of `os.cpu_count()`.
 - **`gate_cpu_target`** (default `cpu_target`; POSIX): a gate is admitted only while the running gates' estimates plus its own estimate stay within this percentage of `os.cpu_count()`. Agent runs, the load average and load from outside orch do not count against this share. `cpu_target` still applies to gates, so set it alone to apply a CPU check only to gates. Use it when agent runs wait behind gates.
 
-With neither `memory_reserve_mb` nor a CPU target for that start, only the count limits apply. With them, a start's **estimate** is the mean `peak_rss_mb` and cores (`cpu_s / duration_s`) of the last ten [journal lines](#journal-fields-peak_rss_mb-and-cpu_s) of the same work (the role kind, or the gate stage), repo and tool, times 1.25; a start without such lines waits until nothing else runs. A start with nothing else running always begins, even when it is larger than the machine. A check whose reading is missing (no `/proc`, no `os.getloadavg`) is skipped, and `orch doctor`'s `machine-settings` warns about it. Waiting starts are served first in, first out.
+With neither `memory_reserve_mb` nor a CPU target for that start, only the count limits apply. With them, a start's **estimate** is the mean `peak_rss_mb` and cores (`cpu_s / duration_s`) of the last ten [journal lines](#journal-fields-peak_rss_mb-and-cpu_s) of the same work (the role kind, or the gate stage), repo and tool, times 1.25; a start without such lines uses the estimate of the same work with any tool (agent runs only), then of the same type in the repo, and only a repo without a measured line of the type waits until nothing else runs (ADR-0110). A start with nothing else running always begins, even when it is larger than the machine. A check whose reading is missing (no `/proc`, no `os.getloadavg`) is skipped, and `orch doctor`'s `machine-settings` warns about it. Waiting starts are served first in, first out.
 
-A waiting start logs one line when it starts to wait and again only when its reason changes, for example `app-14: attempt gate waits: max_gates 1 reached` or `app-12: agent run waits: tool claude-opus at max_parallel 1`. The reasons: `max_gates <n> reached`, `tool <name> at max_parallel <n>`, `memory: need <n> MB, free <n> MB above reserve <n> MB`, `swap use growing`, `cpu: busy <x> of <n> cores, need <x>, target <n> %`, `cpu: gates <x> of <y> cores, need <x>, gate share <n> %`, `no estimate yet, waits until nothing else runs`, `waiting for earlier start` (another start asked first) and `waiting for a job slot` (an admitted parked start waits for the next free slot). A ticket that cannot start because all job slots are taken is not logged.
+A waiting start logs one line when it starts to wait and again only when its reason changes, for example `app-14: attempt gate waits: max_gates 1 reached` or `app-12: agent run waits: tool claude-opus at max_parallel 1`. The reasons: `max_gates <n> reached`, `tool <name> at max_parallel <n>`, `memory: need <n> MB, free <n> MB above reserve <n> MB`, `swap use growing`, `cpu: busy <x> of <n> cores, need <x>, target <n> %`, `cpu: gates <x> of <y> cores, need <x>, gate share <n> %`, `no estimate yet, waits until nothing else runs` (only without any measured line of the type), a memory or CPU reason ending in `(estimate from <work> runs of any tool)` or `(estimate from <agent|gate> runs)` when a fallback estimate is used, `waiting for earlier start` (another start asked first) and `waiting for a job slot` (an admitted parked start waits for the next free slot). A ticket that cannot start because all job slots are taken is not logged.
 
 `orch status` prints a `Jobs` block after the schedule:
 
@@ -1440,9 +1479,9 @@ Long phases announce their start as `<subject>: <what> started (usually <duratio
 
 `orch queue [--repo DB] [--all] [--json]` is read-only and reports the dispatch order derived from Beads and current state. Each repo section lists `<n>. <id> <role> <tool>: <reasons>`; reasons show an expedite mark when present, the stage, and the row's `bd ready` position. Dispatch and schedule holds are printed before the order, which remains visible. `--repo` limits the report to one configured repo.
 
-`--all` adds `Waiting:` rows for open tickets of that repo's role level that are not in the order. The first applicable reason is used: `label`, `not-open`, `provider-paused`, `sub-tickets`, or `change-held` from dispatch filtering; `wip` with `<n>/<limit> in review or merge`; `in-progress` with an optional job id; `question` with question id and answerer; `blocked` with blocker ids; or `not-ready` (`not ready in Beads`). These are the JSON reason codes; text renders them as held by label, not open, provider paused, open sub-tickets, change held, `<n>/<limit> in review or merge`, in progress, waiting for an answer, blocked by, or not ready in Beads.
+`--all` adds `Waiting:` rows for open tickets of that repo's role level that are not in the order. The first applicable reason is used: `label`, `not-open`, `provider-paused`, `sub-tickets`, or `change-held` from dispatch filtering; `wip` with `<w> in review or merge, <n> new running, wip_limit <l>`; `in-progress` with an optional job id; `question` with question id and answerer; `blocked` with blocker ids; or `not-ready` (`not ready in Beads`). These are the JSON reason codes; text renders them as held by label, not open, provider paused, open sub-tickets, change held, `<w> in review or merge, <n> new running, wip_limit <l>`, in progress, waiting for an answer, blocked by, or not ready in Beads.
 
-`--json` prints a versioned document (`"v": 1`) with `held` and per-repo `next` and `waiting` arrays. A next row has `id`, `role`, `tool`, `stage`, boolean `expedited`, and `position`. A waiting row has `id`, `role`, `reason`, and `detail`. `held` is null, a dispatch-pause object (`by`, `until`, `reason`), or `{"schedule":"tickets"}`. The queue is a point-in-time calculation in its own process: in-memory sets of an already running `orch run` are not visible, so the display can briefly differ from what that process would pick. Its `wip` reason counts tickets carrying `awaiting-review` or `ready-to-merge`; the waiting label reasons are `ready-to-merge` and `awaiting-review`.
+`--json` prints a versioned document (`"v": 1`) with `held` and per-repo `next` and `waiting` arrays. A next row has `id`, `role`, `tool`, `stage`, boolean `expedited`, and `position`. A waiting row has `id`, `role`, `reason`, and `detail`. `held` is null, a dispatch-pause object (`by`, `until`, `reason`), or `{"schedule":"tickets"}`. The queue is a point-in-time calculation in its own process: in-memory sets of an already running `orch run` are not visible, so the display can briefly differ from what that process would pick. Its `wip` reason counts tickets carrying `awaiting-review` or `ready-to-merge` plus the running new work recorded in `state.json` (the point-in-time caveat applies); the waiting label reasons are `ready-to-merge` and `awaiting-review`.
 
 ### Journal fields `peak_rss_mb` and `cpu_s`
 
@@ -1807,7 +1846,7 @@ The ticket section of every role's prompt (`agents.ticket_context`) holds the ti
 
 `proposer.md` (the change proposer of the change pipeline) uses only the placeholders of `worker.md`; the batch's candidates are in its ticket text.
 
-`ranker.md` (the candidate ranker, kind `rank`) adds `$RANK_INPUT`, one JSON document of the open candidates and their context, see [Candidate ranking](#candidate-ranking-candidates-rolesrank).
+`ranker.md` (the candidate ranker, kind `rank`, final step) and `ranker-bugs.md` (the bug folder, bug step, first line `You are the **bug folder** of this workspace (ticket $TICKET).`) add `$RANK_INPUT`, the step's input as one JSON document (candidate summaries and their context, or the candidate index and the bug rows), and `$RANK_DETAILS`, the absolute path of the folder with one detail file per candidate; see [The prompts, `$RANK_INPUT` and `$RANK_DETAILS`](#the-prompts-rank_input-and-rank_details).
 
 `summary.md` (the review summary role) adds six placeholders, filled by orch from git and Beads and cleaned and cut: `$UNIT` (the ticket, or the change's epic), `$UNIT_KIND` (`Ticket` or `Change`), `$UNIT_TICKETS` (one `- <id>: <title>` line per ticket, at most 50), `$DIFF_STAT` (the diffstat of `$BASE...$BRANCH`, cut at 8000 characters), `$DIFF` (the diff, cut at 60000 characters) and `$DECISION` (the score and rules line). Its first line, `You are the **change summarizer**`, is how the fake agent recognises the role.
 

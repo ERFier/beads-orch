@@ -1,0 +1,1 @@
+Running new work now counts against `wip_limit`, so new work starts only while the tickets in review or merge plus the running new work are below the limit; raise `wip_limit` by one to keep the old headroom.

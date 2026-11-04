@@ -146,6 +146,21 @@ def test_req104_release_of_a_blocked_change_with_a_still_invalid_name(workspace)
     _configure(ws)
     # a foreign branch of the same name makes the name unusable
     _git(ws, "branch", BRANCH, "develop")
+    # a commit of its own makes it foreign (a branch at a base commit is adopted, mf3l)
+    _own = _git(
+        ws,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit-tree",
+        "-p",
+        BRANCH,
+        "-m",
+        "own",
+        f"{BRANCH}^{{tree}}",
+    )
+    _git(ws, "update-ref", f"refs/heads/{BRANCH}", _own)
     foreign = _rev(ws, BRANCH)
     _plan(ws)
     develop = _rev(ws, "develop")
@@ -169,7 +184,7 @@ def test_req104_release_of_a_blocked_change_with_a_still_invalid_name(workspace)
     members = _titled(ws, "Implement spec task")
     assert members
     assert _rev(ws, "develop") == develop
-    assert _git(ws, "rev-list", "--count", f"develop..{BRANCH}") == "0"
+    assert _git(ws, "rev-list", "--count", f"develop..{BRANCH}") == "1"  # only its own commit
 
 
 # ------------------------------------------------------------------ unit tests with a recorder

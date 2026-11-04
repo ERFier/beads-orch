@@ -178,8 +178,18 @@ def test_req263_default_stays_serial(workspace, tmp_path, monkeypatch, _no_lefto
     assert _events(events) == [f"start {first}", f"end {first}", f"start {other}", f"end {other}"]
 
 
+def _wip_limit(ws, limit):
+    """Set `[general] wip_limit`; these tests are about slots, not the WIP hold."""
+    cfg = ws.sys / "orch.toml"
+    cfg.write_text(
+        cfg.read_text().replace("max_attempts = 2\n", f"max_attempts = 2\nwip_limit = {limit}\n"),
+        encoding="utf-8",
+    )
+
+
 def test_req263_limit_lowered_while_jobs_run(workspace, tmp_path, monkeypatch, _no_leftovers):
     ws = workspace()
+    _wip_limit(ws, 0)
     settings = _settings(tmp_path, monkeypatch, 2)
     events, go = _wrap_tool(ws, tmp_path)
     for t in ("A", "B"):
@@ -313,6 +323,7 @@ def _gate_waits_run(ws, tmp_path, monkeypatch, procs):
     Returns (agent events, gate events, orch output, B, C) after C's agent started and before the
     marker is released; the caller asserts, then `_release` ends the run.
     """
+    _wip_limit(ws, 0)
     _ticket(ws, "A")
     _two_ready_to_merge(ws, 1)
     _settings(tmp_path, monkeypatch, 2, max_gates=1)
@@ -407,13 +418,14 @@ def test_req263_hold_stops_new_starts_not_the_running_job(
     assert _events(events) == [f"start {a}", f"end {a}"]
 
 
-def test_req263_wip_limit_does_not_count_running_ticket_jobs(
-    workspace, tmp_path, monkeypatch, _no_leftovers
+@pytest.mark.parametrize("limit", [2, 1])
+def test_req263_wip_limit_counts_running_new_ticket_jobs(
+    workspace, tmp_path, monkeypatch, _no_leftovers, limit
 ):
     ws = workspace()
     cfg = ws.sys / "orch.toml"
     cfg.write_text(
-        cfg.read_text().replace("max_attempts = 2\n", "max_attempts = 2\nwip_limit = 1\n"),
+        cfg.read_text().replace("max_attempts = 2\n", f"max_attempts = 2\nwip_limit = {limit}\n"),
         encoding="utf-8",
     )
     _settings(tmp_path, monkeypatch, 2)
@@ -422,7 +434,14 @@ def test_req263_wip_limit_does_not_count_running_ticket_jobs(
     p = _start_orch_bg(ws, "run", "--once")
     _no_leftovers.append(p)
     out = _OutputWatcher(p)
-    _wait(lambda: {f"start {a}", f"start {b}"} <= set(_events(events)), p, "both start", out)
+    if limit == 2:
+        # each start counts: two starts reach the limit of 2, so both run concurrently
+        _wait(lambda: {f"start {a}", f"start {b}"} <= set(_events(events)), p, "both start", out)
+    else:
+        # the first start counts as running new work: the second ticket waits
+        out.wait_for("new work waits: 0 in review or merge, 1 new running, wip_limit 1")
+        started = [e for e in _events(events) if e.startswith("start ")]
+        assert len(started) == 1
     _go(go, a, b)
     _finish(p, out)
 
@@ -456,13 +475,11 @@ def test_req263_wip_limit_holds_back_a_start_while_tickets_wait_in_review(
     workspace, tmp_path, monkeypatch, _no_leftovers
 ):
     ws = workspace()
-    cfg = ws.sys / "orch.toml"
-    cfg.write_text(
-        cfg.read_text().replace("max_attempts = 2\n", "max_attempts = 2\nwip_limit = 1\n"),
-        encoding="utf-8",
-    )
+    _wip_limit(ws, 0)  # both tickets must run to review first
     r1, r2 = _ticket(ws, "R1"), _ticket(ws, "R2")
-    ws.orch("run", "--once")  # both now wait for review: more than wip_limit
+    ws.orch("run", "--once")  # both now wait for review: at the limit below
+    cfg = ws.sys / "orch.toml"
+    cfg.write_text(cfg.read_text().replace("wip_limit = 0", "wip_limit = 1"), encoding="utf-8")
     pending = ws.orch("pending")
     assert r1 in pending and r2 in pending
     _settings(tmp_path, monkeypatch, 2)
