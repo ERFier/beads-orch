@@ -516,6 +516,27 @@ def test_req554_expedited_batch_takes_the_slot(env, monkeypatch):
 
 
 @pytest.mark.req("REQ-554")
+def test_req554_earlier_mark_wins_over_an_older_parked_proposal(env, monkeypatch):
+    c = _park_ctx(
+        monkeypatch,
+        ranking=_ranking(("x", ["x-1"], []), ("o", ["o-1"], [])),
+        marks=["x-1", "p-1"],
+        own=("o", ["o-1"]),
+    )
+    c.entry["parked"] = [
+        {
+            "run": "c" * 12,
+            "batch": "p",
+            "proposal": {"ticket": "t-0", "change": "p", "folder": "f", "candidates": ["p-1"]},
+            "change_ticket": None,
+            "at": "t",
+        }
+    ]
+    pipeline._plan(c)
+    assert f"pipeline sys: run {RUN} parked: batch o yields to expedited batch x" in env.logs
+
+
+@pytest.mark.req("REQ-554")
 def test_req554_expedited_batch_does_not_yield(env, monkeypatch):
     c = _park_ctx(
         monkeypatch,

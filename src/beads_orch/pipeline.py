@@ -3107,6 +3107,20 @@ def _expedited_ids(s: dict, db: str, ids: list[str]) -> bool:
     )
 
 
+def _mark_rank(s: dict, db: str, ids: list[str]) -> int | None:
+    """Index among the valid ticket marks of `db` of the first one covering one of `ids`."""
+    marks = s.get("expedited")
+    valid = [
+        m
+        for m in (marks if isinstance(marks, list) else [])
+        if valid_mark(m) and m["kind"] == "ticket"
+    ]
+    for n, m in enumerate(valid):
+        if m["db"] == db and any(tid == m["id"] or tid.startswith(m["id"] + ".") for tid in ids):
+            return n
+    return None
+
+
 def expedited_batch(s: dict, db: str, e: dict) -> str | None:
     """The batch `propose` would take first when it holds an expedited candidate, else None.
 
@@ -3130,20 +3144,26 @@ def expedited_batch(s: dict, db: str, e: dict) -> str | None:
         ]
     fresh = copy.deepcopy(s)
     fresh["pipeline"] = {**(fresh.get("pipeline") or {}), db: probe}
+    best: tuple[int, str] | None = None
     for x in probe["parked"]:
         ids = x["proposal"]["candidates"]
-        if _expedited_ids(s, db, ids) and any(
-            (i := issue(db, tid)) and i.get("status") != "closed" for tid in ids
+        rank = _mark_rank(s, db, ids)
+        if (
+            rank is not None
+            and any((i := issue(db, tid)) and i.get("status") != "closed" for tid in ids)
+            and (best is None or rank < best[0])
         ):
-            return x["batch"]
+            best = (rank, x["batch"])
     name = next_batch(fresh, db, live=True)[0]
-    if name is None:
-        return None
-    ranking = candidates.entry(fresh)
-    for row in candidates.rows(ranking, fresh.get("expedited", [])):
-        if row.key == f"batch:{name}":
-            return name if row.expedited else None
-    return None
+    if name is not None:
+        ranking = candidates.entry(fresh)
+        for row in candidates.rows(ranking, fresh.get("expedited", [])):
+            if row.key == f"batch:{name}":
+                rank = _mark_rank(s, db, row.item["candidates"]) if row.expedited else None
+                if rank is not None and (best is None or rank < best[0]):
+                    best = (rank, name)
+                break
+    return best[1] if best else None
 
 
 def _park_for_expedited(ctx: StepContext, waiting: Outcome, batch: str) -> Outcome | None:
