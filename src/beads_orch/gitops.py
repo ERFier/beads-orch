@@ -1165,7 +1165,7 @@ def candidate_coverage(text: str | None, ids: list[str]) -> dict[str, tuple[str,
             _names_id(line, tid)
             and _DEFERRAL_RE.search(line)
             and not line.startswith(("Candidates:", "Bugs:"))
-            for line in text.splitlines()
+            for line in _outside_fences(text).splitlines()
         )
         out[tid] = ("partial", "") if deferred else ("full", "")
     return out

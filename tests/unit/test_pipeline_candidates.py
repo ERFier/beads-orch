@@ -124,6 +124,9 @@ def test_change_named_bugs_x_is_not_a_bug_batch(monkeypatch):
         ("Non-goal: a10 later\nCandidates: a1, a10\n", ("full", "")),
         ("Non-goal: a1. SQLite later\n", ("partial", "")),
         ("Deferral: a1 SQLite support\n", ("partial", "")),
+        # the only deferral naming a1 is an example in a fence: nothing is declared, so a1 is full
+        ("Candidates: a1\n```md\n- a1: SQLite is deferred\n```\n", ("full", "")),
+        ("Candidates: a1\n~~~md\n- a1: SQLite is deferred\n~~~\n", ("full", "")),
         ("Coverage: a1 full\nCoverage: a1 partial: step 2\n", ("partial", "step 2")),
         ("Coverage: a1 partial: step 2\nCoverage: a1 full\n", ("partial", "step 2")),
         ("Coverage: a1 full (except step 2 remains)\n", ("partial", "(except step 2 remains)")),
