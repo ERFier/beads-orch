@@ -26,6 +26,7 @@ TASKS = """# Tasks
 - [ ] 2.1 Add scenario tests for JSON export
 """
 CHANGE = "openspec/changes/add-json-export"
+CHANGE_NAME = "add-json-export"
 
 
 def git(ws, repo, *args):
@@ -119,6 +120,38 @@ def test_archive_that_leaves_its_lock_behind_is_refused(workspace, monkeypatch):
     tree = git(ws, "csaf-toolkit", "ls-tree", "-r", "--name-only", "develop")
     assert ".openspec-archive.lock" not in tree
     assert f"{CHANGE}/proposal.md" in tree  # nothing was archived on develop
+
+
+def archive_of(ws):
+    return next(x for x in ws.issues("csaf-toolkit").values() if x["title"].startswith("Archive"))
+
+
+def change_epic(ws):
+    """The change's epic: the ticket titled `Change <name>` that orch files for the change."""
+    issues = ws.issues("csaf-toolkit").items()
+    return next(k for k, x in issues if x["title"] == f"Change {CHANGE_NAME}")
+
+
+def test_archive_ticket_takes_the_priority_of_its_change(workspace):
+    ws = workspace()
+    add_change(ws)
+    ws.orch("plan", "--repo", "csaf-toolkit", "--change", CHANGE_NAME)
+    ws.bd("csaf-toolkit", "update", change_epic(ws), "--priority", "1")  # more urgent than P2
+    ws.cycle(6)
+    assert archive_of(ws)["status"] == "closed" and archive_of(ws)["priority"] == 1
+
+
+def test_open_archive_ticket_is_raised_when_its_change_rises(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_OPENSPEC_DROP", "1")  # the archive stays open (needs-human)
+    ws = workspace()
+    add_change(ws)
+    ws.orch("plan", "--repo", "csaf-toolkit", "--change", CHANGE_NAME)
+    ws.cycle(6)
+    before = archive_of(ws)
+    assert before["status"] != "closed" and before["priority"] > 0
+    ws.bd("csaf-toolkit", "update", change_epic(ws), "--priority", "0")
+    ws.orch("run", "--once")  # a later sync pass raises the open archive ticket
+    assert archive_of(ws)["priority"] == 0
 
 
 def test_revised_change_is_planned_as_a_delta(workspace):
