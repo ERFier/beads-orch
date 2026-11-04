@@ -72,7 +72,6 @@ from .config import (
 )
 from .flow import one_line
 from .gitops import (
-    approval_tip,
     change_epic,
     check_changes,
     decided_tip,
@@ -726,18 +725,6 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
         save_state(s)
 
 
-def _approved_at_tip(s, db, x) -> bool:
-    """True when the unit has a valid approval for its current tip: the merge is next."""
-    e = approval_of(s, db, x["id"])
-    if e is None:
-        return False
-    try:
-        tip = approval_tip(db, x["id"], x, s)
-        return tip is not None and tip in (e.get("tip"), rebound_tip(db, x["id"], x, s, e["tip"]))
-    except Exception:  # noqa: BLE001 - treated as not approved, the request stays in step
-        return False
-
-
 def _sync_one_review_request(db, x, s) -> bool:
     """sync_unit on a private copy of the unit's entry; only `review_request` is written back.
 
@@ -746,7 +733,8 @@ def _sync_one_review_request(db, x, s) -> bool:
     k = key(db, x["id"])
     work = dict(s)
     work["tickets"] = {k: copy.deepcopy((s.get("tickets") or {}).get(k) or {})}
-    work["approvals"] = {}
+    # the unit's recorded approval is visible, so read_approval records no second one
+    work["approvals"] = {k: v for k, v in (s.get("approvals") or {}).items() if k == k}
     if not reviewreq.sync_unit(db, x, work):
         return False
     rec = work["tickets"][k].get("review_request")
@@ -791,8 +779,6 @@ def _sync_review_requests(s) -> bool:
                     or held_change(db, tid, s) is not None
                     or ticket_base(db, x, s) != base_of(db)
                 ):
-                    continue
-                if _approved_at_tip(s, db, x):
                     continue
                 changed = _sync_one_review_request(db, x, s) or changed
             except Exception as e:  # noqa: BLE001 - one unit must never stop the others
