@@ -2502,6 +2502,9 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
             f"{_pl_text(x['name'], 100)} (plan {_pl_text(x['plan'], 80)})" for x in e["in_flight"]
         )
         lines.append(f"In flight ({len(e['in_flight'])} of {maximum}): {shown_changes}")
+    for x in e["parked"]:
+        shown_ticket = _pl_text(x["proposal"]["ticket"], 80)
+        lines.append(f"parked: {_pl_text(x['batch'], 100)} ({shown_ticket})")
     if "propose" in steps:
         lines.append("Next batch: " + _pl_next(s, db, e)[1])
     lines.append("Last tick: " + (_pl_when(e["ticked"]) if e["ticked"] else "never"))
@@ -2534,6 +2537,16 @@ def _pl_json(s, db: str, configured: bool) -> dict:
         "early": e["early"],
         "max_changes": C.pipelines.get(db, {}).get("max_changes", 1),
         "in_flight": e["in_flight"],
+        "parked": [
+            {
+                "batch": x["batch"],
+                "proposal": x["proposal"]["ticket"],
+                "change_ticket": x["change_ticket"],
+                "run": x["run"],
+                "at": x["at"],
+            }
+            for x in e["parked"]
+        ],
         "steps": [{"name": n, "status": _pl_status(e, i)} for i, n in enumerate(steps)],
         **{k: e[k] for k in ("ticket", "hold", "batch", "proposal", "plan", "version", "tag")},
         "next_batch": nxt,
