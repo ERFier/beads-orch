@@ -69,6 +69,21 @@ def test_release_movable_only_for_release_branch_with_step(repo, monkeypatch):
 
 
 @pytest.mark.req("REQ-153")
+def test_release_movable_for_release_table_only_repo(repo, monkeypatch):
+    monkeypatch.setattr(C, "pipelines", {}, raising=False)
+    monkeypatch.setattr(
+        C, "releases", {DB: {"steps": ["release"], "release_branch": "stable"}}, raising=False
+    )
+    assert gitops.release_movable(DB, "stable") is True
+    assert gitops.release_movable(DB, "develop") is False
+    assert gitops.release_movable(DB, "other") is False
+    assert gitops.release_movable(DB, "") is False
+    assert gitops.release_movable("nope", "stable") is False
+    monkeypatch.setitem(C.releases[DB], "release_branch", "develop")
+    assert gitops.release_movable(DB, "develop") is False
+
+
+@pytest.mark.req("REQ-153")
 def test_movable_and_do_merge_still_refuse_release_branch(repo, monkeypatch):
     s = {"specs": {}}
     assert gitops.movable(DB, "main", s) is False
