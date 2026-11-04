@@ -124,7 +124,7 @@ def test_req462_literal_token(tmp_path):
     fails(tmp_path, r"\[repos.app.review_requests\] token", **{"token": '"ghp_abc"'})
 
 
-def test_req460_unregistered_provider_with_plugins_stops_startup(tmp_path, monkeypatch):
+def test_req460_unregistered_provider_with_plugins_stops_startup(tmp_path, monkeypatch, capsys):
     path = tmp_path / "orch.toml"
     path.write_text(
         toml_of({**GOOD, "provider": '"gitea"'}) + "[plugins]\nmodules = []\n", encoding="utf-8"
@@ -132,8 +132,12 @@ def test_req460_unregistered_provider_with_plugins_stops_startup(tmp_path, monke
     cfg = Config().load(path)
     monkeypatch.setattr(hooks, "C", cfg)
     monkeypatch.setattr(hooks, "_loaded", False)
-    with pytest.raises(SystemExit, match=r"review_requests\] provider"):
+    with pytest.raises(SystemExit) as excinfo:
         hooks.load_plugins()
+    assert excinfo.value.code == 2
+    err = capsys.readouterr().err
+    assert "[repos.app.review_requests] provider" in err
+    assert "github" in err and "gitlab" in err
 
 
 def test_token_subkeys_are_secret_class_and_api_url_policy():

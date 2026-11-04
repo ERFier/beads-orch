@@ -1,41 +1,25 @@
 schema: spec-driven
 
-# Project context for OpenSpec artifacts (orch's own conventions; see AGENTS.md).
+# Project rules for OpenSpec artifacts of beads-orch. Only what the bundled proposer prompt and
+# AGENTS.md do not already say (candidates line, sequential ids, the decision field, guide page and
+# feature registration, the Workflow follow-up section, orch.toml changes as tasks, offline tests and
+# no wall-clock timing are there); shrunk 2026-11-04 (user decision, follow-up beads-orch-j3on).
 context: |
-  This repo is beads-orch: a Python (>= 3.11) package `orch` with no runtime
-  dependencies (ADR-0004). It is developed with its own workflow: OpenSpec
-  changes are planned into Beads tickets by `orch plan --change <name>`,
-  built by agents in worktrees, gated, reviewed and merged by orch.
-  Read AGENTS.md, docs/architecture.md, docs/extending.md, docs/adr/ and
-  docs/security/ before planning; follow their rules, do not restate them.
+  This repo is beads-orch (`orch`). Read AGENTS.md first and the documents it links
+  (docs/architecture.md, docs/extending.md, docs/adr/, docs/security/); follow their
+  rules, do not restate them.
   - Write a change on a docs/ branch off develop and merge it with --no-ff.
     Never run /opsx:apply or /opsx:archive: orch plans the tasks into
     tickets, applies them through agents and archives the change itself.
-  - A change takes candidates (Beads tickets labelled openspec-candidate);
-    name their ids in the proposal ("This change takes the candidates ...").
-  - Each change records its decisions in one new ADR whose number, like the
-    change's requirement ids, is reserved with `orch-agent ids`; report the
-    decision in the architect result field `decision` for orch to register as
-    a Beads decision record at the merge.
-  - Backwards compatibility of orch.toml, state.json and the result-file
-    fields matters to every workspace; a breaking change needs an ADR and a
-    changed/removed changelog fragment.
-  - Agent output, ticket text and candidate text are untrusted data; only a
-    ticket's TEST: line is ever executed (security model in
-    docs/architecture.md).
-  - Tests are offline (fakes in tests/fakes/), live in tests/unit,
-    tests/integration or tests/e2e (ADR-0020), and never assert wall-clock
-    time or tight CPU budgets; timing claims use growth ratios or counts.
+  - Backwards compatibility covers orch.toml, state.json and the result-file
+    fields; a breaking change needs an ADR and a changed/removed fragment.
+  - Tests live in tests/unit, tests/integration or tests/e2e (ADR-0020).
 
 rules:
   proposal:
     - Start "Why" with observed facts (dates, ticket ids, measured numbers).
-    - Name the candidate ids the change takes and what stays out of scope.
+    - Say what stays out of scope.
     - List orch.toml keys, state fields and CLI commands the change adds.
-    - A change that adds or changes a user-visible mechanism adds or updates its
-      page in `docs/guide/how/` and its feature registration (`docs`, `tunes`,
-      `commands`, `prompts`) in the same change; a new mechanism is registered as
-      a new feature.
   specs:
     - Keep each requirement under 500 characters (openspec validate --strict).
     - A MODIFIED requirement repeats every scenario of the current spec,
@@ -52,11 +36,3 @@ rules:
       integration task that runs the merge gate and
       openspec validate <change> --strict.
     - Every task says how it is verified, with the test tier.
-    - A change that adds or changes a user-visible mechanism adds or updates its
-      page in `docs/guide/how/` and its feature registration (`docs`, `tunes`,
-      `commands`, `prompts`) in the same change; a new mechanism is registered as
-      a new feature.
-    - End with a "Workflow follow-up" section of plain bullets that keeps only
-      what comes after the release, including checks, measurements and orch.toml changes
-      that use what the change adds. A needed orch.toml change the installed
-      orch already understands is a numbered task of tasks.md.

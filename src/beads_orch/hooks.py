@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib
 import importlib.util
 import re
+import sys
 import threading
 from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
@@ -306,7 +307,8 @@ def load_plugins() -> None:
         try:
             _config._check_review_providers(C)
         except _config.ConfigError as e:
-            raise SystemExit(f"orch: {e}") from None
+            print(f"orch: {e}", file=sys.stderr)
+            raise SystemExit(2) from None
 
 
 register_feature(

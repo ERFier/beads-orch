@@ -14,6 +14,7 @@ from beads_orch.cli import (
     _complete_title,
     _complete_titled,
     _complete_word,
+    _unknown_subcommand,
     build_parser,
 )
 
@@ -76,6 +77,22 @@ def test_req124_c_unsafe_subcommand_is_found(word):
     parser = build_parser()
     _subparsers(parser).add_parser(word)
     assert unsafe_words(parser) == [word]
+
+
+@pytest.mark.parametrize(
+    "line, unknown",
+    [
+        ("orch accept ", True),  # beads-orch-zj9a: not a command, so nothing is offered
+        ("orch accept backlog ", True),
+        ("orch candidates accept ", False),
+        ("orch approve ", False),
+        ("orch --config 'a config.toml' candidates ", False),  # a quoted value is one word
+        ("orch --config 'a config.toml' accept ", True),
+        ("orch acc", False),  # the word under the cursor is not checked
+    ],
+)
+def test_unknown_subcommand_before_the_cursor_is_found(line, unknown):
+    assert _unknown_subcommand(build_parser(), line) is unknown
 
 
 def test_req124_c_unsafe_option_is_found():

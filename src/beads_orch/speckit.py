@@ -54,11 +54,19 @@ def prompt_section(ref, folder: Path) -> str:
 
 def constitution(db: str) -> str:
     r = C.repos[db]
+    schemas = r.get("schemas_dir")
+    # Without schemas_dir the sentence names no schema folder at all.
+    formats = (
+        f"Interchange formats live in {schemas} with examples"
+        if schemas
+        else "Interchange formats come with examples"
+    )
     return Template(C.prompt_text("constitution.md")).safe_substitute(
         REPO=db,
         ADR_DIR=r.get("adr_dir") or "docs/adr",
         SECURITY_DIR=r.get("security_dir") or "docs/security",
-        SCHEMAS_DIR=r.get("schemas_dir") or "(the repo's schema folder)",
+        SCHEMAS_DIR=schemas or "(none)",
+        FORMATS_SENTENCE=formats,
         GATE=r.get("test_command") or "(the repo's gate)",
         SYSTEM_REPO=C.system,
     )

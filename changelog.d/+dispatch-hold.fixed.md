@@ -1,1 +1,0 @@
-A burst of new starts right after a merge no longer fills the review queue, and a start of a new tool key no longer waits until nothing else runs: it uses an estimate of the same work or type in the repo.

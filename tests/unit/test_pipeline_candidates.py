@@ -4,7 +4,7 @@ from datetime import UTC
 
 import pytest
 
-from beads_orch import pipeline
+from beads_orch import gitops, pipeline
 
 
 @pytest.mark.req("REQ-157")
@@ -111,3 +111,331 @@ def test_change_named_bugs_x_is_not_a_bug_batch(monkeypatch):
     out = pipeline._close_candidates(_ctx("db:openspec/changes/bugs-x"))
     assert out.message == "no candidates named"
     assert logs == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Coverage: a1 full\n", ("full", "")),
+        ("Coverage: a1 partial: step 2 (SQLite) remains\n", ("partial", "step 2 (SQLite) remains")),
+        ("Candidates: a1\n", ("full", "")),
+        ("Candidates: a1\n\n## Non-goals\n- a1: SQLite is a non-goal\n", ("partial", "")),
+        ("Candidates: a1\nCoverage: a1 full\na1 later steps are a non-goal\n", ("full", "")),
+        ("Non-goal: a10 later\nCandidates: a1, a10\n", ("full", "")),
+        ("Non-goal: a1. SQLite later\n", ("partial", "")),
+        ("Deferral: a1 SQLite support\n", ("partial", "")),
+        # the only deferral naming a1 is an example in a fence: nothing is declared, so a1 is full
+        ("Candidates: a1\n```md\n- a1: SQLite is deferred\n```\n", ("full", "")),
+        ("Candidates: a1\n~~~md\n- a1: SQLite is deferred\n~~~\n", ("full", "")),
+        ("Coverage: a1 full\nCoverage: a1 partial: step 2\n", ("partial", "step 2")),
+        ("Coverage: a1 partial: step 2\nCoverage: a1 full\n", ("partial", "step 2")),
+        ("Coverage: a1 full (except step 2 remains)\n", ("partial", "(except step 2 remains)")),
+        ("Coverage: a1 full: but SQLite is deferred\n", ("partial", "but SQLite is deferred")),
+        ("Coverage: a1 full-ish\n", ("partial", "ish")),
+        ("Coverage: a1 full\n- Coverage: a1 partial: x\n", ("partial", "x")),
+        ("```\nCoverage: a1 full\n```\nCoverage: a1 partial: x\n", ("partial", "x")),
+        ("~~~md\nCoverage: a1 partial: x\n~~~\nCoverage: a1 full\n", ("full", "")),
+    ],
+)
+def test_candidate_coverage_declaration(text, expected):
+    assert gitops.candidate_coverage(text, ["a1"]) == {"a1": expected}
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("Coverage: a1 full\nCoverage: b2 partial: step 2\n", None),
+        ("Coverage: a1 full\n", "coverage not declared for b2"),
+        ("Candidates: a1, b2\n", "coverage not declared for a1, b2"),
+        ("Coverage: a1 full\nCoverage: b2 partial\n", "partial without the part that remains"),
+        ("Coverage: a1 full\nCoverage: b2 most: x\n", "neither full nor partial"),
+        (
+            "Coverage: a1 full\nCoverage: a1 full\nCoverage: b2 full\n",
+            "a1 is declared more than once",
+        ),
+        (
+            "Coverage: a1 full\nCoverage: a1 partial: x\nCoverage: b2 full\n",
+            "a1 is declared more than once",
+        ),
+        ("Coverage: a1 full (except step 2)\nCoverage: b2 full\n", "a1 is full with a remainder"),
+        ("Coverage: a1 full: but later\nCoverage: b2 full\n", "a1 is full with a remainder"),
+        ("Coverage: a1 full-ish\nCoverage: b2 full\n", "a1 is full with a remainder"),
+        ("Coverage: a1 full\n- Coverage: a1 partial: x\nCoverage: b2 full\n", "more than once"),
+        ("Coverage: a1 full\n> Coverage: b2 full\n", "b2 is not on a line of its own"),
+        ("```\nCoverage: a1 full\n```\nCoverage: a1 full\nCoverage: b2 full\n", None),
+        ("```\nCoverage: a1 full\n```\nCoverage: b2 full\n", "coverage not declared for a1"),
+    ],
+)
+def test_coverage_problem_gate(text, problem):
+    got = gitops.coverage_problem(text, ["a1", "b2"])
+    assert (got is None) if problem is None else (got is not None and problem in got)
+
+
+def test_fenced_coverage_example_does_not_close_a_deferred_candidate(monkeypatch):
+    # the example in the fence is not a declaration; the non-goal makes a1 partial
+    text = (
+        "Candidates: a1\n\n"
+        "## Example\n```md\nCoverage: a1 full\n```\n\n"
+        "## Non-goals\n- a1: SQLite is deferred to a later change\n"
+    )
+    assert gitops.coverage_problem(text, ["a1"]) == "coverage not declared for a1"
+    assert gitops.candidate_coverage(text, ["a1"]) == {"a1": ("partial", "")}
+
+    closed, notes = [], []
+    monkeypatch.setattr(pipeline, "log", lambda m: None)
+    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["a1"])
+    monkeypatch.setattr(pipeline, "change_proposal_text", lambda *a: text)
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
+    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
+    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
+    monkeypatch.setattr(pipeline, "comment_add", lambda db, tid, text: notes.append((tid, text)))
+    out = pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    assert closed == []
+    assert [t for t, _ in notes] == ["a1"]
+    assert out.message == "closed 0 candidates, kept 1 open (partly covered)"
+
+
+def test_ordered_list_fenced_coverage_example_does_not_close_a_deferred_candidate():
+    text = (
+        "Candidates: a1\n\n"
+        "1. Example:\n\n   1. ```md\n   Coverage: a1 full\n   ```\n\n"
+        "## Non-goals\n- a1: SQLite is deferred to a later change\n"
+    )
+    assert gitops.candidate_coverage(text, ["a1"]) == {"a1": ("partial", "")}
+
+
+def test_coverage_of_an_unreadable_proposal_is_partial_for_every_id():
+    assert gitops.candidate_coverage(None, ["a1", "b2"]) == {
+        "a1": ("partial", ""),
+        "b2": ("partial", ""),
+    }
+
+
+def test_close_candidates_keeps_a_partly_covered_candidate_open(monkeypatch):
+    closed, notes = [], []
+    monkeypatch.setattr(pipeline, "log", lambda m: None)
+    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["a1", "b2"])
+    monkeypatch.setattr(
+        pipeline,
+        "change_proposal_text",
+        lambda *a: "Coverage: a1 partial: step 2\nCoverage: b2 full\n",
+    )
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
+    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
+    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
+    monkeypatch.setattr(pipeline, "comment_add", lambda db, tid, text: notes.append((tid, text)))
+    out = pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    assert closed == ["b2"]
+    assert [t for t, _ in notes] == ["a1"] and "Remaining: step 2" in notes[0][1]
+    assert out.message == "closed 1 candidates, kept 1 open (partly covered)"
+
+    # a resumed step finds its note on the candidate and adds nothing
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"comments": [{"text": notes[0][1]}]})
+    pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    assert [t for t, _ in notes] == ["a1"]
+
+
+def test_close_candidates_keeps_an_undeclared_non_goal_candidate_open(monkeypatch):
+    closed, notes = [], []
+    monkeypatch.setattr(pipeline, "log", lambda m: None)
+    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["a1"])
+    monkeypatch.setattr(
+        pipeline,
+        "change_proposal_text",
+        lambda *a: "Candidates: a1\n\n## Non-goals\n- a1: SQLite is a non-goal\n",
+    )
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
+    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
+    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
+    monkeypatch.setattr(pipeline, "comment_add", lambda db, tid, text: notes.append((tid, text)))
+    out = pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    assert closed == []
+    assert "Remaining: not declared" in notes[0][1]
+    assert out.message == "closed 0 candidates, kept 1 open (partly covered)"
+
+
+def test_close_candidates_reads_the_proposal_from_the_archive_folder(monkeypatch):
+    tree = {
+        "openspec/changes/archive/2026-11-04-z/proposal.md": "Coverage: X full\n",
+        "openspec/changes/archive/2026-11-03-z/proposal.md": "Coverage: X partial: old\n",
+    }
+
+    class _R:
+        def __init__(self, code, out=""):
+            self.returncode, self.stdout = code, out
+
+    def fake_git(*args, **kw):
+        if args[0] == "ls-tree":
+            dirs = sorted({p.rsplit("/", 1)[0] for p in tree})
+            return _R(0, "\n".join(dirs) + "\n")
+        return _R(
+            *((0, tree[args[1].split(":", 1)[1]]) if args[1].split(":", 1)[1] in tree else (1,))
+        )
+
+    monkeypatch.setattr(gitops, "git", fake_git)
+    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
+    entry = {"commit": "a" * 40, "change": "db:openspec/changes/z"}
+    assert gitops.change_proposal_text("db", entry) == "Coverage: X full\n"
+
+    closed = []
+    monkeypatch.setattr(pipeline, "log", lambda m: None)
+    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["X"])
+    monkeypatch.setattr(
+        pipeline, "change_proposal_text", lambda *a: gitops.change_proposal_text("db", entry)
+    )
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
+    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
+    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
+    pipeline._close_candidates(_ctx("db:openspec/changes/z"))
+    assert closed == ["X"]
+
+
+# ---- adversarial proposals: the coverage gate fails closed
+
+
+def test_coverage_of_a_longer_id_does_not_satisfy_its_prefix_id():
+    text = "Coverage: x-12 full\nCoverage: x-123 full\n"
+    assert gitops.coverage_problem(text, ["x-1"]) == "coverage not declared for x-1"
+    assert gitops.coverage_problem(text, ["x-12"]) is None
+    # a longer id's partial line does not make the shorter id partial either
+    assert gitops.candidate_coverage(
+        "Coverage: x-12 partial: all\nCoverage: x-1 full\n", ["x-1"]
+    ) == {"x-1": ("full", "")}
+
+
+def test_coverage_deferral_line_of_a_longer_id_does_not_hold_back_the_prefix_id():
+    text = "Non-goal: x-12 later\n"
+    assert gitops.candidate_coverage(text, ["x-1", "x-12"]) == {
+        "x-1": ("full", ""),
+        "x-12": ("partial", ""),
+    }
+
+
+def test_coverage_line_for_an_id_outside_the_batch_is_ignored():
+    text = "Coverage: other full\nCoverage: b2 full\n"
+    assert gitops.coverage_problem(text, ["a1", "b2"]) == "coverage not declared for a1"
+    # an outside id's declaration neither blocks nor changes the batch ids
+    assert gitops.coverage_problem("Coverage: other partial\nCoverage: a1 full\n", ["a1"]) is None
+    assert gitops.candidate_coverage("Coverage: other partial: x\n", ["a1"]) == {"a1": ("full", "")}
+
+
+@pytest.mark.parametrize(
+    "line", ["coverage: X FULL", "COVERAGE: X Full", "Coverage:X full", "Coverage:   X   full   "]
+)
+def test_coverage_line_case_and_spacing_variants_read_as_full(line):
+    assert gitops.coverage_problem(line + "\n", ["X"]) is None
+    assert gitops.candidate_coverage(line + "\n", ["X"]) == {"X": ("full", "")}
+
+
+def test_coverage_case_variants_of_partial_and_of_the_id():
+    assert gitops.candidate_coverage("coverage: X PARTIAL: rest\n", ["X"]) == {
+        "X": ("partial", "rest")
+    }
+    # ids are case-sensitive: `x` does not declare `X`
+    assert gitops.coverage_problem("coverage: x FULL\n", ["X"]) == "coverage not declared for X"
+    # a case variant still counts as a duplicate
+    dup = "Coverage: X full\ncoverage: X FULL\n"
+    assert "declared more than once" in (gitops.coverage_problem(dup, ["X"]) or "")
+
+
+def _close_with(monkeypatch, text, ids=("a1",)):
+    closed, notes = [], []
+    monkeypatch.setattr(pipeline, "log", lambda m: None)
+    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: list(ids))
+    monkeypatch.setattr(pipeline, "change_proposal_text", lambda *a: text)
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
+    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
+    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
+    monkeypatch.setattr(pipeline, "comment_add", lambda db, tid, text: notes.append((tid, text)))
+    pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    return closed, notes
+
+
+def test_close_candidates_cleans_and_truncates_the_remainder_in_the_note(monkeypatch):
+    text = "Coverage: a1 partial: \x1b[31mred\x1b[0m\x07 " + "y" * 3000 + "\n"
+    closed, notes = _close_with(monkeypatch, text)
+    assert closed == []
+    note = notes[0][1]
+    assert "\x1b" not in note and "\x07" not in note
+    assert "\n" not in note
+    assert len(note) < 1000 and "y" * 100 in note and "y" * 600 not in note
+
+
+def test_close_candidates_keeps_open_when_a_longer_id_is_partial_and_own_line_conflicts(
+    monkeypatch,
+):
+    text = "Coverage: a1 full\nCoverage: a1 partial: step 2\nCoverage: a10 full\n"
+    closed, notes = _close_with(monkeypatch, text, ids=("a1", "a10"))
+    assert closed == ["a10"] and [t for t, _ in notes] == ["a1"]
+
+
+def test_close_candidates_never_closes_when_the_proposal_is_unreadable(monkeypatch):
+    closed, notes = _close_with(monkeypatch, None, ids=("a1", "b2"))
+    assert closed == [] and [t for t, _ in notes] == ["a1", "b2"]
+
+
+class _Git:
+    """`git show <branch>:<path>` over a dict; records the paths asked for."""
+
+    def __init__(self, files):
+        self.files, self.asked = files, []
+
+    def __call__(self, *args, **kw):
+        from types import SimpleNamespace
+
+        path = args[1].split(":", 1)[1]
+        self.asked.append(path)
+        if path in self.files:
+            return SimpleNamespace(returncode=0, stdout=self.files[path])
+        return SimpleNamespace(returncode=128, stdout="")
+
+
+def _proposal_problem(monkeypatch, folder, files, ids=("a1",)):
+    g = _Git(files)
+    monkeypatch.setattr(gitops, "git", g)
+    monkeypatch.setattr(gitops, "ref_dir", lambda db: "/nowhere")
+    monkeypatch.setattr(
+        gitops.flow,
+        "active_proposal",
+        lambda s, db: {"ticket": "t1", "candidates": list(ids), "folder": folder},
+    )
+    return gitops._proposal_coverage("db", "t1", {}, "feature/x"), g
+
+
+@pytest.mark.parametrize(
+    "folder", ["../secret", "openspec/../../x", "a/../..", "-opt", "..", "", None, 5]
+)
+def test_coverage_refuses_a_folder_outside_the_change_without_reading(monkeypatch, folder):
+    files = {"../secret/proposal.md": "Coverage: a1 full\n", "proposal.md": "Coverage: a1 full\n"}
+    why, g = _proposal_problem(monkeypatch, folder, files)
+    assert why is not None and "coverage not declared for a1" in why
+    assert g.asked == []
+
+
+def test_coverage_proposal_md_missing_falls_back_to_spec_md(monkeypatch):
+    f = "openspec/changes/b"
+    why, g = _proposal_problem(monkeypatch, f, {f + "/spec.md": "Coverage: a1 full\n"})
+    assert why is None and g.asked == [f + "/proposal.md", f + "/spec.md"]
+    why, _ = _proposal_problem(monkeypatch, f, {f + "/spec.md": "Candidates: a1\n"})
+    assert why is not None and "coverage not declared for a1" in why
+
+
+def test_coverage_proposal_md_unreadable_or_nested_fails_closed(monkeypatch):
+    # only the fake's rc 128 path; real git on a tree exits 0 (see the e2e directory test)
+    f = "openspec/changes/b"
+    why, _ = _proposal_problem(monkeypatch, f, {})
+    assert why is not None and why.startswith("proposal ")
+    why, _ = _proposal_problem(monkeypatch, f, {f + "/proposal.md/inner.md": "Coverage: a1 full\n"})
+    assert why is not None and "coverage not declared for a1" in why
+
+
+def test_coverage_proposal_with_bad_declaration_is_reported_cleaned(monkeypatch):
+    f = "openspec/changes/b"
+    text = "Coverage: a1 partial\n"
+    why, _ = _proposal_problem(monkeypatch, f, {f + "/proposal.md": text})
+    assert why == "proposal coverage of a1 is partial without the part that remains"

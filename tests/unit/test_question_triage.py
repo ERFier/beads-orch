@@ -311,3 +311,111 @@ def test_slow_question_same_id_in_two_dbs_logs_each_once(qs, monkeypatch):
     loop.log_slow_questions(questions, old)
     loop.log_slow_questions(questions, old)
     assert len(logs) == 2
+
+
+def _triage_context(monkeypatch, description, findings, history=()):
+    from beads_orch import kinds
+
+    saved = []
+    monkeypatch.setattr(kinds, "issue", lambda db, tid: {"priority": 2, "description": description})
+    monkeypatch.setattr(kinds, "ensure_ticket", lambda *a, **kw: "q-new")
+    monkeypatch.setattr(kinds, "complete_ask", lambda q, blocked: None)
+    monkeypatch.setattr(kinds, "q_save", saved.append)
+    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    st = {"history": list(history), "findings": findings}
+    rc = {"question_triage": "answer-opus", "needs_human_triage": True}
+    assert kinds.triage_stop("r", "t-1", "test", rc, st, "attempts", "too many failed attempts")
+    return saved[0]["context"]
+
+
+def _findings(test_id):
+    return (
+        f"Acceptance gate failed (pytest). Failing tests: {test_id}. "
+        "Reproduce with: pytest.\nE   assert 1 == 2"
+    )
+
+
+def test_triage_context_after_two_no_change_attempts_has_the_sendback_findings(qs, monkeypatch):
+    from beads_orch import kinds
+
+    findings = _findings("tests/unit/test_guide.py::test_real")
+    context = _triage_context(
+        monkeypatch,
+        "Files: tests/unit/test_new.py\nDo not: change files under src/",
+        findings,
+        [
+            f"Sent back: {findings}",
+            "Attempt with test: no change after send-back",
+            "Attempt with test: no change after send-back",
+        ],
+    )
+    assert "tests/unit/test_guide.py::test_real" in context
+    assert "assert 1 == 2" in context
+    assert "Do not: change files under src/" in context
+    assert "lie outside the ticket's Files" in context
+    assert len(context) <= kinds.CONTEXT_MAX
+
+
+def test_triage_context_multiline_files_section_is_inside(qs, monkeypatch):
+    context = _triage_context(
+        monkeypatch,
+        "Files:\n- tests/unit/test_in_scope.py\n- docs/x.md\n\nDo not: change files under src/",
+        _findings("tests/unit/test_in_scope.py::test_a"),
+    )
+    assert "lie inside the ticket's Files" in context
+    assert "- tests/unit/test_in_scope.py" in context
+    assert "Do not: change files under src/" in context
+
+
+@pytest.mark.parametrize(
+    ("files", "where"),
+    [
+        ("tests/", "inside"),
+        ("./tests", "inside"),
+        ("tests/unit/test_y.py", "outside"),
+        ("tests/un", "outside"),
+    ],
+)
+def test_triage_context_directory_scope(qs, monkeypatch, files, where):
+    context = _triage_context(
+        monkeypatch, f"Files: {files}", _findings("tests/unit/test_x.py::test_a")
+    )
+    assert f"lie {where} the ticket's Files" in context
+    other = "inside" if where == "outside" else "outside"
+    assert f"lie {other} the ticket's Files" not in context
+
+
+def test_triage_context_bold_headings_are_recognised(qs, monkeypatch):
+    context = _triage_context(
+        monkeypatch,
+        "**Files:** tests/unit/test_x.py\n- docs/x.md\n\n**Do not:** change files under src/",
+        _findings("tests/unit/test_x.py::t"),
+    )
+    assert "lie inside the ticket's Files" in context
+    assert "**Files:** tests/unit/test_x.py" in context
+    assert "**Do not:** change files under src/" in context
+
+
+def test_triage_context_single_line_files_is_inside(qs, monkeypatch):
+    context = _triage_context(
+        monkeypatch, "Files: a.py, tests/unit/test_b.py", _findings("tests/unit/test_b.py::t")
+    )
+    assert "lie inside the ticket's Files" in context
+
+
+def test_triage_context_without_files_section_has_no_scope_line(qs, monkeypatch):
+    context = _triage_context(monkeypatch, "Just prose.", _findings("tests/unit/test_b.py::t"))
+    assert "lie inside" not in context and "lie outside" not in context
+    assert "assert 1 == 2" in context
+
+
+def test_triage_stop_returns_false_when_issue_raises(qs, monkeypatch):
+    from beads_orch import kinds
+
+    def boom(db, tid):
+        raise RuntimeError("bd down")
+
+    monkeypatch.setattr(kinds, "issue", boom)
+    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    rc = {"question_triage": "answer-opus", "needs_human_triage": True}
+    assert not kinds.triage_stop("r", "t-1", "test", rc, {}, "attempts", "why")
