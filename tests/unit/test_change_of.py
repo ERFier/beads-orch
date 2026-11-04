@@ -39,6 +39,15 @@ def test_epic_descendant_is_member():
     assert gitops.ticket_base("db", {"id": "db-1.9"}, s) == "feature/x"
 
 
+def test_bug_batch_member_sub_tickets_belong_to_the_batch():
+    k = "db:bug-batch/gate"
+    s = {"specs": {k: {"integration": True, "epic": "db-9", "tickets": {"db-30": []}}}}
+    for tid in ("db-30.1", "db-30.2.1"):
+        assert gitops.change_of("db", tid, s) == (k, s["specs"][k])
+        assert gitops.ticket_base("db", {"id": tid}, s) == "fix/bugs-gate"
+    assert gitops.change_of("db", "db-31.1", s) is None
+
+
 def test_epic_itself_is_not_member():
     s = state()
     assert gitops.change_of("db", "db-1", s) is None
