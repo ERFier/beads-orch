@@ -1490,6 +1490,41 @@ def agent_start() -> Iterator[bool]:
         yield not (_agent_hold or _agent_step or _install_changed)
 
 
+def agent_block_reason() -> str | None:
+    """Why `agent_start` yields False (REQ-154 (i) state in memory); None when it yields True."""
+    with _agent_lock:
+        if _agent_hold:
+            return "agent hold of pipeline " + ", ".join(
+                f"{d} {k.prefix}" for d, k in sorted(_agent_hold, key=lambda x: (x[0], x[1].prefix))
+            )
+        if _agent_step:
+            return "command step running in pipeline " + ", ".join(
+                f"{d} {k.prefix}" for d, k in sorted(_agent_step, key=lambda x: (x[0], x[1].prefix))
+            )
+        if _install_changed:
+            return "installation changed by a command step; orch restarts"
+    return None
+
+
+def sweep_agent_holds(s, owned: set[str]) -> list[str]:
+    """Drop holds nobody will release: the pipeline is not at a `command:` step any more (hold),
+    or no pipeline job runs for it (running step). Returns what was dropped, for the log."""
+    dropped: list[str] = []
+    with _agent_lock:
+        for key in sorted(_agent_hold, key=lambda x: (x[0], x[1].prefix)):
+            db, kind = key
+            e = entry(s, db, kind)
+            at = e["steps"][e["index"]] if e["index"] < len(e["steps"]) else ""
+            if _kind_key(at) != "command:" or e["paused"] or e["state"] in ("done", "held"):
+                _agent_hold.discard(key)
+                dropped.append(f"hold of {db} {kind.prefix}")
+        for key in sorted(_agent_step, key=lambda x: (x[0], x[1].prefix)):
+            if pool.pipeline_key(key[0]) not in owned:
+                _agent_step.discard(key)
+                dropped.append(f"running step of {key[0]} {key[1].prefix}")
+    return dropped
+
+
 def release_agent_hold(db: str | None = None, kind: Kind = CHANGE) -> None:
     """Drop the pending hold of one pipeline, or all; never a running step or `_install_changed`."""
     with _agent_lock:

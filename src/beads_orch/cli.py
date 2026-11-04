@@ -1096,6 +1096,17 @@ def _job_lines(s) -> tuple[list[str], set[str]]:
     return out, tids
 
 
+def _refusal_line() -> str | None:
+    """The loop's reason for not starting a dispatchable ticket (dispatch-refusal.json)."""
+    from . import pool
+
+    row = pool.read_refusal(C.data / "dispatch-refusal.json")
+    if row is None:
+        return None
+    who = one_line(row.get("ticket") or "a ticket", 80)
+    return f"Not starting: {who} is dispatchable but refused: {one_line(row.get('reason'), 160)}"
+
+
 def _activity_lines(now: datetime) -> list[str]:
     """Format the live activity file as printable status lines."""
     rows = progress.read_activity(C.data / "activity.json")
@@ -1267,6 +1278,9 @@ def cmd_status(a):
         print("Jobs: none")
     if job_lines:
         print("\n".join(job_lines))
+    refusal = _refusal_line()
+    if refusal:
+        print(refusal)
     activity_lines = _activity_lines(now)
     if activity_lines:
         print("\n".join(activity_lines))
@@ -1567,6 +1581,9 @@ def cmd_queue(a):
         if not nexts:
             print("nothing to start")
         if a.all:
+            refusal = _refusal_line()
+            if refusal:
+                print(refusal)
             print("Waiting:")
             for t, r, why, d in waiting:
                 print(f"  {one_line(t, 80)} {one_line(r, 64)}: {_queue_reason_text(why, d)}")

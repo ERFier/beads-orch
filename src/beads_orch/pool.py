@@ -68,7 +68,7 @@ class Pool:
         self._limit = max_parallel if max_parallel is not None else self._default_limit
         self._condition = threading.Condition()
         self._owned: set[str] = set()
-        self._wanted: dict[str, int] = {}
+        self._wanted: dict[str, dict[str, int]] = {}  # key -> waiting job id -> count
         self._jobs: list[Job] = []
         self._ended: list[Job] = []
         self._parked: dict[int, int] = {}  # thread ident -> park order
@@ -94,9 +94,13 @@ class Pool:
         wait: bool,
         stopping: Callable[[], bool],
         on_wait: Callable[[set[str]], None] | None = None,
+        waiter: str | None = None,
     ) -> Iterator[bool]:
-        """Own keys for the block; yield False when they stayed busy or stopping became true."""
+        """Own keys for the block; yield False when they stayed busy or stopping became true.
+
+        `waiter` names the waiting job (default: the calling thread's job) for `refusal`."""
         keys = frozenset(keys)
+        who = waiter or self._job_of_thread() or "?"
         owned = False
         wanted = False
         notified = False
@@ -114,7 +118,8 @@ class Pool:
                         break
                     if not wanted:
                         for key in keys:
-                            self._wanted[key] = self._wanted.get(key, 0) + 1
+                            row = self._wanted.setdefault(key, {})
+                            row[who] = row.get(who, 0) + 1
                         wanted = True
                     if not notified:
                         notified = True
@@ -133,11 +138,20 @@ class Pool:
                     self._owned.difference_update(keys)
                 if wanted:
                     for key in keys:
-                        if self._wanted[key] <= 1:
-                            del self._wanted[key]
+                        row = self._wanted[key]
+                        if row[who] <= 1:
+                            del row[who]
                         else:
-                            self._wanted[key] -= 1
+                            row[who] -= 1
+                        if not row:
+                            del self._wanted[key]
                 self._condition.notify_all()
+
+    def _job_of_thread(self) -> str | None:
+        """The id of the job whose thread is the caller's (condition held or not)."""
+        ident = threading.get_ident()
+        with self._condition:
+            return next((j.id for j in self._jobs if j.thread.ident == ident), None)
 
     def running(self) -> list[Job]:
         with self._condition:
@@ -216,6 +230,19 @@ class Pool:
         with self._condition:
             return self._parks
 
+    def refusal(self, kind: str, keys: Iterable[str]) -> str | None:
+        """Why `start` would refuse a job of this kind and keys now; None when it would start."""
+        keys = frozenset(keys)
+        with self._condition:
+            for key in sorted(self._owned.intersection(keys)):
+                by = next((j.id for j in self._jobs if key in j.keys), None)
+                return f"key {key} owned by job {by or '?'}"
+            for key in sorted(keys.intersection(self._wanted)):
+                return f"key {key} wanted by job {sorted(self._wanted[key])[0]}"
+            if kind not in SLOT_FREE_KINDS and self.free_slots() == 0:
+                return "no free slot"
+        return None
+
     def start(
         self,
         kind: str,
@@ -228,11 +255,7 @@ class Pool:
     ) -> Job | None:
         keys = frozenset(keys)
         with self._condition:
-            if (
-                self._owned.intersection(keys)
-                or keys.intersection(self._wanted)
-                or (kind not in SLOT_FREE_KINDS and self.free_slots() == 0)
-            ):
+            if self.refusal(kind, keys) is not None:
                 return None
             self._owned.update(keys)
 
@@ -252,13 +275,15 @@ class Pool:
 
             thread = threading.Thread(target=run, name=f"orch-job-{job_id}", daemon=True)
             job = Job(job_id, kind, keys, db, tid, thread)
+            # Register before the thread runs, so its own claim() finds its job id; completion
+            # also takes the condition, so registration still precedes it.
+            self._jobs.append(job)
             try:
                 thread.start()
             except BaseException:
+                self._jobs.remove(job)
                 self._owned.difference_update(keys)
                 raise
-            # Completion also takes the condition, so registration always precedes it.
-            self._jobs.append(job)
             return job
 
     def wait(self, timeout: float | None) -> list[Job]:
@@ -652,6 +677,32 @@ def read_waiting(path: Path) -> list[dict]:
     except (OSError, ValueError, RecursionError):
         return []
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def write_refusal(path: Path, row: dict | None) -> None:
+    """Publish why the loop refuses to start a dispatchable ticket; None removes the file."""
+    try:
+        if row is None:
+            path.unlink(missing_ok=True)
+            return
+        text = json.dumps(row, indent=2) + "\n"
+        try:
+            if path.read_text(encoding="utf-8") == text:
+                return
+        except (OSError, UnicodeError):
+            pass
+        path.parent.mkdir(parents=True, exist_ok=True)
+        util.atomic_write(path, text)
+    except OSError:
+        pass  # a diagnostic file must never stop the loop
+
+
+def read_refusal(path: Path) -> dict | None:
+    try:
+        row = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, RecursionError):
+        return None
+    return row if isinstance(row, dict) else None
 
 
 _admission: Admission | None = None
