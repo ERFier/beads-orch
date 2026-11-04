@@ -2171,6 +2171,17 @@ def _is_mark(m, db: str | None, kind: str, ident: str) -> bool:
     )
 
 
+def _note_unranked(s: dict, ids: list[str]) -> None:
+    """Say that a ranking is requested for open candidates no ranking holds (REQ-552)."""
+    if candidates.rank_role_problem() is not None:
+        return
+    e = candidates.entry(s)
+    held = {c for b in e["batches"] for c in b["candidates"]}
+    for i in dict.fromkeys(ids):
+        if i not in held and i not in e["asked"] and _open_candidate(i):
+            print(f"{i} is not in the ranking; orch requests a ranking at its next poll")
+
+
 def cmd_expedite(a) -> int:
     kind, ident = _expedite_target(a)
     s = load_state()
@@ -2183,6 +2194,8 @@ def cmd_expedite(a) -> int:
     s["expedited"] = [*marks, {"db": db, "kind": kind, "id": ident, "since": since}]
     save_state(s)
     print(f"Expedited {ident} ({db}).")
+    if kind == "ticket":
+        _note_unranked(s, [ident])
     return 0
 
 
@@ -2198,20 +2211,6 @@ def cmd_unexpedite(a) -> int:
     save_state(s)
     print(f"Unexpedited {ident} ({hit.get('db')}).")
     return 0
-
-
-def _rank_role_problem() -> str | None:
-    """Why no ranking ticket can be created, or None (ADR-0025 Decision 8, `rank` step 1)."""
-    name = C.candidates["role"]
-    rc = C.roles.get(name)
-    sys_entry = C.repos.get(C.system)
-    level = sys_entry.get("level", "repo") if isinstance(sys_entry, dict) else "repo"
-    if isinstance(rc, dict) and rc.get("kind") == "rank" and rc.get("level", "repo") == level:
-        return None
-    return (
-        f'orch candidates rank: no role {candidates._s(name, 80)} of kind "rank"; '
-        f'add [roles.{candidates._s(name, 80)}] with kind = "rank" (see docs/extending.md)'
-    )
 
 
 def _ranking_needs_human(o: dict | None) -> bool:
@@ -2278,7 +2277,7 @@ def _candidates_show(a) -> int:
 
 
 def _candidates_rank() -> int:
-    problem = _rank_role_problem()
+    problem = candidates.rank_role_problem()
     if problem:
         print(problem, file=sys.stderr)
         return 2
@@ -2306,7 +2305,7 @@ def _open_candidate(x: str) -> bool:
             i = issue(db, x)
         except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
             continue
-        if candidates.is_candidate(i) and i.get("id", x) == x:
+        if candidates.is_open_candidate(i, x):
             return True
     return False
 
@@ -2346,6 +2345,7 @@ def _candidates_pin(a) -> int:
     s["candidates"]["pinned"] = []  # the legacy list of batch names
     save_state(s)
     print("Pins cleared." if a.clear else "Pinned: " + ", ".join(pinned))
+    _note_unranked(s, pinned)
     return 0
 
 

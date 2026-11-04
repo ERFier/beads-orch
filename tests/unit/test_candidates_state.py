@@ -503,3 +503,14 @@ def test_entry_drops_malformed_bug_items():
     assert [t["id"] for t in e["triage"]] == ["x-2"]
     assert e["overlaps"] == [{"id": "x-1", "with": "x-2", "reason": ""}]
     assert e["bug_where"] == {"x-1": "x"}
+
+
+def test_req552_asked_defaults_empty_drops_bad_ids_and_keeps_the_last_200():
+    assert cand.entry({})["asked"] == []
+    assert cand.entry({"candidates": {"asked": "x"}})["asked"] == []
+    assert cand.entry({"candidates": {"asked": ["x-1", "--all", 3, "x-2"]}})["asked"] == [
+        "x-1",
+        "x-2",
+    ]
+    many = [f"x-{n}" for n in range(250)]
+    assert cand.entry({"candidates": {"asked": many}})["asked"] == many[-200:]
