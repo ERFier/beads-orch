@@ -693,9 +693,9 @@ flowchart LR
   subgraph OPZ["Operator zone (trusted)"]
     E2[/"E2 Operator: orch expedite / unexpedite, orch status, terminal"/]
     D7[("D7 orch.toml: [general] wip_limit")]
-    D4[("D4 state.json: expedited, tickets (attempts, review_rounds, sendbacks, branch), specs, reviews, wps, questions, running")]
+    D4[("D4 state.json: expedited, tickets (attempts, review_rounds, sendbacks, branch), specs, reviews, wps, questions, runs")]
     P38["P38 cli.cmd_expedite / cmd_unexpedite: id and change-name checks, find_db"]
-    P39["P39 loop.next_ticket: dispatchable → flow.order (expedite_rank, stage, wip)"]
+    P39["P39 loop.next_ticket (reads runs of D4): dispatchable → flow.order (expedite_rank, stage, wip)"]
     P40["P40 loop.run: flow.prune after check_changes"]
     P41["P41 cli.cmd_status: pipeline, WIP, expedited, waiting sections, flow.one_line"]
     P42["P42 config._check_general: wip_limit (load and reload)"]
@@ -715,10 +715,10 @@ flowchart LR
   D2 -->|"F161 bd ready rows, open_issues, labels · titles untrusted"| P39
   D4 -->|"F162 stage inputs and marks · orch-written · .get() only"| P39
   D7 -->|"F163 wip_limit · validated int ≥ 0"| P39
-  P39 -->|"F164 log: new work waits for n tickets in review or merge (once per set)"| E2
+  P39 -->|"F164 log: new work waits: <w> in review or merge, <n> new running, wip_limit <l> (once per set)"| E2
   D2 -->|"F165 open_issues of dbs with a ticket mark; folder exists"| P40
   P40 -->|"F166 kept marks; save only when one was removed; log per removed mark"| D4
-  D4 -->|"F167 questions (agent text), reviews, wps, running, expedited"| P41
+  D4 -->|"F167 questions (agent text), reviews, wps, runs, expedited"| P41
   D2 -->|"F168 titles (agent text), labels, updated_at"| P41
   D7 -->|"F169 wip_limit raw value → ConfigError, exit 2 / reload keeps old"| P42
   P41 -->|"F170 terminal lines; agent text via one_line (first line, non-printables → ?, ≤ 80)"| E2
@@ -814,7 +814,7 @@ Data classes: usage counts, durations, outcomes, ticket ids, tool and role names
 
 The operator (E2) starts `orch doctor` (P56, F197). P56 loads `orch.toml` (D7), the plugins and the strategies (F198) and applies the agent-run refusal for `--gate`/`--live`. It hands the context to the registry (P50, F200). P50 calls each check and plugin checks (E10, F199), and prints cleaned lines (F201). The install check (P51) walks `PATH` and reads files in D26 (F202), and runs `orch --version` of the candidates (E9, F203). The program and tool probes (P52) run fixed argument lists against E9 (F204). The repo checks (P53) run `git rev-parse` against the repos (D18, F205) and `bd list --limit 1` against each Beads database (D2, F206). With `--gate`, P54 reads the gate keys (F208) and starts the gate shell (P6) in a fresh temporary directory (D27, F207, F212), and gets back only an exit code and the setup flag (F209). With `--live`, P55 starts each agent tool (E1) with the constant prompt in a fresh temporary directory (F210, F212), and reads only the exit code, `OK` and a class word back (F211). An agent's shell can run `orch doctor` too (F226). Preflight (P7, at `orch run` and `orch approve`) runs only `programs` and `gate-shell` through P50 (F213) and prints its failures and exits 2 (F214).
 
-`orch completion bash` (P57, F215) prints the completion script, which the operator's bash (E11) sources (F216). On Tab, the completion functions (P59, inside E11) run `orch __complete <kind>` (P58, F217). P58 finds `orch.toml` through `$ORCH_CONFIG` or the upward search, which may hit an agent worktree's copy (D30, F218). It reads question ids (D13, F219), pause entries (D4, F220), `ready-to-merge` ids through `bd list` (D2, F221), change folder names (D29, F222), and reads or writes the cache (D28, F223). It prints one value per line (F224). P59 matches them literally against the typed prefix and puts them, shell-quoted, onto the command line (F225). Agents write ticket ids and questions by design, and can write question files, the cache and their worktree's `orch.toml` from their shell (F227, F228).
+`orch completion bash` (P57, F215) prints the completion script, which the operator's bash (E11) sources (F216). On Tab, the argcomplete loader functions (P59, inside E11) run `orch` with `_ARGCOMPLETE` set, and the completer of the argument under the cursor (P58, F217, ADR-0077) answers. P58 finds `orch.toml` through `$ORCH_CONFIG` or the upward search, which may hit an agent worktree's copy (D30, F218). It reads question ids (D13, F219), pause entries (D4, F220), `ready-to-merge` ids through `bd list` (D2, F221), change folder names (D29, F222), and reads or writes one cache file per `bd`-backed kind (D28, F223). It returns candidates that pass the word rule (F224). argcomplete escapes them for the shell and puts them onto the command line (F225); zsh and fish also show a cleaned title. Agents write ticket ids and questions by design, and can write question files, the cache and their worktree's `orch.toml` from their shell (F227, F228).
 
 ```mermaid
 flowchart LR
@@ -837,16 +837,16 @@ flowchart LR
     P54["P54 gate check (--gate): _first_program, gitops.probe_gate"]
     P55["P55 live check (--live): LIVE_PROMPT, s.command, classify"]
     P56["P56 cli.cmd_doctor: load, agent-run refusal, --list / --only, print, exit 0/1/2"]
-    P57["P57 cli.render_bash (orch completion bash): validated static words"]
-    P58["P58 cli.cmd_complete (orch __complete kind): read-only sources, filter, exit 0, silent"]
-    P59["P59 _orch / _orch_sub completion functions: read -r, literal prefix, %q"]
+    P57["P57 cli.cmd_completion (orch completion bash|zsh|fish): static loader"]
+    P58["P58 argcomplete completers (cli.py, one per argument kind): read-only sources, word rule, silent"]
+    P59["P59 argcomplete loader functions (bash, zsh, fish): static, run only orch, no eval of a value"]
   end
   subgraph AOZ["Agent zone (untrusted)"]
     E1[/"E1 Agent CLI (claude, codex) with a shell (operator uid)"/]
     D2[("D2 Beads DBs: ticket ids, labels, titles (agent-written)")]
     D4[("D4 state.json: paused entries")]
     D13[("D13 data_dir/questions/*.json: question ids")]
-    D28[("D28 data_dir/completion-approve.json (v, config, time, ids ≤ 1000)")]
+    D28[("D28 data_dir/completion-<kind>.json (per-kind caches: v, config, time, ids ≤ 1000)")]
     D30[("D30 an agent worktree's orch.toml (self-hosted repo)")]
   end
 
@@ -876,19 +876,19 @@ flowchart LR
   E2 -->|"F213 orch run / approve"| P7
   P7 -->|"F213 only=(programs, gate-shell)"| P50
   P7 -->|"F214 preflight: msg (fail lines), exit 2"| E2
-  E2 -->|"F215 orch completion bash"| P57
-  P57 -->|"F216 script: no eval, no compgen -W; static words ^-{0,2}[A-Za-z0-9][A-Za-z0-9_.-]*$"| E11
+  E2 -->|"F215 orch completion bash, zsh or fish"| P57
+  P57 -->|"F216 argcomplete loader: no eval of a value; static words ^-{0,2}[A-Za-z0-9][A-Za-z0-9_.-]*$"| E11
   E11 --- P59
-  P59 -->|"F217 command orch __complete kind (Tab); cwd = shell's cwd"| P58
+  P59 -->|"F217 orch with _ARGCOMPLETE set (Tab); the completer of the argument under the cursor; cwd = shell's cwd"| P58
   D7 -->|"F218 find_config: $ORCH_CONFIG or upward search · no plugins"| P58
   D30 -->|"F218 the same search inside an agent worktree · untrusted"| P58
   D13 -->|"F219 open question ids"| P58
   D4 -->|"F220 paused providers"| P58
-  D2 -->|"F221 bd list per repo → ready-to-merge ids (cache miss only)"| P58
+  D2 -->|"F221 bd list per repo → ticket ids (per-kind cache miss only)"| P58
   D29 -->|"F222 folder names, ADR-0021 name rule"| P58
-  P58 <-->|"F223 cache: read ≤ 1 MiB, checked; write O_EXCL 0600 tmp + os.replace, existing dir only"| D28
-  P58 -->|"F224 one value per line: str, ≤ 200 chars, printable · agent-influenced ids · CLEAR"| P59
-  P59 -->|"F225 COMPREPLY: literal prefix match, %q-quoted → the command line"| E11
+  P58 <-->|"F223 per-kind cache completion-<kind>.json: read ≤ 1 MiB, checked; write O_EXCL 0600 tmp + os.replace, existing dir only"| D28
+  P58 -->|"F224 candidates (word rule; titles cleaned): str, ≤ 200 chars, printable · agent-influenced ids · CLEAR"| P59
+  P59 -->|"F225 argcomplete output: values escaped for the shell, ids only → the command line"| E11
   E1 -. "F226 agent's shell runs orch doctor (plain allowed; --gate / --live refused)" .-> P56
   E1 -. "F227 ticket ids (by design); question files and the cache from the shell (R-35 class)" .-> D2
   E1 -. "F227" .-> D13
@@ -902,8 +902,8 @@ Trust-boundary crossings that matter:
 - **F199 (plugin code → the registry) and F213 (registry → `orch run`).** Exceptions and malformed results become `fail` lines. Plugin checks never run in preflight, and preflight fails closed (REQ-118, REQ-119).
 - **F207 (configuration → the gate shell).** Only commands from `orch.toml`, only their first program, quoted, in a temporary directory, never a ticket's `TEST:` line (REQ-121).
 - **F210/F211 (constant → agent tool → orch).** No untrusted text goes into the prompt, and no answer text comes out (REQ-122).
-- **F219–F225 (agent-influenced ids → the operator's interactive shell).** Values are filtered, printed literally, never evaluated and inserted shell-quoted (REQ-124, REQ-125).
-- **F218 (an agent worktree's `orch.toml` → `__complete`).** No plugin load, no gate shell, no tool, only `bd list` (REQ-125 (a), (e)).
+- **F219–F225 (agent-influenced ids → the operator's interactive shell).** Values are filtered, printed literally, never evaluated and escaped by argcomplete (REQ-124, REQ-125).
+- **F218 (an agent worktree's `orch.toml` → the completers).** No plugin load, no gate shell, no tool, only `bd list` (REQ-125 (a), (e)).
 
 Data classes: versions, check names, ticket and question ids, provider and change names are TLP:CLEAR. Doctor's output is **TLP:AMBER** (internal): it shows paths of the home directory, worktree and snapshot roots, tool paths and login state. Login-status and `--help` output may hold an account name or e-mail (TLP:AMBER). It is never printed or stored. `--live` answers are TLP:CLEAR by construction (a constant prompt in an empty directory) and are never printed either.
 
