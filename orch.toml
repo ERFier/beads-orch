@@ -311,17 +311,9 @@ kind = "openspec-archive"
 # orch pipeline start <batch> or, with [candidates] autonomy = 3, on its own.
 # approve-proposal was on for the first run only (2026-10-19/20).
 [repos.beads-orch.pipeline]
-# Since 2026-10-29 (user decision) no release after every change: the supervisor puts
-# "release", "command:install", "restart-self" back before "follow-up" before a change merge
-# that should be released (a stability fix, or about one a day) and removes them after that
-# run's release. Unreleased changelog fragments accumulate meanwhile. Since 0.44.0
-# (followup-at-release) "follow-up" stays: without a release it files an "(unreleased)"
-# ticket, and the next release versions it.
-# 2026-11-03: v0.48.0 (pool-admission + bug-batches) released (finished by hand); the
-# three release steps removed again.
-# 2026-11-03 ~14:40 UTC (user): released v0.49.0 with the change merge of release-pipeline
-# through the old "release" step (orch was 0.48.0); the three steps removed again after it.
-# Since 0.49.0 a release belongs in [repos.beads-orch.release] (ADR-0103).
+# Releases are on demand (user decision 2026-10-29): no trigger-release here. Since 0.49.0 the
+# release runs in [repos.beads-orch.release] (ADR-0103): orch release start, or
+# orch release after <id>; no orch.toml edit per release.
 steps = ["close-candidates", "follow-up", "propose", "plan"]
 # parallel-changes follow-up (beads-orch-zfrj): propose the next change while one is in flight,
 # two planned changes in flight since 2026-10-30 (user decision, without the one-day measurement first).
@@ -329,10 +321,14 @@ steps = ["close-candidates", "follow-up", "propose", "plan"]
 # waited for a change slot while agent-context (18 open tickets) and docs-guide (not yet planned) held both.
 max_changes = 3
 propose_early = true
-release_branch = "main"
 validate_command = "openspec validate {change} --strict"
 
-[repos.beads-orch.pipeline.commands]
+[repos.beads-orch.release]
+# Moved here from the change pipeline after v0.49.0 (follow-up beads-orch-6pe4, 2026-11-04).
+steps = ["release", "command:install", "restart-self", "follow-up"]
+release_branch = "main"
+
+[repos.beads-orch.release.commands]
 # With the completion extra, as post-create installs it (completion-ids, ga8h): without it
 # the release's reinstall would drop argcomplete and break Tab completion.
 install = "pipx install --force 'beads-orch[completion] @ git+file://{repo}@{tag}'"
