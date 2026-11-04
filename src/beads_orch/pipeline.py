@@ -647,7 +647,7 @@ def parked_drop_reason(db: str, x: dict) -> str | None:
     if ct and (i := issue(db, ct)) and i.get("status") == "closed":
         return "change ticket closed"
     ids = x["proposal"]["candidates"]
-    if ids and not any((i := issue(db, tid)) and i.get("status") != "closed" for tid in ids):
+    if not any((i := issue(db, tid)) and i.get("status") != "closed" for tid in ids):
         return "all candidates closed"
     return None
 

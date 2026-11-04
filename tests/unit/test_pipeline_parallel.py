@@ -651,11 +651,12 @@ def test_req555_early_run_for_a_parked_proposal(early_env, monkeypatch):
     [
         ({"c-5": {"id": "c-5", "status": "closed"}}, "change ticket closed"),
         ({"p-1": {"id": "p-1", "status": "closed"}}, "all candidates closed"),
+        ({}, "all candidates closed"),
     ],
 )
 def test_req555_abandoned_parked_proposal_is_dropped(env, monkeypatch, issues, reason):
     env.issues.update(issues)
-    c = _propose_ctx(monkeypatch, parked=[_parked()])
+    c = _propose_ctx(monkeypatch, parked=[_parked(ids=() if not issues else ("p-1",))])
     out = pipeline._propose(c)
     assert c.entry["parked"] == [] and c.entry["proposal"] is None
     assert out.state != "done"
