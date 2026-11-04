@@ -306,6 +306,15 @@ tool = "claude-opus-readonly"
 prompt = "answerer.md"
 notes = "architect"
 
+# 2026-11-04 (user decision): a read-only review summary for each merge that waits for a human
+# under require_approval = "policy" (shown in orch pending, as a ticket comment and in the
+# notification; agent-written, never decides). docs/extending.md "The review summary".
+[roles.summary]
+level = "repo"
+kind = "summary"
+tool = "claude-opus-readonly"
+prompt = "summary.md"
+
 [roles.spec-archive]
 level = "repo"
 kind = "openspec-archive"
