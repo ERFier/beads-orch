@@ -224,7 +224,7 @@ elif "**repo architect**" in first and "refining" in first:
     epic = re.search(r"--parent (\S+)`", p) or re.search(r"--parent ([\w.-]+)", p)
     E = tid.split(".")[0]
     if db == "csaf-toolkit":
-        i = bd("create", "Add account deletion command", "-t", "feature", "-l", "role:impl-simple,security-sensitive", "--parent", E, "-d", "Goal: delete\nTEST: test -f delete.py")  # keeps its line: the fallback
+        i = bd("create", "Add account deletion command", "-t", "feature", "-l", "role:impl-simple,security-sensitive" + os.environ.get("FAKE_PLAN_KID_LABELS", ""), "--parent", E, "-d", "Goal: delete\nTEST: test -f delete.py")  # keeps its line: the fallback
         t = bd("create", "Test account deletion security cases", "-t", "task", "-l", "role:test", "--parent", E, "-d", "x")
         subprocess.run(["bd", "dep", "add", t["id"], i["id"]])
         res({"status": "done", "created": [i["id"], t["id"]], "test_commands": {t["id"]: "true"}})
