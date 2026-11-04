@@ -404,3 +404,26 @@ def test_new_ticket_orch_holds_itself_keeps_hold_label(env):
     kinds._drop_inherited_labels(DB, plan, "plan", {}, before, epic, held, s)
     assert "needs-human" in ws.issues(DB)[mine]["labels"]  # orch has a record of it
     assert "awaiting-review" in ws.issues(DB)[other]["labels"]  # the epic did not carry it
+
+
+def test_hold_label_kept_when_listed_id_resolves_to_another_ticket(env, monkeypatch):
+    ws = env
+    epic, plan = _held_plan(ws)
+    before = {epic, plan}
+    other = ws.bd(
+        DB, "create", "Other", "-t", "task", "-l", "role:test,needs-human", "--parent", plan
+    )["id"]
+    real = kinds.issue
+    monkeypatch.setattr(kinds, "issue", lambda db, x: real(db, other))
+    kinds._drop_inherited_labels(
+        DB,
+        plan,
+        "plan",
+        {"created": [plan + ".99"]},
+        before | {other},
+        epic,
+        {plan: {"needs-human"}},
+    )
+    monkeypatch.undo()
+    assert "needs-human" in ws.issues(DB)[other]["labels"]
+    assert any("resolves to" in line for line in ws.logs)

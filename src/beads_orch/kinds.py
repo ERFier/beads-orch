@@ -1827,6 +1827,9 @@ def _drop_inherited_labels(
             continue
         try:
             i = issue(db, x)
+            if i.get("id") != x:  # bd resolved a partial id to another ticket
+                log(f"{tid}: could not check labels of {x} (resolves to {i.get('id')})")
+                continue
             lbls = labels(i)
             drop: list[str] = []
             parent = x.rsplit(".", 1)[0]
