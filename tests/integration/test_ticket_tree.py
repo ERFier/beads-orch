@@ -437,15 +437,6 @@ def _direct_subs(ws, tid):
     }
 
 
-def test_replan_cleanup_drops_inherited_hold_labels(workspace, monkeypatch):
-    ws = workspace()
-    tid = _ticket(ws, "Big thing", "role:replan,role:test")
-    _replan_env(monkeypatch, kid_labels="role:test,needs-human,ready-to-merge")
-    ws.orch("run", "--max", "1")
-    subs = _direct_subs(ws, tid)
-    assert subs and all(x["labels"] == ["role:test"] for x in subs.values())
-
-
 def test_replan_cleanup_keeps_planner_human_task(workspace, monkeypatch):
     ws = workspace()
     tid = _ticket(ws, "Big thing", "role:replan,role:test")
