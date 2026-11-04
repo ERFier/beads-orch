@@ -267,3 +267,134 @@ def test_req552_a_row_for_another_id_is_not_the_candidate(unranked, monkeypatch)
     monkeypatch.setattr(loop, "issue", lambda db, i: _cand_row("other-9"))
     c = _trigger({"expedited": [_mark("c-1")]})
     assert unranked.creates == [] and c["asked"] == ["c-1"]
+
+
+HOSTILE_IDS = [
+    "c-1\nrm -rf /",
+    "c-" + "9" * 300,
+    "c-1; rm -rf /",
+    "$(touch x)",
+    "`id`",
+    "c-1 && id",
+    "--help",
+    "",
+]
+
+
+def test_req552_hostile_ids_are_never_read_triggered_or_asked(unranked):
+    marks = [_mark(i) for i in HOSTILE_IDS]
+    s = {
+        "expedited": marks,
+        "candidates": {"pins": list(HOSTILE_IDS), "where": {i: "sys" for i in HOSTILE_IDS}},
+    }
+    c = _trigger(s)
+    assert unranked.reads == [] and unranked.creates == []
+    assert not c.get("asked") and not c.get("open")
+
+
+def test_req552_a_hostile_id_beside_a_good_one_only_the_good_one_counts(unranked):
+    s = {"expedited": [_mark(HOSTILE_IDS[0]), _mark("c-1"), _mark(HOSTILE_IDS[2])]}
+    c = _trigger(s)
+    assert unranked.reads == ["c-1"]
+    assert "Trigger: expedited c-1, not in the ranking" in unranked.creates[0]
+    assert unranked.creates[0].split("Trigger: ")[1].split("\n")[0] == (
+        "expedited c-1, not in the ranking"
+    )
+    assert c["asked"] == ["c-1"]
+
+
+@pytest.mark.parametrize(
+    "mark",
+    [
+        {"kind": "ticket", "id": "c-1", "since": "t"},
+        {"db": "sys", "kind": "ticket", "id": 5, "since": "t"},
+        {"db": "sys", "kind": "ticket", "id": ["c-1"], "since": "t"},
+        {"db": 3, "kind": "ticket", "id": "c-1", "since": "t"},
+        {"db": "sys", "kind": "change", "id": "c-1", "since": "t"},
+        {"db": "sys", "kind": "other", "id": "c-1", "since": "t"},
+        {"db": "sys", "kind": "ticket", "id": "c-1"},
+        "c-1",
+        None,
+        7,
+    ],
+)
+def test_req552_a_malformed_mark_is_ignored(unranked, mark):
+    c = _trigger({"expedited": [mark]})
+    assert unranked.reads == [] and unranked.creates == [] and not c.get("asked")
+
+
+def test_req552_the_trigger_is_one_line_and_cut_for_many_ids(unranked, monkeypatch):
+    ids = [f"c-{n}" for n in range(1, 301)]
+    for i in ids:
+        unranked.rows[i] = _cand_row(i)
+    s = {"expedited": [_mark(i) for i in ids]}
+    c = _trigger(s)
+    assert len(unranked.creates) == 1
+    desc = unranked.creates[0]
+    line = desc.split("Trigger: ", 1)[1].split("\n")[0]
+    assert len(line) <= 300
+    assert line == "expedited c-1, not in the ranking and 299 more"
+    assert c["asked"] == ids[-candidates.ASKED_MAX :]
+    assert len(c["asked"]) <= candidates.ASKED_MAX and all(candidates.id_ok(x) for x in c["asked"])
+
+
+def test_req552_request_cuts_a_long_multiline_trigger_with_one_line(unranked):
+    candidates.request({}, "pinned c-1 and\nSECOND LINE " + "x" * 500, NOW, asked=["c-1"])
+    tail = unranked.creates[0].split("Trigger: ", 1)[1].split("\n")[0]
+    assert tail == "pinned c-1 and" and "SECOND" not in unranked.creates[0]
+    candidates.request({}, "y" * 500, NOW)
+    assert len(unranked.creates[1].split("Trigger: ", 1)[1].split("\n")[0]) == 300
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        OSError("bd missing token=SECRET123 /home/user/x"),
+        subprocess.SubprocessError("x"),
+        subprocess.TimeoutExpired(["bd"], 1),
+    ],
+)
+def test_req552_a_failing_read_logs_the_type_only_and_the_loop_goes_on(
+    unranked, logs, monkeypatch, exc
+):
+    def boom(db, i):
+        raise type(exc)(*exc.args) if not isinstance(exc, subprocess.TimeoutExpired) else exc
+
+    monkeypatch.setattr(loop, "issue", boom)
+    saved: list[int] = []
+    monkeypatch.setattr(loop, "save_state", lambda s: saved.append(1))
+    s = {"expedited": [_mark("c-1")], "candidates": {"pins": ["c-2"]}}
+    loop._rank_triggers(s, NOW)
+    assert logs and all(m == f"candidates: reading sys failed: {type(exc).__name__}" for m in logs)
+    assert not any("SECRET123" in m for m in logs)
+    assert "asked" not in s["candidates"] and unranked.creates == []
+    loop._rank_triggers(s, NOW)  # the next pass still runs
+
+
+@pytest.mark.xfail(
+    reason="beads-orch-0wpr: a mark of an unknown repo falls back to reading all_dbs()",
+    strict=True,
+)
+def test_req552_a_mark_in_a_repo_outside_all_dbs_is_skipped(unranked, monkeypatch):
+    dbs_read: list[tuple[str, str]] = []
+
+    def show(db, i):
+        dbs_read.append((db, i))
+        return unranked.rows.get(i)
+
+    monkeypatch.setattr(loop, "issue", show)
+    mark = {"db": "ghost", "kind": "ticket", "id": "c-1", "since": "t"}
+    c = _trigger({"expedited": [mark]})
+    assert dbs_read == [] and unranked.creates == [] and not c.get("asked")
+
+
+def test_req552_a_pin_whose_where_names_an_unknown_repo_is_never_read_there(unranked, monkeypatch):
+    dbs_read: list[str] = []
+
+    def show(db, i):
+        dbs_read.append(db)
+        return unranked.rows.get(i)
+
+    monkeypatch.setattr(loop, "issue", show)
+    _trigger({"candidates": {"pins": ["c-2"], "where": {"c-2": "ghost"}}})
+    assert "ghost" not in dbs_read
