@@ -818,3 +818,21 @@ def test_display_records_a_close_row_whose_candidates_are_closed_as_done(ws):
     assert code == 0 and _cand(ws)["applied"] == ["hk:0"]
     rows = json.loads(out)["rows"]
     assert [x["applied"] for x in rows if x["key"] == "hk:0"] == [True]
+
+
+NOTE = "is not in the ranking; orch requests a ranking at its next poll"
+
+
+def test_req552_pin_of_an_unranked_candidate_says_a_ranking_is_requested(ws):
+    ids = _three(ws)
+    new = ws.bd(SYS, "create", "cand", "-t", "task", "-l", "openspec-candidate")["id"]
+    code, out, _ = _run(ws, "candidates", "pin", new, ids[0])
+    assert code == 0 and f"{new} {NOTE}" in out and f"{ids[0]} {NOTE}" not in out
+
+
+def test_req552_pin_says_nothing_without_a_rank_role(workspace, monkeypatch, tmp_path):
+    w = workspace()
+    monkeypatch.setenv("FAKE_BD_LOG", str(tmp_path / "bd.log"))
+    new = w.bd(SYS, "create", "cand", "-t", "task", "-l", "openspec-candidate")["id"]
+    code, out, _ = _run(w, "candidates", "pin", new)
+    assert code == 0 and NOTE not in out

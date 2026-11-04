@@ -86,3 +86,26 @@ def test_req145_a_create_failure_propagates(monkeypatch):
 
 def test_req145_a_open_ticket_none_without_open():
     assert cand.open_ticket({}) is None
+
+
+def test_req552_request_appends_asked_on_creation_and_not_while_open(monkeypatch):
+    s = {"candidates": {"asked": ["a-1"]}}
+    assert cand.request(s, "t", NOW, asked=["a-1", "a-2", "a-2"])[0] is True
+    assert s["candidates"]["asked"] == ["a-1", "a-2"]
+    monkeypatch.setattr(cand, "issue", lambda db, tid: {"status": "open"})
+    assert cand.request(s, "t", NOW, asked=["a-3"])[0] is False
+    assert s["candidates"]["asked"] == ["a-1", "a-2"]
+    big = {"candidates": {"asked": [f"a-{n}" for n in range(200)]}}
+    cand.request(big, "t", NOW, asked=["z-1"])
+    assert big["candidates"]["asked"][-1] == "z-1" and len(big["candidates"]["asked"]) == 200
+
+
+def test_req552_a_failed_create_leaves_asked_unchanged(monkeypatch):
+    def boom(*a):
+        raise OSError("bd down")
+
+    monkeypatch.setattr(cand, "bd_create", boom)
+    s = {"candidates": {"asked": ["a-1"]}}
+    with pytest.raises(OSError):
+        cand.request(s, "t", NOW, asked=["a-2"])
+    assert s["candidates"]["asked"] == ["a-1"]
