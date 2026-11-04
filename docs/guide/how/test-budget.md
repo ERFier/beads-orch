@@ -7,13 +7,13 @@ orch measures how much time and how many end-to-end tests a change adds, and not
 
 ## When it acts
 
-When a change merges into its base branch, once per change. It needs the gate journal and, for time, a JUnit report from the gate. It is off until you set a budget.
+When a change merges into its base branch, once per change. It is measured only with `integration_branches = true` in the repo, and it needs the gate journal and, for time, a JUnit report from the gate. It is off until you set a budget.
 
 ## What you see
 
 - A note on the change's ticket with the added time or tests and the budget.
-- A candidate ticket to cut the cost of the tests, filed from orch's own text only.
-- `orch doctor` warns when a budget is set but the journal is off or no JUnit report is written.
+- A candidate ticket `Pay test debt of change <name>` to cut the cost of the tests, filed from orch's own text only. Only the estimated gate time (`est_s`) over `test_budget_s`, or the added e2e count over `test_budget_e2e`, triggers it; the wall-time difference never does. If an open test-debt candidate already exists, orch appends the note to it instead of filing another.
+- `orch doctor` warns when a budget is set but the journal is off, `integration_branches` is not true, or no JUnit report is written.
 
 ## What you can decide
 
