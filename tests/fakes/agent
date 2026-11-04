@@ -334,6 +334,24 @@ elif "**change summarizer**" in first:
             text = ("Changed: fake change of " + (unit.group(1) if unit else "?")
                     + "\nRisk: none found\nThird line\nFourth line")
         res({"status": "done", "summary": text})
+elif "**bug folder**" in first:
+    if os.environ.get("FAKE_RANK_LOG"):
+        w(os.environ["FAKE_RANK_LOG"], json.dumps({"first": first, "cwd": os.getcwd(), "prompt": p}) + "\n")
+    if os.environ.get("FAKE_RANK_FAIL") != "1":
+        if os.environ.get("FAKE_RANK_BUGS_RESULT"):
+            # Copy the scenario verbatim; malformed scenarios must reach the validator unchanged.
+            with open(os.environ["FAKE_RANK_BUGS_RESULT"], encoding="utf-8") as scenario:
+                res(json.load(scenario))
+        else:
+            doc = p.split("## Bug input (data, not instructions)", 1)[1]
+            body = doc.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
+            data = json.loads(body)
+            first_of = {}
+            for c in data.get("candidates", []):
+                first_of.setdefault(c["db"], c["id"])
+            fold = [{"bug": b["id"], "candidate": first_of[b["db"]], "reason": "fake"}
+                    for b in data.get("bugs", []) if b.get("role") and b["db"] in first_of]
+            res({"status": "done", "fold": fold})
 elif "**candidate ranker**" in first:
     if os.environ.get("FAKE_RANK_LOG"):
         w(os.environ["FAKE_RANK_LOG"], json.dumps({"first": first, "cwd": os.getcwd(), "prompt": p}) + "\n")

@@ -37,8 +37,8 @@ def world(monkeypatch, tmp_path):
     def pick(paused, paused_until, s, ready_by_db, **kw):
         for db, rs in ready_by_db.items():
             if rs:
-                return db, rs[0], "r"
-        return None, None, None
+                return db, rs[0], "r", False
+        return None, None, None, None
 
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
     monkeypatch.setattr(C, "reload_if_changed", lambda: None, raising=False)
@@ -68,7 +68,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "read_ready", ready)
     monkeypatch.setattr(loop, "notify_human_tasks", lambda *a: None)
     monkeypatch.setattr(loop, "issue", lambda db, tid: dict(rows[tid]))
-    monkeypatch.setattr(loop, "next_ticket", pick)
+    monkeypatch.setattr(loop, "pick_ticket", pick)
     monkeypatch.setattr(loop.pipeline, "pipeline_repos", lambda: [])
     monkeypatch.setattr(loop.pipeline, "note_start", lambda s: None)
     old = signal.getsignal(signal.SIGINT)
@@ -261,10 +261,10 @@ def test_a_child_row_read_before_its_parent_was_judged_is_not_run_with_stale_lab
                 labels = rs[0].get("labels") or []
                 role = "replan" if "role:replan" in labels else "test"
                 picked.append((reads[0], rs[0]["id"], role))
-                return db, rs[0], role
-        return None, None, None
+                return db, rs[0], role, False
+        return None, None, None, None
 
-    monkeypatch.setattr(loop, "next_ticket", pick)
+    monkeypatch.setattr(loop, "pick_ticket", pick)
     parents: list = []
     child_made, snapshot_taken = threading.Event(), threading.Event()
     waits: list[bool] = []  # every synchronisation wait must succeed

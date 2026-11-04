@@ -14,6 +14,7 @@ Every pass of `orch run`, before a job starts. A start that has to wait gives it
 - `orch status` shows the running jobs, the active profile and why a start waits.
 - `orch queue` shows which tickets start next and, with `--all`, why others wait.
 - The run journal records each admission wait.
+- A start with no estimate of its own uses an estimate of the same work or type in the repo, and the waiting line names it, for example `memory: need 625 MB (estimate from review runs of any tool), …`.
 
 ## What you can decide
 

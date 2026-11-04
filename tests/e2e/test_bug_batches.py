@@ -43,13 +43,11 @@ def test_req505_req506_bug_batch_merged_once(workspace, monkeypatch, tmp_path):
             {
                 "status": "done",
                 "summary": "bugs",
-                "batches": [],
-                "housekeeping": [],
                 "bug_batches": [{"name": BATCH, "bugs": bugs, "reason": "one gate"}],
             }
         )
     )
-    monkeypatch.setenv("FAKE_RANK_RESULT", str(scenario))
+    monkeypatch.setenv("FAKE_RANK_BUGS_RESULT", str(scenario))
     ws.bd(SYS, "create", "Rank", "-t", "chore", "-l", "role:rank")
     develop = _rev(ws, "develop")
 

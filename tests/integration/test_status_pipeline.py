@@ -183,7 +183,7 @@ def test_pipeline_summary(workspace):
     lines = _lines(ws, ready, opened, limit=2)
     assert lines == [
         "Pipeline: review 2 (oldest 1h05m), rework 0, in flight 0, new 3 (oldest 2d4h)",
-        "3/2 in review or merge, new work held",
+        "in review or merge 3, new running 0, limit 2: new work held",
     ]
 
 
@@ -191,9 +191,9 @@ def test_wip_not_held_without_new_work_or_below_limit(workspace):
     ws = workspace()
     ready, opened = _flow_rows()
     lines = _lines(ws, ready[:2], opened, limit=2)
-    assert lines[1] == "3/2 in review or merge"
-    lines = _lines(ws, ready, opened, limit=3)
-    assert lines[1] == "3/3 in review or merge"
+    assert lines[1] == "in review or merge 3, new running 0, limit 2"
+    lines = _lines(ws, ready, opened, limit=4)
+    assert lines[1] == "in review or merge 3, new running 0, limit 4"
 
 
 def test_wip_expedited_new_work_is_not_held(workspace):
@@ -202,14 +202,26 @@ def test_wip_expedited_new_work_is_not_held(workspace):
     mark = {"db": REPO, "kind": "ticket", "id": "n", "since": "x"}
     s = {"expedited": [mark | {"id": i} for i in ("n1", "n2", "n3")]}
     lines = _lines(ws, ready, opened, s, limit=2)
-    assert lines[1] == "3/2 in review or merge"
+    assert lines[1] == "in review or merge 3, new running 0, limit 2"
     assert lines[2] == "Expedited: n1 (1 open), n2 (1 open), n3 (1 open)"
 
 
 def test_wip_no_limit(workspace):
     ws = workspace()
     ready, opened = _flow_rows()
-    assert _lines(ws, ready, opened, limit=0)[1] == "3 in review or merge (no limit)"
+    assert _lines(ws, ready, opened, limit=0)[1] == (
+        "in review or merge 3, new running 0 (no limit)"
+    )
+
+
+def test_wip_held_by_running_new_work(workspace):
+    ws = workspace()
+    ready, opened = _flow_rows()
+    opened = [x for x in opened if not x["id"].startswith("w")]
+    opened.append(_row("w0", labels=["awaiting-review"]))
+    s = {"runs": {"1-1": {"kind": "ticket", "db": REPO, "tid": "n1", "new": True}}}
+    lines = _lines(ws, ready, opened, s, limit=2)
+    assert lines[1] == "in review or merge 1, new running 1, limit 2: new work held"
 
 
 def test_only_waiting_leaves_pipeline_counts_at_zero(workspace):
@@ -219,7 +231,7 @@ def test_only_waiting_leaves_pipeline_counts_at_zero(workspace):
     lines = _lines(ws, [], waiting, limit=2)
     assert lines == [
         "Pipeline: review 0, rework 0, in flight 0, new 0",
-        "3/2 in review or merge",
+        "in review or merge 3, new running 0, limit 2",
     ]
 
 
@@ -281,7 +293,13 @@ def test_one_expedited_change(workspace):
         "expedited": [{"db": REPO, "kind": "change", "id": "x", "since": "t"}, "junk"],
     }
     lines = _lines(ws, [], opened, s)
-    assert lines == ["Expedited: x (4 open)"]
+    assert lines == ["Expedited: x (4 open)", "expedite reorders only; other work still starts"]
+
+
+def test_no_marks_no_expedite_note(workspace):
+    ws = workspace()
+    lines = _lines(ws, [], [_row("x.1", "impl-complex")], {})
+    assert not any("expedite" in x.lower() for x in lines)
 
 
 def test_status_prints_the_expedited_line(workspace):
