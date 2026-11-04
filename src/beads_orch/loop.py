@@ -1453,6 +1453,43 @@ def _run_pipeline_job(
 
 JOIN_S = 3600.0  # a job still running after an error is waited for, not abandoned
 SLICE_S = 0.25  # the scheduler wakes at least this often to see an interrupt
+STALL_PASSES = 10  # passes a dispatchable ticket may wait with no job running before a warning
+
+
+class RefusalWatch:
+    """Show why a dispatchable ticket does not start; log once per change of reason, and warn
+    and notify once when it lasts STALL_PASSES passes with no job running."""
+
+    def __init__(self, running: Callable[[], bool]) -> None:
+        self._running = running
+        self.reason: str | None = None
+        self.passes = 0
+        self.warned = False
+
+    def note(self, path, tid: str | None, reason: str | None) -> None:
+        if reason is None:
+            if self.reason is not None:
+                log("dispatch: starting work again")
+            self.reason, self.passes, self.warned = None, 0, False
+            pool.write_refusal(path, None)
+            return
+        if reason != self.reason:
+            self.reason, self.passes, self.warned = reason, 0, False
+            log(f"dispatch: {tid or 'a ticket'} not started: {reason}")
+        if self._running():  # another job works: the reason is shown, the watchdog waits
+            self.passes, self.warned = 0, False
+            pool.write_refusal(path, {"ticket": tid, "reason": reason, "passes": 0})
+            return
+        self.passes += 1
+        pool.write_refusal(path, {"ticket": tid, "reason": reason, "passes": self.passes})
+        if self.passes >= STALL_PASSES and not self.warned:
+            self.warned = True
+            text = (
+                f"{tid or 'a ticket'} is dispatchable but did not start for {self.passes} passes "
+                f"with no job running: {reason}"
+            )
+            log(f"WARNING dispatch: {text}")
+            notify_event("message", text, subject="dispatch-stalled", title="orch stalled")
 
 
 def run(once=False, max_tickets=None):
@@ -1708,6 +1745,11 @@ def run(once=False, max_tickets=None):
                 if jobs.parks() != parked:
                     break  # a job parked: its slot is free, offer work again
 
+        watch = RefusalWatch(lambda: bool(jobs.running()))
+
+        def ticket_refusal(keys) -> str | None:
+            return pipeline.agent_block_reason() or jobs.refusal("ticket", keys)
+
         def offer(kind, keys, fn, *, db=None, tid=None, mark=None):
             nonlocal job_counter
             job_counter += 1
@@ -1774,6 +1816,8 @@ def run(once=False, max_tickets=None):
                 if not stop_requested[0]:
                     _rank_triggers(s, now)
                     pipeline.prune_agent_holds()
+                    for what in pipeline.sweep_agent_holds(s, jobs.owned):
+                        log(f"dispatch: dropped a stale agent block: {what}")
                     if "pipeline" in act.hold:
                         pipeline.release_agent_hold()  # a held pipeline never starves agents
                     else:
@@ -1797,6 +1841,7 @@ def run(once=False, max_tickets=None):
                         log(f"{ptid}: run changed nothing, skipped until idle")
                 pending.clear()
                 started = False
+                refused: tuple[str | None, str] | None = None
                 started_new: set[str] = set()
                 while (
                     (max_tickets is None or done < max_tickets)
@@ -1851,6 +1896,10 @@ def run(once=False, max_tickets=None):
                         mark=(db, i["id"], before),
                     )
                     if job is None:
+                        refused = (
+                            i["id"],
+                            ticket_refusal({pool.ticket_key(db, i["id"])}) or "start refused",
+                        )
                         break
                     started = True
                     if new:
@@ -1858,6 +1907,17 @@ def run(once=False, max_tickets=None):
                     done += 1
                     if schedule.current().max_parallel == 1:
                         break  # one job per pass, as before
+                if (
+                    refused is None
+                    and not started
+                    and not stop_requested[0]
+                    and not restarts
+                    and not jobs.running()
+                    and not jobs.free_slots()
+                    and any(ready_by_db.values())
+                ):
+                    refused = (None, "no free slot")
+                watch.note(C.data / "dispatch-refusal.json", *(refused or (None, None)))
                 if started and schedule.current().max_parallel == 1 and not jobs.running():
                     continue
                 if jobs.running():
