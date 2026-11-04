@@ -71,14 +71,18 @@ def _setup(workspace):
     return ws
 
 
-def _fragment(ws, name):
+def _fragment(ws, name, candidate=None):
     """The change's changelog fragment, committed on its integration branch before it merges."""
     branch = _state(ws)["specs"][f"{REPO}:openspec/changes/{name}"]["integration_branch"]
     work = ws.root / "frag-work"
     _git(ws, "worktree", "add", "-q", "--detach", str(work), branch)
     (work / "changelog.d").mkdir(exist_ok=True)
     (work / "changelog.d" / f"+{name}.added.md").write_text("A feature.\n", encoding="utf-8")
-    for args in (("add", "changelog.d"), ("commit", "-qm", f"Fragment of {name}")):
+    if candidate:  # the archived proposal declares full coverage (decision beads-orch-bsw2)
+        arch = work / "openspec" / "changes" / "archive" / f"2026-11-04-{name}"
+        arch.mkdir(parents=True, exist_ok=True)
+        (arch / "proposal.md").write_text(f"# {name}\n\nCoverage: {candidate} full\n", "utf-8")
+    for args in (("add", "changelog.d", "openspec"), ("commit", "-qm", f"Fragment of {name}")):
         subprocess.run(
             ["git", "-c", "user.name=T", "-c", "user.email=t@example.com", *args],
             cwd=work,
@@ -160,8 +164,8 @@ def test_req368_interleaved_merges_one_release_each(workspace, monkeypatch, tmp_
 
     # Both changes are implemented through the loop; only the approval of the epics is held.
     _pump(ws, lambda: _ready(ws, "y") and _ready(ws, "z"))
-    _fragment(ws, "y")
-    _fragment(ws, "z")
+    _fragment(ws, "y", y)
+    _fragment(ws, "z", z)
     develop = _git(ws, "rev-parse", "develop")
 
     # z is approved first and merges first; its run closes only z's candidate and releases once.

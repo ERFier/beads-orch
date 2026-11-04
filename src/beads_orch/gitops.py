@@ -1169,22 +1169,44 @@ def coverage_problem(text: str, ids: list[str]) -> str | None:
 
 
 def change_proposal_text(db: str, entry: dict) -> str | None:
-    """The proposal of the merged change at the merge commit; None when unreadable (the
-    caller must then treat every candidate as partial, see `candidate_coverage`)."""
+    """The proposal of the merged change at the merge commit, read from the change folder or,
+    when the change was archived, from its `archive/<date>-<name>` folder; None when unreadable
+    (the caller must then treat every candidate as partial, see `candidate_coverage`)."""
     commit, key = entry.get("commit"), entry.get("change")
     if not (isinstance(commit, str) and OID_RE.fullmatch(commit) and isinstance(key, str)):
         return None
     folder = key.split(":", 1)[-1]
     if folder.startswith(("/", "-")) or ".." in folder.split("/"):
         return None
-    for name in ("proposal.md", "spec.md"):
-        try:
-            r = git("show", f"{commit}:{folder}/{name}", cwd=repo_path(db), check=False)
-        except OSError:
-            continue
-        if r.returncode == 0:
-            return r.stdout or ""
-    return None
+
+    def read(where: str) -> str | None:
+        for name in ("proposal.md", "spec.md"):
+            try:
+                r = git("show", f"{commit}:{where}/{name}", cwd=repo_path(db), check=False)
+            except OSError:
+                continue
+            if r.returncode == 0:
+                return r.stdout or ""
+        return None
+
+    text = read(folder)
+    if text is not None:
+        return text
+    try:
+        change = flow.check_change_name(folder.rsplit("/", 1)[-1])
+        r = git(
+            "ls-tree", "--name-only", commit, "--", "openspec/changes/archive/",
+            cwd=repo_path(db), check=False,
+        )  # fmt: skip
+    except (ValueError, OSError):
+        return None
+    if r.returncode != 0:
+        return None
+    pattern = re.compile(r"\d{4}-\d{2}-\d{2}-" + re.escape(change))
+    found = sorted(
+        last for line in r.stdout.split("\n") if pattern.fullmatch(last := line.rsplit("/", 1)[-1])
+    )
+    return read(f"openspec/changes/archive/{found[-1]}") if found else None
 
 
 def change_candidates(s, db: str, entry: dict) -> list[str]:
