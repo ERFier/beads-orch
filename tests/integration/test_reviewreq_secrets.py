@@ -6,8 +6,6 @@ import os
 import subprocess
 import sys
 
-import pytest
-
 from beads_orch.config import C
 
 RR = '\n[repos.csaf-toolkit.review_requests]\nprovider = "{provider}"\nproject = "acme/app"\n{token}\n'
@@ -59,10 +57,6 @@ def test_req462_gate_command_reads_the_environment(workspace, tmp_path):
     assert CANARY not in r.stdout + r.stderr
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="hooks.load_plugins exits 1, not 2, on an unregistered review provider (backlog finding)",
-)
 def test_req460_unknown_provider_exits_2_before_any_bd_write(workspace, tmp_path):
     ws = workspace()
     configure(ws, provider="gitea")
