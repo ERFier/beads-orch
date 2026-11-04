@@ -3353,10 +3353,21 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
 
 
 def _reproduce_command(why: str) -> str | None:
-    """The gate command a finding names after `Reproduce with: `; None for a backend replay."""
-    head, sep, rest = why.partition("Reproduce with: ")
-    cmd, dot, _tail = rest.partition(".\n")
-    if not sep or not dot or not cmd.strip() or cmd.startswith("orch gate run"):
+    """The gate command of a finding orch itself composed; None for anything else.
+
+    Only the first line counts, and only when it starts with the gate's or the attempt check's
+    own head (after the merge gate's `After merging <branch>: `) naming the same command as
+    `Reproduce with: ` (a merge-conflict note or other text
+    in front never qualifies). None for a backend replay (`orch gate run`).
+    """
+    line = re.sub(r"^After merging [^\s:]+: ", "", next(iter(why.splitlines()), ""))
+    marker = " Reproduce with: "
+    at = line.find(marker)
+    if at < 0 or not line.endswith("."):
+        return None
+    cmd = line[at + len(marker) : -1]
+    heads = (f"Acceptance gate failed ({cmd}).", f"Attempt check failed ({cmd}).")
+    if not cmd.strip() or cmd.startswith("orch gate run") or not line.startswith(heads):
         return None
     return cmd
 
@@ -3391,7 +3402,7 @@ def target_red(db: str, i: dict, s: dict, path: str) -> bool:
         git("worktree", "add", "--quiet", "--detach", str(wt), tip, cwd=rp)
         timeout = C.general.get("timeout_s", confkeys.default("general.timeout_s"))
         run = run_command(db, wt, cmd, timeout, ticket=tid)
-    except (OSError, subprocess.SubprocessError) as e:
+    except Exception as e:  # noqa: BLE001 - a failing check falls back to the normal attempt
         log(f"{tid}: target-red check failed: {type(e).__name__}")
         return False
     finally:

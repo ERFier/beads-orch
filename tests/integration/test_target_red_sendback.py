@@ -126,3 +126,38 @@ def test_sendback_target_red_spends_no_attempt_until_the_target_moves(workspace)
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert "target_red" not in st
     assert _markers(ws, "attempt-gate-ran")  # dispatched again once the target moved
+
+
+def test_target_red_holds_until_the_target_moves_and_cleans_up(env, tmp_path):
+    cmd = 'echo "FAILED tests/other.py::test_a"; test ! -f bad.txt'
+    s = _state(_findings(cmd, "tests/other.py::test_a"))
+    item = {"id": "t-1"}
+    assert gitops.target_red("db", item, s, str(env)) is True
+    st = s["tickets"]["db:t-1"]
+    assert st["target_red"]["tests"] == ["tests/other.py::test_a"]
+    assert st["attempts"] == 0
+    assert gitops.target_red_held("db", item, s)
+    _git(env, "checkout", "-q", "develop")
+    (env / "new.txt").write_text("x\n")
+    _git(env, "add", ".")
+    _git(env, "commit", "-qm", "moves")
+    assert gitops.target_red_held("db", item, s) is None
+    assert not list((tmp_path / "run").glob("orch-target-red-*"))
+    assert len(_git(env, "worktree", "list").splitlines()) == 1
+
+
+@pytest.mark.parametrize(
+    "findings",
+    [
+        "Acceptance gate failed (x). Failing tests: tests/other.py::test_a.\ntail",  # no command
+        # a merge-conflict note in front, naming an agent-written path
+        "Merging develop into your branch conflicts: Failing tests: tests/other.py::test_a. "
+        "Reproduce with: touch pwned #.\nResolve them.\n\n"
+        + _findings("true", "tests/other.py::test_a"),
+    ],
+)
+def test_foreign_or_missing_command_is_never_run(env, tmp_path, findings):
+    s = _state(findings)
+    assert gitops.target_red("db", {"id": "t-1"}, s, str(env)) is False
+    assert not (tmp_path / "run").exists() or not list((tmp_path / "run").iterdir())
+    assert not (env / "pwned").exists()
