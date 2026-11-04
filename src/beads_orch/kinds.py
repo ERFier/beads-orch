@@ -7,6 +7,7 @@ Plugins add kinds the same way (docs/extending.md).
 from __future__ import annotations
 
 import json
+import re
 import subprocess
 import time
 from collections.abc import Iterable
@@ -144,15 +145,77 @@ def _earlier_stop(db: str, tid: str, cause: str) -> str | None:
     return max(found, key=lambda q: q.get("asked_at") or "")["id"] if found else None
 
 
+_SCOPE_HEAD = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(files|do not):", re.I)
+_OTHER_HEAD = re.compile(r"^[A-Z][A-Za-z -]{0,30}:")
+_PATH_TOKEN = re.compile(r"[\w./-]+\.\w+|[\w./-]*/[\w./-]*")
+
+
+def _scope_sections(description: str) -> tuple[list[str], list[str]]:
+    """The complete `Files:` and `Do not:` sections of a ticket description."""
+    files: list[str] = []
+    do_not: list[str] = []
+    current: list[str] | None = None
+    for line in description.splitlines():
+        head = _SCOPE_HEAD.match(line)
+        if head:
+            current = files if head.group(1).lower() == "files" else do_not
+            current.append(line)
+        elif current is None:
+            continue
+        elif not line.strip() or _OTHER_HEAD.match(line):
+            current = None
+        else:
+            current.append(line)
+    return files, do_not
+
+
+def _scope_paths(files_lines: list[str]) -> set[str]:
+    """Every path-like token of the Files section lines."""
+    found: set[str] = set()
+    for line in files_lines:
+        for tok in _PATH_TOKEN.findall(line.replace("`", " ")):
+            tok = tok.rstrip(",;.")
+            if tok:
+                found.add(tok)
+    return found
+
+
+def _attempts_context(st: dict, ticket: dict) -> str:
+    """Context of an attempts stop: the last two history entries, the latest send-back findings
+    and the ticket's Files/Do-not sections with a note on whether the failing tests lie in them."""
+    parts = ["\n\n".join(str(h)[:600] for h in (st.get("history") or [])[-2:])]
+    files, do_not = _scope_sections(ticket.get("description") or "")
+    findings = st.get("findings")
+    if isinstance(findings, str) and findings:
+        parts.append("Latest send-back findings:\n" + findings[:1800])
+        failing = _gitops.finding_test_ids(findings)
+        if failing and files:
+            paths = _scope_paths(files)
+            outside = [f for f in failing if f.split("::", 1)[0] not in paths]
+            where = "outside" if outside else "inside"
+            parts.append(
+                f"Failing tests lie {where} the ticket's Files: " + ", ".join(outside or failing)
+            )
+    scope = "\n".join(files + do_not)
+    if scope:
+        parts.append("Ticket scope lines:\n" + scope[:800])
+    return "\n\n".join(parts)
+
+
 def triage_stop(db: str, tid: str, role: str, rc: dict, st: dict, cause: str, why: str) -> bool:
     """Send a limit stop to the role's question_triage role; False means needs_human runs."""
     triage = rc.get("question_triage")
     if not rc.get("needs_human_triage") or not triage or _earlier_stop(db, tid, cause):
         return False
+    try:
+        blocked = issue(db, tid)
+    except Exception as e:  # noqa: BLE001 - the stop is never lost: needs_human runs instead
+        log(f"{tid}: triage of the {cause} stop failed ({type(e).__name__}), needs-human")
+        return False
     if cause == "review-rounds":
         context = str(st.get("findings") or "")
     else:
-        context = "\n\n".join(str(h) for h in (st.get("history") or [])[-2:])
+        context = _attempts_context(st, blocked)
     q = {
         "id": None,
         "db": db,
@@ -173,7 +236,6 @@ def triage_stop(db: str, tid: str, role: str, rc: dict, st: dict, cause: str, wh
         "mirror": None,
     }
     try:
-        blocked = issue(db, tid)
         q["id"] = ensure_ticket(
             db,
             f"question:{db}:{tid}:{cause}",
