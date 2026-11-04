@@ -1124,7 +1124,7 @@ def _review_parts(
         GATE_RESULT=gate_result(st_impl),
         RESULT_PATH=str(result_path(path)),
     )
-    ctx = ticket_context_parts(db, impl, {})
+    ctx = ticket_context_parts(db, impl, {}, replanned=bool(st_impl.get("replans")))
     parts.append(ctx[0]._replace(text="\n\n" + ctx[0].text))
     parts.extend(ctx[1:])
     if merge_resolution:
@@ -1925,7 +1925,7 @@ def work_prompt_parts(
 ) -> Any:
     """The parts of a `work` prompt; fitted to the budget of `tool` when one is given."""
     parts = render_parts(rc, db, refs, snap, run_time=run_time, **kw)
-    ctx = ticket_context_parts(db, i, st)
+    ctx = ticket_context_parts(db, i, st, replanned=bool(st.get("replans")))
     parts.append(ctx[0]._replace(text="\n\n" + ctx[0].text))
     parts.extend(ctx[1:])
     earlier = _earlier_attempt(db, i["id"])

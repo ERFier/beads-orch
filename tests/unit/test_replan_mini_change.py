@@ -162,3 +162,39 @@ def test_req521_unreadable_list_writes_nothing(env, monkeypatch):
 def test_req521_replan_key_names(key, replanned, name):
     assert replan_of(key) == replanned
     assert change_name_of(key) == name
+
+
+def test_replanned_scope_lists_closed_sub_tickets(monkeypatch):
+    """The integrating run and its review see the sub-tickets' goals (ADR-0105)."""
+    from beads_orch import agents
+
+    monkeypatch.setattr(
+        C,
+        "roles",
+        {"impl": {"kind": "work"}, "review": {"kind": "review"}},
+        raising=False,
+    )
+    rows = [
+        {
+            "id": "x-7.1",
+            "title": "Narrow it",
+            "status": "closed",
+            "labels": ["role:impl"],
+            "description": "Goal: never removes human-task.\nFiles: a.py",
+        },
+        {"id": "x-7.2", "title": "Open", "status": "open", "labels": ["role:impl"]},
+        {"id": "x-7.1.1", "title": "Deeper", "status": "closed", "labels": ["role:impl"]},
+        {"id": "x-7.r", "title": "Review", "status": "closed", "labels": ["role:review"]},
+    ]
+    monkeypatch.setattr(agents, "all_issues", lambda db: rows)
+    monkeypatch.setattr(agents, "q_all", lambda: [])
+    monkeypatch.setattr(agents, "decisions_text", lambda db, i=None: "")
+    monkeypatch.setattr(agents, "memories_text", lambda db: "")
+    ticket = {"id": "x-7", "title": "Parent", "description": "removes human-task"}
+
+    text = agents.ticket_context("db", ticket, {}, replanned=True)
+    assert "## Replanned scope" in text
+    assert "- x-7.1: Narrow it | Goal: never removes human-task." in text
+    for absent in ("x-7.2", "x-7.1.1", "x-7.r"):
+        assert absent not in text.split("## Replanned scope")[1]
+    assert "## Replanned scope" not in agents.ticket_context("db", ticket, {})
