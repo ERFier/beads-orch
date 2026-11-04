@@ -106,6 +106,10 @@ CODE_SUFFIXES = (
 )
 
 SUMMARY_MAX = 4000
+SUMMARY_NO_TOOL = "no available tool (provider paused)"
+# Skipped reasons that are not final: a later pass retries them once a summary role exists
+# (and, for SUMMARY_NO_TOOL, once a tool of that role is not paused).
+SUMMARY_RETRY_REASONS = ("no summary role configured", SUMMARY_NO_TOOL)
 GIT_TIMEOUT = 60
 WEIGHTS = {
     "labels": 40,
@@ -573,6 +577,18 @@ def stored(s: dict, db: str, tid: str) -> dict | None:
     e = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
     a = e.get("approval") if isinstance(e, dict) else None
     return a if _valid(a) else None
+
+
+def summary_retry_due(sm: dict) -> bool:
+    """True if a stored summary still has to run: pending, or skipped for a reason that a
+    configured summary role or a recovered provider can resolve (ADR-0024 Decision 4)."""
+    if sm.get("status") == "pending":
+        return True
+    return (
+        sm.get("status") == "skipped"
+        and sm.get("reason") in SUMMARY_RETRY_REASONS
+        and "summary" in C.roles
+    )
 
 
 def _from_entry(entry: dict) -> Decision:
