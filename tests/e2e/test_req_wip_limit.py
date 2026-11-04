@@ -88,11 +88,16 @@ def test_req548_burst_after_a_merge_starts_one_new_ticket(workspace, monkeypatch
         )["id"]  # fmt: skip
         markers[tid] = started
 
+    beads_dir = str(ws.root / DB / ".beads")
+
     def ready_reads():
+        # one fixed database: loop.read_ready reads every database in each pass
         if not log.exists():
             return 0
-        calls = [json.loads(x)["argv"] for x in log.read_text(encoding="utf-8").splitlines()]
-        return sum(1 for c in calls if c and c[0] == "ready")
+        rows = [json.loads(x) for x in log.read_text(encoding="utf-8").splitlines()]
+        return sum(
+            1 for r in rows if r["argv"] and r["argv"][0] == "ready" and r["beads_dir"] == beads_dir
+        )
 
     p = _start_orch_bg(ws, "run")
     out = _OutputWatcher(p)
@@ -102,8 +107,8 @@ def test_req548_burst_after_a_merge_starts_one_new_ticket(workspace, monkeypatch
             assert time.monotonic() < deadline, "no new ticket started"
             time.sleep(0.1)
         out.wait_for("new work waits: 1 in review or merge, 1 new running, wip_limit 2")
-        # two more ready reads: a later pass re-evaluated the held candidates
-        # while the first job is still blocked
+        # the read at seen+1 belongs to the next pass, the read at seen+2 happens only after
+        # that pass finished its dispatch selection, with the first job still blocked
         seen = ready_reads()
         deadline = time.monotonic() + 60
         while ready_reads() < seen + 2:
