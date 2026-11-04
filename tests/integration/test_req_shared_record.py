@@ -30,7 +30,8 @@ def _ticket(ws, name="record"):
 
 
 def _record(ws, tid) -> dict:
-    return json.loads(ws.issues(DB)[tid]["metadata"]["orch"])
+    raw = ws.issues(DB)[tid]["metadata"]["orch"]
+    return json.loads(raw) if isinstance(raw, str) else raw
 
 
 def _load(ws):
