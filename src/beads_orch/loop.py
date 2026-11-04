@@ -665,8 +665,13 @@ def _read_candidate(ident: str, db: str | None) -> bool | None:
     for d in dbs:
         try:
             row = issue(d, ident)
-        except subprocess.CalledProcessError:
-            continue  # bd show exits non-zero for an id this repo does not have
+        except subprocess.CalledProcessError as ex:
+            text = f"{ex.stderr or ''} {ex.stdout or ''}".lower()
+            if "not found" in text or "no issue" in text:
+                continue  # this repo does not have the id
+            log(f"candidates: reading {d} failed: {type(ex).__name__}")
+            failed = True
+            continue
         except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as ex:
             log(f"candidates: reading {d} failed: {type(ex).__name__}")
             failed = True

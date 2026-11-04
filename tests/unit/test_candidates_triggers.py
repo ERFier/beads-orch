@@ -224,10 +224,21 @@ def test_req552_a_bd_error_reading_a_marked_id_is_logged_and_writes_no_asked(
     assert "asked" not in s.get("candidates", {}) and unranked.creates == []
 
 
+def test_req552_a_locked_bd_is_logged_and_writes_no_asked(unranked, logs, monkeypatch):
+    def locked(db, i):
+        raise subprocess.CalledProcessError(1, ["bd", "show", i], "", "database is locked")
+
+    monkeypatch.setattr(loop, "issue", locked)
+    s = {"expedited": [_mark("c-1")]}
+    _trigger(s)
+    assert logs == ["candidates: reading sys failed: CalledProcessError"]
+    assert "asked" not in s.get("candidates", {}) and unranked.creates == []
+
+
 def test_req552_a_missing_id_is_asked_and_does_not_block_a_live_candidate(unranked, monkeypatch):
     def show(db, i):
         if i not in unranked.rows:
-            raise subprocess.CalledProcessError(1, ["bd", "show", i])
+            raise subprocess.CalledProcessError(1, ["bd", "show", i], "", f"issue not found: {i}")
         return unranked.rows[i]
 
     monkeypatch.setattr(loop, "issue", show)
@@ -243,7 +254,7 @@ def test_req552_a_pin_without_where_is_found_in_the_second_repo(unranked, monkey
 
     def show(db, i):
         if db == "sys":
-            raise subprocess.CalledProcessError(1, ["bd", "show", i])
+            raise subprocess.CalledProcessError(1, ["bd", "show", i], "", f"issue not found: {i}")
         return unranked.rows[i]
 
     monkeypatch.setattr(loop, "issue", show)
