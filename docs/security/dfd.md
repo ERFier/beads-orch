@@ -876,7 +876,7 @@ flowchart LR
   E2 -->|"F213 orch run / approve"| P7
   P7 -->|"F213 only=(programs, gate-shell)"| P50
   P7 -->|"F214 preflight: msg (fail lines), exit 2"| E2
-  E2 -->|"F215 orch completion bash, zsh or fish"| P57
+  E2 -->|"F215 orch completion bash|zsh|fish"| P57
   P57 -->|"F216 argcomplete loader: no eval of a value; static words ^-{0,2}[A-Za-z0-9][A-Za-z0-9_.-]*$"| E11
   E11 --- P59
   P59 -->|"F217 orch with _ARGCOMPLETE set (Tab); the completer of the argument under the cursor; cwd = shell's cwd"| P58
