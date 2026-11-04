@@ -396,8 +396,10 @@ class ClaudeCode(Strategy):
 
 
 # The codex output literals that classify as quota (ADR-0016 Decision 4, amended by the 2026-11-02
-# decision on beads-orch-5qco). Only a sole non-empty line equal to one of them counts; nothing
-# else in codex output is read. Add a literal only once its exact wording has been observed.
+# decision on beads-orch-5qco). Codex hook-trace lines (`hook: <Event>[ Completed]`) are
+# ignored; every other non-empty line must be the same one literal (one copy or repeats), and
+# nothing else in codex output is read. Add a literal only once its exact wording has been
+# observed.
 CODEX_QUOTA_LITERALS = frozenset(
     {
         "ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to "
