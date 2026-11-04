@@ -145,7 +145,7 @@ def _earlier_stop(db: str, tid: str, cause: str) -> str | None:
     return max(found, key=lambda q: q.get("asked_at") or "")["id"] if found else None
 
 
-_SCOPE_HEAD = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(files|do not):", re.I)
+_SCOPE_HEAD = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(files|do not)(?:\*\*)?:(?:\*\*)?", re.I)
 _OTHER_HEAD = re.compile(r"^[A-Z][A-Za-z -]{0,30}:")
 _PATH_TOKEN = re.compile(r"[\w./-]+\.\w+|[\w./-]*/[\w./-]*")
 

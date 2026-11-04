@@ -367,6 +367,17 @@ def test_triage_context_multiline_files_section_is_inside(qs, monkeypatch):
     assert "Do not: change files under src/" in context
 
 
+def test_triage_context_bold_headings_are_recognised(qs, monkeypatch):
+    context = _triage_context(
+        monkeypatch,
+        "**Files:** tests/unit/test_x.py\n- docs/x.md\n\n**Do not:** change files under src/",
+        _findings("tests/unit/test_x.py::t"),
+    )
+    assert "lie inside the ticket's Files" in context
+    assert "**Files:** tests/unit/test_x.py" in context
+    assert "**Do not:** change files under src/" in context
+
+
 def test_triage_context_single_line_files_is_inside(qs, monkeypatch):
     context = _triage_context(
         monkeypatch, "Files: a.py, tests/unit/test_b.py", _findings("tests/unit/test_b.py::t")
