@@ -310,6 +310,7 @@ def test_req554_expedited_batch_is_planned_before_the_parked_one(workspace, monk
     go(lambda: _entry(ws)["parked"])
     assert logged("parked: batch p yields to expedited batch x") == 1
     assert [x["batch"] for x in _entry(ws)["parked"]] == ["p"]
+    run_p = _entry(ws)["parked"][0]["run"]
     go(lambda: _proposal(ws, "x")[0] is not None)
     assert [x["name"] for x in _entry(ws)["in_flight"]] == ["y"]
 
@@ -328,6 +329,10 @@ def test_req554_expedited_batch_is_planned_before_the_parked_one(workspace, monk
     resumed = logged(f"resumed parked proposal {tid_p}")
     assert (resumed == 0) == ([x["batch"] for x in entry["parked"]] == ["p"])
     assert not [i for i, x in ws.issues(REPO).items() if x["title"].startswith("Plan p")]
+    assert not [r for r in _runs(ws) if r["run"] == run_p and r["step"] == "plan"]
+    if resumed:  # the resumed run waits at plan and names x as the in-flight change
+        assert entry["steps"][entry["index"]] == "plan"
+        assert entry["message"].startswith("waiting for a change slot") and "x" in entry["message"]
     assert [x["title"] for x in ws.issues(REPO).values()].count("Propose p") == 1
 
     # After x merges, p resumes from its parked proposal and is planned.
