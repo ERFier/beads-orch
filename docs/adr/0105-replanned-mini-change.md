@@ -107,11 +107,15 @@ Rejected:
 - **Letting `_change_merge` make the replanned ticket an epic merge unit, without its final run.** That drops step 6 of `replanner.md` (integrate and check the acceptance criteria) and needs a prompt change.
 - **Starting the pipeline after a mini change, as after a bug batch.** That adds release and restart runs the direct path does not have, and the candidate asks only for fewer full gates.
 
-### Decision 4: No new setting, no prompt change
+### Decision 4: No new setting (prompts changed only by the beads-orch-un39 amendment)
 
-The mini change uses the existing per-repo `integration_branches` and `integration_test_command`. No `orch.toml` key, `Feature` registration or hook event is added. `replanner.md` is unchanged, first line included: step 6 already describes the replanned ticket's final run, which now also carries the mini change.
+The mini change uses the existing per-repo `integration_branches` and `integration_test_command`. No `orch.toml` key, `Feature` registration or hook event is added. The first line of `replanner.md` is unchanged, and step 6 already describes the replanned ticket's final run, which now also carries the mini change. The original decision made no prompt change; the amendment below later changes the body of `replanner.md` and `reviewer.md` for the bounded `## Replanned scope` section.
 
 Rejected: **a new opt-in key `replan_integration`.** Repos that set `integration_branches = true` chose integration branches for their multi-ticket work. A second switch for the same rule adds a config path to test, and no user asked for it.
+
+### Amendment (beads-orch-un39): the replanned scope reaches the integrating run and its review
+
+The integrating run's prompt and its review got only the replanned ticket's own description, so a refinement the split chose on purpose (a narrowed scope, a guard) read as a gap and the review sent it back. When the ticket's state has `replans`, `agents.ticket_context_parts(..., replanned=True)` adds a `## Replanned scope` section: id, title and `Goal:` line (at most 300 characters) of at most 8 closed direct work or replan sub-tickets, as data. `reviewer.md` tells the reviewer to judge against it and not reopen the sub-tickets' decisions; `replanner.md` tells the replanner to put each narrowing into the carrying sub-ticket's goal. Rejected: the replanner rewriting the parent's description, because orch must not trust agent edits to the ticket text for scope.
 
 ## Invariants
 
@@ -127,7 +131,7 @@ Rejected: **a new opt-in key `replan_integration`.** Repos that set `integration
   - the plan-record format `replan` with the key `<db>:replan/<ticket>` and the record field `branch_prefix`;
   - the integration branch name `<prefix>/replan-<ticket>`.
 
-  No new `orch.toml` key, CLI command, hook event, result-file field, prompt change or dependency. The change's fragment is `changed` (task 4.2).
+  No new `orch.toml` key, CLI command, hook event, result-file field or dependency. The amendment (beads-orch-un39) changes the bodies of `replanner.md` and `reviewer.md` (first lines unchanged) for the bounded `## Replanned scope` section. The change's fragment is `changed` (task 4.2).
 - **Not breaking.** A repo without `integration_branches` behaves as today. State without `replan` records reads as today.
 - **Migration: none.** No affected workspace needs to act. A ticket replanned before the upgrade whose sub-tickets already started keeps the direct path (Decision 1). A ticket replanned before the upgrade whose sub-tickets have not started gets no record either, because a record opens only at the end of a replan run, so it keeps the direct path too.
 - **R-204: a long-lived mini change conflicts with the base branch.** Sub-tickets that used to merge into `develop` one by one now wait on one branch, and other merges can conflict with it. Mitigation: the existing base sync before each worktree and merge, and the conflict hold with `needs-human` or a resolution ticket (ADR-0038) on the replanned ticket.
