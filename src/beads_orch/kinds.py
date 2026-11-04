@@ -1569,7 +1569,19 @@ def _process_meta(db, i, role, rc, s, kind_name):
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
     epic = _change_epic(db, tid) if kind_name == "plan" else ""
-    snap_ids = _issue_snapshot(db) if kind_name in ("plan", "replan") else set()
+    snap_ids: set[str] | None = set()
+    held: dict[str, set[str]] = {}
+    if kind_name in ("plan", "replan"):
+        try:
+            rows = all_issues(db)
+            snap_ids = {x["id"] for x in rows if isinstance(x.get("id"), str)}
+            held = {
+                x["id"]: {lb for lb in labels(x) if lb in HOLD_LABELS}
+                for x in rows
+                if x.get("id") in (tid, epic)
+            }
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            snap_ids = None
     before = snap_ids or set()
     if not claimed(db, tid):
         return
@@ -1608,7 +1620,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             view = specs.folder_view(ref, snap)  # the planner's own slot, read while leased
     note_run(st, meta)
     if kind_name in ("plan", "replan"):  # after every started attempt, whatever its outcome
-        _drop_inherited_labels(db, tid, kind_name, res or {}, snap_ids, epic)
+        _drop_inherited_labels(db, tid, kind_name, res or {}, snap_ids, epic, held, s)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         return
 
@@ -1780,15 +1792,24 @@ def _issue_ids(db) -> set[str]:
 
 
 def _drop_inherited_labels(
-    db, tid, kind_name, res, before: set[str] | None, epic: str = ""
+    db,
+    tid,
+    kind_name,
+    res,
+    before: set[str] | None,
+    epic: str = "",
+    held: dict[str, set[str]] | None = None,
+    s: dict | None = None,
 ) -> None:
     """Remove the labels `bd create --parent` copied onto the sub-tickets of a plan or replan.
 
     Visits the listed `created` ids and every other ticket below `tid` (or below the change
     `epic`) that did not exist before the run (`before`; None: the pre-run listing failed). A hold
-    label is removed only from a ticket proven new by that listing, never `human-task` (the
-    planner may set it). For a replan, a descendant of `tid` with another role loses role:replan.
-    One log line per removal.
+    label is removed only from a direct child of `tid` or `epic` that the pre-run listing proves
+    new, that orch has no state record for, that is still open and unclaimed, and (child of the
+    epic) whose parent carried that label when the run started (`held`: parent id -> labels). It
+    is never `human-task` (the planner may set it). For a replan, a descendant of `tid` with
+    another role loses role:replan. One log line per removal.
     """
     listed = res.get("created")
     todo = list(specs.clean_ids(listed if isinstance(listed, list) else []))
@@ -1797,14 +1818,31 @@ def _drop_inherited_labels(
     else:
         log(f"{tid}: inherited hold labels not checked, pre-run ticket list unavailable")
     prefixes = tuple(p + "." for p in (tid, epic) if p)
+    known: set[str] = set()
+    if s is not None:
+        known = set(s.get("tickets") or {}) | set(s.get("reviews") or {})
+        known |= {v for v in (s.get("reviews") or {}).values() if isinstance(v, str)}
     for x in dict.fromkeys(todo):
         if x == tid or not x.startswith(prefixes):
             continue
         try:
-            lbls = labels(issue(db, x))
-            drop = []
-            if before is not None and x not in before:
-                drop = sorted(lb for lb in lbls if lb in HOLD_LABELS)
+            i = issue(db, x)
+            lbls = labels(i)
+            drop: list[str] = []
+            parent = x.rsplit(".", 1)[0]
+            if (
+                before is not None
+                and x not in before
+                and parent in (tid, epic)
+                and key(db, x) not in known
+                and i.get("status") == "open"
+                and not i.get("assignee")
+            ):
+                # a running ticket is never held, so its children inherit nothing to keep
+                allowed = (
+                    HOLD_LABELS if parent == tid else HOLD_LABELS & (held or {}).get(parent, set())
+                )
+                drop = sorted(lb for lb in lbls if lb in allowed)
             roles = [lb for lb in lbls if lb.startswith("role:")]
             if (
                 kind_name == "replan"
@@ -1815,7 +1853,10 @@ def _drop_inherited_labels(
                 drop.append("role:replan")
             for lb in drop:
                 label_rm(db, x, lb)
-                log(f"{tid}: removed inherited {lb} from {x}")
+                if lb in labels(issue(db, x)):
+                    log(f"{tid}: could not check labels of {x} (label {lb} stayed)")
+                else:
+                    log(f"{tid}: removed inherited {lb} from {x}")
         except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
             log(f"{tid}: could not check labels of {x} ({type(e).__name__})")
 

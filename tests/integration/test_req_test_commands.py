@@ -99,7 +99,8 @@ def test_plan_siblings_do_not_inherit_hold_labels(workspace, monkeypatch):
         "-p",
         "1",
     )["id"]
-    ws.bd(DB, "label", "add", epic, "human-task")  # only the epic, after the plan exists
+    for lb in ("human-task", "needs-human", "awaiting-review"):  # the epic's, bd copies them
+        ws.bd(DB, "label", "add", epic, lb)
     ws.orch("run", "--once")
     kid = [x for x in ws.issues(DB).values() if x["title"].startswith("Add account")]
     assert kid and plan not in {x["id"] for x in kid}
@@ -367,3 +368,39 @@ def test_inherited_hold_labels_kept_when_pre_run_listing_fails(env, monkeypatch)
     kinds._drop_inherited_labels(DB, plan, "plan", {"created": [existing]}, None, epic)
     assert "needs-human" in ws.issues(DB)[existing]["labels"]
     assert any("inherited hold labels not checked" in line for line in ws.logs)
+
+
+def _held_plan(ws):
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    plan = ws.bd(DB, "create", "Plan", "-t", "task", "-l", "role:plan", "--parent", epic)["id"]
+    return epic, plan
+
+
+def test_pre_existing_listed_ticket_keeps_hold_label_after_successful_snapshot(env):
+    ws = env
+    epic, plan = _held_plan(ws)
+    existing = ws.bd(
+        DB, "create", "Old", "-t", "task", "-l", "role:test,needs-human", "--parent", epic
+    )["id"]
+    before = {epic, plan, existing}
+    held = {epic: {"needs-human"}}
+    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [existing]}, before, epic, held)
+    assert "needs-human" in ws.issues(DB)[existing]["labels"]
+    assert not any("removed inherited" in line for line in ws.logs)
+
+
+def test_new_ticket_orch_holds_itself_keeps_hold_label(env):
+    ws = env
+    epic, plan = _held_plan(ws)
+    before = {epic, plan}
+    held = {epic: {"needs-human"}}
+    mine = ws.bd(
+        DB, "create", "Mine", "-t", "task", "-l", "role:test,needs-human", "--parent", epic
+    )["id"]
+    other = ws.bd(
+        DB, "create", "Other", "-t", "task", "-l", "role:test,awaiting-review", "--parent", epic
+    )["id"]
+    s = {"tickets": {kinds.key(DB, mine): {}}, "reviews": {}}
+    kinds._drop_inherited_labels(DB, plan, "plan", {}, before, epic, held, s)
+    assert "needs-human" in ws.issues(DB)[mine]["labels"]  # orch has a record of it
+    assert "awaiting-review" in ws.issues(DB)[other]["labels"]  # the epic did not carry it

@@ -2746,19 +2746,21 @@ def test_plan_and_replan_sub_tickets_lose_inherited_hold_labels(workspace, monke
     monkeypatch.setenv("FAKE_REPLAN_KID_LABELS", "role:test,needs-human,ready-to-merge")
     ws = workspace()
     repo = "csaf-toolkit"
+    rp = ws.bd(repo, "create", "Big", "-t", "task", "-l", "role:replan,role:test")["id"]
+    ws.orch("run", "--max", "1")
+    subs = [x for i, x in ws.issues(repo).items() if i.startswith(rp + ".")]
+    assert subs and all(x["labels"] == ["role:test"] for x in subs)
     epic = ws.bd(repo, "create", "Change", "-t", "epic")["id"]
     plan = ws.bd(
         repo, "create", "Plan measure", "-t", "task", "-l", "role:plan", "--parent", epic, "-p", "1"
     )["id"]
+    for lb in ("needs-human", "awaiting-review"):  # the epic's labels bd copies to the kids
+        ws.bd(repo, "label", "add", epic, lb)
     ws.orch("run", "--once")
     kids = [x for x in ws.issues(repo).values() if x["title"].startswith("Add account")]
     assert kids and plan not in {x["id"] for x in kids}
     assert not {"needs-human", "awaiting-review"} & set(kids[0]["labels"])
     assert "human-task" in kids[0]["labels"]
-    rp = ws.bd(repo, "create", "Big", "-t", "task", "-l", "role:replan,role:test")["id"]
-    ws.orch("run", "--max", "1")
-    subs = [x for i, x in ws.issues(repo).items() if i.startswith(rp + ".")]
-    assert subs and all(x["labels"] == ["role:test"] for x in subs)
     console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
     for lb in ("needs-human", "awaiting-review", "ready-to-merge"):
         assert f"removed inherited {lb} from " in console
