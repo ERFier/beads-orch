@@ -1,15 +1,18 @@
 """A stale agent hold never keeps a ready ticket from starting (ae84).
 
-The hold lives in process memory, so every pass runs in this process (`loop.run(once=True)`; a
-`run --once` subprocess would forget it). What is real: the pipeline's `command:` step sets the
-hold through `_agent_hold_wait` (an agent run is going), the move to `plan` is a real `skip`
-request applied by the tick, `plan` really waits for a change slot (both slots hold a change
-ticket, one of them needs-human), and the ready ticket is dispatched by the loop.
+The hold lives in process memory, so both passes run in this process (`loop.run(once=True)`; a
+`run --once` subprocess would forget it). What is real: the `command:gate` step sets the hold
+through `_agent_hold_wait`, the ready ticket is dispatched by the loop, `plan` really waits for a
+change slot (both slots hold a change ticket, one needs-human), and `release_agent_hold` is NOT
+disabled.
 
-What the fakes cannot show is the tick that moves the pipeline but never reaches its own
-`release_agent_hold` (the leak); that one call is disabled in the passes after the hold was set.
-The only thing then left to drop the hold is `sweep_agent_holds`, so the test FAILS when that is
-monkeypatched to `lambda s, owned: []` (verified by hand; the failing variant is not committed).
+What is seeded: pass 1 patches `pool.agent_jobs_running` to 1, because one pass offers the
+pipeline tick before ticket jobs and a once-pass drains all jobs, so no real agent run is going
+when the command step ticks. The normal command->plan move releases the hold in `_tick_repo`, so
+the leak (a pipeline that reached plan with no tick releasing its hold) is made by editing the
+entry's step index between the passes. The only thing then dropping the hold is
+`sweep_agent_holds`, so the test FAILS (no log line) when that is monkeypatched to
+`lambda s, owned: []` (verified by hand; the failing variant is not committed).
 """
 
 from __future__ import annotations
@@ -18,7 +21,7 @@ import json
 
 from beads_orch import loop, pipeline, pool
 from beads_orch.config import C
-from tests.e2e.test_pipeline_parallel import REPO, _entry, _git, _request, _setup
+from tests.e2e.test_pipeline_parallel import REPO, _entry, _git, _setup
 from tests.e2e.test_pipeline_propose import _edit
 
 STEPS = ["command:gate", "propose", "plan"]
@@ -91,28 +94,22 @@ def test_dispatch_stale_hold_of_a_plan_step_does_not_stop_a_ready_ticket(
     # pass 1: the command step must wait for a running agent run, so it sets the hold
     with monkeypatch.context() as m:
         m.setattr(pool, "agent_jobs_running", lambda: 1)
-        m.setattr(pipeline, "release_agent_hold", lambda *a, **k: None)
         loop.run(once=True)
     assert (REPO, pipeline.CHANGE) in pipeline._agent_hold
     assert _entry(ws)["state"] == "waiting"
     assert ws.issues(REPO)[tid]["status"] == "open"
-
-    # pass 2: skip the command step; propose finds its change on develop
-    _request(ws, 1, "skip", step="command:gate")
-    capsys.readouterr()
-    with monkeypatch.context() as m:
-        m.setattr(pipeline, "release_agent_hold", lambda *a, **k: None)
-        loop.run(once=True)
-    assert _entry(ws)["index"] == 2  # at plan
-    assert (REPO, pipeline.CHANGE) in pipeline._agent_hold
-    assert ws.issues(REPO)[tid]["status"] == "open"
     assert json.loads(refusal.read_text())["ticket"] == tid
 
-    # pass 3: plan waits for a slot; the sweep drops the hold and the ready ticket starts
+    # the pipeline reaches plan without a tick of its own releasing the hold (the leak)
+    def to_plan(s):
+        e = s["pipeline"][REPO]
+        e["index"], e["state"], e["message"] = 2, "running", ""
+
+    _edit(ws, to_plan)
+
+    # pass 2: the sweep drops the hold before the pipeline tick; the ready ticket starts
     capsys.readouterr()
-    with monkeypatch.context() as m:
-        m.setattr(pipeline, "release_agent_hold", lambda *a, **k: None)
-        loop.run(once=True)
+    loop.run(once=True)
     out = capsys.readouterr().out
     assert "dispatch: dropped a stale agent block: hold of csaf-toolkit" in out
     assert ws.issues(REPO)[tid]["status"] != "open"  # it was started
