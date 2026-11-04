@@ -136,6 +136,30 @@ def test_over_budget_notes_epic_and_files_candidate(budget, case):
     assert line_logs(e, "filed new-1 (test budget of change abid exceeded)")
 
 
+@pytest.mark.parametrize(
+    ("epic_prio", "ticket_prios", "expedited", "expected"),
+    [
+        (2, {"epic.1": 1, "epic.2": 3}, False, 1),  # a recorded ticket is higher than the epic
+        (3, {"epic.1": 4}, False, 3),  # the epic is higher than its recorded tickets
+        (3, {"epic.1": 4}, True, 0),  # an expedite mark on the change (name abid)
+    ],
+)
+def test_test_debt_takes_the_priority_of_its_change(
+    budget, monkeypatch, epic_prio, ticket_prios, expedited, expected
+):
+    e = budget
+    prios = {"epic": epic_prio, **ticket_prios}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "priority": prios[tid]})
+    e.rec["epic"] = "epic"
+    e.rec["tickets"] = {t: [] for t in ticket_prios}
+    if expedited:
+        e.s["expedited"] = [{"db": "db", "kind": "change", "id": "abid", "since": "t"}]
+    scenario(e, "gate")
+    assert merge(e) == (True, "", "")
+    (create,) = [c for c in e.calls if c[0] == "create"]
+    assert create[1][3] == expected
+
+
 def test_test_debt_text_asks_for_no_gate_runs(budget):
     e = budget
     scenario(e, "gate")
