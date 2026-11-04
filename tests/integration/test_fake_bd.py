@@ -813,6 +813,8 @@ def _run_sequence(bd_cmd: list, beads_dir: Path) -> list[tuple[int, Any]]:
         ["update", f"{p}-001", "--claim"],
         ["update", f"{p}-001"],  # no --status: status stays unchanged
         ["show", f"{p}-001"],
+        ["show", f"{p}-003", f"{p}-001"],  # batched: one row per id, in argument order
+        ["show", f"{p}-001", f"{p}-999"],  # batched with an unknown id: exit 1
         ["reopen", f"{p}-002"],  # closed above
         ["reopen", f"{p}-999"],  # missing id
         ["close", f"{p}-002"],

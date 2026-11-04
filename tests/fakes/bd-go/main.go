@@ -609,30 +609,40 @@ func main() {
 		out(issue)
 
 	case "show":
-		if len(args) < 2 {
+		ids := []string{}
+		for _, x := range args[1:] {
+			if !strings.HasPrefix(x, "--") {
+				ids = append(ids, x)
+			}
+		}
+		if len(ids) == 0 {
 			fmt.Fprintln(os.Stderr, "show: id required")
 			exit(1)
 		}
-		issue, ok := db.I.get(args[1])
-		if !ok {
-			exit(1)
-		}
-		dependents := []Dependency{}
-		for _, other := range db.I.values() {
-			if other.ID == issue.ID {
-				continue
+		shown := []any{}
+		for _, id := range ids {
+			issue, ok := db.I.get(id)
+			if !ok {
+				exit(1)
 			}
-			for _, dep := range dependencies(db, other) {
-				if dep.ID == issue.ID {
-					dependents = append(dependents, dependency(db, other.ID, dep.DependencyType))
+			dependents := []Dependency{}
+			for _, other := range db.I.values() {
+				if other.ID == issue.ID {
+					continue
+				}
+				for _, dep := range dependencies(db, other) {
+					if dep.ID == issue.ID {
+						dependents = append(dependents, dependency(db, other.ID, dep.DependencyType))
+					}
 				}
 			}
+			shown = append(shown, struct {
+				*Issue
+				Dependencies []Dependency `json:"dependencies"`
+				Dependents   []Dependency `json:"dependents"`
+			}{issue, dependencies(db, issue), dependents})
 		}
-		out([]any{struct {
-			*Issue
-			Dependencies []Dependency `json:"dependencies"`
-			Dependents   []Dependency `json:"dependents"`
-		}{issue, dependencies(db, issue), dependents}})
+		out(shown)
 
 	case "comments":
 		if len(args) < 2 || args[1] != "add" {

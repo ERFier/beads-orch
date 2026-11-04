@@ -429,11 +429,21 @@ def test_req132_d_the_comment_is_one_argument_that_never_starts_with_a_dash(
     assert _comments(c.ws, c.tid) == [call[3]]
 
 
+def _room_for_new_work(ws):
+    """Two tickets wait in review or merge here; wip_limit 3 leaves room for the next one."""
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace("[general]\n", "[general]\nwip_limit = 3\n", 1),
+        encoding="utf-8",
+    )
+
+
 def test_req132_d_a_failing_comment_is_logged_and_the_loop_goes_on(
     workspace, tmp_path, monkeypatch
 ):
     monkeypatch.setenv("FAKE_BD_FAIL", "comments")
     c = Case(workspace, tmp_path)
+    _room_for_new_work(c.ws)
     other = _ticket(c.ws, "Update changelog")
     out = c.passes(6)
     assert f"{c.tid}: could not add the summary comment: CalledProcessError" in out
@@ -746,6 +756,7 @@ def test_req133_d_a_raising_run_is_a_failed_summary_and_the_next_ticket_is_dispa
     workspace, tmp_path
 ):
     c = Case(workspace, tmp_path, plugin=RAISE_PLUGIN.format(exc="RuntimeError"))
+    _room_for_new_work(c.ws)
     nxt = c.ws.bd(
         REPO, "create", "Update changelog", "-t", "task", "-l", "role:impl-simple",
         "-d", "TEST: true", "-p", "4",
