@@ -3973,7 +3973,9 @@ def build_parser():
         metavar="ID",
         help="show the next-run prompt of this ticket",
     )
-    y.add_argument(
+    _arg(
+        y,
+        "none",
         "--tool",
         metavar="T",
         help="fit to the budget of this tool of the role (default: the ticket's last tool, "
