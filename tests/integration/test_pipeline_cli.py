@@ -163,7 +163,7 @@ def test_json_has_the_documented_keys(workspace):
         "db", "configured", "run", "change", "name", "started", "state", "paused", "index",
         "steps", "ticket", "hold", "batch", "proposal", "plan", "version", "tag",
         "next_batch", "last_tick", "queue", "requests",
-        "early", "max_changes", "in_flight",
+        "early", "max_changes", "in_flight", "parked",
     }  # fmt: skip
     assert repo["db"] == REPO and repo["configured"] is True and repo["ticket"] == "p"
     assert [x["status"] for x in repo["steps"]] == ["done", "done", "done", "waiting", None]
@@ -448,3 +448,33 @@ def test_req278_resume_accepted_for_an_unconfirmed_close(workspace):
     code, _, err = _run(ws, "pipeline", "resume")
     assert code == 1 and "neither paused nor held" in err
     assert _requests(ws) == {}
+
+
+@pytest.mark.req("REQ-555")
+def test_req555_orch_pipeline_shows_parked_proposals(workspace):
+    ws = _setup(workspace)
+    parked = {
+        "run": "123456789abc",
+        "batch": "p",
+        "proposal": {"ticket": "t-7", "change": "p", "folder": "x", "candidates": ["c1"]},
+        "change_ticket": "c-2",
+        "at": "2026-11-04T10:00:00Z",
+    }
+    _put(ws, pipeline=_entry(state="done", parked=[parked]))
+    before = _file(ws).read_bytes()
+    code, out, _ = _run(ws, "pipeline")
+    assert code == 0
+    assert "parked: p (t-7)" in out.splitlines()
+    code, out, _ = _run(ws, "pipeline", "--json")
+    assert code == 0
+    (repo,) = json.loads(out)["repos"]
+    assert repo["parked"] == [
+        {
+            "batch": "p",
+            "proposal": "t-7",
+            "change_ticket": "c-2",
+            "run": "123456789abc",
+            "at": "2026-11-04T10:00:00Z",
+        }
+    ]
+    assert _file(ws).read_bytes() == before

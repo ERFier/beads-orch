@@ -578,3 +578,86 @@ def test_req554_started_by_a_human_does_not_yield(env, monkeypatch):
     out = pipeline._plan(c)  # a human-started run never waits for a slot, so it never yields
     assert out.state == "done" and env.plans == [FOLDER]
     assert c.entry["parked"] == []
+
+
+# ---------------------------------------------------------------- REQ-555: resume parked
+
+
+def _parked(name="p", ids=("p-1",), change_ticket="c-5"):
+    return {
+        "run": "c" * 12,
+        "batch": name,
+        "proposal": {
+            "ticket": "t-0",
+            "change": name,
+            "folder": "openspec/changes/p",
+            "candidates": list(ids),
+            "change_ticket": change_ticket,
+        },
+        "change_ticket": change_ticket,
+        "at": "t",
+    }
+
+
+def _propose_ctx(monkeypatch, *, parked, ranking=None):
+    c = _park_ctx(monkeypatch, ranking=ranking or _ranking(), marks=[])
+    c.step = "propose"
+    c.entry.update(proposal=None, batch=None, change_ticket=None, parked=parked)
+    return c
+
+
+@pytest.mark.req("REQ-555")
+def test_req555_parked_proposal_resumed(env, monkeypatch):
+    c = _propose_ctx(monkeypatch, parked=[_parked()])
+    created = []
+    monkeypatch.setattr(pipeline, "_create_proposal", lambda *a, **k: created.append(a))
+    out = pipeline._propose(c)
+    e = c.entry
+    assert (out.state, out.message) == ("done", "resumed parked proposal t-0")
+    assert (e["batch"], e["proposal"]["ticket"], e["change_ticket"]) == ("p", "t-0", "c-5")
+    assert e["proposal"]["folder"] == "openspec/changes/p"
+    assert e["parked"] == [] and created == []
+
+
+@pytest.mark.req("REQ-555")
+def test_req555_early_run_for_a_parked_proposal(early_env, monkeypatch):
+    early_env.batch = (None, ["no batch left in the ranking"])
+    C.pipelines["sys"].update(max_changes=2, propose_early=False)
+    e = done_entry()
+    e["parked"] = [_parked()]
+    s = {"specs": LIVE, "candidates": _ranking(), "expedited": []}
+    pipeline._early_start(s, "sys", e, NOW)
+    assert (e["state"], e["early"], e["index"]) == ("running", True, 1)
+    # the early run resumes the parked proposal at propose and plans it
+    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(pipeline.candidates, "all_dbs", lambda: ["sys"])
+    created = []
+    monkeypatch.setattr(pipeline, "_create_proposal", lambda *a, **k: created.append(a))
+    c = pipeline.StepContext("sys", "propose", "", 1, e, {}, {}, s, None)  # type: ignore[arg-type]
+    c.now = NOW
+    out = pipeline._propose(c)
+    assert (out.state, out.message) == ("done", "resumed parked proposal t-0")
+    assert e["parked"] == [] and created == []
+    assert (e["batch"], e["proposal"]["ticket"], e["change_ticket"]) == ("p", "t-0", "c-5")
+    c = pipeline.StepContext("sys", "plan", "", 3, e, {}, {}, s, None)  # type: ignore[arg-type]
+    c.now = NOW
+    out = pipeline._plan(c)
+    assert out.state == "done" and early_env.plans == ["openspec/changes/p"]
+
+
+@pytest.mark.req("REQ-555")
+@pytest.mark.parametrize(
+    ("issues", "reason"),
+    [
+        ({"c-5": {"id": "c-5", "status": "closed"}}, "change ticket closed"),
+        ({"p-1": {"id": "p-1", "status": "closed"}}, "all candidates closed"),
+        ({}, "all candidates closed"),
+    ],
+)
+def test_req555_abandoned_parked_proposal_is_dropped(env, monkeypatch, issues, reason):
+    env.issues.update(issues)
+    c = _propose_ctx(monkeypatch, parked=[_parked(ids=() if not issues else ("p-1",))])
+    out = pipeline._propose(c)
+    assert c.entry["parked"] == [] and c.entry["proposal"] is None
+    assert out.state != "done"
+    assert f"pipeline sys: parked proposal t-0 dropped: {reason}" in env.logs

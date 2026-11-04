@@ -581,13 +581,20 @@ def next_batch(s: dict, db: str, *, live: bool) -> tuple[str | None, list[str]]:
         return e["batch"], []
     if C.candidates["autonomy"] != 3:
         return None, []
+    return _ranking_choice(s, db, e, live=live)[:2]
+
+
+def _ranking_choice(
+    s: dict, db: str, e: dict, *, live: bool
+) -> tuple[str | None, list[str], int | None]:
+    """The first eligible ranking batch, its mark rank (None when not expedited), skip lines."""
     # open_ticket clears a stale reference; selection itself must not change state.
     ranking_ticket = candidates.open_ticket(copy.deepcopy(s))
     if ranking_ticket is not None:
-        return None, [f"waiting for ranking ticket {ranking_ticket[1]}"]
+        return None, [f"waiting for ranking ticket {ranking_ticket[1]}"], None
     ranking = candidates.entry(s)
     if not ranking["ticket"]:
-        return None, ["no candidate ranking yet"]
+        return None, ["no candidate ranking yet"], None
 
     lines: list[str] = []
     for row in candidates.rows(ranking, s.get("expedited", [])):
@@ -596,14 +603,53 @@ def next_batch(s: dict, db: str, *, live: bool) -> tuple[str | None, list[str]]:
         batch = row.item
         why = _batch_skip(db, batch, ranking["where"], e["proposed"], live=live)
         if why is None:
-            return batch["name"], lines
+            rank = _mark_rank(s, db, batch["candidates"]) if row.expedited else None
+            return batch["name"], lines, rank
         line = f"pipeline {db}: batch {batch['name']} skipped: {why}"
         lines.append(line)
         key = (db, e["run"], batch["name"])
         if key not in _batch_skips:
             _batch_skips.add(key)
             log(line)
-    return None, [*lines, "no batch left in the ranking"]
+    return None, [*lines, "no batch left in the ranking"], None
+
+
+def next_choice(s: dict, db: str, *, live: bool) -> tuple[str | None, dict | None, list[str]]:
+    """The next batch name, or the parked entry to resume, without writing state.
+
+    Order (REQ-555): an expedited batch or parked proposal in mark order, the oldest parked
+    proposal, the rest of the ranking.
+    """
+    e = entry(s, db)
+    if e["batch"]:
+        return e["batch"], None, []
+    if C.candidates["autonomy"] != 3:
+        return None, None, []
+    parked = e["parked"]
+    name, lines, rank = _ranking_choice(s, db, e, live=live)
+    best: tuple[int, dict] | None = None
+    for x in parked:
+        r = _mark_rank(s, db, x["proposal"]["candidates"])
+        if r is not None and (best is None or r < best[0]):
+            best = (r, x)
+    if best is not None and (name is None or rank is None or best[0] <= rank):
+        return None, best[1], lines
+    if name is not None and rank is not None:
+        return name, None, lines
+    if parked:
+        return None, parked[0], lines
+    return name, None, lines
+
+
+def parked_drop_reason(db: str, x: dict) -> str | None:
+    """Why a parked proposal can never be resumed, else None (reads tickets only)."""
+    ct = x.get("change_ticket")
+    if ct and (i := issue(db, ct)) and i.get("status") == "closed":
+        return "change ticket closed"
+    ids = x["proposal"]["candidates"]
+    if not any((i := issue(db, tid)) and i.get("status") != "closed" for tid in ids):
+        return "all candidates closed"
+    return None
 
 
 def _batch_skip(db: str, batch: dict, where: dict, proposed: list, *, live: bool) -> str | None:
@@ -1467,7 +1513,9 @@ def _early_start(s, db: str, e: dict, now: datetime) -> None:
     # The finished run's batch stays on the done entry; only a fresh ranking counts.
     fresh = copy.deepcopy(s)
     fresh["pipeline"] = {**(fresh.get("pipeline") or {}), db: {**entry(s, db), "batch": None}}
-    if next_batch(fresh, db, live=False)[0] is None:
+    if next_batch(fresh, db, live=False)[0] is None and not any(
+        parked_drop_reason(db, x) is None for x in e["parked"]
+    ):
         return
     _begin(e, db, None, steps.index("propose"), now, early=True)
     _put(s, db, e)  # the first step of this tick must not see the finished run's batch
@@ -3045,10 +3093,44 @@ def _note_proposed(ctx: StepContext) -> None:
         log(line)
 
 
+def _resume_parked(ctx: StepContext) -> Outcome | None:
+    """Drop dead parked proposals, then resume the one `next_choice` names (REQ-555)."""
+    e, db = ctx.entry, ctx.db
+    if e["batch"] or not e.get("parked"):
+        return None
+    try:
+        kept = []
+        for x in e["parked"]:
+            why = parked_drop_reason(db, x)
+            if why is None:
+                kept.append(x)
+            else:
+                log(f"pipeline {db}: parked proposal {x['proposal']['ticket']} dropped: {why}")
+        e["parked"] = kept
+        if not kept:
+            return None
+        fresh = {**ctx.s, "pipeline": {**(ctx.s.get("pipeline") or {}), db: e}}
+        x = next_choice(fresh, db, live=True)[1]
+    except (OSError, subprocess.SubprocessError, ValueError) as ex:
+        return Outcome("wait", f"waiting for batch eligibility check ({type(ex).__name__})")
+    if x is None:
+        return None
+    tid = x["proposal"]["ticket"]
+    e["batch"] = x["batch"]
+    e["proposal"] = copy.deepcopy(x["proposal"])
+    e["change_ticket"] = x["change_ticket"]
+    e["parked"] = [y for y in e["parked"] if y["proposal"]["ticket"] != tid]
+    log(f"pipeline {db}: resumed parked proposal {tid} (batch {x['batch']})")
+    return Outcome("done", f"resumed parked proposal {tid}")
+
+
 def _propose(ctx: StepContext) -> Outcome:
     """`propose`: the proposal ticket for the next batch, waited on until merged (Decision 8)."""
     e = ctx.entry
     if e["proposal"] is None:
+        resumed = _resume_parked(ctx)
+        if resumed is not None:
+            return resumed
         batch, out = _chosen_batch(ctx)
         if out is not None:
             return out
