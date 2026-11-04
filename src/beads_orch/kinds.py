@@ -2151,6 +2151,12 @@ def _summary_fail(sm: dict, reason: str) -> None:
     sm.update(status="failed", reason=reason, text=None)
 
 
+def summary_tool_free(s: dict, db: str, tid: str) -> bool:
+    """True if the summary role has a tool that is not paused now; False without the role."""
+    rc = C.roles.get("summary")
+    return rc is not None and pick_tool(s, db, tid, rc) is not None
+
+
 def summarize(db: str, tid: str, s: dict) -> None:
     """Run the `summary` role once for the unit waiting on `tid` and record the outcome.
 
@@ -2163,7 +2169,7 @@ def summarize(db: str, tid: str, s: dict) -> None:
         rc = C.roles["summary"]
         tool = pick_tool(s, db, tid, rc)
         if tool is None:
-            sm.update(status="skipped", reason="no available tool (provider paused)", at=now())
+            sm.update(status="skipped", reason=approval.SUMMARY_NO_TOOL, at=now())
         else:
             _run_summary(db, tid, s, rc, tool, sm)
     except InstallChanged:

@@ -99,12 +99,19 @@ def test_req543_fixed_fields_exceeding_the_cap_shrink_links_then_bugs():
 @pytest.mark.parametrize("cap", [SUMMARY_MIN, SUMMARY_MAX])
 @pytest.mark.parametrize(
     "kw",
-    [{"title": "\u00e4" * 120}, {"id": "i" * 200, "batch": "b" * 200}, {"title": "\u00e4" * 200}],
+    [
+        {"title": "\u00e4" * 120},
+        {"id": "i" * 200, "batch": "b" * 200},
+        {"title": "\u00e4" * 200},
+        {"db": "d" * 25, "id": "i" * 18},  # the bare id marker no longer fits at the floor
+        {"id": "i" * 200, "title": "ä" * 120},  # a long id leaves no room for title or goal
+    ],
 )
 def test_req543_summary_never_exceeds_its_cap(kw, cap):
     d = detail(description="word " * 100, **kw)
     sm = summary(d, ["b-1"], cap, ".orch-rank/c0.json", now=NOW)
     assert size(sm) <= cap
+    assert sm["id"]  # the id is never blanked, only cut
     if cap == SUMMARY_MAX:  # at the floor the bare skeleton may leave no room for a goal
         assert sm["goal"].endswith(candidates.CUT_NOTE)
 
@@ -238,3 +245,48 @@ def test_req544_detail_file_is_escaped_data(world, tmp_path):
     got = json.loads(raw)["description"]
     assert got.startswith("```") and "## Ranking input" in got
     assert [p.name for p in (tmp_path / ".orch-rank").iterdir()] == ["c0.json"]
+
+
+def test_req543_summary_at_floor_keeps_the_id(world):
+    world.rows = [row(i) for i in range(100)]
+    world.details = {f"x-{i}": {"title": "t" * 80, "description": "d " * 600} for i in range(100)}
+    inp = build_final_input({}, NOW, frozenset(), {})
+    trim_final(inp, 21_000, 0)
+    cands = inp.doc["candidates"]
+    assert cands and all(c["id"] for c in cands)
+    assert all(size(c) <= SUMMARY_MIN for c in cands)
+
+
+@pytest.mark.parametrize("limit", [21_000, 12_000])
+def test_req543_omitted_rows_keep_a_byte_share_and_top_candidates(world, limit, monkeypatch):
+    world.rows = [row(i) for i in range(400)]
+    world.details = {f"x-{i}": {"title": "t" * 80, "description": "d " * 600} for i in range(100)}
+    inp = build_final_input({}, NOW, frozenset(), {})
+    assert len(inp.doc["omitted"]) == 300
+    ranked = [d["id"] for d in inp.details]
+    trim_final(inp, limit, 0)
+    kept = [c["id"] for c in inp.doc["candidates"]]
+    assert kept and len(kept) < 100
+    assert kept == ranked[: len(kept)]  # the top candidates stay; the lowest-ranked go
+    assert len(candidates._json(inp.doc["omitted"]).encode()) <= limit // candidates.OMITTED_SHARE
+
+
+def test_req543_summary_at_floor_keeps_age_zero():
+    base = {"id": "x-1", "db": "d", "title": "t" * 80, "priority": 2, "type": "task"}
+    created = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
+    today = summary(
+        {**base, "created": created, "description": "d " * 600},
+        [],
+        SUMMARY_MIN,
+        ".orch-rank/c99.json",
+        now=NOW,
+    )
+    assert today["age_d"] == 0
+    assert today["id"]
+    assert size(today) <= SUMMARY_MIN
+    undated = summary(
+        {**base, "description": "d " * 600}, [], SUMMARY_MIN, ".orch-rank/c99.json", now=NOW
+    )
+    assert undated.get("age_d") is None
+    assert undated["id"]
+    assert size(undated) <= SUMMARY_MIN

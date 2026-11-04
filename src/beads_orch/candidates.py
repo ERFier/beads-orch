@@ -78,6 +78,7 @@ RANK_STEP_MAX = 51_200
 RANK_INPUT_MIN = 4_096  # room a step prompt must leave for its input
 SUMMARY_MIN = 200
 SUMMARY_MAX = 600
+OMITTED_SHARE = 4  # omitted rows keep at most 1/4 of the limit while summaries are dropped
 DETAIL_TEXT_MAX = 8_000
 SUMMARY_TITLE_MAX = 120
 SUMMARY_LINKS_MAX = 10
@@ -1660,6 +1661,38 @@ def _size(obj: dict) -> int:
     return len(_json(obj))
 
 
+def _cut_value(out: dict, key: str, value: str, cap: int, *, keep_one: bool) -> str:
+    """The longest cut of value that keeps out within cap (REQ-543), measured in bytes.
+
+    value[:k] + CUT_NOTE is preferred. With keep_one (ids and db names) the fallback is a bare
+    prefix of at least one character, so the name never goes blank; otherwise it is "".
+    """
+
+    def fits(text: str) -> bool:
+        out[key] = text
+        return _size(out) <= cap
+
+    lo, hi = 0, len(value)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fits(value[:mid] + CUT_NOTE):
+            lo = mid
+        else:
+            hi = mid - 1
+    if fits(value[:lo] + CUT_NOTE):  # lo == 0 is never tested by the search
+        return value[:lo] + CUT_NOTE
+    if not keep_one:
+        return ""
+    lo, hi = 1, len(value)  # one character is kept even when nothing else fits
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fits(value[:mid]):
+            lo = mid
+        else:
+            hi = mid - 1
+    return value[:lo]
+
+
 def summary(
     detail: dict, folds: list[str], cap: int, detail_name: str, *, now: datetime | None = None
 ) -> dict:
@@ -1694,23 +1727,17 @@ def summary(
     out["goal"] = CUT_NOTE if text else ""  # room for the goal's marker
     while _size(out) > cap and (links or bugs):
         (links or bugs).pop()
-    for key in ("title", "batch", "id"):  # still too big: byte-measured cuts (non-ASCII, long ids)
-        value = out[key]
+    if _size(out) > cap:  # the id must survive: drop empty optional fields first
+        for key in ("age_d", "batch", "links", "bugs"):
+            if key in out and out[key] in (None, []):
+                del out[key]
+    for key in ("title", "batch", "db", "id"):  # still too big: byte-measured cuts
+        value = out.get(key)
         if key == "id":
             out["goal"] = ""  # the id outranks the goal's marker
         if _size(out) <= cap or not isinstance(value, str):
             continue
-        lo, hi = 0, len(value)
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            out[key] = value[:mid] + CUT_NOTE
-            if _size(out) <= cap:
-                lo = mid
-            else:
-                hi = mid - 1
-        out[key] = value[:lo] + CUT_NOTE
-        if _size(out) > cap:  # not even the bare marker fits
-            out[key] = ""
+        out[key] = _cut_value(out, key, value, cap, keep_one=key in ("db", "id"))
 
     def goal(k: int) -> str:
         return text if k >= len(text) else text[:k] + CUT_NOTE
@@ -1819,11 +1846,20 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
         closed.pop()
     while changes and render(keep, SUMMARY_MIN) > limit:
         changes.pop(0)
+    share = limit // OMITTED_SHARE  # omitted rows may not push top candidates out
+
+    def over_share() -> bool:
+        return len(_json(omitted).encode()) > share
+
+    while omitted and over_share() and render(keep, SUMMARY_MIN) > limit:
+        omitted.pop()
     while keep and render(keep, SUMMARY_MIN) > limit:
         keep -= 1
         last = details.pop()
         if len(omitted) < OMITTED_MAX:
             omitted.append(_omit(last["db"], last))
+        while omitted and over_share():  # the share holds after every row moved, not only before
+            omitted.pop()
     cap = SUMMARY_MIN
     if keep:
         room = limit - render(0, SUMMARY_MIN)
