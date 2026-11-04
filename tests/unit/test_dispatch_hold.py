@@ -1,0 +1,195 @@
+"""The WIP hold counts running new work and spends free places per pass (REQ-109, REQ-548)."""
+
+from __future__ import annotations
+
+import copy
+
+import pytest
+
+from beads_orch import flow, loop
+from beads_orch.config import C
+from beads_orch.state import is_new
+from beads_orch.state import runs as state_runs
+
+DB = "db"
+HOLD_LINE = "new work waits: {} in review or merge, {} new running, wip_limit {}"
+
+
+class World:
+    def __init__(self) -> None:
+        self.labels: dict[str, set[str]] = {}
+        self.state_runs: dict = {}
+        self.logs: list[str] = []
+        self.kinds: dict[str, str] = {}
+
+    def add(self, tid: str, *labels: str, kind: str = "work") -> None:
+        self.labels[tid] = set(labels)
+        self.kinds[tid] = kind
+
+    def order(self, ready: list[str], s=None, started=frozenset()):
+        rows = {DB: [{"id": t} for t in ready]}
+        return [
+            c.issue["id"]
+            for _, c in loop.dispatch_order(
+                frozenset(), None, s, rows, open_by_db={}, started=started
+            )
+        ]
+
+
+@pytest.fixture
+def world(monkeypatch):
+    w = World()
+    monkeypatch.setattr(C, "general", {"wip_limit": 2}, raising=False)
+    monkeypatch.setattr(loop, "_WIP", None)
+    monkeypatch.setattr(loop, "all_dbs", lambda: [DB])
+    monkeypatch.setattr(loop, "open_issues", lambda db: [{"id": t} for t in w.labels])
+    monkeypatch.setattr(loop, "has_label", lambda db, x, lb: lb in w.labels.get(x["id"], set()))
+    monkeypatch.setattr(loop, "log", w.logs.append)
+    monkeypatch.setattr(loop, "load_state", lambda: {"runs": copy.deepcopy(w.state_runs)})
+
+    def dispatchable(db, rows, *a, **k):
+        return [
+            flow.Candidate(db, {"id": r["id"]}, "r", w.kinds[r["id"]], n, None)
+            for n, r in enumerate(rows)
+        ]
+
+    monkeypatch.setattr(loop, "dispatchable", dispatchable)
+    monkeypatch.setattr(loop, "is_epic", lambda i: False)
+    return w
+
+
+def _reviews(w: World, n: int, label: str = "awaiting-review") -> None:
+    for k in range(n):
+        w.add(f"r{k}", label, kind="none")
+
+
+def test_req109_new_work_waits_for_reviews(world):
+    _reviews(world, 3)
+    world.add("n1")
+    assert world.order(["n1"]) == []
+    assert world.logs == [HOLD_LINE.format(3, 0, 2)]
+
+
+def test_req109_limit_reached_by_waiting_tickets(world):
+    _reviews(world, 2)
+    world.add("n1")
+    world.add("n2")
+    assert world.order(["n1"]) == []
+    assert world.order(["n1", "n2"]) == []
+
+
+def test_req109_burst_after_a_merge_starts_one_per_pass(world):
+    _reviews(world, 1, "ready-to-merge")
+    for t in ("n1", "n2", "n3"):
+        world.add(t)
+    started: set[str] = set()
+    picked = []
+    while True:  # the scheduler asks once per start
+        got = world.order(["n1", "n2", "n3"], started=frozenset(started))
+        if not got:
+            break
+        picked.append(got[0])
+        started.add(flow.key(DB, got[0]))
+        assert len(picked) < 5
+    assert len(picked) == 1
+    # the next pass: the started ticket runs with new set, so nothing else starts
+    world.state_runs = {"j1": {"kind": "ticket", "db": DB, "tid": picked[0], "new": True}}
+    assert world.order(["n2", "n3"]) == []
+
+
+def test_req109_rework_still_runs_while_held(world):
+    _reviews(world, 3)
+    world.add("n1")
+    world.add("w1")
+    s = {"tickets": {f"{DB}:w1": {"attempts": 1}}}
+    assert world.order(["n1", "w1"], s=s) == ["w1"]
+
+
+def test_req109_limit_off_starts_new_work(world):
+    C.general["wip_limit"] = 0
+    _reviews(world, 5)
+    world.add("n1")
+    assert world.order(["n1"]) == ["n1"]
+    world.add("n2")
+    assert world.order(["n1", "n2"]) == ["n1", "n2"]
+
+
+def test_req109_hold_is_logged_once_per_change_of_the_counted_set(world):
+    _reviews(world, 2)
+    world.add("n1")
+    world.order(["n1"])
+    world.order(["n1"])
+    assert world.logs == [HOLD_LINE.format(2, 0, 2)]
+    world.state_runs = {"j1": {"kind": "ticket", "db": DB, "tid": "x", "new": True}}
+    world.order(["n1"])
+    assert world.logs[-1] == HOLD_LINE.format(2, 1, 2)
+    assert len(world.logs) == 2
+
+
+def test_req548_expedited_new_work_counts(world):
+    _reviews(world, 1)
+    world.add("e1")
+    world.add("n1")
+    world.state_runs = {"j1": {"kind": "ticket", "db": DB, "tid": "e1", "new": True}}
+    assert world.order(["n1"]) == []
+    # an expedited ready stage-4 ticket still starts
+    s = {"expedited": [{"db": DB, "kind": "ticket", "id": "e2", "since": "now"}]}
+    world.add("e2")
+    assert world.order(["n1", "e2"], s=s) == ["e2"]
+
+
+def test_req548_counted_once_as_waiting(world):
+    _reviews(world, 1)
+    world.state_runs = {"j1": {"kind": "ticket", "db": DB, "tid": "r0", "new": True}}
+    got = flow.wip_count(
+        {DB: [{"id": "r0"}]}, state_runs({"runs": world.state_runs}), loop.has_label
+    )
+    assert got == ([f"{DB}:r0"], [])
+    world.add("n1")
+    assert world.order(["n1"]) == ["n1"]  # 1 of 2 places used, not 2
+
+
+def test_req548_older_state_entry_is_not_new(world):
+    entry = {"kind": "ticket", "db": DB, "tid": "x", "pid": 1, "started": "t", "merging": None}
+    assert not is_new(entry)
+    assert "j" in state_runs({"runs": {"j": entry}})
+    world.state_runs = {"j": entry}
+    _reviews(world, 1)
+    world.add("n1")
+    assert world.order(["n1"]) == ["n1"]
+
+
+@pytest.fixture
+def job(monkeypatch):
+    seen: list[dict] = []
+    st: dict = {}
+    monkeypatch.setattr(loop, "load_state", lambda: st)
+    monkeypatch.setattr(loop, "save_state", lambda s: None)
+    monkeypatch.setattr(loop, "adopt", lambda *a: None)
+    monkeypatch.setattr(C, "roles", {"r": {"kind": "k"}}, raising=False)
+
+    def proc(db, i, role, rc, s):
+        seen.append(copy.deepcopy(s["runs"]["j1"]))
+
+    monkeypatch.setitem(loop.KINDS, "k", proc)
+    return seen, st
+
+
+@pytest.mark.parametrize(
+    ("kind", "rework", "expect_new"),
+    [
+        ("work", False, True),
+        ("review", False, False),
+        ("answer", False, False),
+        ("work", True, False),
+    ],
+)
+def test_req548_job_marks_only_stage_four_starts(job, kind, rework, expect_new):
+    seen, st = job
+    s = {"tickets": {f"{DB}:t1": {"sendbacks": 1}}} if rework else {}
+    cand = flow.Candidate(DB, {"id": "t1"}, "r", kind, 0, None)
+    new = flow.stage(cand, s, []) == 4
+    loop._run_ticket_job(DB, {"id": "t1"}, "r", "j1", new=new)
+    assert ("new" in seen[0]) is expect_new
+    assert (seen[0].get("new") is True) is expect_new
+    assert "j1" not in st["runs"]  # removed at the end

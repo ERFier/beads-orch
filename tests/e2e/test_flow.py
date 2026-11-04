@@ -4059,7 +4059,7 @@ def test_new_work_waits_for_reviews(workspace):
     ws, new = _wip_workspace(workspace)
     before = ws.issues("csaf-toolkit")
     out = ws.orch("run", "--once")
-    assert out.count("new work waits for 3 tickets in review or merge") == 1
+    assert out.count("new work waits: 3 in review or merge, 0 new running, wip_limit 2") == 1
     assert ws.issues("csaf-toolkit") == before
 
 
@@ -4086,7 +4086,7 @@ def test_agent_question_runs_before_older_new_work_while_held(workspace, monkeyp
     issues = ws.issues("csaf-toolkit")
     assert issues[asked]["status"] == "closed"
     if not alone:
-        assert "new work waits for 3 tickets" in out
+        assert "new work waits: 3 in review or merge" in out
         assert issues[new]["status"] != "closed"
 
 
