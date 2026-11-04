@@ -59,6 +59,24 @@ def test_req469_speckit_output_unchanged(monkeypatch, tmp_path, capsys):
     assert capsys.readouterr().out == speckit.constitution("s")
 
 
+@pytest.mark.parametrize("fmt", ["openspec", "speckit"])
+def test_req469_no_placeholder_without_schemas_dir(monkeypatch, tmp_path, capsys, fmt):
+    load(monkeypatch, tmp_path, EXTRA)
+    run(fmt)
+    out = capsys.readouterr().out
+    assert "(the repo's" not in out
+    assert "schemas in" not in out and "Interchange formats live in" not in out
+
+
+@pytest.mark.parametrize("fmt", ["openspec", "speckit"])
+def test_req469_schemas_dir_named_when_set(monkeypatch, tmp_path, capsys, fmt):
+    load(monkeypatch, tmp_path, EXTRA + 'schemas_dir = "doc/schemas"\n')
+    run(fmt)
+    out = capsys.readouterr().out
+    assert "doc/schemas" in out
+    assert "(the repo's" not in out
+
+
 def test_req469_value_with_line_break(monkeypatch, tmp_path, capsys):
     load(monkeypatch, tmp_path, 'test_command = "make lint\\nmake test\\r\\nmake x"\n')
     run("openspec")
