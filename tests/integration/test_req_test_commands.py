@@ -59,7 +59,17 @@ def test_req418_measure_planning_ticket_siblings_keep_commands(workspace):
     ws = workspace()
     epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
     plan = ws.bd(
-        DB, "create", "Plan measure", "-t", "task", "-l", "role:plan", "--parent", epic, "-p", "1"
+        DB,
+        "create",
+        "Plan measure",
+        "-t",
+        "task",
+        "-l",
+        "role:plan",
+        "--parent",
+        epic,
+        "-p",
+        "1",
     )["id"]
     ws.orch("run", "--once")
     kids = [i for i, x in ws.issues(DB).items() if x["title"].startswith("Add account")]
@@ -70,6 +80,32 @@ def test_req418_measure_planning_ticket_siblings_keep_commands(workspace):
     # bd types the value `true` as a boolean like real bd)
     assert _meta(ws, tests[0]) is None
     assert ws.issues(DB)[tests[0]]["description"].startswith("TEST: true")
+
+
+def test_plan_siblings_do_not_inherit_hold_labels(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_PLAN_KID_LABELS", ",needs-human,human-task,awaiting-review")
+    ws = workspace()
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    plan = ws.bd(
+        DB,
+        "create",
+        "Plan measure",
+        "-t",
+        "task",
+        "-l",
+        "role:plan",
+        "--parent",
+        epic,
+        "-p",
+        "1",
+    )["id"]
+    for lb in ("human-task", "needs-human", "awaiting-review"):  # the epic's, bd copies them
+        ws.bd(DB, "label", "add", epic, lb)
+    ws.orch("run", "--once")
+    kid = [x for x in ws.issues(DB).values() if x["title"].startswith("Add account")]
+    assert kid and plan not in {x["id"] for x in kid}
+    assert not {"needs-human", "awaiting-review"} & set(kid[0]["labels"])
+    assert "human-task" in kid[0]["labels"]
 
 
 def test_req418_failed_pre_run_listing_is_unavailable_not_empty(env, monkeypatch):
@@ -315,3 +351,79 @@ def test_req418_replan_never_writes_the_run_ticket_or_an_ancestor(env, monkeypat
     _drive(ws, monkeypatch, "replan", run, {"created": [run, anc, good], "test_commands": cmds})
     assert _meta(ws, good) == "pytest -q"
     assert _meta(ws, run) is None and _meta(ws, anc) is None
+
+
+def test_inherited_hold_labels_kept_when_pre_run_listing_fails(env, monkeypatch):
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    plan = ws.bd(DB, "create", "Plan", "-t", "task", "-l", "role:plan", "--parent", epic)["id"]
+    existing = ws.bd(
+        DB, "create", "Old", "-t", "task", "-l", "role:test,needs-human", "--parent", epic
+    )["id"]
+
+    def boom(db):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(kinds, "all_issues", boom)
+    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [existing]}, None, epic)
+    assert "needs-human" in ws.issues(DB)[existing]["labels"]
+    assert any("inherited hold labels not checked" in line for line in ws.logs)
+
+
+def _held_plan(ws):
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    plan = ws.bd(DB, "create", "Plan", "-t", "task", "-l", "role:plan", "--parent", epic)["id"]
+    return epic, plan
+
+
+def test_pre_existing_listed_ticket_keeps_hold_label_after_successful_snapshot(env):
+    ws = env
+    epic, plan = _held_plan(ws)
+    existing = ws.bd(
+        DB, "create", "Old", "-t", "task", "-l", "role:test,needs-human", "--parent", epic
+    )["id"]
+    before = {epic, plan, existing}
+    held = {epic: {"needs-human"}}
+    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [existing]}, before, epic, held)
+    assert "needs-human" in ws.issues(DB)[existing]["labels"]
+    assert not any("removed inherited" in line for line in ws.logs)
+
+
+def test_new_ticket_orch_holds_itself_keeps_hold_label(env):
+    ws = env
+    epic, plan = _held_plan(ws)
+    before = {epic, plan}
+    held = {epic: {"needs-human"}}
+    mine = ws.bd(
+        DB, "create", "Mine", "-t", "task", "-l", "role:test,needs-human", "--parent", epic
+    )["id"]
+    other = ws.bd(
+        DB, "create", "Other", "-t", "task", "-l", "role:test,awaiting-review", "--parent", epic
+    )["id"]
+    s = {"tickets": {kinds.key(DB, mine): {}}, "reviews": {}}
+    kinds._drop_inherited_labels(DB, plan, "plan", {}, before, epic, held, s)
+    assert "needs-human" in ws.issues(DB)[mine]["labels"]  # orch has a record of it
+    assert "awaiting-review" in ws.issues(DB)[other]["labels"]  # the epic did not carry it
+
+
+def test_hold_label_kept_when_listed_id_resolves_to_another_ticket(env, monkeypatch):
+    ws = env
+    epic, plan = _held_plan(ws)
+    before = {epic, plan}
+    other = ws.bd(
+        DB, "create", "Other", "-t", "task", "-l", "role:test,needs-human", "--parent", plan
+    )["id"]
+    real = kinds.issue
+    monkeypatch.setattr(kinds, "issue", lambda db, x: real(db, other))
+    kinds._drop_inherited_labels(
+        DB,
+        plan,
+        "plan",
+        {"created": [plan + ".99"]},
+        before | {other},
+        epic,
+        {plan: {"needs-human"}},
+    )
+    monkeypatch.undo()
+    assert "needs-human" in ws.issues(DB)[other]["labels"]
+    assert any("resolves to" in line for line in ws.logs)
