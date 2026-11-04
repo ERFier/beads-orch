@@ -3710,7 +3710,11 @@ def movable(db: str, target: str, s: dict) -> bool:
 
 
 def release_movable(db: str, target: str) -> bool:
-    """True only for the configured release branch of a repo whose pipeline has a release step.
+    """True only for the configured release branch of a repo that can release.
+
+    Two sources count: the change pipeline with a `release` step (its `release_branch`), and a
+    separate `[repos.<db>.release]` table (its validated `release_branch`). The base branch is
+    never movable here.
 
     Separate from `movable`, so `do_merge` can never move the release branch (ADR-0026 D6).
     """
