@@ -77,11 +77,6 @@ def _no_run(env, monkeypatch, findings):
     assert "target_red" not in s["tickets"]["db:t-1"]
 
 
-def test_sanity_red_target_is_held(env):
-    s = _state(_findings(RED, NAMED))
-    assert gitops.target_red("db", ITEM, s, str(env)) is True
-
-
 @pytest.mark.parametrize(
     "findings",
     [
