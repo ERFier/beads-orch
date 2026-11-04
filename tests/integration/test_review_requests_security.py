@@ -109,12 +109,6 @@ def test_req465_changes_requested_after_a_recorded_approval_keeps_it(rr):
         assert gitops.issue(DB, tid)["status"] == "closed"
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="finding: reviewreq.read_approval returns before asking the provider once an approval "
-    "at the tip is recorded, so a later change request is never shown in orch pending "
-    "(backlog beads-orch-s2dv)",
-)
 def test_req465_changes_requested_after_a_recorded_approval_shows_in_pending(rr):
     with ReviewHost("github") as host:
         rr.table("github", host.url)
@@ -344,11 +338,6 @@ def test_req467_failure_is_notified_once_per_unit_and_reason(rr):
         assert "ready-to-merge" in (gitops.issue(DB, t1).get("labels") or [])
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="finding beads-orch-gy55: reviewreq._sync pops the stored error before read_approval fails, so a "
-    "failing approval read-back notifies at every pass instead of once per unit and reason",
-)
 def test_req467_failing_approval_read_is_notified_once(rr):
     with ReviewHost("github") as host:
         rr.table("github", host.url)
