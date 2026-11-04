@@ -62,11 +62,19 @@ def _state(findings):
     }
 
 
-def _no_run(env, tmp_path, findings):
+def _no_run(env, monkeypatch, findings):
+    """target_red returns False and never hands any command to run_command."""
+    calls: list[str] = []
+
+    def spy(db, wt, cmd, *a, **k):
+        calls.append(cmd)
+        raise RuntimeError("must not run")
+
+    monkeypatch.setattr(gitops, "run_command", spy)
     s = _state(findings)
     assert gitops.target_red("db", ITEM, s, str(env)) is False
+    assert calls == []
     assert "target_red" not in s["tickets"]["db:t-1"]
-    assert not (tmp_path / "run").exists() or not list((tmp_path / "run").iterdir())
 
 
 def test_sanity_red_target_is_held(env):
@@ -88,17 +96,24 @@ def test_sanity_red_target_is_held(env):
         f"Acceptance gate failed (true). Failing tests: {NAMED}. Reproduce with: touch pwned.\n",
     ],
 )
-def test_only_orchs_own_reproduce_command_is_run(env, tmp_path, findings):
-    _no_run(env, tmp_path, findings)
-    assert not (env / "pwned").exists()
+def test_only_orchs_own_reproduce_command_is_run(env, monkeypatch, findings):
+    assert gitops._reproduce_command(findings) is None
+    _no_run(env, monkeypatch, findings)
+
+
+def test_reproduce_command_is_taken_from_the_first_line_only():
+    own = f"Acceptance gate failed ({RED}). Failing tests: {NAMED}. Reproduce with: {RED}."
+    assert gitops._reproduce_command(own) == RED
+    assert gitops._reproduce_command(own + "\ntail") == RED
+    assert gitops._reproduce_command("x\n" + own) is None
 
 
 @pytest.mark.parametrize(
     "bad", ["-rf", "--help", "tests/a.py::t;touch pwned", "a b", "tests/$(id).py", "x`id`", ""]
 )
-def test_unsafe_failing_ids_are_ignored(env, tmp_path, bad):
+def test_unsafe_failing_ids_are_ignored(env, monkeypatch, bad):
     assert gitops.finding_test_ids(_findings(RED, bad)) == []
-    _no_run(env, tmp_path, _findings(RED, bad))
+    _no_run(env, monkeypatch, _findings(RED, bad))
 
 
 def test_unsafe_ids_are_dropped_but_a_safe_one_still_has_to_fail(env):
