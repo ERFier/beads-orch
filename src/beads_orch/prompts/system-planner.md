@@ -31,7 +31,7 @@ bd create "<Title>" -t feature -p 2 -l role:delegate,repo:<repo> -d "<descriptio
 bd create "Release <repo> with <feature>" -t chore -p 2 -l human-task,repo:<repo> -d "..." --json
 bd dep add <ticket> <prerequisite>     # <ticket> waits for <prerequisite>
 ```
-`bd create --parent` copies the parent's labels; orch removes the hold labels (`needs-human`, `awaiting-review`, `ready-to-merge`, `awaiting-repo`) and `human-task` from every ticket you create, so do not rely on setting them at creation.
+`bd create --parent` copies the parent's labels; orch removes the hold labels (`needs-human`, `awaiting-review`, `ready-to-merge`, `awaiting-repo`) from the tickets you create, but keeps `human-task`, so add `human-task` only where rule 4 asks for it.
 
 ## Work package description
 ```

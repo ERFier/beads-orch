@@ -446,6 +446,20 @@ def test_replan_cleanup_drops_inherited_hold_labels(workspace, monkeypatch):
     assert subs and all(x["labels"] == ["role:test"] for x in subs.values())
 
 
+def test_replan_cleanup_keeps_planner_human_task(workspace, monkeypatch):
+    ws = workspace()
+    tid = _ticket(ws, "Big thing", "role:replan,role:test")
+    _replan_env(monkeypatch, kid_labels="role:test,human-task,needs-human")
+    ws.orch("run", "--max", "1")
+    subs = _direct_subs(ws, tid)
+    assert subs
+    console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
+    for i, x in subs.items():
+        assert "role:test" in x["labels"] and "human-task" in x["labels"]
+        assert f"{tid}: removed inherited needs-human from {i}" in console
+        assert "removed inherited human-task" not in console
+
+
 @pytest.mark.parametrize(
     "extra",
     [[None, 7, 1.5, True, [], {}, {"id": "x"}, "", "  ", "a b\n", "\x00", "-rf"]],

@@ -82,32 +82,18 @@ def test_ids_outside_the_subtree_keep_labels(env):
     assert not _removed(ws)
 
 
-def test_new_child_loses_every_hold_label_and_human_task(env):
+def test_new_child_loses_hold_labels_but_keeps_human_task(env):
     ws = env
     plan = _create(ws, "Plan")
     before = _snapshot(ws)
     kid = _create(ws, "Kid", "--parent", plan, labels=[*HOLD, "human-task"])
     kinds._drop_inherited_labels(DB, plan, "plan", {"created": [kid]}, before)
-    assert _labels(ws, kid) == set()
+    assert _labels(ws, kid) & set(HOLD) == set()
+    assert "human-task" in _labels(ws, kid)
     lines = _removed(ws)
-    assert len(lines) == 5
-    for lb in [*HOLD, "human-task"]:
+    assert len(lines) == 4
+    for lb in HOLD:
         assert f"{plan}: removed inherited {lb} from {kid}" in lines
-
-
-def test_inherited_human_task_and_nested_children_are_removed(env):
-    ws = env
-    plan = _create(ws, "Plan", labels=["human-task"])
-    before = _snapshot(ws)
-    kid = _create(ws, "Kid", "--parent", plan, labels=["human-task", "needs-human"])
-    grand = _create(ws, "Grand", "--parent", kid, labels=["awaiting-review"])
-    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [kid]}, before)
-    assert _labels(ws, kid) == set()
-    assert _labels(ws, grand) == set()
-    lines = _removed(ws)
-    assert f"{plan}: removed inherited human-task from {kid}" in lines
-    assert f"{plan}: removed inherited needs-human from {kid}" in lines
-    assert f"{plan}: removed inherited awaiting-review from {grand}" in lines
 
 
 @pytest.mark.parametrize("bad", [None, 7, "", "a b\n", "-rf", {"id": "x"}, "../x"], ids=repr)

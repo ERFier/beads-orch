@@ -2760,9 +2760,9 @@ def test_plan_and_replan_sub_tickets_lose_inherited_hold_labels(workspace, monke
     kids = [x for x in ws.issues(repo).values() if x["title"].startswith("Add account")]
     assert kids and plan not in {x["id"] for x in kids}
     assert not {"needs-human", "awaiting-review"} & set(kids[0]["labels"])
-    assert "human-task" not in kids[0]["labels"]
+    assert "human-task" in kids[0]["labels"]
     console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
-    for lb in ("needs-human", "awaiting-review", "ready-to-merge", "human-task"):
+    for lb in ("needs-human", "awaiting-review", "ready-to-merge"):
         assert f"removed inherited {lb} from " in console
 
 
