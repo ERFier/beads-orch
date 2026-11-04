@@ -1169,22 +1169,44 @@ def coverage_problem(text: str, ids: list[str]) -> str | None:
 
 
 def change_proposal_text(db: str, entry: dict) -> str | None:
-    """The proposal of the merged change at the merge commit; None when unreadable (the
-    caller must then treat every candidate as partial, see `candidate_coverage`)."""
+    """The proposal of the merged change at the merge commit, read from the change folder or,
+    when the change was archived, from its `archive/<date>-<name>` folder; None when unreadable
+    (the caller must then treat every candidate as partial, see `candidate_coverage`)."""
     commit, key = entry.get("commit"), entry.get("change")
     if not (isinstance(commit, str) and OID_RE.fullmatch(commit) and isinstance(key, str)):
         return None
     folder = key.split(":", 1)[-1]
     if folder.startswith(("/", "-")) or ".." in folder.split("/"):
         return None
-    for name in ("proposal.md", "spec.md"):
-        try:
-            r = git("show", f"{commit}:{folder}/{name}", cwd=repo_path(db), check=False)
-        except OSError:
-            continue
-        if r.returncode == 0:
-            return r.stdout or ""
-    return None
+
+    def read(where: str) -> str | None:
+        for name in ("proposal.md", "spec.md"):
+            try:
+                r = git("show", f"{commit}:{where}/{name}", cwd=repo_path(db), check=False)
+            except OSError:
+                continue
+            if r.returncode == 0:
+                return r.stdout or ""
+        return None
+
+    text = read(folder)
+    if text is not None:
+        return text
+    try:
+        change = flow.check_change_name(folder.rsplit("/", 1)[-1])
+        r = git(
+            "ls-tree", "--name-only", commit, "--", "openspec/changes/archive/",
+            cwd=repo_path(db), check=False,
+        )  # fmt: skip
+    except (ValueError, OSError):
+        return None
+    if r.returncode != 0:
+        return None
+    pattern = re.compile(r"\d{4}-\d{2}-\d{2}-" + re.escape(change))
+    found = sorted(
+        last for line in r.stdout.split("\n") if pattern.fullmatch(last := line.rsplit("/", 1)[-1])
+    )
+    return read(f"openspec/changes/archive/{found[-1]}") if found else None
 
 
 def change_candidates(s, db: str, entry: dict) -> list[str]:
@@ -3688,17 +3710,23 @@ def movable(db: str, target: str, s: dict) -> bool:
 
 
 def release_movable(db: str, target: str) -> bool:
-    """True only for the configured release branch of a repo whose pipeline has a release step.
+    """True only for the configured release branch of a repo that can release.
+
+    Two sources count: the change pipeline with a `release` step (its `release_branch`), and a
+    separate `[repos.<db>.release]` table (its validated `release_branch`). The base branch is
+    never movable here.
 
     Separate from `movable`, so `do_merge` can never move the release branch (ADR-0026 D6).
     """
     pipe = C.pipelines.get(db)
+    rel = getattr(C, "releases", {}).get(db)
     return bool(
-        pipe
-        and "release" in pipe["steps"]
-        and target
-        and target == pipe.get("release_branch")
+        target
         and target != base_of(db)
+        and (
+            (pipe and "release" in pipe["steps"] and target == pipe.get("release_branch"))
+            or (rel and target == rel.get("release_branch"))
+        )
     )
 
 
@@ -4227,9 +4255,9 @@ def _review_branch_allowed(db: str, branch: str, tip: str) -> bool:
     if not BRANCH_RE.fullmatch(branch) or branch.startswith("-") or not OID_RE.fullmatch(tip):
         return False
     refused = {base_of(d) for d in C.repos} | {base_of(db)}
-    release = C.pipelines.get(db, {}).get("release_branch") if C.pipelines.get(db) else None
-    if release:
-        refused.add(release)
+    for table in (C.pipelines.get(db), getattr(C, "releases", {}).get(db)):
+        if table and table.get("release_branch"):
+            refused.add(table["release_branch"])
     if branch in refused:
         return False
     configured = C.general.get("branch_prefixes", {})
