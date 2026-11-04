@@ -4005,10 +4005,12 @@ def _unknown_subcommand(parser: argparse.ArgumentParser, line: str) -> bool:
 
     argcomplete cannot parse an invalid choice and falls back to the top-level commands, so
     `orch accept <TAB>` would offer `--help --config ... candidates ...` (beads-orch-zj9a).
+    The words are split the way argcomplete splits them (quotes kept, the word under the
+    cursor left out), so a quoted option value with spaces stays one word.
     """
-    words = line.split()
-    if not line[-1:].isspace():
-        words = words[:-1]  # the word being completed is not complete yet
+    from argcomplete.lexers import split_line  # lazy: only with the `completion` extra
+
+    words = split_line(line)[3]
     current, i = parser, 1
     while i < len(words):
         word = words[i]
