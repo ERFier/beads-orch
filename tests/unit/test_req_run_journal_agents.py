@@ -340,6 +340,7 @@ def test_req532_work_run_and_its_continuation_carry_the_prompt(lines, work_run, 
 def test_req532_rank_run_passes_no_prompt_info(monkeypatch):
     """A kind without ticket context (rank) starts its agent without `prompt_info`."""
     import contextlib
+    import pathlib
     from types import SimpleNamespace
 
     seen = []
@@ -356,14 +357,17 @@ def test_req532_rank_run_passes_no_prompt_info(monkeypatch):
     monkeypatch.setattr(kinds, "save_state", lambda s: None)
     monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext("snap"))
     monkeypatch.setattr(kinds, "all_dbs", lambda: ["x"])
-    monkeypatch.setattr(kinds, "result_path", lambda snap: "/nowhere/r.json")
-    monkeypatch.setattr(kinds, "render", lambda rc, db, snap=None, **kw: "ranker prompt")
+    monkeypatch.setattr(kinds, "result_path", lambda snap: pathlib.Path("/nowhere/r.json"))
+    monkeypatch.setattr(kinds, "_rank_prompt", lambda *a, **k: "ranker prompt")
     monkeypatch.setattr(kinds, "run_agent", run_agent)
+    final = SimpleNamespace(spent=[], details=[], doc={"candidates": [{"id": "x-1"}]})
+    monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
+    monkeypatch.setattr(kinds.candidates, "build_final_input", lambda *a, **k: final)
     monkeypatch.setattr(
-        kinds.candidates, "build_input", lambda s, now, covered=(): SimpleNamespace(spent=[])
+        kinds.candidates, "build_bug_input", lambda *a, **k: SimpleNamespace(doc={})
     )
-    monkeypatch.setattr(kinds.candidates, "trim_input", lambda inp, n: None)
-    monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "{}")
+    monkeypatch.setattr(kinds.candidates, "write_details", lambda root, details: None)
+    monkeypatch.setattr(kinds.candidates, "clear_details", lambda root: None)
     s = {"index": {}, "tickets": {}, "candidates": {"v": 1}}
     with pytest.raises(Stop):
         kinds.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
