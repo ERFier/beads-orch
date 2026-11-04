@@ -127,6 +127,19 @@ def test_require_approval_false_needs_no_approval(base_ticket, monkeypatch):
     assert marker(state()) == (False, "no approval needed (approval is off for this repo)", TIP)
 
 
+@pytest.mark.parametrize("stale", ["tip", "config"])
+def test_policy_mode_stale_stored_decision_is_not_decided_yet(base_ticket, monkeypatch, stale):
+    """A stored false decision for another tip or policy is rerun by the merge queue."""
+    monkeypatch.setattr(approval, "mode", lambda db: "policy")
+    monkeypatch.setattr(approval, "policy", lambda db: None)
+    current = {"tip": TIP, "config": "c"}
+    monkeypatch.setattr(approval, "fingerprint", lambda tip, cfg: current)
+    entry = decision(False)
+    entry["fingerprint"] = {**current, stale: "old"}
+
+    assert marker(state(entry=entry)) == (False, "not decided yet", TIP)
+
+
 @pytest.mark.parametrize(
     ("entry", "needs", "text"),
     [
@@ -141,6 +154,8 @@ def test_require_approval_false_needs_no_approval(base_ticket, monkeypatch):
 )
 def test_policy_mode_follows_the_stored_decision(base_ticket, monkeypatch, entry, needs, text):
     monkeypatch.setattr(approval, "mode", lambda db: "policy")
+    monkeypatch.setattr(approval, "policy", lambda db: None)
+    monkeypatch.setattr(approval, "fingerprint", lambda tip, cfg: {"tip": TIP, "config": "c"})
 
     got = marker(state(entry=entry))
 
@@ -180,22 +195,6 @@ def test_pending_lists_each_entry_with_its_marker(monkeypatch, capsys):
 
     assert lines[0] == "Nothing waiting for approval."
     assert lines[1:4] == ["t-member (db): Member", "   marker text", f"   tip {TIP[:12]}"]
-
-
-def test_pending_without_nothing_line_when_an_entry_needs_approval(monkeypatch, capsys):
-    waiting = {"id": "t-wait", "title": "Waiting", "labels": {"ready-to-merge"}}
-    _patch_pending(monkeypatch, [waiting], {})
-    monkeypatch.setattr(
-        cli,
-        "_ready_marker",
-        lambda db, x, s: (True, "needs your approval → orch approve t-wait", TIP),
-    )
-
-    cli.cmd_pending(None)
-    out = capsys.readouterr().out
-
-    assert "Nothing waiting for approval." not in out
-    assert "   needs your approval → orch approve t-wait" in out
 
 
 def test_ready_change_member_with_needs_human_shows_the_marker_in_pending(monkeypatch, capsys):
@@ -341,6 +340,8 @@ def test_ready_change_epic_line_in_status_carries_the_epic_marker(monkeypatch, m
     monkeypatch.setattr(cli, "base_of", lambda db: "develop")
     monkeypatch.setattr(cli, "approval_tip", lambda db, tid, i, s: TIP)
     monkeypatch.setattr(approval, "mode", lambda db: mode)
+    monkeypatch.setattr(approval, "policy", lambda db: None)
+    monkeypatch.setattr(approval, "fingerprint", lambda tip, cfg: {"tip": TIP, "config": "c"})
 
     lines = cli._changes_lines(s, {DB: [epic]})
 

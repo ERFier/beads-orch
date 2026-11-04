@@ -748,7 +748,14 @@ def _ready_marker(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
     if mode is False:
         return False, "no approval needed (approval is off for this repo)", tip
     entry = approval.stored(s, db, tid)
-    if entry is None:
+    if entry is None or tip is None:
+        return False, "not decided yet", tip
+    try:
+        current = entry["fingerprint"] == approval.fingerprint(tip, approval.policy(db))
+    except (ConfigError, OSError, subprocess.SubprocessError):
+        current = False
+    if not current:
+        # Stale: the merge queue recomputes this decision, so no outcome is shown yet.
         return False, "not decided yet", tip
     if entry["human"] is True:
         return True, need, tip
