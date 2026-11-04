@@ -138,6 +138,7 @@ def test_slot_wait_is_logged_once_over_three_ticks(env, monkeypatch):
     e["proposal"]["candidates"] = []
     s = {"pipeline": {"sys": e}, "specs": LIVE}
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(pipeline.candidates, "all_dbs", lambda: ["sys"])
     from datetime import UTC, datetime
 
     now = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -405,3 +406,175 @@ def test_req523_start_condition_queues_a_folder_but_not_a_replan_record(monkeypa
     pipeline._start_condition({"specs": specs}, "sys", e, NOW)
     assert begun == ["sys:openspec/changes/y"]
     assert e["seen"] == ["sys:openspec/changes/y"]
+
+
+# ---------------------------------------------------------------- REQ-554: park a waiting plan
+
+
+def _ranking(*batches):
+    return {
+        "v": 1,
+        "ticket": "r-1",
+        "where": {c: "sys" for _, cs, _ in batches for c in cs},
+        "batches": [
+            {"name": n, "candidates": cs, "size": "S", "blocked_by": b, "reason": ""}
+            for n, cs, b in batches
+        ],
+    }
+
+
+def _park_ctx(monkeypatch, *, ranking, marks, own=("p", ["p-1"]), change="sys:p", early=False):
+    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(pipeline.candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
+    monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr(
+        pipeline, "git", lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n")
+    )
+    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr(C, "candidates", {"autonomy": 3}, raising=False)
+    C.pipelines["sys"].update(steps=["close-candidates", "propose", "plan"], max_changes=1)
+    c = ctx(in_flight=[y_entry()], specs=LIVE, change=change, early=early)
+    c.entry["proposal"] = {
+        "ticket": "t-1",
+        "change": own[0],
+        "folder": FOLDER,
+        "candidates": own[1],
+    }
+    c.entry["batch"] = own[0]
+    c.now = NOW
+    c.entry["index"] = 2
+    c.entry["steps"] = list(C.pipelines["sys"]["steps"])
+    c.s["candidates"] = ranking
+    c.s["expedited"] = [
+        {"db": "sys", "kind": "ticket", "id": m, "since": "2026-11-01T00:00:00Z"} for m in marks
+    ]
+    return c
+
+
+@pytest.mark.req("REQ-554")
+def test_req554_waiting_plan_yields(env, monkeypatch):
+    c = _park_ctx(
+        monkeypatch, ranking=_ranking(("x", ["x-1"], []), ("p", ["p-1"], [])), marks=["x-1"]
+    )
+    old = c.entry["run"]
+    out = pipeline._plan(c)
+    e = c.entry
+    assert isinstance(out, pipeline._Parked) and env.plans == []
+    assert [(x["run"], x["batch"], x["change_ticket"]) for x in e["parked"]] == [(old, "p", "c-2")]
+    assert e["parked"][0]["proposal"]["folder"] == FOLDER
+    assert f"pipeline sys: run {old} parked: batch p yields to expedited batch x" in env.logs
+    assert (e["state"], e["early"], e["index"], e["run"] != old) == ("running", True, 1, True)
+    assert e["in_flight"] == [y_entry()] and e["proposal"] is None
+
+
+@pytest.mark.req("REQ-554")
+def test_req554_early_run_starts_propose_in_the_same_tick(env, monkeypatch):
+    c = _park_ctx(
+        monkeypatch, ranking=_ranking(("x", ["x-1"], []), ("p", ["p-1"], [])), marks=["x-1"]
+    )
+    ran = []
+    real = pipeline.run_step
+
+    def run_step(cx):
+        ran.append(cx.step)
+        return real(cx) if cx.step == "plan" else pipeline.Outcome("wait", "w")
+
+    monkeypatch.setattr(pipeline, "run_step", run_step)
+    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: None)
+    c.entry.update(state="running")
+    s = {**c.s, "pipeline": {"sys": c.entry}}
+    pipeline.tick_repo(
+        s, "sys", datetime(2026, 11, 4, tzinfo=UTC), started_at=None, halt=lambda: None
+    )
+    assert ran == ["plan", "propose"]
+    assert len(s["pipeline"]["sys"]["parked"]) == 1
+
+
+@pytest.mark.req("REQ-554")
+def test_req554_expedited_batch_takes_the_slot(env, monkeypatch):
+    C.pipelines["sys"]["max_changes"] = 1
+    c = _park_ctx(
+        monkeypatch,
+        ranking=_ranking(("x", ["x-1"], []), ("p", ["p-1"], [])),
+        marks=["x-1"],
+        own=("x", ["x-1"]),
+    )
+    parked = {
+        "run": "c" * 12,
+        "batch": "p",
+        "proposal": {"ticket": "t-0", "change": "p", "folder": "f", "candidates": ["p-1"]},
+        "change_ticket": None,
+        "at": "t",
+    }
+    c.entry["parked"] = [parked]
+    c.entry["in_flight"] = []  # y merged
+    out = pipeline._plan(c)
+    assert out.state == "done" and env.plans == [FOLDER]
+    assert c.entry["parked"] == [parked]
+
+
+@pytest.mark.req("REQ-554")
+def test_req554_earlier_mark_wins_over_an_older_parked_proposal(env, monkeypatch):
+    c = _park_ctx(
+        monkeypatch,
+        ranking=_ranking(("x", ["x-1"], []), ("o", ["o-1"], [])),
+        marks=["x-1", "p-1"],
+        own=("o", ["o-1"]),
+    )
+    c.entry["parked"] = [
+        {
+            "run": "c" * 12,
+            "batch": "p",
+            "proposal": {"ticket": "t-0", "change": "p", "folder": "f", "candidates": ["p-1"]},
+            "change_ticket": None,
+            "at": "t",
+        }
+    ]
+    pipeline._plan(c)
+    assert f"pipeline sys: run {RUN} parked: batch o yields to expedited batch x" in env.logs
+
+
+@pytest.mark.req("REQ-554")
+def test_req554_expedited_batch_does_not_yield(env, monkeypatch):
+    c = _park_ctx(
+        monkeypatch,
+        ranking=_ranking(("x", ["x-1"], []), ("y", ["y-1"], [])),
+        marks=["y-1", "x-1"],
+        own=("y", ["y-1"]),
+    )
+    out = pipeline._plan(c)
+    assert (out.state, out.message) == ("wait", WAIT_Y)
+    assert c.entry["parked"] == [] and not any("parked" in x for x in env.logs)
+
+
+@pytest.mark.req("REQ-554")
+@pytest.mark.parametrize("case", ["in no stored batch", "batch blocked"])
+def test_req554_no_eligible_expedited_batch(env, monkeypatch, case):
+    if case == "batch blocked":
+        env.issues["x-1"] = {
+            "id": "x-1",
+            "status": "open",
+            "dependencies": [{"id": "b-1", "dependency_type": "blocks"}],
+        }
+    ranking = _ranking(
+        ("p", ["p-1"], []), *([("x", ["x-1"], [])] if case == "batch blocked" else [])
+    )
+    c = _park_ctx(monkeypatch, ranking=ranking, marks=["x-1"])
+    out = pipeline._plan(c)
+    assert (out.state, out.message) == ("wait", WAIT_Y)
+    assert c.entry["parked"] == [] and c.entry["run"] == RUN
+
+
+@pytest.mark.req("REQ-554")
+def test_req554_started_by_a_human_does_not_yield(env, monkeypatch):
+    c = _park_ctx(
+        monkeypatch,
+        ranking=_ranking(("x", ["x-1"], []), ("p", ["p-1"], [])),
+        marks=["x-1"],
+        change=None,
+    )
+    out = pipeline._plan(c)  # a human-started run never waits for a slot, so it never yields
+    assert out.state == "done" and env.plans == [FOLDER]
+    assert c.entry["parked"] == []

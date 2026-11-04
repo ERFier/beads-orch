@@ -94,6 +94,7 @@ _USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/@\s]{1,512}@")
 PROPOSED_MAX = 20
 UNRELEASED_MAX = 50
 IN_FLIGHT_MAX = 20
+PARKED_MAX = 20
 RELEASED_NAMES_MAX = 5
 PROPOSE_MAX = 50
 PROPOSE_CHARS = 100_000
@@ -126,6 +127,10 @@ class Outcome:
     output: str = ""  # the tail goes into a hold ticket on "fail"
     command: str | None = None  # the rendered command, for the journal line
     exit: int | None = None  # its exit code, for the journal line
+
+
+class _Parked(Outcome):
+    """Returned by `plan` after it parked its run and began an early run at `propose`."""
 
 
 class _Restart(Outcome):
@@ -297,6 +302,7 @@ def _change_defaults() -> dict:
         "proposed": [],
         "unreleased": [],
         "in_flight": [],
+        "parked": [],
         "early": False,
         "data": {},
     }
@@ -394,6 +400,28 @@ def _proposed_of(v: object) -> list[dict]:
             proposed["candidates"] = [tid for tid in x["candidates"] if _id_or_none(tid)]
             out.append(proposed)
     return out[-PROPOSED_MAX:]
+
+
+def _parked_of(v: object) -> list[dict]:
+    out = []
+    for x in v if isinstance(v, list) else []:
+        if not isinstance(x, dict) or not isinstance(x.get("run"), str):
+            continue
+        batch, proposal = x.get("batch"), _proposal_of(x.get("proposal"))
+        if not isinstance(batch, str) or not NAME_RE.fullmatch(batch) or proposal is None:
+            continue
+        if not isinstance(x.get("at"), str):
+            continue
+        out.append(
+            {
+                "run": x["run"],
+                "batch": batch,
+                "proposal": proposal,
+                "change_ticket": _id_or_none(x.get("change_ticket")),
+                "at": x["at"],
+            }
+        )
+    return out[-PARKED_MAX:]
 
 
 def _unreleased_of(v: object, db: str) -> list[dict]:
@@ -503,6 +531,7 @@ def _entry(s, db: str, kind: Kind = CHANGE) -> dict:
     out["proposed"] = _proposed_of(raw.get("proposed"))
     out["unreleased"] = _unreleased_of(raw.get("unreleased"), db)
     out["in_flight"] = _in_flight_of(raw.get("in_flight"), db)
+    out["parked"] = _parked_of(raw.get("parked"))
     out["early"] = raw.get("early") is True
     if kind is RELEASE:
         out["pending"] = _pending_of(raw.get("pending"))
@@ -1137,7 +1166,7 @@ def _step_once(
         out = run_step(ctx)
     if not data and e["data"].get(step) is data:
         del e["data"][step]
-    if isinstance(out, _Restart):
+    if isinstance(out, (_Restart, _Parked)):
         return out
     end = datetime.now(UTC)
     msg = _msg(out.message)
@@ -1629,6 +1658,8 @@ def _tick_repo(
             and _after_install(db, e, out, now, halt, kind)
             and not stopping()
         ):
+            out = _step_once(s, db, e, now, started_at, stopping, kind)
+        if isinstance(out, _Parked) and not stopping():
             out = _step_once(s, db, e, now, started_at, stopping, kind)
         if isinstance(out, _Restart) and not stopping():
             return Restart(_restart_argv(), db, kind)
@@ -3064,6 +3095,103 @@ def _slot_wait(ctx: StepContext) -> Outcome | None:
     return Outcome("wait", f"waiting for a change slot: {n} of {limit} in flight ({names})")
 
 
+def _expedited_ids(s: dict, db: str, ids: list[str]) -> bool:
+    """True when one of `ids` lies in the tree of a valid ticket mark of `db`."""
+    marks = s.get("expedited")
+    return any(
+        valid_mark(m)
+        and m["db"] == db
+        and m["kind"] == "ticket"
+        and any(tid == m["id"] or tid.startswith(m["id"] + ".") for tid in ids)
+        for m in (marks if isinstance(marks, list) else [])
+    )
+
+
+def _mark_rank(s: dict, db: str, ids: list[str]) -> int | None:
+    """Index among the valid ticket marks of `db` of the first one covering one of `ids`."""
+    marks = s.get("expedited")
+    valid = [
+        m
+        for m in (marks if isinstance(marks, list) else [])
+        if valid_mark(m) and m["kind"] == "ticket"
+    ]
+    for n, m in enumerate(valid):
+        if m["db"] == db and any(tid == m["id"] or tid.startswith(m["id"] + ".") for tid in ids):
+            return n
+    return None
+
+
+def expedited_batch(s: dict, db: str, e: dict) -> str | None:
+    """The batch `propose` would take first when it holds an expedited candidate, else None.
+
+    The run's own batch counts as proposed and its `batch` is cleared; no state is written.
+    """
+    p = e["proposal"]
+    own = e["batch"] or (p or {}).get("change")
+    probe = copy.deepcopy(e)
+    probe["batch"] = None
+    if p is not None and isinstance(own, str):
+        probe["proposed"] = [
+            *probe["proposed"],
+            {
+                "change": p["change"],
+                "batch": own,
+                "candidates": list(p["candidates"]),
+                "ticket": p["ticket"],
+                "change_ticket": p.get("change_ticket"),
+                "at": "",
+            },
+        ]
+    fresh = copy.deepcopy(s)
+    fresh["pipeline"] = {**(fresh.get("pipeline") or {}), db: probe}
+    best: tuple[int, str] | None = None
+    for x in probe["parked"]:
+        ids = x["proposal"]["candidates"]
+        rank = _mark_rank(s, db, ids)
+        if (
+            rank is not None
+            and any((i := issue(db, tid)) and i.get("status") != "closed" for tid in ids)
+            and (best is None or rank < best[0])
+        ):
+            best = (rank, x["batch"])
+    name = next_batch(fresh, db, live=True)[0]
+    if name is not None:
+        ranking = candidates.entry(fresh)
+        for row in candidates.rows(ranking, fresh.get("expedited", [])):
+            if row.key == f"batch:{name}":
+                rank = _mark_rank(s, db, row.item["candidates"]) if row.expedited else None
+                if rank is not None and (best is None or rank < best[0]):
+                    best = (rank, name)
+                break
+    return best[1] if best else None
+
+
+def _park_for_expedited(ctx: StepContext, waiting: Outcome, batch: str) -> Outcome | None:
+    """Park a waiting plan for an expedited batch and begin an early run at `propose`."""
+    e, db, p = ctx.entry, ctx.db, ctx.entry["proposal"]
+    steps = C.pipelines[db]["steps"]
+    if "propose" not in steps or _expedited_ids(ctx.s, db, p["candidates"]):
+        return None
+    x = expedited_batch(ctx.s, db, e)
+    if x is None:
+        return None
+    e["parked"] = [
+        *e["parked"],
+        {
+            "run": e["run"],
+            "batch": batch,
+            "proposal": copy.deepcopy(p),
+            "change_ticket": e["change_ticket"],
+            "at": iso(ctx.now),
+        },
+    ][-PARKED_MAX:]
+    log(f"pipeline {db}: run {e['run']} parked: batch {batch} yields to expedited batch {x}")
+    e["state"] = "done"
+    log(f"pipeline {db}: run {e['run']} finished")
+    _begin(e, db, None, steps.index("propose"), ctx.now, early=True)
+    return _Parked("wait", waiting.message)
+
+
 def _record_in_flight(ctx: StepContext, folder: str, tid: str) -> None:
     e, db = ctx.entry, ctx.db
     try:
@@ -3095,7 +3223,7 @@ def _plan(ctx: StepContext) -> Outcome:
     if e["change"] or e["early"]:
         waiting = _slot_wait(ctx)
         if waiting is not None:
-            return waiting
+            return _park_for_expedited(ctx, waiting, batch) or waiting
     try:
         tid = plan_change(ctx.s, db, folder, intro=intro, change_ticket=e["change_ticket"])
     except PlanError as ex:
