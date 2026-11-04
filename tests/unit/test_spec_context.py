@@ -94,6 +94,30 @@ def test_req469_override_in_prompts_dir(monkeypatch, tmp_path, capsys):
     assert capsys.readouterr().out == "schema: x\ncontext: |\n  s main\n"
 
 
+@pytest.mark.parametrize(
+    ("extra", "clause", "sentence"),
+    [
+        ("", "", "Interchange formats come with examples"),
+        (
+            'schemas_dir = "doc/schemas"\n',
+            " and the schemas in doc/schemas",
+            "Interchange formats live in doc/schemas with examples",
+        ),
+    ],
+)
+def test_req469_override_clause_placeholders(
+    monkeypatch, tmp_path, capsys, extra, clause, sentence
+):
+    (tmp_path / "p").mkdir()
+    (tmp_path / "p" / "openspec-config.yaml").write_text("context: |\n  ok$SCHEMAS_CLAUSE.\n")
+    (tmp_path / "p" / "constitution.md").write_text("### III\n$FORMATS_SENTENCE that tests.\n")
+    load(monkeypatch, tmp_path, EXTRA + extra, prompts=True)
+    run("openspec")
+    assert capsys.readouterr().out == f"context: |\n  ok{clause}.\n"
+    run("speckit")
+    assert capsys.readouterr().out == f"### III\n{sentence} that tests.\n"
+
+
 def test_req469_unknown_repo_or_format(monkeypatch, tmp_path, capsys):
     load(monkeypatch, tmp_path)
     assert run("openspec", repo="nope") == 2
