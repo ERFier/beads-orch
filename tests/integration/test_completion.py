@@ -85,6 +85,12 @@ def test_req124_d_tab_offers_no_hidden_command(cws):
     assert not set(HIDDEN_COMMANDS) & set(tab(cws, "orch "))
 
 
+@pytest.mark.parametrize("line", ["orch accept ", "orch accept backlog "])
+def test_tab_after_an_unknown_subcommand_offers_nothing(cws, line):
+    # beads-orch-zj9a: argcomplete fell back to the top-level commands here
+    assert tab(cws, line) == []
+
+
 # ------------------------------------------------------------------ Tab (REQ-124, REQ-125)
 
 
