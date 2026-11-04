@@ -85,6 +85,21 @@ def test_req124_d_tab_offers_no_hidden_command(cws):
     assert not set(HIDDEN_COMMANDS) & set(tab(cws, "orch "))
 
 
+@pytest.mark.parametrize("line", ["orch accept ", "orch accept backlog "])
+def test_tab_after_an_unknown_subcommand_offers_nothing(cws, line):
+    # beads-orch-zj9a: argcomplete fell back to the top-level commands here
+    assert tab(cws, line) == []
+
+
+def test_quoted_config_path_with_spaces_keeps_the_candidates(cws):
+    # beads-orch-zj9a: the quoted value is one word, so the subcommand after it still counts
+    put_ranking(cws)
+    set_autonomy(cws, 1)
+    cfg = cws.sys / "my orch.toml"  # the same workspace under a name with a space
+    cfg.write_text((cws.sys / "orch.toml").read_text(), encoding="utf-8")
+    assert tab(cws, f"orch --config '{cfg}' candidates accept ") == ["1", "2", "all"]
+
+
 # ------------------------------------------------------------------ Tab (REQ-124, REQ-125)
 
 

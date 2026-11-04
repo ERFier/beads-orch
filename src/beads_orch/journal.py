@@ -123,6 +123,9 @@ def _cut(v: object, n: int) -> str | None:
 def _measured(v: object, digits: int) -> float | int | None:
     if isinstance(v, bool) or not isinstance(v, int | float) or v != v or v < 0:
         return None
+    # math.isfinite raises OverflowError for a huge int; only a float can be inf
+    if isinstance(v, float) and not math.isfinite(v):
+        return None
     return round(v, digits) if digits else round(v)
 
 

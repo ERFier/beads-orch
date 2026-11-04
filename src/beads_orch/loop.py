@@ -72,7 +72,6 @@ from .config import (
 )
 from .flow import one_line
 from .gitops import (
-    approval_tip,
     change_epic,
     check_changes,
     decided_tip,
@@ -84,6 +83,7 @@ from .gitops import (
     paths_text,
     rebound_tip,
     route_merge_failure,
+    target_red_held,
     ticket_base,
 )
 from .hooks import KINDS, Feature, emit, load_plugins, register_feature
@@ -353,6 +353,7 @@ def log_slow_questions(questions: list[dict], now: float | None = None) -> None:
 
 _HELD: dict[tuple[str, str], tuple[str, ...]] = {}
 _CHANGE_HELD: dict[tuple[str, str], str] = {}
+_TARGET_RED: dict[tuple[str, str], str] = {}
 _MERGE_BLOCKED: dict[tuple[str, str], tuple[str, ...]] = {}
 
 
@@ -505,6 +506,16 @@ def dispatchable(
                 continue
             if not quiet:
                 _CHANGE_HELD.pop((db, i["id"]), None)
+            red = target_red_held(db, i, s) if s is not None else None
+            if red is not None:
+                if skipped is not None:
+                    skipped.append((i["id"], "target-red", red))
+                if not quiet and _TARGET_RED.get((db, i["id"])) != red:
+                    _TARGET_RED[(db, i["id"])] = red
+                    log(f"{i['id']}: waiting, target red: {red}")
+                continue
+            if not quiet:
+                _TARGET_RED.pop((db, i["id"]), None)
             ref = specs.spec_ref(i, db)
             cands.append(
                 flow.Candidate(db, i, role, rc.get("kind", ""), index, ref.key if ref else None)
@@ -692,7 +703,7 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
             return
         entry = s["tickets"][k]
         sm = entry.get("approval_summary") if isinstance(entry, dict) else None
-        if not isinstance(sm, dict) or sm.get("status") != "pending":
+        if not isinstance(sm, dict) or not approval.summary_retry_due(sm):
             continue
         db, _, tid = k.partition(":")
         try:
@@ -708,6 +719,12 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
             log(f"{tid}: summary check failed: {type(e).__name__}")
             continue
         if waiting:
+            if (
+                sm.get("status") == "skipped"
+                and sm.get("reason") == approval.SUMMARY_NO_TOOL
+                and not kinds.summary_tool_free(s, db, tid)
+            ):
+                continue  # still paused: nothing changed, so no write, log or notification
             try:
                 kinds.summarize(db, tid, s)
             except InstallChanged as e:  # REQ-19: stop the loop, keep the unit as it is
@@ -726,18 +743,6 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
         save_state(s)
 
 
-def _approved_at_tip(s, db, x) -> bool:
-    """True when the unit has a valid approval for its current tip: the merge is next."""
-    e = approval_of(s, db, x["id"])
-    if e is None:
-        return False
-    try:
-        tip = approval_tip(db, x["id"], x, s)
-        return tip is not None and tip in (e.get("tip"), rebound_tip(db, x["id"], x, s, e["tip"]))
-    except Exception:  # noqa: BLE001 - treated as not approved, the request stays in step
-        return False
-
-
 def _sync_one_review_request(db, x, s) -> bool:
     """sync_unit on a private copy of the unit's entry; only `review_request` is written back.
 
@@ -746,7 +751,9 @@ def _sync_one_review_request(db, x, s) -> bool:
     k = key(db, x["id"])
     work = dict(s)
     work["tickets"] = {k: copy.deepcopy((s.get("tickets") or {}).get(k) or {})}
-    work["approvals"] = {}
+    # the unit's recorded approval is visible, so read_approval records no second one
+    ap = (s.get("approvals") or {}).get(k)
+    work["approvals"] = {k: ap} if ap is not None else {}
     if not reviewreq.sync_unit(db, x, work):
         return False
     rec = work["tickets"][k].get("review_request")
@@ -791,8 +798,6 @@ def _sync_review_requests(s) -> bool:
                     or held_change(db, tid, s) is not None
                     or ticket_base(db, x, s) != base_of(db)
                 ):
-                    continue
-                if _approved_at_tip(s, db, x):
                     continue
                 changed = _sync_one_review_request(db, x, s) or changed
             except Exception as e:  # noqa: BLE001 - one unit must never stop the others

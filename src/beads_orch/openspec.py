@@ -81,11 +81,14 @@ def config_text(db: str) -> str:
     can end the block or add a key.
     """
     r = C.repos[db]
+    schemas = r.get("schemas_dir")
     values = {
         "REPO": db,
         "ADR_DIR": r.get("adr_dir") or "docs/adr",
         "SECURITY_DIR": r.get("security_dir") or "docs/security",
-        "SCHEMAS_DIR": r.get("schemas_dir") or "(the repo's schema folder)",
+        # Without schemas_dir the sentence names no schema folder at all.
+        "SCHEMAS_CLAUSE": f" and the schemas in {schemas}" if schemas else "",
+        "SCHEMAS_DIR": schemas or "(none)",  # for overrides in prompts_dir that still use it
         "GATE": r.get("test_command") or "(the repo's gate)",
         "BASE": base_of(db),
         "SYSTEM_REPO": C.system,
