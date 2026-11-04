@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from beads_orch import loop, pipeline
+from beads_orch import cli, loop, pipeline
 from beads_orch.config import C
 
 DB = "csaf-toolkit"
@@ -48,3 +48,16 @@ def test_dispatch_live_hold_is_named_in_the_log_and_the_refusal_file(
     row = json.loads((C.data / "dispatch-refusal.json").read_text())
     assert row["ticket"] == tid and "agent hold of pipeline" in row["reason"]
     assert ws.issues(DB)[tid]["status"] == "open"
+
+
+def test_dispatch_live_refusal_is_shown_by_status_and_queue_all(workspace, monkeypatch, capsys):
+    ws, tid = _setup(workspace, monkeypatch)
+    monkeypatch.setattr(pipeline, "sweep_agent_holds", lambda s, owned: [])
+    pipeline._agent_hold.add((DB, pipeline.CHANGE))
+    loop.run(once=True)
+    assert ws.issues(DB)[tid]["status"] == "open"
+    line = f"Not starting: {tid} is dispatchable but refused: agent hold of pipeline {DB}"
+    for argv in (["status"], ["queue", "--all"]):
+        capsys.readouterr()
+        cli.main(argv)
+        assert line in capsys.readouterr().out
