@@ -156,7 +156,7 @@ Bug step (`trim_bugs`):
 Final step (`trim_final`):
 1. `closed_recently`, capped at `CLOSED_MAX = 30` rows with reasons cut at `REASON_CLOSED_MAX = 120` characters, from the oldest;
 2. `changes` (at most 30 rows), from the oldest;
-3. summaries at the computed cap (Decision 3). The cap is `summary_cap(room, n) = min(SUMMARY_MAX, max(SUMMARY_MIN, room // n))` with `SUMMARY_MIN = 200` and `SUMMARY_MAX = 600`, where `room` is the budget minus the template and the other parts. When the prompt still exceeds the budget at the floor, summaries move from the end (lowest priority, highest id and database) into `omitted`;
+3. summaries at the computed cap (Decision 3). The cap is `summary_cap(room, n) = min(SUMMARY_MAX, max(SUMMARY_MIN, room // n))` with `SUMMARY_MIN = 200` and `SUMMARY_MAX = 600`, where `room` is the budget minus the template and the other parts. When the prompt still exceeds the budget at the floor, summaries move from the end (lowest priority, highest id and database) into `omitted`. While summaries move into `omitted`, the omitted rows keep at most `limit // OMITTED_SHARE` bytes (`OMITTED_SHARE` = 4), so they cannot push top-ranked candidates out;
 4. `omitted` from the end.
 
 At the floor, a summary may leave out its empty `age_d`, `batch`, `links` and `bugs` keys, and its `id`, `title` and `goal` are never blanked.

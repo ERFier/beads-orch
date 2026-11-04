@@ -78,6 +78,7 @@ RANK_STEP_MAX = 51_200
 RANK_INPUT_MIN = 4_096  # room a step prompt must leave for its input
 SUMMARY_MIN = 200
 SUMMARY_MAX = 600
+OMITTED_SHARE = 4  # omitted rows keep at most 1/4 of the limit while summaries are dropped
 DETAIL_TEXT_MAX = 8_000
 SUMMARY_TITLE_MAX = 120
 SUMMARY_LINKS_MAX = 10
@@ -1823,6 +1824,9 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
         closed.pop()
     while changes and render(keep, SUMMARY_MIN) > limit:
         changes.pop(0)
+    share = limit // OMITTED_SHARE  # omitted rows may not push top candidates out
+    while omitted and len(_json(omitted).encode()) > share and render(keep, SUMMARY_MIN) > limit:
+        omitted.pop()
     while keep and render(keep, SUMMARY_MIN) > limit:
         keep -= 1
         last = details.pop()

@@ -250,6 +250,25 @@ def test_req543_summary_at_floor_keeps_the_id(world):
     assert all(size(c) <= SUMMARY_MIN for c in cands)
 
 
+def test_req543_omitted_rows_keep_a_byte_share_and_top_candidates(world, monkeypatch):
+    world.rows = [row(i) for i in range(400)]
+    world.details = {f"x-{i}": {"title": "t" * 80, "description": "d " * 600} for i in range(100)}
+    limit = 21_000
+
+    def trimmed():
+        inp = build_final_input({}, NOW, frozenset(), {})
+        assert len(inp.doc["omitted"]) == 300
+        trim_final(inp, limit, 0)
+        return inp
+
+    shared = trimmed()
+    assert len(json.dumps(shared.doc["omitted"])) <= limit // candidates.OMITTED_SHARE
+    assert len(shared.doc["candidates"]) < 100
+    monkeypatch.setattr(candidates, "OMITTED_SHARE", 1)
+    unshared = trimmed()
+    assert len(shared.doc["candidates"]) > len(unshared.doc["candidates"])
+
+
 def test_req543_summary_at_floor_keeps_age_zero():
     base = {"id": "x-1", "db": "d", "title": "t" * 80, "priority": 2, "type": "task"}
     created = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
