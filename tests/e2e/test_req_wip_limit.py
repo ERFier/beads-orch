@@ -2,11 +2,20 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
+import time
 
 import pytest
 
+from tests.e2e.test_flow import (
+    _orch_state_path,
+    _OutputWatcher,
+    _send_interrupt,
+    _start_orch_bg,
+    _wait_aborted,
+)
 from tests.e2e.test_req_sendbacks import _bd_writes, _issue, _ticket
 
 BAD = [
@@ -27,6 +36,9 @@ def _break(ws, value):
     )
 
 
+DB = "csaf-toolkit"
+
+
 @pytest.mark.parametrize("value", BAD)
 @pytest.mark.parametrize("args", [("status",), ("run", "--once")], ids=["status", "run-once"])
 def test_req109_invalid_wip_limit_exits_2_without_write(
@@ -44,3 +56,46 @@ def test_req109_invalid_wip_limit_exits_2_without_write(
     assert "wip_limit" in r.stderr
     assert _bd_writes(log) == []
     assert _issue(ws, tid)["status"] == "open"
+
+
+@pytest.mark.req("REQ-548")
+def test_req548_burst_after_a_merge_starts_only_the_free_places(workspace, monkeypatch, tmp_path):
+    machine = tmp_path / "machine.toml"
+    machine.write_text(
+        '[schedule]\ndefault_profile = "p"\n[profiles.p]\nmax_parallel = 4\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
+    ws = workspace()
+    _break(ws, 2)
+    ws.bd(DB, "create", "Merging", "-t", "task", "-l", "ready-to-merge")
+    release = tmp_path / "release"
+    markers = {}
+    for n in range(3):
+        started = tmp_path / f"started{n}"
+        tid = ws.bd(
+            DB, "create", f"New {n}", "-t", "task", "-l", "role:impl-simple", "-p", "1",
+            "-d", f"TEST: true\nFAKE_STARTED: {started}\nFAKE_WAIT_FOR: {release}",
+        )["id"]  # fmt: skip
+        markers[tid] = started
+    p = _start_orch_bg(ws, "run")
+    out = _OutputWatcher(p)
+    try:
+        deadline = time.monotonic() + 60
+        while not any(m.exists() for m in markers.values()):
+            assert time.monotonic() < deadline, "no new ticket started"
+            time.sleep(0.1)
+        out.wait_for("new work waits: 1 in review or merge, 1 new running, wip_limit 2")
+        time.sleep(1.5)  # more than poll_s: a further pass has run while the ticket runs
+        running = [t for t, m in markers.items() if m.exists()]
+        assert len(running) == 1, running
+        runs = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))["runs"]
+        mine = [r for r in runs.values() if r.get("tid") == running[0]]
+        assert len(mine) == 1 and mine[0]["new"] is True
+        assert [r.get("tid") for r in runs.values()] == [running[0]]
+        for t in markers:
+            if t != running[0]:
+                assert ws.issues(DB)[t]["status"] == "open"
+    finally:
+        release.touch()
+    _send_interrupt(p)
+    _wait_aborted(p, out)
