@@ -724,7 +724,15 @@ def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
             "   Summary (agent-written, not used for the decision):",
             *(f"     {line}" for line in approval.clean(sm["text"]).split("\n")),
         ]
-    if isinstance(sm, dict) and (status == "failed" or status == "skipped"):
+    # A stale "no summary role configured" is not shown once a summary role exists (the next
+    # loop pass runs the summary); it reads as not written yet.
+    stale = (
+        isinstance(sm, dict)
+        and status == "skipped"
+        and sm.get("reason") == "no summary role configured"
+        and "summary" in C.roles
+    )
+    if isinstance(sm, dict) and (status == "failed" or status == "skipped") and not stale:
         reason = approval.clean(str(sm.get("reason") or "unknown")).replace("\n", " ")
         return [f"   No summary available ({reason})."]
     if status == "pending" or (status != "done" and entry["human"]):
