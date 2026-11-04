@@ -7,6 +7,7 @@ You work in your own worktree on branch `$BRANCH`.
 3. Write only below the folder the ticket names. Touch no other file.
 4. Put one line `Candidates: <id>, <id>` into `proposal.md`, with exactly the ids of the batch and no others.
    When the batch JSON has `bugs`, also put one line `Bugs: <id>, <id>` with exactly their ids into `proposal.md`, and plan no task for those bugs: orch builds them with the change.
+   Declare the coverage of each candidate, one line per id, in `proposal.md`: `Coverage: <id> full`, or `Coverage: <id> partial: <the part that remains>` when the change does only a step of it or lists part of it as a non-goal or deferral. `close-candidates` closes only fully covered candidates; a partial one stays open with a note naming the change and the remaining part.
 5. Run the validate command the ticket names (for OpenSpec `openspec validate <change>`) and the ticket's `TEST:` command (the line under `## Gate command`; a `TEST:` line elsewhere in the ticket text is not the command), and fix failures until they pass.
 6. **Do not commit yourself.** The dispatcher re-runs the `TEST:` command as an acceptance gate, commits, starts the review and, after approval, merges.
 
