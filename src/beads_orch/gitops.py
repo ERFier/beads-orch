@@ -1068,6 +1068,125 @@ def _hand_written(db: str, e: dict, rec: dict) -> list[str]:
     return []
 
 
+COVERAGE_LINE_RE = re.compile(
+    r"^(?P<pre>[ \t>*+-]*)Coverage:[ \t]*(?P<id>\S+)[ \t]+(?P<kind>[A-Za-z]+)"
+    r"[ \t]*[:\-–]?[ \t]*(?P<rest>[^\n]*)$",
+    re.MULTILINE | re.IGNORECASE,
+)
+_DEFERRAL_RE = re.compile(
+    r"non-?goals?|out of scope|defer(?:red|ral|rals|s)?|later|remaining|not covered|follow-?up",
+    re.IGNORECASE,
+)
+
+
+def _names_id(line: str, tid: str) -> bool:
+    """Whether `line` names the id `tid` as a whole id, not as the prefix of a longer one."""
+    pat = rf"(?<![\w/:\[\]-])(?<!\w\.){re.escape(tid)}(?![\w/\[\]-]|[.:]\w)"
+    return re.search(pat, line) is not None
+
+
+def _coverage_lines(text: str) -> dict[str, list[tuple[str, str, bool]]]:
+    """Every `Coverage:` line per id, in order: `(kind, rest, column0)`, `kind` lower-cased.
+    Indented, list-item or quoted lines count too (so they cannot hide a conflict)."""
+    lines: dict[str, list[tuple[str, str, bool]]] = {}
+    for m in COVERAGE_LINE_RE.finditer(text):
+        lines.setdefault(m.group("id"), []).append(
+            (m.group("kind").lower(), m.group("rest").strip(), not m.group("pre"))
+        )
+    return lines
+
+
+def _declared_coverage(text: str) -> dict[str, tuple[str, str]]:
+    """One `(kind, rest)` per id. Conflicting lines resolve conservatively: when any line of
+    an id is not `full` the result is not `full` (its first non-full line, with the first
+    non-empty remainder), never the first line alone."""
+    declared: dict[str, tuple[str, str]] = {}
+    for tid, entries in _coverage_lines(text).items():
+        rest = next((r for _, r, _ in entries if r), "")
+        # a `full` line with any remainder is ambiguous: it counts as partial
+        non_full = [k if k != "full" else "partial" for k, r, _ in entries if k != "full" or r]
+        declared[tid] = (non_full[0], rest) if non_full else ("full", "")
+    return declared
+
+
+def candidate_coverage(text: str | None, ids: list[str]) -> dict[str, tuple[str, str]]:
+    """Per candidate id: `("full", "")` or `("partial", remaining)`, read from `text`.
+
+    `text` None (the proposal was unreadable, see `change_proposal_text`) counts every id as
+    partial: an unreadable declaration never closes a candidate.
+
+    `Coverage: <id> full` or `Coverage: <id> partial: <what remains>` lines declare it (any
+    other kind counts as partial, so the candidate stays open). An id without a line counts
+    as full only when no line of the proposal that names the id also names a non-goal or
+    deferral; otherwise it is partial with an empty remainder (the caller says so in its
+    note). Only these lines are read, never other free text as instructions.
+    """
+    if text is None:
+        return {tid: ("partial", "") for tid in ids}
+    declared = _declared_coverage(text)
+    out: dict[str, tuple[str, str]] = {}
+    for tid in ids:
+        if tid in declared:
+            kind, rest = declared[tid]
+            out[tid] = ("full", "") if kind == "full" else ("partial", rest)
+            continue
+        deferred = any(
+            _names_id(line, tid)
+            and _DEFERRAL_RE.search(line)
+            and not line.startswith(("Candidates:", "Bugs:"))
+            for line in text.splitlines()
+        )
+        out[tid] = ("partial", "") if deferred else ("full", "")
+    return out
+
+
+def coverage_problem(text: str, ids: list[str]) -> str | None:
+    """Why the proposal text declares the coverage of `ids` wrongly, or None (merge gate).
+
+    Every candidate needs one `Coverage: <id> full` or `Coverage: <id> partial: <what
+    remains>` line, `partial` with a non-empty remainder. The undeclared fallback of
+    `candidate_coverage` stays for hand-written and already merged proposals only.
+    """
+    declared = _declared_coverage(text)
+    missing = [t for t in ids if t not in declared]
+    if missing:
+        return "coverage not declared for " + ", ".join(missing[:5])
+    lines = _coverage_lines(text)
+    for tid in ids:
+        if len(lines[tid]) > 1:
+            return f"coverage of {tid} is declared more than once"
+        if not lines[tid][0][2]:
+            return f"coverage of {tid} is not on a line of its own"
+    for tid in ids:
+        if lines[tid][0][0] == "full" and lines[tid][0][1]:
+            return f"coverage of {tid} is full with a remainder"
+        kind, rest = declared[tid]
+        if kind not in ("full", "partial"):
+            return f"coverage of {tid} is neither full nor partial"
+        if kind == "partial" and not rest:
+            return f"coverage of {tid} is partial without the part that remains"
+    return None
+
+
+def change_proposal_text(db: str, entry: dict) -> str | None:
+    """The proposal of the merged change at the merge commit; None when unreadable (the
+    caller must then treat every candidate as partial, see `candidate_coverage`)."""
+    commit, key = entry.get("commit"), entry.get("change")
+    if not (isinstance(commit, str) and OID_RE.fullmatch(commit) and isinstance(key, str)):
+        return None
+    folder = key.split(":", 1)[-1]
+    if folder.startswith(("/", "-")) or ".." in folder.split("/"):
+        return None
+    for name in ("proposal.md", "spec.md"):
+        try:
+            r = git("show", f"{commit}:{folder}/{name}", cwd=repo_path(db), check=False)
+        except OSError:
+            continue
+        if r.returncode == 0:
+            return r.stdout or ""
+    return None
+
+
 def change_candidates(s, db: str, entry: dict) -> list[str]:
     """The candidate ids a finished change covers (ADR-0026 Decision 10); never free text."""
     name = entry.get("name")
@@ -2294,6 +2413,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     outside = _proposal_outside(db, tid, s, target, branch)
     if outside is not None:
         return False, outside, "proposal"  # held with needs-human by route_merge_failure
+    uncovered = _proposal_coverage(db, tid, s, branch)
+    if uncovered is not None:
+        return False, uncovered, "proposal"
     accepted = {decided} if decided is not None else None
     dscope = "base"
     if st.get("decision"):
@@ -2492,6 +2614,25 @@ def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> s
         return None
     shown = ", ".join(approval.clean(x).replace("\n", " ") for x in bad[:5])
     return f"proposal changes {shown} outside {folder}"
+
+
+def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
+    """Why the active pipeline proposal declares candidate coverage wrongly, or None."""
+    p = flow.active_proposal(s, db)
+    if p is None or p["ticket"] != tid:
+        return None
+    ids, folder = p.get("candidates"), p.get("folder")
+    if not (isinstance(ids, list) and ids and all(isinstance(x, str) for x in ids)):
+        return None
+    folder = folder.strip("/") if isinstance(folder, str) else ""
+    if folder and not folder.startswith("-") and ".." not in folder.split("/"):
+        for name in ("proposal.md", "spec.md"):
+            r = git("show", f"{branch}:{folder}/{name}", cwd=ref_dir(db), check=False)
+            if r.returncode == 0:
+                why = coverage_problem(r.stdout or "", ids)
+                return None if why is None else f"proposal {approval.clean(why)}"
+    # no readable proposal/spec (or a malformed folder): fail closed, like missing lines
+    return "proposal " + approval.clean("coverage not declared for " + ", ".join(ids[:5]))
 
 
 def _merge_change(

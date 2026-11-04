@@ -4,7 +4,7 @@ from datetime import UTC
 
 import pytest
 
-from beads_orch import pipeline
+from beads_orch import gitops, pipeline
 
 
 @pytest.mark.req("REQ-157")
@@ -111,3 +111,61 @@ def test_change_named_bugs_x_is_not_a_bug_batch(monkeypatch):
     out = pipeline._close_candidates(_ctx("db:openspec/changes/bugs-x"))
     assert out.message == "no candidates named"
     assert logs == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Coverage: a1 full\n", ("full", "")),
+        ("Coverage: a1 partial: step 2 (SQLite) remains\n", ("partial", "step 2 (SQLite) remains")),
+        ("Candidates: a1\n", ("full", "")),
+        ("Candidates: a1\n\n## Non-goals\n- a1: SQLite is a non-goal\n", ("partial", "")),
+        ("Candidates: a1\nCoverage: a1 full\na1 later steps are a non-goal\n", ("full", "")),
+        ("Non-goal: a10 later\nCandidates: a1, a10\n", ("full", "")),
+        ("Non-goal: a1. SQLite later\n", ("partial", "")),
+        ("Deferral: a1 SQLite support\n", ("partial", "")),
+        ("Coverage: a1 full\nCoverage: a1 partial: step 2\n", ("partial", "step 2")),
+        ("Coverage: a1 partial: step 2\nCoverage: a1 full\n", ("partial", "step 2")),
+        ("Coverage: a1 full (except step 2 remains)\n", ("partial", "(except step 2 remains)")),
+        ("Coverage: a1 full: but SQLite is deferred\n", ("partial", "but SQLite is deferred")),
+        ("Coverage: a1 full-ish\n", ("partial", "ish")),
+        ("Coverage: a1 full\n- Coverage: a1 partial: x\n", ("partial", "x")),
+    ],
+)
+def test_candidate_coverage_declaration(text, expected):
+    assert gitops.candidate_coverage(text, ["a1"]) == {"a1": expected}
+
+
+@pytest.mark.parametrize(
+    ("text", "problem"),
+    [
+        ("Coverage: a1 full\nCoverage: b2 partial: step 2\n", None),
+        ("Coverage: a1 full\n", "coverage not declared for b2"),
+        ("Candidates: a1, b2\n", "coverage not declared for a1, b2"),
+        ("Coverage: a1 full\nCoverage: b2 partial\n", "partial without the part that remains"),
+        ("Coverage: a1 full\nCoverage: b2 most: x\n", "neither full nor partial"),
+        (
+            "Coverage: a1 full\nCoverage: a1 full\nCoverage: b2 full\n",
+            "a1 is declared more than once",
+        ),
+        (
+            "Coverage: a1 full\nCoverage: a1 partial: x\nCoverage: b2 full\n",
+            "a1 is declared more than once",
+        ),
+        ("Coverage: a1 full (except step 2)\nCoverage: b2 full\n", "a1 is full with a remainder"),
+        ("Coverage: a1 full: but later\nCoverage: b2 full\n", "a1 is full with a remainder"),
+        ("Coverage: a1 full-ish\nCoverage: b2 full\n", "a1 is full with a remainder"),
+        ("Coverage: a1 full\n- Coverage: a1 partial: x\nCoverage: b2 full\n", "more than once"),
+        ("Coverage: a1 full\n> Coverage: b2 full\n", "b2 is not on a line of its own"),
+    ],
+)
+def test_coverage_problem_gate(text, problem):
+    got = gitops.coverage_problem(text, ["a1", "b2"])
+    assert (got is None) if problem is None else (got is not None and problem in got)
+
+
+def test_coverage_of_an_unreadable_proposal_is_partial_for_every_id():
+    assert gitops.candidate_coverage(None, ["a1", "b2"]) == {
+        "a1": ("partial", ""),
+        "b2": ("partial", ""),
+    }
