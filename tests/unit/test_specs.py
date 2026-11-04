@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from beads_orch import beads, specs
+from beads_orch import beads, gitops, specs
 from beads_orch.specs import (
     TasksLineError,
     parse_tasks_line,
@@ -827,3 +827,86 @@ def test_req523_sync_specs_leaves_an_open_replan_record_open(monkeypatch):
 )
 def test_req523_has_no_folder(path, rec, expected):
     assert specs.has_no_folder(specs.Ref("db", path), rec) is expected
+
+
+@pytest.mark.parametrize(
+    ("epic_prio", "ticket_prios", "expedited", "expected"),
+    [
+        (2, [1, 3], False, 1),  # a ticket of the change is higher than its epic
+        (1, [3], False, 1),  # the epic is higher than its tickets
+        (3, [], False, 3),  # no tickets: the epic's priority
+        (None, [None, 4], False, 4),  # unreadable priorities are ignored
+        (None, [None], False, 2),  # none usable: the default
+        (True, [False, 7], False, 2),  # bools and out-of-range values are not priorities
+        (3, [], True, 0),  # an expedited change
+    ],
+)
+def test_change_merge_priority(epic_prio, ticket_prios, expedited, expected):
+    assert gitops.change_merge_priority(epic_prio, ticket_prios, expedited) == expected
+
+
+@pytest.mark.parametrize(
+    ("marks", "db", "name", "epic", "expected"),
+    [
+        ([{"db": "r", "kind": "change", "id": "x", "since": "t"}], "r", "x", "e", True),
+        ([{"db": "r", "kind": "ticket", "id": "e", "since": "t"}], "r", "x", "e", True),
+        ([{"db": "r", "kind": "change", "id": "y", "since": "t"}], "r", "x", "e", False),
+        ([{"db": "o", "kind": "change", "id": "x", "since": "t"}], "r", "x", "e", False),
+        ([{"db": "r", "kind": "ticket", "id": "f", "since": "t"}], "r", "x", "e", False),
+        ([{"db": "r", "kind": "change"}], "r", "x", "e", False),  # not a valid mark
+        (None, "r", "x", "e", False),
+    ],
+)
+def test_change_expedited(marks, db, name, epic, expected):
+    assert gitops.change_expedited(marks, db, name, epic) is expected
+
+
+def _archive_setup(monkeypatch, *, archive=None, prios=None):
+    """sync_specs on one OpenSpec folder whose tickets are closed; the bd reads are stubbed."""
+    prios = prios or {"e": 2, "e.1": 1, "e.2": 3}
+    created, raised = [], []
+    open_ids = {"e", archive} - {None}
+    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid not in open_ids)
+    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr(specs, "all_issues", lambda repo: [])
+    monkeypatch.setattr(specs, "level_of", lambda repo: "repo")
+    monkeypatch.setattr(specs, "issue", lambda repo, tid: {"id": tid, "priority": prios[tid]})
+    monkeypatch.setattr(specs, "base_of", lambda repo: "develop")
+    monkeypatch.setattr(specs, "change_label", lambda ref: None)
+    monkeypatch.setattr(specs, "log", lambda m: None)
+    monkeypatch.setattr(
+        specs.gitops, "issue", lambda repo, tid: {"id": tid, "priority": prios[tid]}
+    )
+    monkeypatch.setattr(specs.gitops, "set_priority", lambda repo, tid, p: raised.append((tid, p)))
+    monkeypatch.setattr(
+        specs,
+        "ensure_ticket",
+        lambda db, key, title, desc, lbls, prio, *a, **k: created.append(prio) or "e.9",
+    )
+    rec = {"tickets": {"e.1": [], "e.2": []}, "epic": "e", "format": "openspec"}
+    if archive:
+        rec["archive_ticket"] = archive
+    s = {"specs": {"db:openspec/changes/x": rec}, "index": {}, "tickets": {}}
+    return s, rec, created, raised
+
+
+def test_archive_ticket_takes_the_highest_priority_of_its_change(monkeypatch):
+    s, rec, created, _ = _archive_setup(monkeypatch)
+    specs.sync_specs(s)
+    assert created == [1] and rec["archive_ticket"] == "e.9"
+
+
+def test_open_archive_ticket_is_raised_when_the_epic_rises(monkeypatch):
+    s, _, created, raised = _archive_setup(
+        monkeypatch, archive="e.9", prios={"e": 1, "e.1": 3, "e.2": 3, "e.9": 3}
+    )
+    specs.sync_specs(s)
+    assert created == [] and raised == [("e.9", 1)]
+
+
+def test_open_archive_ticket_is_never_lowered(monkeypatch):
+    s, _, created, raised = _archive_setup(
+        monkeypatch, archive="e.9", prios={"e": 3, "e.1": 3, "e.2": 3, "e.9": 1}
+    )
+    specs.sync_specs(s)
+    assert created == [] and raised == []
