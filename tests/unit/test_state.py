@@ -91,6 +91,38 @@ def test_concurrent_spec_record_change_keeps_cleared_open_plan(st):
     assert result["specs"][key] == {"tickets": ["a", "b"]}
 
 
+def test_concurrent_spec_record_integration_branch_is_never_dropped(st):
+    """integration_branch is write-once: a saver that dropped it cannot erase the disk's value."""
+    key = "db:openspec/changes/x"
+    s0 = load_state()
+    s0.setdefault("specs", {})[key] = {"tickets": ["a"], "integration_branch": "feature/x"}
+    save_state(s0)
+    dropper = load_state()
+    other = load_state()
+    dropper["specs"][key].pop("integration_branch")
+    other["specs"][key]["tickets"] = ["a", "b"]
+    save_state(other)
+    save_state(dropper)
+    result = json.loads((st / "state.json").read_text(encoding="utf-8"))
+    assert result["specs"][key]["integration_branch"] == "feature/x"
+
+
+def test_concurrent_spec_record_integration_branch_set_by_other_survives(st):
+    """A saver whose copy predates the branch, changing another field, keeps the disk's branch."""
+    key = "db:openspec/changes/x"
+    s0 = load_state()
+    s0.setdefault("specs", {})[key] = {"tickets": ["a"]}
+    save_state(s0)
+    old = load_state()
+    setter = load_state()
+    setter["specs"][key]["integration_branch"] = "feature/x"
+    old["specs"][key]["tickets"] = ["a", "b"]
+    save_state(setter)
+    save_state(old)
+    result = json.loads((st / "state.json").read_text(encoding="utf-8"))
+    assert result["specs"][key] == {"tickets": ["a", "b"], "integration_branch": "feature/x"}
+
+
 @pytest.mark.parametrize(
     ("mine", "disk", "expected"),
     [
