@@ -65,6 +65,8 @@ def test_req548_burst_after_a_merge_starts_only_the_free_places(workspace, monke
         '[schedule]\ndefault_profile = "p"\n[profiles.p]\nmax_parallel = 4\n', encoding="utf-8"
     )
     monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
     ws = workspace()
     _break(ws, 2)
     ws.bd(DB, "create", "Merging", "-t", "task", "-l", "ready-to-merge")
@@ -77,6 +79,13 @@ def test_req548_burst_after_a_merge_starts_only_the_free_places(workspace, monke
             "-d", f"TEST: true\nFAKE_STARTED: {started}\nFAKE_WAIT_FOR: {release}",
         )["id"]  # fmt: skip
         markers[tid] = started
+
+    def ready_reads():
+        if not log.exists():
+            return 0
+        calls = [json.loads(x)["argv"] for x in log.read_text(encoding="utf-8").splitlines()]
+        return sum(1 for c in calls if c and c[0] == "ready")
+
     p = _start_orch_bg(ws, "run")
     out = _OutputWatcher(p)
     try:
@@ -85,7 +94,13 @@ def test_req548_burst_after_a_merge_starts_only_the_free_places(workspace, monke
             assert time.monotonic() < deadline, "no new ticket started"
             time.sleep(0.1)
         out.wait_for("new work waits: 1 in review or merge, 1 new running, wip_limit 2")
-        time.sleep(1.5)  # more than poll_s: a further pass has run while the ticket runs
+        # two more ready reads: a later pass re-evaluated the held candidates
+        # while the first job is still blocked
+        seen = ready_reads()
+        deadline = time.monotonic() + 60
+        while ready_reads() < seen + 2:
+            assert time.monotonic() < deadline, "no further pass ran"
+            time.sleep(0.1)
         running = [t for t, m in markers.items() if m.exists()]
         assert len(running) == 1, running
         runs = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))["runs"]
@@ -97,5 +112,5 @@ def test_req548_burst_after_a_merge_starts_only_the_free_places(workspace, monke
                 assert ws.issues(DB)[t]["status"] == "open"
     finally:
         release.touch()
-    _send_interrupt(p)
-    _wait_aborted(p, out)
+        _send_interrupt(p)
+        _wait_aborted(p, out)
