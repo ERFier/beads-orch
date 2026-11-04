@@ -133,7 +133,7 @@ notes = ""
 # labels         = ["security-sensitive"]   # labels are set by planner agents and can be removed by any agent with bd:
 #                                           # code that must always be seen by a human belongs in paths
 #                                           # labels orch has seen on a ticket keep counting after removal; orch approve overrides
-# paths          = []             # e.g. ["src/<pkg>/plugins/*", "prompts/*", "docs/agents/*", "AGENTS.md", "CLAUDE.md", ".gitattributes", "tests/fakes/*", ".github/*", "scripts/gate*"]
+# paths          = []             # e.g. ["src/<pkg>/plugins/*", "prompts/*", "docs/agents/*", "AGENTS.md", "CLAUDE.md", ".claude/skills/**", ".agents/skills/**", "<skills_dir>/**", ".gitattributes", "tests/fakes/*", ".github/*", "scripts/gate*"]
 # max_diff_lines = 400
 
 # ---------------------------------------------------------------- tools
