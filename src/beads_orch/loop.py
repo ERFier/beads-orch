@@ -691,7 +691,7 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
             return
         entry = s["tickets"][k]
         sm = entry.get("approval_summary") if isinstance(entry, dict) else None
-        if not isinstance(sm, dict) or sm.get("status") != "pending":
+        if not isinstance(sm, dict) or not approval.summary_retry_due(sm):
             continue
         db, _, tid = k.partition(":")
         try:

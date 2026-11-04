@@ -1,0 +1,1 @@
+A unit that was waiting for approval before a summary role was configured (or while its provider was paused) now gets its summary at the next loop pass, and `orch pending` no longer reports "no summary role configured" once a summary role exists.

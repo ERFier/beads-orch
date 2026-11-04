@@ -98,6 +98,24 @@ def test_console_notification_indents_every_summary_line(workspace):
     assert f"    \u2192 orch approve {tid}" in lines
 
 
+def test_a_waiting_unit_gets_its_summary_once_a_role_is_added(workspace, tmp_path):
+    ws, _ = _ws(workspace, tmp_path, table="")
+    tid = _ticket(ws, "Update readme", SENSITIVE)
+    _passes(ws, 5)
+    assert _summary(ws, tid)["reason"] == "no summary role configured"
+    assert "No summary available (no summary role configured)." in ws.orch("pending")
+    toml = ws.sys / "orch.toml"
+    toml.write_text(toml.read_text(encoding="utf-8") + SUMMARY_ROLE, encoding="utf-8")
+    _git(ws, "add", ".", repo="sys")
+    _git(ws, "commit", "-qm", "Add summary role", repo="sys")
+    assert "no summary role configured" not in ws.orch("pending")
+    _passes(ws, 1)
+    assert _summary(ws, tid)["status"] == "done"
+    assert _agent_roles(ws).count("summary") == 1
+    _passes(ws, 2)
+    assert _agent_roles(ws).count("summary") == 1
+
+
 INSTALL_PLUGIN = """
 import contextlib
 import os
