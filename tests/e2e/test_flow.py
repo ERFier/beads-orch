@@ -2740,6 +2740,32 @@ def test_replan_labels_only_accepted_descendants(monkeypatch):
     assert added == [("t.1", "change:x")]
 
 
+def test_plan_and_replan_sub_tickets_lose_inherited_hold_labels(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_PLAN_KID_LABELS", ",needs-human,human-task,awaiting-review")
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    monkeypatch.setenv("FAKE_REPLAN_KID_LABELS", "role:test,needs-human,ready-to-merge")
+    ws = workspace()
+    repo = "csaf-toolkit"
+    rp = ws.bd(repo, "create", "Big", "-t", "task", "-l", "role:replan,role:test")["id"]
+    ws.orch("run", "--max", "1")
+    subs = [x for i, x in ws.issues(repo).items() if i.startswith(rp + ".")]
+    assert subs and all(x["labels"] == ["role:test"] for x in subs)
+    epic = ws.bd(repo, "create", "Change", "-t", "epic")["id"]
+    plan = ws.bd(
+        repo, "create", "Plan measure", "-t", "task", "-l", "role:plan", "--parent", epic, "-p", "1"
+    )["id"]
+    for lb in ("needs-human", "awaiting-review"):  # the epic's labels bd copies to the kids
+        ws.bd(repo, "label", "add", epic, lb)
+    ws.orch("run", "--once")
+    kids = [x for x in ws.issues(repo).values() if x["title"].startswith("Add account")]
+    assert kids and plan not in {x["id"] for x in kids}
+    assert not {"needs-human", "awaiting-review"} & set(kids[0]["labels"])
+    assert "human-task" in kids[0]["labels"]
+    console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
+    for lb in ("needs-human", "awaiting-review", "ready-to-merge"):
+        assert f"removed inherited {lb} from " in console
+
+
 def test_plan_integrity_end_to_end(workspace, monkeypatch):
     from tests.e2e.test_openspec import TASKS, add_change, git
 
@@ -3957,7 +3983,8 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # of a run is read once more (work and review)
     # 48 (was 47): beads-orch-0zsd, the fake bd types --set-metadata values like real bd, so the
     # fake planner's gate command `true` falls back to a TEST: line (one more bd show)
-    assert names.count("show") <= 48, names.count("show")
+    # 50 (was 48): beads-orch-f4b5, a plan run reads each sub-ticket it created for inherited labels
+    assert names.count("show") <= 50, names.count("show")
     # 287 (was 283): the one-time migration of ticket records (REQ-414) reads `bd list` once
     # for open and once for hold-labelled closed tickets in each database without the marker
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
@@ -3972,7 +3999,9 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 334 (was 305): ADR-0107, the core size is estimated before the claim (ticket context built once more)
     # 337 (was 334): beads-orch-0zsd, the same TEST: line fallback of the fake planner's gate
     # command `true` (its extra bd calls, one show among them)
-    assert len(names) <= 337, len(names)
+    # 346 (was 337): beads-orch-f4b5, a plan run lists the tickets before it and reads each
+    # sub-ticket it created for inherited labels
+    assert len(names) <= 346, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
