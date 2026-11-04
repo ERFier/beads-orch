@@ -104,6 +104,7 @@ def test_req543_fixed_fields_exceeding_the_cap_shrink_links_then_bugs():
         {"id": "i" * 200, "batch": "b" * 200},
         {"title": "\u00e4" * 200},
         {"db": "d" * 25, "id": "i" * 18},  # the bare id marker no longer fits at the floor
+        {"id": "i" * 200, "title": "ä" * 120},  # a long id leaves no room for title or goal
     ],
 )
 def test_req543_summary_never_exceeds_its_cap(kw, cap):
@@ -256,23 +257,18 @@ def test_req543_summary_at_floor_keeps_the_id(world):
     assert all(size(c) <= SUMMARY_MIN for c in cands)
 
 
-def test_req543_omitted_rows_keep_a_byte_share_and_top_candidates(world, monkeypatch):
+@pytest.mark.parametrize("limit", [21_000, 12_000])
+def test_req543_omitted_rows_keep_a_byte_share_and_top_candidates(world, limit, monkeypatch):
     world.rows = [row(i) for i in range(400)]
     world.details = {f"x-{i}": {"title": "t" * 80, "description": "d " * 600} for i in range(100)}
-    limit = 21_000
-
-    def trimmed():
-        inp = build_final_input({}, NOW, frozenset(), {})
-        assert len(inp.doc["omitted"]) == 300
-        trim_final(inp, limit, 0)
-        return inp
-
-    shared = trimmed()
-    assert len(json.dumps(shared.doc["omitted"])) <= limit // candidates.OMITTED_SHARE
-    assert len(shared.doc["candidates"]) < 100
-    monkeypatch.setattr(candidates, "OMITTED_SHARE", 1)
-    unshared = trimmed()
-    assert len(shared.doc["candidates"]) > len(unshared.doc["candidates"])
+    inp = build_final_input({}, NOW, frozenset(), {})
+    assert len(inp.doc["omitted"]) == 300
+    ranked = [d["id"] for d in inp.details]
+    trim_final(inp, limit, 0)
+    kept = [c["id"] for c in inp.doc["candidates"]]
+    assert kept and len(kept) < 100
+    assert kept == ranked[: len(kept)]  # the top candidates stay; the lowest-ranked go
+    assert len(candidates._json(inp.doc["omitted"]).encode()) <= limit // candidates.OMITTED_SHARE
 
 
 def test_req543_summary_at_floor_keeps_age_zero():

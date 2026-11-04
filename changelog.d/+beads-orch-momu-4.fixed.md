@@ -1,1 +1,1 @@
-Rank summaries at the smallest size keep their id and a zero age instead of blanking them.
+Rank summaries at the smallest size keep their id instead of blanking it.

@@ -1847,13 +1847,19 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
     while changes and render(keep, SUMMARY_MIN) > limit:
         changes.pop(0)
     share = limit // OMITTED_SHARE  # omitted rows may not push top candidates out
-    while omitted and len(_json(omitted).encode()) > share and render(keep, SUMMARY_MIN) > limit:
+
+    def over_share() -> bool:
+        return len(_json(omitted).encode()) > share
+
+    while omitted and over_share() and render(keep, SUMMARY_MIN) > limit:
         omitted.pop()
     while keep and render(keep, SUMMARY_MIN) > limit:
         keep -= 1
         last = details.pop()
         if len(omitted) < OMITTED_MAX:
             omitted.append(_omit(last["db"], last))
+        while omitted and over_share():  # the share holds after every row moved, not only before
+            omitted.pop()
     cap = SUMMARY_MIN
     if keep:
         room = limit - render(0, SUMMARY_MIN)
