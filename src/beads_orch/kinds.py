@@ -95,6 +95,7 @@ from .gitops import (
     snapshot_lease,
     summary_worktree,
     sync_with_base,
+    target_red,
     ticket_base,
     ticket_worktree,
     unmerged_paths,
@@ -784,8 +785,12 @@ def process_work(db, i, role, rc, s):
         and sb["tree"] == _head(path, "HEAD^{tree}")
         and sb["base"] == _head(path, f"refs/heads/{base}")
     ):
+        if target_red(db, i, s, path):
+            set_status(db, tid, "open")
+            return
         return fail(db, i, role, rc, s, "no change after send-back")
     st.pop("sent_back", None)
+    st.pop("target_red", None)
 
     state, conflicts = ensure_base(db, path, base=merge_base)
     if state == "conflict":

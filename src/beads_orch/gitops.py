@@ -3352,6 +3352,92 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
     return True
 
 
+def _reproduce_command(why: str) -> str | None:
+    """The gate command of a finding orch itself composed; None for anything else.
+
+    Only the first line counts, and only when it starts with the gate's or the attempt check's
+    own head (after the merge gate's `After merging <branch>: `) naming the same command as
+    `Reproduce with: ` (a merge-conflict note or other text
+    in front never qualifies). None for a backend replay (`orch gate run`).
+    """
+    line = re.sub(r"^After merging [^\s:]+: ", "", next(iter(why.splitlines()), ""))
+    marker = " Reproduce with: "
+    at = line.find(marker)
+    if at < 0 or not line.endswith("."):
+        return None
+    cmd = line[at + len(marker) : -1]
+    heads = (f"Acceptance gate failed ({cmd}).", f"Attempt check failed ({cmd}).")
+    if not cmd.strip() or cmd.startswith("orch gate run") or not line.startswith(heads):
+        return None
+    return cmd
+
+
+def target_red(db: str, i: dict, s: dict, path: str) -> bool:
+    """True when the failing tests of the latest send-back also fail on the target's tip.
+
+    Only a failure in test files the ticket did not change counts (a failure in its own files
+    is its own). The finding's gate command is re-run in a temporary detached worktree of the
+    target tip. On True, st["target_red"] holds the target and tip: the ticket waits until the
+    target moves, without an attempt (see `target_red_held`).
+    """
+    tid = i["id"]
+    st = tstate(s, db, tid)
+    why = st.get("findings")
+    failing = finding_test_ids(why) if isinstance(why, str) else []
+    cmd = _reproduce_command(why) if isinstance(why, str) else None
+    target = ticket_base(db, i, s)
+    ref = f"refs/heads/{target}"
+    tip = _head(path, ref)
+    changed = changed_paths(path, ref)
+    if not failing or cmd is None or not tip or changed is None:
+        return False
+    if any(f.split("::", 1)[0] in changed for f in failing):
+        return False
+    rp = repo_path(db)
+    root = run_root()
+    root.mkdir(parents=True, exist_ok=True)
+    top = Path(tempfile.mkdtemp(prefix="orch-target-red-", dir=root))
+    wt = top / "wt"
+    try:
+        git("worktree", "add", "--quiet", "--detach", str(wt), tip, cwd=rp)
+        timeout = C.general.get("timeout_s", confkeys.default("general.timeout_s"))
+        run = run_command(db, wt, cmd, timeout, ticket=tid)
+    except Exception as e:  # noqa: BLE001 - a failing check falls back to the normal attempt
+        log(f"{tid}: target-red check failed: {type(e).__name__}")
+        return False
+    finally:
+        git("worktree", "remove", "--force", str(wt), cwd=rp, check=False)
+        shutil.rmtree(top, ignore_errors=True)
+        git("worktree", "prune", cwd=rp, check=False)
+    if run.rc in (0, None) or run.setup_failed:
+        return False
+    red_here = set(gate_test_ids(run.output))
+    if not all(f in red_here for f in failing):
+        return False  # the target is red, but not through the tests this send-back named
+    st["target_red"] = {"target": target, "tip": tip, "tests": failing}
+    st["history"].append(
+        f"Target red: {', '.join(failing)} also fail on {target} ({tip[:12]}); "
+        "held without an attempt until the target changes"
+    )
+    log(f"{tid}: send-back failure also fails on {target}; held until it changes")
+    return True
+
+
+def target_red_held(db: str, i: dict, s: dict) -> str | None:
+    """Detail while the ticket's recorded target-red tip is still the target's tip, else None."""
+    tickets = s.get("tickets")
+    entry = tickets.get(key(db, i["id"])) if isinstance(tickets, dict) else None
+    rec = entry.get("target_red") if isinstance(entry, dict) else None
+    if not isinstance(rec, dict):
+        return None
+    target, tip = rec.get("target"), rec.get("tip")
+    if not isinstance(target, str) or not isinstance(tip, str):
+        return None
+    if _head(repo_path(db), f"refs/heads/{target}") != tip:
+        return None
+    return f"{target} still red at {tip[:12]}"
+
+
 def reopen_after_merge_failure(db, i, s, why):
     tid = i["id"]
     if not send_back(db, i, s, why):
