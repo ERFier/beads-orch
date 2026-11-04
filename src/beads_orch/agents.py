@@ -815,8 +815,20 @@ def _strategy_call(strategy, name, tid, *args):
 
 
 def _journal_run(
-    db, tid, tool, strategy, role, attempt, session, cwd, run, kind, rerun,
-    prompt_info=None, step=None, prompt=None,
+    db,
+    tid,
+    tool,
+    strategy,
+    role,
+    attempt,
+    session,
+    cwd,
+    run,
+    kind,
+    rerun,
+    prompt_info=None,
+    step=None,
+    prompt=None,
 ):
     """Append the agent line of one run (ADR-0022 Decisions 2 and 3); never raises."""
     if not journal.enabled():
@@ -1010,8 +1022,20 @@ def _run_agent(
     kind, failure, detail = _classify_run(db, tid, cwd, strategy, run)
     jsession = session if strategy.sessions else None
     _journal_run(
-        db, tid, tool, strategy, role, attempt, jsession, cwd, run, kind, False,
-        prompt_info, step, prompt,
+        db,
+        tid,
+        tool,
+        strategy,
+        role,
+        attempt,
+        jsession,
+        cwd,
+        run,
+        kind,
+        False,
+        prompt_info,
+        step,
+        prompt,
     )
     first = None
     if kind in ("protocol", "unfinished"):

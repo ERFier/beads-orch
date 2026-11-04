@@ -376,8 +376,20 @@ def test_req547_rank_runs_journal_step_and_prompt_bytes_other_kinds_do_not(lines
     prompt = "rank é prompt"
     for role, step in (("ranker", "bugs"), ("ranker", "final"), ("impl", "bugs")):
         agents._journal_run(
-            "r", "r-1", "t", Strat(), role, 1, "s", None, _run(), "agent", False,
-            None, step, prompt,
+            "r",
+            "r-1",
+            "t",
+            Strat(),
+            role,
+            1,
+            "s",
+            None,
+            _run(),
+            "agent",
+            False,
+            None,
+            step,
+            prompt,
         )
     bugs, final, work = lines
     assert (bugs["step"], final["step"]) == ("bugs", "final")
