@@ -612,7 +612,7 @@ def dispatch_order(
         )
         # nothing to order: the lone row only asks for a free place when it is unexpedited stage 4
         if len(cands) == 1 and (
-            cands[0].kind in ("review", "answer")
+            not flow.held_kind(cands[0])
             or is_epic(cands[0].issue)
             or limit == 0
             or flow.expedite_rank(cands[0], marks, s or {}) < len(marks)
@@ -648,7 +648,7 @@ def pick_ticket(
     for db, c in dispatch_order(
         paused, paused_until, s, ready_by_db, open_by_db=open_by_db, started=started
     ):
-        new = flow.stage(c, s or {}, open_by_db.get(db) or []) == 4
+        new = flow.held_kind(c) and flow.stage(c, s or {}, open_by_db.get(db) or []) == 4
         return db, c.issue, c.role, new
     return None, None, None, None
 
@@ -669,6 +669,58 @@ def next_ticket(
     return db, i, role
 
 
+def _read_candidate(ident: str, db: str | None) -> bool | None:
+    """True: an open candidate; False: none in any repo; None: unreadable, try next poll."""
+    dbs = [db] if db and db in C.repos else list(all_dbs())
+    failed = False
+    for d in dbs:
+        try:
+            row = issue(d, ident)
+        except subprocess.CalledProcessError as ex:
+            text = f"{ex.stderr or ''} {ex.stdout or ''}".lower()
+            if "not found" in text or "no issue" in text:
+                continue  # this repo does not have the id
+            log(f"candidates: reading {d} failed: {type(ex).__name__}")
+            failed = True
+            continue
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as ex:
+            log(f"candidates: reading {d} failed: {type(ex).__name__}")
+            failed = True
+            continue
+        if candidates.is_open_candidate(row, ident):
+            return True
+    return None if failed else False
+
+
+def _unranked(s, e) -> tuple[str | None, list[str], bool]:
+    """(trigger, ids to ask for, state changed) for marked or pinned ids in no ranking (REQ-552).
+
+    Ids that are no open candidate go into `asked` at once, with no ticket. A bd error
+    propagates before anything is written.
+    """
+    found = candidates.unranked(e, s.get("expedited"))
+    live: list[tuple[str, str]] = []
+    dead: list[str] = []
+    for ident, kind, db in found:
+        verdict = _read_candidate(ident, db)
+        if verdict is True:
+            live.append((ident, kind))
+        elif verdict is False:
+            dead.append(ident)
+    changed = bool(dead)
+    if dead:
+        if not isinstance(s.get("candidates"), dict):
+            s["candidates"] = {}
+        s["candidates"]["v"] = 1
+        s["candidates"]["asked"] = [*e["asked"], *dead][-candidates.ASKED_MAX :]
+    if not live:
+        return None, [], changed
+    first, kind = live[0]
+    more = len(live) - 1
+    reason = f"{kind} {first}, not in the ranking" + (f" and {more} more" if more else "")
+    return reason, [i for i, _k in live], changed
+
+
 def _rank_triggers(s, now):
     """Create one ranking ticket when a trigger is due; never stops the loop (ADR-0025 D9)."""
     try:
@@ -682,8 +734,16 @@ def _rank_triggers(s, now):
             s["candidates"]["v"] = 1
             s["candidates"]["done_seen"] = seen
         try:
+            asked: list[str] = []
+            if (
+                not reason
+                and candidates.rank_role_problem() is None
+                and candidates.open_ticket(s) is None
+            ):
+                reason, asked, noted = _unranked(s, e)
+                changed = changed or noted
             if reason:
-                made, _db, tid = candidates.request(s, reason, now)
+                made, _db, tid = candidates.request(s, reason, now, asked=asked)
                 changed = True
                 if made:
                     log(f"candidates: ranking ticket {tid} created ({reason})")

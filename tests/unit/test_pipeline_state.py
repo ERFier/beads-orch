@@ -1374,3 +1374,40 @@ def test_cheap_only_tick_stops_before_a_long_step_after_a_skip(env):
     pipeline.tick_repo(s, "sys", NOW, started_at=NOW, halt=lambda: None, cheap_only=True)
     assert ran == [] and s["pipeline"]["sys"]["index"] == 1
     assert s["pipeline_requests"] == {}
+
+
+GOOD_PARKED = {
+    "run": RUN,
+    "batch": "p",
+    "proposal": {"ticket": "t-1", "change": "p", "folder": "f", "candidates": ["p-1"]},
+    "change_ticket": "c-1",
+    "at": "2026-11-04T00:00:00Z",
+}
+
+
+@pytest.mark.req("REQ-554")
+@pytest.mark.parametrize(
+    ("raw", "kept"),
+    [
+        ("absent", []),
+        (
+            [GOOD_PARKED],
+            [{**GOOD_PARKED, "proposal": {**GOOD_PARKED["proposal"], "change_ticket": None}}],
+        ),
+        ([{**GOOD_PARKED, "run": 7}], []),
+        ([{**GOOD_PARKED, "proposal": {"ticket": "--all"}}], []),
+        ([{**GOOD_PARKED, "batch": "../x"}], []),
+        ([{**GOOD_PARKED, "at": None}], []),
+        (["bad", 3, None], []),
+    ],
+)
+def test_req554_parked_reader(env, raw, kept):
+    state = {} if raw == "absent" else {"parked": raw}
+    assert pipeline.entry({"pipeline": {"sys": state}}, "sys")["parked"] == kept
+
+
+@pytest.mark.req("REQ-554")
+def test_req554_parked_keeps_the_newest_twenty(env):
+    items = [{**GOOD_PARKED, "run": f"r{i}"} for i in range(25)]
+    e = pipeline.entry({"pipeline": {"sys": {"parked": items}}}, "sys")
+    assert [x["run"] for x in e["parked"]] == [f"r{i}" for i in range(5, 25)]

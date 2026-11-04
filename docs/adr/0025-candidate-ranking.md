@@ -1,6 +1,6 @@
 # ADR-0025: Candidate ranking and autonomy levels
 
-Status: Accepted · Date: 2026-10-19 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0007 (agent-facing commands, refusal inside an agent run), ADR-0015/ADR-0016 (strategies, failure classes, tool lists), ADR-0017 (`$RESULT_PATH`), ADR-0019 (integration branches, change merge), ADR-0021 (dispatch order, WIP limit, expedite), ADR-0022 (run journal, `orch metrics`), ADR-0023 (doctor, CLI help and completion registry), ADR-0024 (format; a kind with a loop step) · Amended by ADR-0097 (Decisions 3, 4 and 7: bug rows in the input, bug batches and triage in the result, writes to bugs and backlog tickets) and [ADR-0109](0109-rank-steps.md) (Decisions 3 and 4: a bug step and a final step, each within 51 200 bytes, with per-candidate summaries)
+Status: Accepted · Date: 2026-10-19 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0007 (agent-facing commands, refusal inside an agent run), ADR-0015/ADR-0016 (strategies, failure classes, tool lists), ADR-0017 (`$RESULT_PATH`), ADR-0019 (integration branches, change merge), ADR-0021 (dispatch order, WIP limit, expedite), ADR-0022 (run journal, `orch metrics`), ADR-0023 (doctor, CLI help and completion registry), ADR-0024 (format; a kind with a loop step) · Amended by ADR-0097 (Decisions 3, 4 and 7: bug rows in the input, bug batches and triage in the result, writes to bugs and backlog tickets) [ADR-0109](0109-rank-steps.md) (Decisions 3 and 4: a bug step and a final step, each within 51 200 bytes, with per-candidate summaries) and [ADR-0111](0111-expedite-ranking.md) (Decision 9: an expedite mark or pin on an unranked open candidate requests a ranking once per id)
 
 ## Context
 
@@ -507,6 +507,8 @@ Without a ranking, `ranking` is `null` and `rows` is `[]`. The strings in the JS
 **State lock.** Every writing form uses `load_state` → change → `save_state`. `save_state` takes the state lock, and the per-field merge (Decision 5) keeps the loop's concurrent writes. No form holds the lock during a `bd` call.
 
 ### 9. Triggers in the loop (design Decision 6)
+
+> **Amended by [ADR-0111](0111-expedite-ranking.md) (2026-11-04).** A third trigger runs in `_rank_triggers` after `due`: an expedite mark or pin on an open candidate that no stored batch holds requests a ranking (`expedited <id>, not in the ranking` or `pinned <id>, not in the ranking`), once per id, recorded in `candidates.asked`, and only where the configured `[candidates] role` has kind `rank`. The rule of one open ranking ticket stays.
 
 **A loop step, not a change to dispatch.** `loop._rank_triggers(s, now)` runs in every loop pass right after `_summarize_waiting(...)` and before `read_ready()`, so a ticket it creates can be dispatched in the same pass. It is skipped when `stop_requested[0]` is set. `next_ticket`, `dispatchable` and `flow.order` are unchanged.
 
