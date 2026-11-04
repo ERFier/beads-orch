@@ -159,6 +159,8 @@ Final step (`trim_final`):
 3. summaries at the computed cap (Decision 3). The cap is `summary_cap(room, n) = min(SUMMARY_MAX, max(SUMMARY_MIN, room // n))` with `SUMMARY_MIN = 200` and `SUMMARY_MAX = 600`, where `room` is the budget minus the template and the other parts. When the prompt still exceeds the budget at the floor, summaries move from the end (lowest priority, highest id and database) into `omitted`;
 4. `omitted` from the end.
 
+At the floor, a summary may leave out its empty `age_d`, `batch`, `links` and `bugs` keys, and its `id`, `title` and `goal` are never blanked.
+
 `expedited`, `pinned` and `previous` are never trimmed. They are bounded by the expedite marks, the pins and the stored batches. Bug rows never take room from the final step.
 
 Rejected:

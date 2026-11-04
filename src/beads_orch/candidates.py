@@ -1694,8 +1694,12 @@ def summary(
     out["goal"] = CUT_NOTE if text else ""  # room for the goal's marker
     while _size(out) > cap and (links or bugs):
         (links or bugs).pop()
+    if _size(out) > cap:  # the id must survive: drop empty optional fields first
+        for key in ("age_d", "batch", "links", "bugs"):
+            if key in out and out[key] in (None, []):
+                del out[key]
     for key in ("title", "batch", "id"):  # still too big: byte-measured cuts (non-ASCII, long ids)
-        value = out[key]
+        value = out.get(key)
         if key == "id":
             out["goal"] = ""  # the id outranks the goal's marker
         if _size(out) <= cap or not isinstance(value, str):
