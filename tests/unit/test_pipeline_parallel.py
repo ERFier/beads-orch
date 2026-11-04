@@ -625,8 +625,24 @@ def test_req555_early_run_for_a_parked_proposal(early_env, monkeypatch):
     C.pipelines["sys"].update(max_changes=2, propose_early=False)
     e = done_entry()
     e["parked"] = [_parked()]
-    pipeline._early_start({"specs": LIVE}, "sys", e, NOW)
+    s = {"specs": LIVE, "candidates": _ranking(), "expedited": []}
+    pipeline._early_start(s, "sys", e, NOW)
     assert (e["state"], e["early"], e["index"]) == ("running", True, 1)
+    # the early run resumes the parked proposal at propose and plans it
+    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(pipeline.candidates, "all_dbs", lambda: ["sys"])
+    created = []
+    monkeypatch.setattr(pipeline, "_create_proposal", lambda *a, **k: created.append(a))
+    c = pipeline.StepContext("sys", "propose", "", 1, e, {}, {}, s, None)  # type: ignore[arg-type]
+    c.now = NOW
+    out = pipeline._propose(c)
+    assert (out.state, out.message) == ("done", "resumed parked proposal t-0")
+    assert e["parked"] == [] and created == []
+    assert (e["batch"], e["proposal"]["ticket"], e["change_ticket"]) == ("p", "t-0", "c-5")
+    c = pipeline.StepContext("sys", "plan", "", 3, e, {}, {}, s, None)  # type: ignore[arg-type]
+    c.now = NOW
+    out = pipeline._plan(c)
+    assert out.state == "done" and early_env.plans == ["openspec/changes/p"]
 
 
 @pytest.mark.req("REQ-555")
