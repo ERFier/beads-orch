@@ -126,6 +126,10 @@ def test_change_named_bugs_x_is_not_a_bug_batch(monkeypatch):
         ("Deferral: a1 SQLite support\n", ("partial", "")),
         ("Coverage: a1 full\nCoverage: a1 partial: step 2\n", ("partial", "step 2")),
         ("Coverage: a1 partial: step 2\nCoverage: a1 full\n", ("partial", "step 2")),
+        ("Coverage: a1 full (except step 2 remains)\n", ("partial", "(except step 2 remains)")),
+        ("Coverage: a1 full: but SQLite is deferred\n", ("partial", "but SQLite is deferred")),
+        ("Coverage: a1 full-ish\n", ("partial", "ish")),
+        ("Coverage: a1 full\n- Coverage: a1 partial: x\n", ("partial", "x")),
     ],
 )
 def test_candidate_coverage_declaration(text, expected):
@@ -148,8 +152,20 @@ def test_candidate_coverage_declaration(text, expected):
             "Coverage: a1 full\nCoverage: a1 partial: x\nCoverage: b2 full\n",
             "a1 is declared more than once",
         ),
+        ("Coverage: a1 full (except step 2)\nCoverage: b2 full\n", "a1 is full with a remainder"),
+        ("Coverage: a1 full: but later\nCoverage: b2 full\n", "a1 is full with a remainder"),
+        ("Coverage: a1 full-ish\nCoverage: b2 full\n", "a1 is full with a remainder"),
+        ("Coverage: a1 full\n- Coverage: a1 partial: x\nCoverage: b2 full\n", "more than once"),
+        ("Coverage: a1 full\n> Coverage: b2 full\n", "b2 is not on a line of its own"),
     ],
 )
 def test_coverage_problem_gate(text, problem):
     got = gitops.coverage_problem(text, ["a1", "b2"])
     assert (got is None) if problem is None else (got is not None and problem in got)
+
+
+def test_coverage_of_an_unreadable_proposal_is_partial_for_every_id():
+    assert gitops.candidate_coverage(None, ["a1", "b2"]) == {
+        "a1": ("partial", ""),
+        "b2": ("partial", ""),
+    }

@@ -1069,7 +1069,7 @@ def _hand_written(db: str, e: dict, rec: dict) -> list[str]:
 
 
 COVERAGE_LINE_RE = re.compile(
-    r"^Coverage:[ \t]*(?P<id>\S+)[ \t]+(?P<kind>[A-Za-z]+)"
+    r"^(?P<pre>[ \t>*+-]*)Coverage:[ \t]*(?P<id>\S+)[ \t]+(?P<kind>[A-Za-z]+)"
     r"[ \t]*[:\-–]?[ \t]*(?P<rest>[^\n]*)$",
     re.MULTILINE | re.IGNORECASE,
 )
@@ -1085,12 +1085,13 @@ def _names_id(line: str, tid: str) -> bool:
     return re.search(pat, line) is not None
 
 
-def _coverage_lines(text: str) -> dict[str, list[tuple[str, str]]]:
-    """Every `Coverage:` line per id, in order: `(kind, rest)` with `kind` lower-cased."""
-    lines: dict[str, list[tuple[str, str]]] = {}
+def _coverage_lines(text: str) -> dict[str, list[tuple[str, str, bool]]]:
+    """Every `Coverage:` line per id, in order: `(kind, rest, column0)`, `kind` lower-cased.
+    Indented, list-item or quoted lines count too (so they cannot hide a conflict)."""
+    lines: dict[str, list[tuple[str, str, bool]]] = {}
     for m in COVERAGE_LINE_RE.finditer(text):
         lines.setdefault(m.group("id"), []).append(
-            (m.group("kind").lower(), m.group("rest").strip())
+            (m.group("kind").lower(), m.group("rest").strip(), not m.group("pre"))
         )
     return lines
 
@@ -1101,14 +1102,18 @@ def _declared_coverage(text: str) -> dict[str, tuple[str, str]]:
     non-empty remainder), never the first line alone."""
     declared: dict[str, tuple[str, str]] = {}
     for tid, entries in _coverage_lines(text).items():
-        rest = next((r for _, r in entries if r), "")
-        non_full = [k for k, _ in entries if k != "full"]
+        rest = next((r for _, r, _ in entries if r), "")
+        # a `full` line with any remainder is ambiguous: it counts as partial
+        non_full = [k if k != "full" else "partial" for k, r, _ in entries if k != "full" or r]
         declared[tid] = (non_full[0], rest) if non_full else ("full", "")
     return declared
 
 
-def candidate_coverage(text: str, ids: list[str]) -> dict[str, tuple[str, str]]:
+def candidate_coverage(text: str | None, ids: list[str]) -> dict[str, tuple[str, str]]:
     """Per candidate id: `("full", "")` or `("partial", remaining)`, read from `text`.
+
+    `text` None (the proposal was unreadable, see `change_proposal_text`) counts every id as
+    partial: an unreadable declaration never closes a candidate.
 
     `Coverage: <id> full` or `Coverage: <id> partial: <what remains>` lines declare it (any
     other kind counts as partial, so the candidate stays open). An id without a line counts
@@ -1116,6 +1121,8 @@ def candidate_coverage(text: str, ids: list[str]) -> dict[str, tuple[str, str]]:
     deferral; otherwise it is partial with an empty remainder (the caller says so in its
     note). Only these lines are read, never other free text as instructions.
     """
+    if text is None:
+        return {tid: ("partial", "") for tid in ids}
     declared = _declared_coverage(text)
     out: dict[str, tuple[str, str]] = {}
     for tid in ids:
@@ -1148,7 +1155,11 @@ def coverage_problem(text: str, ids: list[str]) -> str | None:
     for tid in ids:
         if len(lines[tid]) > 1:
             return f"coverage of {tid} is declared more than once"
+        if not lines[tid][0][2]:
+            return f"coverage of {tid} is not on a line of its own"
     for tid in ids:
+        if lines[tid][0][0] == "full" and lines[tid][0][1]:
+            return f"coverage of {tid} is full with a remainder"
         kind, rest = declared[tid]
         if kind not in ("full", "partial"):
             return f"coverage of {tid} is neither full nor partial"
@@ -1157,14 +1168,15 @@ def coverage_problem(text: str, ids: list[str]) -> str | None:
     return None
 
 
-def change_proposal_text(db: str, entry: dict) -> str:
-    """The proposal of the merged change at the merge commit; empty when unreadable."""
+def change_proposal_text(db: str, entry: dict) -> str | None:
+    """The proposal of the merged change at the merge commit; None when unreadable (the
+    caller must then treat every candidate as partial, see `candidate_coverage`)."""
     commit, key = entry.get("commit"), entry.get("change")
     if not (isinstance(commit, str) and OID_RE.fullmatch(commit) and isinstance(key, str)):
-        return ""
+        return None
     folder = key.split(":", 1)[-1]
     if folder.startswith(("/", "-")) or ".." in folder.split("/"):
-        return ""
+        return None
     for name in ("proposal.md", "spec.md"):
         try:
             r = git("show", f"{commit}:{folder}/{name}", cwd=repo_path(db), check=False)
@@ -1172,7 +1184,7 @@ def change_proposal_text(db: str, entry: dict) -> str:
             continue
         if r.returncode == 0:
             return r.stdout or ""
-    return ""
+    return None
 
 
 def change_candidates(s, db: str, entry: dict) -> list[str]:
@@ -2610,22 +2622,16 @@ def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
     if p is None or p["ticket"] != tid:
         return None
     ids, folder = p.get("candidates"), p.get("folder")
-    if not (
-        isinstance(ids, list)
-        and ids
-        and all(isinstance(x, str) for x in ids)
-        and isinstance(folder, str)
-    ):
+    if not (isinstance(ids, list) and ids and all(isinstance(x, str) for x in ids)):
         return None
-    folder = folder.strip("/")
-    if not folder or folder.startswith("-") or ".." in folder.split("/"):
-        return None
-    for name in ("proposal.md", "spec.md"):
-        r = git("show", f"{branch}:{folder}/{name}", cwd=ref_dir(db), check=False)
-        if r.returncode == 0:
-            why = coverage_problem(r.stdout or "", ids)
-            return None if why is None else f"proposal {approval.clean(why)}"
-    # no readable proposal/spec: fail closed, like missing Coverage lines
+    folder = folder.strip("/") if isinstance(folder, str) else ""
+    if folder and not folder.startswith("-") and ".." not in folder.split("/"):
+        for name in ("proposal.md", "spec.md"):
+            r = git("show", f"{branch}:{folder}/{name}", cwd=ref_dir(db), check=False)
+            if r.returncode == 0:
+                why = coverage_problem(r.stdout or "", ids)
+                return None if why is None else f"proposal {approval.clean(why)}"
+    # no readable proposal/spec (or a malformed folder): fail closed, like missing lines
     return "proposal " + approval.clean("coverage not declared for " + ", ".join(ids[:5]))
 
 
