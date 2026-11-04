@@ -59,17 +59,7 @@ def test_req418_measure_planning_ticket_siblings_keep_commands(workspace):
     ws = workspace()
     epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
     plan = ws.bd(
-        DB,
-        "create",
-        "Plan measure",
-        "-t",
-        "task",
-        "-l",
-        "role:plan",
-        "--parent",
-        epic,
-        "-p",
-        "1",
+        DB, "create", "Plan measure", "-t", "task", "-l", "role:plan", "--parent", epic, "-p", "1"
     )["id"]
     ws.orch("run", "--once")
     kids = [i for i, x in ws.issues(DB).items() if x["title"].startswith("Add account")]
@@ -325,49 +315,3 @@ def test_req418_replan_never_writes_the_run_ticket_or_an_ancestor(env, monkeypat
     _drive(ws, monkeypatch, "replan", run, {"created": [run, anc, good], "test_commands": cmds})
     assert _meta(ws, good) == "pytest -q"
     assert _meta(ws, run) is None and _meta(ws, anc) is None
-
-
-def _held_plan(ws):
-    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
-    plan = ws.bd(DB, "create", "Plan", "-t", "task", "-l", "role:plan", "--parent", epic)["id"]
-    return epic, plan
-
-
-def test_new_ticket_orch_holds_itself_keeps_hold_label(env):
-    ws = env
-    epic, plan = _held_plan(ws)
-    before = {epic, plan}
-    held = {epic: {"needs-human"}}
-    mine = ws.bd(
-        DB, "create", "Mine", "-t", "task", "-l", "role:test,needs-human", "--parent", epic
-    )["id"]
-    other = ws.bd(
-        DB, "create", "Other", "-t", "task", "-l", "role:test,awaiting-review", "--parent", epic
-    )["id"]
-    s = {"tickets": {kinds.key(DB, mine): {}}, "reviews": {}}
-    kinds._drop_inherited_labels(DB, plan, "plan", {}, before, epic, held, s)
-    assert "needs-human" in ws.issues(DB)[mine]["labels"]  # orch has a record of it
-    assert "awaiting-review" in ws.issues(DB)[other]["labels"]  # the epic did not carry it
-
-
-def test_hold_label_kept_when_listed_id_resolves_to_another_ticket(env, monkeypatch):
-    ws = env
-    epic, plan = _held_plan(ws)
-    before = {epic, plan}
-    other = ws.bd(
-        DB, "create", "Other", "-t", "task", "-l", "role:test,needs-human", "--parent", plan
-    )["id"]
-    real = kinds.issue
-    monkeypatch.setattr(kinds, "issue", lambda db, x: real(db, other))
-    kinds._drop_inherited_labels(
-        DB,
-        plan,
-        "plan",
-        {"created": [plan + ".99"]},
-        before | {other},
-        epic,
-        {plan: {"needs-human"}},
-    )
-    monkeypatch.undo()
-    assert "needs-human" in ws.issues(DB)[other]["labels"]
-    assert any("resolves to" in line for line in ws.logs)

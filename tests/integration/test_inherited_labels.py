@@ -136,3 +136,39 @@ def test_label_rm_failure_is_logged_and_cleanup_continues(env, monkeypatch):
     assert sorted(seen) == sorted([a, b])
     for x in (a, b):
         assert any(f"could not check labels of {x}" in line for line in ws.logs)
+
+
+def test_new_ticket_orch_holds_itself_keeps_hold_label(env):
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    plan = _create(ws, "Plan", "--parent", epic)
+    before = _snapshot(ws)
+    held = {epic: {"needs-human"}}
+    mine = _create(ws, "Mine", "--parent", epic, labels=["needs-human"])
+    other = _create(ws, "Other", "--parent", epic, labels=["awaiting-review"])
+    s = {"tickets": {kinds.key(DB, mine): {}}, "reviews": {}}
+    kinds._drop_inherited_labels(DB, plan, "plan", {}, before, epic, held, s)
+    assert "needs-human" in _labels(ws, mine)  # orch has a record of it
+    assert "awaiting-review" in _labels(ws, other)  # the epic did not carry it
+
+
+def test_hold_label_kept_when_listed_id_resolves_to_another_ticket(env, monkeypatch):
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    plan = _create(ws, "Plan", "--parent", epic)
+    before = _snapshot(ws)
+    other = _create(ws, "Other", "--parent", plan, labels=["needs-human"])
+    real = kinds.issue
+    monkeypatch.setattr(kinds, "issue", lambda db, x: real(db, other))
+    kinds._drop_inherited_labels(
+        DB,
+        plan,
+        "plan",
+        {"created": [plan + ".99"]},
+        before | {other},
+        epic,
+        {plan: {"needs-human"}},
+    )
+    monkeypatch.undo()
+    assert "needs-human" in _labels(ws, other)
+    assert any("resolves to" in line for line in ws.logs)
