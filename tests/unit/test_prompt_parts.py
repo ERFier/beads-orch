@@ -225,6 +225,7 @@ def run(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(kinds, "keep_replanned", lambda *a: None)
     monkeypatch.setattr(kinds, "_change_epic", lambda *a: "")
     monkeypatch.setattr(kinds, "_issue_snapshot", lambda *a: set())
+    monkeypatch.setattr(kinds, "all_issues", lambda db: [])
     monkeypatch.setattr(specs, "spec_ref", lambda i, db: None)
     monkeypatch.setattr(kinds, "issue", lambda db, tid: {"id": tid, "title": "T", **h.ticket})
     monkeypatch.setattr(kinds.shared, "adopt", lambda *a: None)

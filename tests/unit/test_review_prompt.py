@@ -72,7 +72,7 @@ def test_req226_merge_resolution_section_is_appended_and_equal_in_every_round(
     section = "## Merge resolution\n\nConflicted: a.py\nBeyond the conflict: none\n"
     plain = make_review_prompt("reviewer.md", {})
     monkeypatch.setattr(
-        kinds, "ticket_context_parts", lambda *a: [agents.Part("t", "ticket", "CTX")]
+        kinds, "ticket_context_parts", lambda *a, **k: [agents.Part("t", "ticket", "CTX")]
     )
     with_none = make_review_prompt("reviewer.md", {})
 
