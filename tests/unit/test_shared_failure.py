@@ -218,3 +218,12 @@ def test_req95_i_candidate_text_is_compared_only(monkeypatch, tmp_path):
     assert_linear(work, make, 200, 2 * 10**4)
     assert calls == []
     assert not (tmp_path / "pwned").exists()
+
+
+def test_reproduce_command_is_taken_from_the_first_line_only():
+    red = 'echo "FAILED tests/other.py::test_a"; test ! -f bad.txt'
+    own = f"Acceptance gate failed ({red}). Failing tests: tests/other.py::test_a. "
+    own += f"Reproduce with: {red}."
+    assert gitops._reproduce_command(own) == red
+    assert gitops._reproduce_command(own + "\ntail") == red
+    assert gitops._reproduce_command("x\n" + own) is None

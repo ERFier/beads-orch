@@ -27,6 +27,7 @@ def env(monkeypatch):
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys", "app"])
     monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
     monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr(pipeline, "change_proposal_text", lambda db, e: "")
     monkeypatch.setattr(pipeline, "_warned_version", set())
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: False)

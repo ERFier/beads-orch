@@ -59,6 +59,24 @@ def test_req469_speckit_output_unchanged(monkeypatch, tmp_path, capsys):
     assert capsys.readouterr().out == speckit.constitution("s")
 
 
+@pytest.mark.parametrize("fmt", ["openspec", "speckit"])
+def test_req469_no_placeholder_without_schemas_dir(monkeypatch, tmp_path, capsys, fmt):
+    load(monkeypatch, tmp_path, EXTRA)
+    run(fmt)
+    out = capsys.readouterr().out
+    assert "(the repo's" not in out
+    assert "schemas in" not in out and "Interchange formats live in" not in out
+
+
+@pytest.mark.parametrize("fmt", ["openspec", "speckit"])
+def test_req469_schemas_dir_named_when_set(monkeypatch, tmp_path, capsys, fmt):
+    load(monkeypatch, tmp_path, EXTRA + 'schemas_dir = "doc/schemas"\n')
+    run(fmt)
+    out = capsys.readouterr().out
+    assert "doc/schemas" in out
+    assert "(the repo's" not in out
+
+
 def test_req469_value_with_line_break(monkeypatch, tmp_path, capsys):
     load(monkeypatch, tmp_path, 'test_command = "make lint\\nmake test\\r\\nmake x"\n')
     run("openspec")
@@ -74,6 +92,30 @@ def test_req469_override_in_prompts_dir(monkeypatch, tmp_path, capsys):
     load(monkeypatch, tmp_path, prompts=True)
     run("openspec")
     assert capsys.readouterr().out == "schema: x\ncontext: |\n  s main\n"
+
+
+@pytest.mark.parametrize(
+    ("extra", "clause", "sentence"),
+    [
+        ("", "", "Interchange formats come with examples"),
+        (
+            'schemas_dir = "doc/schemas"\n',
+            " and the schemas in doc/schemas",
+            "Interchange formats live in doc/schemas with examples",
+        ),
+    ],
+)
+def test_req469_override_clause_placeholders(
+    monkeypatch, tmp_path, capsys, extra, clause, sentence
+):
+    (tmp_path / "p").mkdir()
+    (tmp_path / "p" / "openspec-config.yaml").write_text("context: |\n  ok$SCHEMAS_CLAUSE.\n")
+    (tmp_path / "p" / "constitution.md").write_text("### III\n$FORMATS_SENTENCE that tests.\n")
+    load(monkeypatch, tmp_path, EXTRA + extra, prompts=True)
+    run("openspec")
+    assert capsys.readouterr().out == f"context: |\n  ok{clause}.\n"
+    run("speckit")
+    assert capsys.readouterr().out == f"### III\n{sentence} that tests.\n"
 
 
 def test_req469_unknown_repo_or_format(monkeypatch, tmp_path, capsys):

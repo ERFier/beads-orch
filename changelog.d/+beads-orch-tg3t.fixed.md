@@ -1,0 +1,1 @@
+spec-context no longer prints the placeholder "(the repo's schema folder)" when a repo sets no schemas_dir: the OpenSpec config and the Spec Kit constitution leave the schema part out, and name the folder when schemas_dir is set.

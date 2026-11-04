@@ -1081,6 +1081,178 @@ def _hand_written(db: str, e: dict, rec: dict) -> list[str]:
     return []
 
 
+COVERAGE_LINE_RE = re.compile(
+    r"^(?P<pre>[ \t>*+-]*)Coverage:[ \t]*(?P<id>\S+)[ \t]+(?P<kind>[A-Za-z]+)"
+    r"[ \t]*[:\-–]?[ \t]*(?P<rest>[^\n]*)$",
+    re.MULTILINE | re.IGNORECASE,
+)
+_DEFERRAL_RE = re.compile(
+    r"non-?goals?|out of scope|defer(?:red|ral|rals|s)?|later|remaining|not covered|follow-?up",
+    re.IGNORECASE,
+)
+
+
+def _names_id(line: str, tid: str) -> bool:
+    """Whether `line` names the id `tid` as a whole id, not as the prefix of a longer one."""
+    pat = rf"(?<![\w/:\[\]-])(?<!\w\.){re.escape(tid)}(?![\w/\[\]-]|[.:]\w)"
+    return re.search(pat, line) is not None
+
+
+_FENCE_RE = re.compile(r"^(?:[ \t>*+-]|\d{1,9}[.)](?=[ \t]))*(?P<fence>`{3,}|~{3,})")
+
+
+def _outside_fences(text: str) -> str:
+    """`text` with every line of a fenced code block emptied, so an example in a fence is never
+    a declaration. Line count and positions are kept. An unclosed fence hides the rest of the
+    text, which fails closed (the declarations are then missing)."""
+    out: list[str] = []
+    opened: str | None = None
+    for line in text.split("\n"):
+        m = _FENCE_RE.match(line)
+        if opened is None:
+            if m:
+                opened = m.group("fence")
+                out.append("")
+            else:
+                out.append(line)
+            continue
+        out.append("")
+        # a closing fence: the same character, at least as long, nothing else on the line
+        if (
+            m
+            and m.group("fence")[0] == opened[0]
+            and len(m.group("fence")) >= len(opened)
+            and not line[m.end() :].strip()
+        ):
+            opened = None
+    return "\n".join(out)
+
+
+def _coverage_lines(text: str) -> dict[str, list[tuple[str, str, bool]]]:
+    """Every `Coverage:` line per id, in order: `(kind, rest, column0)`, `kind` lower-cased.
+    Indented, list-item or quoted lines count too (so they cannot hide a conflict). Lines in
+    fenced code blocks are not declarations."""
+    lines: dict[str, list[tuple[str, str, bool]]] = {}
+    for m in COVERAGE_LINE_RE.finditer(_outside_fences(text)):
+        lines.setdefault(m.group("id"), []).append(
+            (m.group("kind").lower(), m.group("rest").strip(), not m.group("pre"))
+        )
+    return lines
+
+
+def _declared_coverage(text: str) -> dict[str, tuple[str, str]]:
+    """One `(kind, rest)` per id. Conflicting lines resolve conservatively: when any line of
+    an id is not `full` the result is not `full` (its first non-full line, with the first
+    non-empty remainder), never the first line alone."""
+    declared: dict[str, tuple[str, str]] = {}
+    for tid, entries in _coverage_lines(text).items():
+        rest = next((r for _, r, _ in entries if r), "")
+        # a `full` line with any remainder is ambiguous: it counts as partial
+        non_full = [k if k != "full" else "partial" for k, r, _ in entries if k != "full" or r]
+        declared[tid] = (non_full[0], rest) if non_full else ("full", "")
+    return declared
+
+
+def candidate_coverage(text: str | None, ids: list[str]) -> dict[str, tuple[str, str]]:
+    """Per candidate id: `("full", "")` or `("partial", remaining)`, read from `text`.
+
+    `text` None (the proposal was unreadable, see `change_proposal_text`) counts every id as
+    partial: an unreadable declaration never closes a candidate.
+
+    `Coverage: <id> full` or `Coverage: <id> partial: <what remains>` lines declare it (any
+    other kind counts as partial, so the candidate stays open). An id without a line counts
+    as full only when no line of the proposal that names the id also names a non-goal or
+    deferral; otherwise it is partial with an empty remainder (the caller says so in its
+    note). Only these lines are read, never other free text as instructions.
+    """
+    if text is None:
+        return {tid: ("partial", "") for tid in ids}
+    declared = _declared_coverage(text)
+    out: dict[str, tuple[str, str]] = {}
+    for tid in ids:
+        if tid in declared:
+            kind, rest = declared[tid]
+            out[tid] = ("full", "") if kind == "full" else ("partial", rest)
+            continue
+        deferred = any(
+            _names_id(line, tid)
+            and _DEFERRAL_RE.search(line)
+            and not line.startswith(("Candidates:", "Bugs:"))
+            for line in _outside_fences(text).splitlines()
+        )
+        out[tid] = ("partial", "") if deferred else ("full", "")
+    return out
+
+
+def coverage_problem(text: str, ids: list[str]) -> str | None:
+    """Why the proposal text declares the coverage of `ids` wrongly, or None (merge gate).
+
+    Every candidate needs one `Coverage: <id> full` or `Coverage: <id> partial: <what
+    remains>` line, `partial` with a non-empty remainder. The undeclared fallback of
+    `candidate_coverage` stays for hand-written and already merged proposals only.
+    """
+    declared = _declared_coverage(text)
+    missing = [t for t in ids if t not in declared]
+    if missing:
+        return "coverage not declared for " + ", ".join(missing[:5])
+    lines = _coverage_lines(text)
+    for tid in ids:
+        if len(lines[tid]) > 1:
+            return f"coverage of {tid} is declared more than once"
+        if not lines[tid][0][2]:
+            return f"coverage of {tid} is not on a line of its own"
+    for tid in ids:
+        if lines[tid][0][0] == "full" and lines[tid][0][1]:
+            return f"coverage of {tid} is full with a remainder"
+        kind, rest = declared[tid]
+        if kind not in ("full", "partial"):
+            return f"coverage of {tid} is neither full nor partial"
+        if kind == "partial" and not rest:
+            return f"coverage of {tid} is partial without the part that remains"
+    return None
+
+
+def change_proposal_text(db: str, entry: dict) -> str | None:
+    """The proposal of the merged change at the merge commit, read from the change folder or,
+    when the change was archived, from its `archive/<date>-<name>` folder; None when unreadable
+    (the caller must then treat every candidate as partial, see `candidate_coverage`)."""
+    commit, key = entry.get("commit"), entry.get("change")
+    if not (isinstance(commit, str) and OID_RE.fullmatch(commit) and isinstance(key, str)):
+        return None
+    folder = key.split(":", 1)[-1]
+    if folder.startswith(("/", "-")) or ".." in folder.split("/"):
+        return None
+
+    def read(where: str) -> str | None:
+        for name in ("proposal.md", "spec.md"):
+            try:
+                r = git("show", f"{commit}:{where}/{name}", cwd=repo_path(db), check=False)
+            except OSError:
+                continue
+            if r.returncode == 0:
+                return r.stdout or ""
+        return None
+
+    text = read(folder)
+    if text is not None:
+        return text
+    try:
+        change = flow.check_change_name(folder.rsplit("/", 1)[-1])
+        r = git(
+            "ls-tree", "--name-only", commit, "--", "openspec/changes/archive/",
+            cwd=repo_path(db), check=False,
+        )  # fmt: skip
+    except (ValueError, OSError):
+        return None
+    if r.returncode != 0:
+        return None
+    pattern = re.compile(r"\d{4}-\d{2}-\d{2}-" + re.escape(change))
+    found = sorted(
+        last for line in r.stdout.split("\n") if pattern.fullmatch(last := line.rsplit("/", 1)[-1])
+    )
+    return read(f"openspec/changes/archive/{found[-1]}") if found else None
+
+
 def change_candidates(s, db: str, entry: dict) -> list[str]:
     """The candidate ids a finished change covers (ADR-0026 Decision 10); never free text."""
     name = entry.get("name")
@@ -2351,6 +2523,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     outside = _proposal_outside(db, tid, s, target, branch)
     if outside is not None:
         return False, outside, "proposal"  # held with needs-human by route_merge_failure
+    uncovered = _proposal_coverage(db, tid, s, branch)
+    if uncovered is not None:
+        return False, uncovered, "proposal"
     accepted = {decided} if decided is not None else None
     dscope = "base"
     if st.get("decision"):
@@ -2549,6 +2724,25 @@ def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> s
         return None
     shown = ", ".join(approval.clean(x).replace("\n", " ") for x in bad[:5])
     return f"proposal changes {shown} outside {folder}"
+
+
+def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
+    """Why the active pipeline proposal declares candidate coverage wrongly, or None."""
+    p = flow.active_proposal(s, db)
+    if p is None or p["ticket"] != tid:
+        return None
+    ids, folder = p.get("candidates"), p.get("folder")
+    if not (isinstance(ids, list) and ids and all(isinstance(x, str) for x in ids)):
+        return None
+    folder = folder.strip("/") if isinstance(folder, str) else ""
+    if folder and not folder.startswith("-") and ".." not in folder.split("/"):
+        for name in ("proposal.md", "spec.md"):
+            r = git("show", f"{branch}:{folder}/{name}", cwd=ref_dir(db), check=False)
+            if r.returncode == 0:
+                why = coverage_problem(r.stdout or "", ids)
+                return None if why is None else f"proposal {approval.clean(why)}"
+    # no readable proposal/spec (or a malformed folder): fail closed, like missing lines
+    return "proposal " + approval.clean("coverage not declared for " + ", ".join(ids[:5]))
 
 
 def _merge_change(
@@ -3246,6 +3440,111 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
     return True
 
 
+def _reproduce_command(why: str) -> str | None:
+    """The gate command of a finding orch itself composed; None for anything else.
+
+    Only the first line counts, and only when it starts with the gate's or the attempt check's
+    own head (after the merge gate's `After merging <branch>: `) naming the same command as
+    `Reproduce with: ` (a merge-conflict note or other text
+    in front never qualifies). None for a backend replay (`orch gate run`).
+    """
+    line = re.sub(r"^After merging [^\s:]+: ", "", next(iter(why.splitlines()), ""))
+    marker = " Reproduce with: "
+    at = line.find(marker)
+    if at < 0 or not line.endswith("."):
+        return None
+    cmd = line[at + len(marker) : -1]
+    heads = (f"Acceptance gate failed ({cmd}).", f"Attempt check failed ({cmd}).")
+    if not cmd.strip() or cmd.startswith("orch gate run") or not line.startswith(heads):
+        return None
+    return cmd
+
+
+def path_in_scope(test_id: str, scope: Collection[str]) -> bool:
+    """True when the file of a test id equals a declared Files entry or lies below a directory."""
+    path = test_id.split("::", 1)[0]
+    path = path[2:] if path.startswith("./") else path
+    for d in scope:
+        d = d[2:] if d.startswith("./") else d
+        d = d.rstrip("/")
+        if d and (path == d or path.startswith(d + "/")):
+            return True
+    return False
+
+
+def target_red(db: str, i: dict, s: dict, path: str) -> bool:
+    """True when the failing tests of the latest send-back also fail on the target's tip.
+
+    Only a failure in test files outside the ticket's declared `Files:` scope counts (a failure
+    in a declared file is its own); without a declared scope nothing is held.
+    The finding's gate command is re-run in a temporary detached worktree of the target tip.
+    On True, st["target_red"] holds the target and tip: the ticket waits until the
+    target moves, without an attempt (see `target_red_held`).
+    """
+    tid = i["id"]
+    st = tstate(s, db, tid)
+    why = st.get("findings")
+    failing = finding_test_ids(why) if isinstance(why, str) else []
+    cmd = _reproduce_command(why) if isinstance(why, str) else None
+    target = ticket_base(db, i, s)
+    ref = f"refs/heads/{target}"
+    tip = _head(path, ref)
+    desc = i.get("description")
+    if not isinstance(desc, str):
+        try:
+            desc = issue(db, tid).get("description")
+        except Exception:  # noqa: BLE001 - no scope known: the normal failed attempt
+            desc = None
+    declared = set(files_paths(desc)) if isinstance(desc, str) else set()
+    if not failing or cmd is None or not tip or not declared:
+        return False
+    if any(path_in_scope(f, declared) for f in failing):
+        return False
+    rp = repo_path(db)
+    root = run_root()
+    root.mkdir(parents=True, exist_ok=True)
+    top = Path(tempfile.mkdtemp(prefix="orch-target-red-", dir=root))
+    wt = top / "wt"
+    try:
+        git("worktree", "add", "--quiet", "--detach", str(wt), tip, cwd=rp)
+        timeout = C.general.get("timeout_s", confkeys.default("general.timeout_s"))
+        run = run_command(db, wt, cmd, timeout, ticket=tid)
+    except Exception as e:  # noqa: BLE001 - a failing check falls back to the normal attempt
+        log(f"{tid}: target-red check failed: {type(e).__name__}")
+        return False
+    finally:
+        git("worktree", "remove", "--force", str(wt), cwd=rp, check=False)
+        shutil.rmtree(top, ignore_errors=True)
+        git("worktree", "prune", cwd=rp, check=False)
+    if run.rc in (0, None) or run.setup_failed:
+        return False
+    red_here = set(gate_test_ids(run.output))
+    if not all(f in red_here for f in failing):
+        return False  # the target is red, but not through the tests this send-back named
+    st["target_red"] = {"target": target, "tip": tip, "tests": failing}
+    st["history"].append(
+        f"Target red: {', '.join(failing)} also fail on {target} ({tip[:12]}); "
+        "held without an attempt until the target changes"
+    )
+    log(f"{tid}: send-back failure also fails on {target}; held until it changes")
+    return True
+
+
+def target_red_held(db: str, i: dict, s: dict) -> str | None:
+    """Detail while the ticket's recorded target-red tip is still the target's tip, else None."""
+    tickets = s.get("tickets")
+    entry = tickets.get(key(db, i["id"])) if isinstance(tickets, dict) else None
+    rec = entry.get("target_red") if isinstance(entry, dict) else None
+    if not isinstance(rec, dict):
+        return None
+    target, tip = rec.get("target"), rec.get("tip")
+    if not isinstance(target, str) or not isinstance(tip, str):
+        return None
+    if _head(repo_path(db), f"refs/heads/{target}") != tip:
+        return None
+    return f"{target} still red at {tip[:12]}"
+
+
 def reopen_after_merge_failure(db, i, s, why):
     tid = i["id"]
     if not send_back(db, i, s, why):
@@ -3604,17 +3903,23 @@ def movable(db: str, target: str, s: dict) -> bool:
 
 
 def release_movable(db: str, target: str) -> bool:
-    """True only for the configured release branch of a repo whose pipeline has a release step.
+    """True only for the configured release branch of a repo that can release.
+
+    Two sources count: the change pipeline with a `release` step (its `release_branch`), and a
+    separate `[repos.<db>.release]` table (its validated `release_branch`). The base branch is
+    never movable here.
 
     Separate from `movable`, so `do_merge` can never move the release branch (ADR-0026 D6).
     """
     pipe = C.pipelines.get(db)
+    rel = getattr(C, "releases", {}).get(db)
     return bool(
-        pipe
-        and "release" in pipe["steps"]
-        and target
-        and target == pipe.get("release_branch")
+        target
         and target != base_of(db)
+        and (
+            (pipe and "release" in pipe["steps"] and target == pipe.get("release_branch"))
+            or (rel and target == rel.get("release_branch"))
+        )
     )
 
 
@@ -4145,9 +4450,9 @@ def _review_branch_allowed(db: str, branch: str, tip: str) -> bool:
     if not BRANCH_RE.fullmatch(branch) or branch.startswith("-") or not OID_RE.fullmatch(tip):
         return False
     refused = {base_of(d) for d in C.repos} | {base_of(db)}
-    release = C.pipelines.get(db, {}).get("release_branch") if C.pipelines.get(db) else None
-    if release:
-        refused.add(release)
+    for table in (C.pipelines.get(db), getattr(C, "releases", {}).get(db)):
+        if table and table.get("release_branch"):
+            refused.add(table["release_branch"])
     if branch in refused:
         return False
     configured = C.general.get("branch_prefixes", {})

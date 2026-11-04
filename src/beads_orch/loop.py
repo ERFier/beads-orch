@@ -83,6 +83,7 @@ from .gitops import (
     paths_text,
     rebound_tip,
     route_merge_failure,
+    target_red_held,
     ticket_base,
 )
 from .hooks import KINDS, Feature, emit, load_plugins, register_feature
@@ -352,6 +353,7 @@ def log_slow_questions(questions: list[dict], now: float | None = None) -> None:
 
 _HELD: dict[tuple[str, str], tuple[str, ...]] = {}
 _CHANGE_HELD: dict[tuple[str, str], str] = {}
+_TARGET_RED: dict[tuple[str, str], str] = {}
 _MERGE_BLOCKED: dict[tuple[str, str], tuple[str, ...]] = {}
 
 
@@ -504,6 +506,16 @@ def dispatchable(
                 continue
             if not quiet:
                 _CHANGE_HELD.pop((db, i["id"]), None)
+            red = target_red_held(db, i, s) if s is not None else None
+            if red is not None:
+                if skipped is not None:
+                    skipped.append((i["id"], "target-red", red))
+                if not quiet and _TARGET_RED.get((db, i["id"])) != red:
+                    _TARGET_RED[(db, i["id"])] = red
+                    log(f"{i['id']}: waiting, target red: {red}")
+                continue
+            if not quiet:
+                _TARGET_RED.pop((db, i["id"]), None)
             ref = specs.spec_ref(i, db)
             cands.append(
                 flow.Candidate(db, i, role, rc.get("kind", ""), index, ref.key if ref else None)
@@ -691,7 +703,7 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
             return
         entry = s["tickets"][k]
         sm = entry.get("approval_summary") if isinstance(entry, dict) else None
-        if not isinstance(sm, dict) or sm.get("status") != "pending":
+        if not isinstance(sm, dict) or not approval.summary_retry_due(sm):
             continue
         db, _, tid = k.partition(":")
         try:
@@ -707,6 +719,12 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
             log(f"{tid}: summary check failed: {type(e).__name__}")
             continue
         if waiting:
+            if (
+                sm.get("status") == "skipped"
+                and sm.get("reason") == approval.SUMMARY_NO_TOOL
+                and not kinds.summary_tool_free(s, db, tid)
+            ):
+                continue  # still paused: nothing changed, so no write, log or notification
             try:
                 kinds.summarize(db, tid, s)
             except InstallChanged as e:  # REQ-19: stop the loop, keep the unit as it is
