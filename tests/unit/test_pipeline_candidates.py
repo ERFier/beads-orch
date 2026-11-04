@@ -169,3 +169,48 @@ def test_coverage_of_an_unreadable_proposal_is_partial_for_every_id():
         "a1": ("partial", ""),
         "b2": ("partial", ""),
     }
+
+
+def test_close_candidates_keeps_a_partly_covered_candidate_open(monkeypatch):
+    closed, notes = [], []
+    monkeypatch.setattr(pipeline, "log", lambda m: None)
+    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["a1", "b2"])
+    monkeypatch.setattr(
+        pipeline,
+        "change_proposal_text",
+        lambda *a: "Coverage: a1 partial: step 2\nCoverage: b2 full\n",
+    )
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
+    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
+    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
+    monkeypatch.setattr(pipeline, "comment_add", lambda db, tid, text: notes.append((tid, text)))
+    out = pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    assert closed == ["b2"]
+    assert [t for t, _ in notes] == ["a1"] and "Remaining: step 2" in notes[0][1]
+    assert out.message == "closed 1 candidates, kept 1 open (partly covered)"
+
+    # a resumed step finds its note on the candidate and adds nothing
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"comments": [{"text": notes[0][1]}]})
+    pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    assert [t for t, _ in notes] == ["a1"]
+
+
+def test_close_candidates_keeps_an_undeclared_non_goal_candidate_open(monkeypatch):
+    closed, notes = [], []
+    monkeypatch.setattr(pipeline, "log", lambda m: None)
+    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["a1"])
+    monkeypatch.setattr(
+        pipeline,
+        "change_proposal_text",
+        lambda *a: "Candidates: a1\n\n## Non-goals\n- a1: SQLite is a non-goal\n",
+    )
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
+    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
+    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
+    monkeypatch.setattr(pipeline, "comment_add", lambda db, tid, text: notes.append((tid, text)))
+    out = pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    assert closed == []
+    assert "Remaining: not declared" in notes[0][1]
+    assert out.message == "closed 0 candidates, kept 1 open (partly covered)"

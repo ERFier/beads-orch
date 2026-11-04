@@ -193,6 +193,37 @@ def test_req157_a_b_c_hand_written_candidates_line_only(workspace, monkeypatch, 
     assert not any(c[:2] == ["label", "add"] or "--parent" in c for c in calls)
 
 
+@pytest.mark.req("REQ-157")
+def test_close_candidates_keeps_a_partly_covered_candidate_open_with_one_note(workspace):
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(ws, ["close-candidates"])
+    full, part = _candidate(ws, "full"), _candidate(ws, "part")
+    folder = ws.root / REPO / FOLDER
+    folder.mkdir(parents=True)
+    (folder / "proposal.md").write_text(
+        f"# x\n\nCandidates: {full}, {part}\nCoverage: {full} full\n"
+        f"Coverage: {part} partial: step 2, SQLite\n",
+        encoding="utf-8",
+    )
+    _git(ws, "add", ".")
+    _git(ws, "commit", "-qm", "Propose x")
+    _finish_change(ws, record={"commit": _git(ws, "rev-parse", "develop"), "format": "openspec"})
+    ws.orch("run", "--once")
+
+    assert (
+        _state(ws)["pipeline"][REPO]["message"]
+        == "closed 1 candidates, kept 1 open (partly covered)"
+    )
+    issues = ws.issues(REPO)
+    assert issues[full]["status"] == "closed"
+    assert issues[part]["status"] == "open"
+    assert "openspec-candidate" in issues[part]["labels"]
+    [note] = issues[part]["comments"]
+    assert (
+        "Partly covered by change x" in note["text"] and "Remaining: step 2, SQLite" in note["text"]
+    )
+
+
 @pytest.mark.req("REQ-158")
 def test_req158_a_a_failing_step_makes_one_hold_ticket_and_a_closed_one_retries(workspace):
     ws = workspace(plugin_files=["plugins/p.py"])
