@@ -384,8 +384,8 @@ def test_coverage_proposal_md_missing_falls_back_to_spec_md(monkeypatch):
     assert why is not None and "coverage not declared for a1" in why
 
 
-def test_coverage_proposal_md_unreadable_as_a_directory_fails_closed(monkeypatch):
-    # `git show` of a tree-path as a file fails: a directory named proposal.md reads as absent
+def test_coverage_proposal_md_unreadable_or_nested_fails_closed(monkeypatch):
+    # only the fake's rc 128 path; real git on a tree exits 0 (see the e2e directory test)
     f = "openspec/changes/b"
     why, _ = _proposal_problem(monkeypatch, f, {})
     assert why is not None and why.startswith("proposal ")
