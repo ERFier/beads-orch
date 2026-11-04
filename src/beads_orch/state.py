@@ -157,6 +157,11 @@ def remove_run(s, job_id: str) -> None:
         s["runs"].pop(job_id, None)
 
 
+def is_new(entry: object) -> bool:
+    """Whether a `runs` entry marks running new work: `new` is exactly True (REQ-548)."""
+    return isinstance(entry, dict) and entry.get("new") is True
+
+
 def runs(s) -> dict[str, dict]:
     """The well-formed entries of s["runs"]: dicts whose tid and db are a str or None."""
     return {

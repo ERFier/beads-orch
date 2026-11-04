@@ -596,7 +596,13 @@ def dispatch_order(
         ):
             yield db, cands[0]
         elif cands:
-            ordered = flow.order(cands, s or {}, _open(db), (s or {}).get("expedited") or [], wip)
+            ordered = flow.order(
+                cands,
+                s or {},
+                _open(db),
+                (s or {}).get("expedited") or [],
+                lambda: 0 if wip() else len(cands),  # noqa: B023 (called inside order)
+            )
             yield from ((db, c) for c in ordered)
 
 
