@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import candidates, loop
+from beads_orch import beads, candidates, loop
 from beads_orch.config import C
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -96,3 +96,128 @@ def test_req145_c_a_stop_request_skips_the_step(monkeypatch, tmp_path):
         assert calls == ["summarize"]
     finally:
         signal.signal(signal.SIGINT, old)
+
+
+# --- REQ-552: an expedited or pinned candidate no ranking holds ---
+
+
+def _cand_row(i, extra=()):
+    return {
+        "id": i,
+        "status": "open",
+        "issue_type": "task",
+        "labels": ["openspec-candidate", *extra],
+    }
+
+
+@pytest.fixture
+def unranked(monkeypatch, logs):
+    monkeypatch.setattr(C, "candidates", {"role": "rank"}, raising=False)
+    monkeypatch.setattr(C, "system", "sys", raising=False)
+    monkeypatch.setattr(C, "roles", {"rank": {"kind": "rank"}}, raising=False)
+    monkeypatch.setattr(C, "repos", {"sys": {}}, raising=False)
+    monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["sys"])
+    rows = {"c-1": _cand_row("c-1"), "c-2": _cand_row("c-2"), "t-1": {"id": "t-1", "labels": []}}
+    reads: list[str] = []
+    creates: list[str] = []
+
+    def issue(db, i):
+        reads.append(i)
+        return rows.get(i)
+
+    def create(*a):
+        creates.append(a[2])
+        return "sys-9"
+
+    monkeypatch.setattr(loop, "issue", issue)
+    monkeypatch.setattr(candidates, "issue", lambda db, i: None)
+    monkeypatch.setattr(candidates, "bd_create", create)
+    monkeypatch.setattr(beads, "open_issues", lambda db: [])
+    monkeypatch.setattr(candidates, "log", lambda m: None)
+    return type("U", (), {"rows": rows, "reads": reads, "creates": creates})
+
+
+def _mark(i):
+    return {"db": "sys", "kind": "ticket", "id": i, "since": "t"}
+
+
+def _trigger(s):
+    loop._rank_triggers(s, NOW)
+    return s.get("candidates", {})
+
+
+def test_req552_expedited_candidate_not_in_the_ranking_creates_one_ticket(unranked):
+    s = {"expedited": [_mark("c-1"), _mark("c-2")]}
+    c = _trigger(s)
+    assert len(unranked.creates) == 1
+    assert "Trigger: expedited c-1, not in the ranking and 1 more" in unranked.creates[0]
+    assert c["asked"] == ["c-1", "c-2"] and c["open"]["id"] == "sys-9"
+
+
+def test_req552_pinned_candidate_not_in_the_ranking(unranked):
+    c = _trigger({"candidates": {"pins": ["c-1"], "where": {"c-1": "sys"}}})
+    assert "Trigger: pinned c-1, not in the ranking" in unranked.creates[0]
+    assert c["asked"] == ["c-1"]
+
+
+def test_req552_candidate_already_ranked_creates_nothing(unranked):
+    batch = {"name": "b", "candidates": ["c-1"], "size": "S", "blocked_by": [], "reason": ""}
+    c = _trigger({"expedited": [_mark("c-1")], "candidates": {"batches": [batch]}})
+    assert unranked.creates == [] and unranked.reads == [] and not c.get("asked")
+
+
+def test_req552_ranking_already_open_makes_no_second_then_asks_after_it_is_stored(
+    unranked, monkeypatch
+):
+    open_t = {"db": "sys", "id": "sys-5", "since": "t", "trigger": "r"}
+    s = {"expedited": [_mark("c-1")], "candidates": {"open": open_t}}
+    monkeypatch.setattr(candidates, "issue", lambda db, i: {"status": "open"})
+    c = _trigger(s)
+    assert unranked.creates == [] and not c.get("asked")
+    # the open ranking closed and was stored without c-1 in a batch
+    monkeypatch.setattr(candidates, "issue", lambda db, i: {"status": "closed"})
+    c = _trigger(s)
+    assert len(unranked.creates) == 1 and c["asked"] == ["c-1"]
+
+
+def test_req552_an_id_is_asked_at_most_once(unranked):
+    s = {"expedited": [_mark("c-1")]}
+    _trigger(s)
+    s["candidates"]["open"] = None
+    _trigger(s)
+    assert len(unranked.creates) == 1
+
+
+def test_req552_mark_on_an_ordinary_ticket_enters_asked_without_a_ticket(unranked):
+    s = {"expedited": [_mark("t-1")]}
+    c = _trigger(s)
+    assert unranked.creates == [] and c["asked"] == ["t-1"]
+    _trigger(s)
+    assert unranked.reads == ["t-1"]
+
+
+def test_req552_no_rank_role_creates_nothing_and_leaves_asked(unranked, monkeypatch):
+    monkeypatch.setattr(C, "roles", {}, raising=False)
+    c = _trigger({"expedited": [_mark("c-1")]})
+    assert unranked.creates == [] and unranked.reads == [] and not c.get("asked")
+
+
+def test_req552_expedite_without_other_triggers(unranked):
+    assert C.candidates == {"role": "rank"}  # on_change_merged false, every_h unset
+    s = {"expedited": [_mark("c-1")], "candidates": {"at": "2026-10-19T11:59:00Z"}}
+    _trigger(s)
+    assert len(unranked.creates) == 1
+
+
+def test_req552_a_bd_error_reading_a_marked_id_is_logged_and_writes_no_asked(
+    unranked, logs, monkeypatch
+):
+    def boom(db, i):
+        raise OSError("bd")
+
+    monkeypatch.setattr(loop, "issue", boom)
+    s = {"expedited": [_mark("c-1"), _mark("t-1")]}
+    _trigger(s)
+    assert logs == ["candidates: trigger failed: OSError"]
+    assert "asked" not in s.get("candidates", {}) and unranked.creates == []

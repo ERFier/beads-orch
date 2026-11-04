@@ -658,6 +658,39 @@ def next_ticket(
     return db, i, role
 
 
+def _unranked(s, e) -> tuple[str | None, list[str], bool]:
+    """(trigger, ids to ask for, state changed) for marked or pinned ids in no ranking (REQ-552).
+
+    Ids that are no open candidate go into `asked` at once, with no ticket. A bd error
+    propagates before anything is written.
+    """
+    found = candidates.unranked(e, s.get("expedited"))
+    live: list[tuple[str, str]] = []
+    dead: list[str] = []
+    for ident, kind, db in found:
+        row = None
+        for d in [db] if db else list(all_dbs()):
+            row = issue(d, ident)
+            if row:
+                break
+        if row and candidates.is_candidate(row):
+            live.append((ident, kind))
+        else:
+            dead.append(ident)
+    changed = bool(dead)
+    if dead:
+        if not isinstance(s.get("candidates"), dict):
+            s["candidates"] = {}
+        s["candidates"]["v"] = 1
+        s["candidates"]["asked"] = [*e["asked"], *dead][-candidates.ASKED_MAX :]
+    if not live:
+        return None, [], changed
+    first, kind = live[0]
+    more = len(live) - 1
+    reason = f"{kind} {first}, not in the ranking" + (f" and {more} more" if more else "")
+    return reason, [i for i, _k in live], changed
+
+
 def _rank_triggers(s, now):
     """Create one ranking ticket when a trigger is due; never stops the loop (ADR-0025 D9)."""
     try:
@@ -671,8 +704,16 @@ def _rank_triggers(s, now):
             s["candidates"]["v"] = 1
             s["candidates"]["done_seen"] = seen
         try:
+            asked: list[str] = []
+            if (
+                not reason
+                and candidates.rank_role_problem() is None
+                and candidates.open_ticket(s) is None
+            ):
+                reason, asked, noted = _unranked(s, e)
+                changed = changed or noted
             if reason:
-                made, _db, tid = candidates.request(s, reason, now)
+                made, _db, tid = candidates.request(s, reason, now, asked=asked)
                 changed = True
                 if made:
                     log(f"candidates: ranking ticket {tid} created ({reason})")

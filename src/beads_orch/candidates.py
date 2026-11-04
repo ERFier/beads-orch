@@ -88,6 +88,9 @@ CUT_NOTE = " [cut by orch]"
 _warned_versions: set[str] = set()
 
 
+ASKED_MAX = 200  # ids a ranking was already requested for (ADR-0111 Decision 2)
+
+
 def id_ok(x: object) -> TypeGuard[str]:
     return isinstance(x, str) and ID_RE.fullmatch(x) is not None and not x.startswith("-")
 
@@ -386,6 +389,7 @@ def entry(s: object) -> dict:
     bw = raw.get("bug_where")
     bo = raw.get("bug_origin")
     applied, seen = raw.get("applied"), raw.get("done_seen")
+    asked = raw.get("asked")
     return {
         "v": 1,
         "at": _str_or_none(raw.get("at")),
@@ -413,6 +417,7 @@ def entry(s: object) -> dict:
             if id_ok(k) and isinstance(v, str) and v in dbs
         },
         "previous": _previous(raw.get("previous")),
+        "asked": [x for x in asked if id_ok(x)][-ASKED_MAX:] if isinstance(asked, list) else [],
         "pinned": _pins(raw),
         "applied": [x for x in applied if isinstance(x, str) and KEY_RE.fullmatch(x)]
         if isinstance(applied, list)
@@ -1129,7 +1134,43 @@ def open_ticket(s: dict) -> tuple[str, str] | None:
     return db, tid
 
 
-def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
+def rank_role_problem() -> str | None:
+    """Why no ranking ticket can be created, or None (ADR-0025 Decision 8, `rank` step 1)."""
+    name = C.candidates["role"]
+    rc = C.roles.get(name)
+    sys_entry = C.repos.get(C.system)
+    level = sys_entry.get("level", "repo") if isinstance(sys_entry, dict) else "repo"
+    if isinstance(rc, dict) and rc.get("kind") == "rank" and rc.get("level", "repo") == level:
+        return None
+    return (
+        f'orch candidates rank: no role {_s(name, 80)} of kind "rank"; '
+        f'add [roles.{_s(name, 80)}] with kind = "rank" (see docs/extending.md)'
+    )
+
+
+def unranked(e: dict, marks: object) -> list[tuple[str, str, str | None]]:
+    """(id, "expedited" | "pinned", db) of marked or pinned ids no batch holds and none asked."""
+    held = {c for b in e["batches"] for c in b["candidates"]}
+    skip = held | set(e["asked"])
+    out: list[tuple[str, str, str | None]] = []
+    seen: set[str] = set()
+
+    def add(i: object, kind: str, db: str | None) -> None:
+        if id_ok(i) and i not in skip and i not in seen:
+            seen.add(i)
+            out.append((i, kind, db))
+
+    for m in marks if isinstance(marks, list) else []:
+        if valid_mark(m) and m["kind"] == "ticket":
+            add(m["id"], "expedited", m["db"])
+    for p in e["pinned"]:
+        add(p, "pinned", e["where"].get(p))
+    return out
+
+
+def request(
+    s: dict, trigger: str, now: datetime, asked: Iterable[str] = ()
+) -> tuple[bool, str, str]:
     """Create at most one ranking ticket; the caller saves state (ADR-0025 Decision 2)."""
     o = open_ticket(s)
     if o is not None:
@@ -1137,6 +1178,8 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
     if not isinstance(s.get("candidates"), dict):
         s["candidates"] = {}
     c = s["candidates"]
+    have = entry(s)["asked"]
+    c["asked"] = [*have, *(x for x in dict.fromkeys(asked) if x not in have)][-ASKED_MAX:]
     c["v"] = 1
     c["requested_at"] = iso(now)
     cfg = C.candidates

@@ -86,3 +86,15 @@ def test_req145_a_create_failure_propagates(monkeypatch):
 
 def test_req145_a_open_ticket_none_without_open():
     assert cand.open_ticket({}) is None
+
+
+def test_req552_request_appends_asked_on_creation_and_not_while_open(monkeypatch):
+    s = {"candidates": {"asked": ["a-1"]}}
+    assert cand.request(s, "t", NOW, asked=["a-1", "a-2", "a-2"])[0] is True
+    assert s["candidates"]["asked"] == ["a-1", "a-2"]
+    monkeypatch.setattr(cand, "issue", lambda db, tid: {"status": "open"})
+    assert cand.request(s, "t", NOW, asked=["a-3"])[0] is False
+    assert s["candidates"]["asked"] == ["a-1", "a-2"]
+    big = {"candidates": {"asked": [f"a-{n}" for n in range(200)]}}
+    cand.request(big, "t", NOW, asked=["z-1"])
+    assert big["candidates"]["asked"][-1] == "z-1" and len(big["candidates"]["asked"]) == 200
