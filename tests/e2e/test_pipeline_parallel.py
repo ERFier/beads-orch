@@ -35,8 +35,8 @@ def _git(ws, *args):
     ).stdout.strip()
 
 
-def _setup(workspace):
-    """Integration branches, autonomy 3, two slots and a release step with a fake towncrier."""
+def _setup(workspace, *, max_changes=2, early=False, wip=None):
+    """Integration branches, autonomy 3, `max_changes` slots and a release step with a fake towncrier."""
     ws = workspace(extra_roles=ROLES)
     tools = ws.root / "tools"
     tools.mkdir()
@@ -49,11 +49,14 @@ def _setup(workspace):
         f'test_command = "true"\ngate_setup = "export PATH={tools}:$PATH"\nadr_dir = "docs/adr"',
         1,
     )
+    if wip is not None:
+        text = text.replace("[general]\n", f"[general]\nwip_limit = {wip}\n", 1)
     toml.write_text(
         text
         + "\n[candidates]\nautonomy = 3\n"
         + f"\n[repos.{REPO}.pipeline]\nsteps = {json.dumps(STEPS)}\n"
-        + 'validate_command = "true {change}"\nrelease_branch = "main"\nmax_changes = 2\n',
+        + 'validate_command = "true {change}"\nrelease_branch = "main"\n'
+        + f"max_changes = {max_changes}\npropose_early = {str(early).lower()}\n",
         encoding="utf-8",
     )
     _git(ws, "-C", str(ws.sys), "add", ".")
@@ -251,3 +254,91 @@ def test_req368_interleaved_merges_one_release_each(workspace, monkeypatch, tmp_
     for change_run in spans[2:]:
         steps = [s for s in change_run if s[0] in ("close-candidates", "release")]
         assert steps == [("close-candidates", "done"), ("release", "done")]
+
+
+def _pump_logged(ws, seen, until, rounds=30):
+    """`_pump`, collecting the output of every pass (the loop's log lines) in `seen`."""
+    for _ in range(rounds):
+        seen.append(ws.orch("run", "--once"))
+        if until():
+            return
+    raise AssertionError(f"condition not reached; the pipeline is at {_entry(ws)}\n{seen[-1]}")
+
+
+@pytest.mark.req("REQ-552", "REQ-553", "REQ-554", "REQ-555")
+def test_req554_expedited_batch_is_planned_before_the_parked_one(workspace, monkeypatch, tmp_path):
+    ws = _setup(workspace, max_changes=1, early=True, wip=1)
+    seen: list[str] = []
+
+    def go(until, rounds=30):
+        _pump_logged(ws, seen, until, rounds)
+
+    def logged(text):
+        return "".join(seen).count(text)
+
+    y, p, n = _candidate(ws, "for y"), _candidate(ws, "for p"), _candidate(ws, "expedited")
+    _rank(ws, ("y", [y]), ("p", [p]))
+    _request(ws, 1, "start")
+    _plan_batch(ws, "y")
+    # y's first ticket reaches review: the WIP limit of 1 now holds new work
+    go(lambda: logged("new work waits: 1 in review"))
+
+    # The early run of p proposes; its plan waits for the only slot.
+    go(lambda: _proposal(ws, "p")[0] is not None)
+    tid_p = _proposal(ws, "p")[0]
+    go(lambda: "ready-to-merge" in (ws.issues(REPO)[tid_p].get("labels") or []))
+    seen.append(ws.approve_and_run(tid_p) or "")
+    go(lambda: _entry(ws)["message"].startswith("waiting for a change slot"))
+    assert [x["name"] for x in _entry(ws)["in_flight"]] == ["y"]
+    assert _entry(ws)["parked"] == [] and _entry(ws)["proposal"]["change"] == "p"
+
+    # An expedited candidate that no ranking holds: a ranking ticket starts despite the hold.
+    result = tmp_path / "rank.json"
+    batches = [
+        {"name": "x", "candidates": [n], "size": "S", "blocked_by": [], "reason": "r"},
+        {"name": "p", "candidates": [p], "size": "S", "blocked_by": [], "reason": "r"},
+    ]
+    result.write_text(
+        json.dumps({"status": "done", "batches": batches, "housekeeping": []}), encoding="utf-8"
+    )
+    monkeypatch.setenv("FAKE_RANK_RESULT", str(result))
+    assert f"Expedited {n}" in ws.orch("expedite", n)
+    go(lambda: logged(f"expedited {n}, not in the ranking") > 0)
+    assert logged("new work waits: 1 in review") > 0
+
+    # The ranking is stored, the early run parks for the batch x, and x is proposed.
+    go(lambda: _entry(ws)["parked"])
+    assert logged("parked: batch p yields to expedited batch x") == 1
+    assert [x["batch"] for x in _entry(ws)["parked"]] == ["p"]
+    run_p = _entry(ws)["parked"][0]["run"]
+    go(lambda: _proposal(ws, "x")[0] is not None)
+    assert [x["name"] for x in _entry(ws)["in_flight"]] == ["y"]
+
+    # After the in-flight change merges, x is planned and in flight; p stays parked.
+    tid_x = _proposal(ws, "x")[0]
+    go(lambda: "ready-to-merge" in (ws.issues(REPO)[tid_x].get("labels") or []))
+    seen.append(ws.approve_and_run(tid_x) or "")
+    go(lambda: _ready(ws, "y"))
+    _fragment(ws, "y", y)
+    seen.append(ws.approve_and_run(_epic(ws, "y")) or "")
+    assert ws.issues(REPO)[_epic(ws, "y")]["status"] == "closed"
+    go(lambda: [x["name"] for x in _entry(ws)["in_flight"]] == ["x"])
+    # p does not take the slot ahead of x: it is still parked, or its resumed run waits at plan
+    entry = _entry(ws)
+    assert [x["name"] for x in entry["in_flight"]] == ["x"]
+    resumed = logged(f"resumed parked proposal {tid_p}")
+    assert (resumed == 0) == ([x["batch"] for x in entry["parked"]] == ["p"])
+    assert not [i for i, x in ws.issues(REPO).items() if x["title"].startswith("Plan p")]
+    assert not [r for r in _runs(ws) if r["run"] == run_p and r["step"] == "plan"]
+    if resumed:  # the resumed run waits at plan and names x as the in-flight change
+        assert entry["steps"][entry["index"]] == "plan"
+        assert entry["message"].startswith("waiting for a change slot") and "x" in entry["message"]
+    assert [x["title"] for x in ws.issues(REPO).values()].count("Propose p") == 1
+
+    # After x merges, p resumes from its parked proposal and is planned.
+    go(lambda: _ready(ws, "x"))
+    _fragment(ws, "x", n)
+    seen.append(ws.approve_and_run(_epic(ws, "x")) or "")
+    go(lambda: [x["name"] for x in _entry(ws)["in_flight"]] == ["p"])
+    assert logged(f"resumed parked proposal {tid_p}") >= 1
+    assert _entry(ws)["parked"] == []
