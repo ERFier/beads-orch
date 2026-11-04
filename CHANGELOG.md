@@ -6,6 +6,31 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.50.0] - 2026-11-04
+
+### Added
+
+- New bundled prompt `ranker-bugs.md` for the bug step of the candidate ranking, with the result field `fold` (put a bug into the candidate it belongs to) and the placeholder `$RANK_DETAILS` (a folder with one full detail file per candidate). The bug step is reused without an agent run while its input is unchanged. Rank lines of the run journal gain the fields `step` (`bugs` or `final`) and `prompt_bytes`.
+- The docs have a "How orch works" section with a short page per mechanism; `orch doctor` hints and the generated CLI, configuration and prompt references link to it.
+
+### Changed
+
+- In a repo with `integration_branches = true`, a replan of a ticket outside a change into two or more sub-tickets now builds them on one integration branch `<prefix>/replan-<ticket>`; the replanned ticket merges them into the base branch once, with one full merge gate and one approval.
+- Running new work now counts against `wip_limit`, so new work starts only while the tickets in review or merge plus the running new work are below the limit; raise `wip_limit` by one to keep the old headroom.
+- The candidate ranking now runs as two agent runs in one ranking ticket: a bug step (`ranker-bugs.md`) that handles the bug rows, then a final step (`ranker.md`) that ranks one short summary per open candidate. Each step's prompt is at most 51 200 bytes (before: one prompt of up to 120 000 bytes), so every open candidate, up to 100, gets a row and the bugs are no longer cut away. The final step's bug fields are ignored with one log line: a custom `ranker.md` keeps working, but should drop its Bugs section; a custom template that leaves under 4 096 bytes for the input gets `needs-human`.
+
+### Fixed
+
+- A burst of new starts right after a merge no longer fills the review queue, and a start of a new tool key no longer waits until nothing else runs: it uses an estimate of the same work or type in the repo.
+- A candidate ranking no longer asks you to accept a housekeeping close whose candidates are already closed (for example by the change pipeline): the row shows as applied, and accepting it reports "already done".
+  A ranking triggered by a change merge also leaves out the candidates that change names, because the change pipeline closes them itself.
+- A release's follow-up step no longer re-versions follow-up tickets of changes already contained in an earlier release tag or whose title already carries a version.
+- A state merge no longer drops a change's integration branch record, and orch adopts its own integration branch (no commits beyond the base) instead of refusing it as foreign.
+- A ticket run that starts no agent now says why in the log.
+- The loop no longer stalls silently when a dispatchable ticket does not start: a stale agent hold of a pipeline is dropped, `orch status` and `orch queue --all` show why the ticket is refused ("Not starting: ..."), the log names each change of reason once, and after 10 passes with no job running orch logs a warning and notifies you.
+- `orch graph` reads the dependencies of all shown tickets of a repo with one `bd show` call instead of one call per ticket, so it runs much faster on large workspaces.
+
+
 ## [0.49.0] - 2026-11-03
 
 ### Added
