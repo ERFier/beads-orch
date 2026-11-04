@@ -82,8 +82,11 @@ def test_req330_role(ws, capsys, case):
         rc, out, _ = _show(capsys, "worker", "--repo", "app")
         lines = out.splitlines()
         assert rc == 0
-        assert f"── 1. bundled prompts/worker.md (orch {v}) ──" in lines
-        assert any("docs/agents/worker.md ──" in x and x.startswith("── 2.") for x in lines)
+        assert any(
+            x.startswith(f"── 1. bundled prompts/worker.md (orch {v}) (") and x.endswith(" tok) ──")
+            for x in lines
+        )
+        assert any("docs/agents/worker.md (" in x and x.startswith("── 2.") for x in lines)
         assert "│ - be nice" in lines
         assert lines[-1].startswith("run time:")
         assert "$BRANCH" in lines[-1] and "$RESULT_PATH" in lines[-1]
@@ -137,11 +140,12 @@ def test_req331_output_form(ws, capsys, monkeypatch):
     rc, out, _ = _show(capsys, "--ticket", "app-12")
     assert rc == 0 and seen["BASE"] == "develop" and seen["TICKET"] == "app-12"
     assert "\x1b" not in out and "\r" not in out and " " not in out
+    size = len(("\n\n" + hostile).encode())
     body = out.splitlines()[:-1]
     headers = [x for x in body if x.startswith("── ")]
     assert headers == [
-        "── 1. bundled prompts/worker.md ──",
-        "── 2. ticket app-12 (Beads, untrusted) ──",
+        "── 1. bundled prompts/worker.md (7 B, ~2 tok) ──",
+        f"── 2. ticket app-12 (Beads, untrusted) ({size} B, ~{(size + 3) // 4} tok) ──",
     ]
     assert "│ ── 9. bundled prompts/worker.md ──" in body
     assert all(x.startswith(("── ", "│ ")) for x in body)
@@ -159,3 +163,92 @@ def test_req331_role_without_run_time_placeholder(ws, capsys):
     assert json.loads(out)["run_time"] == []
     rc, out, _ = _show(capsys, "worker", "--repo", "app")
     assert out.splitlines()[-1] == "run time: (none)"
+
+
+NOTES_BYTES = 230510
+
+
+@pytest.fixture
+def big(ws, monkeypatch):
+    """app-24 with 230510 bytes of notes and a tool with a real window, offline."""
+    from beads_orch import specs
+
+    ws.tools["claude-haiku"] = {"cmd": ["x"], "context_tokens": 128000}
+    ws.roles["worker"]["tool"] = "claude-haiku"
+    entries = "".join(f"entry-{i:02d}: " + "x" * 2415 + "\n" for i in range(95))
+    body = entries + "z" * (NOTES_BYTES - len(entries))
+    ticket = {"id": "app-24", "labels": ["role:worker"], "title": "T", "notes": body}
+    monkeypatch.setattr(cli, "find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr(cli, "issue", lambda db, tid: ticket)
+    monkeypatch.setattr(kinds, "issue", lambda db, tid: ticket, raising=False)
+    monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
+    monkeypatch.setattr(specs, "spec_ref", lambda i, db: None)
+    monkeypatch.setattr(agents, "q_all", lambda: [])
+    monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
+    monkeypatch.setattr(agents, "memories_text", lambda db: "")
+    return ticket
+
+
+def test_req531_json_fields(big, capsys):
+    rc, out, err = _show(capsys, "--ticket", "app-24", "--json")
+    assert rc == 0, err
+    data = json.loads(out)
+    assert all({"bytes", "tokens", "cut"} <= set(p) for p in data["parts"])
+    notes = next(p for p in data["parts"] if p["kind"] == "ticket-notes")
+    assert notes["cut"]["bytes"] == NOTES_BYTES and notes["cut"]["lines"] > 0
+    assert all(p["cut"] is None for p in data["parts"] if p["kind"] != "ticket-notes")
+    assert data["budget"] == {
+        "tool": "claude-haiku",
+        "context_tokens": 128000,
+        "share_pct": 10,
+        "tokens": 12800,
+    }
+
+
+def test_req531_tool_not_of_the_role(big, capsys):
+    rc, out, err = _show(capsys, "--ticket", "app-24", "--tool", "codex")
+    assert rc == 2 and out == ""
+    assert "tool codex is not a tool of role worker; tools: claude-haiku" in err
+
+
+def test_req531_same_cut_as_the_run(big, ws, monkeypatch, tmp_path, capsys):
+    (ws.prompts_dir / "worker.md").write_text("Role $TICKET on $BRANCH to $RESULT_PATH\n")
+    sent = []
+
+    class Stop(Exception):
+        pass
+
+    def run_agent(db, tool, prompt, *a, **k):
+        sent.append(prompt)
+        raise Stop
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def lease(*a):
+        yield (tmp_path, [])
+
+    state = {"index": {}, "tickets": {}, "reviews": {}}
+    for name, val in {
+        "_select_tool": lambda *a, **k: "claude-haiku",
+        "claimed": lambda db, tid: True,
+        "ticket_worktree": lambda *a: (tmp_path, "feature/x"),
+        "resolution_of": lambda *a: None,
+        "sync_with_base": lambda *a, **k: True,
+        "run_agent": run_agent,
+        "reference_lease": lease,
+    }.items():
+        monkeypatch.setattr(kinds, name, val, raising=False)
+    monkeypatch.setattr(kinds, "_choose_for", lambda *a, **k: "claude-haiku")
+    with pytest.raises(Stop):
+        kinds.process_work("app", big, "worker", ws.roles["worker"], state)
+    rc, out, err = _show(capsys, "--ticket", "app-24", "--tool", "claude-haiku", "--json")
+    assert rc == 0, err
+    shown = "".join(p["text"] for p in json.loads(out)["parts"])
+    ran = (
+        sent[0]
+        .replace("feature/x", "$BRANCH")
+        .replace(str(kinds.result_path(str(tmp_path))), "$RESULT_PATH")
+    )
+    assert shown == ran
+    assert "cut" in shown and "ticket-notes" in out

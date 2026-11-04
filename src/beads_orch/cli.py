@@ -3052,11 +3052,55 @@ def _show_select_ticket(a, s) -> tuple[str, str, dict] | int:
     return role, db, i
 
 
-def _show_text(parts, run_time: list[str]) -> str:
+def _show_sizes(parts, cuts) -> list[dict]:
+    """Per part: bytes, estimated tokens and the cut (None, or the original bytes and lines)."""
+    from . import budget
+
+    by_kind = {c.kind: c for c in cuts}
+    out = []
+    for p in parts:
+        c = by_kind.get(p.kind)
+        out.append(
+            {
+                "bytes": len(p.text.encode("utf-8")),
+                "tokens": budget.estimate(p.text),
+                "cut": None if c is None else {"bytes": c.orig_bytes, "lines": c.lines_left_out},
+            }
+        )
+    return out
+
+
+def _show_tool(a, role, rc, s, db, tid) -> str | None | int:
+    """The tool whose budget `prompts show` uses: --tool, else the ticket's last tool when it
+    is one of the role's tools, else the first one. Never consults pauses. Or the exit code."""
+    tools = kinds.usable_tools(rc)
+    if a.tool is not None:
+        if a.tool not in tools:
+            print(
+                f"prompts show: tool {one_line(a.tool, 64)} is not a tool of role "
+                f"{one_line(role, 64)}; tools: " + ", ".join(one_line(t, 64) for t in tools),
+                file=sys.stderr,
+            )
+            return 2
+        return a.tool
+    last = kinds._session_tool(s, db, tid) if tid else None
+    if last in tools:
+        return last
+    return tools[0] if tools else None
+
+
+def _show_text(parts, run_time: list[str], sizes=None, budget_line: str | None = None) -> str:
     lines = []
     for n, p in enumerate(parts, 1):
         source = approval.clean(p.source).replace("\n", " ")
-        lines.append(f"── {n}. {source} ──")
+        size = ""
+        if sizes is not None:
+            z = sizes[n - 1]
+            size = f" ({z['bytes']} B, ~{z['tokens']} tok"
+            if z["cut"]:
+                size += f", cut from {z['cut']['bytes']} B"
+            size += ")"
+        lines.append(f"── {n}. {source}{size} ──")
         if p.placeholders:
             lines.append(
                 "placeholders: "
@@ -3069,7 +3113,10 @@ def _show_text(parts, run_time: list[str]) -> str:
         if body and body[-1] == "":
             body.pop()
         lines.extend(f"│ {line}" for line in body)
-    lines.append("run time: " + (", ".join(run_time) or "(none)"))
+    last = "run time: " + (", ".join(run_time) or "(none)")
+    if budget_line:
+        last += "; " + budget_line
+    lines.append(last)
     return "\n".join(lines)
 
 
@@ -3129,12 +3176,18 @@ def cmd_prompts_show(a):
     run_time = frozenset(PROMPT_RUN_TIME)
     s = load_state()
     ticket = None
+    tool: str | None = None
+    fitted = None
     if a.ticket is not None:
         picked = _show_select_ticket(a, s)
         if isinstance(picked, int):
             return picked
         role, db, ticket = picked
         rc = C.roles[role]
+        chosen_tool = _show_tool(a, role, rc, s, db, ticket["id"])
+        if isinstance(chosen_tool, int):
+            return chosen_tool
+        tool = chosen_tool
         kind = rc["kind"]
         st = tstate(s, db, ticket["id"])
         tid = ticket["id"]
@@ -3150,6 +3203,7 @@ def cmd_prompts_show(a):
                     refs=(),
                     snap=C.snap,
                     run_time=run_time,
+                    tool=tool,
                     TICKET=tid,
                     BASE=ticket_base(db, ticket, s),
                 )
@@ -3164,9 +3218,12 @@ def cmd_prompts_show(a):
                     snap=C.snap,
                     ref=specs.spec_ref(ticket, db),
                     run_time=run_time,
+                    tool=tool,
                     TICKET=tid,
                     DB=db,
                 )
+            if hasattr(parts, "parts"):
+                fitted, parts = parts, parts.parts
         except (OSError, subprocess.SubprocessError, RuntimeError) as e:
             print(f"prompts show: cannot read ticket {tid}: {type(e).__name__}", file=sys.stderr)
             return 1
@@ -3177,26 +3234,51 @@ def cmd_prompts_show(a):
         role, db = chosen
         rc = C.roles[role]
         kind = rc.get("kind", "work")
+        if a.tool is not None:
+            picked_tool = _show_tool(a, role, rc, s, db, "")
+            if isinstance(picked_tool, int):
+                return picked_tool
         parts = agents.render_parts(rc, db, snap=C.snap, run_time=run_time)
     head = parts[0].text if parts else ""
     used = [f"${n}" for n in PROMPT_RUN_TIME if re.search(r"\$" + n + r"(?![A-Za-z0-9_])", head)]
+    sizes = _show_sizes(parts, fitted.cuts if fitted else [])
+    info = None
+    if fitted is not None and tool is not None:
+        from . import budget as _budget
+        from .config import context_tokens, prompt_share_pct
+
+        info = {
+            "tool": tool,
+            "context_tokens": context_tokens(tool),
+            "share_pct": prompt_share_pct(),
+            "tokens": _budget.budget_of(tool),
+        }
     if a.json:
-        print(
-            json.dumps(
-                {
-                    "v": 1,
-                    "role": role,
-                    "repo": db,
-                    "ticket": ticket["id"] if ticket else None,
-                    "kind": kind,
-                    "parts": [{"source": p.source, "kind": p.kind, "text": p.text} for p in parts],
-                    "placeholders": parts[0].placeholders if parts else {},
-                    "run_time": used,
-                }
-            )
-        )
+        doc = {
+            "v": 1,
+            "role": role,
+            "repo": db,
+            "ticket": ticket["id"] if ticket else None,
+            "kind": kind,
+            "parts": [
+                {"source": p.source, "kind": p.kind, "text": p.text, **z}
+                for p, z in zip(parts, sizes, strict=True)
+            ],
+            "placeholders": parts[0].placeholders if parts else {},
+            "run_time": used,
+        }
+        if info is not None:
+            doc["budget"] = info
+        print(json.dumps(doc))
     else:
-        print(_show_text(parts, used))
+        line = None
+        if info is not None and fitted is not None and tool is not None:
+            line = (
+                f"start prompt ~{fitted.tokens} tok of budget {info['tokens']} "
+                f"(tool {approval.clean(tool)}: context_tokens {info['context_tokens']}, "
+                f"share {info['share_pct']}%)"
+            )
+        print(_show_text(parts, used, sizes, line))
     return 0
 
 
@@ -3890,6 +3972,12 @@ def build_parser():
         "--ticket",
         metavar="ID",
         help="show the next-run prompt of this ticket",
+    )
+    y.add_argument(
+        "--tool",
+        metavar="T",
+        help="fit to the budget of this tool of the role (default: the ticket's last tool, "
+        "else the role's first)",
     )
     y.add_argument("--json", action="store_true", help="print the parts as one JSON object")
     x.set_defaults(f=cmd_prompts)
