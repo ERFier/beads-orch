@@ -252,3 +252,16 @@ def test_req531_same_cut_as_the_run(big, ws, monkeypatch, tmp_path, capsys):
     )
     assert shown == ran
     assert "cut" in shown and "ticket-notes" in out
+
+
+def test_req531_over_budget_core_shows_no_cut(big, ws, capsys):
+    ws.tools["claude-haiku"]["context_tokens"] = 1000
+    rc, out, err = _show(capsys, "--ticket", "app-24", "--json")
+    assert rc == 0, err
+    data = json.loads(out)
+    assert data["budget"]["tokens"] == 100
+    assert all(p["cut"] is None for p in data["parts"])
+    notes = next(p for p in data["parts"] if p["kind"] == "ticket-notes")
+    assert notes["bytes"] >= NOTES_BYTES
+    rc, out, _ = _show(capsys, "--ticket", "app-24")
+    assert "cut from" not in out

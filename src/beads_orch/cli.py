@@ -3241,7 +3241,7 @@ def cmd_prompts_show(a):
         parts = agents.render_parts(rc, db, snap=C.snap, run_time=run_time)
     head = parts[0].text if parts else ""
     used = [f"${n}" for n in PROMPT_RUN_TIME if re.search(r"\$" + n + r"(?![A-Za-z0-9_])", head)]
-    sizes = _show_sizes(parts, fitted.cuts if fitted else [])
+    sizes = _show_sizes(parts, fitted.cuts if fitted and not fitted.over else [])
     info = None
     if fitted is not None and tool is not None:
         from . import budget as _budget
