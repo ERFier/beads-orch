@@ -96,8 +96,10 @@ from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
     approval_branch,
     approval_tip,
+    change_epic,
     integration_branch,
     paths_text,
+    ticket_base,
 )
 from .hooks import load_plugins
 from .kinds import claim_deferred, complete_ask, set_notify_deferred
@@ -710,6 +712,51 @@ def _approved_text(ap: dict) -> str:
     return (
         f"approved by {one_line(ap['by'], 64)} at {one_line(ap['at'], 64)} "
         f"(tip {ap['tip'][:12]}), merges at the next pass of orch run"
+    )
+
+
+def _ready_marker(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
+    """Whether a ready-to-merge ticket needs a human approval now, its marker, and the tip.
+
+    Read only, the same decision as the merge (gitops.merge_or_hold, hold_for_approval and the
+    merge queue): a change member merges into its change branch without approval; a change
+    epic and a base-branch ticket follow the repo's require_approval mode, a pipeline hold and
+    the stored decision (ADR-0024). Nothing is computed or stored here.
+    """
+    tid = x["id"]
+    try:
+        tip = approval_tip(db, tid, x, s)
+    except (ConfigError, OSError, subprocess.SubprocessError):
+        tip = None
+    if has_label(db, x, "needs-human"):
+        # A merge hold: the merge queue skips the row for every target until
+        # `orch approve` clears the label, whatever the approval mode says.
+        return True, f"needs your approval → orch approve {one_line(approval.clean(tid), 80)}", tip
+    if change_epic(db, tid, s) is None:
+        target = ticket_base(db, x, s)
+        if target != base_of(db):
+            branch = one_line(approval.clean(target), 200)
+            return False, f"no approval needed: merges into its change branch {branch}", tip
+    ap = approval_of(s, db, tid)
+    if ap is not None and tip is not None and ap["tip"] == tip:
+        by = one_line(approval.clean(ap["by"]), 64)
+        return False, f"approved by {by} (tip {tip[:12]}), waiting for the merge queue", tip
+    need = f"needs your approval → orch approve {one_line(approval.clean(tid), 80)}"
+    mode = approval.mode(db)
+    if approval.forced(s, db, tid) or mode is True:
+        return True, need, tip
+    if mode is False:
+        return False, "no approval needed (approval is off for this repo)", tip
+    entry = approval.stored(s, db, tid)
+    if entry is None:
+        return False, "not decided yet", tip
+    if entry["human"] is True:
+        return True, need, tip
+    return (
+        False,
+        f"no approval needed (policy score {entry['score']}/{entry['threshold']}, "
+        "below the threshold)",
+        tip,
     )
 
 
