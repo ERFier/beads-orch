@@ -707,6 +707,12 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
             log(f"{tid}: summary check failed: {type(e).__name__}")
             continue
         if waiting:
+            if (
+                sm.get("status") == "skipped"
+                and sm.get("reason") == approval.SUMMARY_NO_TOOL
+                and not kinds.summary_tool_free(s, db, tid)
+            ):
+                continue  # still paused: nothing changed, so no write, log or notification
             try:
                 kinds.summarize(db, tid, s)
             except InstallChanged as e:  # REQ-19: stop the loop, keep the unit as it is

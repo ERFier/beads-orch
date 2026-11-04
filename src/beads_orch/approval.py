@@ -106,11 +106,10 @@ CODE_SUFFIXES = (
 )
 
 SUMMARY_MAX = 4000
-# Skipped reasons that are not final: a later pass retries them once a summary role exists.
-SUMMARY_RETRY_REASONS = (
-    "no summary role configured",
-    "no available tool (provider paused)",
-)
+SUMMARY_NO_TOOL = "no available tool (provider paused)"
+# Skipped reasons that are not final: a later pass retries them once a summary role exists
+# (and, for SUMMARY_NO_TOOL, once a tool of that role is not paused).
+SUMMARY_RETRY_REASONS = ("no summary role configured", SUMMARY_NO_TOOL)
 GIT_TIMEOUT = 60
 WEIGHTS = {
     "labels": 40,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime, timedelta
 
 from tests.e2e.test_approval_policy import _entry, _notes, _passes, _ticket, _ws
 from tests.e2e.test_flow_change_integration import REPO, _git, _state
@@ -109,6 +110,46 @@ def test_a_waiting_unit_gets_its_summary_once_a_role_is_added(workspace, tmp_pat
     _git(ws, "add", ".", repo="sys")
     _git(ws, "commit", "-qm", "Add summary role", repo="sys")
     assert "no summary role configured" not in ws.orch("pending")
+    _passes(ws, 1)
+    assert _summary(ws, tid)["status"] == "done"
+    assert _agent_roles(ws).count("summary") == 1
+    _passes(ws, 2)
+    assert _agent_roles(ws).count("summary") == 1
+
+
+def _pause_provider(ws, provider):
+    f = ws.sys / ".orchestra" / "state.json"
+    state = json.loads(f.read_text(encoding="utf-8"))
+    until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
+    state.setdefault("paused", {})[provider] = {
+        "until": until,
+        "cls": "quota",
+        "detail": "limit",
+        "step": 0,
+        "notified": True,
+        "expired": False,
+    }
+    f.write_text(json.dumps(state), encoding="utf-8")
+
+
+def test_a_summary_skipped_by_a_paused_provider_runs_once_after_unpause(workspace, tmp_path):
+    ws, notes = _ws(workspace, tmp_path, table="")
+    tid = _ticket(ws, "Update readme", SENSITIVE)
+    _passes(ws, 5)
+    toml = ws.sys / "orch.toml"
+    toml.write_text(toml.read_text(encoding="utf-8") + SUMMARY_ROLE, encoding="utf-8")
+    _git(ws, "add", ".", repo="sys")
+    _git(ws, "commit", "-qm", "Add summary role", repo="sys")
+    _pause_provider(ws, "fake")
+    before = len(_notes(notes))
+    _passes(ws, 1)
+    assert _summary(ws, tid)["reason"] == "no available tool (provider paused)"
+    once = len(_notes(notes))
+    assert once == before + 1
+    _passes(ws, 3)
+    assert len(_notes(notes)) == once  # the unchanged paused skip sends nothing more
+    assert _agent_roles(ws).count("summary") == 0
+    ws.orch("unpause")
     _passes(ws, 1)
     assert _summary(ws, tid)["status"] == "done"
     assert _agent_roles(ws).count("summary") == 1
