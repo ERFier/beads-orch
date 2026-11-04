@@ -82,17 +82,16 @@ def test_ids_outside_the_subtree_keep_labels(env):
     assert not _removed(ws)
 
 
-def test_new_child_keeps_a_human_task_the_parent_did_not_carry(env):
+def test_new_child_loses_every_hold_label_and_human_task(env):
     ws = env
     plan = _create(ws, "Plan")
     before = _snapshot(ws)
     kid = _create(ws, "Kid", "--parent", plan, labels=[*HOLD, "human-task"])
-    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [kid]}, before, "", {plan: set()})
-    assert _labels(ws, kid) & set(HOLD) == set()
-    assert "human-task" in _labels(ws, kid)
+    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [kid]}, before)
+    assert _labels(ws, kid) == set()
     lines = _removed(ws)
-    assert len(lines) == 4
-    for lb in HOLD:
+    assert len(lines) == 5
+    for lb in [*HOLD, "human-task"]:
         assert f"{plan}: removed inherited {lb} from {kid}" in lines
 
 
@@ -102,8 +101,7 @@ def test_inherited_human_task_and_nested_children_are_removed(env):
     before = _snapshot(ws)
     kid = _create(ws, "Kid", "--parent", plan, labels=["human-task", "needs-human"])
     grand = _create(ws, "Grand", "--parent", kid, labels=["awaiting-review"])
-    held = {plan: {"human-task"}}
-    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [kid]}, before, "", held)
+    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [kid]}, before)
     assert _labels(ws, kid) == set()
     assert _labels(ws, grand) == set()
     lines = _removed(ws)

@@ -1570,18 +1570,8 @@ def _process_meta(db, i, role, rc, s, kind_name):
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
     epic = _change_epic(db, tid) if kind_name == "plan" else ""
     snap_ids: set[str] | None = set()
-    held: dict[str, set[str]] = {}
     if kind_name in ("plan", "replan"):
-        try:
-            rows = all_issues(db)
-            snap_ids = {x["id"] for x in rows if isinstance(x.get("id"), str)}
-            held = {
-                x["id"]: {lb for lb in labels(x) if lb in _INHERITED}
-                for x in rows
-                if x.get("id") in (tid, epic)
-            }
-        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
-            snap_ids = None
+        snap_ids = _issue_snapshot(db)
     before = snap_ids or set()
     if not claimed(db, tid):
         return
@@ -1620,7 +1610,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             view = specs.folder_view(ref, snap)  # the planner's own slot, read while leased
     note_run(st, meta)
     if kind_name in ("plan", "replan"):  # after every started attempt, whatever its outcome
-        _drop_inherited_labels(db, tid, kind_name, res or {}, snap_ids, epic, held, s)
+        _drop_inherited_labels(db, tid, kind_name, res or {}, snap_ids, epic)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         return
 
@@ -1801,19 +1791,15 @@ def _drop_inherited_labels(
     res,
     before: set[str] | None,
     epic: str = "",
-    held: dict[str, set[str]] | None = None,
-    s: dict | None = None,
 ) -> None:
     """Remove the labels `bd create --parent` copied onto the sub-tickets of a plan or replan.
 
     Visits the listed `created` ids and every other ticket below `tid` (or below the change
     `epic`) that did not exist before the run (`before`; None: the pre-run listing failed). A hold
-    label or `human-task` is removed only from a descendant (any depth) that the pre-run listing
-    proves new, that orch has no state record for, that is still open and unclaimed, and (child of
-    the epic or of a pre-existing ticket) whose parent carried that label when the run started
-    (`held`: parent id -> labels). `human-task` goes only when `tid` or the epic carried it, so
-    a `human-task` the planner sets itself stays. For a replan, a descendant of `tid` with
-    another role loses role:replan. One log line per removal.
+    label or `human-task` is removed from every descendant (any depth) that the pre-run listing
+    proves new, whichever parent carried it: orch sets none of them while a run creates tickets.
+    For a replan, a descendant of `tid` with another role loses role:replan. One log line per
+    removal.
     """
     listed = res.get("created")
     todo = list(specs.clean_ids(listed if isinstance(listed, list) else []))
@@ -1822,10 +1808,6 @@ def _drop_inherited_labels(
     else:
         log(f"{tid}: inherited hold labels not checked, pre-run ticket list unavailable")
     prefixes = tuple(p + "." for p in (tid, epic) if p)
-    known: set[str] = set()
-    if s is not None:
-        known = set(s.get("tickets") or {}) | set(s.get("reviews") or {})
-        known |= {v for v in (s.get("reviews") or {}).values() if isinstance(v, str)}
     for x in dict.fromkeys(todo):
         if x == tid or not x.startswith(prefixes):
             continue
@@ -1836,22 +1818,9 @@ def _drop_inherited_labels(
                 continue
             lbls = labels(i)
             drop: list[str] = []
-            parent = x.rsplit(".", 1)[0]
-            if (
-                before is not None
-                and x not in before
-                and key(db, x) not in known
-                and i.get("status") == "open"
-                and not i.get("assignee")
-            ):
-                # a running ticket is never held, so its children inherit nothing to keep
-                carried = (held or {}).get(parent, set())
-                if parent == tid or (parent != epic and parent not in before):
-                    # the parent is the run ticket or itself new: it held nothing before
-                    allowed = frozenset(HOLD_LABELS) | (carried & {"human-task"})
-                else:
-                    allowed = _INHERITED & carried
-                drop = sorted(lb for lb in lbls if lb in allowed)
+            if before is not None and x not in before:
+                # orch never sets a hold label while a run creates tickets
+                drop = sorted(lb for lb in lbls if lb in _INHERITED)
             roles = [lb for lb in lbls if lb.startswith("role:")]
             if (
                 kind_name == "replan"

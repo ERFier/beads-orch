@@ -383,27 +383,28 @@ def test_pre_existing_listed_ticket_keeps_hold_label_after_successful_snapshot(e
         DB, "create", "Old", "-t", "task", "-l", "role:test,needs-human", "--parent", epic
     )["id"]
     before = {epic, plan, existing}
-    held = {epic: {"needs-human"}}
-    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [existing]}, before, epic, held)
+    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [existing]}, before, epic)
     assert "needs-human" in ws.issues(DB)[existing]["labels"]
     assert not any("removed inherited" in line for line in ws.logs)
 
 
-def test_new_ticket_orch_holds_itself_keeps_hold_label(env):
+def test_new_tickets_lose_hold_labels_whichever_parent_carried_them(env):
     ws = env
     epic, plan = _held_plan(ws)
     before = {epic, plan}
-    held = {epic: {"needs-human"}}
-    mine = ws.bd(
-        DB, "create", "Mine", "-t", "task", "-l", "role:test,needs-human", "--parent", epic
+    a = ws.bd(
+        DB,
+        "create",
+        "A",
+        "-t",
+        "task",
+        "-l",
+        "role:test,ready-to-merge,human-task",
+        "--parent",
+        epic,
     )["id"]
-    other = ws.bd(
-        DB, "create", "Other", "-t", "task", "-l", "role:test,awaiting-review", "--parent", epic
-    )["id"]
-    s = {"tickets": {kinds.key(DB, mine): {}}, "reviews": {}}
-    kinds._drop_inherited_labels(DB, plan, "plan", {}, before, epic, held, s)
-    assert "needs-human" in ws.issues(DB)[mine]["labels"]  # orch has a record of it
-    assert "awaiting-review" in ws.issues(DB)[other]["labels"]  # the epic did not carry it
+    kinds._drop_inherited_labels(DB, plan, "plan", {}, before, epic)
+    assert ws.issues(DB)[a]["labels"] == ["role:test"]
 
 
 def test_hold_label_kept_when_listed_id_resolves_to_another_ticket(env, monkeypatch):
@@ -422,7 +423,6 @@ def test_hold_label_kept_when_listed_id_resolves_to_another_ticket(env, monkeypa
         {"created": [plan + ".99"]},
         before | {other},
         epic,
-        {plan: {"needs-human"}},
     )
     monkeypatch.undo()
     assert "needs-human" in ws.issues(DB)[other]["labels"]
