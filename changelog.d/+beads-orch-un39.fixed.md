@@ -1,0 +1,1 @@
+The final run of a replanned ticket and its review now see the goals of the closed sub-tickets as a "Replanned scope" section, so the review no longer asks to undo narrowing the split chose on purpose.
