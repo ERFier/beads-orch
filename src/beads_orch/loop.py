@@ -734,7 +734,8 @@ def _sync_one_review_request(db, x, s) -> bool:
     work = dict(s)
     work["tickets"] = {k: copy.deepcopy((s.get("tickets") or {}).get(k) or {})}
     # the unit's recorded approval is visible, so read_approval records no second one
-    work["approvals"] = {k: v for k, v in (s.get("approvals") or {}).items() if k == k}
+    ap = (s.get("approvals") or {}).get(k)
+    work["approvals"] = {k: ap} if ap is not None else {}
     if not reviewreq.sync_unit(db, x, work):
         return False
     rec = work["tickets"][k].get("review_request")
