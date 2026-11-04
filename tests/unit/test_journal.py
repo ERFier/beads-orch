@@ -568,6 +568,14 @@ def test_req273_fields_are_numbers_only(jd):
     assert (a3["peak_rss_mb"], a3["cpu_s"]) == (None, None)
 
 
+def test_req273_huge_integer_keeps_the_line(jd):
+    # a huge int is no float: it must not raise OverflowError and drop the whole line
+    assert _agent(peak_rss_mb=10**309, cpu_s=10**309) is True
+    assert _gate(peak_rss_mb=10**309, cpu_s=10**309) is True
+    a, g = journal.read()
+    assert a["type"] == "agent" and g["type"] == "gate"
+
+
 def test_req273_line_from_older_orch(jd):
     old = {"v": 1, "type": "gate", "ticket": "t", "repo": "r", "stage": "attempt",
            "command": "x", "start": "2026-10-17T12:00:00+00:00",
