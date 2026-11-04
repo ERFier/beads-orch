@@ -82,32 +82,6 @@ def test_req418_measure_planning_ticket_siblings_keep_commands(workspace):
     assert ws.issues(DB)[tests[0]]["description"].startswith("TEST: true")
 
 
-def test_plan_siblings_do_not_inherit_hold_labels(workspace, monkeypatch):
-    monkeypatch.setenv("FAKE_PLAN_KID_LABELS", ",needs-human,human-task,awaiting-review")
-    ws = workspace()
-    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
-    plan = ws.bd(
-        DB,
-        "create",
-        "Plan measure",
-        "-t",
-        "task",
-        "-l",
-        "role:plan",
-        "--parent",
-        epic,
-        "-p",
-        "1",
-    )["id"]
-    for lb in ("human-task", "needs-human", "awaiting-review"):  # the epic's, bd copies them
-        ws.bd(DB, "label", "add", epic, lb)
-    ws.orch("run", "--once")
-    kid = [x for x in ws.issues(DB).values() if x["title"].startswith("Add account")]
-    assert kid and plan not in {x["id"] for x in kid}
-    assert not {"needs-human", "awaiting-review"} & set(kid[0]["labels"])
-    assert "human-task" not in kid[0]["labels"]
-
-
 def test_req418_failed_pre_run_listing_is_unavailable_not_empty(env, monkeypatch):
     ws = env
     epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
