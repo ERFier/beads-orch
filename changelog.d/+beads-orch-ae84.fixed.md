@@ -1,1 +1,0 @@
-The loop no longer stalls silently when a dispatchable ticket does not start: a stale agent hold of a pipeline is dropped, `orch status` and `orch queue --all` show why the ticket is refused ("Not starting: ..."), the log names each change of reason once, and after 10 passes with no job running orch logs a warning and notifies you.
