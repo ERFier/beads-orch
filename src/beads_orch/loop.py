@@ -366,7 +366,7 @@ def _missing_programs(rc: dict) -> list[str]:
     return sorted({C.tools[t]["cmd"][0] for t in names if C.tools[t].get("cmd")})
 
 
-_WIP: tuple[str, ...] | None = None
+_WIP: tuple | None = None
 _DISPATCH_HELD: bool = False
 AGENTLESS_KINDS = frozenset({"delegate", "openspec-archive"})
 
@@ -553,6 +553,7 @@ def dispatch_order(
     open_by_db: dict[str, list[dict]],
     quiet: bool = False,
     skipped: list[tuple[str, str, str]] | None = None,
+    started: frozenset[str] = frozenset(),
 ) -> Iterator[tuple[str, flow.Candidate]]:
     """Yield `(db, candidate)` in dispatch order, reading one repo's tickets at a time.
 
@@ -565,45 +566,80 @@ def dispatch_order(
         return open_by_db[db]
 
     limit = C.general.get("wip_limit", 2)
-    waits: list[bool] = []
+    counted: list[int] = []
 
-    def wip() -> bool:
+    def free() -> int:
         global _WIP
         if limit == 0:
-            return False
-        if not waits:
-            waiting = flow.waiting({d: _open(d) for d in all_dbs()}, has_label)
-            waits.append(len(waiting) > limit)
+            return 1 << 30
+        if not counted:
+            waiting, running_new = flow.wip_count(
+                {d: _open(d) for d in all_dbs()}, runs(load_state()), has_label
+            )
+            extra = started - set(waiting) - set(running_new)
+            room = max(0, limit - len(waiting) - len(running_new) - len(extra))
+            counted.append(room)
             if quiet:
                 pass
-            elif not waits[0]:
+            elif room > 0:
                 _WIP = None
-            elif tuple(waiting) != _WIP:
-                _WIP = tuple(waiting)
-                log(f"new work waits for {len(waiting)} tickets in review or merge")
-        return waits[0]
+            else:
+                memo = (tuple(waiting), tuple(running_new), started)
+                if memo != _WIP:
+                    _WIP = memo
+                    log(
+                        f"new work waits: {len(waiting)} in review or merge, "
+                        f"{len(running_new) + len(extra)} new running, wip_limit {limit}"
+                    )
+        return counted[0]
 
+    marks = (s or {}).get("expedited")
+    marks = marks if isinstance(marks, list) else []
     for db, rows in ready_by_db.items():
         cands = dispatchable(
             db, rows, paused, paused_until, s, partial(_open, db), quiet=quiet, skipped=skipped
         )
-        # nothing to order: skip reading the open tickets unless the hold may drop the lone row
+        # nothing to order: the lone row only asks for a free place when it is unexpedited stage 4
         if len(cands) == 1 and (
-            limit == 0
-            or cands[0].kind in ("review", "answer")
+            cands[0].kind in ("review", "answer")
             or is_epic(cands[0].issue)
-            or not wip()
+            or limit == 0
+            or flow.expedite_rank(cands[0], marks, s or {}) < len(marks)
+            or flow.stage(cands[0], s or {}, _open(db)) != 4
+            or free() > 0
         ):
             yield db, cands[0]
         elif cands:
-            ordered = flow.order(
-                cands,
-                s or {},
-                _open(db),
-                (s or {}).get("expedited") or [],
-                lambda: 0 if wip() else len(cands),  # noqa: B023 (called inside order)
-            )
+            ordered = flow.order(cands, s or {}, _open(db), marks, free)
             yield from ((db, c) for c in ordered)
+
+
+def pick_ticket(
+    paused: frozenset[str] = frozenset(),
+    paused_until: dict | None = None,
+    s: dict | None = None,
+    ready_by_db: dict[str, list[dict]] | None = None,
+    *,
+    open_by_db: dict[str, list[dict]] | None = None,
+    held: bool = False,
+    started: frozenset[str] = frozenset(),
+):
+    """Return `(db, issue, role, new)` of the next ticket to start, or four Nones.
+
+    *new* is True when the ticket's dispatch stage is 4 (REQ-548).
+    """
+    if held:
+        return None, None, None, None
+    if ready_by_db is None:
+        ready_by_db = read_ready()
+    if open_by_db is None:
+        open_by_db = {}
+    for db, c in dispatch_order(
+        paused, paused_until, s, ready_by_db, open_by_db=open_by_db, started=started
+    ):
+        new = flow.stage(c, s or {}, open_by_db.get(db) or []) == 4
+        return db, c.issue, c.role, new
+    return None, None, None, None
 
 
 def next_ticket(
@@ -615,15 +651,11 @@ def next_ticket(
     open_by_db: dict[str, list[dict]] | None = None,
     held: bool = False,
 ):
-    if held:
-        return None, None, None
-    if ready_by_db is None:
-        ready_by_db = read_ready()
-    if open_by_db is None:
-        open_by_db = {}
-    for db, c in dispatch_order(paused, paused_until, s, ready_by_db, open_by_db=open_by_db):
-        return db, c.issue, c.role
-    return None, None, None
+    """Return `(db, issue, role)` of the next ticket to start, or three Nones."""
+    db, i, role, _new = pick_ticket(
+        paused, paused_until, s, ready_by_db, open_by_db=open_by_db, held=held
+    )
+    return db, i, role
 
 
 def _rank_triggers(s, now):
@@ -1277,11 +1309,11 @@ def _sweep_temp() -> None:
         log(f"kept {len(sw.foreign)} entries under {root} not made by orch: {shown}{more}")
 
 
-def _run_ticket_fn(db: str, i: dict, role: str, job: pool.Job) -> str | None:
-    return _run_ticket_job(db, i, role, job.id)
+def _run_ticket_fn(db: str, i: dict, role: str, new: bool, job: pool.Job) -> str | None:
+    return _run_ticket_job(db, i, role, job.id, new=new)
 
 
-def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
+def _run_ticket_job(db: str, i: dict, role: str, job_id: str, *, new: bool = False) -> str | None:
     """Run one ticket's processor with its own state copy; "install-changed" means stop the loop.
 
     The `runs` entry exists from the start of the job to its end (ADR-0046). A
@@ -1303,6 +1335,7 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str) -> str | None:
                 "pid": os.getpid(),
                 "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
                 "merging": None,
+                **({"new": True} if new else {}),
             },
         )
         save_state(s)
@@ -1764,6 +1797,7 @@ def run(once=False, max_tickets=None):
                         log(f"{ptid}: run changed nothing, skipped until idle")
                 pending.clear()
                 started = False
+                started_new: set[str] = set()
                 while (
                     (max_tickets is None or done < max_tickets)
                     and not stop_requested[0]
@@ -1774,7 +1808,7 @@ def run(once=False, max_tickets=None):
                     # An ended ticket job is judged at the next read: no re-pick from stale rows,
                     # and its descendants wait too (labels copied from it may be stale).
                     unjudged = {m[:2] for m in marks.values()} | {m[:2] for m in pending}
-                    db, i, role = next_ticket(
+                    db, i, role, new = pick_ticket(
                         frozenset(active),
                         paused_until,
                         s,
@@ -1799,6 +1833,7 @@ def run(once=False, max_tickets=None):
                         },
                         open_by_db=open_by_db,
                         held=held,
+                        started=frozenset(started_new),
                     )
                     if not i:
                         break
@@ -1810,7 +1845,7 @@ def run(once=False, max_tickets=None):
                     job = offer(
                         "ticket",
                         {pool.ticket_key(db, i["id"])},
-                        partial(_run_ticket_fn, db, i, role),
+                        partial(_run_ticket_fn, db, i, role, new),
                         db=db,
                         tid=i["id"],
                         mark=(db, i["id"], before),
@@ -1818,6 +1853,8 @@ def run(once=False, max_tickets=None):
                     if job is None:
                         break
                     started = True
+                    if new:
+                        started_new.add(flow.key(db, i["id"]))
                     done += 1
                     if schedule.current().max_parallel == 1:
                         break  # one job per pass, as before

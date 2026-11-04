@@ -185,8 +185,8 @@ def serial_loop(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "issue", lambda db, tid: dict(rows[tid]))
     monkeypatch.setattr(
         loop,
-        "next_ticket",
-        lambda *a, **k: next((("a", r, "r") for r in a[3]["a"]), (None, None, None)),
+        "pick_ticket",
+        lambda *a, **k: next((("a", r, "r", False) for r in a[3]["a"]), (None,) * 4),
     )
     monkeypatch.setattr(loop.pipeline, "pipeline_repos", lambda: ["a"])
     monkeypatch.setattr(
@@ -221,6 +221,7 @@ def order_loop(monkeypatch):
     monkeypatch.setattr(C, "roles", {"r": {"level": "repo", "kind": "work"}}, raising=False)
     monkeypatch.setattr(C, "general", {"wip_limit": 1}, raising=False)
     monkeypatch.setattr(loop, "all_dbs", lambda: ["a", "b"])
+    monkeypatch.setattr(loop, "load_state", lambda: {})
     monkeypatch.setattr(loop, "level_of", lambda db: "repo")
     monkeypatch.setattr(loop, "role_of", lambda i: i.get("role", "r"))
     monkeypatch.setattr(loop, "is_epic", lambda i: False)
