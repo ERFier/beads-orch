@@ -540,6 +540,8 @@ def sync_unit(db: str, i: dict, s: dict) -> bool:
         _sync(db, i, s, rec)
         st["review_request"] = rec
         approved = read_approval(db, i, s)
+        rec.pop("error", None)  # only after the whole sync and read-back succeeded
+        rec.pop("error_at", None)
     except ReviewError as e:
         _fail(db, tid, str(i.get("title") or ""), rec, e.reason)
     except Exception as e:  # noqa: BLE001 - a provider plugin must never stop the loop
@@ -585,8 +587,7 @@ def read_approval(db: str, i: dict, s: dict) -> bool:
     if cls is None or tip is None or pushed != tip:
         return False
     old = approval_of(s, db, tid)
-    if old and old["tip"] == tip:
-        return False
+    recorded = bool(old and old["tip"] == tip)
     ctx = make_ctx(db, table.get("project", ""), table.get("api_url", ""))
     req = Request(rec["number"], rec.get("url"), tip)
     got = cls().approval(ctx, req)  # validated by the provider through validate_approval
@@ -597,6 +598,8 @@ def read_approval(db: str, i: dict, s: dict) -> bool:
         rec["changes_requested_by"] = blocking
     else:
         rec.pop("changes_requested_by", None)
+    if recorded:  # the approval stays; only the change request is shown in orch pending
+        return False
     counted = got.approved_by
     if not getattr(cls, "approvals_at_head", True):
         if got.head != tip:
@@ -675,8 +678,6 @@ def _sync(db: str, i: dict, s: dict, rec: dict) -> None:
         done = provider.update(ctx, req, title, body)
         rec["url"] = done.url or rec.get("url")
         rec["body_sha"] = sha
-    rec.pop("error", None)
-    rec.pop("error_at", None)
 
 
 def settings(db: str, cfg: Config | None = None) -> dict | None:

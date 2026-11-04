@@ -30,6 +30,7 @@ from .beads import (
     bd_close,
     bd_create,
     change_value_ok,
+    comment_add,
     create_child,
     dep_add,
     ensure_ticket,
@@ -60,7 +61,9 @@ from .gitops import (
     CANDIDATES_MAX,  # noqa: F401 - re-exported
     _branch_lock,
     _move_branch,
+    candidate_coverage,
     change_candidates,
+    change_proposal_text,
     create_tag,
     hold_human,
     merge_base_into,
@@ -1956,6 +1959,13 @@ def _nothing_to_do(step: str, batch: str) -> Outcome:
     return Outcome("done", msg)
 
 
+def _has_comment(row: object, text: str) -> bool:
+    comments = row.get("comments") if isinstance(row, dict) else None
+    return isinstance(comments, list) and any(
+        isinstance(c, dict) and c.get("text") == text for c in comments
+    )
+
+
 def _close_candidates(ctx: StepContext) -> Outcome:
     e, db = ctx.entry, ctx.db
     batch = _bug_batch(e)
@@ -1968,14 +1978,33 @@ def _close_candidates(ctx: StepContext) -> Outcome:
         f"Covered by change {e['name'] or '?'}, merged into {base_of(db)} at "
         f"{(e['commit'] or '')[:12]} (change pipeline run {e['run']})"
     )
-    closed = skipped = 0
+    coverage = candidate_coverage(change_proposal_text(db, e), ids)
+    closed = skipped = partial = 0
     for tid in ids:
         try:
-            if not is_candidate(issue(db, tid)):
+            row = issue(db, tid)
+            if not is_candidate(row):
                 log(
                     f"pipeline {db}: close-candidates: {tid} skipped: not an open candidate of {db}"
                 )
                 skipped += 1
+                continue
+            kind, remaining = coverage.get(tid, ("full", ""))
+            if kind == "partial":
+                note = (
+                    f"Partly covered by change {e['name'] or '?'}, merged into {base_of(db)} at "
+                    f"{(e['commit'] or '')[:12]} (change pipeline run {e['run']}); kept open. "
+                    + (
+                        f"Remaining: {one_line(clean(remaining), 500)}"
+                        if remaining
+                        else "Remaining: not declared; the proposal names a non-goal or "
+                        "deferral for it, see the proposal."
+                    )
+                )
+                if not _has_comment(row, note):  # a resumed step adds the note once
+                    comment_add(db, tid, note)
+                log(f"pipeline {db}: close-candidates: {tid} kept open: partly covered")
+                partial += 1
                 continue
             bd_close(db, tid, reason)
         except Exception:  # noqa: BLE001 - a resume retries; the closes are idempotent
@@ -1984,7 +2013,10 @@ def _close_candidates(ctx: StepContext) -> Outcome:
         for line in candidates.drop_pins(ctx.s, [(tid, "closed")]):
             log(line)
     return Outcome(
-        "done", f"closed {closed} candidates" + (f", skipped {skipped}" if skipped else "")
+        "done",
+        f"closed {closed} candidates"
+        + (f", kept {partial} open (partly covered)" if partial else "")
+        + (f", skipped {skipped}" if skipped else ""),
     )
 
 

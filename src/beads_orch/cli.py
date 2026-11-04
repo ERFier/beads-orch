@@ -724,7 +724,15 @@ def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
             "   Summary (agent-written, not used for the decision):",
             *(f"     {line}" for line in approval.clean(sm["text"]).split("\n")),
         ]
-    if isinstance(sm, dict) and (status == "failed" or status == "skipped"):
+    # A stale "no summary role configured" is not shown once a summary role exists (the next
+    # loop pass runs the summary); it reads as not written yet.
+    stale = (
+        isinstance(sm, dict)
+        and status == "skipped"
+        and sm.get("reason") == "no summary role configured"
+        and "summary" in C.roles
+    )
+    if isinstance(sm, dict) and (status == "failed" or status == "skipped") and not stale:
         reason = approval.clean(str(sm.get("reason") or "unknown")).replace("\n", " ")
         return [f"   No summary available ({reason})."]
     if status == "pending" or (status != "done" and entry["human"]):
@@ -1107,6 +1115,9 @@ def _refusal_line() -> str | None:
     return f"Not starting: {who} is dispatchable but refused: {one_line(row.get('reason'), 160)}"
 
 
+_ACTIVITY_MAX_DEPTH = 5000  # deeper rows are skipped: a forged depth must not size the indent
+
+
 def _activity_lines(now: datetime) -> list[str]:
     """Format the live activity file as printable status lines."""
     rows = progress.read_activity(C.data / "activity.json")
@@ -1122,7 +1133,11 @@ def _activity_lines(now: datetime) -> list[str]:
             if since.tzinfo is None or since.utcoffset() is None:
                 continue
             depth = row.get("depth")
-            if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
+            if (
+                isinstance(depth, bool)
+                or not isinstance(depth, int)
+                or not 0 <= depth <= _ACTIVITY_MAX_DEPTH
+            ):
                 continue
             subject, what = one_line(row.get("subject")), one_line(row.get("what"))
             local_since = since.astimezone()

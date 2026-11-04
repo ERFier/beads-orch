@@ -4,7 +4,7 @@ schema: spec-driven
 context: |
   This is the `$REPO` repo of a workspace whose system repo is `$SYSTEM_REPO`.
   Read AGENTS.md, then the decision records in $ADR_DIR, the security documents in
-  $SECURITY_DIR and the schemas in $SCHEMAS_DIR before planning; follow their rules
+  $SECURITY_DIR$SCHEMAS_CLAUSE before planning; follow their rules
   and do not restate them.
   The gate is: $GATE
   The base branch is $BASE; write a change on a docs/ branch off it and merge it with --no-ff.

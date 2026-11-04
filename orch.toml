@@ -37,10 +37,10 @@ docs    = "docs"
 path             = "beads-orch"      # must match the folder name of this repo
 level            = "repo"
 base_branch      = "develop"
-# "policy" since 2026-11-04 (user decision, follow-up beads-orch-c5dn item 4; was false since 2026-10-07):
-# merges into develop that touch docs/adr, docs/security, orch.toml or the gate definition, carry
-# security-sensitive, exceed 400 diff lines or score >= 40 wait for orch approve; others merge after review.
-require_approval = "policy"
+# "policy" from 2026-11-04 09:53 (user decision, follow-up beads-orch-c5dn item 4); back to false
+# at ~15:15 the same day (user decision): 7 of 16 merges waited, all through the hard rules
+# adr-dir and label:security-sensitive. Analysis and options in beads-orch-mpws.
+require_approval = false
 integration_branches = true   # one feature/<change> branch per planned change, merged once (ADR-0019)
 integration_conflict_role = "merge-resolve"   # base conflicts on feature/<change> go to a resolution ticket (ADR-0038)
 # The gate tests the worktree's code: dev tools only in this venv, the code via PYTHONPATH.
@@ -305,6 +305,15 @@ kind = "answer"
 tool = "claude-opus-readonly"
 prompt = "answerer.md"
 notes = "architect"
+
+# 2026-11-04 (user decision): a read-only review summary for each merge that waits for a human
+# under require_approval = "policy" (shown in orch pending, as a ticket comment and in the
+# notification; agent-written, never decides). docs/extending.md "The review summary".
+[roles.summary]
+level = "repo"
+kind = "summary"
+tool = "claude-opus-readonly"
+prompt = "summary.md"
 
 [roles.spec-archive]
 level = "repo"

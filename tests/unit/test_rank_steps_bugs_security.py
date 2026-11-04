@@ -112,10 +112,6 @@ _THOUSAND_BUGS = [{"id": f"x-b{i}", "db": "x", "role": "w"} for i in range(1000)
         pytest.param(["junk"] * 1000, id="junk"),
     ],
 )
-@pytest.mark.xfail(
-    strict=True,
-    reason="beads-orch-5ewg: _fold_rows logs one line per dropped fold entry, unbounded",
-)
 def test_req501_thousand_fold_entries_give_bounded_output_and_log_lines(fold):
     inp = RankInput({"candidates": CANDS, "bugs": _THOUSAND_BUGS})
     res = {"status": "done", "fold": fold, "triage": [{"id": "x-b0", "verdict": "design-sized"}]}

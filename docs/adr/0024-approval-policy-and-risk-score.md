@@ -338,17 +338,20 @@ prompt = "summary.md"
    - else unchanged, when an entry with `status = "done"` and the same `tip` exists (a re-decision after a config change reuses the text);
    - else `status = "pending"` with that `tip`.
 2. **Loop step.** `loop._summarize_waiting(s, stop)` runs right after `_merge_pending_ready(s)` and its `save_state(s)` in every loop iteration, before `read_ready()`.
-   - It walks `s["tickets"]` in key order and handles each entry whose `approval_summary.status` is `"pending"`. `stop()` is checked before each run, and `save_state(s)` is called after each.
+   - It walks `s["tickets"]` in key order and handles each entry that `approval.summary_retry_due` accepts: `"pending"`; `"skipped"` with reason `no summary role configured` once a `summary` role exists; and `"skipped"` with reason `no available tool (provider paused)` once a `summary` role exists (the retry is taken only when `kinds.summary_tool_free` finds a tool of that role that is not paused). A skipped status is therefore not final; a `failed` status is. `stop()` is checked before each run, and `save_state(s)` is called after each.
+   - A paused skip that is still paused at a later pass changes nothing: no state write, no log line, no notification. Only the first skip of a pause notifies.
    - Before the run it checks that the unit is open, has `ready-to-merge`, and that `approval.human is True` with the same `tip`. Otherwise it records `skipped`, reason `no longer waiting`, and sends no notification.
    - A crash or a second Ctrl+C during the run leaves `pending`, and the next start runs it again. No running marker is written, because the unit is not a dispatched ticket.
 
 Running the summary inside `merge_or_hold` would lengthen the review processor's step and nest an agent run inside another kind's processor. A summary ticket would go through dispatch order and WIP limits (rejected alternative).
 
-**Once per unit and tip.** One run per (unit, branch tip), never per approval attempt, poll or merge retry. A new tip means new code after a send-back, so the old text would describe the wrong diff. This is bounded by `max_sendbacks` + 1 runs per unit. No retry of a failed run.
+**Once per unit and tip.** One run per (unit, branch tip), never per approval attempt, poll or merge retry. A new tip means new code after a send-back, so the old text would describe the wrong diff. This is bounded by `max_sendbacks` + 1 runs per unit. No retry of a failed run. Amended 2026-11-04 (beads-orch-zyob): the retry of a summary is not limited to `pending`. The two skipped statuses above (no summary role, paused provider) are retried at the loop step as described there, so a unit that waited before a summary role was added, or while its provider was paused, gets its summary at the next pass that can run it. The displayed reason never says `no summary role configured` while such a role exists. A `failed` run and an empty or invalid result stay final.
+
+**Notifications.** The hold notifies once with the score, rules and whatever summary lines exist. Each summary run that records an outcome (`done`, `failed` or `skipped`) notifies again with the same `Ready to merge` title and the lines of its outcome. A retry that still finds no tool sends nothing.
 
 **The run** (`kinds.summarize(db: str, tid: str, s: dict) -> None`):
 
-1. **Tool:** `tool = pick_tool(s, db, tid, rc)`. With `None` (every provider paused), it records `skipped`, reason `no available tool (provider paused)`, and notifies. The summary does not wait for a pause, so the human is not held up.
+1. **Tool:** `tool = pick_tool(s, db, tid, rc)`. With `None` (every provider paused), it records `skipped`, reason `no available tool (provider paused)`, and notifies. The summary does not wait for a pause, so the human is not held up; the loop retries it once a tool of the role is free (see Loop step).
 2. **Checkout:** `gitops.summary_worktree(db, unit, tip)`, a context manager (new; the name is kept although it yields a clone). It yields a detached throwaway clone of the commit `tip` at `C.wt_root / db / ("_summary-" + slug(tid))`, with the same confinement check as `_change_worktree`:
    - A leftover directory at that path is removed with `shutil.rmtree` (a symlink is unlinked) before the clone.
    - `git clone --quiet --shared --no-checkout <repo> <path>` (objects shared with the repository through alternates, no files written yet), then `git remote remove origin` in the clone.

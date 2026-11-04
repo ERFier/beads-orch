@@ -6,6 +6,8 @@ import json
 
 import pytest
 
+from beads_orch.state import flagged
+
 REPO = "csaf-toolkit"
 RELEASE = (
     f'\n[repos.{REPO}.release]\nsteps = ["human:approve", "release"]\n'
@@ -61,10 +63,13 @@ def test_req511_started_by_a_human(workspace):
 
 @pytest.mark.req("REQ-514")
 def test_req514_flag_set(workspace):
+    """Real bd stores a bare `true` as a JSON boolean; orch reads it back and honours it."""
     ws = _setup(workspace)
     tid = _ticket(ws)
-    ws.orch("release", "after", tid)
-    assert _meta(ws, tid) == {"release_after_merge": "true"}
+    out = ws.orch("release", "after", tid)
+    assert "did not read back" not in out
+    assert _meta(ws, tid) == {"release_after_merge": True}
+    assert flagged(ws.issues(REPO)[tid])
 
 
 @pytest.mark.req("REQ-514")

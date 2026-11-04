@@ -137,9 +137,21 @@ def test_codex_classify_out_of_credits_is_quota(stream, ending):
     assert got == Failure("quota", CODEX_CREDITS)
 
 
+@pytest.mark.parametrize("repeat", [1, 2])
+def test_codex_classify_out_of_credits_after_hook_lines_is_quota(repeat):
+    """Hook-trace lines around the literal, once or twice, do not hide the quota stop."""
+    hook = "hook: SessionStart\nhook: SessionStart Completed\nhook: UserPromptSubmit\n"
+    text = hook + (CODEX_CREDITS + "\n") * repeat + "hook: Stop Completed\n"
+    c = hooks.STRATEGIES["codex"]
+    assert c.classify("", text) == Failure("quota", CODEX_CREDITS)
+    assert c.classify(text, "") == Failure("quota", CODEX_CREDITS)
+
+
 @pytest.mark.parametrize(
     "text",
     [
+        "hook: SessionStart\n" + CODEX_CREDITS + "\nthanks",
+        "hook: x y\n" + CODEX_CREDITS + "\nbuild started",
         "build started\n" + CODEX_CREDITS,
         CODEX_CREDITS + "\nthanks",
         "note: " + CODEX_CREDITS,
