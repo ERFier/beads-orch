@@ -726,12 +726,15 @@ def gate_script(setup: str, command: str, check: str = "") -> str:
     their failure through ORCH_GATE_STATUS.
     """
     head = ""
-    if setup:
-        fail = '} || { s=$?; printf setup > "$ORCH_GATE_STATUS"; exit "$s"; }'
-        head = f"{{ {setup}\n{fail}\n"
-    if check:
-        fail = '} || { s=$?; printf check > "$ORCH_GATE_STATUS"; exit "$s"; }'
-        head += f"{{ {check}\n{fail}\n"
+    for name, body in (("setup", setup), ("check", check)):
+        if not body:
+            continue
+        mark = '[ -z "${ORCH_GATE_PHASES:-}" ] || printf '
+        begin = f"{mark}'begin {name}\\n' >> \"$ORCH_GATE_PHASES\"\n"
+        end = f'{mark}\'end {name} %s\\n\' "$s" >> "$ORCH_GATE_PHASES"'
+        ok = f"}} && s=0 || s=$?\n{end}\n"
+        fail = f'[ "$s" = 0 ] || {{ printf {name} > "$ORCH_GATE_STATUS"; exit "$s"; }}\n'
+        head += f"{begin}{{ {body}\n{ok}{fail}"
     return head + command
 
 
@@ -879,13 +882,23 @@ def _remove_gate_files(f: GateFiles) -> None:
             log(f"gate report directory not removed: {e}")
 
 
-_gate_readings = threading.local()  # (peak_rss_mb, cpu_s) of this thread's last _gate_once
+_gate_readings = threading.local()  # (peak_rss_mb, cpu_s, phases) of this thread's last _gate_once
 
 
 _gate_profile = threading.local()  # (gate_workers, nice, cpus) of this thread's last _gate_once
 
 
 _gate_started = threading.local()  # (start, monotonic) after admission of this thread's last gate
+
+
+_gate_hang = threading.local()  # (idle_max_s, (idle_s, after_s) | None) of the last local gate
+
+
+def _take_hang() -> tuple[int | None, tuple[int, int] | None]:
+    """The hang readings of the last local gate of this thread, cleared by the read."""
+    got = getattr(_gate_hang, "value", None) or (None, None)
+    _gate_hang.value = None
+    return got
 
 
 def _take_started(default: tuple[datetime, float]) -> tuple[datetime, float]:
@@ -895,9 +908,9 @@ def _take_started(default: tuple[datetime, float]) -> tuple[datetime, float]:
     return got
 
 
-def _take_readings() -> tuple[float | None, float | None]:
+def _take_readings() -> tuple[float | None, float | None, list[dict] | None]:
     """The readings of the last `_gate_once` of this thread, cleared by the read."""
-    got = getattr(_gate_readings, "value", None) or (None, None)
+    got = getattr(_gate_readings, "value", None) or (None, None, None)
     _gate_readings.value = None
     return got
 
@@ -1397,6 +1410,27 @@ class GateRun(NamedTuple):
     backend: str | None = None  # set for every run of a stage that is not ["shell"] (ADR-0079)
     steps: list[dict] | None = None  # the bounded steps of that run
     fallback_of: str | None = None  # the remote backend a `local` fallback stands for
+    phases: list[dict] | None = None  # the phases the gate reported (ADR-0108), if any
+    hang: dict | None = None  # {"idle_s", "after_s"} of a hung gate (REQ-540); outcome "timeout"
+    idle_max_s: int | None = None  # longest stretch below the CPU threshold (local gates)
+
+
+_gate_hung_seen = threading.local()  # (idle_s, after_s) | None of the last backend run
+
+
+def _hang_dict(hung: tuple[int, int] | None) -> dict | None:
+    return None if hung is None else {"idle_s": hung[0], "after_s": hung[1]}
+
+
+def _hang_why(cmd: str, hung: tuple[int, int], db: str, stage: str, ticket: str, out: str) -> str:
+    """Log the hang and return the finding of a hung gate (REQ-540)."""
+    from . import progress  # lazy: progress imports the journal readers
+
+    expect = progress.estimate("gate", db, {"stage": stage, "outcome": "passed"})
+    usually = "no estimate" if expect is None else f"usually {journal.duration_text(expect)}"
+    what = f"no CPU for {hung[0]} s after {hung[1]} s ({usually})"
+    log(f"{ticket or db}: {stage} gate hung: {what}")
+    return f"Acceptance gate hung ({cmd}): {what}; last output:\n{out[-2500:]}"
 
 
 def gate_request(
@@ -1492,7 +1526,7 @@ def _execute_gate(
         if info is not None:
             info["backend"] = done.backend
             info["extra"] = done.extra
-        ok, why, kind = _stage_verdict(done, cmd, request.selector, timeout, ticket, bstage)
+        ok, why, kind = _stage_verdict(done, cmd, request.selector, timeout, ticket, bstage, db)
         if info is not None:
             info["output"] = done.result.output[-2500:]
         flaky = None
@@ -1524,8 +1558,10 @@ def _execute_gate(
             info["output"] = out[-2500:]
         t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
         end, seconds = journal.now(), time.monotonic() - m0
-        peak_rss_mb, cpu_s = _take_readings()
+        peak_rss_mb, cpu_s, phases = _take_readings()
         gate_workers, nice, cpus = _take_profile()
+        idle_max_s, hung = _take_hang()
+        hangs.append(hung)
         kind = None
         if rc is None:
             outcome = "timeout"
@@ -1550,11 +1586,16 @@ def _execute_gate(
                         gate_workers,
                         nice,
                         cpus,
+                        phases=phases,
+                        hang=_hang_dict(hung) if outcome == "timeout" else None,
+                        idle_max_s=idle_max_s,
                     )
                 )
             except Exception as e:  # noqa: BLE001 - a report must not change the gate result
                 log(f"gate: report failed: {type(e).__name__}")
         return rc, out, setup_failed, kind, check_failed
+
+    hangs: list[tuple[int, int] | None] = []
 
     rerun_cmd = C.repos[db].get("gate_rerun", "")
     has_rerun = rerun and isinstance(rerun_cmd, str) and bool(rerun_cmd)
@@ -1562,6 +1603,8 @@ def _execute_gate(
         cmd if command is None else command, False, has_rerun, check, cmd
     )
     if rc is None:
+        if hangs and hangs[-1] is not None:
+            return False, _hang_why(cmd, hangs[-1], db, stage, ticket, out), "code", None
         why = f"Acceptance gate timed out ({cmd}) after {timeout} s; last output:\n{out[-2500:]}"
         return False, why, "code", None
     if rc == 0:
@@ -1590,7 +1633,13 @@ def _execute_gate(
 
 
 def _stage_verdict(
-    done: StageResult, cmd: str, selector: str, timeout: int, ticket: str, stage: str
+    done: StageResult,
+    cmd: str,
+    selector: str,
+    timeout: int,
+    ticket: str,
+    stage: str,
+    db: str = "",
 ) -> tuple[bool, str, str]:
     """(ok, finding, gate_kind) of a backend stage (ADR-0079 Decision 9)."""
     res, name = done.result, done.backend
@@ -1598,6 +1647,11 @@ def _stage_verdict(
     if res.status == "pass":
         return True, "", "code"
     if res.status == "timeout":
+        hung = getattr(_gate_hung_seen, "value", None)
+        _gate_hung_seen.value = None
+        if hung is not None:
+            work = {"attempt": "attempt", "release": "release"}.get(stage, "merge")
+            return False, _hang_why(cmd, hung, db, work, ticket, out), "code"
         return (
             False,
             f"Acceptance gate timed out ({cmd}) after {timeout} s; last output:\n{out}",
@@ -1855,6 +1909,9 @@ def _journal_run(
         backend=run.backend,
         steps=run.steps if run.backend is not None else None,
         fallback_of=run.fallback_of,
+        phases=run.phases,
+        hang=run.hang,
+        idle_max_s=run.idle_max_s,
     )
 
 
@@ -4326,6 +4383,8 @@ register_feature(
             "repos.*.gate_rules",
             "repos.*.reuse_gate_results",
             "general.gate_shell",
+            "general.gate_hang_idle_s",
+            "general.gate_hang_factor",
         ),
         commands=("gate",),
     ),

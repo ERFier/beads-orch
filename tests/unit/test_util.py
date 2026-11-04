@@ -533,3 +533,103 @@ def test_req267_current_rss_by_registering_thread(monkeypatch, tmp_path):
         for run in registered:
             util.unregister(run)
     assert util.current_rss_mb(t.ident) is None
+
+
+# --- watch (ADR-0108) ---
+
+
+def _clock(monkeypatch):
+    """A fake clock that `time.sleep` advances, so no test waits on the wall clock."""
+    now = [1000.0]
+    monkeypatch.setattr(util.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(util.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    return now
+
+
+def _fake_run(monkeypatch, ticks):
+    """A leader that runs for `ticks` polls, then ends with 0; returns the kill calls."""
+    left = [ticks]
+
+    class FakePopen:
+        returncode = None
+        stdout = stderr = None
+        pid = 4194300  # no such child
+
+        def __init__(self, cmd, **kw):
+            pass
+
+    def reap(_run):
+        left[0] -= 1
+        return 0.0 if left[0] <= 0 else -1.0
+
+    def drain(stream, buf):
+        buf.append("out")
+
+    killed: list[object] = []
+    monkeypatch.setattr(subprocess, "Popen", FakePopen)
+    monkeypatch.setattr(util, "_reap", reap)
+    monkeypatch.setattr(util, "_drain", drain)
+    monkeypatch.setattr(util, "_kill_tree", lambda p: killed.append(p))
+    monkeypatch.setattr(util, "end_leftovers", lambda *a: [])
+    return killed
+
+
+def _sh(watch, **kw):
+    return util.sh(["/bin/x"], None, check=False, group=True, watch=watch, **kw)
+
+
+def test_watch_is_called_about_once_per_second(monkeypatch):
+    now = _clock(monkeypatch)
+    _fake_run(monkeypatch, 55)  # about 5.4 s of 0.1 s polls
+    calls: list[float] = []
+    _sh(lambda: calls.append(now[0]))
+    assert 5 <= len(calls) <= 7
+    assert all(b - a >= 0.99 for a, b in zip(calls[:-1], calls[1:-1], strict=False))
+
+
+def test_watch_raising_gatehung_kills_the_group_and_keeps_output(monkeypatch):
+    _clock(monkeypatch)
+    killed = _fake_run(monkeypatch, 1000)
+
+    def watch():
+        raise util.GateHung(["/bin/x"], None, 600, 30)
+
+    with pytest.raises(util.GateHung) as info:
+        _sh(watch)
+    assert killed and (info.value.idle_s, info.value.after_s) == (600, 30)
+    assert info.value.stdout == "out"
+
+
+def test_watch_raising_another_error_does_not_change_the_result(monkeypatch):
+    now = _clock(monkeypatch)
+    _fake_run(monkeypatch, 40)
+    calls: list[float] = []
+
+    def watch():
+        calls.append(now[0])
+        raise ValueError("boom")
+
+    r = _sh(watch)
+    assert (
+        r.returncode is None and r.stdout == "out" and len(calls) == 1
+    )  # disabled after the first failure
+
+
+def test_group_scan_sums_cpu_of_the_group(tmp_path, monkeypatch):
+    monkeypatch.setattr(util.os, "sysconf", lambda name: 100 if name == "SC_CLK_TCK" else 4096)
+
+    def proc(pid, pgid, ticks):
+        d = tmp_path / str(pid)
+        d.mkdir()
+        # state, ppid, pgrp, session, tty, tpgid, flags, minflt, cminflt, majflt, cmajflt, ut, st, ...
+        fields = f"S 1 {pgid} 1 0 0 0 0 0 0 0 {ticks[0]} {ticks[1]} {ticks[2]} {ticks[3]} 20"
+        (d / "stat").write_text(f"{pid} (a b) {fields}\n")
+        (d / "statm").write_text("10 5 0 0 0 0 0\n")
+
+    proc(10, 10, (100, 50, 25, 25))
+    proc(11, 10, (10, 0, 0, 0))
+    proc(12, 99, (999, 0, 0, 0))
+    (tmp_path / "self").mkdir()
+    assert util.group_scan(10, tmp_path) == (2 * 5 * 4096, {10: 2.0, 11: 0.1})
+    assert util.group_rss(10, tmp_path) == 2 * 5 * 4096
+    assert util.group_scan(10, tmp_path / "missing") is None
