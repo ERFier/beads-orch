@@ -10,6 +10,8 @@ import pytest
 from beads_orch import gitops
 from tests.e2e.test_flow import _state_ticket
 
+ITEM = {"id": "t-1", "description": "Files: own.txt"}
+
 
 def _git(path, *args):
     return subprocess.run(
@@ -59,18 +61,27 @@ def _state(findings):
     }
 
 
+_OWN, _OTHER = "Files: own.txt", "tests/other.py::test_a"
+_RED_CMD = "test ! -f bad.txt"
+
+
 @pytest.mark.parametrize(
-    ("cmd", "tests"),
+    ("cmd", "tests", "files"),
     [
-        ("test -f bad.txt", "tests/other.py::test_a"),  # green on the target: the ticket's fault
+        ("test -f bad.txt", _OTHER, _OWN),  # green on the target: the ticket's fault
         # the target gate fails, but through another test than the one named
-        ('echo "FAILED tests/unrelated.py::test_b"; false', "tests/other.py::test_a"),
-        ("test ! -f bad.txt", "own.txt::test_a"),  # the failing test lies in the ticket's files
+        ('echo "FAILED tests/unrelated.py::test_b"; false', _OTHER, _OWN),
+        (_RED_CMD, "own.txt::test_a", _OWN),  # the failing test lies in the ticket's files
+        # named in Files: although the no-change attempt did not touch it
+        (f'echo "FAILED {_OTHER}"; {_RED_CMD}', _OTHER, "Files: tests/other.py"),
+        (f'echo "FAILED {_OTHER}"; {_RED_CMD}', _OTHER, "Files: tests/"),
+        (f'echo "FAILED {_OTHER}"; {_RED_CMD}', _OTHER, "no scope line"),
     ],
 )
-def test_sendback_failure_not_target_debt_is_not_held(env, cmd, tests):
+def test_sendback_failure_not_target_debt_is_not_held(env, cmd, tests, files):
     s = _state(_findings(cmd, tests))
-    assert gitops.target_red("db", {"id": "t-1"}, s, str(env)) is False
+    item = {"id": "t-1", "description": files}
+    assert gitops.target_red("db", item, s, str(env)) is False
     assert "target_red" not in s["tickets"]["db:t-1"]
 
 
@@ -91,7 +102,7 @@ def _target_red_ticket(ws):
         "-l",
         "role:arch",
         "-d",
-        "TEST: touch attempt-gate-ran",
+        "TEST: touch attempt-gate-ran\nFiles: README.md",
         "-p",
         "1",
     )["id"]
@@ -131,7 +142,7 @@ def test_sendback_target_red_spends_no_attempt_until_the_target_moves(workspace)
 def test_target_red_holds_until_the_target_moves_and_cleans_up(env, tmp_path):
     cmd = 'echo "FAILED tests/other.py::test_a"; test ! -f bad.txt'
     s = _state(_findings(cmd, "tests/other.py::test_a"))
-    item = {"id": "t-1"}
+    item = ITEM
     assert gitops.target_red("db", item, s, str(env)) is True
     st = s["tickets"]["db:t-1"]
     assert st["target_red"]["tests"] == ["tests/other.py::test_a"]
@@ -158,6 +169,6 @@ def test_target_red_holds_until_the_target_moves_and_cleans_up(env, tmp_path):
 )
 def test_foreign_or_missing_command_is_never_run(env, tmp_path, findings):
     s = _state(findings)
-    assert gitops.target_red("db", {"id": "t-1"}, s, str(env)) is False
+    assert gitops.target_red("db", ITEM, s, str(env)) is False
     assert not (tmp_path / "run").exists() or not list((tmp_path / "run").iterdir())
     assert not (env / "pwned").exists()

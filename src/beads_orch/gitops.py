@@ -3375,9 +3375,10 @@ def _reproduce_command(why: str) -> str | None:
 def target_red(db: str, i: dict, s: dict, path: str) -> bool:
     """True when the failing tests of the latest send-back also fail on the target's tip.
 
-    Only a failure in test files the ticket did not change counts (a failure in its own files
-    is its own). The finding's gate command is re-run in a temporary detached worktree of the
-    target tip. On True, st["target_red"] holds the target and tip: the ticket waits until the
+    Only a failure in test files outside the ticket's declared `Files:` scope counts (a failure
+    in a declared file is its own); without a declared scope nothing is held.
+    The finding's gate command is re-run in a temporary detached worktree of the target tip.
+    On True, st["target_red"] holds the target and tip: the ticket waits until the
     target moves, without an attempt (see `target_red_held`).
     """
     tid = i["id"]
@@ -3388,10 +3389,17 @@ def target_red(db: str, i: dict, s: dict, path: str) -> bool:
     target = ticket_base(db, i, s)
     ref = f"refs/heads/{target}"
     tip = _head(path, ref)
-    changed = changed_paths(path, ref)
-    if not failing or cmd is None or not tip or changed is None:
+    desc = i.get("description")
+    if not isinstance(desc, str):
+        try:
+            desc = issue(db, tid).get("description")
+        except Exception:  # noqa: BLE001 - no scope known: the normal failed attempt
+            desc = None
+    declared = set(files_paths(desc)) if isinstance(desc, str) else set()
+    if not failing or cmd is None or not tip or not declared:
         return False
-    if any(f.split("::", 1)[0] in changed for f in failing):
+    dirs = tuple(d if d.endswith("/") else d + "/" for d in declared)
+    if any(f.split("::", 1)[0] in declared or f.startswith(dirs) for f in failing):
         return False
     rp = repo_path(db)
     root = run_root()

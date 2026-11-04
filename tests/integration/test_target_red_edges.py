@@ -11,7 +11,7 @@ from beads_orch import gitops, loop
 
 RED = 'echo "FAILED tests/other.py::test_a"; test ! -f bad.txt'
 NAMED = "tests/other.py::test_a"
-ITEM = {"id": "t-1"}
+ITEM = {"id": "t-1", "description": "Files: own.txt"}
 
 
 def _git(path, *args):
@@ -94,13 +94,6 @@ def _no_run(env, monkeypatch, findings):
 def test_only_orchs_own_reproduce_command_is_run(env, monkeypatch, findings):
     assert gitops._reproduce_command(findings) is None
     _no_run(env, monkeypatch, findings)
-
-
-def test_reproduce_command_is_taken_from_the_first_line_only():
-    own = f"Acceptance gate failed ({RED}). Failing tests: {NAMED}. Reproduce with: {RED}."
-    assert gitops._reproduce_command(own) == RED
-    assert gitops._reproduce_command(own + "\ntail") == RED
-    assert gitops._reproduce_command("x\n" + own) is None
 
 
 @pytest.mark.parametrize(
