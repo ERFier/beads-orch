@@ -126,18 +126,6 @@ def test_req109_hold_is_logged_once_per_change_of_the_counted_set(world):
     assert len(world.logs) == 2
 
 
-def test_req548_expedited_new_work_counts(world):
-    _reviews(world, 1)
-    world.add("e1")
-    world.add("n1")
-    world.state_runs = {"j1": {"kind": "ticket", "db": DB, "tid": "e1", "new": True}}
-    assert world.order(["n1"]) == []
-    # an expedited ready stage-4 ticket still starts
-    s = {"expedited": [{"db": DB, "kind": "ticket", "id": "e2", "since": "now"}]}
-    world.add("e2")
-    assert world.order(["n1", "e2"], s=s) == ["e2"]
-
-
 def test_req548_counted_once_as_waiting(world):
     _reviews(world, 1)
     world.state_runs = {"j1": {"kind": "ticket", "db": DB, "tid": "r0", "new": True}}
@@ -193,3 +181,29 @@ def test_req548_job_marks_only_stage_four_starts(job, kind, rework, expect_new):
     assert ("new" in seen[0]) is expect_new
     assert (seen[0].get("new") is True) is expect_new
     assert "j1" not in st["runs"]  # removed at the end
+
+
+def test_req548_expedited_new_work_counts(world, job, monkeypatch):
+    _reviews(world, 1)
+    world.add("e1")
+    world.add("n1")
+    s = {"expedited": [{"db": DB, "kind": "ticket", "id": "e1", "since": "now"}]}
+    monkeypatch.setattr(loop, "load_state", lambda: {"runs": copy.deepcopy(world.state_runs)})
+    rows = {DB: [{"id": "e1"}]}
+    db, issue, role, new = loop.pick_ticket(None, None, s, rows, open_by_db={})
+    assert (db, issue["id"], new) == (DB, "e1", True)  # expedited start is marked
+    live: dict = {}
+    run_state = {"runs": {}}
+
+    def proc(db, i, role, rc, st):
+        live.update(copy.deepcopy(st["runs"]["j1"]))
+
+    monkeypatch.setitem(loop.KINDS, "k", proc)
+    monkeypatch.setattr(loop, "load_state", lambda: run_state)
+    loop._run_ticket_job(db, issue, role, "j1", new=new)
+    assert live["new"] is True
+    # while e1 runs: 1 waiting + 1 running new = limit 2, an unrelated new ticket waits
+    world.state_runs = {"j1": live}
+    monkeypatch.setattr(loop, "load_state", lambda: {"runs": copy.deepcopy(world.state_runs)})
+    assert world.order(["n1"]) == []
+    assert world.logs[-1] == HOLD_LINE.format(1, 1, 2)

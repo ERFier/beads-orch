@@ -4063,6 +4063,47 @@ def test_new_work_waits_for_reviews(workspace):
     assert ws.issues("csaf-toolkit") == before
 
 
+@pytest.mark.req("REQ-548")
+def test_req548_running_new_work_holds_the_next_new_ticket(workspace, monkeypatch, tmp_path):
+    machine = tmp_path / "machine.toml"
+    machine.write_text(
+        '[schedule]\ndefault_profile = "p"\n[profiles.p]\nmax_parallel = 4\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(machine))
+    ws, _ = _wip_workspace(workspace, waiting=1)  # limit 2: one place is used by the review
+    started, release = tmp_path / "started", tmp_path / "release"
+    for t in ws.issues("csaf-toolkit").values():
+        if "role:impl-simple" in t["labels"]:
+            ws.bd("csaf-toolkit", "close", t["id"])
+    held = ws.bd(
+        "csaf-toolkit", "create", "Held", "-t", "task", "-l", "role:impl-simple", "-p", "1",
+        "-d", f"TEST: true\nFAKE_STARTED: {started}\nFAKE_WAIT_FOR: {release}",
+    )["id"]  # fmt: skip
+    later = ws.bd(
+        "csaf-toolkit", "create", "Later", "-t", "task", "-l", "role:impl-simple", "-p", "2",
+        "-d", "TEST: true",
+    )["id"]  # fmt: skip
+
+    p = _start_orch_bg(ws, "run")
+    out = _OutputWatcher(p)
+    try:
+        deadline = time.monotonic() + 60
+        while not started.exists():
+            assert time.monotonic() < deadline, "the held run never started"
+            time.sleep(0.1)
+        out.wait_for("new work waits: 1 in review or merge, 1 new running, wip_limit 2")
+        runs = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))["runs"]
+        mine = [r for r in runs.values() if r.get("tid") == held]
+        assert len(mine) == 1 and mine[0]["new"] is True
+        assert not [r for r in runs.values() if r.get("tid") == later]
+        assert ws.issues("csaf-toolkit")[later]["status"] == "open"
+    finally:
+        release.touch()
+    _send_interrupt(p)
+    _wait_aborted(p, out)
+    assert f"{later} (csaf-toolkit): starting" not in out.text()
+
+
 def test_wip_limit_zero_starts_new_work(workspace, monkeypatch):
     ws, new = _wip_workspace(workspace, limit=0, waiting=5)
     loop = _next_ticket_in_process(ws, monkeypatch)
