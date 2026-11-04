@@ -214,3 +214,40 @@ def test_close_candidates_keeps_an_undeclared_non_goal_candidate_open(monkeypatc
     assert closed == []
     assert "Remaining: not declared" in notes[0][1]
     assert out.message == "closed 0 candidates, kept 1 open (partly covered)"
+
+
+def test_close_candidates_reads_the_proposal_from_the_archive_folder(monkeypatch):
+    tree = {
+        "openspec/changes/archive/2026-11-04-z/proposal.md": "Coverage: X full\n",
+        "openspec/changes/archive/2026-11-03-z/proposal.md": "Coverage: X partial: old\n",
+    }
+
+    class _R:
+        def __init__(self, code, out=""):
+            self.returncode, self.stdout = code, out
+
+    def fake_git(*args, **kw):
+        if args[0] == "ls-tree":
+            dirs = sorted({p.rsplit("/", 1)[0] for p in tree})
+            return _R(0, "\n".join(dirs) + "\n")
+        return _R(
+            *((0, tree[args[1].split(":", 1)[1]]) if args[1].split(":", 1)[1] in tree else (1,))
+        )
+
+    monkeypatch.setattr(gitops, "git", fake_git)
+    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
+    entry = {"commit": "a" * 40, "change": "db:openspec/changes/z"}
+    assert gitops.change_proposal_text("db", entry) == "Coverage: X full\n"
+
+    closed = []
+    monkeypatch.setattr(pipeline, "log", lambda m: None)
+    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["X"])
+    monkeypatch.setattr(
+        pipeline, "change_proposal_text", lambda *a: gitops.change_proposal_text("db", entry)
+    )
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
+    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
+    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
+    pipeline._close_candidates(_ctx("db:openspec/changes/z"))
+    assert closed == ["X"]

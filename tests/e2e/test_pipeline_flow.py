@@ -119,7 +119,16 @@ def test_req157_steps_after_a_change_close_its_candidates_then_wait_for_a_human(
         human=f'\n[repos.{REPO}.pipeline.human]\ncheck = "Look at the result."\n',
     )
     a, b = _candidate(ws, "covered"), _candidate(ws, "other")
-    _finish_change(ws, proposed=[{"change": "x", "batch": "b", "candidates": [a], "ticket": "t"}])
+    arch = ws.root / REPO / "openspec" / "changes" / "archive" / "2026-11-04-x"
+    arch.mkdir(parents=True)
+    (arch / "proposal.md").write_text(f"# x\n\nCoverage: {a} full\n", encoding="utf-8")
+    _git(ws, "add", ".")
+    _git(ws, "commit", "-qm", "Archive x")
+    _finish_change(
+        ws,
+        proposed=[{"change": "x", "batch": "b", "candidates": [a], "ticket": "t"}],
+        record={"commit": _git(ws, "rev-parse", "develop"), "format": "openspec"},
+    )
     ws.orch("run", "--once")
     ws.orch("run", "--once")
 
