@@ -125,6 +125,14 @@ def expedite_rank(c: Candidate, expedited: list[dict], s: dict) -> int:
     return next((i for i, mark in enumerate(expedited) if in_tree(c, mark, s)), len(expedited))
 
 
+HOLD_EXEMPT_KINDS = ("review", "answer", "rank")
+
+
+def held_kind(c: Candidate) -> bool:
+    """Return True when the WIP limit holds a candidate of this kind (REQ-553)."""
+    return c.kind not in HOLD_EXEMPT_KINDS
+
+
 def order(
     rows: list[Candidate],
     s: dict,
@@ -144,11 +152,11 @@ def order(
         ((expedite_rank(c, expedited, s), stage(c, s, open_rows), c) for c in rows),
         key=lambda p: (p[0], p[1], p[2].index),
     )
-    if any(rank == unmarked and n == 4 for rank, n, _ in staged):
+    if any(rank == unmarked and n == 4 and held_kind(c) for rank, n, c in staged):
         room = free()
         kept: list[tuple[int, int, Candidate]] = []
         for p in staged:
-            if p[0] == unmarked and p[1] == 4:
+            if p[0] == unmarked and p[1] == 4 and held_kind(p[2]):
                 if room <= 0:
                     continue
                 room -= 1

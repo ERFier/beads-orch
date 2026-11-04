@@ -601,7 +601,7 @@ def dispatch_order(
         )
         # nothing to order: the lone row only asks for a free place when it is unexpedited stage 4
         if len(cands) == 1 and (
-            cands[0].kind in ("review", "answer")
+            not flow.held_kind(cands[0])
             or is_epic(cands[0].issue)
             or limit == 0
             or flow.expedite_rank(cands[0], marks, s or {}) < len(marks)
@@ -637,7 +637,7 @@ def pick_ticket(
     for db, c in dispatch_order(
         paused, paused_until, s, ready_by_db, open_by_db=open_by_db, started=started
     ):
-        new = flow.stage(c, s or {}, open_by_db.get(db) or []) == 4
+        new = flow.held_kind(c) and flow.stage(c, s or {}, open_by_db.get(db) or []) == 4
         return db, c.issue, c.role, new
     return None, None, None, None
 
