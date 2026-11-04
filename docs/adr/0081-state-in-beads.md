@@ -91,7 +91,7 @@ Rejected:
 `shared.adopt(s, db, row)` merges a valid record into the local copy:
 
 - `attempts`, `review_rounds`, `sendbacks`, `replans`, `questions_at_replan`: the larger of Beads and local. A Beads value below the local one is logged once per ticket and field: `state: <tid> <field> in Beads (<b>) below local (<l>); kept <l>`.
-- `branch`: taken from Beads only if it equals the local value, or the local value is null and the Beads value contains the ticket id and passes `git check-ref-format --branch` (the check `gitops` already uses). Otherwise it is ignored with a log line.
+- `branch`: taken from Beads only if it equals the local value, or the local value is null and the Beads value names the ticket (its last `/`-component equals the id or starts with `<id>-`) and passes `git check-ref-format --branch` (the check `gitops` already uses). Otherwise it is ignored with a log line.
 - `history`, `findings`, `sent_back`: taken from Beads when the local record is missing or has no history; otherwise local wins. They stay untrusted data, as today.
 - A malformed record (not JSON, not an object, `v` not 1) is ignored with a log line and the local copy stays in use.
 
