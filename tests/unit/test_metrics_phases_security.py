@@ -121,12 +121,7 @@ def test_req536_ten_thousand_phases(metrics, tmp_path):
         float("nan"),
         float("inf"),
         float("-inf"),
-        pytest.param(
-            -1,
-            marks=pytest.mark.xfail(
-                strict=True, reason="beads-orch-bn7k: negative phase duration is kept, not skipped"
-            ),
-        ),
+        -1,
     ],
 )
 def test_req536_bad_durations(metrics, tmp_path, dur):

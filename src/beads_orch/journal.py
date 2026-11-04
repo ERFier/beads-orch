@@ -1061,7 +1061,8 @@ def _gate_phase_times(ln: dict) -> list[tuple[str, float]] | None:
     for p in raw:
         name = p.get("name") if isinstance(p, dict) else None
         dur = p.get("duration_s") if isinstance(p, dict) else None
-        if isinstance(name, str) and name and _fin(dur):
+        # a negative duration is forged (REQ-536): skipped, like a non-finite one
+        if isinstance(name, str) and name and _fin(dur) and float(dur) >= 0:  # type: ignore[arg-type]
             out.append((name, float(dur)))  # type: ignore[arg-type]
     if not out:
         return None
