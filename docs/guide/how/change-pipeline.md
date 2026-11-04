@@ -7,18 +7,20 @@ A repo with a pipeline takes a change from request to release in ordered steps: 
 
 ## When it acts
 
-On every loop pass, for each repo that lists `pipeline.steps`. A step runs once its predecessor is done; a human step waits for `orch approve` or an answer.
+On every loop pass, for each repo that lists `pipeline.steps`. A step runs once its predecessor is done; a human step waits for `orch approve` or an answer. A `plan` step that waits for a change slot gives way to an expedited batch: the run is parked, and the next `propose` takes the parked proposal after any expedited batch.
 
 ## What you see
 
 - A change ticket, then the proposal and the planned tickets below it.
 - `orch pipeline` shows each repo's current step; `orch plan` turns a request or a spec into tickets.
 - The `release` step builds the changelog, merges the release branch, creates the tag `v<version>` and never pushes. `follow-up` then files a ticket for the change's follow-up checks.
+- Log lines: `run <run> parked: batch <b> yields to expedited batch <x>`, `resumed parked proposal <ticket>`, `parked proposal <ticket> dropped: <reason>`. `orch pipeline` shows `parked: <batch> (<proposal ticket>)`.
 - A pause or a failed step ends in `needs-human` with a comment.
 
 ## What you can decide
 
 - `repos.<db>.pipeline.steps` and the other `pipeline` keys choose the steps, the release command and the timeouts.
+- Expedite a candidate or its batch to let its change pass a waiting one; a run of `orch pipeline start` never yields. `max_changes` and `propose_early` set how many changes wait.
 - `repos.<db>.openspec_validate` is the command that checks a proposal.
 - Keys: [Configuration](../../reference/configuration.md). `repos.<db>.release` configures the separate release pipeline. Commands `pipeline`, `plan` and `release`: [CLI](../../reference/cli.md).
 
