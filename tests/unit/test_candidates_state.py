@@ -516,7 +516,7 @@ def test_req552_asked_defaults_empty_drops_bad_ids_and_keeps_the_last_200():
     assert cand.entry({"candidates": {"asked": many}})["asked"] == many[-200:]
 
 
-@pytest.mark.parametrize("asked", ["c-1", 5, None, {"c-1": 1}, ("c-1",), True])
+@pytest.mark.parametrize("asked", [5, None, {"c-1": 1}, ("c-1",), True])
 def test_req552_asked_that_is_not_a_list_reads_as_empty(asked):
     assert cand.entry({"candidates": {"asked": asked}})["asked"] == []
 

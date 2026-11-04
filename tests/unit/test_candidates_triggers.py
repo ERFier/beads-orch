@@ -349,7 +349,7 @@ def test_req552_request_cuts_a_long_multiline_trigger_with_one_line(unranked):
 @pytest.mark.parametrize(
     "exc",
     [
-        OSError("bd missing"),
+        OSError("bd missing token=SECRET123 /home/user/x"),
         subprocess.SubprocessError("x"),
         subprocess.TimeoutExpired(["bd"], 1),
     ],
@@ -366,21 +366,29 @@ def test_req552_a_failing_read_logs_the_type_only_and_the_loop_goes_on(
     s = {"expedited": [_mark("c-1")], "candidates": {"pins": ["c-2"]}}
     loop._rank_triggers(s, NOW)
     assert logs and all(m == f"candidates: reading sys failed: {type(exc).__name__}" for m in logs)
-    assert not any("bd missing" in m for m in logs)
+    assert not any("SECRET123" in m for m in logs)
     assert "asked" not in s["candidates"] and unranked.creates == []
     loop._rank_triggers(s, NOW)  # the next pass still runs
 
 
-def test_req552_a_secret_in_the_error_text_is_not_logged(unranked, logs, monkeypatch):
-    def boom(db, i):
-        raise OSError("token=SECRET123 /home/user/x")
+@pytest.mark.xfail(
+    reason="beads-orch-0wpr: a mark of an unknown repo falls back to reading all_dbs()",
+    strict=True,
+)
+def test_req552_a_mark_in_a_repo_outside_all_dbs_is_skipped(unranked, monkeypatch):
+    dbs_read: list[tuple[str, str]] = []
 
-    monkeypatch.setattr(loop, "issue", boom)
-    _trigger({"expedited": [_mark("c-1")]})
-    assert logs and not any("SECRET123" in m for m in logs)
+    def show(db, i):
+        dbs_read.append((db, i))
+        return unranked.rows.get(i)
+
+    monkeypatch.setattr(loop, "issue", show)
+    mark = {"db": "ghost", "kind": "ticket", "id": "c-1", "since": "t"}
+    c = _trigger({"expedited": [mark]})
+    assert dbs_read == [] and unranked.creates == [] and not c.get("asked")
 
 
-def test_req552_a_mark_in_a_repo_outside_all_dbs_is_never_read_there(unranked, monkeypatch):
+def test_req552_a_pin_whose_where_names_an_unknown_repo_is_never_read_there(unranked, monkeypatch):
     dbs_read: list[str] = []
 
     def show(db, i):
@@ -388,11 +396,5 @@ def test_req552_a_mark_in_a_repo_outside_all_dbs_is_never_read_there(unranked, m
         return unranked.rows.get(i)
 
     monkeypatch.setattr(loop, "issue", show)
-    mark = {"db": "ghost", "kind": "ticket", "id": "c-1", "since": "t"}
-    c = _trigger({"expedited": [mark]})
-    assert "ghost" not in dbs_read and set(dbs_read) <= {"sys"}
-    assert unranked.creates and c["asked"] == ["c-1"]
-    # a pin whose `where` names an unknown repo is treated the same way
-    dbs_read.clear()
     _trigger({"candidates": {"pins": ["c-2"], "where": {"c-2": "ghost"}}})
     assert "ghost" not in dbs_read
