@@ -313,6 +313,31 @@ def test_req156_f_changes_outside_the_folder_need_a_human(workspace, monkeypatch
     assert "proposal changes src/x.py outside openspec/changes/b" in out
 
 
+@pytest.mark.parametrize(
+    ("mode", "reason"),
+    [
+        ("none", "coverage not declared for"),
+        ("nofile", "coverage not declared for"),
+        ("conflict", "is declared more than once"),
+    ],
+)
+def test_a_proposal_with_bad_coverage_needs_a_human(workspace, monkeypatch, mode, reason):
+    monkeypatch.setenv("FAKE_PROPOSE_COVERAGE", mode)
+    ws = _setup(workspace, steps=["propose", "plan"])
+    a = _candidate(ws, "first")
+    _rank(ws, ("b", [a]))
+    base = _git(ws, "rev-parse", "develop")
+    ws.orch("run", "--once")
+    _request(ws, 1, "b")
+    ws.orch("run", "--once")
+    tid, _ = _proposal(ws)
+    _pump(ws, lambda: "ready-to-merge" in _labels(ws, tid))
+    out = ws.orch("approve", tid, check=False) + ws.orch("run", "--once")
+    assert "needs-human" in _labels(ws, tid)
+    assert _git(ws, "rev-parse", "develop") == base
+    assert "proposal coverage" in out and reason in out
+
+
 def test_without_approve_proposal_propose_waits_for_the_merge_itself(workspace):
     ws = _setup(workspace, steps=["propose", "plan"])
     a = _candidate(ws, "first")
