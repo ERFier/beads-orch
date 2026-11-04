@@ -4000,11 +4000,49 @@ def _argcomplete():
     return argcomplete
 
 
+def _unknown_subcommand(parser: argparse.ArgumentParser, line: str) -> bool:
+    """True when a word before the cursor names no subcommand of the command reached so far.
+
+    argcomplete cannot parse an invalid choice and falls back to the top-level commands, so
+    `orch accept <TAB>` would offer `--help --config ... candidates ...` (beads-orch-zj9a).
+    The words are split the way argcomplete splits them (quotes kept, the word under the
+    cursor left out), so a quoted option value with spaces stays one word.
+    """
+    from argcomplete.lexers import split_line  # lazy: only with the `completion` extra
+
+    words = split_line(line)[3]
+    current, i = parser, 1
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word.startswith("-"):
+            action = next((a for a in current._actions if word in a.option_strings), None)
+            if action is not None and action.nargs != 0 and "=" not in word:
+                i += 1  # the option's value
+            continue
+        subparsers = next(
+            (a for a in current._actions if isinstance(a, argparse._SubParsersAction)), None
+        )
+        if subparsers is None:
+            return False  # positional arguments: nothing to check
+        if word not in subparsers.choices:
+            return True
+        current = subparsers.choices[word]
+    return False
+
+
 def _complete_on_tab(parser: argparse.ArgumentParser) -> None:
     """Answer a Tab (`_ARGCOMPLETE` set); without the extra exit 1 and write nothing."""
     argcomplete = _argcomplete()
     if argcomplete is None:
         raise SystemExit(1)
+    line = os.environ.get("COMP_LINE", "")
+    try:
+        line = line[: int(os.environ["COMP_POINT"])]
+    except (KeyError, ValueError):
+        pass
+    if _unknown_subcommand(parser, line):
+        raise SystemExit(0)  # no candidates: the shell offers nothing
     argcomplete.autocomplete(
         parser,
         default_completer=argcomplete.completers.FilesCompleter(),
