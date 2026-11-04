@@ -782,9 +782,13 @@ def test_ensure_integration_adopts_own_branch_without_record(ei):
     # the record lost integration_branch; the branch sits at a base commit: adopt, no refusal
     repo, calls, humans, _ = ei
     g(repo, "branch", "feature/x", "develop")
+    old_tip = rev(repo, "feature/x")
+    commit(repo, "b.txt", "b")  # develop moves on; the branch is now an ancestor of it
+    assert rev(repo, "develop") != old_tip
     rec = {"epic": "e-1"}
     assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is True
     assert rec["integration_branch"] == "feature/x" and "blocked" not in rec
+    assert rev(repo, "feature/x") == old_tip
     assert branch_calls(calls) == [] and humans == []
 
 
