@@ -767,15 +767,25 @@ def test_ensure_integration_rejects_bad_names(ei, folder):
 
 def test_ensure_integration_rejects_foreign_branch(ei):
     repo, calls, humans, _ = ei
-    g(repo, "branch", "feature/x", "develop")
+    g(repo, "checkout", "-q", "-b", "feature/x", "develop")
     commit(repo, "a.txt", "a")
-    g(repo, "branch", "-f", "feature/x", "HEAD")
+    g(repo, "checkout", "-q", "develop")
     head = rev(repo, "feature/x")
     rec = {"epic": "e-1"}
     assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is False
     assert rec["blocked"].startswith("branch feature/x exists and was not created by orch")
     assert humans[0][0] == "e-1" and branch_calls(calls) == []
     assert rev(repo, "feature/x") == head
+
+
+def test_ensure_integration_adopts_own_branch_without_record(ei):
+    # the record lost integration_branch; the branch sits at a base commit: adopt, no refusal
+    repo, calls, humans, _ = ei
+    g(repo, "branch", "feature/x", "develop")
+    rec = {"epic": "e-1"}
+    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is True
+    assert rec["integration_branch"] == "feature/x" and "blocked" not in rec
+    assert branch_calls(calls) == [] and humans == []
 
 
 def test_ensure_integration_adopts_named_branch(ei):
