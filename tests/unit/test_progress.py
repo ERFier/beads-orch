@@ -256,13 +256,8 @@ def test_activity_install_over_a_directory_does_not_raise(isolated, tmp_path):
     [
         {"v": 2, "pid": 42, "phases": [{}]},
         {"v": "1", "pid": 42, "phases": [{}]},
-        pytest.param(
-            {"v": True, "pid": 42, "phases": [{}]},
-            marks=pytest.mark.xfail(
-                reason="beads-orch-rlw4.12: read_activity accepts v=true, as True == 1",
-                strict=False,
-            ),
-        ),
+        {"v": True, "pid": 42, "phases": [{}]},
+        {"v": 1.0, "pid": 42, "phases": [{}]},
         {"v": 1, "pid": "42", "phases": [{}]},
         {"v": 1, "pid": 42.0, "phases": [{}]},
         {"v": 1, "pid": True, "phases": [{}]},

@@ -558,12 +558,22 @@ def test_req273_fields_are_numbers_only(jd):
     _gate(peak_rss_mb="1234", cpu_s="9")
     _agent(peak_rss_mb=True, cpu_s=-1)
     _agent(peak_rss_mb=float("nan"), cpu_s=float("nan"))
-    g1, g2, a1, a2 = journal.read()
+    _agent(peak_rss_mb=float("inf"), cpu_s=float("-inf"))
+    g1, g2, a1, a2, a3 = journal.read()
     assert (g1["peak_rss_mb"], g1["cpu_s"]) == (1235, 0.0)
     assert isinstance(g1["peak_rss_mb"], int)
     assert (g2["peak_rss_mb"], g2["cpu_s"]) == (None, None)
     assert (a1["peak_rss_mb"], a1["cpu_s"]) == (None, None)
     assert a2["peak_rss_mb"] is None and a2["cpu_s"] is None
+    assert (a3["peak_rss_mb"], a3["cpu_s"]) == (None, None)
+
+
+def test_req273_huge_integer_keeps_the_line(jd):
+    # a huge int is no float: it must not raise OverflowError and drop the whole line
+    assert _agent(peak_rss_mb=10**309, cpu_s=10**309) is True
+    assert _gate(peak_rss_mb=10**309, cpu_s=10**309) is True
+    a, g = journal.read()
+    assert a["type"] == "agent" and g["type"] == "gate"
 
 
 def test_req273_line_from_older_orch(jd):
