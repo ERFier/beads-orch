@@ -157,3 +157,62 @@ def test_dispatch_pool_waiting_job_is_recorded_by_id_when_it_claims_at_once():
             gate.set()
             assert a.done.wait(5)
             assert w.done.wait(5)
+
+
+def _stub_status(monkeypatch, tmp_path):
+    from pathlib import Path
+
+    from beads_orch import schedule
+    from beads_orch.config import C
+
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(C, "tools", {}, raising=False)
+    monkeypatch.setattr(cli, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr(cli, "open_issues", lambda d: [])
+    monkeypatch.setattr(cli, "has_label", lambda d, x, lb: False)
+    monkeypatch.setattr(cli, "closed_with_labels", lambda d: [])
+    monkeypatch.setattr(cli, "load_state", lambda: {"reviews": {}})
+    monkeypatch.setattr(cli, "q_all", lambda: [])
+    monkeypatch.setattr(cli, "_inflight_lines", lambda *a: [])
+    monkeypatch.setattr(cli, "_pipeline_lines", lambda *a: [])
+    monkeypatch.setattr(cli, "_job_lines", lambda s: ([], set()))
+    monkeypatch.setattr(loop, "read_ready", lambda: {})
+    monkeypatch.setattr(loop, "_orphaned_in_progress", lambda **kw: [])
+    monkeypatch.setattr(loop, "_claimed_in_progress", lambda o: [])
+    monkeypatch.setattr(cli, "_activity_lines", lambda now: [])
+    monkeypatch.setattr(cli, "_changes_lines", lambda s, o: [])
+    monkeypatch.setattr(schedule, "settings_path", lambda: Path("/nonexistent/schedule.json"))
+    monkeypatch.setattr(schedule, "load", lambda path: None)
+    pool.write_refusal(
+        tmp_path / "dispatch-refusal.json", {"ticket": "t-1", "reason": "no free slot"}
+    )
+
+
+def test_dispatch_status_command_prints_the_refusal(monkeypatch, tmp_path, capsys):
+    _stub_status(monkeypatch, tmp_path)
+    cli.cmd_status(None)
+    out = capsys.readouterr().out
+    assert "Not starting: t-1 is dispatchable but refused: no free slot" in out
+
+
+def test_dispatch_queue_all_command_prints_the_refusal(monkeypatch, tmp_path, capsys):
+    from beads_orch.config import C
+
+    _stub_status(monkeypatch, tmp_path)
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
+    monkeypatch.setattr(cli, "ready", lambda db: [], raising=False)
+    monkeypatch.setattr("beads_orch.beads.ready", lambda db: [])
+    monkeypatch.setattr(cli, "dispatch_pause", lambda s, now: None)
+    monkeypatch.setattr(cli, "pause_inputs", lambda s, now: (set(), None))
+    monkeypatch.setattr(cli, "runs", lambda s: {})
+    monkeypatch.setattr(cli, "_queue_waiting", lambda *a: [])
+    monkeypatch.setattr(cli.flow, "wip_count", lambda *a: ([], []))
+    monkeypatch.setattr(loop, "dispatch_order", lambda *a, **k: iter(()))
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    ns = SimpleNamespace(repo="db", all=True, json=False)
+    assert cli.cmd_queue(ns) == 0
+    out = capsys.readouterr().out
+    assert "Not starting: t-1 is dispatchable but refused: no free slot" in out
+    ns = SimpleNamespace(repo="db", all=False, json=False)
+    cli.cmd_queue(ns)
+    assert "Not starting" not in capsys.readouterr().out
