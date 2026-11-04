@@ -3351,6 +3351,10 @@ def change_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict
             members = {}
         if tid in members or (epic and (root_of(tid) == epic or tid.startswith(epic + "."))):
             return k, rec
+        # a sub-ticket of a member (a replanned bug-batch member keeps its id, ADR-0097 D7)
+        parts = tid.split(".")
+        if any(".".join(parts[:i]) in members for i in range(1, len(parts))):
+            return k, rec
     return None
 
 

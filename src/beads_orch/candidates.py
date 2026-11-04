@@ -887,27 +887,44 @@ def _fold_rows(
     msgs: list[str],
     unknown: _Unknown,
 ) -> list[dict]:
+    """Keep the valid fold entries; read at most MAX_BATCHES, log at most _UNKNOWN_MAX drops."""
+    rows = v if isinstance(v, list) else []
     out: list[dict] = []
     per: dict[str, int] = {}
-    for k, x in enumerate(v if isinstance(v, list) else [], 1):
+    dropped = max(0, len(rows) - MAX_BATCHES)
+    logged = 0
+
+    def drop(text: str) -> None:
+        nonlocal dropped, logged
+        dropped += 1
+        if logged < _UNKNOWN_MAX:
+            logged += 1
+            msgs.append(text)
+
+    for k, x in enumerate(rows[:MAX_BATCHES], 1):
         bug, cand = (x.get("bug"), x.get("candidate")) if isinstance(x, dict) else (None, None)
         if not isinstance(x, dict):
-            msgs.append(f"dropped fold #{k}: not an object")
+            drop(f"dropped fold #{k}: not an object")
         elif not isinstance(bug, str) or bug not in bugs or bugs[bug][1] is None:
-            msgs.append(f"dropped fold #{k}: {_t(bug)} is not a bug row with a role")
+            drop(f"dropped fold #{k}: {_t(bug)} is not a bug row with a role")
         elif not isinstance(cand, str) or cand not in where:
-            msgs.append(f"dropped fold #{k}: {_t(cand)} is not an indexed candidate")
+            drop(f"dropped fold #{k}: {_t(cand)} is not an indexed candidate")
         elif bugs[bug][0] != where[cand]:
-            msgs.append(f"dropped fold #{k}: bug {bug} and candidate {cand} are in different repos")
+            drop(f"dropped fold #{k}: bug {bug} and candidate {cand} are in different repos")
         elif bug in btaken:
-            msgs.append(f"dropped fold #{k}: bug {bug} already in {btaken[bug]}")
+            drop(f"dropped fold #{k}: bug {bug} already in {btaken[bug]}")
         elif per.get(cand, 0) >= _FOLD_MAX:
-            msgs.append(f"dropped fold #{k}: more than {_FOLD_MAX} bugs folded into {cand}")
+            drop(f"dropped fold #{k}: more than {_FOLD_MAX} bugs folded into {cand}")
         else:
             unknown.check(x, _FOLD_KEYS, f"fold[{k - 1}].")
             per[cand] = per.get(cand, 0) + 1
             btaken[bug] = f"a fold into {cand}"
             out.append({"bug": bug, "candidate": cand, "reason": _reason(x.get("reason"))})
+    if dropped > logged:
+        msgs.append(
+            f"dropped {dropped} fold entries in all (at most {MAX_BATCHES} read); "
+            f"the first {logged} drops are logged"
+        )
     return out
 
 

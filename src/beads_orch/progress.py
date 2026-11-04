@@ -217,7 +217,10 @@ def read_activity(path: Path, *, alive: Callable[[int], bool] = util.pid_alive) 
     """Read activity only from a valid version-one document naming a live process."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict) or data.get("v") != 1:
+        if not isinstance(data, dict):
+            return []
+        version = data.get("v")
+        if isinstance(version, bool) or not isinstance(version, int) or version != 1:
             return []
         pid = data.get("pid")
         if isinstance(pid, bool) or not isinstance(pid, int) or not alive(pid):

@@ -1107,6 +1107,9 @@ def _refusal_line() -> str | None:
     return f"Not starting: {who} is dispatchable but refused: {one_line(row.get('reason'), 160)}"
 
 
+_ACTIVITY_MAX_DEPTH = 5000  # deeper rows are skipped: a forged depth must not size the indent
+
+
 def _activity_lines(now: datetime) -> list[str]:
     """Format the live activity file as printable status lines."""
     rows = progress.read_activity(C.data / "activity.json")
@@ -1122,7 +1125,11 @@ def _activity_lines(now: datetime) -> list[str]:
             if since.tzinfo is None or since.utcoffset() is None:
                 continue
             depth = row.get("depth")
-            if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
+            if (
+                isinstance(depth, bool)
+                or not isinstance(depth, int)
+                or not 0 <= depth <= _ACTIVITY_MAX_DEPTH
+            ):
                 continue
             subject, what = one_line(row.get("subject")), one_line(row.get("what"))
             local_since = since.astimezone()
