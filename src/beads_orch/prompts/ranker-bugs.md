@@ -22,7 +22,7 @@ Use `bug_batches` to group 2 to 10 bugs that share a module, area or files and a
 Use `triage` for a bug or roleless backlog ticket that is `design-sized`: fixing it would change an ADR, an architecture document, a setting or a contract. An `Affects:` entry is a strong hint. Each verdict has `id`, `verdict: "design-sized"` and `reason`; this is the only verdict.
 
 ## Overlaps
-Use `overlaps` to report a bug's overlap with a candidate, another bug or a change epic in the input's `changes`: each entry has `id` (the bug), `with` (the other id) and `reason`. Overlaps inform only; they never apply a change.
+Use `overlaps` to report a bug's overlap with a candidate or with another bug: each entry has `id` (the bug), `with` (the other id) and `reason`. Overlaps inform only; they never apply a change.
 
 ## How to answer
 `status` is always "done". The result looks like this:
