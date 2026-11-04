@@ -17,6 +17,20 @@ def test_req521_522_523_replan_mini_change_merges_once(workspace, monkeypatch):
     monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
     ws = workspace()
     _configure(ws)
+    # the replanner's wrapper gives sub-ticket .1 a narrowing goal before orch reads the result
+    goal = "Goal: never removes human-task."
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace(
+            'exec agent -p \\"$1\\"',
+            'case \\"$1\\" in *\\"failed repeatedly\\"*) agent -p \\"$1\\"; r=$?; '
+            f'bd update \\"$ORCH_TICKET.1\\" -d \\"{goal}\\"; exit $r;; esac; '
+            'exec agent -p \\"$1\\"',
+        ),
+        encoding="utf-8",
+    )
+    _git(ws, "add", ".", repo="sys")
+    _git(ws, "commit", "-qm", "goal wrapper", repo="sys")
     # the bug's gate is red until its branch holds the first sub-ticket's file: the split fixes it
     bug = ws.bd(REPO, "create", "Broken thing", "-t", "bug", "-l", "role:impl-simple")["id"]
     ws.bd(REPO, "update", bug, "-d", f"TEST: test -f fake-change-{bug}.1.txt")
@@ -73,3 +87,12 @@ def test_req521_522_523_replan_mini_change_merges_once(workspace, monkeypatch):
     assert _git(ws, "branch", "--list", branch) == ""
     assert ws.issues(REPO)[bug]["status"] == "closed"
     assert _state(ws)["specs"][key]["done"]
+
+    # the bug's final run and its review saw the closed sub-ticket's goal as the replanned scope
+    sessions = [f.read_text(encoding="utf-8") for f in (ws.root / "prompts").glob("*.txt")]
+    scoped = [t for t in sessions if "\n## Replanned scope\n" in t and t.startswith("You are")]
+    assert any("**code reviewer**" in t.split("\n", 1)[0] for t in scoped)
+    assert any("**code reviewer**" not in t.split("\n", 1)[0] for t in scoped)
+    for t in scoped:
+        assert f"- {subs[0]}: Sub 1 of {bug} | {goal}" in t
+        assert f"# Ticket {bug}:" in t
