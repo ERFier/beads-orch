@@ -2900,7 +2900,8 @@ def _chosen_batch(ctx: StepContext) -> tuple[str | None, Outcome | None]:
     lines: list[str] = []
     if not batch:  # the entry of this tick may not be in the state yet
         try:
-            batch, lines = next_batch(ctx.s, db, live=True)
+            fresh = {**ctx.s, "pipeline": {**(ctx.s.get("pipeline") or {}), db: e}}
+            batch, lines = next_batch(fresh, db, live=True)
         except (OSError, subprocess.SubprocessError, ValueError) as ex:
             msg = f"waiting for batch eligibility check ({type(ex).__name__})"
             return None, Outcome("wait", msg)
