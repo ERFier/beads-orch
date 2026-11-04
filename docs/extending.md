@@ -723,7 +723,7 @@ Worked examples with the defaults (`threshold = 40`):
 
 ### The review summary (`[roles.summary]`)
 
-For a merge that waits for a human under `"policy"`, orch can run one read-only agent that writes a short summary of the change for the reviewer. It is optional: without a `[roles.summary]` role, the row shows `No summary available (no summary role configured)`.
+For a merge that waits for a human under `"policy"`, orch can run one read-only agent that writes a short summary of the change for the reviewer. It is optional: without a `[roles.summary]` role, the row shows `No summary available (no summary role configured)`. Adding the role takes effect at the next loop pass: every merge that still waits and has no summary yet gets one, and the row no longer shows that reason.
 
 ```toml
 [roles.summary]
@@ -736,7 +736,7 @@ prompt = "summary.md"
 - The role name `summary` is **reserved** for kind `summary`, and kind `summary` is allowed only for that name; either mismatch stops the configuration from loading.
 - `level` is ignored; the loop runs the summary for any repo with a waiting merge, once per new human decision and branch tip, after the merge retries of a pass. It is never dispatched from a ticket's `role:` label.
 - Use **read-only tools only**, as for the answerer (a tool like `claude-opus-readonly`). The agent runs in a throwaway detached worktree of the branch tip, and its result is `{"status": "done", "summary": "<text>"}`.
-- The summary is untrusted display text: orch cleans terminal escapes, cuts it at 4000 characters, labels it "agent-written, not used for the decision", adds it as a ticket comment and shows it in `orch pending` and the notification. It never decides, never unblocks a merge and never counts as an attempt; a failed, skipped or empty summary only shows the reason. A paused provider skips it.
+- The summary is untrusted display text: orch cleans terminal escapes, cuts it at 4000 characters, labels it "agent-written, not used for the decision", adds it as a ticket comment and shows it in `orch pending` and the notification. It never decides, never unblocks a merge and never counts as an attempt; a failed, skipped or empty summary only shows the reason. A paused provider skips it, and the skip is not final: the next pass after a tool of the summary role is free again runs the summary, and the skip sends no repeated notification while the pause lasts. A skip for a missing role is retried once the role is added. Only a failed or empty run stays final.
 - Without a result, with a tool failure or an empty text the status is `failed`; the merge still waits for approval to be recorded with `orch approve`; `orch run` performs the merge.
 
 ## Review providers (`[repos.<db>.review_requests]`, ADR-0090)
