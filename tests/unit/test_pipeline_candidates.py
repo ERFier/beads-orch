@@ -196,6 +196,15 @@ def test_fenced_coverage_example_does_not_close_a_deferred_candidate(monkeypatch
     assert out.message == "closed 0 candidates, kept 1 open (partly covered)"
 
 
+def test_ordered_list_fenced_coverage_example_does_not_close_a_deferred_candidate():
+    text = (
+        "Candidates: a1\n\n"
+        "1. Example:\n\n   1. ```md\n   Coverage: a1 full\n   ```\n\n"
+        "## Non-goals\n- a1: SQLite is deferred to a later change\n"
+    )
+    assert gitops.candidate_coverage(text, ["a1"]) == {"a1": ("partial", "")}
+
+
 def test_coverage_of_an_unreadable_proposal_is_partial_for_every_id():
     assert gitops.candidate_coverage(None, ["a1", "b2"]) == {
         "a1": ("partial", ""),

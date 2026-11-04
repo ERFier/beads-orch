@@ -1085,7 +1085,7 @@ def _names_id(line: str, tid: str) -> bool:
     return re.search(pat, line) is not None
 
 
-_FENCE_RE = re.compile(r"^[ \t>*+-]*(?P<fence>`{3,}|~{3,})")
+_FENCE_RE = re.compile(r"^(?:[ \t>*+-]|\d{1,9}[.)](?=[ \t]))*(?P<fence>`{3,}|~{3,})")
 
 
 def _outside_fences(text: str) -> str:
