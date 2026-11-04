@@ -1853,6 +1853,24 @@ def _scope_table(rows: list[dict]) -> list[str]:
     )
 
 
+def _phase_table(rows: list[dict]) -> list[str]:
+    return _grid(
+        ["gate phases", "stage", "scope", "repo", "gates", "median", "total"],
+        [
+            [
+                r["phase"],
+                r["stage"],
+                r["scope"],
+                r["repo"],
+                str(r["gates"]),
+                journal.duration_text(r["median_s"]),
+                journal.duration_text(r["total_s"]),
+            ]
+            for r in rows
+        ],
+    )
+
+
 def _host_table(rows: list[dict]) -> list[str]:
     dash = lambda v: "-" if v is None else str(v)  # noqa: E731
     return _grid(
@@ -2040,11 +2058,14 @@ def cmd_metrics(a):
         ("day", journal.summarize(lines, day, gates=True)),
     ]
     scope = journal.scope_rows(lines)
+    phases = journal.phase_rows(lines)
     out: list[str] = []
     for title, rows in tables:
         out += _metrics_table(title, rows) + [""]
     if scope:
         out += _scope_table(scope) + [""]
+    if phases:
+        out += _phase_table(phases) + [""]
     hosts = journal.host_rows(lines)
     if hosts:
         out += _host_table(hosts) + [""]
@@ -2091,6 +2112,24 @@ def cmd_metrics(a):
                             _opt(r["median_s"]),
                         ]
                         for r in scope
+                    ],
+                )
+            if phases:
+                _write_csv(
+                    a.csv,
+                    "phases",
+                    ["repo", "stage", "scope", "phase", "gates", "median_s", "total_s"],
+                    [
+                        [
+                            r["repo"],
+                            r["stage"],
+                            r["scope"],
+                            r["phase"],
+                            r["gates"],
+                            _opt(r["median_s"]),
+                            _opt(r["total_s"]),
+                        ]
+                        for r in phases
                     ],
                 )
             if hosts:
