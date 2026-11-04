@@ -367,6 +367,24 @@ def test_triage_context_multiline_files_section_is_inside(qs, monkeypatch):
     assert "Do not: change files under src/" in context
 
 
+@pytest.mark.parametrize(
+    ("files", "where"),
+    [
+        ("tests/", "inside"),
+        ("./tests", "inside"),
+        ("tests/unit/test_y.py", "outside"),
+        ("tests/un", "outside"),
+    ],
+)
+def test_triage_context_directory_scope(qs, monkeypatch, files, where):
+    context = _triage_context(
+        monkeypatch, f"Files: {files}", _findings("tests/unit/test_x.py::test_a")
+    )
+    assert f"lie {where} the ticket's Files" in context
+    other = "inside" if where == "outside" else "outside"
+    assert f"lie {other} the ticket's Files" not in context
+
+
 def test_triage_context_bold_headings_are_recognised(qs, monkeypatch):
     context = _triage_context(
         monkeypatch,

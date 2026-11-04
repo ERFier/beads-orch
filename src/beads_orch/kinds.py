@@ -192,7 +192,7 @@ def _attempts_context(st: dict, ticket: dict) -> str:
         failing = _gitops.finding_test_ids(findings)
         if failing and files:
             paths = _scope_paths(files)
-            outside = [f for f in failing if f.split("::", 1)[0] not in paths]
+            outside = [f for f in failing if not _gitops.path_in_scope(f, paths)]
             where = "outside" if outside else "inside"
             parts.append(
                 f"Failing tests lie {where} the ticket's Files: " + ", ".join(outside or failing)

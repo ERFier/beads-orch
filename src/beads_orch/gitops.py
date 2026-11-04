@@ -3372,6 +3372,18 @@ def _reproduce_command(why: str) -> str | None:
     return cmd
 
 
+def path_in_scope(test_id: str, scope: Collection[str]) -> bool:
+    """True when the file of a test id equals a declared Files entry or lies below a directory."""
+    path = test_id.split("::", 1)[0]
+    path = path[2:] if path.startswith("./") else path
+    for d in scope:
+        d = d[2:] if d.startswith("./") else d
+        d = d.rstrip("/")
+        if d and (path == d or path.startswith(d + "/")):
+            return True
+    return False
+
+
 def target_red(db: str, i: dict, s: dict, path: str) -> bool:
     """True when the failing tests of the latest send-back also fail on the target's tip.
 
@@ -3398,8 +3410,7 @@ def target_red(db: str, i: dict, s: dict, path: str) -> bool:
     declared = set(files_paths(desc)) if isinstance(desc, str) else set()
     if not failing or cmd is None or not tip or not declared:
         return False
-    dirs = tuple(d if d.endswith("/") else d + "/" for d in declared)
-    if any(f.split("::", 1)[0] in declared or f.startswith(dirs) for f in failing):
+    if any(path_in_scope(f, declared) for f in failing):
         return False
     rp = repo_path(db)
     root = run_root()
