@@ -116,9 +116,6 @@ def test_req539_failed_first_scan_turns_the_check_off():
 
 
 @pytest.mark.req("REQ-539")
-@pytest.mark.xfail(
-    strict=True, reason="beads-orch-zqbj: only a failed first scan turns the check off"
-)
 def test_req539_a_later_failed_scan_turns_the_check_off():
     # ADR-0108 D7: after one good scan, a failed scan disables the check for the run
     world = World(lambda t: {1: 0.0} if t != 10 else None)
@@ -141,9 +138,6 @@ def test_req539_pid_reuse_is_never_negative_growth():
 
 
 @pytest.mark.req("REQ-539")
-@pytest.mark.xfail(
-    strict=True, reason="beads-orch-drx4: a reused pid's first CPU reading is dropped, not new"
-)
 def test_req539_pid_reuse_counts_as_new():
     # the old process had 50 s; at t=40 a new process with the same pid shows 30 s and then
     # stays put: its 30 s are new CPU use, so every 60 s window up to t=100 is not quiet
