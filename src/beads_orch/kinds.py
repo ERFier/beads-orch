@@ -978,7 +978,7 @@ def review_prompt(
             RESULT_PATH=str(result_path(path)),
         )
         + "\n\n"
-        + ticket_context(db, impl, {})
+        + ticket_context(db, impl, {}, replanned=bool(st_impl.get("replans")))
         + (f"\n\n{merge_resolution}" if merge_resolution else "")
     )
 
@@ -1614,7 +1614,7 @@ def work_prompt_parts(
 ) -> list[Part]:
     """The parts of a `work` prompt; `_process_work` sends their plain concatenation."""
     parts = render_parts(rc, db, refs, snap, run_time=run_time, **kw)
-    ctx = ticket_context_parts(db, i, st)
+    ctx = ticket_context_parts(db, i, st, replanned=bool(st.get("replans")))
     parts.append(ctx[0]._replace(text="\n\n" + ctx[0].text))
     parts.extend(ctx[1:])
     earlier = _earlier_attempt(db, i["id"])

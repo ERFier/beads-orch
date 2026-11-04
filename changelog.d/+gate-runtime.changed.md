@@ -1,0 +1,1 @@
+A local gate whose process group uses no CPU for `gate_hang_idle_s` (default 600 s) after `gate_hang_factor` times its usual duration is stopped as hung instead of running until `timeout_s`; its journal line keeps outcome `timeout` and adds `hang`. Set `gate_hang_idle_s = 0` for the old behaviour.

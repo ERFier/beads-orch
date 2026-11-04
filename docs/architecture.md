@@ -290,6 +290,7 @@ Details and rationale: [ADR-0011](adr/0011-gate-setup-and-gate-shell.md), [ADR-0
 | `state.py` | dispatcher state, questions (with system mirrors), pending decisions, memories, `state_lock()` |
 | `journal.py` | run journal (ADR-0022): appends agent and gate lines to `<data_dir>/runs.jsonl` under the state lock, reads them back skipping malformed lines, `clean_usage`, `summarize` for `orch metrics`; gate scopes (ADR-0028): `SCOPES`, `gate_scope` (old lines read by stage), the bounded JUnit reader `junit_summary` (`REPORT_*` limits), `scope_rows` and `test_tables` for `orch metrics` and `--tests`, and `debt_window` for the gate-debt check; test budget (ADR-0034, amending ADR-0029): `budget_gates` and `test_budget` compute `est_s` from JUnit test counts and `noise_s` from earlier gate durations; `test_tables` adds both to the `budget` table; stdlib plus `config`, `util` and `state.state_lock`; used by `gitops`, `agents` and `cli` |
 | `approval.py` | merge approval (ADR-0024): `mode` (`true`/`false`/`"policy"`), the policy settings, `inputs` (labels, `git diff --numstat` of `base...branch`, review rounds, send-backs and flaky gates from state), the pure `decide` (rules `label`, `path`, `diff-size`, `adr-dir`, `security-dir`, `schemas-dir`, `orch-toml`, `loaded-file` and `inputs-unavailable` in `RULES` order, and the risk score; `loaded-file` from `Policy.loaded`, the `[plugins] files` entries and `prompts_dir` resolved from `C.home` and kept only inside the repo, ADR-0047), `evaluate`/`needs_human_approval` with the stored `approval` decision, `decision_text` and `clean` (a caller of `util.clean_text`); uses no agent output; stdlib plus `config`, `util`, `beads` and `state.tstate`; used by `gitops`, `agents`, `kinds`, `loop` and `cli` |
+| `gatephases.py` | bounded phase-file reader, strict marker parser and orch-stamped journal phase list (ADR-0108, REQ-534, REQ-535); stdlib plus `journal` and `util` only |
 | `gatebackends.py` | gate backends (ADR-0079): `Request`, `Result`, `Step`, `read_result` (bounded untrusted backend output), `LocalBackend`/`RemoteBackend`, the built-in `shell` backend, `run_local`, `run_stage` (the backends of a stage in order, rerun, remote polling and fallbacks) and the `gate-backends` feature |
 | `containers.py` | the container engine (ADR-0083): the only module that starts engine or compose programs; `settings` (the `[containers]` table with defaults), `workspace_id`, `engine_call`/`compose_call` (argument lists, timeouts, the endpoint only in child processes), `variant` (`rootless-local`, `rootful-local`, `remote`; refuses the rest) and `EngineError`; imports `util`, `config`, `hooks` and `secrets`; the `container-engine` feature |
 | `gitops.py` | worktrees (`worktree`, `ticket_worktree`), snapshot, base sync and base check (`sync_with_base`, `ensure_base`, `unresolved_merge`), commit conventions, acceptance gate with its rule choice by changed paths (`changed_paths`, `glob_match`, `choose_rules`, `compose`, ADR-0061), merge (`do_merge`, `merge_into`, `_move_branch`, `checkouts_of`, `movable`, `route_merge_failure`), integration branches (`ticket_base`, `change_of`, `change_epic`, `integration_branch`, `ensure_integration`, `sync_integration`, `resolution_of`, `auto_merge`, `check_changes`), send-backs (`send_back`), `needs_human`, the gate command accessor `gate_command` (ADR-0082: metadata key `test`, else the first `TEST:` line of the description), the `Candidates:` reader (`parse_candidates_line`, `_hand_written`, `change_candidates`, `change_candidate_ids`, ADR-0034) the test budget (`_test_budget`, `test_debt_text`, ADR-0029/0034) the integration branch of a mini change `<prefix>/replan-<ticket>` (`open_replan_change`, called after a completed replan; `integration_branch(k, rec)` reads the record's `branch_prefix`, ADR-0105) and the integration branch of a bug batch `<fix prefix>/bugs-<name>` (`change_of` finds its members through the plan record's `tickets` map, ADR-0097) |
@@ -420,6 +421,7 @@ Each change is one ticket tree, and each ticket is the parent of its reviews and
 - **Its children.** The proposal ticket, the `Plan:`/`Replan:` ticket, every ticket the planner creates (`$EPIC` is the change ticket) and the archive ticket. A plan of a folder whose record has a `change_ticket` is sent back, counting an attempt, when an accepted created id is outside it (`specs.outside_tree`), and `record_plan` takes the change ticket as the epic instead of inferring one. Candidates are not children; they are linked `related`.
 - **A ticket's children.** `kinds.process_work` creates the review and the tester's defect fix below the ticket; the review rounds of `x.3` become `x.3.1`, `x.3.2`, … next to any replan sub-tickets. `s["reviews"]` stays the source of truth for which ticket a review belongs to. A fix below its ticket gets no `blocks` dependency, because the open-sub-ticket hold already keeps the tester ticket waiting.
 - **Labels.** `beads.create_child` creates the proposal, the folder plan, reviews and fixes with `--no-inherit-labels` and only orch's labels (a review or fix adds the `change:` label of its ticket); the archive ticket also passes `--no-inherit-labels`. So a review never inherits a `role:`, `needs-human` or `ready-to-merge` label of its parent.
+- **Priority of tickets that hold a change merge (beads-orch-hfyu).** The archive ticket, the `Pay test debt of change` ticket and the base-conflict resolution ticket block the change merge, so they take the change's priority, not a fixed one: the epic's priority, or the highest priority (lowest number) among the change's recorded tickets when that is higher. An expedited change (an `orch expedite` mark on the change's name, or on its epic) gives priority 0. `gitops.merge_priority` computes it; `specs.sync_specs` files the archive ticket with it and, on every pass, raises an open archive ticket that is still lower (`gitops.raise_priority`, never lower), so a later rise of the epic's priority reaches it at the next pass. Priorities that cannot be read are ignored; 2 applies when none is known.
 - **Fallback.** When `bd` refuses the parent (for example by depth), `create_child` logs `<parent>: child "<title>" not created below <parent>: <error>`, creates the ticket as before (a review or fix under `root_of(tid)`, a proposal or plan without a parent, labels inherited as before) and links it `related` to the intended parent. A fallback fix keeps its `blocks` dependency.
 - **Left out.** Questions, security-measure plan tickets, decision tickets, pipeline hold tickets, `human:` tasks and the ranking ticket keep their place and label inheritance: a question or measure plan below the ticket it blocks or waits for would form a cycle, and holds and human tasks would keep the change from finishing.
 - **Planned tickets.** After every plan and replan run, orch removes `beads.HOLD_LABELS` (`needs-human`, `awaiting-review`, `ready-to-merge`, `awaiting-repo`) from the tickets the run created below the run ticket (or, for a measure plan ticket, below its change epic), and logs `<id>: removed inherited <label> from <sub>`. When the pre-run ticket list is unavailable, it removes none and logs `inherited hold labels not checked`. It never removes `human-task` (REQ-36 d). For a replan it removes `role:replan` as before.
@@ -642,6 +644,32 @@ raises `ValueError`.
   `test-debt` issue (R-138 and R-139, accepted); it is advice for candidate ranking, not a merge
   guard. The `test-budget` doctor check warns when a budget is configured without journaling or
   integration branches; it never fails.
+
+### Gate phases and the hang check (ADR-0108)
+
+- **Phase file.** Every local gate run gets `ORCH_GATE_PHASES`, the path of an empty regular file in
+  the run's own temp dir (outside the worktree, removed with it). A gate command in any language may
+  append the lines `begin <name>` and `end <name> <rc>`; orch never parses the command string. orch
+  reads the new bytes once per second while the gate runs and once at the end, and stamps each line
+  with its own clock, so the gate never supplies a time.
+- **Bounds.** orch reads at most 64 KiB and keeps at most 50 phases. It accepts only the two line
+  forms, with names matching `[A-Za-z0-9_.:/-]{1,80}` and an `rc` from 0 to 255, and drops every
+  other line (the count is logged once). A missing, unreadable or non-regular file means no phases.
+  Phase data never changes a gate's result, its reuse fingerprint or its recorded command.
+- **`setup` and `check` markers.** When the repo sets `gate_setup` or an `attempt_check_command`,
+  orch's own gate script writes the phases `setup` and `check`.
+- **Journal.** A gate line gets `phases` (`name`, `start`, `end`, `duration_s`, `rc`, in `begin`
+  order) only when at least one phase was read. `orch metrics` shows them in a gate-phase table
+  (`metrics-phases.csv` with `--csv`); a gate-debt ticket carries the phase medians.
+- **Hang check.** A local gate is hung when it has run longer than `gate_hang_factor` times its
+  usual duration (the estimate; with no estimate this condition always holds) and the CPU time of its
+  process group, read from `/proc`, grew by less than 1 % of one CPU over the last
+  `gate_hang_idle_s` (default 600; `0` turns the check off). Without `/proc` readings, and for
+  remote gate backends, the check is off and `timeout_s` applies. orch then ends the process group
+  as on a timeout.
+- **Report.** The journal line keeps outcome `timeout` and adds `hang` (`idle_s`, `after_s`); every
+  local gate line records `idle_max_s`, its longest stretch below the CPU threshold. The log line
+  and the finding say `gate hung: no CPU for N s after M s (usually X)`.
 
 ### Gate reuse
 
