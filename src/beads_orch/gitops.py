@@ -3693,12 +3693,14 @@ def release_movable(db: str, target: str) -> bool:
     Separate from `movable`, so `do_merge` can never move the release branch (ADR-0026 D6).
     """
     pipe = C.pipelines.get(db)
+    rel = getattr(C, "releases", {}).get(db)
     return bool(
-        pipe
-        and "release" in pipe["steps"]
-        and target
-        and target == pipe.get("release_branch")
+        target
         and target != base_of(db)
+        and (
+            (pipe and "release" in pipe["steps"] and target == pipe.get("release_branch"))
+            or (rel and target == rel.get("release_branch"))
+        )
     )
 
 
@@ -4227,9 +4229,9 @@ def _review_branch_allowed(db: str, branch: str, tip: str) -> bool:
     if not BRANCH_RE.fullmatch(branch) or branch.startswith("-") or not OID_RE.fullmatch(tip):
         return False
     refused = {base_of(d) for d in C.repos} | {base_of(db)}
-    release = C.pipelines.get(db, {}).get("release_branch") if C.pipelines.get(db) else None
-    if release:
-        refused.add(release)
+    for table in (C.pipelines.get(db), getattr(C, "releases", {}).get(db)):
+        if table and table.get("release_branch"):
+            refused.add(table["release_branch"])
     if branch in refused:
         return False
     configured = C.general.get("branch_prefixes", {})
