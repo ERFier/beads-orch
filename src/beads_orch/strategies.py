@@ -290,6 +290,26 @@ def _sole_line(text: str) -> str | None:
     return found
 
 
+_HOOK_TRACE = re.compile(r"hook: [A-Za-z]+( Completed)?")
+
+
+def _codex_line(text: str) -> str | None:
+    """The one distinct non-empty line of text once codex hook-trace lines are dropped.
+
+    The same line may repeat; any other line (even a second kind) gives None.
+    """
+    found: str | None = None
+    for line in text.split("\n"):
+        if line.endswith("\r"):
+            line = line[:-1]
+        if not line.strip() or _HOOK_TRACE.fullmatch(line):
+            continue
+        if found is not None and line != found:
+            return None
+        found = line
+    return found
+
+
 @hooks.strategy("claude-code")
 class ClaudeCode(Strategy):
     name = "claude-code"
@@ -420,9 +440,9 @@ class Codex(Strategy):
         return result
 
     def classify(self, stdout: str, stderr: str) -> Failure | None:
-        """quota for one observed literal as the sole line of stdout or stderr; else None."""
+        """quota for one observed literal as the only line (hook traces aside); else None."""
         for text in (stdout, stderr):
-            line = _sole_line(text)
+            line = _codex_line(text)
             if line is not None and line in CODEX_QUOTA_LITERALS:
                 return Failure("quota", sanitise(line))
         return None
