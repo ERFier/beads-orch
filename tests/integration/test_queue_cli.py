@@ -196,7 +196,7 @@ def test_req301_queue_text_cleans_and_keeps_long_lists(ws, monkeypatch, capsys):
     "reason,expect",
     [
         ("label", "held by label: awaiting-review"),
-        ("wip", "3/2 in review or merge"),
+        ("wip", "3 in review or merge, 0 new running, wip_limit 2"),
         ("blocked", "blocked by {blocker}"),
         ("question", "waiting for an answer q20 (human)"),
         ("in-progress", "in progress (job 1-7)"),
@@ -308,3 +308,49 @@ def test_req301_queue_hostile_question_and_json_stay_escaped(ws):
     raw = queue(ws, "--all", "--json")
     assert all(ord(c) < 0x7F and (c >= " " or c == "\n") for c in raw)
     assert "\\u001b" in raw and "\\u202e" in raw
+
+
+def _wip_setup(ws, running_new):
+    for _ in range(1):
+        mk(ws, None, "awaiting-review")
+    t = mk(ws)
+    runs = {}
+    if running_new:
+        r = mk(ws, None)
+        runs = {"1-9": {"kind": "ticket", "tid": r, "db": REPO, "new": True}}
+    seed(ws, runs=runs)
+    return t
+
+
+@pytest.mark.req("REQ-549")
+def test_req549_queue_held_by_running_new_work(ws):
+    t = _wip_setup(ws, True)
+    assert f"{t} impl-simple: 1 in review or merge, 1 new running, wip_limit 2" in queue(
+        ws, "--all"
+    )
+    (row,) = doc_of(ws, "--all")["repos"][0]["waiting"]
+    assert (row["id"], row["reason"], row["detail"]) == (
+        t,
+        "wip",
+        "1 in review or merge, 1 new running, wip_limit 2",
+    )
+
+
+@pytest.mark.req("REQ-549")
+@pytest.mark.parametrize("running_new", [True, False], ids=["held", "not held"])
+def test_req549_queue_same_count_as_the_loop(ws, monkeypatch, running_new):
+    t = _wip_setup(ws, running_new)
+    before = state_file(ws).read_bytes()
+    doc = doc_of(ws, "--all")
+    assert state_file(ws).read_bytes() == before
+    held = [w["id"] for w in doc["repos"][0]["waiting"] if w["reason"] == "wip"]
+    monkeypatch.chdir(ws.sys)
+    C.load(ws.sys / "orch.toml")
+    s = load_state()
+    rows = {REPO: loop.ready(REPO)}
+    opened = {REPO: cli.open_issues(REPO)}
+    picked = [
+        c.issue["id"]
+        for _db, c in loop.dispatch_order(frozenset(), {}, s, rows, open_by_db=opened, quiet=True)
+    ]
+    assert (t in held) == (t not in picked) == running_new

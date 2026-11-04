@@ -979,7 +979,7 @@ def _pipeline_lines(
         )
     marks = s.get("expedited")
     marks = [m for m in marks if flow.valid_mark(m)] if isinstance(marks, list) else []
-    waiting = flow.waiting(open_by_db, has_label)
+    waiting, running_new = flow.wip_count(open_by_db, runs(s), has_label)
     lines: list[str] = []
     if cands or waiting:
         parts = []
@@ -1004,19 +1004,20 @@ def _pipeline_lines(
             lines.append(
                 f"Changes in flight: {_pl_text(db, 80)} {len(in_flight)}/{maximum} ({names})"
             )
-    if waiting:
+    if waiting or running_new:
         limit = C.general.get("wip_limit", 2)
+        text = f"in review or merge {len(waiting)}, new running {len(running_new)}"
         if limit == 0:
-            lines.append(f"{len(waiting)} in review or merge (no limit)")
+            text += " (no limit)"
         else:
-            text = f"{len(waiting)}/{limit} in review or merge"
-            if len(waiting) > limit and any(
+            text += f", limit {limit}"
+            if len(waiting) + len(running_new) >= limit and any(
                 flow.stage(c, s, open_by_db.get(c.db, [])) == 4
                 and flow.expedite_rank(c, marks, s) == len(marks)
                 for c in cands
             ):
-                text += ", new work held"
-            lines.append(text)
+                text += ": new work held"
+        lines.append(text)
     shown = []
     for m in marks:
         tree = 0
@@ -1027,6 +1028,7 @@ def _pipeline_lines(
         shown.append(f"{m['id']} ({tree} open)")
     if shown:
         lines.append("Expedited: " + ", ".join(shown))
+        lines.append("expedite reorders only; other work still starts")
     return lines
 
 
@@ -1414,7 +1416,7 @@ def _queue_waiting(db, rows, ready_ids, ordered, skipped, s, questions, wip_text
 def _queue_reason_text(reason: str, detail: str) -> str:
     text = _queue_detail(reason, detail)
     if reason == "wip":
-        return f"{text} in review or merge"
+        return text
     if reason == "in-progress":
         return "in progress" + (f" (job {text})" if text else "")
     if reason == "question":
@@ -1504,7 +1506,7 @@ def cmd_queue(a):
             for d in all_dbs():
                 if d not in open_by_db:
                     open_by_db[d] = open_issues(d)
-            held = len(flow.waiting(open_by_db, has_label))
+            held, running_new = flow.wip_count(open_by_db, runs(s), has_label)
             waiting = _queue_waiting(
                 db,
                 open_by_db[db],
@@ -1513,7 +1515,8 @@ def cmd_queue(a):
                 [e for e in skipped if any(r.get("id") == e[0] for r in ready_by_db[db])],
                 s,
                 questions,
-                f"{held}/{C.general.get('wip_limit', 2)}",
+                f"{len(held)} in review or merge, {len(running_new)} new running, "
+                f"wip_limit {C.general.get('wip_limit', 2)}",
             )
         out_repos.append((db, nexts, waiting))
     if a.json:
