@@ -65,6 +65,11 @@ def test_req553_running_ranking_ticket_does_not_count(workspace, monkeypatch):
     ws, _ids = _setup(workspace, monkeypatch, 1, extra_roles=RANK_ROLE)
     rank = ws.bd(DB, "create", "Rank", "-t", "chore", "-l", "role:rank")["id"]
     impl = [i for i in ws.issues(DB).values() if i["title"] == "New"][0]["id"]
+    # the ranking ticket is the only ready row here, so pick_ticket dispatches it
+    only_rank = {DB: [r for r in loop.read_ready()[DB] if r["id"] == rank]}
+    db, picked, role, new = loop.pick_ticket(ready_by_db=only_rank)
+    assert (db, picked["id"], role, new) == (DB, rank, "rank", False)
+    # record the job the way _run_ticket_job does, from the value pick_ticket returned
     s = load_state()
     add_run(
         s,
@@ -76,12 +81,14 @@ def test_req553_running_ranking_ticket_does_not_count(workspace, monkeypatch):
             "pid": os.getpid(),
             "started": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
             "merging": None,
+            **({"new": True} if new else {}),
         },
     )
     save_state(s)
+    assert "new" not in runs(load_state())["job-rank"]
     ready = {DB: [r for r in loop.read_ready()[DB] if r["id"] != rank]}
     open_rows = {DB: loop.open_issues(DB)}
     waiting, running_new = flow.wip_count(open_rows, runs(load_state()), loop.has_label)
-    assert len(waiting) + len(running_new) == 1
+    assert (len(waiting), len(running_new)) == (1, 0)
     _db, issue, _role = loop.next_ticket(ready_by_db=ready)
     assert issue["id"] == impl
