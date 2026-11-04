@@ -589,15 +589,20 @@ def sync_specs(s):
         if rec.get("format") != "openspec":
             _change_merge(s, repo, k, rec, "All tickets of the spec folder are merged")
             continue
+        name = PurePosixPath(path).name
         if rec.get("archive_ticket"):
             if _closed(repo, rec["archive_ticket"]):
                 _change_merge(s, repo, k, rec, "Change archived; living specs updated")
+            else:  # the change's priority may have risen since the ticket was filed
+                gitops.raise_priority(
+                    repo, rec["archive_ticket"], gitops.merge_priority(repo, rec, name, s)
+                )
             continue
         role = "system-spec-archive" if level_of(repo) == "system" else "spec-archive"
         aid = ensure_ticket(
             repo,
             f"archive:{k}:{rec.get('epic') or ''}",
-            f"Archive OpenSpec change {PurePosixPath(path).name}",
+            f"Archive OpenSpec change {name}",
             "All tickets of this change are merged. Archive it with the OpenSpec CLI, "
             f"so its delta specs become part of the living specs.\n\nSpec: {path}",
             [
@@ -605,7 +610,7 @@ def sync_specs(s):
                 "branch:docs",
                 *([lbl] if (lbl := change_label(Ref(repo, path))) else []),
             ],
-            3,
+            gitops.merge_priority(repo, rec, name, s),
             rec.get("epic"),
             "chore",
             create=bd_create,

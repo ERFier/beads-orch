@@ -15,12 +15,12 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path, PurePosixPath
-from typing import Any, NamedTuple
+from typing import Any, NamedTuple, TypeGuard
 
 from . import approval, confkeys, decisions, flow, hooks, journal, pool
 from .beads import (
@@ -45,6 +45,7 @@ from .beads import (
     ready,
     related,
     role_of,
+    set_priority,
     set_role,
     set_status,
 )
@@ -78,7 +79,16 @@ from .gatebackends import (
 from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
-from .state import OID_RE, IdNumber, flagged, q_all, save_state, tstate, write_release_trigger
+from .state import (
+    OID_RE,
+    IdNumber,
+    flagged,
+    load_state,
+    q_all,
+    save_state,
+    tstate,
+    write_release_trigger,
+)
 from .util import (
     bug_batch_of,
     git,
@@ -3052,7 +3062,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
             f"Pay test debt of change {name}",
             test_debt_text(db, tid, name, res, budget_s, budget_e2e, data),
             ["openspec-candidate", TEST_DEBT_LABEL],
-            2,
+            merge_priority(db, rec, name, s),
             None,
             "task",
             create=bd_create,
@@ -4187,6 +4197,70 @@ def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
         )
 
 
+def _usable_priority(p: object) -> TypeGuard[int]:
+    return isinstance(p, int) and not isinstance(p, bool) and 0 <= p <= 4
+
+
+def _priority_or_none(db: str, tid: str) -> object:
+    """The bd priority of `tid`; None when it cannot be read (the rule then ignores it)."""
+    try:
+        return issue(db, tid).get("priority")
+    except Exception as e:  # noqa: BLE001 - a priority lookup never blocks the change
+        log(f"{db}:{tid}: priority unreadable: {type(e).__name__}: {flow.one_line(str(e), 200)}")
+        return None
+
+
+def change_expedited(marks: object, db: str, name: str | None, epic: str | None) -> bool:
+    """Whether an expedite mark covers a ticket of this change: the change's name or its epic."""
+    if not isinstance(marks, list):
+        return False
+    for m in marks:
+        if not flow.valid_mark(m) or m["db"] != db:
+            continue
+        if m["kind"] == "change" and name is not None and m["id"] == name:
+            return True
+        if m["kind"] == "ticket" and epic is not None and m["id"] == epic:
+            return True
+    return False
+
+
+def change_merge_priority(
+    epic_prio: object, ticket_prios: Iterable[object], expedited: bool
+) -> int:
+    """Priority of a ticket that holds up a change merge (beads-orch-hfyu).
+
+    The epic's priority, or the highest one (lowest number) among the change's tickets when that
+    is higher; 0 while the change is expedited. Values that are not ints 0-4 are ignored; 2 when
+    none is usable.
+    """
+    known = [p for p in [epic_prio, *ticket_prios] if _usable_priority(p)]
+    if expedited:
+        return 0
+    return min(known) if known else 2
+
+
+def merge_priority(db: str, rec: dict, name: str | None, s: dict | None) -> int:
+    """`change_merge_priority` for the change of spec record `rec` (beads-orch-hfyu)."""
+    epic = rec.get("epic") or None
+    tickets = rec.get("tickets")
+    ids = [str(t) for t in tickets if t != epic] if isinstance(tickets, dict | list | tuple) else []
+    epic_prio = _priority_or_none(db, epic) if epic else None
+    ticket_prios = [_priority_or_none(db, t) for t in ids]
+    marks = s.get("expedited") if s is not None else None
+    return change_merge_priority(epic_prio, ticket_prios, change_expedited(marks, db, name, epic))
+
+
+def raise_priority(db: str, tid: str, prio: int) -> None:
+    """Raise `tid` to `prio` when it is lower now (never lowers); a failed bd call is logged."""
+    try:
+        cur = _priority_or_none(db, tid)
+        if not _usable_priority(cur) or prio < cur:
+            set_priority(db, tid, prio)
+            log(f"{db}:{tid}: priority {cur} -> {prio} (change merge)")
+    except Exception as e:  # noqa: BLE001 - the priority never blocks the sync pass
+        log(f"{db}:{tid}: priority not raised: {type(e).__name__}: {flow.one_line(str(e), 200)}")
+
+
 def _create_resolution(
     db: str, k: str, rec: dict, role: str, base: str, name: str, paths: list[str]
 ) -> bool:
@@ -4204,7 +4278,12 @@ def _create_resolution(
         change = label_value(epic, "change:")
         if change is not None:
             lbls.append(f"change:{change}")
-        prio = epic.get("priority", 2)
+        try:
+            marks_state: dict | None = load_state()
+        except Exception as e:  # noqa: BLE001 - an unreadable state only drops the expedite mark
+            log(f"{db}:{k}: state unreadable for priority: {type(e).__name__}")
+            marks_state = None
+        prio = merge_priority(db, rec, change, marks_state)
         desc = (
             f"Merging {flow.one_line(base, 200)} ({heads[0]}) into "
             f"{flow.one_line(name, 200)} ({heads[1]}) conflicts in: {shown}."
@@ -4215,7 +4294,7 @@ def _create_resolution(
             f"Merge {base} into {name}",
             desc,
             lbls,
-            prio if isinstance(prio, int) and not isinstance(prio, bool) else 2,
+            prio,
             rec["epic"],
             "task",
             create=bd_create,
