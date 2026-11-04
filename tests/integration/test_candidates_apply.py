@@ -1092,6 +1092,21 @@ def test_req506_foreign_fix_branch_blocks_the_record_and_is_not_reset(python_bd,
     repo = _repo_of(env)
     base = gitops.base_of(DB)
     _git(repo, "branch", "fix/bugs-gate-bugs", base)
+    # a commit of its own makes it foreign (a branch at a base commit is adopted, mf3l)
+    own = _git(
+        repo,
+        "-c",
+        "user.name=t",
+        "-c",
+        "user.email=t@t",
+        "commit-tree",
+        "-p",
+        "fix/bugs-gate-bugs",
+        "-m",
+        "own",
+        "fix/bugs-gate-bugs^{tree}",
+    )
+    _git(repo, "update-ref", "refs/heads/fix/bugs-gate-bugs", own)
     before = _git(repo, "rev-parse", "fix/bugs-gate-bugs")
     assert gitops.ensure_integration(DB, key, rec) is False
     assert rec["blocked"].startswith("branch fix/bugs-gate-bugs exists and was not created by orch")
