@@ -59,7 +59,17 @@ def test_req418_measure_planning_ticket_siblings_keep_commands(workspace):
     ws = workspace()
     epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
     plan = ws.bd(
-        DB, "create", "Plan measure", "-t", "task", "-l", "role:plan", "--parent", epic, "-p", "1"
+        DB,
+        "create",
+        "Plan measure",
+        "-t",
+        "task",
+        "-l",
+        "role:plan",
+        "--parent",
+        epic,
+        "-p",
+        "1",
     )["id"]
     ws.orch("run", "--once")
     kids = [i for i, x in ws.issues(DB).items() if x["title"].startswith("Add account")]
@@ -70,6 +80,31 @@ def test_req418_measure_planning_ticket_siblings_keep_commands(workspace):
     # bd types the value `true` as a boolean like real bd)
     assert _meta(ws, tests[0]) is None
     assert ws.issues(DB)[tests[0]]["description"].startswith("TEST: true")
+
+
+def test_plan_siblings_do_not_inherit_hold_labels(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_PLAN_KID_LABELS", ",needs-human,human-task,awaiting-review")
+    ws = workspace()
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    plan = ws.bd(
+        DB,
+        "create",
+        "Plan measure",
+        "-t",
+        "task",
+        "-l",
+        "role:plan",
+        "--parent",
+        epic,
+        "-p",
+        "1",
+    )["id"]
+    ws.bd(DB, "label", "add", epic, "human-task")  # only the epic, after the plan exists
+    ws.orch("run", "--once")
+    kid = [x for x in ws.issues(DB).values() if x["title"].startswith("Add account")]
+    assert kid and plan not in {x["id"] for x in kid}
+    assert not {"needs-human", "awaiting-review"} & set(kid[0]["labels"])
+    assert "human-task" in kid[0]["labels"]
 
 
 def test_req418_failed_pre_run_listing_is_unavailable_not_empty(env, monkeypatch):
@@ -315,3 +350,20 @@ def test_req418_replan_never_writes_the_run_ticket_or_an_ancestor(env, monkeypat
     _drive(ws, monkeypatch, "replan", run, {"created": [run, anc, good], "test_commands": cmds})
     assert _meta(ws, good) == "pytest -q"
     assert _meta(ws, run) is None and _meta(ws, anc) is None
+
+
+def test_inherited_hold_labels_kept_when_pre_run_listing_fails(env, monkeypatch):
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    plan = ws.bd(DB, "create", "Plan", "-t", "task", "-l", "role:plan", "--parent", epic)["id"]
+    existing = ws.bd(
+        DB, "create", "Old", "-t", "task", "-l", "role:test,needs-human", "--parent", epic
+    )["id"]
+
+    def boom(db):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(kinds, "all_issues", boom)
+    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [existing]}, None, epic)
+    assert "needs-human" in ws.issues(DB)[existing]["labels"]
+    assert any("inherited hold labels not checked" in line for line in ws.logs)

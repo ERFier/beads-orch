@@ -429,6 +429,27 @@ def test_replan_cleanup_keeps_role_replan_when_it_is_the_only_role(workspace, mo
     assert subs and all(x["labels"] == ["role:replan"] for x in subs)
 
 
+def test_replan_cleanup_drops_inherited_hold_labels(workspace, monkeypatch):
+    ws = workspace()
+    tid = _ticket(ws, "Big thing", "role:replan,role:test")
+    _replan_env(monkeypatch, kid_labels="role:test,needs-human,ready-to-merge")
+    ws.orch("run", "--max", "1")
+    subs = [x for i, x in ws.issues(DB).items() if i.startswith(tid + ".")]
+    assert subs and all(x["labels"] == ["role:test"] for x in subs)
+
+
+def test_replan_cleanup_keeps_planner_human_task(workspace, monkeypatch):
+    ws = workspace()
+    tid = _ticket(ws, "Big thing", "role:replan,role:test")
+    _replan_env(monkeypatch, kid_labels="role:test,human-task,needs-human")
+    ws.orch("run", "--max", "1")
+    subs = [x for i, x in ws.issues(DB).items() if i.startswith(tid + ".")]
+    assert subs
+    for x in subs:
+        assert "role:test" in x["labels"] and "human-task" in x["labels"]
+        assert "needs-human" not in x["labels"]
+
+
 @pytest.mark.parametrize(
     "extra",
     [[None, 7, 1.5, True, [], {}, {"id": "x"}, "", "  ", "a b\n", "\x00", "-rf"]],

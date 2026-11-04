@@ -29,6 +29,7 @@ from .agents import (
     ticket_context_parts,
 )
 from .beads import (
+    HOLD_LABELS,
     all_issues,
     bd_close,
     bd_create,
@@ -1568,7 +1569,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
     epic = _change_epic(db, tid) if kind_name == "plan" else ""
-    snap_ids = _issue_snapshot(db) if kind_name == "replan" or epic else set()
+    snap_ids = _issue_snapshot(db) if kind_name in ("plan", "replan") else set()
     before = snap_ids or set()
     if not claimed(db, tid):
         return
@@ -1606,8 +1607,8 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if ref and kind_name == "plan":
             view = specs.folder_view(ref, snap)  # the planner's own slot, read while leased
     note_run(st, meta)
-    if kind_name == "replan":  # after every started attempt, whatever its outcome
-        _drop_inherited_replan(db, tid, res or {}, before)
+    if kind_name in ("plan", "replan"):  # after every started attempt, whatever its outcome
+        _drop_inherited_labels(db, tid, kind_name, res or {}, snap_ids, epic)
     if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
         return
 
@@ -1778,26 +1779,45 @@ def _issue_ids(db) -> set[str]:
     return _issue_snapshot(db) or set()
 
 
-def _drop_inherited_replan(db, tid, res, before):
-    """Remove the role:replan that `bd create --parent` copied onto a replan's sub-tickets.
+def _drop_inherited_labels(
+    db, tid, kind_name, res, before: set[str] | None, epic: str = ""
+) -> None:
+    """Remove the labels `bd create --parent` copied onto the sub-tickets of a plan or replan.
 
-    Visits the listed `created` ids and every other ticket below `tid` that did not exist before
-    the run. Only a sub-ticket with another role loses it; one with role:replan alone keeps it.
+    Visits the listed `created` ids and every other ticket below `tid` (or below the change
+    `epic`) that did not exist before the run (`before`; None: the pre-run listing failed). A hold
+    label is removed only from a ticket proven new by that listing, never `human-task` (the
+    planner may set it). For a replan, a descendant of `tid` with another role loses role:replan.
+    One log line per removal.
     """
     listed = res.get("created")
-    todo = [x for x in specs.clean_ids(listed if isinstance(listed, list) else [])]
-    if before:
+    todo = list(specs.clean_ids(listed if isinstance(listed, list) else []))
+    if before is not None:
         todo += sorted(_issue_ids(db) - before)
+    else:
+        log(f"{tid}: inherited hold labels not checked, pre-run ticket list unavailable")
+    prefixes = tuple(p + "." for p in (tid, epic) if p)
     for x in dict.fromkeys(todo):
-        if not x.startswith(tid + "."):
+        if x == tid or not x.startswith(prefixes):
             continue
         try:
-            roles = [lb for lb in labels(issue(db, x)) if lb.startswith("role:")]
-            if "role:replan" in roles and len(roles) > 1:
-                label_rm(db, x, "role:replan")
-                log(f"{tid}: removed inherited role:replan from {x}")
+            lbls = labels(issue(db, x))
+            drop = []
+            if before is not None and x not in before:
+                drop = sorted(lb for lb in lbls if lb in HOLD_LABELS)
+            roles = [lb for lb in lbls if lb.startswith("role:")]
+            if (
+                kind_name == "replan"
+                and x.startswith(tid + ".")
+                and "role:replan" in roles
+                and len(roles) > 1
+            ):
+                drop.append("role:replan")
+            for lb in drop:
+                label_rm(db, x, lb)
+                log(f"{tid}: removed inherited {lb} from {x}")
         except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
-            log(f"{tid}: could not check role labels of {x} ({type(e).__name__})")
+            log(f"{tid}: could not check labels of {x} ({type(e).__name__})")
 
 
 def _label_replan(db, tid, res):
