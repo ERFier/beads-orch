@@ -760,6 +760,19 @@ def _ready_marker(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
     )
 
 
+_MARKER_CACHE: dict[tuple[str, str], tuple[bool, str, str | None]] | None = None
+
+
+def _marker_once(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
+    """`_ready_marker`, computed once per (db, ticket) while a command holds the cache."""
+    if _MARKER_CACHE is None:
+        return _ready_marker(db, x, s)
+    key = (db, x["id"])
+    if key not in _MARKER_CACHE:
+        _MARKER_CACHE[key] = _ready_marker(db, x, s)
+    return _MARKER_CACHE[key]
+
+
 def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
     """The labelled summary block of one pending row (ADR-0024 Decision 7)."""
     tickets = s.get("tickets")
@@ -945,7 +958,7 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
             parts.append(f"held — {rec['blocked']}")
         elif rec.get("change_merge") == "pending":
             if epic_issue is not None and ready:
-                parts.append(_ready_marker(db, epic_issue, s)[1])
+                parts.append(_marker_once(db, epic_issue, s)[1])
             elif human:
                 parts.append("held — needs human")
         name = PurePosixPath(k.split(":", 1)[1]).name
@@ -980,7 +993,7 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
     if ready:
         lines.append("   Ready to merge: " + ", ".join(one_line(x["id"], 80) for x in ready))
         for x in ready:
-            lines.append(f"     {one_line(x['id'], 80)}: {_ready_marker(db, x, s)[1]}")
+            lines.append(f"     {one_line(x['id'], 80)}: {_marker_once(db, x, s)[1]}")
         for x in ready:
             entry = approval.stored(s, db, x["id"])
             if entry and entry["human"] is True:
@@ -1221,6 +1234,15 @@ def _activity_lines(now: datetime) -> list[str]:
 
 
 def cmd_status(a):
+    global _MARKER_CACHE
+    _MARKER_CACHE = {}
+    try:
+        _status(a)
+    finally:
+        _MARKER_CACHE = None
+
+
+def _status(a):
     from .loop import _claimed_in_progress, _orphaned_in_progress, read_ready
 
     s = load_state()
@@ -1234,7 +1256,7 @@ def cmd_status(a):
             return [x for x in items if has_label(db, x, lb)]
 
         ready_items = has("ready-to-merge")
-        need_approval = sum(1 for x in ready_items if _ready_marker(db, x, s)[0])
+        need_approval = sum(1 for x in ready_items if _marker_once(db, x, s)[0])
         print(
             f"== {db}: {len(items)} open, {len(ready_items)} ready to merge "
             f"({need_approval} need your approval), "

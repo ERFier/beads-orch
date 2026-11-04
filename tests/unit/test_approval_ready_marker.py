@@ -266,6 +266,55 @@ def test_status_headline_counts_only_entries_that_need_approval(monkeypatch, cap
     assert "     t-wait: marker of t-wait" in out
 
 
+def test_status_computes_the_marker_once_per_ready_entry_including_the_change_epic(
+    monkeypatch, capsys
+):
+    from pathlib import Path
+
+    from beads_orch import loop as loop_mod
+    from beads_orch import schedule
+    from beads_orch.config import C
+
+    member = {"id": "t-member", "title": "Member", "labels": {"ready-to-merge"}}
+    epic = {"id": "epic-1", "title": "Epic", "labels": {"ready-to-merge"}}
+    s = {
+        "specs": {
+            f"{DB}:openspec/changes/x": {
+                "integration_branch": BRANCH,
+                "epic": "epic-1",
+                "change_merge": "pending",
+            }
+        }
+    }
+    _patch_pending(monkeypatch, [member, epic], s)
+    monkeypatch.setattr(cli, "q_all", lambda: [])
+    monkeypatch.setattr(cli, "_pipeline_lines", lambda *a: [])
+    monkeypatch.setattr(cli, "_job_lines", lambda s: ([], set()))
+    monkeypatch.setattr(loop_mod, "read_ready", lambda: {})
+    monkeypatch.setattr(loop_mod, "_orphaned_in_progress", lambda **kw: [])
+    monkeypatch.setattr(loop_mod, "_claimed_in_progress", lambda o: [])
+    monkeypatch.setattr(cli, "_activity_lines", lambda now: [])
+    monkeypatch.setattr(cli, "_refusal_line", lambda: None)
+    monkeypatch.setattr(cli, "open_descendants", lambda e, items: [])
+    monkeypatch.setattr(schedule, "settings_path", lambda: Path("/nonexistent/schedule.json"))
+    monkeypatch.setattr(schedule, "load", lambda path: None)
+    monkeypatch.setattr(C, "tools", {}, raising=False)
+    calls: list[str] = []
+
+    def spy(db, x, s):
+        calls.append(x["id"])
+        return (True, "marker of " + x["id"], TIP)
+
+    monkeypatch.setattr(cli, "_ready_marker", spy)
+
+    cli.cmd_status(None)
+    out = capsys.readouterr().out
+
+    assert sorted(calls) == ["epic-1", "t-member"]
+    assert "(2 need your approval)" in out
+    assert "(epic epic-1): marker of epic-1" in out
+
+
 @pytest.mark.parametrize(
     ("mode", "entry", "text"),
     [
