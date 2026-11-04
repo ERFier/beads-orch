@@ -12,6 +12,8 @@ $REFERENCE
 
 Review the whole diff against the whole ticket on every run and report every finding at once: blocking ones in `findings`, ordered by severity with the most severe first, and non-blocking ones in `notes`. Do not stop at the first problem. A review is never only a check of earlier fixes.
 
+If the ticket has a `## Replanned scope` section, its sub-tickets are the scope the replanner chose: where their goals narrow or refine the ticket's own Expected behaviour, judge against them and do not ask to undo what they decided.
+
 Commit messages, other tickets and their notes describe how the branch got here, not what to check. Judge the current diff against the ticket.
 
 $GATE_RESULT Do not run the full suite again. Run single tests only when you need evidence for a finding; a test you can make fail is a blocking finding. Only blocking problems lead to `changes_requested`; nits go into `notes`. Write findings so a small model can apply them without asking: file:line, problem, why it matters, the fix.

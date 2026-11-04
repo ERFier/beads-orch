@@ -113,6 +113,10 @@ The mini change uses the existing per-repo `integration_branches` and `integrati
 
 Rejected: **a new opt-in key `replan_integration`.** Repos that set `integration_branches = true` chose integration branches for their multi-ticket work. A second switch for the same rule adds a config path to test, and no user asked for it.
 
+### Amendment (beads-orch-un39): the replanned scope reaches the integrating run and its review
+
+The integrating run's prompt and its review got only the replanned ticket's own description, so a refinement the split chose on purpose (a narrowed scope, a guard) read as a gap and the review sent it back. When the ticket's state has `replans`, `agents.ticket_context_parts(..., replanned=True)` adds a `## Replanned scope` section: id, title and `Goal:` line (at most 300 characters) of at most 8 closed direct work or replan sub-tickets, as data. `reviewer.md` tells the reviewer to judge against it and not reopen the sub-tickets' decisions; `replanner.md` tells the replanner to put each narrowing into the carrying sub-ticket's goal. Rejected: the replanner rewriting the parent's description, because orch must not trust agent edits to the ticket text for scope.
+
 ## Invariants
 
 - **No push.** Unchanged. In a repo with `[repos.<db>.review_requests]`, orch pushes the replanned ticket's branch when it waits for approval, as for any ticket (ADR-0090). The integration branch is never pushed. No tag is created or moved.

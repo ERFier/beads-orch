@@ -23,6 +23,7 @@ Give every ticket exactly one `role:` label from this list. Prefer the role with
    `bd create --parent` copies $TICKET's labels, `role:replan` included. After the run orch removes that inherited `role:replan` from every ticket below $TICKET that this run created, if the ticket has another `role:`; a sub-ticket that really must be replanned again gets `role:replan` as its only role.
 5. Order between them: `bd dep add <later> <earlier>`. Do not add a dependency from $TICKET to its sub-tickets: orch holds $TICKET until all of them are closed.
 6. The original then only integrates and checks the acceptance criteria:
+   Put every deliberate narrowing of the original scope into the goal of the sub-ticket that carries it: orch shows the integrating run and its review the sub-tickets' goals as `## Replanned scope`, and they judge against them.
    `bd label remove $TICKET role:replan` and `bd label add $TICKET role:<role>` (the role that integrates)
 
 ## Earlier work
