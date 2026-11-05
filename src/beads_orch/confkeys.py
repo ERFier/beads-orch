@@ -290,6 +290,12 @@ KEYS: tuple[Key, ...] = (
         since="0.1.0",
     ),
     Key(
+        "repos.*.bd_gc.every_h",
+        "policy",
+        help="Hours between scheduled bd gc runs of the repo's Beads store (1-720); unset: never.",
+        since="0.51.0",
+    ),
+    Key(
         "repos.*.review_requests",
         "policy",
         help="Review requests on a git host for units waiting for approval.",

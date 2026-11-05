@@ -1314,6 +1314,36 @@ def _spec_context(ctx: Context) -> list[Result]:
     return [Result("ok", f"openspec/config.yaml on {base} has a context")]
 
 
+BD_STORE_WARN_BYTES = 1 << 30
+
+
+def _human_bytes(size: int) -> str:
+    """Bytes as GiB, MiB or KiB with one decimal (1.5 GiB, 20.0 MiB), else plain bytes."""
+    for unit, name in ((1 << 30, "GiB"), (1 << 20, "MiB"), (1 << 10, "KiB")):
+        if size >= unit:
+            return f"{size / unit:.1f} {name}"
+    return f"{size} B"
+
+
+def _bd_store(ctx: Context) -> list[Result]:
+    """Size of each repo's Beads store and backup; warns over 1 GiB without bd_gc (REQ-570)."""
+    db = _item(ctx)
+    if not (repo_path(db) / ".beads").is_dir():
+        return []
+    store = beads.store_bytes(db)
+    backup = beads.backup_bytes(db)
+    text = f"store {_human_bytes(store)}, backup {_human_bytes(backup)}"
+    if store > BD_STORE_WARN_BYTES and "bd_gc" not in _cfg(ctx).repos[db]:
+        return [
+            Result(
+                "warn",
+                text,
+                f"set repos.{db}.bd_gc.every_h (see docs/guide/how/bd-maintenance.md)",
+            )
+        ]
+    return [Result("ok", text)]
+
+
 def _repo(ctx: Context) -> list[Result]:
     db = _item(ctx)
     path = repo_path(db)
@@ -1909,6 +1939,12 @@ _BUILTINS: tuple[Check, ...] = (
         doc="An OpenSpec repo's config.yaml on the base branch has a context.",
     ),
     Check("beads-db", "repo", _beads_db, doc="Each repo's Beads database lists issues."),
+    Check(
+        "bd-store",
+        "repo",
+        _bd_store,
+        doc="Each repo's Beads store size; warns above 1 GiB without bd_gc.",
+    ),
     Check(
         "gate",
         "repo",
