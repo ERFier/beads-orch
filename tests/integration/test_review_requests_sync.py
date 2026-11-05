@@ -15,7 +15,8 @@ from beads_orch import gitops, hooks, loop, notify
 from beads_orch.beads import label_add
 from beads_orch.config import C
 from beads_orch.reviewreq import Provider, quote_lines
-from beads_orch.state import save_state, tstate
+from beads_orch.state import save_state
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.fakes.review_host import ReviewHost
 from tests.integration.test_req_approval_head import DB, _ticket, env, g  # noqa: F401
 
@@ -58,8 +59,8 @@ def rr(env, tmp_path, monkeypatch):
     def unit(branch="feature/t"):
         tid, tip = _ticket(env, branch=branch)
         label_add(DB, tid, "ready-to-merge")
-        st = tstate(env.s, DB, tid)
-        st["approval"] = entry(tip)
+        repo = ticket_repo(env.s)
+        repo.put(repo.ticket(DB, tid).evolve(approval=entry(tip)))
         save_state(env.s)  # the loop saves before the sync, which then adopts what is on disk
         return tid, tip
 

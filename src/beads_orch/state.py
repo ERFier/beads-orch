@@ -946,22 +946,6 @@ def save_state(s):
         log(f"state: shared record not written to Beads: {one_line(error, 200)}")
 
 
-def tstate(s, db, tid):
-    s["index"][tid] = db
-    return s["tickets"].setdefault(
-        key(db, tid),
-        {
-            "attempts": 0,
-            "review_rounds": 0,
-            "sendbacks": 0,
-            "replans": 0,
-            "history": [],
-            "findings": None,
-            "branch": None,
-        },
-    )
-
-
 # ------------------------------------------------------------------ questions
 
 

@@ -134,7 +134,7 @@ def test_processors_open_the_ticket_when_every_tool_is_paused(monkeypatch, capsy
     assert calls == [("t1", "open")]
     seen = capsys.readouterr()
     assert "t1: no available tool for role r" in seen.out + seen.err
-    for st in s["tickets"].values():  # an entry created by tstate, untouched
+    for st in s["tickets"].values():  # an entry created by the repository, untouched
         assert st["attempts"] == 0 and st["history"] == [] and "session" not in st
 
 

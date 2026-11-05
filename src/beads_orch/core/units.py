@@ -120,7 +120,7 @@ def _freeze(value: object) -> object:
 class _RunRecord:
     """Run fields shared by tickets and their review tickets.
 
-    Optional fields default to None because tstate does not create them. Findings remain
+    Optional fields default to None because a new entry does not create them. Findings remain
     stored text; history and created ids are immutable sequences in the typed view.
     """
 

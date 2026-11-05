@@ -67,7 +67,7 @@ def _empty_state():
     return {"tickets": {}, "index": {}, "reviews": {}, "wps": {}, "notified": []}
 
 
-def test_tstate_default_includes_replans_zero():
+def test_ticket_default_includes_replans_zero():
     """The repository initialises a new ticket entry with replans=0."""
     st = tickets(_empty_state()).ticket("mydb", "mydb-001")
     assert st.replans == 0

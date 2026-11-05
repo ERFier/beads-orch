@@ -925,8 +925,7 @@ def _sync_one_review_request(db, x, s) -> bool:
     The network work is long; a summary job that saves meanwhile keeps its `approval_summary`.
     """
     k = key(db, x["id"])
-    work = dict(s)
-    work["tickets"] = {}
+    work = ticket_repo(s).private_copy()
     own = ticket_repo(s).get(db, x["id"])
     if own is not None:  # the private copy starts at version 1 of its own section
         ticket_repo(work).put(replace(own, version=1))

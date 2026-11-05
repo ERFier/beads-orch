@@ -2534,7 +2534,7 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     if approved and decided is None:
         raise ValueError("an approved merge needs the approved tip (decided).")
     i = issue(db, tid)
-    ticket_repo(s).ticket(db, tid)  # the entry exists, as `tstate` created it
+    ticket_repo(s).ticket(db, tid)  # the entry exists, as the repository created it
     ce = change_epic(db, tid, s)
     if ce is not None:
         target = base_of(db)
@@ -3944,7 +3944,7 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
     its branch cannot be created.
     """
     tid = i["id"]
-    ticket_repo(s).ticket(db, tid)  # the entry exists, as `tstate` created it
+    ticket_repo(s).ticket(db, tid)  # the entry exists, as the repository created it
     if held_change(db, tid, s) is not None:
         return None
     found = change_of(db, tid, s)

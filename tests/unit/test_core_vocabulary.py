@@ -208,7 +208,7 @@ def test_req587_record_mappings_are_frozen(run_record, name):
         section["items"][0]["value"] = 3
 
 
-def test_req587_defaults_equal_tstate(run_record):
+def test_req587_defaults_equal_new_entry(run_record):
     assert {
         "attempts": run_record.attempts,
         "review_rounds": run_record.review_rounds,
