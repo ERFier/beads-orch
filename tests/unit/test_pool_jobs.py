@@ -449,3 +449,16 @@ def test_req508_no_pool_no_parking(parking):
     assert entered.wait(5)
     first.join(5)
     second.join(5)
+
+
+def test_a_merge_job_claims_no_subtree(workers):
+    create, blocked = workers
+    p = create(max_parallel=lambda: 3)
+    epic, other = pool.ticket_key("app", "app-1"), pool.ticket_key("app", "app-2")
+    release_m = threading.Event()
+    m = p.start("merge", [epic], lambda job: release_m.wait(), job_id="m", db="app")
+    assert m is not None
+    _, release = blocked(p, "t", [other], db="app", tid="app-2")
+    assert p.owned == {epic, other}
+    assert p.subtree_owned == {other}
+    release_m.set()

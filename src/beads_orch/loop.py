@@ -2041,6 +2041,10 @@ def run(once=False, max_tickets=None):
                         and jobs.free_slots()
                     ):
                         owned = jobs.owned
+                        # A merge job claims the ticket key of every row in its queue, also of an
+                        # epic whose change merge only waits (for a resolution ticket below it);
+                        # only the exact key is blocked for it, not the descendants.
+                        subtree_owned = jobs.subtree_owned
                         # An ended ticket job is judged at the next read: no re-pick from stale
                         # rows,
                         # and its descendants wait too (labels copied from it may be stale).
@@ -2063,7 +2067,7 @@ def run(once=False, max_tickets=None):
                                     )
                                     and not any(
                                         pool.ticket_key(d, str(r.get("id"))).startswith(k + ".")
-                                        for k in owned
+                                        for k in subtree_owned
                                     )
                                 ]
                                 for d, rs in ready_by_db.items()
