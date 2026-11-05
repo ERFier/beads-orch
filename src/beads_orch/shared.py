@@ -340,6 +340,9 @@ def adopt(s: dict, db: str, row: dict) -> None:
                     if f == "sent_back"
                     else record[f]
                 )
+    from .store.tickets import _thaw
+
+    changes = {f: v for f, v in changes.items() if _thaw(getattr(rec, f)) != v}
     if changes:
         repo.put(rec.evolve(**changes))
 
