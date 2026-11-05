@@ -2199,10 +2199,6 @@ MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children", "proposal"})
 MERGE_WAIT_KINDS = frozenset({"moved", "change", "approval-moved"})
 
 
-def checkouts_of(db: str, target: str) -> list[Path]:
-    return list(vcs(db).checkouts(target))
-
-
 def parse_id_lines(stdout: str, prefix: str) -> dict[str, set[IdNumber]]:
     """Parse grep output into the distinct bounded numbers per ref."""
     found: dict[str, set[IdNumber]] = {}
@@ -2281,17 +2277,6 @@ def ref_dir(db: str) -> Path:
     return git_dir if git_dir.is_dir() else Path(repo_path(db))
 
 
-def _branch_lock(db: str, branch: str) -> threading.Lock:
-    return vcs(db)._branch_lock(branch)
-
-
-def _move_branch(
-    db: str, target: str, new: str, old: str, *, allowed: Callable[[str], bool], msg: str = ""
-) -> tuple[bool, str, str]:
-    out = vcs(db).move_branch(target, new, old, allowed=allowed, message=msg)
-    return out.ok, out.kind, out.why
-
-
 def review_trailers(st: dict) -> tuple[str, ...]:
     """(f"Reviewed-by: {coauthor}",) when st["review_tool"] is a configured tool with a
     non-empty coauthor; () otherwise."""
@@ -2302,18 +2287,6 @@ def review_trailers(st: dict) -> tuple[str, ...]:
     if not isinstance(coauthor, str) or not coauthor:
         return ()
     return (f"Reviewed-by: {coauthor}",)
-
-
-def merge_into(
-    db: str,
-    branch: str,
-    target: str,
-    *,
-    allowed: Callable[[str], bool],
-    trailers: tuple[str, ...] = (),
-) -> tuple[bool, str, str]:
-    out = vcs(db).merge_into(branch, target, allowed=allowed, trailers=trailers)
-    return out.ok, out.kind, out.why
 
 
 def _base_merge_on(rp: str | Path, head: str, accepted: set[str], base: str) -> bool:
@@ -3850,7 +3823,7 @@ def release_worktree(
 
     A linked worktree is needed because the release branch must exist in the repo for
     `merge_into`. HEAD is detached at the branch tip, so the branch is moved only by
-    `_move_branch` (ADR-0019), never by a commit or merge in the worktree.
+    `GitVcs.move_branch` (ADR-0019), never by a commit or merge in the worktree.
     An existing `branch` is reused only when its tip is one of `reuse` (orch's own
     release commit, or `commit` itself when an earlier attempt failed before committing). The
     worktree is removed on every outcome; the branch stays (REQ-153 g).
@@ -4217,7 +4190,7 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
             label_rm(db, rec["epic"], "needs-human")
             log(f"{k}: base conflict resolved")
         return "ok", []
-    with _branch_lock(db, name):
+    with vcs(db)._branch_lock(name):
         old = git("rev-parse", name_ref, cwd=rp).stdout.strip()
     path = _change_worktree(db, name)
     try:
@@ -4247,7 +4220,7 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
         new = git("rev-parse", "HEAD", cwd=path).stdout.strip()
         if rec.get("integration_branch") != name or rec.get("done") or not k.startswith(f"{db}:"):
             raise ValueError(f"Integration branch is not movable: {name}")
-        with _branch_lock(db, name):
+        with vcs(db)._branch_lock(name):
             moved = vcs(db).move_branch(
                 name,
                 new,

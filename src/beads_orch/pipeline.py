@@ -60,7 +60,6 @@ from .gitops import (
     _ID_OK,
     CANDIDATES_LINE_RE,  # noqa: F401 - re-exported
     CANDIDATES_MAX,  # noqa: F401 - re-exported
-    _branch_lock,
     candidate_coverage,
     change_candidates,
     change_expedited,
@@ -2387,7 +2386,7 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
             if bad.startswith("!"):
                 return _fail(bad[1:])
             return _fail(f"release commit changes {bad} outside the changelog")
-        with _branch_lock(db, branch):
+        with vcs(db)._branch_lock(branch):
             res = vcs(db).move_branch(
                 branch,
                 head,
@@ -2478,7 +2477,7 @@ def _merge_base_into_release(
             return _moved(ref, rel["back"], tip)
     elif tip == rel["commit"]:
         # a fast-forward: the release commit is a parent of the release merge
-        with _branch_lock(db, branch):
+        with vcs(db)._branch_lock(branch):
             res = vcs(db).move_branch(
                 branch,
                 main_merge,
@@ -2514,7 +2513,7 @@ def _merge_base_into_release(
             return _fail(f"merge back changes {bad} outside the changelog")
         if tip is None:
             return _fail(f"branch {branch} not found")
-        with _branch_lock(db, branch):
+        with vcs(db)._branch_lock(branch):
             res = vcs(db).move_branch(
                 branch,
                 head,
