@@ -70,9 +70,10 @@ def in_flight_of(v: object, db: str) -> list[dict]:
 
 def limit(db: str) -> int | None:
     """`max_changes` of the repo's pipeline; None when the repo has no pipeline."""
-    if db not in C.pipelines:
+    pipes = getattr(C, "pipelines", {})
+    if db not in pipes:
         return None
-    return C.pipelines[db].get("max_changes", 1)
+    return pipes[db].get("max_changes", 1)
 
 
 def _closed(db: str, tid: object) -> bool:
@@ -195,6 +196,26 @@ def _marked(s: dict, db: str, name: str, epic: str, members: list[str]) -> bool:
     return False
 
 
+def ticket_marked(s: dict, db: str, ids: Iterable[str]) -> bool:
+    """A valid ticket mark of `db` covers one of `ids` (its tree)."""
+    marks = s.get("expedited") if isinstance(s, dict) else None
+    ids = list(ids)
+    return any(
+        valid_mark(m)
+        and m["db"] == db
+        and m["kind"] == "ticket"
+        and any(t == m["id"] or t.startswith(m["id"] + ".") for t in ids)
+        for m in (marks if isinstance(marks, list) else [])
+    )
+
+
+def _record_ids(rec: dict) -> list[str]:
+    epic = _id_or_none(rec.get("epic"))
+    tickets = rec.get("tickets")
+    ids = [t for t in (tickets if isinstance(tickets, dict | list) else []) if isinstance(t, str)]
+    return ([epic] if epic else []) + ids
+
+
 def _bug_priority(s: dict, db: str, key: str, rec: dict, by_id: dict[str, object]) -> int:
     epic = _id_or_none(rec.get("epic")) or ""
     tickets = rec.get("tickets")
@@ -301,6 +322,16 @@ def grant(s: dict, db: str, now: datetime, rows: list[dict] | None = None) -> No
         return
     try:
         n = count(s, db)
+        for key, rec in _records(s, db, read_tickets=False):
+            if (
+                rec["format"] == "bugs"
+                and rec.get("slot") == "waiting"
+                and ticket_marked(s, db, _record_ids(rec))
+            ):
+                rec.pop("slot", None)
+                rec.pop("slot_since", None)
+                n += 1
+                log(f"{key.split(':', 1)[1]}: change slot granted ({n} of {lim})")
         while n < lim:
             queue = sorted(waiting(s, db, rows), key=_rank)
             if not queue or queue[0].kind != "bugs":

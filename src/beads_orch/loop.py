@@ -35,6 +35,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     schedule,
     secrets,
     shared,
+    slots,
     specs,
     util,
 )
@@ -73,6 +74,7 @@ from .config import (
 from .flow import one_line
 from .gitops import (
     change_epic,
+    change_of,
     check_changes,
     decided_tip,
     do_merge,
@@ -353,6 +355,7 @@ def log_slow_questions(questions: list[dict], now: float | None = None) -> None:
 
 _HELD: dict[tuple[str, str], tuple[str, ...]] = {}
 _CHANGE_HELD: dict[tuple[str, str], str] = {}
+_SLOT_WAIT: set[tuple[str, str]] = set()  # plan records already logged as waiting
 _TARGET_RED: dict[tuple[str, str], str] = {}
 _MERGE_BLOCKED: dict[tuple[str, str], tuple[str, ...]] = {}
 
@@ -506,6 +509,24 @@ def dispatchable(
                 continue
             if not quiet:
                 _CHANGE_HELD.pop((db, i["id"]), None)
+            waiting_rec = change_of(db, i["id"], s) if s is not None else None
+            if (
+                s is not None
+                and waiting_rec is not None
+                and waiting_rec[1].get("slot") == "waiting"
+            ):
+                lim = slots.limit(db)
+                why = (
+                    f"waiting for a change slot: {slots.count(s, db)} of {lim}"
+                    if lim is not None
+                    else "waiting for a change slot"
+                )
+                if skipped is not None:
+                    skipped.append((i["id"], "change-slot", why))
+                if not quiet and (db, waiting_rec[0]) not in _SLOT_WAIT:
+                    _SLOT_WAIT.add((db, waiting_rec[0]))
+                    log(f"{i['id']}: {why}")
+                continue
             red = target_red_held(db, i, s) if s is not None else None
             if red is not None:
                 if skipped is not None:
