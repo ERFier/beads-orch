@@ -201,6 +201,7 @@ def test_req301_queue_text_cleans_and_keeps_long_lists(ws, monkeypatch, capsys):
         ("question", "waiting for an answer q20 (human)"),
         ("in-progress", "in progress (job 1-7)"),
         ("not-ready", "not ready in Beads"),
+        ("ancestor-running", "waiting for the running job of: {blocker}"),
     ],
 )
 def test_req301_queue_all_reasons(ws, reason, expect):
@@ -210,6 +211,12 @@ def test_req301_queue_all_reasons(ws, reason, expect):
     if reason == "label":
         extra = ["awaiting-review"]
     t = mk(ws, "impl-simple", *extra)
+    if reason == "ancestor-running":
+        ws.bd(REPO, "update", blocker, "--status", "in_progress")
+        t = ws.bd(REPO, "create", "T", "-t", "task", "-l", "role:impl-simple", "--parent", blocker)[
+            "id"
+        ]
+        state = {"runs": {"1-7": {"kind": "ticket", "tid": blocker, "db": REPO}}}
     if reason == "wip":
         for _ in range(3):
             mk(ws, None, "awaiting-review")
@@ -232,6 +239,19 @@ def test_req301_queue_all_reasons(ws, reason, expect):
     assert f"{t} impl-simple: {expect.format(blocker=blocker)}" in out
     if reason == "wip":
         assert not any(x[:1].isdigit() for x in out.splitlines())
+
+
+def test_req301_queue_ancestor_running_json(ws):
+    parent = mk(ws, None)
+    ws.bd(REPO, "update", parent, "--status", "in_progress")
+    child = ws.bd(REPO, "create", "T", "-t", "task", "-l", "role:impl-simple", "--parent", parent)[
+        "id"
+    ]
+    seed(ws, runs={"1-7": {"kind": "ticket", "tid": parent, "db": REPO}})
+    doc = doc_of(ws, "--all")["repos"][0]
+    assert doc["next"] == []
+    (row,) = doc["waiting"]
+    assert (row["id"], row["reason"], row["detail"]) == (child, "ancestor-running", parent)
 
 
 def test_req301_queue_provider_paused(ws):
