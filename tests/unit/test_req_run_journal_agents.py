@@ -360,7 +360,7 @@ def test_req532_rank_run_passes_no_prompt_info(monkeypatch):
     monkeypatch.setattr(kinds, "result_path", lambda snap: pathlib.Path("/nowhere/r.json"))
     monkeypatch.setattr(kinds, "_rank_prompt", lambda *a, **k: "ranker prompt")
     monkeypatch.setattr(kinds, "run_agent", run_agent)
-    final = SimpleNamespace(spent=[], details=[], doc={"candidates": [{"id": "x-1"}]})
+    final = SimpleNamespace(spent=[], details=[], rest=[], doc={"candidates": [{"id": "x-1"}]})
     monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
     monkeypatch.setattr(kinds.candidates, "build_final_input", lambda *a, **k: final)
     monkeypatch.setattr(
