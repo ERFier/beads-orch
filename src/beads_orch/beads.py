@@ -42,6 +42,43 @@ def _db_lock(db: str) -> threading.Lock:
         return _db_locks.setdefault(db, threading.Lock())
 
 
+# Own-call counters (ADR-0115 Decision 8, REQ-569): per db, only while counting is on. The guard
+# is held only around dict updates, never while the bd lock is taken or wanted.
+_counts_guard = threading.Lock()
+_counts: dict[str, dict] = {}
+_counting = False
+_SUB_RE = re.compile(r"[a-z-]{1,32}")
+
+
+def set_counting(on: bool) -> None:
+    """Switch the own-call counters on or off; off drops the counts."""
+    global _counting
+    with _counts_guard:
+        _counting = bool(on)
+        if not on:
+            _counts.clear()
+
+
+def _count(db: str, argv: Sequence[str] | None = None, **add: float) -> None:
+    with _counts_guard:
+        if not _counting:
+            return
+        c = _counts.setdefault(db, {"calls": {}, "cache_hits": 0, "run_s": 0.0, "wait_s": 0.0})
+        if argv is not None:
+            sub = argv[0] if argv and _SUB_RE.fullmatch(argv[0]) else "other"
+            c["calls"][sub] = c["calls"].get(sub, 0) + 1
+        for k, v in add.items():
+            c[k] += v
+
+
+def take_counts() -> dict[str, dict]:
+    """The dbs with calls or cache hits since the last take, and reset the counts."""
+    with _counts_guard:
+        out = {db: c for db, c in _counts.items() if c["calls"] or c["cache_hits"]}
+        _counts.clear()
+    return out
+
+
 READ_SUBCOMMANDS = frozenset({"show", "list", "ready"})
 # The pass cache (ADR-0115 Decisions 6, 7): stored stdout per db and argv, valid within one pass of
 # the main loop thread. It takes no lock; clearing a db is one atomic `pop`.
@@ -93,19 +130,31 @@ def _run(
     With `store`, a successful read is stored while the lock is still held, so a write of another
     thread cannot clear the db's entries between the read and its store.
     """
-    with _db_lock(db):  # one bd call at a time per database
-        if not argv or argv[0] not in READ_SUBCOMMANDS:
-            _cache.pop(db, None)
-        r = sh(
-            ["bd", *argv],
-            cwd=repo_path(db),
-            check=check,
-            extra_env=bd_env(db),
-            timeout=timeout,
-        )
-        if store and not r.returncode:
-            _cache.setdefault(db, {})[tuple(argv)] = r.stdout
-        return r
+    asked = time.monotonic()
+    started = asked
+    ended = asked
+    try:
+        with _db_lock(db):  # one bd call at a time per database
+            started = time.monotonic()
+            ended = started
+            try:
+                if not argv or argv[0] not in READ_SUBCOMMANDS:
+                    _cache.pop(db, None)
+                r = sh(
+                    ["bd", *argv],
+                    cwd=repo_path(db),
+                    check=check,
+                    extra_env=bd_env(db),
+                    timeout=timeout,
+                )
+                if store and not r.returncode:
+                    _cache.setdefault(db, {})[tuple(argv)] = r.stdout
+                return r
+            finally:
+                ended = time.monotonic()
+    finally:
+        # counted after the bd lock is released: the count guard never nests with it
+        _count(db, argv, wait_s=started - asked, run_s=ended - started)
 
 
 def bd(db, *args, js=False, check=True, fresh=False):
@@ -119,6 +168,8 @@ def bd(db, *args, js=False, check=True, fresh=False):
     )
     key = tuple(argv)
     stdout = _cache.get(db, {}).get(key) if cacheable else None
+    if stdout is not None:
+        _count(db, cache_hits=1)
     if stdout is None:
         r = _run(db, argv, check=check, store=cacheable)
         stdout = r.stdout
