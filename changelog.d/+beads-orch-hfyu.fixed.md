@@ -1,1 +1,0 @@
-Archive tickets, the test-debt ticket and base-conflict resolution tickets now take the priority of their change (the epic's, or the highest among its tickets; 0 while the change is expedited) instead of a fixed priority, and an open archive ticket is raised when the change's priority rises, so a finished change no longer waits behind unrelated work.

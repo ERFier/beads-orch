@@ -110,6 +110,18 @@ def test_do_merge_target_moved_once_merges_after_second_base_check(dm, discards)
     assert calls["close"] == ["Merged into develop"]
 
 
+@pytest.mark.req("REQ-515")
+def test_req515_failed_merge_writes_no_release_trigger(dm, discards, monkeypatch):
+    calls, results = dm
+    monkeypatch.setattr(
+        gitops, "issue", lambda db, tid: {"id": tid, "metadata": {"release_after_merge": "true"}}
+    )
+    results.append((False, "env", "boom"))  # merge_into (ok, kind, why) refuses: nothing moved
+    s = _s()
+    assert gitops.do_merge("db", "t-1", s) == (False, "boom", "env")
+    assert calls["close"] == [] and not s.get("release_triggers")
+
+
 def test_do_merge_journals_every_discarded_gate(dm, discards, capsys):
     calls, results = dm
     results += [(False, "conflict", "target moved"), (False, "conflict", "target moved again")]
