@@ -460,11 +460,12 @@ def test_req229_a_live_merge_job_does_not_starve_the_resolution_ticket(
     _drive_one_member(ws)
     _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
     # the first pass queues the member's merge, the second finds the conflict and files the
-    # resolution ticket (the one slot goes to another ticket)
-    ws.orch("run", "--once", "--max", "1")
-    ws.orch("run", "--once", "--max", "1")
+    # resolution ticket (it runs once here);
+    # reopening it makes it ready again for the final pass
+    for _ in range(2):
+        ws.orch("run", "--once", "--max", "1")
     ((tid, _ticket),) = _resolution(ws).items()
-    ws.bd(REPO, "update", tid, "--status", "open")  # ready, not started
+    ws.bd(REPO, "update", tid, "--status", "open")
     # the develop queue now holds the plain ticket and the epic, whose change merge waits
     ws.orch("approve", plain)
     ws.bd(REPO, "label", "add", _epic(ws), "ready-to-merge")
