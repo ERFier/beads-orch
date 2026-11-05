@@ -224,6 +224,19 @@ def test_wip_held_by_running_new_work(workspace):
     assert lines[1] == "in review or merge 1, new running 1, limit 2: new work held"
 
 
+def test_req576_status_merging_ticket_not_counted(workspace):
+    ws = workspace()
+    ready, opened = _flow_rows()
+    opened = [x for x in opened if not x["id"].startswith("w")]
+    opened += [_row("w0", labels=["awaiting-review"]), _row("m1", labels=["ready-to-merge"])]
+    s = {"runs": {"1-8": {"kind": "merge", "db": REPO, "merging": "m1"}}}
+    lines = _lines(ws, ready, opened, s, limit=2)
+    assert lines[1] == "in review or merge 1, new running 0, limit 2"
+    opened.append(_row("q1", labels=["ready-to-merge"]))
+    lines = _lines(ws, ready, opened, s, limit=2)
+    assert lines[1] == "in review or merge 2, new running 0, limit 2: new work held"
+
+
 def test_only_waiting_leaves_pipeline_counts_at_zero(workspace):
     ws = workspace()
     _, opened = _flow_rows()

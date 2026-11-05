@@ -354,3 +354,19 @@ def test_req549_queue_same_count_as_the_loop(ws, monkeypatch, running_new):
         for _db, c in loop.dispatch_order(frozenset(), {}, s, rows, open_by_db=opened, quiet=True)
     ]
     assert (t in held) == (t not in picked) == running_new
+
+
+@pytest.mark.req("REQ-549")
+def test_req576_queue_merging_ticket_not_counted(ws):
+    mk(ws, None, "awaiting-review")
+    u = mk(ws, None, "ready-to-merge")
+    t = mk(ws)
+    seed(ws, runs={"1-7": {"kind": "merge", "db": REPO, "merging": u}})
+    held = [w for w in doc_of(ws, "--all")["repos"][0]["waiting"] if w["id"] == t]
+    assert not [w for w in held if w["reason"] == "wip"]
+    mk(ws, None, "ready-to-merge")
+    (row,) = [w for w in doc_of(ws, "--all")["repos"][0]["waiting"] if w["id"] == t]
+    assert (row["reason"], row["detail"]) == (
+        "wip",
+        "2 in review or merge, 0 new running, wip_limit 2",
+    )
