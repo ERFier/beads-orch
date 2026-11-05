@@ -89,3 +89,29 @@ def test_req582_drain_at_start_delivers_pending_entry(capsys):
     assert len(calls) == 1
     assert app_events.drain() == 0
     assert len(calls) == 1
+
+
+def test_req584_no_direct_call():
+    import ast
+    from pathlib import Path
+
+    import beads_orch
+
+    root = Path(beads_orch.__file__).parent
+    found = []
+    for path in sorted(root.rglob("*.py")):
+        if path.name == "hooks.py":  # the subscriber `plugin_hooks` lives here
+            continue
+        for node in ast.walk(ast.parse(path.read_text())):
+            if not isinstance(node, ast.Call) or not node.args:
+                continue
+            fn = node.func
+            name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", "")
+            arg = node.args[0]
+            if (
+                name == "emit"
+                and isinstance(arg, ast.Constant)
+                and arg.value in ("merged", "closed_unchanged")
+            ):
+                found.append(f"{path.relative_to(root)}:{node.lineno}")
+    assert found == []

@@ -2695,6 +2695,7 @@ def _after_merge(
     notify: tuple[str, str] | None = None,
     before_close: Callable[[], None] | None = None,
     change_key: str | None = None,
+    change_merge: bool = False,
     what: str = "",
 ) -> bool:
     """The epilogue both merge paths share once `merge_into` moved the target.
@@ -2703,8 +2704,10 @@ def _after_merge(
     release trigger of a flagged ticket (REQ-515: the only place it is written; `change_key` is
     the change of a merge into an integration branch, None for a merge into the base), then
     closes the ticket (a failure is logged, never raised: the branch has moved already), then
-    logs, emits `merged` and, with `notify` = (event, message), notifies.
-    Returns False when the close failed; nothing is emitted or notified then.
+    logs, publishes `UnitMerged`, `UnitClosed` (outcome `merged`) and, when the ticket is the
+    archive ticket of its change, `ChangeArchived` (REQ-585), and, with `notify` = (event,
+    message), notifies. `change_merge` (a change merge) makes the unit the change, not the
+    ticket. Returns False when the close failed; nothing is published or notified then.
     """
     if tstate(s, db, tid).get("decision"):
         decisions.register_merged(s, db, tid, tstate(s, db, tid), dscope, target)
@@ -2723,10 +2726,55 @@ def _after_merge(
         log(f"{tid}: could not close the ticket after the merge: {e}")
         return False
     log(f"{tid}: {what}merged into {db}/{target}")
-    emit("merged", db=db, ticket=issue, branch=branch)
+    _publish_merged(db, tid, issue, branch, target, s, close_reason, change_key, change_merge)
     if notify is not None:
         notify_event(notify[0], notify[1], db=db, subject=key(db, tid))
     return True
+
+
+def _publish_merged(
+    db: str,
+    tid: str,
+    issue: dict,
+    branch: str,
+    target: str,
+    s: dict,
+    close_reason: str,
+    change_key: str | None,
+    change_merge: bool,
+) -> None:
+    """Publish the events of a merge that closed its ticket (REQ-585)."""
+    from .app import events as app_events  # inside: app.events imports hooks and the stores
+    from .core.events import ChangeArchived, UnitClosed, UnitMerged
+    from .core.units import UnitKind, UnitRef
+
+    at = utc_z()
+    cname = PurePosixPath(change_key.split(":", 1)[1]).name if change_key else ""
+    unit = (
+        UnitRef(UnitKind.CHANGE, db, cname)
+        if change_merge and cname
+        else UnitRef(UnitKind.TICKET, db, str(tid))
+    )
+    archived: tuple[ChangeArchived, ...] = ()
+    if (
+        change_key
+        and cname
+        and (s.get("specs", {}).get(change_key) or {}).get("archive_ticket") == tid
+    ):
+        archived = (ChangeArchived(UnitRef(UnitKind.CHANGE, db, cname), 0, at),)
+    try:
+        app_events.publish(
+            UnitMerged(
+                unit, 0, at, source=branch, target=target,
+                commit=_head(ref_dir(db), f"refs/heads/{target}"), row=issue,
+            ),
+            UnitClosed(
+                unit, 0, at, reason=close_reason, outcome="merged", target=target, row=issue
+            ),
+            *archived,
+        )  # fmt: skip
+    except Exception as e:  # noqa: BLE001 - merge and close are done; never stop the loop
+        log(f"{tid}: could not publish the merge events: {e}")
 
 
 def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> str | None:
@@ -2873,6 +2921,7 @@ def _finish_change_merge(
         notify=("change-merged", msg),
         before_close=lambda: _test_budget(db, tid, k, rec, s=s),
         change_key=k,
+        change_merge=True,
         what=f"{what}change {name} ",
     ):
         return False
