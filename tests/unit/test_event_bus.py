@@ -28,6 +28,8 @@ class MemoryOutbox:
         self.pruned: list[str] = []
 
     def add(self, entry: Entry) -> bool:
+        if self.fail == "all":
+            raise RuntimeError("unreadable state")
         if self.fail == "add":
             raise OSError("read only")
         if entry.key in self.entries:
@@ -36,6 +38,8 @@ class MemoryOutbox:
         return True
 
     def pending(self) -> list[Entry]:
+        if self.fail in {"all", "pending"}:
+            raise RuntimeError("unreadable state")
         return [
             entry
             for entry in self.entries.values()
@@ -43,12 +47,14 @@ class MemoryOutbox:
         ]
 
     def highest_version(self, unit: UnitRef) -> int:
+        if self.fail == "all":
+            raise RuntimeError("unreadable state")
         return max(
             (e.event.version for e in self.entries.values() if e.event.unit == unit), default=0
         )
 
     def mark(self, key: str, subscriber: str) -> None:
-        if self.fail == "mark":
+        if self.fail in {"all", "mark"}:
             raise RuntimeError("unreadable state")
         entry = self.entries[key]
         self.entries[key] = replace(entry, delivered=(*entry.delivered, subscriber))
@@ -56,6 +62,10 @@ class MemoryOutbox:
             raise Crash
 
     def prune(self, now: str) -> None:
+        if self.fail == "all":
+            raise RuntimeError("unreadable state")
+        if self.fail == "prune":
+            raise OSError("read only")
         self.pruned.append(now)
 
 
@@ -175,6 +185,52 @@ def test_req583_unwritable_outbox_delivers_once_in_memory(setup_bus, failure, er
         line == f"events: outbox not written ({error}); delivering UnitMerged@{UNIT}#1 in memory"
         for line in logs
     )
+
+
+def test_req583_unreadable_outbox_never_raises(setup_bus):
+    outbox, registry, logs, bus = setup_bus
+    outbox.fail = "all"
+    seen = []
+    registry.register("first", seen.append, ["UnitMerged", "UnitClosed"])
+    registry.register("second", seen.append, ["UnitMerged", "UnitClosed"])
+    events = [replace(merged(), version=1), UnitClosed(UNIT, 1, AT)]
+
+    bus.publish(merged(), UnitClosed(UNIT, 99, AT), merged())
+
+    assert seen == [events[0], events[0], events[1], events[1]]
+    assert outbox.entries == {}
+    assert logs == [
+        f"events: outbox not written (unreadable state); delivering {event.key} in memory"
+        for event in [*events, events[0]]
+    ]
+    assert bus.drain() == 0
+    assert logs[-1] == "events: outbox not read (unreadable state)"
+    outbox.fail = ""
+    assert bus.drain() == 0
+    assert len(seen) == 4
+
+
+@pytest.mark.parametrize(
+    "failure,expected_log,published_count",
+    [
+        ("pending", "events: outbox not read (unreadable state)", 0),
+        ("prune", "events: outbox not pruned (read only)", 1),
+    ],
+)
+def test_req583_drain_store_errors_are_logged(setup_bus, failure, expected_log, published_count):
+    outbox, registry, logs, bus = setup_bus
+    outbox.fail = failure
+    seen = []
+    registry.register("observer", seen.append, ["UnitMerged"])
+
+    bus.publish(merged())
+
+    assert len(seen) == published_count
+    assert bus.drain() == 0
+    assert logs == [expected_log, expected_log]
+    outbox.fail = ""
+    assert bus.drain() == 1 - published_count
+    assert len(seen) == 1
 
 
 def test_req583_subscriber_publishes_without_deadlock(setup_bus):

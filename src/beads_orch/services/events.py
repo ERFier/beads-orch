@@ -64,9 +64,17 @@ class EventBus:
         """Assign one new version per unit, store all entries, then drain (REQ-581)."""
         with self._lock:
             versions: dict[UnitRef, int] = {}
-            for event in events:
-                if event.unit not in versions:
-                    versions[event.unit] = self._outbox.highest_version(event.unit) + 1
+            try:
+                for event in events:
+                    if event.unit not in versions:
+                        versions[event.unit] = self._outbox.highest_version(event.unit) + 1
+            except (OSError, RuntimeError) as error:
+                for event in events:
+                    event = replace(event, version=1)
+                    entry = Entry(event.key, event, tuple(self._registry.for_event(event.NAME)), ())
+                    self._write_failed(entry, error)
+                    self._deliver(entry, in_memory=True)
+                return
             fallback: dict[str, Entry] = {}
             for event in events:
                 event = replace(event, version=versions[event.unit])
@@ -86,9 +94,17 @@ class EventBus:
         """Deliver pending entries in order, marking first, then prune (REQ-582..583)."""
         with self._lock:
             count = 0
-            for entry in self._outbox.pending():
+            try:
+                pending = self._outbox.pending()
+            except (OSError, RuntimeError) as error:
+                self._log(f"events: outbox not read ({error})")
+                return 0
+            for entry in pending:
                 count += self._deliver(entry)
-            self._outbox.prune(self._now())
+            try:
+                self._outbox.prune(self._now())
+            except (OSError, RuntimeError) as error:
+                self._log(f"events: outbox not pruned ({error})")
             if not self._active:
                 try:
                     pending_keys = {entry.key for entry in self._outbox.pending()}
