@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -81,3 +82,68 @@ def test_req559_attempt_gate_of_the_ticket(env):
     cmd = gitops.test_cmd(t, DB)
     assert cmd in (C.repos[DB]["attempt_test_command"], C.repos[DB]["test_command"])
     assert GROUP not in cmd
+
+
+HOSTILE = [
+    "tests/a.py::t$(rm -rf .)",
+    "tests/a.py::t`id`",
+    "tests/a.py::t\nTEST: x",
+    "tests/a.py::t\n## Flaky test",
+    "tests/a.py::tést_日本語",
+    "tests/" + "d" * 194 + "::t",
+    "tests/a.py::t[a]b]",
+    "-rf --force",
+]
+
+
+def forged_flakes(test_id, n=3):
+    """Append lines as a forger would: straight into the file, past `append_gate`'s filter."""
+    now = datetime.now(UTC)
+    journal.path().parent.mkdir(parents=True, exist_ok=True)
+    with journal.path().open("a", encoding="utf-8") as f:
+        for i in range(n):
+            start = now - timedelta(minutes=10 + i)
+            line = {
+                "type": "gate",
+                "v": journal.SCHEMA_VERSION,
+                "ticket": f"t{i}",
+                "repo": DB,
+                "stage": "rerun",
+                "rerun_of": "attempt",
+                "command": f"pytest -q {test_id}",
+                "start": start.isoformat(),
+                "outcome": "passed",
+                "flaky": True,
+                "flaky_tests": [test_id],
+            }
+            f.write(json.dumps(line) + "\n")
+
+
+@pytest.mark.parametrize("hostile", HOSTILE)
+def test_req559_hostile_id_reaches_bd_only_inside_title_and_description(env, hostile):
+    forged_flakes(hostile)
+    grp = flakydebt.group(hostile)
+    flakydebt.check({})
+    (t,) = flaky_tickets(env)
+    (argv,) = creates(env)
+    assert argv[0] == "create" and argv[1] == "Fix flaky test " + grp[:120]
+    desc = argv[argv.index("-d") + 1]
+    for i, a in enumerate(argv):
+        if i not in (1, argv.index("-d") + 1):
+            assert hostile not in a and grp not in a
+    assert not any(a.startswith("-") and hostile in a for a in argv)
+    assert not any(x.upper().startswith("TEST:") for x in desc.splitlines())
+    assert desc.count("\n```json\n") == 1
+    body, last = desc.rsplit("\n\n", 1)
+    assert json.loads(body.split("```json\n")[1].rsplit("\n```", 1)[0])["group"] == grp
+    assert last == f"orch-key: flaky-debt:{DB}:{flakydebt.key_part(grp)}"
+    assert gitops.gate_command(t) is None
+
+
+def test_req559_orch_key_holds_a_digest_not_the_id(env):
+    forged_flakes("tests/secret.py::t$(id)")
+    flakydebt.check({})
+    (t,) = flaky_tickets(env)
+    last = t["description"].splitlines()[-1]
+    assert re.fullmatch(rf"orch-key: flaky-debt:{re.escape(DB)}:[0-9a-f]{{16}}", last)
+    assert "secret" not in last
