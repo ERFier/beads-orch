@@ -2114,6 +2114,7 @@ def run(once=False, max_tickets=None):
             jobs.stop(JOIN_S)
         finally:
             _flush_bd_calls()
+            beads.set_counting(False)  # the next run starts without this run's counts
             try:
                 progress.uninstall()
             finally:
