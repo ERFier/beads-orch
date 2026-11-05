@@ -200,7 +200,13 @@ class StateTickets:
             entry[name] = _thaw(value)
         entry["version"] = record.version
         entry["schema"] = record.schema
-        self._write("tickets")[k] = entry
+        section = self._write("tickets")
+        if isinstance(old, dict):
+            # Keep the entry's identity: a legacy `tstate` holder keeps seeing every write.
+            old.clear()
+            old.update(entry)
+        else:
+            section[k] = entry
         self._write("index")[ref.key] = ref.db
         more: dict[str, Any] = {}
         if isinstance(record, ReviewRecord):

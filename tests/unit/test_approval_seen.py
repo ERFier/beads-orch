@@ -114,3 +114,16 @@ def test_note_seen_runs_no_subprocess(policy_cfg, monkeypatch):
     monkeypatch.setattr(subprocess, "run", boom)
     monkeypatch.setattr(approval, "bd", boom)
     assert approval.note_seen(_state(), "r", "t1", ["security-sensitive"]) is True
+
+
+def test_note_seen_keeps_a_held_tstate_entry(policy_cfg):
+    from beads_orch.store.tickets import tickets
+
+    s = _state()
+    st = tstate(s, "r", "t1")
+    assert approval.note_seen(s, "r", "t1", ["security-sensitive"]) is True
+    st["attempts"] += 1
+    st["history"].append("run")
+    assert st is s["tickets"][config.key("r", "t1")]
+    rec = tickets(s).get("r", "t1")
+    assert rec is not None and rec.attempts == 1 and list(rec.history) == ["run"]

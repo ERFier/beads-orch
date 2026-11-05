@@ -598,11 +598,13 @@ def read_approval(db: str, i: dict, s: dict) -> bool:
         or not isinstance(stored_rec.get("number"), int)
     ):
         return False
-    rec = stored_rec
+    before = json.dumps(stored_rec, sort_keys=True, default=str)
+    rec = dict(stored_rec)
     try:
         return _read_approval(db, i, s, rec, table, approvers)
     finally:
-        _put_rr(s, db, tid, rec)
+        if json.dumps(rec, sort_keys=True, default=str) != before:
+            _put_rr(s, db, tid, rec)
 
 
 def _read_approval(db: str, i: dict, s: dict, rec: dict, table: dict, approvers: set) -> bool:
