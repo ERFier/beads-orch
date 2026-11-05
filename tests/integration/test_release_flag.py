@@ -132,6 +132,30 @@ def test_req515_work_ticket_of_a_change(env):
 
 
 @pytest.mark.req("REQ-515")
+def test_req515_flagged_change_epic_merged_through_its_integration_branch(env, monkeypatch):
+    env.meta.update(FLAG)
+    add_change(env)
+    rec = env.s["specs"][CHANGE_KEY]
+    rec["change_merge"] = "pending"
+    wt = env.repo.parent / "change-wt"
+    g(env.repo, "worktree", "add", "-q", str(wt), "feature/x")
+    commit(wt, "app-9.2.py")
+    g(env.repo, "worktree", "remove", "--force", str(wt))
+    closed = []
+
+    def close(db, tid, why):
+        closed.append((tid, "app:app-9" in env.s["release_triggers"]))
+
+    monkeypatch.setattr(gitops, "bd_close", close)
+    assert gitops.do_merge("app", "app-9", env.s) == (True, "", "")
+    assert closed == [("app-9", True)]  # the trigger exists before the close
+    assert env.s["release_triggers"]["app:app-9"]["after"] is None
+    assert rec["done"] is True
+    e = release_tick(env)
+    assert e["by"] == ["app-9"] and env.calls == ["release"]
+
+
+@pytest.mark.req("REQ-515")
 def test_req515_change_ticket(env, monkeypatch):
     env.meta.update(FLAG)
     monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "metadata": env.meta})

@@ -1,1 +1,0 @@
-Forged or corrupt live-activity data can no longer crash or flood `orch status`: activity rows nested deeper than 5000 levels are skipped, and an activity file with a boolean or non-integer version is ignored.

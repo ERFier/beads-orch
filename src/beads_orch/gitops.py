@@ -2598,15 +2598,11 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
             log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
         return False, why, "moved" if kind == "conflict" else kind
     if _after_merge(
-        db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}"
-    ):
+        db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}",
+        change_key=k if found is not None else None,
+    ):  # fmt: skip
         _finish_replan(db, tid, s, target)
     remove_worktree(db, tid, branch)
-    if flagged(i):
-        if found is None and target == base_of(db):
-            write_release_trigger(s, db, str(tid), None)
-        elif found is not None and target != base_of(db):
-            write_release_trigger(s, db, str(tid), k)
     return True, "", ""
 
 
@@ -2653,7 +2649,7 @@ def finish_merged(db: str, tid: str, s: dict) -> bool:
         dscope = f"change:{PurePosixPath(found[0].split(':', 1)[1]).name}"
     if not _after_merge(
         db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}",
-        what="recovered: ",
+        change_key=found[0] if found is not None else None, what="recovered: ",
     ):  # fmt: skip
         return False
     _finish_replan(db, tid, s, target)
@@ -2685,14 +2681,16 @@ def _after_merge(
     close_reason: str,
     notify: tuple[str, str] | None = None,
     before_close: Callable[[], None] | None = None,
+    change_key: str | None = None,
     what: str = "",
 ) -> bool:
     """The epilogue both merge paths share once `merge_into` moved the target.
 
-    Registers the ticket's decision, drops the merge labels, closes the ticket (a failure is
-    logged, never raised: the branch has moved already), then logs, emits `merged` and, with
-    `notify` = (event, message), notifies. `before_close` runs after the labels are dropped and
-    before the close.
+    Registers the ticket's decision, drops the merge labels, runs `before_close`, writes the
+    release trigger of a flagged ticket (REQ-515: the only place it is written; `change_key` is
+    the change of a merge into an integration branch, None for a merge into the base), then
+    closes the ticket (a failure is logged, never raised: the branch has moved already), then
+    logs, emits `merged` and, with `notify` = (event, message), notifies.
     Returns False when the close failed; nothing is emitted or notified then.
     """
     if tstate(s, db, tid).get("decision"):
@@ -2701,6 +2699,11 @@ def _after_merge(
     label_rm(db, tid, "needs-human")
     if before_close is not None:
         before_close()
+    if flagged(issue):
+        if target == base_of(db):
+            write_release_trigger(s, db, str(tid), None)
+        elif change_key is not None:
+            write_release_trigger(s, db, str(tid), change_key)
     try:
         bd_close(db, tid, close_reason)
     except (OSError, subprocess.SubprocessError) as e:
@@ -2856,6 +2859,7 @@ def _finish_change_merge(
         close_reason=f"Change merged into {base}",
         notify=("change-merged", msg),
         before_close=lambda: _test_budget(db, tid, k, rec, s=s),
+        change_key=k,
         what=f"{what}change {name} ",
     ):
         return False

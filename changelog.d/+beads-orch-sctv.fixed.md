@@ -1,1 +1,0 @@
-The `close-candidates` step no longer closes a candidate that its change covers only in part: a proposal declares `Coverage: <id> full` or `Coverage: <id> partial: <what remains>`, and a partly covered candidate (or one the proposal names in a non-goal or deferral without a declaration) stays open with a note naming the change and the remaining part.
