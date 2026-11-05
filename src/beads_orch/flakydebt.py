@@ -6,6 +6,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from . import journal, util
 from .beads import bd_create, ensure_ticket, key_part
@@ -119,24 +120,23 @@ MAX_PER_CHECK = 3
 _seen: tuple | None = None
 
 
-def _recorded(s: dict, db: str, cutoff: datetime) -> tuple[dict[str, datetime], dict[str, str]]:
-    """Read the state of one repo: filing times in the window and the last ticket per group.
+def _recorded(s: dict, db: str, cutoff: datetime) -> dict[str, datetime]:
+    """Read the state of one repo: the filing times in the window per group.
 
     A malformed entry is logged and counts as absent; entries before the window are dropped
-    from the state but their ticket id is kept for the comparison.
+    from the state.
     """
     state = s.get("flaky_debt")
     if not isinstance(state, dict):
         state = s["flaky_debt"] = {}
     entries = state.get(db)
     if entries is None:
-        return {}, {}
+        return {}
     if not isinstance(entries, dict):
         util.log(f"{db}: flaky debt state ignored for {db} (malformed)")
         state[db] = {}
-        return {}, {}
+        return {}
     times: dict[str, datetime] = {}
-    tickets: dict[str, str] = {}
     for grp in list(entries):
         entry = entries[grp]
         filed = None
@@ -151,12 +151,11 @@ def _recorded(s: dict, db: str, cutoff: datetime) -> tuple[dict[str, datetime], 
             util.log(f"{db}: flaky debt state ignored for {str(grp)[:120]} (malformed)")
             del entries[grp]
             continue
-        tickets[grp] = entry["ticket"]
         if filed < cutoff:
             del entries[grp]
             continue
         times[grp] = filed
-    return times, tickets
+    return times
 
 
 def _check_one(s: dict, db: str, lines: list[dict], now: datetime) -> bool:
@@ -165,7 +164,7 @@ def _check_one(s: dict, db: str, lines: list[dict], now: datetime) -> bool:
     threshold = cfg["flaky_debt_threshold"]
     days = cfg.get("flaky_debt_window_days", 7)
     role = cfg.get("flaky_debt_role", "impl-complex")
-    times, tickets = _recorded(s, db, now - timedelta(days=days))
+    times = _recorded(s, db, now - timedelta(days=days))
     found = counts(lines, db, now, days, times)
     due = sorted(
         ((grp, rows) for grp, rows in found.items() if len(rows) >= threshold),
@@ -177,6 +176,13 @@ def _check_one(s: dict, db: str, lines: list[dict], now: datetime) -> bool:
         if new >= MAX_PER_CHECK:
             return False
         head = title(grp)
+        made: list[str] = []
+
+        def make(*args: Any, _made: list[str] = made, **kwargs: Any) -> str:
+            tid = bd_create(*args, **kwargs)
+            _made.append(tid)
+            return tid
+
         tid = ensure_ticket(
             db,
             f"flaky-debt:{db}:{key_part(grp)}",
@@ -186,14 +192,14 @@ def _check_one(s: dict, db: str, lines: list[dict], now: datetime) -> bool:
             1,
             None,
             "bug",
-            create=bd_create,
+            create=make,
             closed_ok=False,
         )
         entries[grp] = {"ticket": tid, "filed": util.utc_z(now)}
-        if tid == tickets.get(grp):
+        if not made:
             continue
         new += 1
-        util.log(f"{db}: filed {tid} (flaky test {grp}: {len(rows)} flakes in {days} days)")
+        util.log(f"{db}: filed {tid} (flaky test {grp[:120]}: {len(rows)} flakes in {days} days)")
         notify_event("flaky-debt", notify_text(db, tid, head), db=db, subject=key(db, tid))
     return True
 

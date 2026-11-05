@@ -188,6 +188,10 @@ class FakeBd:
         self.fail = False
         self.n = 10
 
+    def make(self, *args, **kwargs):
+        self.n += 1
+        return f"app-{self.n}"
+
     def ensure(self, db, key, ttl, desc, lbls, prio, parent, itype, create=None, closed_ok=True):
         if self.fail:
             raise RuntimeError("bd down")
@@ -195,8 +199,7 @@ class FakeBd:
             {"db": db, "key": key, "title": ttl, "labels": lbls, "prio": prio, "type": itype}
         )
         if key not in self.open:
-            self.n += 1
-            self.open[key] = f"app-{self.n}"
+            self.open[key] = create(db, ttl, desc, lbls, prio, parent, itype)
         return self.open[key]
 
 
@@ -209,6 +212,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(flakydebt.C, "_mtime_ns", 0, raising=False)
     monkeypatch.setattr(flakydebt, "all_dbs", lambda: ["app"])
     monkeypatch.setattr(flakydebt, "ensure_ticket", e.bd.ensure)
+    monkeypatch.setattr(flakydebt, "bd_create", e.bd.make)
     monkeypatch.setattr(flakydebt, "notify_event", lambda *a, **k: e.notes.append((a, k)))
     monkeypatch.setattr(flakydebt.journal, "enabled", lambda: True)
     monkeypatch.setattr(flakydebt.journal, "read", lambda: list(e.lines))
@@ -361,3 +365,23 @@ def test_req562_open_ticket_more_flakes(env):
     rerun(s)
     assert len(env.bd.calls) == 2 and len(env.notes) == 1
     assert s["flaky_debt"]["app"][GROUP]["filed"] == "2026-11-05T12:00:00Z"
+
+
+def test_req558_pruned_or_lost_state_is_not_a_new_ticket(env):
+    flakes(env)
+    s: dict = {}
+    flakydebt.check(s)
+    assert len(env.notes) == 1
+    # the entry falls out of the window while the ticket stays open
+    env.now = NOW + timedelta(days=10)
+    env.lines[:] = [
+        flake(GITLAB, start=(env.now - timedelta(minutes=m)).isoformat()) for m in (3, 2, 1)
+    ]
+    rerun(s)
+    assert len(env.notes) == 1 and s["flaky_debt"]["app"][GROUP]["ticket"] == "app-11"
+    # state lost after a crash: the open ticket is found again, nothing is filed or notified
+    s.clear()
+    rerun(s)
+    assert len(env.notes) == 1 and s["flaky_debt"]["app"][GROUP]["ticket"] == "app-11"
+    assert sum("filed app-11" in x for x in env.logs) == 1
+    assert flakydebt._seen is not None
