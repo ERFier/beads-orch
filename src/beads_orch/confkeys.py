@@ -412,6 +412,26 @@ KEYS: tuple[Key, ...] = (
         since="0.19.0",
     ),
     Key(
+        "repos.*.flaky_debt_threshold",
+        "gate",
+        help="Gate-rerun passes in the window that file flaky-debt work; unset disables.",
+        since="0.51.0",
+    ),
+    Key(
+        "repos.*.flaky_debt_window_days",
+        "gate",
+        default=7,
+        help="Days (1 to 90) of gate-rerun passes the flaky-debt check counts.",
+        since="0.51.0",
+    ),
+    Key(
+        "repos.*.flaky_debt_role",
+        "policy",
+        default="impl-complex",
+        help="Role assigned flaky-debt work.",
+        since="0.51.0",
+    ),
+    Key(
         "repos.*.test_budget_s",
         "gate",
         help="Added-test duration budget in seconds.",
