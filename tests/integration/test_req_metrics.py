@@ -371,3 +371,37 @@ def test_damaged_line_is_skipped_by_metrics(workspace):
     rc, out = _metrics(ws)
     assert rc == 0 and "Traceback" not in out
     assert "Total: 2 runs" in out and "zz" not in out
+
+
+def test_req566_metrics_unchanged(workspace):
+    ws = workspace()
+    base = [_agent(A1, 5, ticket="m.1"), _gate(G1, 1, "attempt", ticket="m.1")]
+    extra = [
+        {"v": 1, "type": "bd-gc", "repo": "app", "ok": True, "duration_s": 1.0},
+        {
+            "v": 1,
+            "type": "bd-calls",
+            "repo": "app",
+            "calls": {"show": 3},
+            "cache_hits": 2,
+            "run_s": 1.0,
+            "wait_s": 0.0,
+        },
+    ]
+    _write(ws, base)
+    plain = _metrics(ws)
+    _write(ws, [base[0], extra[0], base[1], extra[1]])
+    assert _metrics(ws) == plain and plain[0] == 0
+
+
+def test_req569_line_at_stop_of_run_once(workspace, tmp_path, monkeypatch):
+    from tests.integration.test_bd_pass_cache import run_once
+
+    ws = workspace()
+    run_once(ws, tmp_path, monkeypatch)
+    path = ws.sys / ".orchestra" / "runs.jsonl"
+    entries = [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines() if x]
+    lines = [e for e in entries if e.get("type") == "bd-calls"]
+    repos = [e["repo"] for e in lines]
+    assert repos and len(repos) == len(set(repos))  # one line per db with calls
+    assert all(sum(e["calls"].values()) > 0 for e in lines)
