@@ -374,7 +374,7 @@ def run(tickets, monkeypatch):
         "route_questions": lambda *a: False,
         "q_open_for": lambda *a: False,
         "handle_unavailable": lambda *a, **k: False,
-        "note_run": lambda *a: None,
+        "note_run": lambda rec, meta: rec,
         "ticket_worktree": lambda *a: (wt, BRANCH),
         "ticket_base": lambda *a: "feature/x",
         "base_of": lambda db: "develop",

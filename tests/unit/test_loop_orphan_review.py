@@ -136,7 +136,7 @@ def test_a_raising_create_child_keeps_the_pending_review(monkeypatch):
         "work_prompt_parts": lambda *a, **k: [],
         "result_path": lambda p: p,
         "run_agent": lambda *a, **k: (True, ok, {"kind": "ok", "tool": "t"}),
-        "note_run": lambda *a, **k: None,
+        "note_run": lambda rec, meta: rec,
         "route_questions": lambda *a, **k: False,
         "handle_unavailable": lambda *a, **k: False,
         "q_open_for": lambda *a, **k: [],

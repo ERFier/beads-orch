@@ -42,7 +42,7 @@ def test_req293_ranking_run_drops_spent_pins(monkeypatch):
     monkeypatch.setattr(kinds, "all_dbs", lambda: ["sys"])
     monkeypatch.setattr(kinds, "render", lambda *a, **k: "prompt")
     monkeypatch.setattr(kinds, "result_path", lambda snap: Path("/nowhere/result.json"))
-    monkeypatch.setattr(kinds, "note_run", lambda st, meta: None)
+    monkeypatch.setattr(kinds, "note_run", lambda rec, meta: rec)
     monkeypatch.setattr(kinds, "log", seen.logs.append)
     monkeypatch.setattr(kinds, "save_state", lambda s: seen.saved.append(copy.deepcopy(s)))
     monkeypatch.setattr(kinds.candidates, "iso", lambda now: "t")

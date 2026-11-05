@@ -47,7 +47,6 @@ def probe(monkeypatch):
     monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: calls.append(("status", tid, st)))
     for name in ("claimed", "run_agent", "ticket_worktree", "ensure_base", "bd_close", "label_rm"):
         monkeypatch.setattr(kinds, name, _boom)
-    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {"history": [], "branch": None})
     monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
     monkeypatch.setattr(kinds, "work_prompt_parts", lambda *a, **k: [])
     monkeypatch.setattr(kinds, "answer_prompt_parts", lambda *a, **k: [])
@@ -67,7 +66,7 @@ def probe(monkeypatch):
 
 def _run(kind, tools):
     """Run the processor of `kind` with every provider paused; (ticket id, state)."""
-    s = {"paused": _paused("pa", "pb", "pc"), "tickets": {}, "reviews": {"r1": "t1"}}
+    s = {"paused": _paused("pa", "pb", "pc"), "tickets": {}, "reviews": {"db:r1": "t1"}}
     rc = {"kind": kind, "tools": tools}
     tid = "r1" if kind == "review" else "t1"
     proc = getattr(kinds, f"process_{kind}")
@@ -78,7 +77,7 @@ def _run(kind, tools):
 @pytest.mark.parametrize("kind", KINDS)
 def test_req529_all_paused_none_fits_per_kind(kind, probe, capsys):
     s_before = copy.deepcopy(
-        {"paused": _paused("pa", "pb", "pc"), "tickets": {}, "reviews": {"r1": "t1"}}
+        {"paused": _paused("pa", "pb", "pc"), "tickets": {}, "reviews": {"db:r1": "t1"}}
     )
     # list order decides a tie: tb comes first, so it is the tool named
     tid, s = _run(kind, ["tb", "ta"])
@@ -88,7 +87,8 @@ def test_req529_all_paused_none_fits_per_kind(kind, probe, capsys):
     seen = capsys.readouterr()
     assert "no available tool" not in seen.out + seen.err
     assert set(s["paused"]) == set(s_before["paused"])  # no provider paused or unpaused
-    assert s["tickets"] == {}  # no attempt counted, nothing recorded
+    # no attempt counted, nothing recorded: any entry the run created is still the default one
+    assert all(e["attempts"] == 0 and e["history"] == [] for e in s["tickets"].values())
     assert s["reviews"] == s_before["reviews"]
 
 
@@ -108,7 +108,7 @@ def test_req529_review_paused_refusal_resets_checkout(probe):
     tid, s = _run("review", ["ta", "tb"])
     assert tid == "r1"
     assert [c[0] for c in probe if c[0] in ("nh", "status")] == ["nh", "status"]
-    assert s["reviews"] == {"r1": "t1"}  # the review stays linked to its ticket
+    assert s["reviews"] == {"db:r1": "t1"}  # the review stays linked to its ticket
 
 
 def test_req529_no_core_tokens_is_todays_choice(probe):

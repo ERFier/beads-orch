@@ -10,10 +10,17 @@ import pytest
 from beads_orch import approval
 from beads_orch.approval import Unit
 from beads_orch.config import C, key
-from beads_orch.state import tstate
+from beads_orch.store.tickets import tickets
 
 DB = "csaf-toolkit"
 SEC = "security-sensitive"
+
+
+def set_seen(s, tid, value, db=DB):
+    """Store `policy_labels_seen` (any value, also a malformed one) through the repository."""
+    repo = tickets(s)
+    rec = repo.ticket(db, tid)
+    repo.put(rec.evolve(extra={**rec.extra, "policy_labels_seen": value}))
 
 
 def g(repo, *args):
@@ -99,7 +106,7 @@ def test_req131_c_malformed_seen_with_label_in_beads_keeps_the_rule(env, bad):
     ws, repo = env
     tid, unit = ticket_unit(ws, repo, SEC)
     s = state()
-    tstate(s, DB, tid)["policy_labels_seen"] = bad
+    set_seen(s, tid, bad)
     d, _ = approval.evaluate(DB, unit, s)
     assert d.human is True
     assert f"label:{SEC}" in d.rules and f"label:{SEC} (seen)" not in d.rules
@@ -112,7 +119,7 @@ def test_req131_c_malformed_seen_without_label_gives_no_label_rule(env, bad):
     ws, repo = env
     tid, unit = ticket_unit(ws, repo)
     s = state()
-    tstate(s, DB, tid)["policy_labels_seen"] = bad
+    set_seen(s, tid, bad)
     d, _ = approval.evaluate(DB, unit, s)
     assert label_rules(d) == []
     assert approval.note_seen(s, DB, tid, [SEC]) is True
@@ -123,7 +130,7 @@ def test_req131_c_malformed_seen_without_label_gives_no_label_rule(env, bad):
 @pytest.mark.parametrize("bad", MALFORMED, ids=["str", "mixed-list", "dict", "none"])
 def test_req131_c_note_seen_replaces_a_malformed_value_with_a_sorted_list(env, bad):
     s = state()
-    tstate(s, DB, "x-1")["policy_labels_seen"] = bad
+    set_seen(s, "x-1", bad)
     assert approval.note_seen(s, DB, "x-1", [SEC]) is True
     assert seen_of(s, "x-1") == [SEC]
 
@@ -150,7 +157,7 @@ def test_req131_c_unconfigured_name_matches_nothing_and_is_never_written(env):
     ws, repo = env
     tid, unit = ticket_unit(ws, repo, "bogus")
     s = state()
-    tstate(s, DB, tid)["policy_labels_seen"] = ["bogus"]
+    set_seen(s, tid, ["bogus"])
     d, _ = approval.evaluate(DB, unit, s)
     assert label_rules(d) == [] and d.human is False
     assert approval.note_seen(s, DB, tid, ["bogus", "other"]) is False
@@ -168,7 +175,7 @@ def test_req131_c_note_seen_never_removes_a_stored_name(env):
         ws, '\n[repos.csaf-toolkit.approval]\nlabels = ["needs-security", "security-sensitive"]\n'
     )
     s = state()
-    tstate(s, DB, "x-3")["policy_labels_seen"] = ["needs-security", SEC]
+    set_seen(s, "x-3", ["needs-security", SEC])
     assert approval.note_seen(s, DB, "x-3", [SEC]) is False
     assert seen_of(s, "x-3") == ["needs-security", SEC]
     assert approval.note_seen(s, DB, "x-3", []) is False
@@ -180,7 +187,7 @@ def test_req131_c_removing_a_configured_name_stops_its_record_counting(env):
     ws, repo = env
     tid, unit = ticket_unit(ws, repo)
     s = state()
-    tstate(s, DB, tid)["policy_labels_seen"] = [SEC]
+    set_seen(s, tid, [SEC])
     d, _ = approval.evaluate(DB, unit, s)
     assert f"label:{SEC} (seen)" in d.rules
     reload_with(ws, '\n[repos.csaf-toolkit.approval]\nlabels = ["other-name"]\n')
@@ -212,7 +219,7 @@ def test_req131_c_inputs_does_not_write_state(env):
     ws, repo = env
     tid, unit = ticket_unit(ws, repo, SEC)
     s = state()
-    tstate(s, DB, tid)["policy_labels_seen"] = ["needs-x"]
+    set_seen(s, tid, ["needs-x"])
     before = copy.deepcopy(s)
     got = approval.inputs(DB, unit, s)
     assert SEC in got.labels and got.observed == ((tid, (SEC,)),)
@@ -229,7 +236,7 @@ def test_req131_c_sticky_shortcut_records_nothing(env):
     s = state()
     d, _ = approval.evaluate(DB, unit, s)
     assert d.human is True
-    tstate(s, DB, tid)["policy_labels_seen"] = []
+    set_seen(s, tid, [])
     before = copy.deepcopy(s)
     d, new = approval.evaluate(DB, unit, s, sticky=True)
     assert d.human is True and new is False
@@ -254,7 +261,7 @@ def test_req131_c_inputs_error_path_records_nothing(env):
     ws, repo = env
     tid, unit = ticket_unit(ws, repo, SEC)
     s = state()
-    tstate(s, DB, tid)["policy_labels_seen"] = []
+    set_seen(s, tid, [])
     g(repo, "branch", "-D", "feature/t")
     d, _ = approval.evaluate(DB, unit, s)
     assert d.human is True and d.rules == ("inputs-unavailable:branch feature/t not found",)
@@ -271,7 +278,7 @@ def test_req131_c_closed_member_seen_record_counts_for_the_change(env):
     g(repo, "branch", "change/e", "develop")
     unit = Unit(DB, epic, "change", "change/e", (epic, t1, t2))
     s = state()
-    tstate(s, DB, t1)["policy_labels_seen"] = [SEC]
+    set_seen(s, t1, [SEC])
     d, _ = approval.evaluate(DB, unit, s)
     assert d.human is True and f"label:{SEC} (seen)" in d.rules
 
