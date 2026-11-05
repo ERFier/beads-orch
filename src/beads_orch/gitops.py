@@ -4152,6 +4152,23 @@ def _hand_merge_text(base: str, name: str, paths: list[str]) -> str:
     )
 
 
+def _base_moved_since(db: str, ticket: dict, base: str) -> bool:
+    """Whether the base head differs from the head the resolution ticket recorded at creation.
+
+    `_create_resolution` writes both heads into the description. A missing or unreadable head
+    counts as unmoved: the episode then goes to the human instead of getting a second ticket.
+    """
+    m = re.search(
+        rf"^Merging {re.escape(flow.one_line(base, 200))} \(([0-9a-f]{{40,64}})\) into ",
+        str(ticket.get("description") or ""),
+        re.MULTILINE,
+    )
+    if m is None:
+        return False
+    current = git("rev-parse", f"refs/heads/{base}", cwd=repo_path(db), check=False).stdout.strip()
+    return bool(current) and current != m.group(1)
+
+
 def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
     """End of a conflict episode in `check_changes` (ADR-0038 Decision 8).
 
@@ -4193,7 +4210,8 @@ def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
             remove_worktree(db, ct, known.get("branch") or branch_name(i))
         rec.pop("conflict_ticket", None)
     elif closed:
-        if str(i.get("close_reason") or "") == f"Merged into {name}":
+        merged = str(i.get("close_reason") or "") == f"Merged into {name}"
+        if merged and _base_moved_since(db, i, base):
             # orch merged the resolution itself while the base moved on: merge the newer base next
             rec.pop("conflict", None)
             rec.pop("conflict_ticket", None)
@@ -4201,11 +4219,15 @@ def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
             return
         # "" = fallen back to the human: no second ticket for this episode
         rec["conflict_ticket"] = ""
+        if merged:  # a merge that left the base out, with the base unchanged, would loop
+            outcome = f"was merged, but {name} still does not contain {base}"
+        else:
+            outcome = "was closed without a merge"
         needs_human(
             db,
             epic,
             f"{_hand_merge_text(base, name, rec.get('conflict') or [])} "
-            f"Resolution ticket {ct} was closed without a merge.",
+            f"Resolution ticket {ct} {outcome}.",
         )
 
 
@@ -4296,6 +4318,7 @@ def _create_resolution(
             "task",
             create=bd_create,
             closed_ok=False,
+            inherit_labels=False,  # an epic's ready-to-merge would send the branch to the queue
         )
     except Exception as e:  # noqa: BLE001
         log(f"{k}: resolution ticket not created: {type(e).__name__}: {flow.one_line(str(e), 200)}")
