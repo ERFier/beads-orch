@@ -41,7 +41,9 @@ def _read(key: str, raw: object) -> tuple[Entry, int]:
         _names(raw.get("delivered"), "delivered"),
     )
     seq = raw.get("seq")
-    return entry, seq if isinstance(seq, int) and not isinstance(seq, bool) else 0
+    if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+        raise ValueError("seq must be an integer >= 1")
+    return entry, seq
 
 
 def _done(entry: Entry) -> bool:
@@ -133,13 +135,13 @@ class StateOutbox:
             raw = _section(doc).get(key)
             if not isinstance(raw, dict) or not isinstance(raw.get("delivered"), list):
                 return doc
-            if subscriber not in raw["delivered"]:
-                raw["delivered"].append(subscriber)
             try:
                 entry, _ = _read(key, raw)
             except ValueError:
                 return doc
-            if _done(entry):
+            if subscriber not in raw["delivered"]:
+                raw["delivered"].append(subscriber)
+            if all(s in raw["delivered"] for s in entry.subscribers):
                 raw["event"]["row"] = {}
             return doc
 
