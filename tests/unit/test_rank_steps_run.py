@@ -17,7 +17,11 @@ from tests.unit.test_candidates_input import bug, row, world  # noqa: F401 - the
 OK = {"kind": "ok", "tool": "tool"}
 BUG_RES = {"status": "done", "fold": [{"bug": "x-7", "candidate": "x-1", "reason": "same area"}]}
 FINAL_RES = {"status": "done", "batches": [{"name": "a", "candidates": ["x-1"], "size": "S"}]}
-STEPS = {"**bug folder**": "bugs", "**candidate ranker**": "final"}
+STEPS = {
+    "**bug folder**": "bugs",
+    "**candidate shortlister**": "shortlist",
+    "**candidate ranker**": "final",
+}
 
 
 class Run:
@@ -32,6 +36,7 @@ class Run:
         self.logs: list[str] = []
         self.results: dict[str, object] = {
             "bugs": (True, BUG_RES, OK),
+            "shortlist": (True, {"status": "done", "shortlist": []}, OK),
             "final": (True, FINAL_RES, OK),
         }
         mp = monkeypatch
@@ -57,9 +62,10 @@ class Run:
         self.template = 100
 
     def render(self, rc, db, snap=None, **kw):
-        marker = (
-            "**bug folder**" if rc.get("prompt") == "ranker-bugs.md" else "**candidate ranker**"
-        )
+        marker = {
+            "ranker-bugs.md": "**bug folder**",
+            "ranker-shortlist.md": "**candidate shortlister**",
+        }.get(rc.get("prompt"), "**candidate ranker**")
         return marker + "T" * self.template + kw["RANK_INPUT"]
 
     def run_agent(self, db, tool, prompt, cwd, tid, *a, step=None, **k):
@@ -67,7 +73,12 @@ class Run:
         assert STEPS[marker] == step
         self.calls.append(
             SimpleNamespace(
-                step=step, prompt=prompt, details=(self.snap / ".orch-rank").is_dir(), role=a, k=k
+                step=step,
+                prompt=prompt,
+                details=(self.snap / ".orch-rank").is_dir(),
+                files=[f.read_text() for f in sorted((self.snap / ".orch-rank").glob("*.json"))],
+                role=a,
+                k=k,
             )
         )
         (self.snap / ".orch-result.json").write_text("{}")
@@ -246,3 +257,113 @@ def test_req544_undeletable_rank_folder_ends_the_ticket_without_a_next_step(run,
     run.go()
     assert run.steps == ["bugs"]
     assert run.fails == ["rank input unavailable: detail files"]
+
+
+def _input_of(call):
+    return json.loads(call.prompt.split("T" * 100, 1)[1])
+
+
+def test_shortlist_step_gives_the_final_step_full_summaries_of_a_few(run):
+    """86 candidates, 3 pinned, 1 blocked: the final step sees the shortlist, pins first."""
+    n = 86
+    _rows(run, *[row(i, priority=1) for i in range(1, n + 1)])
+    run.w.details = {
+        f"x-{i}": {"title": f"Full title of candidate {i}", "description": "goal " * 20}
+        for i in range(1, n + 1)
+    }
+    run.w.details["x-7"]["dependencies"] = [
+        {"id": "x-900", "dependency_type": "blocks", "status": "open", "title": "b"}
+    ]
+    pins = ["x-80", "x-81", "x-82"]
+    run.results["shortlist"] = (
+        True,
+        {"status": "done", "shortlist": ["x-5", "x-404", "x-7", "x-6", "x-5"]},
+        OK,
+    )
+    run.results["final"] = (
+        True,
+        {"status": "done", "batches": [{"name": "a", "candidates": ["x-5"], "size": "S"}]},
+        OK,
+    )
+    s = run.go({"candidates": {"v": 1, "pins": pins}})
+    assert run.steps == ["shortlist", "final"]
+    short_rows = _input_of(run.calls[0])["candidates"]
+    assert len(short_rows) == n and next(r for r in short_rows if r["id"] == "x-7")["blocked"]
+    final = _input_of(run.calls[1])
+    shown = final["candidates"]
+    assert len(shown) <= candidates.SHORTLIST_MAX
+    assert [c["id"] for c in shown][:5] == pins + ["x-5", "x-6"]
+    assert all(c["title"] == f"Full title of candidate {c['id'][2:]}" for c in shown)
+    omitted = {o["id"] for o in final["omitted"]}
+    assert "x-7" not in omitted and "x-8" in omitted and "x-5" not in omitted
+    assert any("dropped shortlist entry #2 x-404: not an open candidate" in m for m in run.logs)
+    assert any("dropped shortlist entry #3 x-7: blocked" in m for m in run.logs)
+    assert all(len(c.prompt.encode()) <= candidates.RANK_STEP_MAX for c in run.calls)
+    stored = s["candidates"]["batches"]
+    assert [b["name"] for b in stored] == ["a", "shortlist-rest"]
+    assert stored[1]["candidates"] == pins + ["x-6"]
+
+
+def test_shortlist_step_failure_falls_back_to_priority_order(run):
+    _rows(run, *[row(i) for i in range(1, 31)])
+    run.results["shortlist"] = (False, None, {"kind": "agent", "tool": "tool"})
+    run.go()
+    assert run.steps == ["shortlist", "final"]
+    assert len(_input_of(run.calls[1])["candidates"]) == candidates.SHORTLIST_MAX
+    assert any("shortlist step failed: agent" in m for m in run.logs)
+    assert any("priority order used" in m for m in run.logs)
+
+
+def test_shortlist_step_sees_candidates_beyond_the_final_detail_cap(run):
+    """Candidate 101 and later get shortlist rows; a blocked one there never reaches `omitted`."""
+    n = candidates.CANDIDATES_MAX + 5
+    _rows(run, *[row(i, priority=1) for i in range(1, n + 1)])
+    run.w.details = {f"x-{i}": {"title": f"Title {i}"} for i in range(1, n + 1)}
+    late, blocked = f"x-{n}", f"x-{n - 1}"
+    run.w.details[blocked]["dependencies"] = [
+        {"id": "x-900", "dependency_type": "blocks", "status": "open", "title": "b"}
+    ]
+    run.results["shortlist"] = (True, {"status": "done", "shortlist": [late, blocked]}, OK)
+    run.go()
+    assert run.steps == ["shortlist", "final"]
+    short_rows = {r["id"]: r for r in _input_of(run.calls[0])["candidates"]}
+    assert len(short_rows) == n and short_rows[blocked]["blocked"]
+    final = _input_of(run.calls[1])
+    assert [c["id"] for c in final["candidates"]][0] == late
+    assert blocked not in {o["id"] for o in final["omitted"]}
+    assert any(f"dropped shortlist entry #2 {blocked}: blocked" in m for m in run.logs)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_blocked_pinned_and_expedited_pass_only_the_shortlist_step(run, fallback):
+    """A blocked forced id stays in the shortlist input, never in the final input or a batch."""
+    _rows(run, *[row(i, priority=1) for i in range(1, 31)])
+    run.w.details = {f"x-{i}": {"title": f"Full title of candidate {i}"} for i in range(1, 31)}
+    for i in (3, 4):
+        run.w.details[f"x-{i}"]["dependencies"] = [
+            {"id": "x-900", "dependency_type": "blocks", "status": "open", "title": "b"}
+        ]
+    run.results["shortlist"] = (
+        (False, None, {"kind": "agent", "tool": "tool"})
+        if fallback
+        else (True, {"status": "done", "shortlist": ["x-10", "x-3", "x-4"]}, OK)
+    )
+    run.results["final"] = (
+        True,
+        {"status": "done", "batches": [{"name": "a", "candidates": ["x-3", "x-20"], "size": "S"}]},
+        OK,
+    )
+    exp = [{"db": "x", "kind": "ticket", "id": "x-3", "since": "t"}]
+    s = run.go({"expedited": exp, "candidates": {"v": 1, "pins": ["x-20", "x-4"]}})
+    assert run.steps == ["shortlist", "final"]
+    short = {r["id"]: r for r in _input_of(run.calls[0])["candidates"]}
+    assert short["x-3"]["blocked"] and short["x-4"]["blocked"]
+    final = run.calls[1]
+    ids = [c["id"] for c in _input_of(final)["candidates"]]
+    assert ids[0] == "x-20"
+    assert not {"x-3", "x-4"} & set(ids)
+    assert not any('"x-3"' in f or '"x-4"' in f for f in final.files)
+    stored = [x for b in s["candidates"]["batches"] for x in b["candidates"]]
+    assert "x-3" not in stored and "x-4" not in stored
+    assert any("dropped pinned x-3 from the final step: blocked" in m for m in run.logs)
+    assert any("dropped pinned x-4 from the final step: blocked" in m for m in run.logs)

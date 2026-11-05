@@ -334,3 +334,15 @@ def test_bug_fields_of_the_final_result_are_ignored_with_one_line():
     r, _ = combine(bp, fp)
     assert r is not None and [x["name"] for x in r.bug_batches] == ["mine"]
     assert r.triage == [] and "bugs" not in r.batches[0]
+
+
+def test_shortlist_rest_name_is_reserved_and_the_fallback_keeps_unplaced_ids():
+    short = candidates.ShortlistPart(["x-3", "x-1"], where={"x-3": "x", "x-1": "x"})
+    res = {"status": "done", "batches": [batch("shortlist-rest", ("x-3",))]}
+    fp, msgs = validate_final(res, INP, reserved=frozenset({candidates.SHORTLIST_REST}))
+    assert fp is None and any("reserved name" in m for m in msgs)
+    res["batches"].append(batch("doctor", ("x-3",)))
+    fp, _ = validate_final(res, INP, reserved=frozenset({candidates.SHORTLIST_REST}))
+    ranking, _ = combine(None, fp, short)
+    last = ranking.batches[-1]
+    assert last["name"] == candidates.SHORTLIST_REST and last["candidates"] == ["x-1"]
