@@ -1,0 +1,63 @@
+# ADR-0119: Target architecture: units with state machines, domain events, one merge service, ports and adapters
+
+Status: Accepted · Date: 2026-11-05 · Ticket `beads-orch-7eqh` (groundwork, by hand) · Builds on [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency), [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (merges outside the checkout) and [ADR-0080](0080-flow-show.md) (the flow as data)
+
+## Context
+
+The user approved a rework of orch's architecture on 2026-11-05 (~08:20 UTC). Facts behind it:
+
+- **Size.** `src/beads_orch` has 40 modules. On 2026-11-01, `cli.py` had 4158 lines, `gitops.py` 3615, `pipeline.py` 2633 and `kinds.py` 1939. Every change runs the whole suite. The full merge gate went from a 460 s median (10-29) to 738 s (11-01) (`beads-orch-2ao6`).
+- **Repeated sequences.** Each merge kind repeats parts of the same sequence: sync, gate, approve, merge, close. The release trigger was missing on the change-merge path (`beads-orch-lrgb`). Archive tickets got a hard-coded priority that held back change merges (`beads-orch-hfyu`).
+- **Scattered limits.** Work limits are checked in several modules. Bug batches, mini changes and single bugs took no change slot (`beads-orch-rbf5`). Merges that waited for no human still counted against WIP (`beads-orch-axhm`).
+- **Status views.** The views classify Beads rows independently, so a planned change without a branch was missing from `orch status` (`beads-orch-5bu2`).
+- **Untyped state.** The state is untyped dict sections of `state.json`, read and written by key from many modules.
+
+Tests monkeypatch module attributes. A rewrite or a big module move would break them all at once.
+
+## Decision
+
+### Decision 1: Units with state machines
+
+Everything orch drives is a **unit** of a known kind (`core.units.UnitKind`). It has a reference (`UnitRef`) and a versioned record (`UnitRecord`: state, version, data, schema). A unit changes state only by a transition of its kind's state machine. `flowdef` describes these state machines today. A flow engine will run them (candidates F1–F3).
+
+### Decision 2: Domain events with an outbox
+
+Every transition that others react to emits a typed **domain event** (`core.events`). Events are written to a persisted outbox and delivered to subscribers at most once each. The idempotency key is `<name>@<unit>#<version>`. The release trigger, notifications, journal lines and plugin hooks become subscribers, and their inline call sites are removed. As with plugin hooks today, a subscriber can never stop the loop.
+
+### Decision 3: One merge service
+
+`services.merge.MergeService.merge(unit, MergeSpec)` runs the one fixed sequence: sync, gate scope, gate, approval, `merge_into` (compare-and-swap), emit `UnitMerged`, transition, close. A `MergeSpec` per merge kind describes source, target, gate scope, approval policy, conflict handling and after-effects. Every merge kind emits exactly one `UnitMerged`.
+
+### Decision 4: Ports and adapters
+
+Each part of the outside world gets a `typing.Protocol` in `ports/`: the tracker, the VCS, agent runs, gate runs, notifications, review hosts and spec formats. Adapters in `adapters/` implement them. The test fakes implement the same Protocols, and contract tests run against both.
+
+### Decision 5: Typed unit store, one admission manager, one read model
+
+Repositories in `store/` read and write the unit records and the outbox over today's storage (`state.json` and the Beads orch record). One admission manager decides whether a unit may start. One read model per pass feeds every status view.
+
+### Decision 6: Layers with an import check in the gate
+
+The packages `core`, `ports`, `services`, `store`, `adapters` and `app` are layers with fixed import rules. All other modules form the `legacy` layer, which may import anything. `tests/unit/test_import_boundaries.py` checks every import against the layer map in [docs/architecture-target.md](../architecture-target.md) and compares its rules with that table. `core`, `ports` and `services` use the standard library only.
+
+### Decision 7: Migration by strangler, one candidate per change
+
+The move happens in 16 candidates (A1–F3). Each candidate fits one change and keeps feature parity. Each builds the new path beside the old one, switches the callers, and removes the old path in the same change. Existing modules move only together with their callers. A parity matrix of strict xfails (`tests/unit/test_architecture_parity.py`) holds the promises that are not kept yet: "every merge kind emits UnitMerged" and "every unit kind counts in admission".
+
+## Rejected alternatives
+
+- **A rewrite next to the old code.** It would leave two orchs running for weeks, with no parity check while they differ.
+- **Moving modules into packages first.** It breaks every test that monkeypatches a module attribute and gives no behavioural gain.
+- **A third-party framework** (DI container, state-machine or event library). ADR-0004 forbids runtime dependencies, and the standard library (`Protocol`, dataclasses, `StrEnum`) is enough.
+- **An import linter tool (for example import-linter).** It would add a dev dependency for a check that takes about 80 lines of `ast`.
+
+## Consequences and risks
+
+- The groundwork adds only files and moves no module. The gate runs three new unit-test files (`test_import_boundaries.py`, `test_architecture_parity.py`, `test_core_vocabulary.py`).
+- The port stubs are guesses. The candidate that first uses a port completes it and may change its methods. Nothing outside these packages imports them yet.
+- Until F2/F3, two descriptions of the flow exist: `flowdef` and the code. The drift check (ADR-0080) stays in place until then.
+- The migration is long, 16 changes. Between steps the code mixes old and new paths. Rule 1 (each step removes the old path it replaces) limits that mix to one concern at a time.
+
+## Migration
+
+No configuration, result-file or state change. Workspaces need no action.
