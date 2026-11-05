@@ -1,0 +1,101 @@
+"""Port boundaries: no module but beads.py calls `bd` (REQ-594); Vcs checks join as `CHECKS`."""
+
+from __future__ import annotations
+
+import ast
+from collections.abc import Callable
+from pathlib import Path
+
+import pytest
+
+SOURCE = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
+Finding = tuple[int, str]
+
+
+def raw_bd_calls(module: str, source: str) -> list[Finding]:
+    """Return (line, text) for every call of `bd` taken from beads, or of `beads.bd`."""
+    if module == "beads_orch.beads":
+        return []
+    tree = ast.parse(source)
+    names: set[str] = set()  # local names bound to beads.bd
+    mods: set[str] = set()  # local names bound to the beads module
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and node.module in (None, "beads", "beads_orch"):
+            for a in node.names:
+                if node.module == "beads" and a.name == "bd":
+                    names.add(a.asname or a.name)
+                if node.module != "beads" and a.name == "beads":
+                    mods.add(a.asname or a.name)
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").endswith(".beads"):
+            names.update(a.asname or a.name for a in node.names if a.name == "bd")
+        elif isinstance(node, ast.Import):
+            mods.update(a.asname for a in node.names if a.name == "beads_orch.beads" and a.asname)
+    found: list[Finding] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        f = node.func
+        if isinstance(f, ast.Name) and f.id in names:
+            found.append((node.lineno, f"{f.id}(...)"))
+        elif isinstance(f, ast.Attribute) and f.attr == "bd":
+            base = ast.unparse(f.value)
+            if base in mods or base in ("beads", "beads_orch.beads"):
+                found.append((node.lineno, f"{base}.bd(...)"))
+    return found
+
+
+#: Every check maps (module name, source) to findings; the Vcs check is added here later.
+CHECKS: dict[str, Callable[[str, str], list[Finding]]] = {"tracker-bd": raw_bd_calls}
+
+
+def tree_findings(check: Callable[[str, str], list[Finding]], root: Path = SOURCE) -> list[str]:
+    out = []
+    for path in sorted(root.rglob("*.py")):
+        rel = path.relative_to(root.parent).with_suffix("")
+        module = ".".join(rel.parts)
+        out += [
+            f"{module}:{line}: {text}"
+            for line, text in check(module, path.read_text(encoding="utf-8"))
+        ]
+    return out
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from .beads import bd\ndef f():\n    bd(db, 'reopen', tid)\n",
+        "from .beads import bd as raw\ndef f():\n    raw(db, 'reopen', tid)\n",
+        "from . import beads\ndef f():\n    beads.bd(db, 'reopen', tid)\n",
+        "from . import beads as b\ndef f():\n    b.bd(db, 'reopen', tid)\n",
+        "import beads_orch.beads\ndef f():\n    beads_orch.beads.bd(db, 'x')\n",
+    ],
+    ids=["from-import", "alias", "attribute", "aliased-module", "dotted"],
+)
+def test_req594_raw_bd_call_found(source):
+    found = raw_bd_calls("beads_orch.agents", source)
+    assert [line for line, _ in found] == [3]
+    assert raw_bd_calls("beads_orch.beads", source) == []
+
+
+def test_req594_unrelated_bd_names_pass():
+    source = "def bd(x):\n    return x\nbd(1)\nother.bd(2)\n"
+    assert raw_bd_calls("beads_orch.cli", source) == []
+
+
+@pytest.mark.parametrize("name", sorted(CHECKS))
+def test_req594_tree_clean(name):
+    assert tree_findings(CHECKS[name]) == []
+
+
+def test_req594_recover_claim_argv_and_failure(monkeypatch, tmp_path):
+    from beads_orch.adapters.beads import tracker
+
+    calls = []
+
+    def fake_bd(db, *args, **kw):
+        calls.append((args, kw))
+        return None
+
+    monkeypatch.setattr("beads_orch.beads.bd", fake_bd)
+    tracker("db").recover_claim("t-1")
+    assert calls == [(("update", "t-1", "--status", "open", "--assignee", ""), {"check": False})]

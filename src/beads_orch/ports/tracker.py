@@ -77,8 +77,8 @@ class Tracker(Protocol):
         """Add a label without duplicating it."""
         ...
 
-    def remove_label(self, issue_id: str, label: str) -> None:
-        """Remove a label if present."""
+    def remove_label(self, issue_id: str, label: str, *, check: bool = False) -> None:
+        """Remove a label if present; with check, a failing tracker raises instead."""
         ...
 
     def set_metadata(self, issue_id: str, key: str, value: str) -> None:

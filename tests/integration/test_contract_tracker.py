@@ -115,6 +115,12 @@ def test_req593_labels(port: Tracker):
     assert port.get(issue_id)["labels"] == []
 
 
+def test_req594_remove_label_check_raises_on_missing_issue(port: Tracker):
+    port.remove_label("nope-1", "x")
+    with pytest.raises(subprocess.CalledProcessError):
+        port.remove_label("nope-1", "x", check=True)
+
+
 def test_req593_metadata(port: Tracker):
     issue_id = port.create("T", "")
     port.set_metadata(issue_id, "key", "text; $(literal)")
