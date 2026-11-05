@@ -124,14 +124,22 @@ def record_of(entry: dict, review_of: str | None = None) -> str:
     return text
 
 
-def _entry_of(rec: object) -> dict:
-    """The shared fields of a ticket record as the plain entry `record_of` reads."""
+def _entry_of(rec: object, raw: object) -> dict:
+    """The shared fields of a ticket record as the plain entry `record_of` reads.
+
+    Presence follows the stored entry `raw`, so the written text matches the stored one; values
+    come from the record, thawed to plain dicts and lists for JSON.
+    """
+    from .store.tickets import _thaw
+
     entry: dict = {}
     for f in SHARED_FIELDS:
-        value = getattr(rec, f)
-        if value is None and f not in _ALWAYS:
+        if isinstance(raw, dict):
+            if f not in raw:
+                continue
+        elif getattr(rec, f) is None and f not in _ALWAYS:
             continue
-        entry[f] = list(value) if isinstance(value, tuple) else value
+        entry[f] = _thaw(getattr(rec, f))
     return entry
 
 
@@ -155,7 +163,7 @@ def write(changed: Iterable[str], s: dict) -> None:
     for k in keys:
         db, _, tid = k.partition(":")
         rec = repo.get(db, tid) if tid else None
-        entry = _entry_of(rec) if rec is not None else None
+        entry = _entry_of(rec, s["tickets"].get(k)) if rec is not None else None
         if entry is None:
             _retry.discard(k)
             continue

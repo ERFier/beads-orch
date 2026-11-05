@@ -250,3 +250,17 @@ def test_req590_beads_record_unchanged(workspace):
     }
     assert record["history"] == ["a note"]
     assert "version" not in record and "schema" not in record
+
+
+def test_req588_sent_back_record_is_written_and_does_not_stop_later_keys(workspace):
+    ws = workspace()
+    a = _ticket(ws, "a")
+    b = _ticket(ws, "b")
+    _load(ws)
+    s = state.load_state()
+    repo = tickets(s)
+    repo.put(repo.ticket(DB, a).evolve(sent_back={"tree": "t1", "base": "b1"}))
+    repo.put(repo.ticket(DB, b).evolve(attempts=2))
+    shared.write([f"{DB}:{a}", f"{DB}:{b}"], s)
+    assert _record(ws, a)["sent_back"] == {"tree": "t1", "base": "b1"}
+    assert _record(ws, b)["attempts"] == 2
