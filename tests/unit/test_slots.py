@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -39,6 +40,7 @@ def _state(**specs):
 @pytest.fixture
 def pipes(monkeypatch):
     monkeypatch.setattr(C, "pipelines", {"app": {"max_changes": 3}}, raising=False)
+    monkeypatch.setattr(slots, "open_issues", lambda db: [])
 
 
 def test_req571_all_kinds_counted(pipes):
@@ -127,8 +129,118 @@ def test_req571_slots_imports():
             mods.add(f"rel:{n.module}" if n.level else (n.module or "").split(".")[0])
     own = {m for m in mods if m.startswith("rel:")}
     assert own <= {"rel:beads", "rel:config", "rel:flow", "rel:util"}
-    assert mods - own <= {"__future__", "re", "dataclasses", "collections", "typing"}
+    assert mods - own <= {"__future__", "re", "dataclasses", "datetime", "collections", "typing"}
 
 
 def test_req571_priority_is_reexported():
     assert gitops.change_merge_priority is slots.change_merge_priority
+
+
+def _grant_state(plan_prio, plan_since):
+    s = {
+        "pipeline": {
+            "app": {
+                "in_flight": [],
+                "batch": "z",
+                "proposal": {"change": "z"},
+                "slot_wait": {"priority": plan_prio, "since": plan_since},
+            }
+        },
+        "specs": {
+            "app:bug-batch/late": {
+                "format": "bugs",
+                "epic": "app-9",
+                "tickets": {},
+                "slot": "waiting",
+                "slot_since": "2026-10-19T12:00:00Z",
+            }
+        },
+    }
+    return s
+
+
+@pytest.mark.parametrize(
+    ("epic_prio", "plan_prio", "granted"), [(7, 3, True), ("x", 3, True), (7, 1, False)]
+)
+def test_req572_bad_priority_counts_as_2(pipes, monkeypatch, epic_prio, plan_prio, granted):
+    logs = []
+    monkeypatch.setattr(slots, "log", logs.append)
+    s = _grant_state(plan_prio, "2026-10-19T11:00:00Z")
+    now = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
+    slots.grant(s, "app", now, [{"id": "app-9", "priority": epic_prio}])
+    assert ("slot" not in s["specs"]["app:bug-batch/late"]) is granted
+    assert (logs == ["bug-batch/late: change slot granted (1 of 3)"]) is granted
+    assert slots.may_plan(s, "app", plan_prio, "2026-10-19T11:00:00Z", False, key="app:z")
+
+
+def test_req572_may_plan(pipes, monkeypatch):
+    monkeypatch.setattr(slots, "log", lambda m: None)
+    s = _grant_state(2, "2026-10-19T11:00:00Z")
+    rows = [{"id": "app-9", "priority": 1}]
+    args = ("app", 2, "2026-10-19T11:00:00Z")
+    assert not slots.may_plan(s, *args, False, key="app:z", rows=rows)  # a P1 bug batch ranks first
+    assert slots.may_plan(s, *args, True, key="app:z", rows=rows)  # expedited (REQ-575)
+    assert slots.may_plan(s, "app", 1, "2026-10-19T11:00:00Z", False, key="app:z", rows=rows)
+    monkeypatch.setitem(C.pipelines["app"], "max_changes", 0)
+    assert not slots.may_plan(s, "app", 1, "2026-10-19T11:00:00Z", False, key="app:z", rows=rows)
+
+
+def test_req572_earlier_waiting_plan_blocks_later_plan(pipes, monkeypatch):
+    monkeypatch.setattr(slots, "log", lambda m: None)
+    s = _grant_state(1, "2026-10-19T11:00:00Z")
+    s["specs"] = {}
+    assert not slots.may_plan(s, "app", 3, "2026-10-19T11:30:00Z", False, key="app:later")
+    assert slots.may_plan(s, "app", 1, "2026-10-19T11:00:00Z", False, key="app:z")
+
+
+def test_req572_no_limit_plans_unconditionally(pipes, monkeypatch):
+    monkeypatch.setattr(slots, "limit", lambda db: None)
+    s = _grant_state(1, "2026-10-19T11:00:00Z")
+    assert slots.may_plan(s, "app", 4, "2026-10-19T12:00:00Z", False, key="app:later")
+
+
+def test_req572_unreadable_slot_since_sorts_last(pipes):
+    since = "2026-10-19T11:00:00Z"
+    s = _grant_state(1, since)
+    rec = s["specs"]["app:bug-batch/late"]
+    rec["slot_since"] = "!"
+    rows = [{"id": "app-9", "priority": 1}]
+    assert slots.may_plan(s, "app", 1, since, False, key="app:z", rows=rows)
+    slots.grant(s, "app", datetime(2026, 10, 19, 12, tzinfo=UTC), rows)
+    assert rec["slot"] == "waiting"
+    assert rec["slot_since"] == "!"
+
+
+@pytest.mark.parametrize(
+    ("first_since", "second_since"),
+    [
+        ("!", "!"),
+        ("?", "!"),
+        (None, "!"),
+        ("2026-10-19T11:00:00Z", "2026-10-19T11:00:00+00:00"),
+    ],
+)
+def test_req572_equal_rank_falls_back_to_key(first_since, second_since):
+    first = slots.Unit("app:a", "a", "bugs", None, True, first_since, 1)
+    second = slots.Unit("app:b", "b", "bugs", None, True, second_since, 1)
+    assert sorted([second, first], key=slots._rank) == [first, second]
+
+
+def test_req572_plan_unit_named_after_proposed_change():
+    entry = {
+        "batch": "first",
+        "proposal": {"change": "a"},
+        "slot_wait": {"priority": 1, "since": "2026-10-19T11:00:00Z"},
+    }
+    s = {"pipeline": {"sys": entry}}
+    assert [(u.key, u.name) for u in slots.waiting(s, "sys")] == [("sys:a", "a")]
+    assert slots.plan_name(entry) == "a"
+    entry["proposal"]["change"] = "openspec/changes/a"
+    assert slots.plan_name(entry) == "a"
+    for malformed in ({}, {"change": 1}, {"change": "bad name"}):
+        entry["proposal"] = malformed
+        assert slots.plan_name(entry) is None
+        assert slots.waiting(s, "sys") == []
+    entry.pop("proposal")
+    assert slots.plan_name(entry) is None
+    assert slots.waiting(s, "sys") == []
