@@ -2842,6 +2842,9 @@ def _finish_change_merge(
         f"change {safe(name, 100)} merged into {safe(base, 100)}: "
         f"{ticket_text(db, tid, epic_issue.get('title'))}"
     )
+    if flagged(epic_issue):
+        # the epic's release request is written before its close, as specs._finish does (REQ-515)
+        write_release_trigger(s, db, str(tid), None)
     if not _after_merge(
         db,
         tid,
