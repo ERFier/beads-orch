@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline, pool
+from beads_orch.adapters import git as adapters_git
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 WAIT_S = 30  # fails a hang; nothing is timed
@@ -88,6 +89,7 @@ def env(tmp_path, monkeypatch):
     for mod in (gitops, pipeline):
         monkeypatch.setattr(mod, "C", config)
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
@@ -118,14 +120,17 @@ def env(tmp_path, monkeypatch):
         return real_git(*args, **kw)
 
     monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr(adapters_git, "git", spy)
     monkeypatch.setattr(pipeline, "git", spy)
-    real_move = gitops._move_branch
+    real_move = adapters_git.GitVcs.move_branch
 
-    def move(db, target, new, old, *, allowed, msg=""):
-        out.moves.append(target)
-        return real_move(db, target, new, old, allowed=allowed, msg=msg)
+    def move(self, target, new, old, *, allowed, message=""):
+        # The old gitops patch did not see pipeline's imported alias for release moves.
+        if message.startswith("orch: merge "):
+            out.moves.append(target)
+        return real_move(self, target, new, old, allowed=allowed, message=message)
 
-    monkeypatch.setattr(gitops, "_move_branch", move)
+    monkeypatch.setattr(adapters_git.GitVcs, "move_branch", move)
     return out
 
 

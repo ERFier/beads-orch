@@ -20,6 +20,7 @@ from pathlib import Path
 from beads_orch.hooks import on
 
 from beads_orch import gitops, kinds, util
+from beads_orch.adapters import git as agit
 
 OUT = Path(__file__).with_name("seen.jsonl")
 CALLS = Path(__file__).with_name("calls.jsonl")
@@ -40,6 +41,7 @@ def _wrap(orig):
 
 util.sh = _wrap(util.sh)
 gitops.sh = _wrap(gitops.sh)
+agit.sh = _wrap(agit.sh)
 
 if Path(__file__).with_name("blind").exists():
     _real_head = kinds._head

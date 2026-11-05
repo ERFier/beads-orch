@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import approval, gitops, loop
+from beads_orch.adapters import git as adapters_git
 from tests.e2e.test_flow import _state_ticket
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -86,8 +87,10 @@ def env(tmp_path, monkeypatch):
     rec = Recorder(gitops.git)
     log = SimpleNamespace(closes=[], labels_added=[], labels_removed=[], notes=[], status=[])
     monkeypatch.setattr(gitops, "git", rec)
+    monkeypatch.setattr(adapters_git, "git", rec)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "wt_path", lambda db, tid: wt_root / db / tid)
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
