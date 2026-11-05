@@ -1,0 +1,1 @@
+The final candidate ranking keeps every candidate's full title: recently closed tickets, recent changes and the previous ranking are cut first, so the ranker no longer ranks ids with empty titles when many candidates are open.
