@@ -5,10 +5,12 @@ from __future__ import annotations
 import itertools
 import json
 import subprocess
+from datetime import timedelta
 
 import pytest
 
 from beads_orch import journal
+from beads_orch.util import parse_time, utc_z
 from tests.e2e.test_flow_change_integration import _configure
 from tests.e2e.test_pipeline_propose import ROLES, _candidate, _edit, _rank, _state
 
@@ -408,6 +410,11 @@ def test_req572_bug_batch_gets_the_freed_slot_end_to_end(workspace, _python_bd):
     for b in bugs:
         ws.bd(REPO, "update", b, "--parent", epic)
 
+    # The bug batch waits strictly later than z, so only priority can put it first.
+    z_since = parse_time(_entry(ws)["slot_wait"]["since"])
+    bug_since = utc_z(z_since + timedelta(seconds=1))
+    assert parse_time(bug_since) > z_since
+
     def put(s):
         s["specs"][f"{REPO}:bug-batch/gate-output"] = {
             "format": "bugs",
@@ -416,7 +423,7 @@ def test_req572_bug_batch_gets_the_freed_slot_end_to_end(workspace, _python_bd):
             "epic": epic,
             "integration": True,
             "slot": "waiting",
-            "slot_since": "2026-10-19T12:30:00Z",
+            "slot_since": bug_since,
         }
 
     _edit(ws, put)
