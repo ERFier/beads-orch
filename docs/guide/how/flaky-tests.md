@@ -12,7 +12,7 @@ Only after a gate failure that orch classifies as a code failure, and only when 
 ## What you see
 
 - A `gate_flaky` hook event and a notification naming the ticket, the command and the tests that failed first.
-- The flaky pass in the journal, so repeated flakes are countable.
+- The flaky pass in the journal, so repeated flakes are countable. For tests that flake again and again see [Flaky debt](flaky-debt.md).
 - If the rerun fails too, the ticket's reason holds both output tails.
 
 ## What you can decide

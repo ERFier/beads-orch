@@ -10,7 +10,7 @@ import stat
 import statistics
 import unicodedata
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
@@ -27,6 +27,7 @@ _MAX_LINE = 2**20
 _TYPES = ("agent", "gate", "pipeline", "release-pipeline", "gate_discarded", "bd-gc", "bd-calls")
 SCOPES = ("attempt", "integration", "full")
 _NAME = 200
+_TEST_ID = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")  # same as gatebackends._ID_OK
 _PATH = 4096
 _COMMAND = 2000
 _MODEL = 100
@@ -282,6 +283,7 @@ def append_gate(
     phases: list[dict] | None = None,
     hang: dict | None = None,
     idle_max_s: int | None = None,
+    flaky_tests: Sequence[str] = (),
 ) -> bool:
     """Append one gate line (ADR-0022 Decision 2, ADR-0028 Decision 5).
 
@@ -312,6 +314,14 @@ def append_gate(
     }
     if rules is not None:
         line["rules"] = [_cut(n, _NAME) for n in rules]
+    if flaky:
+        ids = [
+            _cut(t, _NAME)
+            for t in flaky_tests
+            if isinstance(t, str) and _TEST_ID.fullmatch(t) and not t.startswith("-")
+        ][:10]
+        if ids:
+            line["flaky_tests"] = ids
     if backend is not None:
         line["backend"] = _cut(backend, _NAME)
     if steps is not None:

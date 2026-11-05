@@ -40,6 +40,7 @@ def test_req342_catalogue():
         "batch-chosen",
         "provider-resumed",
         "gate-flaky",
+        "flaky-debt",
     }
     assert not {"action", "info"} & NOTIFY_EVENTS.keys()
     for name, (group, title) in NOTIFY_EVENTS.items():
