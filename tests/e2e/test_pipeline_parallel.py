@@ -339,6 +339,11 @@ def test_req554_expedited_batch_is_planned_before_the_parked_one(workspace, monk
     assert not [i for i, x in ws.issues(REPO).items() if x["title"].startswith("Plan p")]
     assert not [r for r in _runs(ws) if r["run"] == run_p and r["step"] == "plan"]
     if resumed:  # the resumed run waits at plan and names x as the in-flight change
+        go(lambda: _entry(ws)["message"].startswith("waiting for a change slot"))
+        entry = _entry(ws)
+        assert [x["name"] for x in entry["in_flight"]] == ["x"]
+        assert not [i for i, x in ws.issues(REPO).items() if x["title"].startswith("Plan p")]
+        assert not [r for r in _runs(ws) if r["run"] == run_p and r["step"] == "plan"]
         assert entry["steps"][entry["index"]] == "plan"
         assert entry["message"].startswith("waiting for a change slot") and "x" in entry["message"]
     assert [x["title"] for x in ws.issues(REPO).values()].count("Propose p") == 1
