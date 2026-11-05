@@ -163,6 +163,8 @@ At the floor, a summary may leave out its empty `age_d`, `batch`, `links` and `b
 
 `expedited`, `pinned` and `previous` are never trimmed. They are bounded by the expedite marks, the pins and the stored batches. Bug rows never take room from the final step.
 
+> **Amended by [ADR-0128](0128-rank-final-title-priority.md) (2026-11-05).** The final step's list above is no longer the whole order. Summaries outrank the context: `closed_recently` (oldest first), then `changes` (oldest first), then `previous` in its batch-name form are trimmed until every kept summary keeps its whole `title` at the cap the room allows; only then do the summary cap and the omitted rules of items 3 and 4 apply. `previous` is no longer kept whole: it is trimmed to its batch names, in order, when the room needs it. `expedited` and `pinned` are still never trimmed.
+
 Rejected:
 - **a fixed summary cap without the room computation.** At 100 candidates it would overflow, and at 10 it would waste room the ranker could use;
 - **trimming summaries before `closed_recently`.** Candidates are what the ranker ranks, while closed rows only help it propose `close`.
