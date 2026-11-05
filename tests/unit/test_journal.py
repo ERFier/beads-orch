@@ -241,6 +241,21 @@ def test_req561_drops_bad_ids(jd):
 
 
 @pytest.mark.req("REQ-561")
+@pytest.mark.parametrize("bad", ["tests/a.py::t", {"a": 1}, [1, 2, 3], None, 7])
+def test_req561_malformed_flaky_tests_read_and_summarize(jd, bad):
+    assert _gate(resources=False, flaky=True, flaky_tests=("t.py::a",), stage="rerun") is True
+    (line,) = journal.read()
+    line["flaky_tests"] = bad
+    import json
+
+    journal.path().write_text(json.dumps(line) + "\n", encoding="utf-8")
+    (back,) = journal.read()
+    assert back["flaky_tests"] == bad
+    rows = journal.summarize([back], lambda ln: ln["repo"], gates=True)
+    assert rows[0]["gate_s"] == 1.3
+
+
+@pytest.mark.req("REQ-561")
 def test_req561_test_id_pattern_matches_gatebackends():
     assert journal._TEST_ID.pattern == gatebackends._ID_OK.pattern
 
