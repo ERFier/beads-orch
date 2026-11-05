@@ -38,7 +38,7 @@ def _git(ws, *args):
     ).stdout.strip()
 
 
-def _setup(workspace, *, max_changes=2, wip=None, steps=None):
+def _setup(workspace, *, max_changes=2, wip=None, steps=None, on_change_merged=False):
     """Integration branches, autonomy 3, `max_changes` slots and a release step with a fake towncrier."""
     ws = workspace(extra_roles=ROLES)
     tools = ws.root / "tools"
@@ -57,6 +57,7 @@ def _setup(workspace, *, max_changes=2, wip=None, steps=None):
     toml.write_text(
         text
         + "\n[candidates]\nautonomy = 3\n"
+        + ("on_change_merged = true\n" if on_change_merged else "")
         + f"\n[repos.{REPO}.pipeline]\nsteps = {json.dumps(steps or STEPS)}\n"
         + 'validate_command = "true {change}"\nrelease_branch = "main"\n'
         + f"max_changes = {max_changes}\n",
@@ -499,15 +500,26 @@ def _plan_batch_logged(ws, seen, batch):
 
 
 @pytest.mark.req("REQ-577", "REQ-368")
-def test_req577_skipped_propose_then_free_slot_run(workspace):
-    ws = _setup(workspace)
+def test_req577_skipped_propose_then_free_slot_run(workspace, monkeypatch, tmp_path):
+    ws = _setup(workspace, on_change_merged=True)
     seen: list[str] = []
 
     def logged(text):  # runs that logged `text` (a line may show up more than once per run)
         return len(set(re.findall(rf"run (\S+) {re.escape(text)}", "".join(seen))))
 
     y, z, w = (_candidate(ws, f"for {n}") for n in "yzw")
+    v = _candidate(ws, "for v")
     _rank(ws, ("y", [y]), ("z", [z]), ("w", [w]))
+    # the newer ranking (stored when y merges) puts v ahead of w
+    batches = [
+        {"name": n, "candidates": [c], "size": "S", "blocked_by": [], "reason": "r"}
+        for n, c in (("v", v), ("w", w), ("z", z))
+    ]
+    result = tmp_path / "rank.json"
+    result.write_text(
+        json.dumps({"status": "done", "batches": batches, "housekeeping": []}), encoding="utf-8"
+    )
+    monkeypatch.setenv("FAKE_RANK_RESULT", str(result))
     _request(ws, 1, "start")
     _plan_batch_logged(ws, seen, "y")
     _plan_batch_logged(ws, seen, "z")
@@ -525,6 +537,14 @@ def test_req577_skipped_propose_then_free_slot_run(workspace):
     assert _entry(ws)["skipped_propose"] is True
     assert _proposal(ws, "w")[0] is None
 
+    # The ranking changes while the mini change holds the slot; wait until it is stored.
+    _pump_logged(
+        ws,
+        seen,
+        lambda: [b["name"] for b in _state(ws)["candidates"].get("batches", [])][:1] == ["v"],
+    )
+    assert _proposal(ws, "v")[0] is None and _proposal(ws, "w")[0] is None
+
     # Nothing starts at full slots, however many passes run.
     for _ in range(3):
         seen.append(ws.orch("run", "--once"))
@@ -533,11 +553,12 @@ def test_req577_skipped_propose_then_free_slot_run(workspace):
 
     # The mini change ends: a run for the free slot starts and proposes from the ranking.
     _finish_mini_change(ws, mini)
-    _pump_logged(ws, seen, lambda: _proposal(ws, "w")[0] is not None)
+    _pump_logged(ws, seen, lambda: _proposal(ws, "v")[0] is not None)
     assert logged("started for a free change slot: 1 of 2") == early_before + 1
-    assert [x["title"] for x in ws.issues(REPO).values()].count("Propose w") == 1
-    _plan_batch_logged(ws, seen, "w")
-    assert sorted(x["name"] for x in _entry(ws)["in_flight"]) == ["w", "z"]
+    titles = [x["title"] for x in ws.issues(REPO).values()]
+    assert titles.count("Propose v") == 1 and "Propose w" not in titles
+    _plan_batch_logged(ws, seen, "v")
+    assert sorted(x["name"] for x in _entry(ws)["in_flight"]) == ["v", "z"]
 
 
 @pytest.mark.req("REQ-580")
