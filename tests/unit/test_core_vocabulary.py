@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import dataclasses
+import json
 
 import pytest
 
-from beads_orch.core.events import EVENT_TYPES, Event, UnitClosed, UnitMerged
+from beads_orch.core.events import EVENT_TYPES, Event, UnitClosed, UnitMerged, event_from_record
 from beads_orch.core.units import RECORD_SCHEMA, UnitKind, UnitRecord, UnitRef
 
 
@@ -52,3 +53,101 @@ def test_event_types_are_frozen_events_with_unique_names():
         assert issubclass(cls, Event) and cls.NAME == name
         assert cls.__dataclass_params__.frozen  # type: ignore[attr-defined]
         assert [f.name for f in dataclasses.fields(cls)][:3] == ["unit", "version", "at"]
+
+
+@pytest.mark.parametrize(
+    ("event_type", "has_parent"),
+    [
+        (cls, has_parent)
+        for cls in EVENT_TYPES.values()
+        for has_parent in ([False, True] if cls.NAME == "UnitCreated" else [False])
+    ],
+)
+def test_req581_round_trip_every_event_type(event_type, has_parent):
+    ref = UnitRef(UnitKind.TICKET, "db", "db-1")
+    values = {
+        "parent": UnitRef(UnitKind.CHANGE, "db", "change-1") if has_parent else None,
+        "before": "open",
+        "after": "closed",
+        "source": "feature/example",
+        "target": "develop",
+        "commit": "abc123",
+        "reason": "Completed",
+        "outcome": "merged",
+    }
+    event = event_type(
+        ref,
+        3,
+        "2026-11-05T10:00:00Z",
+        row={"labels": ["ready"], "dependencies": [{"id": "db-2", "type": "blocks"}]},
+    )
+    event = dataclasses.replace(
+        event, **{f.name: values[f.name] for f in dataclasses.fields(event) if f.name in values}
+    )
+    assert event_from_record(json.loads(json.dumps(event.to_record()))) == event
+
+
+def test_req581_event_row_is_read_only_and_copied():
+    row = {"title": "Original"}
+    event = UnitClosed(UnitRef(UnitKind.TICKET, "db", "db-1"), 1, "t", row=row)
+    row["title"] = "Changed"
+    assert event.row == {"title": "Original"}
+    with pytest.raises(TypeError):
+        event.row["title"] = "Changed"  # type: ignore[index]
+
+
+def test_req581_unchanged_close_keeps_outcome_and_target():
+    event = UnitClosed(
+        UnitRef(UnitKind.TICKET, "db", "db-1"), 1, "t", outcome="unchanged", target="main"
+    )
+    restored = event_from_record(json.loads(json.dumps(event.to_record())))
+    assert restored == event
+    assert isinstance(restored, UnitClosed)
+    assert (restored.outcome, restored.target) == ("unchanged", "main")
+
+
+@pytest.mark.parametrize(
+    "record",
+    [
+        None,
+        [],
+        "event",
+        1,
+        True,
+        {"name": "unknown"},
+        {"name": []},
+        *(
+            {"name": "UnitMerged", "unit": "ticket:db:db-1", "version": 1, "at": "t", "row": {}}
+            | overrides
+            for overrides in (
+                {"unit": "x"},
+                {"unit": None},
+                {"version": 0},
+                {"version": "1"},
+                {"version": True},
+                {"at": 1},
+                {"row": []},
+                {"unknown": "value"},
+                {"source": 1},
+                {"target": 1},
+                {"commit": 1},
+                {"name": "UnitCreated", "parent": "nope"},
+                {"name": "UnitCreated", "parent": 1},
+                {"name": "UnitClosed", "reason": 1},
+                {"name": "UnitClosed", "outcome": 1},
+                {"name": "UnitTransitioned", "before": 1},
+                {"name": "UnitTransitioned", "after": 1},
+            )
+        ),
+        *(
+            {key: value for key, value in base.items() if key != missing}
+            for base in [
+                {"name": "UnitMerged", "unit": "ticket:db:db-1", "version": 1, "at": "t", "row": {}}
+            ]
+            for missing in base
+        ),
+    ],
+)
+def test_req581_event_from_record_refuses_malformed_records(record):
+    with pytest.raises(ValueError):
+        event_from_record(record)
