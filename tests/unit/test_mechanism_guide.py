@@ -39,6 +39,9 @@ EXEMPT: dict[str, str] = {
     "host.name": "basic layout key, covered by docs/guide/getting-started.md",
     "repos.*.path": "basic layout key, covered by docs/guide/getting-started.md",
     "repos.*.base_branch": "basic layout key, covered by docs/guide/getting-started.md",
+    "repos.*.flaky_debt_threshold": "flaky-debt key until beads-orch-86u0.9 registers its Feature, ADR-0113",
+    "repos.*.flaky_debt_window_days": "flaky-debt key until beads-orch-86u0.9 registers its Feature, ADR-0113",
+    "repos.*.flaky_debt_role": "flaky-debt key until beads-orch-86u0.9 registers its Feature, ADR-0113",
 }
 
 
