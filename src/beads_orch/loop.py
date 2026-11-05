@@ -1890,173 +1890,175 @@ def run(once=False, max_tickets=None):
 
         try:
             while (max_tickets is None or done < max_tickets) and not stop_requested[0]:
-                C.reload_if_changed()
-                schedule.reload_if_changed()
-                act = schedule.update(datetime.now(UTC))
-                s = load_state()
-                now = datetime.now(UTC)
-                _expire_pauses(s, now)
-                if _run_bd_gc(
-                    s,
-                    now,
-                    {j.db for j in jobs.running() if j.db},
-                    lambda: stop_requested[0],
-                ):
-                    save_state(s)
-                dp = dispatch_pause(s, now)
-                paused = dp is not None and dp["active"]
-                _log_dispatch_hold(dp if paused else None)
-                held = paused or "tickets" in act.hold
-                active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
-                paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
-                sync_work_packages(s)
-                specs.sync_specs(s)
-                check_changes(s)
-                open_by_db: dict[str, list[dict]] = {}
-                _prune_expedited(s, open_by_db)
-                save_state(s)
-                if "merges" not in act.hold and not restarts:
-                    if _sync_review_requests(s):
-                        save_state(s)
-                    queues = _merge_queues(s)
-                    save_state(s)
-                    for db, target, rows in queues:
-                        keys = {pool.target_key(db, target)}
-                        for x in rows:
-                            keys |= merge_keys(db, x["id"], target, s)
-                        keys.update(pool.ticket_key(db, x["id"]) for x in rows)
-                        offer("merge", keys, partial(_run_merge_job, db, target, rows), db=db)
-                _gate_debt(s)
-                save_state(s)
-                if not restarts:
-                    offer(
-                        "summary",
-                        {pool.SUMMARY_KEY},
-                        partial(
-                            _run_summary_job,
-                            lambda: stop_requested[0],
-                            lambda: stop_requested.__setitem__(0, True),
-                            held,
-                        ),
-                    )
-                if not stop_requested[0]:
-                    _rank_triggers(s, now)
-                    pipeline.prune_agent_holds()
-                    for what in pipeline.sweep_agent_holds(s, jobs.owned):
-                        log(f"dispatch: dropped a stale agent block: {what}")
-                    if "pipeline" in act.hold:
-                        pipeline.release_agent_hold()  # a held pipeline never starves agents
-                    else:
-                        offer_pipelines(skipped_ticks)
-                    if restarts:
-                        drain()  # an exec would end the other jobs
-                        release = _exec_restart(
-                            s, restarts.pop(0), release, lambda: stop_requested[0]
-                        )
-                        restarts.clear()
-                collect(0)  # judge jobs that ended since the last pass against fresh rows
-                ready_by_db = read_ready()
-                notify_human_tasks(s, ready_by_db)
-                save_state(s)
-                for pdb, ptid, pbefore in pending:
-                    if (
-                        _unchanged((pdb, ptid, pbefore), ready_by_db, s)
-                        and (pdb, ptid) not in stalled
-                    ):
-                        stalled.add((pdb, ptid))
-                        log(f"{ptid}: run changed nothing, skipped until idle")
-                pending.clear()
-                started = False
-                refused: tuple[str | None, str] | None = None
-                started_new: set[str] = set()
-                while (
-                    (max_tickets is None or done < max_tickets)
-                    and not stop_requested[0]
-                    and not restarts
-                    and jobs.free_slots()
-                ):
-                    owned = jobs.owned
-                    # An ended ticket job is judged at the next read: no re-pick from stale rows,
-                    # and its descendants wait too (labels copied from it may be stale).
-                    unjudged = {m[:2] for m in marks.values()} | {m[:2] for m in pending}
-                    db, i, role, new = pick_ticket(
-                        frozenset(active),
-                        paused_until,
+                with beads.pass_cache():
+                    C.reload_if_changed()
+                    schedule.reload_if_changed()
+                    act = schedule.update(datetime.now(UTC))
+                    s = load_state()
+                    now = datetime.now(UTC)
+                    _expire_pauses(s, now)
+                    if _run_bd_gc(
                         s,
-                        {
-                            d: [
-                                r
-                                for r in rs
-                                if (d, r.get("id")) not in stalled
-                                and (d, r.get("id")) not in unjudged
-                                and pool.ticket_key(d, str(r.get("id"))) not in owned
-                                and not any(
-                                    str(r.get("id")).startswith(t + ".")
-                                    for ud, t in unjudged
-                                    if ud == d
-                                )
-                                and not any(
-                                    pool.ticket_key(d, str(r.get("id"))).startswith(k + ".")
-                                    for k in owned
-                                )
-                            ]
-                            for d, rs in ready_by_db.items()
-                        },
-                        open_by_db=open_by_db,
-                        held=held,
-                        started=frozenset(started_new),
-                    )
-                    if not i:
-                        break
-                    try:
-                        before = _progress_mark(db, i["id"], i, s)
-                    except Exception as e:  # noqa: BLE001 - the guard must never stop the loop
-                        log(f"{i['id']}: progress check failed: {type(e).__name__}")
-                        before = ""
-                    job = offer(
-                        "ticket",
-                        {pool.ticket_key(db, i["id"])},
-                        partial(_run_ticket_fn, db, i, role, new),
-                        db=db,
-                        tid=i["id"],
-                        mark=(db, i["id"], before),
-                    )
-                    if job is None:
-                        refused = (
-                            i["id"],
-                            ticket_refusal({pool.ticket_key(db, i["id"])}) or "start refused",
+                        now,
+                        {j.db for j in jobs.running() if j.db},
+                        lambda: stop_requested[0],
+                    ):
+                        save_state(s)
+                    dp = dispatch_pause(s, now)
+                    paused = dp is not None and dp["active"]
+                    _log_dispatch_hold(dp if paused else None)
+                    held = paused or "tickets" in act.hold
+                    active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
+                    paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
+                    sync_work_packages(s)
+                    specs.sync_specs(s)
+                    check_changes(s)
+                    open_by_db: dict[str, list[dict]] = {}
+                    _prune_expedited(s, open_by_db)
+                    save_state(s)
+                    if "merges" not in act.hold and not restarts:
+                        if _sync_review_requests(s):
+                            save_state(s)
+                        queues = _merge_queues(s)
+                        save_state(s)
+                        for db, target, rows in queues:
+                            keys = {pool.target_key(db, target)}
+                            for x in rows:
+                                keys |= merge_keys(db, x["id"], target, s)
+                            keys.update(pool.ticket_key(db, x["id"]) for x in rows)
+                            offer("merge", keys, partial(_run_merge_job, db, target, rows), db=db)
+                    _gate_debt(s)
+                    save_state(s)
+                    if not restarts:
+                        offer(
+                            "summary",
+                            {pool.SUMMARY_KEY},
+                            partial(
+                                _run_summary_job,
+                                lambda: stop_requested[0],
+                                lambda: stop_requested.__setitem__(0, True),
+                                held,
+                            ),
                         )
-                        break
-                    started = True
-                    if new:
-                        started_new.add(flow.key(db, i["id"]))
-                    done += 1
-                    if schedule.current().max_parallel == 1:
-                        break  # one job per pass, as before
-                if (
-                    refused is None
-                    and not started
-                    and not stop_requested[0]
-                    and not restarts
-                    and not jobs.running()
-                    and not jobs.free_slots()
-                    and any(ready_by_db.values())
-                ):
-                    refused = (None, "no free slot")
-                watch.note(C.data / "dispatch-refusal.json", *(refused or (None, None)))
-                if started and schedule.current().max_parallel == 1 and not jobs.running():
-                    continue
-                if jobs.running():
-                    idle_wait(C.general.get("poll_s", 30))
-                    continue
-                if not started:
-                    collect(0)
-                    if pending or jobs.running():
-                        continue  # a completion found now needs a fresh read first
-                    stalled.clear()  # idle: no job runs and nothing started, so retry them
-                    if once or stop_requested[0]:
-                        break
-                    idle_wait(C.general.get("poll_s", 30))
+                    if not stop_requested[0]:
+                        _rank_triggers(s, now)
+                        pipeline.prune_agent_holds()
+                        for what in pipeline.sweep_agent_holds(s, jobs.owned):
+                            log(f"dispatch: dropped a stale agent block: {what}")
+                        if "pipeline" in act.hold:
+                            pipeline.release_agent_hold()  # a held pipeline never starves agents
+                        else:
+                            offer_pipelines(skipped_ticks)
+                        if restarts:
+                            drain()  # an exec would end the other jobs
+                            release = _exec_restart(
+                                s, restarts.pop(0), release, lambda: stop_requested[0]
+                            )
+                            restarts.clear()
+                    collect(0)  # judge jobs that ended since the last pass against fresh rows
+                    ready_by_db = read_ready()
+                    notify_human_tasks(s, ready_by_db)
+                    save_state(s)
+                    for pdb, ptid, pbefore in pending:
+                        if (
+                            _unchanged((pdb, ptid, pbefore), ready_by_db, s)
+                            and (pdb, ptid) not in stalled
+                        ):
+                            stalled.add((pdb, ptid))
+                            log(f"{ptid}: run changed nothing, skipped until idle")
+                    pending.clear()
+                    started = False
+                    refused: tuple[str | None, str] | None = None
+                    started_new: set[str] = set()
+                    while (
+                        (max_tickets is None or done < max_tickets)
+                        and not stop_requested[0]
+                        and not restarts
+                        and jobs.free_slots()
+                    ):
+                        owned = jobs.owned
+                        # An ended ticket job is judged at the next read: no re-pick from stale
+                        # rows,
+                        # and its descendants wait too (labels copied from it may be stale).
+                        unjudged = {m[:2] for m in marks.values()} | {m[:2] for m in pending}
+                        db, i, role, new = pick_ticket(
+                            frozenset(active),
+                            paused_until,
+                            s,
+                            {
+                                d: [
+                                    r
+                                    for r in rs
+                                    if (d, r.get("id")) not in stalled
+                                    and (d, r.get("id")) not in unjudged
+                                    and pool.ticket_key(d, str(r.get("id"))) not in owned
+                                    and not any(
+                                        str(r.get("id")).startswith(t + ".")
+                                        for ud, t in unjudged
+                                        if ud == d
+                                    )
+                                    and not any(
+                                        pool.ticket_key(d, str(r.get("id"))).startswith(k + ".")
+                                        for k in owned
+                                    )
+                                ]
+                                for d, rs in ready_by_db.items()
+                            },
+                            open_by_db=open_by_db,
+                            held=held,
+                            started=frozenset(started_new),
+                        )
+                        if not i:
+                            break
+                        try:
+                            before = _progress_mark(db, i["id"], i, s)
+                        except Exception as e:  # noqa: BLE001 - the guard must never stop the loop
+                            log(f"{i['id']}: progress check failed: {type(e).__name__}")
+                            before = ""
+                        job = offer(
+                            "ticket",
+                            {pool.ticket_key(db, i["id"])},
+                            partial(_run_ticket_fn, db, i, role, new),
+                            db=db,
+                            tid=i["id"],
+                            mark=(db, i["id"], before),
+                        )
+                        if job is None:
+                            refused = (
+                                i["id"],
+                                ticket_refusal({pool.ticket_key(db, i["id"])}) or "start refused",
+                            )
+                            break
+                        started = True
+                        if new:
+                            started_new.add(flow.key(db, i["id"]))
+                        done += 1
+                        if schedule.current().max_parallel == 1:
+                            break  # one job per pass, as before
+                    if (
+                        refused is None
+                        and not started
+                        and not stop_requested[0]
+                        and not restarts
+                        and not jobs.running()
+                        and not jobs.free_slots()
+                        and any(ready_by_db.values())
+                    ):
+                        refused = (None, "no free slot")
+                    watch.note(C.data / "dispatch-refusal.json", *(refused or (None, None)))
+                    if started and schedule.current().max_parallel == 1 and not jobs.running():
+                        continue
+                    if jobs.running():
+                        idle_wait(C.general.get("poll_s", 30))
+                        continue
+                    if not started:
+                        collect(0)
+                        if pending or jobs.running():
+                            continue  # a completion found now needs a fresh read first
+                        stalled.clear()  # idle: no job runs and nothing started, so retry them
+                        if once or stop_requested[0]:
+                            break
+                        idle_wait(C.general.get("poll_s", 30))
             drain()
             if jobs.failed:
                 failed_exit = True
