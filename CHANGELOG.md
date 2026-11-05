@@ -6,6 +6,19 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.52.0] - 2026-11-05
+
+### Added
+
+- `[repos.<db>.bd_gc] every_h` lets orch run `bd gc --skip-decay` on a schedule; `orch doctor` reports the Beads store size (`bd-store`); the journal records each collection (`bd-gc`) and orch's own `bd` calls per hour (`bd-calls`).
+
+### Changed
+
+- The ticket being merged no longer counts toward `wip_limit`. The hold line, `orch status` and `orch queue --all` now say `in review` and `queued for merge` instead of `in review or merge`.
+- Within one loop pass, orch reuses the output of a `bd show`, `bd list` or `bd ready` it already ran, until it writes to that database.
+- `max_changes` now counts every unit with its own merge, bug batches and mini changes included. A free change slot goes to the most urgent waiting unit by priority; mini changes and expedited units go over the limit instead of waiting.
+
+
 ## [0.51.1] - 2026-11-05
 
 ### Fixed
