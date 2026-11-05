@@ -334,6 +334,7 @@ def run_local(
                 expect,
                 gitops._gate_started.value[1],
                 util.current_group_cpu,
+                rerun=stage == "rerun",
             )
 
             def watch() -> None:

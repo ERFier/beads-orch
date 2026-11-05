@@ -156,3 +156,15 @@ def test_req540_older_lines(monkeypatch, tmp_path, capsys):
     cli.cmd_logs(Namespace(ticket="app-7", repo=None, last=False, run=None))
     assert "timeout" in capsys.readouterr().out
     assert journal.path().exists()
+
+
+@pytest.mark.req("REQ-539")
+def test_req539_rerun_past_its_bound_is_hung_even_when_busy():
+    """A rerun with a usual 5 s that keeps using a little CPU is stopped at its bound."""
+    world = World(lambda t: {1: t * 0.08})  # 8 % CPU: never quiet
+    watch = gatephases.HangWatch(600, 2.0, 5.0, 0.0, world.scan, world.clock, rerun=True)
+    hung = drive(world, watch, 1000)
+    assert hung is not None and hung.after_s == gatephases.RERUN_BOUND_FLOOR_S + 1
+    first = gatephases.HangWatch(600, 2.0, 5.0, 0.0, world.scan, world.clock)
+    world.t = 0
+    assert drive(world, first, 1000) is None  # the first run keeps the CPU rule only
