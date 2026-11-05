@@ -50,6 +50,11 @@ def add_change(ws, repo="csaf-toolkit"):
     (c / "design.md").write_text("# Design\nReuse the CSV writer's structure.\n")
     (c / "tasks.md").write_text(TASKS)
     (c / "specs/export/spec.md").write_text(DELTA)
+    how = d / "docs/guide/how/json-export.md"
+    how.parent.mkdir(parents=True)
+    how.write_text(
+        "# JSON export\n\nSee [the delta spec](../../../" + CHANGE + "/specs/export/spec.md).\n"
+    )
     git(ws, repo, "add", ".")
     git(ws, repo, "commit", "-qm", "Propose JSON export")
 
@@ -83,6 +88,8 @@ def test_change_is_planned_built_and_archived(workspace):
     assert "-add-json-export/proposal.md" in tree  # moved to openspec/changes/archive/
     living = git(ws, "csaf-toolkit", "show", "develop:openspec/specs/export/spec.md")
     assert "Requirement: CSV export" in living and "Requirement: JSON export" in living
+    how = git(ws, "csaf-toolkit", "show", "develop:docs/guide/how/json-export.md")
+    assert "(../../../openspec/specs/export/spec.md)" in how and "openspec/changes/" not in how
     subjects = git(ws, "csaf-toolkit", "log", "--no-merges", "--format=%s", "develop")
     assert "Archive OpenSpec change add-json-export" in subjects
 
