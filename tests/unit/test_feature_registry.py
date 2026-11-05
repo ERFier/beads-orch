@@ -218,3 +218,23 @@ def test_features_of_key(path, expected):
         feature("c", keys=("zzz",), tunes=("tune.me",)),
     ]
     assert [f.name for f in hooks.features_of_key(path, feats)] == expected
+
+
+def test_store_collection_not_configured(monkeypatch):
+    names = [*hooks.BUILTIN_FEATURE_MODULES, "beads_orch.cli"]
+    import beads_orch
+
+    saved = {n: sys.modules.pop(n) for n in names if n in sys.modules}
+    registries = _snapshot_registries()
+    try:
+        [feature] = [f for f in hooks.builtin_features() if f.name == "bd-maintenance"]
+    finally:
+        for n in names:
+            sys.modules.pop(n, None)
+        sys.modules.update(saved)
+        for n, mod in saved.items():
+            setattr(beads_orch, n.rpartition(".")[2], mod)
+        _restore_registries(registries)
+    assert feature.default_on is False
+    assert feature.docs.startswith("docs/guide/how/bd-maintenance.md")
+    assert feature.keys == ("repos.*.bd_gc.every_h",)
