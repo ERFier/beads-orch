@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import specs as specs_mod  # noqa: E402
-from beads_orch.state import tstate  # noqa: E402
+from beads_orch.store.tickets import tickets  # noqa: E402
 from tests.conftest import (
     PROC_DEADLINE,
     _die_with_parent,
@@ -68,26 +68,32 @@ def _empty_state():
 
 
 def test_tstate_default_includes_replans_zero():
-    """tstate initialises a new ticket entry with replans=0."""
-    st = tstate(_empty_state(), "mydb", "mydb-001")
-    assert st["replans"] == 0
+    """The repository initialises a new ticket entry with replans=0."""
+    st = tickets(_empty_state()).ticket("mydb", "mydb-001")
+    assert st.replans == 0
 
 
 def test_replans_counter_increments_to_two_after_two_replans():
     """After two simulated completed replans the counter equals 2; update() does not reset it."""
     s = _empty_state()
-    st = tstate(s, "mydb", "mydb-001")
-    st.update(attempts=3, review_rounds=1, findings="some", branch="feat/x")
+    repo = tickets(s)
+    st = repo.put(
+        repo.ticket("mydb", "mydb-001").evolve(
+            attempts=3, review_rounds=1, findings="some", branch="feat/x"
+        )
+    )
 
     # simulate first replan completion (the code added in kinds.py)
-    st["replans"] = st.get("replans", 0) + 1
-    st.update(attempts=0, review_rounds=0, findings=None, branch=None)
+    st = repo.put(
+        st.evolve(replans=st.replans + 1, attempts=0, review_rounds=0, findings=None, branch=None)
+    )
 
     # simulate second replan completion
-    st["replans"] = st.get("replans", 0) + 1
-    st.update(attempts=0, review_rounds=0, findings=None, branch=None)
+    st = repo.put(
+        st.evolve(replans=st.replans + 1, attempts=0, review_rounds=0, findings=None, branch=None)
+    )
 
-    assert st["replans"] == 2
+    assert st.replans == 2
 
 
 def test_replans_counter_treats_missing_key_as_zero():

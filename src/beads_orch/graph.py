@@ -14,6 +14,7 @@ from .config import C, all_dbs, key, root_of
 from .flow import Candidate, one_line
 from .gitops import _ID_OK
 from .hooks import Feature, register_feature
+from .store.tickets import tickets as ticket_repo
 
 _BD_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
 HOLD_ORDER = ("needs-human", "awaiting-review", "ready-to-merge", "awaiting-repo")
@@ -112,11 +113,9 @@ def kind_of(
         and any(label.startswith("change:") and len(label) > 7 for label in _labels(row))
     ):
         return "change"
-    reviews = state.get("reviews")
     if (
         _role_kind(row, role_kinds) == "review"
-        or isinstance(reviews, dict)
-        and instance_id(db, tid) in reviews
+        or ticket_repo(state).review(db, tid) is not None
         or shared.review_of(row) is not None
     ):
         return "review"
@@ -424,8 +423,7 @@ def _all_relations(
         if frm in known and to in known:
             found.add((frm, rel, to))
 
-    reviews = state.get("reviews")
-    reviews = reviews if isinstance(reviews, dict) else {}
+    repo = ticket_repo(state)
     for db, rows in rows_by_db.items():
         for r in _rows(rows):
             tid = _id(r) or ""
@@ -447,15 +445,16 @@ def _all_relations(
                 rel = one_line(dtype, 40)
                 if rel:
                     add(me, rel, instance_id(db, target))
-            if me not in reviews:
+            if repo.review(db, tid) is None:
                 reviewed = shared.review_of(r)
                 if _id_ok(reviewed):
                     add(me, "reviews", instance_id(db, reviewed))
-    for rkey, reviewed in reviews.items():
-        if isinstance(rkey, str) and _id_ok(reviewed):
-            rdb = next((d for d in rows_by_db if rkey.startswith(d + ":")), None)
-            if rdb is not None:
-                add(rkey, "reviews", instance_id(rdb, reviewed))
+    for db, rows in rows_by_db.items():  # both ends must be rows, so walk the reviewed ones
+        for r in _rows(rows):
+            tid = _id(r) or ""
+            if _id_ok(tid):
+                for rid in repo.reviews_of(db, tid):
+                    add(instance_id(db, rid), "reviews", instance_id(db, tid))
     specs = state.get("specs")
     for skey, spec in (specs if isinstance(specs, dict) else {}).items():
         if not (isinstance(skey, str) and isinstance(spec, dict)):
@@ -667,8 +666,7 @@ def collect(mode: Mode) -> tuple[dict, list[str]]:
         specs = specs if isinstance(specs, dict) else {}
         lines = journal.read()
         positions = _queue(state, failed, problems)
-        local_tickets = state.get("tickets")
-        local_tickets = local_tickets if isinstance(local_tickets, dict) else {}
+        repo = ticket_repo(state)
         instances = []
         for db, rows in chosen.items():
             for r in rows:
@@ -689,8 +687,16 @@ def collect(mode: Mode) -> tuple[dict, list[str]]:
                     descendants=descendants,
                 )
                 inst = instance(db, r, kind, step)
-                local = local_tickets.get(key(db, tid))
-                loops = loops_of(r, local if isinstance(local, dict) else None)
+                held = repo.get(db, tid)
+                local = (
+                    {
+                        f: getattr(held, f)
+                        for f in ("attempts", "review_rounds", "sendbacks", "replans")
+                    }
+                    if held is not None
+                    else None
+                )
+                loops = loops_of(r, local)
                 if loops is not None:
                     inst["loops"] = loops
                 spec_key = next(
