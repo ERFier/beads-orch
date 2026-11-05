@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import gitops
+from beads_orch.adapters import git as adapters_git
 
 
 def g(repo, *args):
@@ -57,8 +58,10 @@ def setup(tmp_path, monkeypatch):
     g(repo, "checkout", "-qb", "docs/x", "develop")
     # Plumbing also works from the common Git directory, outside any working copy.
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo / ".git")
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo / ".git")
     recorder = Recorder(gitops.git)
     monkeypatch.setattr(gitops, "git", recorder)
+    monkeypatch.setattr(adapters_git, "git", recorder)
     yield repo, old, head, recorder
     for args, cwd in recorder.calls:
         assert not {"-f", "--force", "reset", "push", "checkout"}.intersection(args)
@@ -354,6 +357,7 @@ def test_move_branch_custom_message(setup):
 def test_main_repo_path(setup, monkeypatch):
     repo, _, _, rec = setup
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     before = snapshot(repo)
     assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
         True,
@@ -382,6 +386,7 @@ def test_malformed_trailer_dropped(setup, monkeypatch):
     repo, old, _, rec = setup
     lines = []
     monkeypatch.setattr(gitops, "log", lines.append)
+    monkeypatch.setattr(adapters_git, "log", lines.append)
     assert gitops.merge_into(
         "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("a\nb",)
     ) == (True, "", "")

@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops
+from beads_orch.adapters import git as adapters_git
 
 
 def g(repo: Path, *args: str) -> str:
@@ -38,6 +39,7 @@ def env(tmp_path, monkeypatch):
     g(repo, "checkout", "-q", "-b", "human")
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "worktrees"))
     e = SimpleNamespace(repo=repo, gates=[], gate=(True, "", "code"), closed=[], labels=[], logs=[])
     e.close_error = None

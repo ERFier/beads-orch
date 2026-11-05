@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import config, gitops, kinds, pipeline
+from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import Part
 from beads_orch.config import C
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
@@ -484,7 +485,7 @@ def test_req166_d_trailers_are_one_per_line_after_one_blank_line(env):  # noqa: 
 @pytest.mark.parametrize("bad", ["a\nb", "x y", "x\x85y", "", 5])
 def test_req166_d_malformed_trailer_is_dropped_logged_and_the_merge_done(env, monkeypatch, bad):  # noqa: F811
     logs = []
-    monkeypatch.setattr(gitops, "log", logs.append)
+    monkeypatch.setattr(adapters_git, "log", logs.append)
     assert gitops.merge_into(
         "db", "feature/x", "develop", allowed=lambda _b: True, trailers=(bad,)
     ) == (True, "", "")
@@ -497,7 +498,7 @@ def test_req166_d_malformed_trailer_is_dropped_logged_and_the_merge_done(env, mo
 @pytest.mark.req("REQ-166")
 def test_req166_d_a_good_trailer_survives_next_to_a_bad_one(env, monkeypatch):  # noqa: F811
     logs = []
-    monkeypatch.setattr(gitops, "log", logs.append)
+    monkeypatch.setattr(adapters_git, "log", logs.append)
     gitops.merge_into(
         "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("a\nb", "Ok: 1")
     )
@@ -554,13 +555,13 @@ def test_req166_e_release_merges_carry_no_trailer(release_env, monkeypatch):  # 
 def test_req166_f_move_branch_called_once_with_the_old_tip(env, monkeypatch):  # noqa: F811
     old = g(env.repo, "rev-parse", "develop")
     moves = []
-    real = gitops._move_branch
+    real = adapters_git.GitVcs.move_branch
 
-    def spy(db, target, new, old_, **kw):
-        moves.append((db, target, old_, {k: v for k, v in kw.items() if k != "allowed"}))
-        return real(db, target, new, old_, **kw)
+    def spy(self, target, new, old_, *, allowed, message=""):
+        moves.append((self.db, target, old_, {"msg": message}))
+        return real(self, target, new, old_, allowed=allowed, message=message)
 
-    monkeypatch.setattr(gitops, "_move_branch", spy)
+    monkeypatch.setattr(adapters_git.GitVcs, "move_branch", spy)
     assert gitops.merge_into(
         "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("Reviewed-by: R",)
     ) == (
@@ -575,13 +576,13 @@ def test_req166_f_move_branch_called_once_with_the_old_tip(env, monkeypatch):  #
 @pytest.mark.req("REQ-166")
 def test_req166_f_return_values_unchanged_for_a_moved_target(env, monkeypatch):  # noqa: F811
     old = g(env.repo, "rev-parse", "develop")
-    real = gitops._move_branch
+    real = adapters_git.GitVcs.move_branch
 
-    def race(db, target, new, old_, **kw):
+    def race(self, target, new, old_, *, allowed, message=""):
         g(env.repo, "update-ref", "refs/heads/develop", env.head, old)  # someone else moves it
-        return real(db, target, new, old_, **kw)
+        return real(self, target, new, old_, allowed=allowed, message=message)
 
-    monkeypatch.setattr(gitops, "_move_branch", race)
+    monkeypatch.setattr(adapters_git.GitVcs, "move_branch", race)
     ok, kind, why = gitops.merge_into(
         "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("Reviewed-by: R",)
     )

@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, TypeGuard
 
 from . import approval, confkeys, decisions, flow, hooks, journal, pool
+from .adapters.git import vcs
 from .beads import (
     all_issues,
     bd_close,
@@ -54,7 +55,6 @@ from .config import (
     GATE_STAGES,
     C,
     Config,
-    _bad_chars,
     all_dbs,
     base_of,
     integration_branches,
@@ -2218,18 +2218,7 @@ MERGE_WAIT_KINDS = frozenset({"moved", "change", "approval-moved"})
 
 
 def checkouts_of(db: str, target: str) -> list[Path]:
-    """Find target checkouts from Git's worktree registry, never from directory guesses."""
-    r = git("worktree", "list", "--porcelain", "-z", cwd=repo_path(db), check=False)
-    if r.returncode:
-        raise RuntimeError(f"git worktree list failed: {r.stderr[-300:]}")
-    paths: list[Path] = []
-    for block in r.stdout.split("\0\0"):
-        lines = block.split("\0")
-        if "bare" in lines or "detached" in lines:
-            continue
-        if f"branch refs/heads/{target}" in lines:
-            paths.extend(Path(line[9:]) for line in lines if line.startswith("worktree "))
-    return paths
+    return list(vcs(db).checkouts(target))
 
 
 def parse_id_lines(stdout: str, prefix: str) -> dict[str, set[IdNumber]]:
@@ -2310,72 +2299,15 @@ def ref_dir(db: str) -> Path:
     return git_dir if git_dir.is_dir() else Path(repo_path(db))
 
 
-_branch_locks: dict[tuple[str, str], threading.Lock] = {}
-_branch_locks_guard = threading.Lock()
-
-
 def _branch_lock(db: str, branch: str) -> threading.Lock:
-    """In-process lock of one (repo, branch); innermost, never held while taking another lock.
-
-    It only orders threads of this process; the compare-and-swap of `_move_branch` still guards
-    against moves by other processes."""
-    key = (str(repo_path(db)), branch)
-    with _branch_locks_guard:
-        return _branch_locks.setdefault(key, threading.Lock())
+    return vcs(db)._branch_lock(branch)
 
 
 def _move_branch(
-    db: str,
-    target: str,
-    new: str,
-    old: str,
-    *,
-    allowed: Callable[[str], bool],
-    msg: str = "",
+    db: str, target: str, new: str, old: str, *, allowed: Callable[[str], bool], msg: str = ""
 ) -> tuple[bool, str, str]:
-    """Move a target by compare-and-swap or a clean checkout's fast-forward.
-
-    The single mover (ADR-0019): it refuses, with kind "refused", any target `allowed` rejects
-    (`movable`, `release_movable` or the release branch of one release)."""
-    if not target or not allowed(target):
-        return False, "refused", f"{target} is not a branch orch may move in {db}."
-    try:
-        checkouts = checkouts_of(db, target)
-    except RuntimeError as e:
-        return False, "env", str(e)
-    ref = f"refs/heads/{target}"
-    moved = f"target moved: {target} changed from {old[:12]} while moving to {new[:12]}"
-    if not checkouts:
-        r = git("update-ref", "-m", msg, ref, new, old, cwd=ref_dir(db), check=False)
-        if r.returncode:
-            return False, "conflict", moved
-    elif len(checkouts) > 1:
-        paths = ", ".join(str(path) for path in checkouts)
-        return False, "checkout", f"{target} is checked out in more than one working copy: {paths}."
-    else:
-        path = checkouts[0]
-        if not path.is_dir():
-            return (
-                False,
-                "checkout",
-                f"{path} has {target} checked out but does not exist; run git worktree prune.",
-            )
-        r = git("status", "--porcelain", "--untracked-files=no", cwd=path, check=False)
-        if r.returncode:
-            return False, "env", f"git status failed: {r.stderr[-300:]}"
-        if r.stdout.strip():
-            return False, "checkout", f"{path} has {target} checked out with uncommitted changes."
-        r = git("merge", "--ff-only", new, cwd=path, check=False)
-        if r.returncode:
-            return (
-                False,
-                "checkout",
-                f"Fast-forward of {path} to the merge failed: {r.stderr[-300:]}",
-            )
-        r = git("rev-parse", ref, cwd=ref_dir(db), check=False)
-        if r.returncode or r.stdout.strip() != new:
-            return False, "conflict", moved
-    return True, "", ""
+    out = vcs(db).move_branch(target, new, old, allowed=allowed, message=msg)
+    return out.ok, out.kind, out.why
 
 
 def review_trailers(st: dict) -> tuple[str, ...]:
@@ -2398,57 +2330,8 @@ def merge_into(
     allowed: Callable[[str], bool],
     trailers: tuple[str, ...] = (),
 ) -> tuple[bool, str, str]:
-    """Build a merge without a working copy; return (ok, kind, why).
-
-    Precondition: ensure_base against target returned "ok" or "merged".
-    `trailers` are appended to the message after one blank line; a malformed one is dropped.
-    `allowed` says which targets may be moved; any other target is refused (kind "refused").
-    """
-    kept = [t for t in trailers if isinstance(t, str) and t and not _bad_chars(t)]
-    if len(kept) != len(trailers):
-        log(f"{branch}: dropped a malformed merge trailer")
-    with _branch_lock(db, target):
-        return _merge_into_locked(db, branch, target, kept, allowed)
-
-
-def _merge_into_locked(
-    db: str, branch: str, target: str, kept: list[str], allowed: Callable[[str], bool]
-) -> tuple[bool, str, str]:
-    if not target or not allowed(target):
-        return False, "refused", f"{target} is not a branch orch may move in {db}."
-    rp = ref_dir(db)
-    commits = []
-    for name in (target, branch):
-        r = git("rev-parse", "--verify", f"refs/heads/{name}^{{commit}}", cwd=rp, check=False)
-        if r.returncode:
-            return False, "env", f"Branch {name} not found in {db}."
-        commits.append(r.stdout.strip())
-    old, head = commits
-    if git("merge-base", "--is-ancestor", old, head, cwd=rp, check=False).returncode:
-        return (
-            False,
-            "conflict",
-            f"target moved: {target} is at {old[:12]}, which {branch} does not contain",
-        )
-    tree = git("rev-parse", f"{head}^{{tree}}", cwd=rp).stdout.strip()
-    r = git(
-        "commit-tree",
-        tree,
-        "-p",
-        old,
-        "-p",
-        head,
-        "-m",
-        f"Merge branch '{branch}' into {target}",
-        *(("-m", "\n".join(kept)) if kept else ()),
-        cwd=rp,
-        check=False,
-    )
-    if r.returncode:
-        return False, "env", f"git commit-tree failed: {r.stderr[-300:]}"
-    return _move_branch(
-        db, target, r.stdout.strip(), old, allowed=allowed, msg=f"orch: merge {branch}"
-    )
+    out = vcs(db).merge_into(branch, target, allowed=allowed, trailers=trailers)
+    return out.ok, out.kind, out.why
 
 
 def _base_merge_on(rp: str | Path, head: str, accepted: set[str], base: str) -> bool:

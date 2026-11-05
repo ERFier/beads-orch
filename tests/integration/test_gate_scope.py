@@ -14,6 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops
+from beads_orch.adapters import git as adapters_git
 from beads_orch.gitops import C
 
 ISSUE_DESC = "TEST: echo line >> $MARK"
@@ -55,6 +56,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("MARK", str(marker))
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(
@@ -203,6 +205,7 @@ def test_merge_gate_with_unknown_scope_raises_before_any_process(env, monkeypatc
 
     monkeypatch.setattr(gitops, "sh", boom)
     monkeypatch.setattr(gitops, "git", boom)
+    monkeypatch.setattr(adapters_git, "git", boom)
     with pytest.raises(ValueError):
         gitops.run_gate("db", {"id": "t"}, env.repo, merge=True, scope=scope)
     assert ran(env) == []
