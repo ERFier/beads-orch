@@ -1757,14 +1757,14 @@ def _cut_value(out: dict, key: str, value: str, cap: int) -> str:
 
 def summary(
     detail: dict, folds: list[str], cap: int, detail_name: str, *, now: datetime | None = None
-) -> dict:
+) -> dict | None:
     """The bounded summary of one candidate (design Decision 3); size at most `cap` bytes.
 
     The fixed fields come first and the goal gets what is left. When the fixed fields alone
     exceed the cap, links and then bugs shrink from the end, and the title and batch are cut.
-    The id, the db and the detail name are never cut: when even they do not fit, the summary
-    is just those three fields (orch reads the database from its own rows, but the agent needs
-    the full id and db to refer to a candidate).
+    The id, the db and the detail name are never cut: when only those three fit, the summary
+    is just those three fields. When even they do not fit within cap, there is no summary
+    (None): the candidate is left out of the rendered list, and its row stays with orch.
     """
     created = parse_time(detail.get("created"))
     age = max(0, (now - created).days) if now is not None and created is not None else None
@@ -1803,7 +1803,8 @@ def summary(
         out[key] = _cut_value(out, key, value, cap)
     out["goal"] = ""  # the id, db and detail outrank the goal's marker
     if _size(out) > cap:  # the bare identity of the candidate: never cut
-        return {"id": out["id"], "db": out["db"], "detail": detail_name}
+        bare = {"id": out["id"], "db": out["db"], "detail": detail_name}
+        return bare if _size(bare) <= cap else None
 
     def goal(k: int) -> str:
         return text if k >= len(text) else text[:k] + CUT_NOTE
@@ -1875,8 +1876,12 @@ def build_final_input(
         "now": head["now"],
         "autonomy": head["autonomy"],
         "candidates": [
-            summary(d, folds.get(d["id"], []), SUMMARY_MAX, detail_name(n), now=now)
-            for n, d in enumerate(details)
+            sm
+            for sm in (
+                summary(d, folds.get(d["id"], []), SUMMARY_MAX, detail_name(n), now=now)
+                for n, d in enumerate(details)
+            )
+            if sm is not None
         ],
         "omitted": omitted,
         **{k: head[k] for k in _TAIL_KEYS},
@@ -1901,11 +1906,18 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
     del closed[CLOSED_MAX:]
     del changes[: max(0, len(changes) - CHANGES_MAX)]
 
+    unrendered: list[dict] = []  # candidates whose identity does not fit the cap
+
     def render(k: int, cap: int) -> int:
-        doc["candidates"] = [
-            summary(d, inp.folds.get(d["id"], []), cap, detail_name(n), now=now)
-            for n, d in enumerate(details[:k])
-        ]
+        shown: list[dict] = []
+        unrendered.clear()
+        for n, d in enumerate(details[:k]):
+            sm = summary(d, inp.folds.get(d["id"], []), cap, detail_name(n), now=now)
+            if sm is None:
+                unrendered.append(d)
+            else:
+                shown.append(sm)
+        doc["candidates"] = shown
         return template + len(input_text(inp).encode())
 
     while closed and render(keep, SUMMARY_MIN) > limit:
@@ -1933,6 +1945,11 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
         while cap > SUMMARY_MIN and render(keep, cap) > limit:
             cap = max(SUMMARY_MIN, cap - 10)
     render(keep, cap)
+    for d in unrendered:  # listed as omitted; their rows stay in details, so where keeps the db
+        if len(omitted) < OMITTED_MAX:
+            omitted.append(_omit(d["db"], d))
+    while omitted and over_share():
+        omitted.pop()
     while omitted and template + len(input_text(inp).encode()) > limit:
         omitted.pop()
 
