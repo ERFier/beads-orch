@@ -24,7 +24,7 @@ from .util import log, parse_time
 SCHEMA_VERSION = 1
 FILE_NAME = "runs.jsonl"
 _MAX_LINE = 2**20
-_TYPES = ("agent", "gate", "pipeline", "release-pipeline", "gate_discarded")
+_TYPES = ("agent", "gate", "pipeline", "release-pipeline", "gate_discarded", "bd-gc", "bd-calls")
 SCOPES = ("attempt", "integration", "full")
 _NAME = 200
 _PATH = 4096
@@ -609,6 +609,49 @@ def append_pipeline(
             "start": iso(start),
             "end": iso(end),
             "duration_s": None if duration_s is None else round(duration_s, 1),
+        }
+    )
+
+
+def append_bd_gc(
+    *,
+    repo: str,
+    ok: bool,
+    duration_s: float,
+    store_before: int,
+    store_after: int,
+    reason: str | None = None,
+) -> bool:
+    """Append one bd-gc line (ADR-0115); `reason` only for a failure."""
+    if not enabled():
+        return False
+    entry: dict[str, Any] = {
+        "type": "bd-gc",
+        "repo": _cut(repo, _NAME),
+        "ok": ok,
+        "duration_s": round(duration_s, 1),
+        "store_before": int(store_before),
+        "store_after": int(store_after),
+    }
+    if not ok:
+        entry["reason"] = _cut(reason or "", 200)
+    return append(entry)
+
+
+def append_bd_calls(
+    *, repo: str, calls: dict[str, int], cache_hits: int, run_s: float, wait_s: float
+) -> bool:
+    """Append one bd-calls line of a db: calls since the last line (ADR-0115 Decision 8)."""
+    if not enabled():
+        return False
+    return append(
+        {
+            "type": "bd-calls",
+            "repo": _cut(repo, _NAME),
+            "calls": {_cut(k, 32): int(calls[k]) for k in sorted(calls)},
+            "cache_hits": int(cache_hits),
+            "run_s": round(run_s, 1),
+            "wait_s": round(wait_s, 1),
         }
     )
 

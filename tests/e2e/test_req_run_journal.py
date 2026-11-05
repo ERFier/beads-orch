@@ -289,5 +289,5 @@ def test_req113_d_a_journal_append_that_raises_ends_like_without(workspace, tmp_
     tid, got = _run_ticket(ws)
     assert got == base
     assert f"{tid}: journal failed: RuntimeError" in ws.last_output
-    assert [x for x in _journal_lines(ws) if x["ticket"] == tid] == []
+    assert [x for x in _journal_lines(ws) if x.get("ticket") == tid] == []
     assert [x for x in _journal_lines(ws)]  # the first ticket's lines are still there

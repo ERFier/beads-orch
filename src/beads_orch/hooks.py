@@ -93,6 +93,7 @@ BUILTIN_FEATURE_MODULES: tuple[str, ...] = (
     "beads_orch.journal",
     "beads_orch.graph",
     "beads_orch.doctor",
+    "beads_orch.beads",
     "beads_orch.secrets",
     "beads_orch.hooks",
 )
