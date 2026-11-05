@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import approval, gitops, loop
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.e2e.test_flow import _state_ticket
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
@@ -101,7 +102,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "set_role", lambda *a: log.status.append(("role", *a)))
     monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (True, "", "code"))
     state = {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
-    gitops.tstate(state, "db", "t-1")["branch"] = "feature/x"
+    ticket_repo(state).put(ticket_repo(state).ticket("db", "t-1").evolve(branch="feature/x"))
     return SimpleNamespace(
         repo=repo, old=old, head=head, rec=rec, log=log, s=state, wt_root=wt_root, tmp=tmp_path
     )
@@ -284,7 +285,7 @@ def test_req102a_concurrent_commit_kept_and_retry_merges(env):
     assert not (env.repo / "added").exists()  # the main checkout (docs/x) is untouched
     assert g(env.repo, "show", "develop:human-1") == "human-1"
     assert g(env.repo, "show", "develop:added") == "feature"
-    assert gitops.tstate(env.s, "db", "t-1").get("sendbacks", 0) == 0
+    assert ticket_repo(env.s).ticket("db", "t-1").sendbacks == 0
     assert env.log.closes == ["Merged into develop"]
     assert len(env.rec.commands("update-ref")) == 2
 
@@ -307,8 +308,8 @@ def test_req102b_hook_every_time_waits_with_moved(env):
     assert env.log.labels_added == ["ready-to-merge"]
     assert "needs-human" not in env.log.labels_added
     assert env.log.notes == [] and env.log.status == []
-    assert gitops.tstate(env.s, "db", "t-1").get("sendbacks", 0) == 0
-    assert gitops.tstate(env.s, "db", "t-1").get("findings") is None
+    assert ticket_repo(env.s).ticket("db", "t-1").sendbacks == 0
+    assert ticket_repo(env.s).ticket("db", "t-1").findings is None
 
 
 def test_req103a_other_branch_checkout_never_a_cwd(env):
@@ -391,8 +392,8 @@ def test_req10b_dirty_target_checkout_holds_without_send_back(env):
     assert gitops.route_merge_failure("db", ISSUE, env.s, why, kind) == "held"
     assert env.log.labels_added == ["ready-to-merge", "needs-human"]
     assert env.log.status == []  # no reopen, no role change
-    st = gitops.tstate(env.s, "db", "t-1")
-    assert st.get("sendbacks", 0) == 0 and st.get("findings") is None
+    st = ticket_repo(env.s).ticket("db", "t-1")
+    assert st.sendbacks == 0 and st.findings is None
     assert not env.rec.commands("update-ref") and not env.rec.commands("merge")
     # The ticket branch ref is unchanged as well; only the worktree-side refs may differ.
     assert g(env.repo, "rev-parse", "feature/x") == env.head
@@ -450,7 +451,7 @@ def test_req10d_merge_gate_that_cannot_start_is_env_hold(env, monkeypatch):
     assert not env.rec.commands("update-ref") and not env.rec.commands("commit-tree")
     assert gitops.route_merge_failure("db", ISSUE, env.s, why, kind) == "held"
     assert env.log.labels_added == ["ready-to-merge", "needs-human"]
-    assert gitops.tstate(env.s, "db", "t-1").get("sendbacks", 0) == 0
+    assert ticket_repo(env.s).ticket("db", "t-1").sendbacks == 0
 
 
 def test_req99a_always_timing_out_merge_gate_is_bound_at_three(env, monkeypatch):
@@ -462,9 +463,9 @@ def test_req99a_always_timing_out_merge_gate_is_bound_at_three(env, monkeypatch)
         ok, why, kind = run_merge(env)
         assert (ok, kind) == (False, "gate") and "timed out" in why
         assert gitops.route_merge_failure("db", ISSUE, env.s, why, kind) == "sent back"
-        st = gitops.tstate(env.s, "db", "t-1")
-        assert st["sendbacks"] == n
-        assert st["history"][-1].startswith("Sent back: ") and "timed out" in st["history"][-1]
+        st = ticket_repo(env.s).ticket("db", "t-1")
+        assert st.sendbacks == n
+        assert st.history[-1].startswith("Sent back: ") and "timed out" in st.history[-1]
         assert env.log.status.count("open") == n
     assert "needs-human" not in env.log.labels_added
     ok, why, kind = run_merge(env)
@@ -472,7 +473,7 @@ def test_req99a_always_timing_out_merge_gate_is_bound_at_three(env, monkeypatch)
     assert env.log.labels_added == ["needs-human"]
     assert env.log.labels_removed[-1] == "ready-to-merge"
     assert env.log.status.count("open") == 3, "a fourth reopen"
-    assert gitops.tstate(env.s, "db", "t-1")["sendbacks"] == 3
+    assert ticket_repo(env.s).ticket("db", "t-1").sendbacks == 3
     assert any("send-back limit reached:" in n[1] and "timed out" in n[1] for n in env.log.notes)
     assert g(env.repo, "rev-parse", "develop") == env.old
     assert env.log.closes == [] and not env.rec.commands("update-ref")
@@ -482,7 +483,7 @@ def test_req99a_always_timing_out_merge_gate_is_bound_at_three(env, monkeypatch)
 def test_req10_hold_kinds_never_touch_role_or_count(env, kind):
     assert gitops.route_merge_failure("db", ISSUE, env.s, "why", kind) == "held"
     assert env.log.status == [] and env.log.labels_removed == []
-    assert gitops.tstate(env.s, "db", "t-1").get("sendbacks", 0) == 0
+    assert ticket_repo(env.s).ticket("db", "t-1").sendbacks == 0
 
 
 # ---------------------------------------------------------------- end to end with the fake bd
