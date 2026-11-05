@@ -83,6 +83,7 @@ from .gitops import (
 from .journal import append_pipeline, iso
 from .notify import event as notify_event
 from .notify import safe
+from .slots import IN_FLIGHT_MAX, in_flight_of
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import save_state, tstate
 from .util import bug_batch_of, change_name_of, git, log, replan_of
@@ -96,7 +97,6 @@ SECRET_ENV_RE = re.compile(r"(?i)token|secret|passw|key|auth|cred")
 _USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/@\s]{1,512}@")
 PROPOSED_MAX = 20
 UNRELEASED_MAX = 50
-IN_FLIGHT_MAX = 20
 PARKED_MAX = 20
 RELEASED_NAMES_MAX = 5
 PROPOSE_MAX = 50
@@ -451,32 +451,6 @@ def _unreleased_of(v: object, db: str) -> list[dict]:
     return out[-UNRELEASED_MAX:]
 
 
-def _in_flight_of(v: object, db: str) -> list[dict]:
-    out = []
-    for x in v if isinstance(v, list) else []:
-        if not isinstance(x, dict):
-            continue
-        if not {"name", "key", "change_ticket", "plan", "run"} <= x.keys():
-            continue
-        name, key, run = x.get("name"), x.get("key"), x.get("run")
-        plan = _id_or_none(x.get("plan"))
-        change_ticket = _id_or_none(x.get("change_ticket"))
-        if not isinstance(name, str) or not isinstance(key, str) or not key.startswith(f"{db}:"):
-            continue
-        if plan is None or (x["change_ticket"] is not None and change_ticket is None):
-            continue
-        if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{12}", run):
-            continue
-        try:
-            check_change_name(name)
-        except ValueError:
-            continue
-        out.append(
-            {"name": name, "key": key, "change_ticket": change_ticket, "plan": plan, "run": run}
-        )
-    return out[-IN_FLIGHT_MAX:]
-
-
 def _pending_of(v: object) -> dict | None:
     if not isinstance(v, dict) or not _is_str_list(v.get("by")) or not isinstance(v.get("at"), str):
         return None
@@ -533,7 +507,7 @@ def _entry(s, db: str, kind: Kind = CHANGE) -> dict:
     out["paused"] = raw.get("paused") is True
     out["proposed"] = _proposed_of(raw.get("proposed"))
     out["unreleased"] = _unreleased_of(raw.get("unreleased"), db)
-    out["in_flight"] = _in_flight_of(raw.get("in_flight"), db)
+    out["in_flight"] = in_flight_of(raw.get("in_flight"), db)
     out["parked"] = _parked_of(raw.get("parked"))
     out["early"] = raw.get("early") is True
     if kind is RELEASE:
