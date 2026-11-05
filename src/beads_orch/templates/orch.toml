@@ -362,6 +362,10 @@ prompt = "proposer.md"
 # allow_rootful = false          # a rootful local engine is used only with true
 # agent_objects = "remove"       # "report" where the engine is shared with interactive use
 
+# Beads store maintenance: run `bd gc --skip-decay` on a schedule; see docs/guide/how/bd-maintenance.md.
+# [repos.$repo.bd_gc]
+# every_h = 24                   # hours between collections; absent = off
+
 [roles.spec-archive]
 level = "repo"
 kind = "openspec-archive"

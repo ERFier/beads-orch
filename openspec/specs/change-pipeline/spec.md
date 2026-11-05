@@ -94,7 +94,7 @@ With `[candidates] autonomy = 3`, `propose` SHALL take, in this order: a batch o
 - the change that started the run, or that the run is early;
 - the current step and its state;
 - the next batch;
-- the changes in flight, with their plan tickets, against `max_changes`.
+- the units holding a change slot (REQ-571) against `max_changes`, each with its plan ticket or kind, and the units waiting for one.
 
 `start <batch>`, `pause`, `resume` and `skip <step>` SHALL control the pipeline and SHALL be refused inside an agent run. `start <batch>` also starts a run at the first `propose` step when none is active.
 
@@ -109,6 +109,10 @@ With `[candidates] autonomy = 3`, `propose` SHALL take, in this order: a batch o
 #### Scenario: Early run and changes in flight
 - **WHEN** repo `r` has `max_changes = 1` and change `x` in flight with plan ticket `p`, and an early run waits at `plan`
 - **THEN** `orch pipeline` shows that the run is early, a line `In flight (1 of 1): x (plan p)`, and `plan` waiting for a change slot; `orch pipeline --json` has `"early": true`, `"max_changes": 1` and one `in_flight` entry named `x`
+
+#### Scenario: Every kind shown
+- **WHEN** repo `r` has `max_changes = 3`, change `x` with plan ticket `p`, bug batch `gate-output` and mini change `replan/r-7` hold slots, and bug batch `docs-fixes` waits
+- **THEN** `orch pipeline` shows `In flight (3 of 3): x (plan p), bugs-gate-output (bug batch), replan-r-7 (mini change)` and `Waiting for a slot: bugs-docs-fixes`; `orch pipeline --json` has three `in_flight` entries with `kind` `change`, `bugs` and `replan`, and one `slot_waiting` entry
 
 ### Requirement: A close during an agent run waits for a human
 When the human task of a waiting `human:` step or the hold ticket of a held run is closed, orch SHALL advance or resume only when its `closed_at` lies outside every agent run of the running `orch run` and after its start. Otherwise the pipeline SHALL wait, log once and notify once, naming the ticket and `orch pipeline resume <repo>`, and `orch pipeline` SHALL show that text. A missing or unreadable `closed_at` SHALL count as inside a run.
@@ -297,10 +301,10 @@ The `follow-up` step SHALL record each `(unreleased)` ticket it creates in the r
 - **THEN** no second ticket of `x` exists and the step is done with `created <id>` of the recorded ticket
 
 ### Requirement: The plan step waits for a change slot
-`max_changes` SHALL be an optional pipeline key, an integer ≥ 1, default 1. A change the `plan` step plans SHALL be in flight until its spec record is `done` or its change ticket is closed. The `plan` step SHALL wait with `waiting for a change slot: <n> of <max> in flight (<names>)` while `max_changes` or more are in flight. This does not apply in a run started by `orch pipeline start`.
+`max_changes` SHALL be an optional pipeline key, an integer ≥ 1, default 1, and SHALL limit the units of REQ-571. The `plan` step SHALL wait with `waiting for a change slot: <n> of <max> in flight (<names>)` while the units fill `max_changes` or a waiting unit ranks before it (REQ-572). A batch that an expedite mark covers SHALL NOT wait (REQ-575). This does not apply in a run started by `orch pipeline start`.
 
 #### Scenario: Default is unchanged
-- **WHEN** a repo has no `max_changes` and change `x` merges in a run with `steps = ["close-candidates", "propose", "plan"]`
+- **WHEN** a repo has no `max_changes`, no bug batch or mini change is open, and change `x` merges in a run with `steps = ["close-candidates", "propose", "plan"]`
 - **THEN** the run proposes and plans the next change `y` without waiting, and `y` is in flight
 
 #### Scenario: Slot taken
@@ -308,7 +312,7 @@ The `follow-up` step SHALL record each `(unreleased)` ticket it creates in the r
 - **THEN** the step waits with `waiting for a change slot: 1 of 1 in flight (y)`, and no plan ticket for `z` exists
 
 #### Scenario: Slot freed by a merge
-- **WHEN** the `plan` step of `z` waits for a slot and `y` merges, so its spec record is `done`
+- **WHEN** the `plan` step of `z` waits for a slot, no other unit waits, and `y` merges, so its spec record is `done`
 - **THEN** at the next tick `y` is no longer in flight, the log has `change y no longer in flight`, and `z` is planned and in flight
 
 #### Scenario: Abandoned change
@@ -318,6 +322,10 @@ The `follow-up` step SHALL record each `(unreleased)` ticket it creates in the r
 #### Scenario: Started by a human
 - **WHEN** `max_changes = 1`, `y` is in flight, and the user runs `orch pipeline start z` with no run active
 - **THEN** the run plans `z` without waiting
+
+#### Scenario: Bug batch takes the slot
+- **WHEN** `max_changes = 1`, no change is in flight, bug batch `gate-output` holds a slot, and a run reaches `plan` for change `z`
+- **THEN** the step waits with `waiting for a change slot: 1 of 1 in flight (bugs-gate-output)`
 
 ### Requirement: Early runs propose while a change is in flight
 `propose_early` SHALL be an optional pipeline key, a boolean, default `false`. With `autonomy = 3`, no active run, no queued change merge, no pause and a batch in the ranking, orch SHALL start an early run at `propose` when `n` changes are in flight and either `1 ≤ n < max_changes`, or `n = max_changes` with `propose_early`. An early run without a proposal SHALL end when a change merge is queued, and that merge's run SHALL start in the same tick.
@@ -425,12 +433,12 @@ REQ-554: When the `plan` step of a run started by a change merge or early would 
 - **THEN** the run of `p` is parked with the log line `run <run> parked: batch p yields to expedited batch x`, and an early run proposes `x` in the same tick
 
 #### Scenario: Expedited batch takes the slot
-- **WHEN** the run of `p` is parked, the proposal of `x` merged, its `plan` waits, and `y` merges
-- **THEN** `x` is planned and in flight, and `p` stays parked
+- **WHEN** the run of `p` is parked, the proposal of `x` merged, and its `plan` step runs while `y` is in flight
+- **THEN** `x` is planned and in flight at once, over the limit (REQ-575), and `p` stays parked
 
 #### Scenario: Expedited batch does not yield
-- **WHEN** the early run of batch `p` with expedited candidate `c-2` waits at `plan`, and the user expedites candidate `c-1` of batch `x`
-- **THEN** the run of `p` keeps waiting and nothing is parked
+- **WHEN** the early run of batch `p` with expedited candidate `c-2` reaches `plan` while `y` fills the only slot, and the user expedited candidate `c-1` of batch `x`
+- **THEN** `p` is planned over the limit and nothing is parked
 
 #### Scenario: No eligible expedited batch
 - **WHEN** the early run of `p` waits at `plan`, and the expedited candidate `c-1` is in no stored batch, or its batch is blocked

@@ -244,16 +244,47 @@ def age_text(ts: str | None, now: datetime) -> str:
     return f"{days}d{h}h"
 
 
+class Wip(NamedTuple):
+    """Sorted key lists of the work that counts toward, or is exempt from, `wip_limit`."""
+
+    review: list[str]
+    queued: list[str]
+    merging: list[str]
+    running_new: list[str]
+
+
 def wip_count(
     open_by_db: dict[str, list[dict]],
     runs: dict[str, dict],
     has: Callable[[str, dict, str], bool],
-) -> tuple[list[str], list[str]]:
-    """Return `(waiting, running_new)`: sorted keys of tickets in review or merge, and of
-    tickets with a running new-work job (`runs` entry with `new` set to True) not already counted.
+) -> Wip:
+    """Return `Wip(review, queued, merging, running_new)` (REQ-576).
+
+    `review` holds the `awaiting-review` tickets, `merging` the `ready-to-merge` tickets that
+    the `merging` field of a running merge job's `runs` entry names, `queued` the other
+    `ready-to-merge` tickets and `running_new` the tickets of a running new-work job (`new` is
+    True) not already counted.
+    The WIP count is `review + queued + running_new`.
     """
-    wait = waiting(open_by_db, has)
-    seen = set(wait)
+    named = {
+        key(e["db"], e["merging"])
+        for e in runs.values()
+        if isinstance(e, dict)
+        and e.get("kind") == "merge"
+        and isinstance(e.get("db"), str)
+        and isinstance(e.get("merging"), str)
+    }
+    review: list[str] = []
+    queued: list[str] = []
+    merging: list[str] = []
+    for db, rows in open_by_db.items():
+        for x in rows:
+            k = key(db, x["id"])
+            if has(db, x, "awaiting-review"):
+                review.append(k)
+            elif has(db, x, "ready-to-merge"):
+                (merging if k in named else queued).append(k)
+    seen = set(review) | set(queued) | set(merging)
     running = {
         key(e["db"], e["tid"])
         for e in runs.values()
@@ -263,4 +294,4 @@ def wip_count(
         and isinstance(e.get("db"), str)
         and isinstance(e.get("tid"), str)
     }
-    return wait, sorted(running - seen)
+    return Wip(sorted(review), sorted(queued), sorted(merging), sorted(running - seen))

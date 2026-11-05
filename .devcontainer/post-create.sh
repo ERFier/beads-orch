@@ -105,6 +105,10 @@ else
   echo "No release tag found; orch is not installed" >&2
 fi
 
+# Serena MCP tools for interactive Claude Code sessions (not for orch's agents; see the
+# script). Not fatal: the container is usable without it.
+"$ws/.devcontainer/serena-setup.sh" "$ws" || echo "Serena setup failed; rerun .devcontainer/serena-setup.sh" >&2
+
 ruff --version
 go version
 bd version
