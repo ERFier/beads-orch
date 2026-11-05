@@ -3121,21 +3121,27 @@ def _note_proposed(ctx: StepContext) -> None:
         log(line)
 
 
+def _drop_dead_parked(ctx: StepContext) -> bool:
+    """Drop parked proposals that can never be resumed; True when any parked entry is left."""
+    e, db = ctx.entry, ctx.db
+    kept = []
+    for x in e["parked"]:
+        why = parked_drop_reason(db, x)
+        if why is None:
+            kept.append(x)
+        else:
+            log(f"pipeline {db}: parked proposal {x['proposal']['ticket']} dropped: {why}")
+    e["parked"] = kept
+    return bool(kept)
+
+
 def _resume_parked(ctx: StepContext) -> Outcome | None:
     """Drop dead parked proposals, then resume the one `next_choice` names (REQ-555)."""
     e, db = ctx.entry, ctx.db
     if e["batch"] or not e.get("parked"):
         return None
     try:
-        kept = []
-        for x in e["parked"]:
-            why = parked_drop_reason(db, x)
-            if why is None:
-                kept.append(x)
-            else:
-                log(f"pipeline {db}: parked proposal {x['proposal']['ticket']} dropped: {why}")
-        e["parked"] = kept
-        if not kept:
+        if not _drop_dead_parked(ctx):
             return None
         fresh = {**ctx.s, "pipeline": {**(ctx.s.get("pipeline") or {}), db: e}}
         x = next_choice(fresh, db, live=True)[1]
@@ -3155,6 +3161,8 @@ def _resume_parked(ctx: StepContext) -> Outcome | None:
 def _next_holds_expedited(ctx: StepContext) -> bool:
     """True when the proposal `propose` would take next holds an expedited candidate."""
     e, db, s = ctx.entry, ctx.db, ctx.s
+    if not e["batch"] and e.get("parked"):
+        _drop_dead_parked(ctx)  # the live set `_resume_parked` will use
     view = _view(s, db, e)
     name, parked, _lines = next_choice(view, db, live=True)
     if parked is not None:
@@ -3182,8 +3190,8 @@ def _propose_gate(ctx: StepContext) -> Outcome | None:
             e["skipped_propose"] = False
             return None
         names = ", ".join(u.name[:100] for u in slots.units(view, db, read_tickets=True))
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return None
+    except (OSError, subprocess.SubprocessError, ValueError) as ex:
+        return Outcome("wait", f"waiting for batch eligibility check ({type(ex).__name__})")
     log(f"pipeline {db}: run {e['run']} skips propose: {n} of {limit} changes in flight ({names})")
     e["skipped_propose"] = True
     e["index"] = plans[-1]

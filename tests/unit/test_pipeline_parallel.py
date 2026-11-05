@@ -1019,3 +1019,19 @@ def test_req577_skipped_propose_flag(env, monkeypatch, proposals):
     c.entry["proposal"] = None
     pipeline._propose(c)
     assert c.entry["skipped_propose"] is False
+
+
+@pytest.mark.req("REQ-577")
+def test_req577_dead_expedited_parked_proposal_does_not_open_the_gate(env, monkeypatch, proposals):
+    env.issues["e-1"] = {"id": "e-1", "status": "closed"}
+    c = _full_ctx(monkeypatch, in_flight=_flight(3), marks=["e-1"])
+    c.entry["parked"] = [
+        _parked("dead", ("e-1",), "c-8"),
+        _parked("live", ("p-1",), "c-9"),
+    ]
+    c.entry["parked"][0]["proposal"]["ticket"] = "t-8"
+    out = pipeline._propose(c)
+    assert out.state == "done" and out.message == "skipped: 3 of 3 changes in flight"
+    assert proposals == [] and c.entry["proposal"] is None
+    assert "pipeline sys: parked proposal t-8 dropped: all candidates closed" in env.logs
+    assert [x["batch"] for x in c.entry["parked"]] == ["live"]
