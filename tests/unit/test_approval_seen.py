@@ -6,6 +6,7 @@ import pytest
 
 from beads_orch import approval, config
 from beads_orch.config import Config
+from beads_orch.state import tstate
 
 TOML = """
 [workspace]
@@ -101,7 +102,7 @@ def test_note_seen_union_keeps_stored(policy_cfg):
 @pytest.mark.parametrize("bad", ["security-sensitive", ["a", 1]])
 def test_note_seen_replaces_invalid_value(policy_cfg, bad):
     s = _state()
-    approval.tstate(s, "r", "t1")["policy_labels_seen"] = bad
+    tstate(s, "r", "t1")["policy_labels_seen"] = bad
     assert approval.note_seen(s, "r", "t1", ["security-sensitive"]) is True
     assert _stored(s)["policy_labels_seen"] == ["security-sensitive"]
 

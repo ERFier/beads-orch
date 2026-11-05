@@ -15,6 +15,7 @@ import pytest
 
 from beads_orch import approval, gitops, loop
 from beads_orch.config import C
+from beads_orch.state import tstate
 from tests.integration.test_req_merge_mechanics import Recorder, commit, g, human_commit
 
 DB = "csaf-toolkit"
@@ -92,7 +93,7 @@ def _ticket(env, branch="feature/t", readme="readme change\n"):
     g(env.repo, "branch", branch, "develop")
     scratch = env.tmp / "seed"
     tip = _commit_on_branch(env.repo, branch, scratch, "README", readme)
-    gitops.tstate(env.s, DB, tid)["branch"] = branch
+    tstate(env.s, DB, tid)["branch"] = branch
     return tid, tip
 
 
