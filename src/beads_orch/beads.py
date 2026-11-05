@@ -267,6 +267,57 @@ def issue(db, tid):
     return one(bd(db, "show", tid, js=True))
 
 
+def show_many(db: str, ids: Sequence[str], *, check: bool = True) -> list[dict]:
+    """Show several issues with one call, preserving the caller's failure policy."""
+    rows = bd(db, "show", *ids, js=True, check=check)
+    if rows is None:
+        return []
+    return rows if isinstance(rows, list) else [rows]
+
+
+def list_issues(
+    db: str,
+    *,
+    label: str | None = None,
+    limit: int = 0,
+    include_closed: bool = True,
+    check: bool = True,
+) -> list[dict]:
+    """List issues with the same argument order as the existing raw list calls."""
+    args = ["list"]
+    if include_closed:
+        args.append("--all")
+    if label is not None:
+        args += ["--label", label]
+    args += ["--limit", str(limit)]
+    rows = bd(db, *args, js=True, check=check)
+    if rows is None:
+        return []
+    return rows.get("issues", []) if isinstance(rows, dict) else rows
+
+
+def reopen(db: str, tid: str) -> None:
+    """Reopen one issue."""
+    bd(db, "reopen", tid)
+
+
+def set_assignee(db: str, tid: str, who: str) -> None:
+    """Restore or clear an assignee with the existing single-argument flag form."""
+    bd(db, "update", tid, f"--assignee={who}")
+
+
+def memories(db: str, *, check: bool = False) -> dict[str, str]:
+    """Read memories as data, accepting both Beads' mapping and row-list shapes."""
+    rows = bd(db, "memories", js=True, check=check)
+    if isinstance(rows, list):
+        rows = {
+            e.get("key", "?"): e.get("value") or e.get("body", "")
+            for e in rows
+            if isinstance(e, dict)
+        }
+    return {str(k): str(v) for k, v in rows.items()} if isinstance(rows, dict) else {}
+
+
 def labels(i):
     return i.get("labels") or []
 
