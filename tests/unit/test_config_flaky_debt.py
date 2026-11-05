@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import pytest
 
+from beads_orch import doctor
 from beads_orch.config import Config, ConfigError
+from beads_orch.doctor import Context, Result
 from tests.unit.test_config import write
+from tests.unit.test_doctor_registry import _cfg
 
 WORK = "[roles.impl-complex]\nkind = 'work'\n"
 
@@ -48,3 +51,47 @@ def test_req556_role_not_checked_while_off(tmp_path):
 def test_req556_valid_keys_load(tmp_path):
     repo = load(tmp_path, repo="flaky_debt_threshold = 3\nflaky_debt_window_days = 90\n")
     assert repo.repos["sys"]["flaky_debt_threshold"] == 3
+
+
+def _ctx(repo, general):
+    return Context(
+        cfg=_cfg(repos={"r": repo}, general=general),
+        config_error=None,
+        repos=("r",),
+        tools=(),
+        item="r",
+    )
+
+
+@pytest.mark.parametrize(
+    ("repo", "general"),
+    [
+        ({"flaky_debt_threshold": 3, "gate_rerun": "pytest"}, {"journal": False}),
+        ({"flaky_debt_threshold": 3, "gate_rerun": ""}, {"journal": True}),
+        ({"flaky_debt_threshold": 3}, {}),
+    ],
+)
+def test_req556_no_data(repo, general):
+    [result] = doctor._flaky_debt(_ctx(repo, general))
+    assert result.status == "warn"
+    assert "no data" in result.message
+    assert result.hint
+
+
+def test_req556_data_present_and_off():
+    repo = {"flaky_debt_threshold": 3, "gate_rerun": "pytest", "flaky_debt_window_days": 14}
+    assert doctor._flaky_debt(_ctx(repo, {"journal": True})) == [
+        Result("ok", "flaky-debt threshold 3 over 14 days")
+    ]
+    assert doctor._flaky_debt(_ctx({}, {"journal": False})) == [
+        Result("ok", "no flaky-debt threshold")
+    ]
+
+
+def test_req556_check_registered_after_test_budget():
+    names = [c.name for c in doctor._BUILTINS]
+    check = doctor._BUILTINS[names.index("flaky-debt")]
+    assert names.index("flaky-debt") == names.index("test-budget") + 1
+    assert check.scope == "repo"
+    assert check.fn is doctor._flaky_debt
+    assert check.doc
