@@ -103,6 +103,30 @@ def test_req571_repo_without_pipeline(pipes):
     assert slots.limit("lib") is None
 
 
+def test_req571_repo_without_pipeline_members_dispatch_and_no_status_line(pipes, monkeypatch):
+    from beads_orch import cli, loop, pipeline
+
+    monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)
+    monkeypatch.setattr(C, "repos", {"lib": {}}, raising=False)
+    monkeypatch.setattr(C, "general", {"wip_limit": 2}, raising=False)
+    monkeypatch.setattr(loop, "log", lambda *_: None)
+    monkeypatch.setattr(loop, "_full", lambda db, r: r)
+    monkeypatch.setattr(loop, "held_change", lambda *_: None)
+    monkeypatch.setattr(loop, "target_red_held", lambda *_: None)
+    monkeypatch.setattr(pipeline, "pipeline_repos", lambda: [])
+    monkeypatch.setattr(cli, "runs", lambda s: {})
+    s = {
+        "specs": {"lib:bug-batch/x": {"format": "bugs", "epic": "lib-1", "tickets": {"lib-10": {}}}}
+    }
+    rows = [{"id": "lib-10", "status": "open", "labels": ["role:impl"]}]
+    got = loop.dispatchable("lib", rows, frozenset(), None, s, lambda: rows, quiet=True)
+    assert [c.issue["id"] for c in got] == ["lib-10"]
+    assert slots.limit("lib") is None
+    now = datetime(2026, 11, 2, tzinfo=UTC)
+    lines = cli._pipeline_lines(s, now, {"lib": rows}, {"lib": rows})
+    assert not [x for x in lines if x.startswith("Changes in flight")]
+
+
 def test_req571_older_state(pipes):
     s = _state()
     s["specs"]["app:bug-batch/late"] = {

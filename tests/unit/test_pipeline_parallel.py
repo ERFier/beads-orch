@@ -724,6 +724,40 @@ def test_req367_bug_batch_takes_the_slot(env):
     assert env.plans == []
 
 
+MIXED = "waiting for a change slot: 3 of 3 in flight (y, bugs-gate-output, replan-app-7)"
+
+
+def _mixed_specs(*extra):
+    specs = {
+        **LIVE,
+        BUG_KEY: _bug(None, slot=None),
+        "sys:replan/app-7": {"format": "replan", "epic": "app-8"},
+    }
+    specs.update({f"sys:bug-batch/{n}": _bug(None, slot=None) for n in extra})
+    return specs
+
+
+@pytest.mark.req("REQ-571")
+def test_req571_plan_waits_with_a_change_a_bug_batch_and_a_mini_change(env):
+    C.pipelines["sys"]["max_changes"] = 3
+    out = pipeline._plan(ctx(in_flight=[y_entry()], specs=_mixed_specs()))
+    assert (out.state, out.message) == ("wait", MIXED)
+    assert env.plans == []
+
+
+@pytest.mark.req("REQ-574")
+def test_req574_plan_over_the_limit_waits_until_below_it(env):
+    C.pipelines["sys"]["max_changes"] = 3
+    specs = _mixed_specs("extra")
+    c = ctx(in_flight=[y_entry()], specs=specs)
+    out = pipeline._plan(c)
+    assert out.state == "wait" and "4 of 3 in flight" in out.message
+    specs["sys:bug-batch/extra"]["done"] = True
+    out = pipeline._plan(c)
+    assert (out.state, out.message) == ("wait", MIXED)
+    assert env.plans == []
+
+
 # ---------------------------------------------------------------- REQ-555: resume parked
 
 
