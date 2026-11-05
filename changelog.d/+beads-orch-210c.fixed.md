@@ -1,0 +1,1 @@
+A rerun of a flaky gate that does not finish within a bound of its usual duration (at least 60 s, twice the estimate) is now stopped as hung and counted as a failed gate, so it no longer holds up a release's install step.

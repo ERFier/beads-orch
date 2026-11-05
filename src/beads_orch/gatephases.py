@@ -73,6 +73,8 @@ class Reader:
         return [(line.decode("utf-8", errors="replace"), wall, mono) for line in parts]
 
 
+RERUN_BOUND_FLOOR_S = 60  # a rerun is never stopped for its estimate before this many seconds
+
 QUIET_CPU_PER_S = 0.01  # growth below 1 % of one CPU counts as no activity (ADR-0108 D7)
 
 
@@ -87,7 +89,10 @@ class HangWatch:
         started: float,
         scan: Callable[[], dict[int, float] | None],
         clock: Callable[[], float] = time.monotonic,
+        *,
+        rerun: bool = False,
     ) -> None:
+        self.rerun = rerun
         self.idle_s = idle_s
         self.factor = factor
         self.estimate = estimate
@@ -105,6 +110,12 @@ class HangWatch:
     def check(self) -> None:
         if self._off:
             return
+        if self.rerun and self.estimate:
+            # a rerun runs the failed tests only: busy or not, it stays within a bound of its
+            # estimate, else it is hung (ADR-0108 D7, 210c)
+            ran = self.clock() - self.started
+            if ran > max(RERUN_BOUND_FLOOR_S, self.factor * self.estimate):
+                raise util.GateHung("gate", self.idle_s, idle_s=0, after_s=int(ran))
         cpu = self.scan()
         if cpu is None:
             # a failed scan turns the check off for the run (ADR-0108 D7): timeout_s decides
