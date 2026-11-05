@@ -1,6 +1,6 @@
 # ADR-0097: Bug batches and triage in the candidate ranking
 
-Status: Accepted · Date: 2026-11-02 · Candidate `beads-orch-qgqn` · Spec `openspec/changes/bug-batches` · Amended by [ADR-0109](0109-rank-steps.md) (Decisions 2, 4 and 9: bug rows are budgeted in a separate bug step, which returns `fold`, `bug_batches`, `triage` and `overlaps`; batch bugs come from folds) · Amends [ADR-0025](0025-candidate-ranking.md) Decision 3 (the input gains `bugs` and `omitted_bugs`), Decision 4 (new result fields; a result with only bug batches or triage verdicts is valid) and Decision 7 (writes to bugs and backlog tickets, the widened `_add_label`, the new `_remove_label`, the bug-batch epic create, the priority and parent writes) · Builds on [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (integration branches, `merge_into`), [ADR-0026](0026-change-pipeline.md) (change pipeline, `release` step), [ADR-0075](0075-parallel-changes.md) (changes in flight), [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency) and ADR-0044 Decision 5 (functional rules go to OpenSpec specs)
+Status: Accepted · Date: 2026-11-02 · Candidate `beads-orch-qgqn` · Spec `openspec/changes/bug-batches` · Amended by [ADR-0109](0109-rank-steps.md) (Decisions 2, 4 and 9: bug rows are budgeted in a separate bug step, which returns `fold`, `bug_batches`, `triage` and `overlaps`; batch bugs come from folds) and [ADR-0117](0117-work-limits.md) (Decision 8: a bug batch takes a `max_changes` slot and can wait for one) · Amends [ADR-0025](0025-candidate-ranking.md) Decision 3 (the input gains `bugs` and `omitted_bugs`), Decision 4 (new result fields; a result with only bug batches or triage verdicts is valid) and Decision 7 (writes to bugs and backlog tickets, the widened `_add_label`, the new `_remove_label`, the bug-batch epic create, the priority and parent writes) · Builds on [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (integration branches, `merge_into`), [ADR-0026](0026-change-pipeline.md) (change pipeline, `release` step), [ADR-0075](0075-parallel-changes.md) (changes in flight), [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency) and ADR-0044 Decision 5 (functional rules go to OpenSpec specs)
 
 ## Context
 
@@ -186,6 +186,8 @@ Rejected:
 - **running bug batches without integration branches,** where nothing merges once.
 
 ### Decision 8: Finishing and the integration branch name (REQ-505, REQ-506)
+
+*Amendment 2026-11-05:* amended by [ADR-0117](0117-work-limits.md) Decisions 1, 3, 4 and 6: in a repo with a pipeline, a bug batch takes a `max_changes` slot ("takes no `max_changes` slot" below no longer holds); when the slots are full it is applied with `"slot": "waiting"` and its members wait until a slot is granted by priority, unless an expedite mark covers it.
 
 The integration branch of a `bugs` record is `<fix prefix>/bugs-<name>`, where the fix prefix is `[general.branch_prefixes] fix` (default `fix`). The `bugs-` part keeps it apart from ticket branches and change branches.
 

@@ -2,15 +2,21 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
+import os
 import re
 import subprocess
 import threading
-from collections.abc import Iterable, Sequence
+import time
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 
 from .config import all_dbs, repo_path
+from .feature_registry import Feature, register_feature
 from .flow import one_line
 from .shared import instance_id, known_instance_id
 from .util import log, sh
@@ -37,20 +43,220 @@ def _db_lock(db: str) -> threading.Lock:
         return _db_locks.setdefault(db, threading.Lock())
 
 
-def bd(db, *args, js=False, check=True):
-    with _db_lock(db):  # one bd call at a time per database
-        r = sh(
-            ["bd", *args] + (["--json"] if js else []),
-            cwd=repo_path(db),
-            check=check,
-            extra_env=bd_env(db),
-        )
+# Own-call counters (ADR-0115 Decision 8, REQ-569): per db, only while counting is on. The guard
+# is held only around dict updates, never while the bd lock is taken or wanted.
+_counts_guard = threading.Lock()
+_counts: dict[str, dict] = {}
+_counting = False
+_SUB_RE = re.compile(r"[a-z-]{1,32}")
+
+
+def set_counting(on: bool) -> None:
+    """Switch the own-call counters on or off; off drops the counts."""
+    global _counting
+    with _counts_guard:
+        _counting = bool(on)
+        if not on:
+            _counts.clear()
+
+
+def _count(db: str, argv: Sequence[str] | None = None, **add: float) -> None:
+    with _counts_guard:
+        if not _counting:
+            return
+        c = _counts.setdefault(db, {"calls": {}, "cache_hits": 0, "run_s": 0.0, "wait_s": 0.0})
+        if argv is not None:
+            sub = argv[0] if argv and _SUB_RE.fullmatch(argv[0]) else "other"
+            c["calls"][sub] = c["calls"].get(sub, 0) + 1
+        for k, v in add.items():
+            c[k] += v
+
+
+def take_counts() -> dict[str, dict]:
+    """The dbs with calls or cache hits since the last take, and reset the counts."""
+    with _counts_guard:
+        out = {db: c for db, c in _counts.items() if c["calls"] or c["cache_hits"]}
+        _counts.clear()
+    return out
+
+
+READ_SUBCOMMANDS = frozenset({"show", "list", "ready"})
+# The pass cache (ADR-0115 Decisions 6, 7): stored stdout per db and argv, valid within one pass of
+# the main loop thread. It takes no lock; clearing a db is one atomic `pop`.
+_cache: dict[str, dict[tuple[str, ...], str]] = {}
+_cache_owner: int | None = None
+_fresh_local = threading.local()
+
+
+@contextlib.contextmanager
+def _fresh_reads() -> Iterator[None]:
+    """Reads of this thread inside the block bypass the pass cache (REQ-568)."""
+    before = getattr(_fresh_local, "on", False)
+    _fresh_local.on = True
+    try:
+        yield
+    finally:
+        _fresh_local.on = before
+
+
+@contextlib.contextmanager
+def pass_cache() -> Iterator[None]:
+    """Serve repeated bd reads of the entering thread from stored output until the block ends."""
+    global _cache_owner
+    me = threading.get_ident()
+    if _cache_owner == me:
+        yield
+        return
+    if _cache_owner is not None:
+        raise RuntimeError("a bd pass cache is already active in another thread")
+    _cache.clear()
+    _cache_owner = me
+    try:
+        yield
+    finally:
+        _cache.clear()
+        _cache_owner = None
+
+
+def _run(
+    db: str,
+    argv: list[str],
+    *,
+    check: bool,
+    timeout: float | None = None,
+    store: bool = False,
+) -> subprocess.CompletedProcess:
+    """The one path to a bd subprocess: under the db lock; a write clears the db's cache.
+
+    With `store`, a successful read is stored while the lock is still held, so a write of another
+    thread cannot clear the db's entries between the read and its store.
+    """
+    asked = time.monotonic()
+    started = asked
+    ended = asked
+    try:
+        with _db_lock(db):  # one bd call at a time per database
+            started = time.monotonic()
+            ended = started
+            try:
+                if not argv or argv[0] not in READ_SUBCOMMANDS:
+                    _cache.pop(db, None)
+                r = sh(
+                    ["bd", *argv],
+                    cwd=repo_path(db),
+                    check=check,
+                    extra_env=bd_env(db),
+                    timeout=timeout,
+                )
+                if store and not r.returncode:
+                    _cache.setdefault(db, {})[tuple(argv)] = r.stdout
+                return r
+            finally:
+                ended = time.monotonic()
+    finally:
+        # counted after the bd lock is released: the count guard never nests with it
+        _count(db, argv, wait_s=started - asked, run_s=ended - started)
+
+
+def bd(db, *args, js=False, check=True, fresh=False):
+    argv = list(args) + (["--json"] if js else [])
+    cacheable = (
+        not fresh
+        and not getattr(_fresh_local, "on", False)
+        and bool(args)
+        and args[0] in READ_SUBCOMMANDS
+        and _cache_owner == threading.get_ident()
+    )
+    key = tuple(argv)
+    stdout = _cache.get(db, {}).get(key) if cacheable else None
+    if stdout is not None:
+        _count(db, cache_hits=1)
+    if stdout is None:
+        r = _run(db, argv, check=check, store=cacheable)
+        stdout = r.stdout
+        if r.returncode:
+            return None if js else stdout
     if not js:
-        return r.stdout
-    out = r.stdout.strip()
-    if r.returncode or not out:
+        return stdout
+    out = stdout.strip()
+    if not out:
         return None
     return json.loads(out)
+
+
+GC_ARGV = ("gc", "--skip-decay", "--force")
+GC_TIMEOUT_S = 3600
+
+
+def _tree_bytes(root: Path, skip: Path | None) -> int:
+    """Sum of file sizes under root without skip; symlinks count 0 and are not followed."""
+    total = 0
+    if root.is_symlink():
+        return 0
+    stack = [root]
+    while stack:
+        d = stack.pop()
+        if skip is not None and d == skip:
+            continue
+        try:
+            with os.scandir(d) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if e.is_symlink():
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(Path(e.path))
+                elif e.is_file(follow_symlinks=False):
+                    total += e.stat(follow_symlinks=False).st_size
+            except OSError:
+                continue
+    return total
+
+
+def store_bytes(db: str) -> int:
+    """Size of the repo's .beads without .beads/backup."""
+    beads = repo_path(db) / ".beads"
+    return _tree_bytes(beads, beads / "backup")
+
+
+def backup_bytes(db: str) -> int:
+    """Size of .beads/backup alone."""
+    return _tree_bytes(repo_path(db) / ".beads" / "backup", None)
+
+
+@dataclass(frozen=True)
+class GcResult:
+    ok: bool
+    duration_s: float
+    store_before: int
+    store_after: int
+    reason: str
+
+
+def gc(db: str) -> GcResult:
+    """Run the fixed `bd gc` under the repo's bd lock; never parses its output (REQ-565)."""
+    before = store_bytes(db)
+    t0 = time.monotonic()
+    ok, reason, detail = True, "", ""
+    try:
+        r = _run(db, list(GC_ARGV), check=False, timeout=GC_TIMEOUT_S)
+        if r.returncode:
+            ok = False
+            reason = f"exit {r.returncode}"
+            detail = one_line(r.stderr or r.stdout or "", 200)
+    except subprocess.TimeoutExpired:
+        ok, reason = False, "timeout"
+    except (OSError, subprocess.SubprocessError) as e:
+        ok, reason, detail = False, type(e).__name__, one_line(e, 200)
+    duration = time.monotonic() - t0
+    after = store_bytes(db)
+    if not ok:
+        # bd's own text goes to the log only, never into the result or the journal (REQ-111 f)
+        log(f"bd gc {db} failed: {reason}" + (f": {detail}" if detail else ""))
+    return GcResult(ok, duration, before, after, reason)
 
 
 def one(d):
@@ -106,7 +312,9 @@ def find_keyed_row(db: str, key: str, closed_ok: bool) -> dict | None:
     A failing lookup raises: it is never read as "no ticket".
     """
     marker = ORCH_KEY_PREFIX + key
-    for x in all_issues(db) if closed_ok else open_issues(db):
+    with _fresh_reads():
+        rows = all_issues(db) if closed_ok else open_issues(db)
+    for x in rows:
         if marker in (x.get("description") or "").splitlines():
             return x
     return None
@@ -216,10 +424,7 @@ def claim(db: str, tid: str) -> str | None:
     if db in _no_claim_flag:
         set_status(db, tid, "in_progress")
         return None
-    with _db_lock(db):
-        r = sh(
-            ["bd", "update", tid, "--claim"], cwd=repo_path(db), check=False, extra_env=bd_env(db)
-        )
+    r = _run(db, ["update", tid, "--claim"], check=False)
     if r.returncode == 0:
         _held.add((db, tid))
         return None
@@ -236,7 +441,8 @@ def claim(db: str, tid: str) -> str | None:
             _held.add((db, tid))
             return None
         return m.group(1)
-    holder = issue(db, tid).get("assignee") or ""
+    with _fresh_reads():
+        holder = issue(db, tid).get("assignee") or ""
     if holder and holder != instance_id():
         return holder
     raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout, r.stderr)
@@ -311,7 +517,8 @@ def unset_metadata(db, tid, key):
 def read_back_metadata(db: str, tid: str, key: str, value: str) -> bool:
     """Whether the ticket's metadata `key` is the string `value`; False on any bd failure."""
     try:
-        meta = (issue(db, tid) or {}).get("metadata")
+        with _fresh_reads():
+            meta = (issue(db, tid) or {}).get("metadata")
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
         return False
     stored = meta.get(key) if isinstance(meta, dict) else None
@@ -409,13 +616,7 @@ def bd_close(db, tid, reason):
         bd(db, "close", tid, "--reason", reason)
         return
     # The work is merged: a blocker added meanwhile must not leave the ticket open.
-    with _db_lock(db):
-        r = sh(
-            ["bd", "close", tid, "--reason", reason],
-            cwd=repo_path(db),
-            check=False,
-            extra_env=bd_env(db),
-        )
+    r = _run(db, ["close", tid, "--reason", reason], check=False)
     if r.returncode == 0:
         return
     err = (r.stderr or "") + (r.stdout or "")
@@ -429,12 +630,7 @@ def bd_close(db, tid, reason):
 def dep_add(db, blocked, blocker, dep_type=None) -> bool:
     """Add the dependency; a typed one never raises and returns whether `bd` accepted it."""
     extra = ["--type", dep_type] if dep_type else []
-    r = sh(
-        ["bd", "dep", "add", blocked, blocker, *extra],
-        cwd=repo_path(db),
-        check=dep_type is None,
-        extra_env=bd_env(db),
-    )
+    r = _run(db, ["dep", "add", blocked, blocker, *extra], check=dep_type is None)
     return r.returncode == 0
 
 
@@ -712,3 +908,16 @@ def find_db(tid, state=None):
         if one(bd(db, "show", tid, js=True, check=False)).get("id") == tid:
             return db
     return None
+
+
+register_feature(
+    Feature(
+        "bd-maintenance",
+        since="0.51.0",
+        keys=("repos.*.bd_gc.every_h",),
+        docs="docs/guide/how/bd-maintenance.md, docs/reference/configuration.md",
+        summary="scheduled bd gc keeps a repo's Beads store small",
+        applies=lambda c: False,
+    ),
+    module=__name__,
+)

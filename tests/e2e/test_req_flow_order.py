@@ -183,7 +183,7 @@ def test_req109_reload_to_an_invalid_wip_limit_keeps_the_old_limit(workspace):
     p = _start_orch_bg(ws, "run")
     out = _OutputWatcher(p)
     _wait_state_exists(ws)
-    out.wait_for("new work waits: 2 in review or merge, 0 new running, wip_limit 1")
+    out.wait_for("new work waits: 2 in review, 0 queued for merge, 0 new running, wip_limit 1")
 
     p_config = ws.sys / "orch.toml"
     text = p_config.read_text(encoding="utf-8")

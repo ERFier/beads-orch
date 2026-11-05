@@ -1188,3 +1188,51 @@ def test_settle_closed_records_only_close_rows_whose_candidates_are_all_closed(e
     )
     assert candidates.settle_closed(s) == ["hk:0"]
     assert s["candidates"]["applied"] == ["hk:0"]
+
+
+def _full_slots(s):
+    s["pipeline"] = {
+        DB: {
+            "in_flight": [
+                {
+                    "name": "y",
+                    "key": f"{DB}:changes/y",
+                    "change_ticket": None,
+                    "plan": "x-1",
+                    "run": "a" * 12,
+                }
+            ]
+        }
+    }
+
+
+def test_req573_batch_applied_while_the_slots_are_full(python_bd, env, monkeypatch):
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    monkeypatch.setattr(C, "pipelines", {DB: {"max_changes": 1}}, raising=False)
+    a, b = two_bugs(env)
+    s = bug_batch_state(env, [a, b])
+    _full_slots(s)
+    assert apply(s, ["bugs:gate-bugs"], stale=False, path="accept") == [
+        ("bugs:gate-bugs", "applied")
+    ]
+    (epic,) = epics(env)
+    assert issue(env, a)["parent"] == epic["id"] == issue(env, b)["parent"]
+    rec = s["specs"][f"{DB}:bug-batch/gate-bugs"]
+    assert rec["slot"] == "waiting" and isinstance(rec["slot_since"], str)
+    # a second apply keeps the fields
+    since = rec["slot_since"]
+    c = s["candidates"]
+    candidates._apply_bug_batch(s, "gate-bugs", c["bug_batches"][0], c, TID)
+    assert rec["slot"] == "waiting" and rec["slot_since"] == since
+
+
+def test_req575_expedited_member_takes_no_waiting_slot(python_bd, env, monkeypatch):
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    monkeypatch.setattr(C, "pipelines", {DB: {"max_changes": 1}}, raising=False)
+    a, b = two_bugs(env)
+    s = bug_batch_state(env, [a, b])
+    _full_slots(s)
+    s["expedited"] = [{"db": DB, "kind": "ticket", "id": b, "since": "2026-10-19T09:00:00Z"}]
+    apply(s, ["bugs:gate-bugs"], stale=False, path="accept")
+    rec = s["specs"][f"{DB}:bug-batch/gate-bugs"]
+    assert "slot" not in rec and "slot_since" not in rec
