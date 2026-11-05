@@ -491,6 +491,23 @@ def test_store_and_entry_round_trip_of_bug_fields(monkeypatch):
     assert "candidates: bug batch gate-bugs gone (was 1)" in lines
 
 
+def test_store_keeps_only_known_databases_in_the_bug_repo_map(monkeypatch):
+    from datetime import UTC, datetime
+
+    monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    s: dict = {}
+    r = cand.Ranking([_b("a")], [], {"x-1": "x"}, bug_where={"x-7": "x", "x-8": "zz"})
+    lines = cand.store(
+        s, "x", "x-1", r, datetime(2026, 1, 1, tzinfo=UTC), {"x-7": "human", "x-8": "human"}
+    )
+    e = cand.entry(s)
+    assert e["bug_where"] == {"x-7": "x"}
+    assert e["bug_origin"] == {"x-7": "human"}
+    assert lines[-1] == (
+        "candidates: ranking x-1: 0 candidates and 1 bugs have an unknown repo (not stored): x-8"
+    )
+
+
 def test_entry_drops_malformed_bug_items():
     raw = {
         "bug_batches": [1, {"name": "BAD"}, {"name": "ok", "bugs": ["x-1", 5]}],

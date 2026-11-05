@@ -793,6 +793,7 @@ def plan_change(
             parent,
             create=bd_create,
             closed_ok=False,
+            inherit_labels=False,
         )
     entry["open_plan"] = tid
     return tid
