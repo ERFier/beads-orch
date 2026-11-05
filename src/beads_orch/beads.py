@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -9,7 +10,7 @@ import re
 import subprocess
 import threading
 import time
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -41,18 +42,92 @@ def _db_lock(db: str) -> threading.Lock:
         return _db_locks.setdefault(db, threading.Lock())
 
 
-def bd(db, *args, js=False, check=True):
+READ_SUBCOMMANDS = frozenset({"show", "list", "ready"})
+# The pass cache (ADR-0115 Decisions 6, 7): stored stdout per db and argv, valid within one pass of
+# the main loop thread. It takes no lock; clearing a db is one atomic `pop`.
+_cache: dict[str, dict[tuple[str, ...], str]] = {}
+_cache_owner: int | None = None
+_fresh_local = threading.local()
+
+
+@contextlib.contextmanager
+def _fresh_reads() -> Iterator[None]:
+    """Reads of this thread inside the block bypass the pass cache (REQ-568)."""
+    before = getattr(_fresh_local, "on", False)
+    _fresh_local.on = True
+    try:
+        yield
+    finally:
+        _fresh_local.on = before
+
+
+@contextlib.contextmanager
+def pass_cache() -> Iterator[None]:
+    """Serve repeated bd reads of the entering thread from stored output until the block ends."""
+    global _cache_owner
+    me = threading.get_ident()
+    if _cache_owner == me:
+        yield
+        return
+    if _cache_owner is not None:
+        raise RuntimeError("a bd pass cache is already active in another thread")
+    _cache.clear()
+    _cache_owner = me
+    try:
+        yield
+    finally:
+        _cache.clear()
+        _cache_owner = None
+
+
+def _run(
+    db: str,
+    argv: list[str],
+    *,
+    check: bool,
+    timeout: float | None = None,
+    store: bool = False,
+) -> subprocess.CompletedProcess:
+    """The one path to a bd subprocess: under the db lock; a write clears the db's cache.
+
+    With `store`, a successful read is stored while the lock is still held, so a write of another
+    thread cannot clear the db's entries between the read and its store.
+    """
     with _db_lock(db):  # one bd call at a time per database
+        if not argv or argv[0] not in READ_SUBCOMMANDS:
+            _cache.pop(db, None)
         r = sh(
-            ["bd", *args] + (["--json"] if js else []),
+            ["bd", *argv],
             cwd=repo_path(db),
             check=check,
             extra_env=bd_env(db),
+            timeout=timeout,
         )
+        if store and not r.returncode:
+            _cache.setdefault(db, {})[tuple(argv)] = r.stdout
+        return r
+
+
+def bd(db, *args, js=False, check=True, fresh=False):
+    argv = list(args) + (["--json"] if js else [])
+    cacheable = (
+        not fresh
+        and not getattr(_fresh_local, "on", False)
+        and bool(args)
+        and args[0] in READ_SUBCOMMANDS
+        and _cache_owner == threading.get_ident()
+    )
+    key = tuple(argv)
+    stdout = _cache.get(db, {}).get(key) if cacheable else None
+    if stdout is None:
+        r = _run(db, argv, check=check, store=cacheable)
+        stdout = r.stdout
+        if r.returncode:
+            return None if js else stdout
     if not js:
-        return r.stdout
-    out = r.stdout.strip()
-    if r.returncode or not out:
+        return stdout
+    out = stdout.strip()
+    if not out:
         return None
     return json.loads(out)
 
@@ -115,14 +190,7 @@ def gc(db: str) -> GcResult:
     t0 = time.monotonic()
     ok, reason, detail = True, "", ""
     try:
-        with _db_lock(db):
-            r = sh(
-                ["bd", *GC_ARGV],
-                cwd=repo_path(db),
-                check=False,
-                extra_env=bd_env(db),
-                timeout=GC_TIMEOUT_S,
-            )
+        r = _run(db, list(GC_ARGV), check=False, timeout=GC_TIMEOUT_S)
         if r.returncode:
             ok = False
             reason = f"exit {r.returncode}"
@@ -192,7 +260,9 @@ def find_keyed_row(db: str, key: str, closed_ok: bool) -> dict | None:
     A failing lookup raises: it is never read as "no ticket".
     """
     marker = ORCH_KEY_PREFIX + key
-    for x in all_issues(db) if closed_ok else open_issues(db):
+    with _fresh_reads():
+        rows = all_issues(db) if closed_ok else open_issues(db)
+    for x in rows:
         if marker in (x.get("description") or "").splitlines():
             return x
     return None
@@ -302,10 +372,7 @@ def claim(db: str, tid: str) -> str | None:
     if db in _no_claim_flag:
         set_status(db, tid, "in_progress")
         return None
-    with _db_lock(db):
-        r = sh(
-            ["bd", "update", tid, "--claim"], cwd=repo_path(db), check=False, extra_env=bd_env(db)
-        )
+    r = _run(db, ["update", tid, "--claim"], check=False)
     if r.returncode == 0:
         _held.add((db, tid))
         return None
@@ -322,7 +389,8 @@ def claim(db: str, tid: str) -> str | None:
             _held.add((db, tid))
             return None
         return m.group(1)
-    holder = issue(db, tid).get("assignee") or ""
+    with _fresh_reads():
+        holder = issue(db, tid).get("assignee") or ""
     if holder and holder != instance_id():
         return holder
     raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout, r.stderr)
@@ -397,7 +465,8 @@ def unset_metadata(db, tid, key):
 def read_back_metadata(db: str, tid: str, key: str, value: str) -> bool:
     """Whether the ticket's metadata `key` is the string `value`; False on any bd failure."""
     try:
-        meta = (issue(db, tid) or {}).get("metadata")
+        with _fresh_reads():
+            meta = (issue(db, tid) or {}).get("metadata")
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
         return False
     stored = meta.get(key) if isinstance(meta, dict) else None
@@ -495,13 +564,7 @@ def bd_close(db, tid, reason):
         bd(db, "close", tid, "--reason", reason)
         return
     # The work is merged: a blocker added meanwhile must not leave the ticket open.
-    with _db_lock(db):
-        r = sh(
-            ["bd", "close", tid, "--reason", reason],
-            cwd=repo_path(db),
-            check=False,
-            extra_env=bd_env(db),
-        )
+    r = _run(db, ["close", tid, "--reason", reason], check=False)
     if r.returncode == 0:
         return
     err = (r.stderr or "") + (r.stdout or "")
@@ -515,12 +578,7 @@ def bd_close(db, tid, reason):
 def dep_add(db, blocked, blocker, dep_type=None) -> bool:
     """Add the dependency; a typed one never raises and returns whether `bd` accepted it."""
     extra = ["--type", dep_type] if dep_type else []
-    r = sh(
-        ["bd", "dep", "add", blocked, blocker, *extra],
-        cwd=repo_path(db),
-        check=dep_type is None,
-        extra_env=bd_env(db),
-    )
+    r = _run(db, ["dep", "add", blocked, blocker, *extra], check=dep_type is None)
     return r.returncode == 0
 
 
