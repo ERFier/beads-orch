@@ -244,3 +244,79 @@ def test_req572_plan_unit_named_after_proposed_change():
     entry.pop("proposal")
     assert slots.plan_name(entry) is None
     assert slots.waiting(s, "sys") == []
+
+
+def _waiting_state(**extra):
+    s = _state(**extra)
+    s["specs"]["app:bug-batch/late"] = {
+        "format": "bugs",
+        "epic": "app-9",
+        "tickets": {"app-10": []},
+        "integration": True,
+        "slot": "waiting",
+        "slot_since": "2026-10-19T12:00:00Z",
+    }
+    return s
+
+
+def test_req573_batch_granted(pipes, monkeypatch):
+    monkeypatch.setattr(C, "pipelines", {"app": {"max_changes": 4}}, raising=False)
+    s = _waiting_state()
+    slots.grant(s, "app", datetime(2026, 10, 19, 12, 0, tzinfo=UTC), [])
+    rec = s["specs"]["app:bug-batch/late"]
+    assert "slot" not in rec and "slot_since" not in rec
+
+
+def test_req574_over_the_limit_holds_new_units(pipes):
+    s = _waiting_state()
+    s["pipeline"]["app"].update(
+        {
+            "proposal": {"change": "z"},
+            "slot_wait": {"priority": 2, "since": "2026-10-19T13:00:00Z"},
+        }
+    )
+    assert slots.count(s, "app") == 3
+    assert not slots.may_plan(s, "app", 2, "2026-10-19T13:00:00Z", False, key="app:z")
+    slots.grant(s, "app", datetime(2026, 10, 19, 14, 0, tzinfo=UTC), [])
+    assert s["specs"]["app:bug-batch/late"]["slot"] == "waiting"
+
+
+def test_req575_mark_set_while_a_bug_batch_waits(pipes):
+    s = _waiting_state()
+    assert slots.count(s, "app") == 3
+    slots.grant(s, "app", datetime(2026, 10, 19, 14, 0, tzinfo=UTC), [])
+    assert s["specs"]["app:bug-batch/late"]["slot"] == "waiting"
+    s["expedited"] = [{"db": "app", "kind": "ticket", "id": "app-10", "since": "2026-10-19T13:00Z"}]
+    slots.grant(s, "app", datetime(2026, 10, 19, 14, 0, tzinfo=UTC), [])
+    assert "slot" not in s["specs"]["app:bug-batch/late"]
+    assert slots.count(s, "app") == 4
+
+
+def test_dispatchable_skips_a_member_of_a_waiting_record(pipes, monkeypatch):
+    from beads_orch import loop
+
+    monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)
+    monkeypatch.setattr(C, "repos", {"app": {}}, raising=False)
+    monkeypatch.setattr(loop, "log", lambda *_: None)
+    monkeypatch.setattr(loop, "_full", lambda db, r: r)
+    monkeypatch.setattr(loop, "held_change", lambda *_: None)
+    monkeypatch.setattr(loop, "target_red_held", lambda *_: None)
+    s = _waiting_state()
+    rows = [{"id": "app-10", "status": "open", "labels": ["role:impl"]}]
+
+    def run(skipped):
+        return loop.dispatchable(
+            "app", rows, frozenset(), None, s, lambda: rows, quiet=True, skipped=skipped
+        )
+
+    skipped: list = []
+    assert run(skipped) == []
+    assert skipped == [("app-10", "change-slot", "waiting for a change slot: 3 of 3")]
+    slots.grant(
+        s,
+        "app",
+        datetime(2026, 10, 19, 14, 0, tzinfo=UTC),
+        [],
+    )
+    s["specs"]["app:bug-batch/late"].pop("slot", None)
+    assert [c.issue["id"] for c in run(None)] == ["app-10"]

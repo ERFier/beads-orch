@@ -198,3 +198,19 @@ def test_replanned_scope_lists_closed_sub_tickets(monkeypatch):
     for absent in ("x-7.2", "x-7.1.1", "x-7.r"):
         assert absent not in text.split("## Replanned scope")[1]
     assert "## Replanned scope" not in agents.ticket_context("db", ticket, {})
+
+
+def test_req574_replan_over_the_limit(env, monkeypatch):
+    monkeypatch.setattr(C, "pipelines", {"db": {"max_changes": 3}}, raising=False)
+    env.rows = [row("x-7.1"), row("x-7.2")]
+    s = state(
+        specs={
+            "db:bug-batch/a": {"format": "bugs", "epic": "x-1", "tickets": {}},
+            "db:bug-batch/b": {"format": "bugs", "epic": "x-2", "tickets": {}},
+            "db:replan/x-3": {"format": "replan", "epic": "x-3", "tickets": {}},
+        }
+    )
+    assert gitops.open_replan_change("db", PARENT, s) == KEY
+    assert env.logs == [
+        "x-7: sub-tickets build on fix/replan-x-7 (mini change, change slot 4 of 3)"
+    ]
