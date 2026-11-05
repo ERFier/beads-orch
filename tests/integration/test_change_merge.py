@@ -10,6 +10,8 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
+from beads_orch.ports.vcs import MergeOutcome
+from tests.integration.test_gitops import patch_vcs
 
 
 def g(repo: Path, *args: str) -> str:
@@ -160,15 +162,15 @@ def test_sync_integration_outcomes(env, monkeypatch, state, kind):
 
 def test_target_moves_once_then_succeeds(env, monkeypatch):
     e = env
-    real, calls = gitops.merge_into, []
+    calls = []
 
-    def flaky(db, branch, target, **kw):
+    def flaky(real, branch, target, **kw):
         calls.append(1)
         if len(calls) == 1:
-            return False, "conflict", "target moved"
-        return real(db, branch, target, **kw)
+            return MergeOutcome(False, "conflict", "target moved")
+        return real.merge_into(branch, target, **kw)
 
-    monkeypatch.setattr(gitops, "merge_into", flaky)
+    patch_vcs(monkeypatch, merge_into=flaky)
     assert gitops.do_merge("db", "epic", e.s)[0] is True and len(calls) == 2
     assert_no_worktree(e)
 
@@ -188,13 +190,16 @@ def test_change_merge_registers_the_epic_decision(env, monkeypatch, gate_ok):
 
 
 def test_target_moves_twice_is_moved(env, monkeypatch):
-    monkeypatch.setattr(gitops, "merge_into", lambda *a, **k: (False, "conflict", "target moved"))
+    patch_vcs(
+        monkeypatch,
+        merge_into=lambda *a, **k: MergeOutcome(False, "conflict", "target moved"),
+    )
     assert gitops.do_merge("db", "epic", env.s)[2] == "moved"
     assert env.gates and not env.closed
 
 
 def test_merge_into_env_kind(env, monkeypatch):
-    monkeypatch.setattr(gitops, "merge_into", lambda *a, **k: (False, "checkout", "dirty"))
+    patch_vcs(monkeypatch, merge_into=lambda *a, **k: MergeOutcome(False, "checkout", "dirty"))
     assert gitops.do_merge("db", "epic", env.s) == (False, "dirty", "checkout")
 
 

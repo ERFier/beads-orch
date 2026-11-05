@@ -12,7 +12,9 @@ import pytest
 from beads_orch import approval, gitops, loop
 from beads_orch.beads import label_add
 from beads_orch.config import C
+from beads_orch.ports.vcs import MergeOutcome
 from tests.integration.test_approval_merge_head import side_commit
+from tests.integration.test_gitops import patch_vcs
 from tests.integration.test_req_approval_head import (  # noqa: F401
     DB,
     _change,
@@ -52,15 +54,15 @@ def test_merged_under_require_approval_consumes_the_entry(run):
 
 def test_moved_target_keeps_the_entry_and_rebinds_the_tip(run, monkeypatch):
     side_commit(run.repo, "develop", "other")
-    real, fails = gitops.merge_into, [2]
+    fails = [2]
 
-    def merge_into(db, branch, target, **kw):
+    def merge_into(real, branch, target, **kw):
         if fails[0]:
             fails[0] -= 1
-            return False, "conflict", "develop moved"
-        return real(db, branch, target, **kw)
+            return MergeOutcome(False, "conflict", "develop moved")
+        return real.merge_into(branch, target, **kw)
 
-    monkeypatch.setattr(gitops, "merge_into", merge_into)
+    patch_vcs(monkeypatch, merge_into=merge_into)
     before = run.develop()
     out = run.pass_()
     entry = run.s["approvals"][f"{DB}:{run.tid}"]

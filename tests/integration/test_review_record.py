@@ -16,6 +16,7 @@ from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import Part
 from beads_orch.config import C
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
+from tests.integration.test_gitops import patch_vcs
 from tests.integration.test_pipeline_release import env as release_env  # noqa: F401
 from tests.integration.test_pipeline_release import run as release_run
 from tests.integration.test_req_merge_mechanics import env, g  # noqa: F401
@@ -65,14 +66,20 @@ def test_send_back_removes_review_tool(monkeypatch):
     assert "review_tool" not in st
 
 
+def _is_merge_into(node: ast.Call) -> bool:
+    """A call of `merge_into(...)` or of the method `<vcs>.merge_into(...)`."""
+    func = node.func
+    return getattr(func, "id", "") == "merge_into" or getattr(func, "attr", "") == "merge_into"
+
+
 @pytest.mark.req("REQ-166")
 def test_only_ticket_and_change_merges_pass_trailers():
     tree = ast.parse(inspect.getsource(gitops))
     owners = {}
     for fn in ast.walk(tree):
-        if isinstance(fn, ast.FunctionDef):
+        if isinstance(fn, ast.FunctionDef) and fn.name != "merge_into":  # not the thin delegate
             for node in ast.walk(fn):
-                if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "merge_into":
+                if isinstance(node, ast.Call) and _is_merge_into(node):
                     owners[(fn.name, node.lineno)] = [k.arg for k in node.keywords]
     passing = {name for (name, _), kws in owners.items() if "trailers" in kws}
     assert passing == {"do_merge", "_merge_change"}
@@ -509,7 +516,7 @@ def test_req166_d_a_good_trailer_survives_next_to_a_bad_one(env, monkeypatch):  
 def _merge_into_calls(src):
     out = []
     for node in ast.walk(ast.parse(src)):
-        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "merge_into":
+        if isinstance(node, ast.Call) and _is_merge_into(node):
             out.append([k.arg for k in node.keywords])
     return out
 
@@ -520,13 +527,12 @@ def test_req166_e_change_merge_carries_the_trailer(change_env, rtools, monkeypat
     monkeypatch.setattr(gitops.C, "tools", rtools, raising=False)
     gitops.tstate(e.s, "db", "epic")["review_tool"] = "rev"
     seen = []
-    real = gitops.merge_into
 
-    def spy(db, branch, target, **kw):
+    def spy(real, branch, target, **kw):
         seen.append(set(kw) - {"allowed"})
-        return real(db, branch, target, **kw)
+        return real.merge_into(branch, target, **kw)
 
-    monkeypatch.setattr(gitops, "merge_into", spy)
+    patch_vcs(monkeypatch, merge_into=spy)
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
     assert seen == [{"trailers"}]
     msg = g(e.repo, "log", "-1", "--format=%B", "develop")

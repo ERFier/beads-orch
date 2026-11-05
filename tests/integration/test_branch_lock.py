@@ -16,6 +16,7 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
+from tests.integration.test_gitops import patch_vcs
 
 
 def g(repo: Path, *args: str) -> str:
@@ -140,16 +141,15 @@ def _sync(rec):
 
 def _hold_move_branch(monkeypatch, hold: Hold):
     """Make the sync thread hold inside `_move_branch`, i.e. while it owns the branch lock."""
-    real = gitops._move_branch
 
-    def move(*args, **kw):
+    def move(real, *args, **kw):
         if threading.current_thread().name == hold.who:
             hold.events.append((hold.who, "move-in"))
             hold.inside.set()
             assert hold.release.wait(10)
-        return real(*args, **kw)
+        return real.move_branch(*args, **kw)
 
-    monkeypatch.setattr(gitops, "_move_branch", move)
+    patch_vcs(monkeypatch, move_branch=move)
 
 
 def test_req270_sync_integration_and_merge_into_on_one_branch_are_ordered(repo, monkeypatch):
