@@ -450,7 +450,10 @@ def _flush_bd_calls() -> None:
 
 def _bd_calls_tick(last: float) -> float:
     """Start of a pass: set the counting switch; flush when an hour passed since `last`."""
-    beads.set_counting(journal.enabled())
+    try:
+        beads.set_counting(journal.enabled())
+    except Exception:  # noqa: BLE001 - an unreadable config means no counting, never a stop
+        beads.set_counting(False)
     if time.monotonic() - last < BD_CALLS_EVERY_S:
         return last
     _flush_bd_calls()
