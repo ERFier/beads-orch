@@ -2762,16 +2762,19 @@ def _publish_merged(
         and (s.get("specs", {}).get(change_key) or {}).get("archive_ticket") == tid
     ):
         archived = (ChangeArchived(UnitRef(UnitKind.CHANGE, db, cname), 0, at),)
-    app_events.publish(
-        UnitMerged(
-            unit, 0, at, source=branch, target=target,
-            commit=_head(ref_dir(db), f"refs/heads/{target}"), row=issue,
-        ),
-        UnitClosed(
-            unit, 0, at, reason=close_reason, outcome="merged", target=target, row=issue
-        ),
-        *archived,
-    )  # fmt: skip
+    try:
+        app_events.publish(
+            UnitMerged(
+                unit, 0, at, source=branch, target=target,
+                commit=_head(ref_dir(db), f"refs/heads/{target}"), row=issue,
+            ),
+            UnitClosed(
+                unit, 0, at, reason=close_reason, outcome="merged", target=target, row=issue
+            ),
+            *archived,
+        )  # fmt: skip
+    except Exception as e:  # noqa: BLE001 - merge and close are done; never stop the loop
+        log(f"{tid}: could not publish the merge events: {e}")
 
 
 def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> str | None:

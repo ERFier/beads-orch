@@ -64,13 +64,14 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: e.labels.append(("add", lab)))
     monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "log", e.logs.append)
+    rec_emit = lambda *a, **k: e.logs.append(("emit", a, k))  # noqa: E731
+    monkeypatch.setattr(gitops, "emit", rec_emit)
+    monkeypatch.setattr(hooks, "emit", rec_emit)  # the plugin-hooks subscriber's emit
     monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
     saved = {k: list(v) for k, v in hooks.HOOKS.items()}
     hooks.HOOKS.clear()
     app_events.reset()
-    e.hooks = []
-    hooks.HOOKS["merged"] = [lambda **kw: e.hooks.append(kw)]
     e.rec = {
         "epic": "epic",
         "integration": True,
@@ -106,7 +107,10 @@ def test_success_one_merge_commit(env):
     assert ("rm", "ready-to-merge") in e.labels and ("rm", "needs-human") in e.labels
     assert any(isinstance(x, str) and "feature/x merged into db/develop" in x for x in e.logs)
     # REQ-584: the merged hook gets the epic's row as `ticket` and the integration branch
-    assert e.hooks == [{"db": "db", "ticket": {"id": "epic"}, "branch": "feature/x"}]
+    emits = [x for x in e.logs if isinstance(x, tuple) and x[0] == "emit"]
+    assert emits == [
+        ("emit", ("merged",), {"db": "db", "ticket": {"id": "epic"}, "branch": "feature/x"})
+    ]
     assert_no_worktree(e)
 
 

@@ -999,12 +999,15 @@ def process_work(db, i, role, rc, s):
             from .core.events import UnitClosed
             from .core.units import UnitKind, UnitRef
 
-            app_events.publish(
-                UnitClosed(
-                    UnitRef(UnitKind.TICKET, db, tid), 0, _util.utc_z(),
-                    reason=reason, outcome="unchanged", target=base, row=i,
-                )
-            )  # fmt: skip
+            try:
+                app_events.publish(
+                    UnitClosed(
+                        UnitRef(UnitKind.TICKET, db, tid), 0, _util.utc_z(),
+                        reason=reason, outcome="unchanged", target=base, row=i,
+                    )
+                )  # fmt: skip
+            except Exception as e:  # noqa: BLE001 - closed already; never stop the loop
+                log(f"{tid}: could not publish the close event: {e}")
             return
 
     review_role = rc.get("review_role", "")
