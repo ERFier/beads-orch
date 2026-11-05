@@ -99,3 +99,27 @@ def test_req594_recover_claim_argv_and_failure(monkeypatch, tmp_path):
     monkeypatch.setattr("beads_orch.beads.bd", fake_bd)
     tracker("db").recover_claim("t-1")
     assert calls == [(("update", "t-1", "--status", "open", "--assignee", ""), {"check": False})]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "from .beads import bd as run\ndef f():\n    run(db, 'x')\n",
+        "import beads_orch.beads as b\ndef f():\n    b.bd(db, 'x')\n",
+        "from . import beads\ndef outer():\n    def inner():\n        beads.bd(db, 'x')\n",
+        "from . import beads\nclass K:\n    def m(self):\n        return beads.bd(db, 'x')\n",
+    ],
+    ids=["alias", "import-as", "nested-function", "method"],
+)
+def test_req594_edge_forms_found_with_line(source):
+    found = raw_bd_calls("beads_orch.other", source)
+    assert len(found) == 1
+    assert found[0][0] == source.count("\n", 0, source.index("(db")) + 1
+
+
+def test_req594_findings_carry_module_and_line(tmp_path):
+    root = tmp_path / "beads_orch"
+    root.mkdir()
+    (root / "bad.py").write_text("from .beads import bd\n\nbd(1)\n")
+    (root / "ok.py").write_text("def bd(x):\n    return x\n\nbd(1)\n")
+    assert tree_findings(raw_bd_calls, root) == ["beads_orch.bad:3: bd(...)"]
