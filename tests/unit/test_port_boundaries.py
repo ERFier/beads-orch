@@ -47,6 +47,7 @@ def raw_bd_calls(module: str, source: str) -> list[Finding]:
 GIT_ADAPTER = "beads_orch.adapters.git"
 REF_WRITERS = ("update-ref", "commit-tree")
 MOVERS = ("merge_into", "_move_branch")
+VCS_CLASSES = ("GitVcs", "Vcs", "MemoryVcs")
 
 
 def ref_writes(module: str, source: str) -> list[Finding]:
@@ -55,15 +56,24 @@ def ref_writes(module: str, source: str) -> list[Finding]:
         return []
     tree = ast.parse(source)
     methods = {
-        id(item) for c in ast.walk(tree) if isinstance(c, ast.ClassDef) for item in c.body
-    }  # a Vcs method named merge_into is the port itself
+        id(item)
+        for c in ast.walk(tree)
+        if isinstance(c, ast.ClassDef) and c.name in VCS_CLASSES
+        for item in c.body
+    }  # only a method of the Vcs port or its implementations is the mover itself
     found: list[Finding] = []
+    seen: set[int] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
-            args = [*node.args, *(k.value for k in node.keywords)]
-            for arg in args:
-                if isinstance(arg, ast.Constant) and arg.value in REF_WRITERS:
-                    found.append((node.lineno, f"git {arg.value}"))
+            for arg in [*node.args, *(k.value for k in node.keywords)]:
+                for sub in ast.walk(arg):  # also inside lists, tuples and starred arguments
+                    if (
+                        isinstance(sub, ast.Constant)
+                        and sub.value in REF_WRITERS
+                        and id(sub) not in seen
+                    ):
+                        seen.add(id(sub))
+                        found.append((sub.lineno, f"git {sub.value}"))
         elif (
             isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
             and node.name in MOVERS
@@ -166,13 +176,24 @@ def test_req594_findings_carry_module_and_line(tmp_path):
         "def f():\n    git('commit-tree', tree, '-p', old)\n",
         "from .gitops import merge_into\n",
         "def _move_branch(db):\n    pass\n",
+        "def f():\n    sh(['git', 'update-ref', 'refs/heads/x', n, o], cwd=rp)\n",
+        "def f():\n    git(*('commit-tree', t))\n",
+        "class Foo:\n    def merge_into(self):\n        pass\n",
     ],
-    ids=["update-ref", "commit-tree", "import-merge-into", "def-move-branch"],
+    ids=[
+        "update-ref",
+        "commit-tree",
+        "import-merge-into",
+        "def-move-branch",
+        "sh-list",
+        "starred-tuple",
+        "other-class-method",
+    ],
 )
 def test_req596_ref_write_outside_adapter(source):
     found = ref_writes("beads_orch.gitops", source)
     assert len(found) == 1
-    assert found[0][0] == (2 if source.startswith("def f") else 1)
+    assert found[0][0] == (2 if source.startswith(("def f", "class")) else 1)
     assert ref_writes(GIT_ADAPTER, source) == []
 
 
