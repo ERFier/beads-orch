@@ -166,6 +166,10 @@ def test_req583_unwritable_outbox_delivers_once_in_memory(setup_bus, failure, er
     outbox.fail = ""
     bus.drain()
     assert seen == ["first", "second"]
+    if failure == "add":
+        assert bus._memory_marks == {}
+    else:
+        assert bus._memory_marks == {f"UnitMerged@{UNIT}#1": {"first", "second"}}
     assert logs
     assert all(
         line == f"events: outbox not written ({error}); delivering UnitMerged@{UNIT}#1 in memory"
@@ -211,6 +215,26 @@ def test_req585_second_merge_of_reopened_ticket_gets_version_2(setup_bus):
     bus.publish(merged())
     assert [event.version for event in seen] == [1, 2]
     assert len(outbox.entries) == 2
+
+
+def test_req585_reused_key_after_prune_is_delivered():
+    class PruningOutbox(MemoryOutbox):
+        def prune(self, now: str) -> None:
+            super().prune(now)
+            self.entries = {entry.key: entry for entry in self.pending()}
+
+    outbox = PruningOutbox()
+    registry = SubscriberRegistry()
+    seen = []
+    registry.register("observer", seen.append, ["UnitMerged"])
+    bus = EventBus(outbox, registry, lambda message: None, lambda: AT)
+
+    for count in range(1, 101):
+        bus.publish(merged())
+        assert len(seen) == count
+        assert seen[-1].version == 1
+        assert outbox.pending() == []
+    assert bus._memory_marks == {}
 
 
 def test_req585_events_in_one_publish_share_unit_version(setup_bus):

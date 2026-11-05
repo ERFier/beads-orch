@@ -78,6 +78,8 @@ class EventBus:
                     fallback.setdefault(entry.key, entry)
             for entry in fallback.values():
                 self._deliver(entry, in_memory=True)
+                if entry.key not in self._active:
+                    self._memory_marks.pop(entry.key, None)
             self.drain()
 
     def drain(self) -> int:
@@ -87,6 +89,18 @@ class EventBus:
             for entry in self._outbox.pending():
                 count += self._deliver(entry)
             self._outbox.prune(self._now())
+            if not self._active:
+                try:
+                    pending_keys = {entry.key for entry in self._outbox.pending()}
+                except (OSError, RuntimeError):
+                    # Keep fallback marks when the store cannot confirm they are obsolete.
+                    pass
+                else:
+                    self._memory_marks = {
+                        key: marks
+                        for key, marks in self._memory_marks.items()
+                        if key in pending_keys
+                    }
             return count
 
     def _write_failed(self, entry: Entry, error: Exception) -> None:
