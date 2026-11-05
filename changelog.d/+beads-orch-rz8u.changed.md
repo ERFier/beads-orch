@@ -1,0 +1,1 @@
+A `release` step after `propose` in `[repos.<db>.pipeline] steps` now warns and is skipped in runs without a change merge (`run <run> skips release: no change merge in this run`); move it before `propose` or use `[repos.<db>.release]`.
