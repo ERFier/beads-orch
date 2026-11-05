@@ -1151,6 +1151,25 @@ def deprecated_release_text(db: str) -> str:
     )
 
 
+_RELEASE_AFTER_PROPOSE_WARNED: set[str] = set()
+
+
+def release_after_propose_text(db: str) -> str:
+    return (
+        f"[repos.{db}.pipeline] steps: release after propose runs only in a change merge's run; "
+        f"move it before propose or to [repos.{db}.release] (ADR-0118)"
+    )
+
+
+def release_after_propose(steps: list[str]) -> bool:
+    """True when `release` is listed after `propose` in a change pipeline's steps (ADR-0118)."""
+    return (
+        "release" in steps
+        and "propose" in steps
+        and steps.index("release") > steps.index("propose")
+    )
+
+
 _PROPOSE_EARLY_WARNED: set[str] = set()
 
 
@@ -1252,6 +1271,9 @@ def _check_pipeline_table(db: str, repo: dict, roles: dict) -> dict:
         raise ConfigError(f"{where} steps must be a non-empty list of step names, got {steps!r}")
     cmds, human = _check_commands_human(where, table, PIPELINE_PLACEHOLDERS["commands"])
     _check_step_order(where, f"[repos.{db}.pipeline.commands]", steps, cmds)
+    if release_after_propose(steps) and db not in _RELEASE_AFTER_PROPOSE_WARNED:
+        _RELEASE_AFTER_PROPOSE_WARNED.add(db)
+        _warn_stderr(release_after_propose_text(db))
     rb = table.get("release_branch", PIPELINE_DEFAULTS["release_branch"])
     if "release_branch" in table and (not isinstance(rb, str) or not BRANCH_RE.fullmatch(rb)):
         raise ConfigError(f"{where} release_branch must be a branch name, got {rb!r}")

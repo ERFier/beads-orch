@@ -270,6 +270,51 @@ def test_propose_before_plan_loads(tmp_path):
     load(tmp_path, table('steps = ["propose", "approve-proposal", "plan"]'))
 
 
+RELEASE_AFTER = "[repos.sys.pipeline] steps: release after propose runs only in a change merge's"
+# release_branch defaults to "main": the base branch must differ (REQ-510)
+REL_KW = {"repo_extra": 'base_branch = "develop"'}
+
+
+@pytest.fixture
+def fresh_release_after_propose():
+    from beads_orch import config
+
+    config._RELEASE_AFTER_PROPOSE_WARNED.clear()
+    config._DEPRECATION_WARNED.clear()
+    yield
+    config._RELEASE_AFTER_PROPOSE_WARNED.clear()
+    config._DEPRECATION_WARNED.clear()
+
+
+@pytest.mark.req("REQ-579")
+def test_req579_release_after_plan(tmp_path, capsys, fresh_release_after_propose):
+    from beads_orch import config
+
+    load(tmp_path, table('steps = ["close-candidates", "propose", "plan", "release"]'), **REL_KW)
+    err = capsys.readouterr().err
+    assert err.count(RELEASE_AFTER) == 1
+    assert err.count(config.release_after_propose_text("sys")) == 1
+    assert err.count(config.deprecated_release_text("sys")) == 1
+
+
+@pytest.mark.req("REQ-579")
+def test_req579_release_before_propose(tmp_path, capsys, fresh_release_after_propose):
+    from beads_orch import config
+
+    load(tmp_path, table('steps = ["close-candidates", "release", "propose", "plan"]'), **REL_KW)
+    err = capsys.readouterr().err
+    assert RELEASE_AFTER not in err
+    assert err.count(config.deprecated_release_text("sys")) == 1
+
+
+@pytest.mark.req("REQ-579")
+def test_req579_warns_once(tmp_path, capsys, fresh_release_after_propose):
+    body = table('steps = ["close-candidates", "propose", "plan", "release"]')
+    load(tmp_path, body, **REL_KW)
+    load(tmp_path, body, **REL_KW)
+    assert capsys.readouterr().err.count(RELEASE_AFTER) == 1
+
+
 def test_command_install_requires_immediate_restart_self(tmp_path):
     load(
         tmp_path,
