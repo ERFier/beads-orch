@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import inspect
+import json
+import os
 import subprocess
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Protocol
 
 import pytest
@@ -245,3 +248,95 @@ def test_req598_fake_behaves_differently(port: Tracker):
 
     with pytest.raises(AssertionError):
         ready_contract(BrokenTracker())
+
+
+HOSTILE = [
+    "-dash start",
+    "semi; touch pwned",
+    "line one\nline two",
+    "esc \x1b[31mred",
+    "bidi ‮evil",
+]
+
+
+def logged_argvs():
+    path = os.environ["FAKE_BD_LOG"]
+    return [json.loads(x)["argv"] for x in Path(path).read_text().splitlines() if x]
+
+
+@pytest.mark.parametrize("text", HOSTILE, ids=["dash", "semicolon", "newline", "esc", "bidi"])
+def test_req593_untrusted_text_round_trips_as_data(port: Tracker, text):
+    issue_id = port.create(text, "d", labels=[])
+    port.add_label(issue_id, text)
+    port.comment(issue_id, text)
+    row = port.get(issue_id)
+    assert row["title"] == text
+    assert text in row["labels"]
+    assert row["comments"][-1]["text"] == text
+    if isinstance(port, BeadsTracker):
+        argvs = logged_argvs()
+        create = next(a for a in argvs if a[0] == "create")
+        assert create[1] == text
+        assert ["label", "add", issue_id, text] in argvs
+        assert ["comments", "add", issue_id, text] in argvs
+
+
+@pytest.mark.parametrize("name", ["--all", "--force"])
+def test_req594_flag_like_label_is_a_separate_argument(port: Tracker, name):
+    issue_id = port.create("T", "")
+    if isinstance(port, BeadsTracker):
+        Path(os.environ["FAKE_BD_LOG"]).write_text("")
+    port.add_label(issue_id, name)
+    port.remove_label(issue_id, name)
+    port.remove_label(name, "x")  # an id of this form: tolerated, no exception
+    if isinstance(port, BeadsTracker):
+        assert logged_argvs() == [
+            ["label", "add", issue_id, name],
+            ["label", "remove", issue_id, name],
+            ["label", "remove", name, "x"],
+        ]
+
+
+def test_req594_check_false_sites_tolerate_a_failing_bd(workspace, monkeypatch, tmp_path):
+    monkeypatch.setenv("ORCH_TEST_FAKE_BD", "python")
+    ws = workspace()
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    adapter = tracker("csaf-toolkit")
+    monkeypatch.setenv("FAKE_BD_FAIL", "memories")
+    assert adapter.memories() == {}
+    monkeypatch.setenv("FAKE_BD_FAIL", "list --limit 1")
+    assert adapter.list_probe() is None
+    monkeypatch.setenv("FAKE_BD_FAIL", "update")
+    adapter.recover_claim("nope-1")
+    adapter.remove_label("nope-1", "x")
+
+
+def test_req597_memory_claim_by_same_agent_and_self_dependency():
+    fake = MemoryTracker()
+    a = fake.create("a", "")
+    assert fake.claim(a) is None
+    assert fake.claim(a) is None  # held by this same actor: no refusal
+    assert fake.get(a)["assignee"] == fake.actor
+    assert fake.get(a)["status"] == "in_progress"
+    assert fake.add_dependency(a, a, "blocks") is True
+    assert a not in ids(fake.ready())
+
+
+def test_req597_add_dependency_self_and_missing_blocker(port: Tracker):
+    a = port.create("a", "")
+    assert port.add_dependency(a, a, "blocks") is True
+    assert port.add_dependency(a, "nope-9", "blocks") is True
+
+
+def test_req597_add_dependency_missing_blocked(port: Tracker, request):
+    if isinstance(port, MemoryTracker):
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=True,
+                reason="MemoryTracker.add_dependency raises KeyError for an unknown blocked id; "
+                "BeadsTracker returns False (a typed dep never raises)",
+            )
+        )
+    a = port.create("a", "")
+    assert port.add_dependency("nope-9", a, "blocks") is False
