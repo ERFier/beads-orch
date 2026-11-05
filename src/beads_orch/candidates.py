@@ -2209,16 +2209,18 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
         doc["candidates"] = shown
         return template + len(input_text(inp).encode())
 
-    def whole_titles() -> bool:
-        """True when the input fits and every kept summary keeps its whole title (room cap)."""
+    def title_cap() -> int | None:
+        """The cap at which the input fits and every kept summary keeps its whole title, or None."""
         room = limit - render(0, SUMMARY_MIN)
-        total = render(keep, summary_cap(room, keep))
+        cap = summary_cap(room, keep)
+        total = render(keep, cap)
         if total > limit:  # nested in the input the summaries take more than their own sizes
-            total = render(keep, summary_cap(room - (total - limit), keep))
-        return total <= limit and clipped == 0
+            cap = summary_cap(room - (total - limit), keep)
+            total = render(keep, cap)
+        return cap if total <= limit and clipped == 0 else None
 
     previous_short = False
-    while not whole_titles():
+    while title_cap() is None:
         if closed:
             closed.pop()
         elif changes:
@@ -2246,10 +2248,14 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
             omitted.pop()
     cap = SUMMARY_MIN
     if keep:
-        room = limit - render(0, SUMMARY_MIN)
-        cap = summary_cap(room, keep)
-        while cap > SUMMARY_MIN and render(keep, cap) > limit:
-            cap = max(SUMMARY_MIN, cap - 10)
+        found = title_cap()  # the cap whose titles were proven whole: never lowered below it
+        if found is not None:
+            cap = found
+        else:  # titles are cut anyway (no context left to trim): shrink the cap to fit
+            room = limit - render(0, SUMMARY_MIN)
+            cap = summary_cap(room, keep)
+            while cap > SUMMARY_MIN and render(keep, cap) > limit:
+                cap = max(SUMMARY_MIN, cap - 10)
     render(keep, cap)
     for d in unrendered:  # listed as omitted; their rows stay in details, so where keeps the db
         if len(omitted) < OMITTED_MAX:
