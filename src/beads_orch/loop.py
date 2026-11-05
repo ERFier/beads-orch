@@ -36,6 +36,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     schedule,
     secrets,
     shared,
+    slots,
     specs,
     util,
 )
@@ -74,6 +75,7 @@ from .config import (
 from .flow import one_line
 from .gitops import (
     change_epic,
+    change_of,
     check_changes,
     decided_tip,
     do_merge,
@@ -354,6 +356,7 @@ def log_slow_questions(questions: list[dict], now: float | None = None) -> None:
 
 _HELD: dict[tuple[str, str], tuple[str, ...]] = {}
 _CHANGE_HELD: dict[tuple[str, str], str] = {}
+_SLOT_WAIT: set[tuple[str, str]] = set()  # plan records already logged as waiting
 _TARGET_RED: dict[tuple[str, str], str] = {}
 _MERGE_BLOCKED: dict[tuple[str, str], tuple[str, ...]] = {}
 
@@ -581,6 +584,24 @@ def dispatchable(
                 continue
             if not quiet:
                 _CHANGE_HELD.pop((db, i["id"]), None)
+            waiting_rec = change_of(db, i["id"], s) if s is not None else None
+            if (
+                s is not None
+                and waiting_rec is not None
+                and waiting_rec[1].get("slot") == "waiting"
+            ):
+                lim = slots.limit(db)
+                why = (
+                    f"waiting for a change slot: {slots.count(s, db)} of {lim}"
+                    if lim is not None
+                    else "waiting for a change slot"
+                )
+                if skipped is not None:
+                    skipped.append((i["id"], "change-slot", why))
+                if not quiet and (db, waiting_rec[0]) not in _SLOT_WAIT:
+                    _SLOT_WAIT.add((db, waiting_rec[0]))
+                    log(f"{i['id']}: {why}")
+                continue
             red = target_red_held(db, i, s) if s is not None else None
             if red is not None:
                 if skipped is not None:
@@ -659,23 +680,32 @@ def dispatch_order(
         if limit == 0:
             return 1 << 30
         if not counted:
-            waiting, running_new = flow.wip_count(
-                {d: _open(d) for d in all_dbs()}, runs(load_state()), has_label
+            wip = flow.wip_count({d: _open(d) for d in all_dbs()}, runs(load_state()), has_label)
+            counted_keys = set(wip.review) | set(wip.queued) | set(wip.running_new)
+            extra = started - counted_keys - set(wip.merging)
+            room = max(
+                0, limit - len(wip.review) - len(wip.queued) - len(wip.running_new) - len(extra)
             )
-            extra = started - set(waiting) - set(running_new)
-            room = max(0, limit - len(waiting) - len(running_new) - len(extra))
             counted.append(room)
             if quiet:
                 pass
             elif room > 0:
                 _WIP = None
             else:
-                memo = (tuple(waiting), tuple(running_new), started)
+                memo = (
+                    tuple(wip.review),
+                    tuple(wip.queued),
+                    tuple(wip.merging),
+                    tuple(wip.running_new),
+                    started,
+                )
                 if memo != _WIP:
                     _WIP = memo
+                    aside = f" (+{len(wip.merging)} merging, not counted)" if wip.merging else ""
                     log(
-                        f"new work waits: {len(waiting)} in review or merge, "
-                        f"{len(running_new) + len(extra)} new running, wip_limit {limit}"
+                        f"new work waits: {len(wip.review)} in review, "
+                        f"{len(wip.queued)} queued for merge{aside}, "
+                        f"{len(wip.running_new) + len(extra)} new running, wip_limit {limit}"
                     )
         return counted[0]
 

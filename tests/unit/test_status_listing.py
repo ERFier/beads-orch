@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from beads_orch import cli, schedule
 from beads_orch import loop as loop_mod
 from beads_orch.config import C
@@ -43,3 +45,103 @@ def test_ticket_with_both_labels_is_listed_once(monkeypatch, capsys):
     assert "1 need you, 2 human tasks" in out
     assert out.count("   hold-1: ") == 1
     assert out.count("   task-2: ") == 1
+
+
+RUN = "a" * 12
+CHANGE_Y = {
+    "name": "y",
+    "key": "app:changes/y",
+    "change_ticket": "app-1",
+    "plan": "app-2",
+    "run": RUN,
+}
+CHANGE_X = CHANGE_Y | {"name": "x", "key": "app:changes/x", "plan": "app-9"}
+BUGS_WAIT = {
+    "format": "bugs",
+    "epic": "app-3",
+    "tickets": {},
+    "slot": "waiting",
+    "slot_since": "2026-11-01T10:00:00Z",
+}
+
+
+def _flight_lines(monkeypatch, state, limit):
+    """`orch status` lines for the repo `app` with a pipeline of `max_changes = limit`."""
+    from datetime import UTC, datetime
+
+    from beads_orch import pipeline, slots
+
+    monkeypatch.setattr(C, "pipelines", {"app": {"max_changes": limit}}, raising=False)
+    monkeypatch.setattr(C, "general", {"wip_limit": 2}, raising=False)
+    monkeypatch.setattr(pipeline, "pipeline_repos", lambda: ["app"])
+    monkeypatch.setattr(slots, "open_issues", lambda db: [])
+    monkeypatch.setattr(cli, "runs", lambda s: {})
+    monkeypatch.setattr(loop_mod, "dispatchable", lambda *a, **kw: [])
+    now = datetime(2026, 11, 2, tzinfo=UTC)
+    return cli._pipeline_lines(state, now, {}, {"app": []})
+
+
+@pytest.mark.parametrize(
+    "state,limit,expected",
+    [
+        ({"pipeline": {"app": {"in_flight": [CHANGE_Y, CHANGE_X]}}}, 2, "app 2/2 (y, x)"),
+        ({"pipeline": {"app": {"in_flight": [CHANGE_Y, CHANGE_X]}}}, 1, "app 2/1 (y, x)"),
+        (
+            {
+                "pipeline": {"app": {"in_flight": [CHANGE_Y]}},
+                "specs": {
+                    "app:replan/app-7": {"format": "replan", "epic": "app-8"},
+                    "app:bug-batch/gate-output": BUGS_WAIT,
+                },
+            },
+            2,
+            "app 2/2 (y, replan-app-7); waiting: bugs-gate-output",
+        ),
+        ({}, 2, None),
+    ],
+    ids=["Two changes in flight", "Over the limit", "Every kind and a waiting unit", "None"],
+)
+def test_changes_in_flight_line(monkeypatch, state, limit, expected):
+    lines = _flight_lines(monkeypatch, state, limit)
+    got = [x for x in lines if x.startswith("Changes in flight:")]
+    assert got == ([f"Changes in flight: {expected}"] if expected else [])
+
+
+def test_pipeline_shows_every_kind_and_the_waiting_unit(monkeypatch):
+    from beads_orch import pipeline, slots
+
+    monkeypatch.setattr(
+        C, "pipelines", {"app": {"steps": ["plan"], "max_changes": 3}}, raising=False
+    )
+    monkeypatch.setattr(pipeline, "pipeline_repos", lambda: ["app"])
+    monkeypatch.setattr(slots, "open_issues", lambda db: [])
+    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, live: (None, ["none"]))
+    state = {
+        "pipeline": {"app": {"v": 1, "in_flight": [CHANGE_X]}},
+        "specs": {
+            "app:bug-batch/gate-output": {"format": "bugs", "epic": "app-3", "tickets": {}},
+            "app:replan/r-7": {"format": "replan", "epic": "app-8"},
+            "app:bug-batch/docs-fixes": BUGS_WAIT,
+        },
+    }
+    lines = cli._pl_table(state, "app", True)
+    assert (
+        "In flight (3 of 3): x (plan app-9), bugs-gate-output (bug batch), replan-r-7 (mini change)"
+    ) in lines
+    assert "Waiting for a slot: bugs-docs-fixes" in lines
+    doc = cli._pl_json(state, "app", True)
+    assert [(u["name"], u["kind"]) for u in doc["in_flight"]] == [
+        ("x", "change"),
+        ("bugs-gate-output", "bugs"),
+        ("replan-r-7", "replan"),
+    ]
+    assert doc["in_flight"][0]["plan"] == "app-9"
+    assert doc["slot_waiting"] == [
+        {
+            "key": "app:bug-batch/docs-fixes",
+            "name": "bugs-docs-fixes",
+            "kind": "bugs",
+            "priority": 2,
+            "since": "2026-11-01T10:00:00Z",
+        }
+    ]

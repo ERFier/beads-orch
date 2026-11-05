@@ -12,7 +12,7 @@ from beads_orch.state import is_new
 from beads_orch.state import runs as state_runs
 
 DB = "db"
-HOLD_LINE = "new work waits: {} in review or merge, {} new running, wip_limit {}"
+HOLD_LINE = "new work waits: {} in review, 0 queued for merge, {} new running, wip_limit {}"
 
 
 class World:
@@ -132,7 +132,7 @@ def test_req548_counted_once_as_waiting(world):
     got = flow.wip_count(
         {DB: [{"id": "r0"}]}, state_runs({"runs": world.state_runs}), loop.has_label
     )
-    assert got == ([f"{DB}:r0"], [])
+    assert got == ([f"{DB}:r0"], [], [], [])
     world.add("n1")
     assert world.order(["n1"]) == ["n1"]  # 1 of 2 places used, not 2
 
@@ -207,3 +207,51 @@ def test_req548_expedited_new_work_counts(world, job, monkeypatch):
     monkeypatch.setattr(loop, "load_state", lambda: {"runs": copy.deepcopy(world.state_runs)})
     assert world.order(["n1"]) == []
     assert world.logs[-1] == HOLD_LINE.format(1, 1, 2)
+
+
+QUEUED = "new work waits: {} in review, {} queued for merge{}, 0 new running, wip_limit 2"
+
+
+def _merging(world, tid):
+    world.state_runs = {"m1": {"kind": "merge", "db": DB, "tid": tid, "merging": tid}}
+
+
+def test_req576_queued_merge_counts(world):
+    _reviews(world, 1)
+    world.add("u", "ready-to-merge", kind="none")
+    world.add("v", "ready-to-merge", kind="none")
+    world.add("n1")
+    _merging(world, "u")
+    assert world.order(["n1"]) == []
+    assert world.logs == [QUEUED.format(1, 1, " (+1 merging, not counted)")]
+
+
+def test_req576_human_wait_counts(world):
+    world.add("u", "ready-to-merge", kind="none")
+    world.add("v", "ready-to-merge", kind="none")
+    world.add("n1")
+    assert world.order(["n1"]) == []
+    assert world.logs == [QUEUED.format(0, 2, "")]
+
+
+def test_req576_merging_ticket_not_counted(world):
+    _reviews(world, 1)
+    world.add("t", "ready-to-merge", kind="none")
+    world.add("n1")
+    _merging(world, "t")
+    assert world.order(["n1"]) == ["n1"]
+    assert world.logs == []
+
+
+def test_req576_hold_logged_again_when_the_merging_set_changes(world):
+    _reviews(world, 1)
+    world.add("u", "ready-to-merge", kind="none")
+    world.add("v", "ready-to-merge", kind="none")
+    world.add("n1")
+    world.order(["n1"])
+    world.order(["n1"])
+    assert world.logs == [QUEUED.format(1, 2, "")]
+    _merging(world, "u")
+    world.order(["n1"])
+    assert world.logs[-1] == QUEUED.format(1, 1, " (+1 merging, not counted)")
+    assert len(world.logs) == 2
