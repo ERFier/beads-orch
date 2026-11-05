@@ -196,7 +196,7 @@ def test_req301_queue_text_cleans_and_keeps_long_lists(ws, monkeypatch, capsys):
     "reason,expect",
     [
         ("label", "held by label: awaiting-review"),
-        ("wip", "3 in review or merge, 0 new running, wip_limit 2"),
+        ("wip", "3 in review, 0 queued for merge, 0 new running, wip_limit 2"),
         ("blocked", "blocked by {blocker}"),
         ("question", "waiting for an answer q20 (human)"),
         ("in-progress", "in progress (job 1-7)"),
@@ -325,14 +325,14 @@ def _wip_setup(ws, running_new):
 @pytest.mark.req("REQ-549")
 def test_req549_queue_held_by_running_new_work(ws):
     t = _wip_setup(ws, True)
-    assert f"{t} impl-simple: 1 in review or merge, 1 new running, wip_limit 2" in queue(
+    assert f"{t} impl-simple: 1 in review, 0 queued for merge, 1 new running, wip_limit 2" in queue(
         ws, "--all"
     )
     (row,) = doc_of(ws, "--all")["repos"][0]["waiting"]
     assert (row["id"], row["reason"], row["detail"]) == (
         t,
         "wip",
-        "1 in review or merge, 1 new running, wip_limit 2",
+        "1 in review, 0 queued for merge, 1 new running, wip_limit 2",
     )
 
 
@@ -357,7 +357,7 @@ def test_req549_queue_same_count_as_the_loop(ws, monkeypatch, running_new):
 
 
 @pytest.mark.req("REQ-549")
-def test_req576_queue_merging_ticket_not_counted(ws):
+def test_req549_merging_ticket_named_apart(ws):
     mk(ws, None, "awaiting-review")
     u = mk(ws, None, "ready-to-merge")
     t = mk(ws)
@@ -368,5 +368,55 @@ def test_req576_queue_merging_ticket_not_counted(ws):
     (row,) = [w for w in doc_of(ws, "--all")["repos"][0]["waiting"] if w["id"] == t]
     assert (row["reason"], row["detail"]) == (
         "wip",
-        "2 in review or merge, 0 new running, wip_limit 2",
+        "1 in review, 1 queued for merge (+1 merging, not counted), 0 new running, wip_limit 2",
     )
+
+
+@pytest.mark.req("REQ-573")
+def test_req573_members_in_the_queue(ws):
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace(
+            f"[repos.{REPO}]", f"[repos.{REPO}]\nintegration_branches = true"
+        )
+        + f'\n[repos.{REPO}.pipeline]\nsteps = ["propose", "plan"]\n'
+        + 'propose_role = "impl-complex"\nmax_changes = 1\n',
+        encoding="utf-8",
+    )
+    t = mk(ws)
+    seed(
+        ws,
+        pipeline={
+            REPO: {
+                "v": 1,
+                "in_flight": [
+                    {
+                        "name": "y",
+                        "key": f"{REPO}:openspec/changes/y",
+                        "change_ticket": None,
+                        "plan": "x-1",
+                        "run": "a" * 12,
+                    }
+                ],
+            }
+        },
+        specs={
+            f"{REPO}:bug-batch/gate-bugs": {
+                "format": "bugs",
+                "integration": True,
+                "epic": "zz-1",
+                "tickets": {t: {}},
+                "slot": "waiting",
+                "slot_since": "2026-11-01T10:00:00Z",
+            }
+        },
+    )
+    before = state_file(ws).read_bytes()
+    assert f"{t} impl-simple: waiting for a change slot: 1 of 1" in queue(ws, "--all")
+    (row,) = doc_of(ws, "--all")["repos"][0]["waiting"]
+    assert (row["id"], row["reason"], row["detail"]) == (
+        t,
+        "change-slot",
+        "waiting for a change slot: 1 of 1",
+    )
+    assert state_file(ws).read_bytes() == before

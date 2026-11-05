@@ -183,7 +183,7 @@ def test_pipeline_summary(workspace):
     lines = _lines(ws, ready, opened, limit=2)
     assert lines == [
         "Pipeline: review 2 (oldest 1h05m), rework 0, in flight 0, new 3 (oldest 2d4h)",
-        "in review or merge 3, new running 0, limit 2: new work held",
+        "in review 3, queued for merge 0, new running 0, limit 2: new work held",
     ]
 
 
@@ -191,9 +191,9 @@ def test_wip_not_held_without_new_work_or_below_limit(workspace):
     ws = workspace()
     ready, opened = _flow_rows()
     lines = _lines(ws, ready[:2], opened, limit=2)
-    assert lines[1] == "in review or merge 3, new running 0, limit 2"
+    assert lines[1] == "in review 3, queued for merge 0, new running 0, limit 2"
     lines = _lines(ws, ready, opened, limit=4)
-    assert lines[1] == "in review or merge 3, new running 0, limit 4"
+    assert lines[1] == "in review 3, queued for merge 0, new running 0, limit 4"
 
 
 def test_wip_expedited_new_work_is_not_held(workspace):
@@ -202,7 +202,7 @@ def test_wip_expedited_new_work_is_not_held(workspace):
     mark = {"db": REPO, "kind": "ticket", "id": "n", "since": "x"}
     s = {"expedited": [mark | {"id": i} for i in ("n1", "n2", "n3")]}
     lines = _lines(ws, ready, opened, s, limit=2)
-    assert lines[1] == "in review or merge 3, new running 0, limit 2"
+    assert lines[1] == "in review 3, queued for merge 0, new running 0, limit 2"
     assert lines[2] == "Expedited: n1 (1 open), n2 (1 open), n3 (1 open)"
 
 
@@ -210,7 +210,7 @@ def test_wip_no_limit(workspace):
     ws = workspace()
     ready, opened = _flow_rows()
     assert _lines(ws, ready, opened, limit=0)[1] == (
-        "in review or merge 3, new running 0 (no limit)"
+        "in review 3, queued for merge 0, new running 0 (no limit)"
     )
 
 
@@ -218,10 +218,10 @@ def test_wip_held_by_running_new_work(workspace):
     ws = workspace()
     ready, opened = _flow_rows()
     opened = [x for x in opened if not x["id"].startswith("w")]
-    opened.append(_row("w0", labels=["awaiting-review"]))
+    opened.append(_row("w0", labels=["ready-to-merge"]))
     s = {"runs": {"1-1": {"kind": "ticket", "db": REPO, "tid": "n1", "new": True}}}
     lines = _lines(ws, ready, opened, s, limit=2)
-    assert lines[1] == "in review or merge 1, new running 1, limit 2: new work held"
+    assert lines[1] == "in review 0, queued for merge 1, new running 1, limit 2: new work held"
 
 
 def test_req576_status_merging_ticket_not_counted(workspace):
@@ -231,10 +231,30 @@ def test_req576_status_merging_ticket_not_counted(workspace):
     opened += [_row("w0", labels=["awaiting-review"]), _row("m1", labels=["ready-to-merge"])]
     s = {"runs": {"1-8": {"kind": "merge", "db": REPO, "merging": "m1"}}}
     lines = _lines(ws, ready, opened, s, limit=2)
-    assert lines[1] == "in review or merge 1, new running 0, limit 2"
+    assert (
+        lines[1]
+        == "in review 1, queued for merge 0 (+1 merging, not counted), new running 0, limit 2"
+    )
     opened.append(_row("q1", labels=["ready-to-merge"]))
     lines = _lines(ws, ready, opened, s, limit=2)
-    assert lines[1] == "in review or merge 2, new running 0, limit 2: new work held"
+    assert (
+        lines[1]
+        == "in review 1, queued for merge 1 (+1 merging, not counted), new running 0, limit 2: new work held"
+    )
+
+
+def test_req576_status_command_merging_ticket_not_counted(workspace):
+    ws = workspace()
+    _ticket(ws, "awaiting-review")
+    m1 = _ticket(ws, "ready-to-merge")
+    f = _state(ws, runs={"1-8": {"kind": "merge", "db": REPO, "merging": m1}})
+    before = f.read_bytes()
+    lines = ws.orch("status").splitlines()
+    assert (
+        "in review 1, queued for merge 0 (+1 merging, not counted), new running 0, limit 2" in lines
+    )
+    assert not any("new work held" in line for line in lines)
+    assert f.read_bytes() == before
 
 
 def test_only_waiting_leaves_pipeline_counts_at_zero(workspace):
@@ -244,7 +264,7 @@ def test_only_waiting_leaves_pipeline_counts_at_zero(workspace):
     lines = _lines(ws, [], waiting, limit=2)
     assert lines == [
         "Pipeline: review 0, rework 0, in flight 0, new 0",
-        "in review or merge 3, new running 0, limit 2",
+        "in review 3, queued for merge 0, new running 0, limit 2",
     ]
 
 
