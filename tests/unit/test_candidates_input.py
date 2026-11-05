@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates
+from beads_orch import candidates, pipeline
 from beads_orch.candidates import (
     CandidatesError,
     RankInput,
@@ -14,6 +15,7 @@ from beads_orch.candidates import (
     input_text,
     is_candidate,
 )
+from beads_orch.config import C
 from beads_orch.specs import change_group as real_change_group
 
 NOW = datetime(2026, 10, 19, 9, 0, 0, tzinfo=UTC)
@@ -997,3 +999,16 @@ def test_trimmed_summaries_keep_each_candidates_full_database(world, monkeypatch
     fp, msgs = candidates.validate_final(res, inp)
     assert fp is not None and not msgs
     assert {fp.where[c["id"]] for c in shown[:3]} == {"beads-orch"}
+    ranking, more = candidates.combine(None, fp)
+    assert ranking is not None and not more
+    s = {"candidates": {"pins": [shown[0]["id"]]}}
+    candidates.store(s, "beads-orch", "rank-1", ranking, NOW)
+    assert {s["candidates"]["where"][c["id"]] for c in shown[:3]} == {"beads-orch"}
+    env = SimpleNamespace(logs=[])
+    monkeypatch.setattr(C, "candidates", {"autonomy": 3}, raising=False)
+    monkeypatch.setattr(pipeline, "_batch_skips", set())
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"status": "open"})
+    monkeypatch.setattr(pipeline, "log", env.logs.append)
+    s["pipeline"] = {"beads-orch": {"run": "run-1"}}
+    assert pipeline.next_batch(s, "beads-orch", live=False) == ("pin-1", [])
+    assert not env.logs

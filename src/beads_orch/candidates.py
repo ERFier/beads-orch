@@ -530,9 +530,9 @@ def store(
     e["bug_batches"] = copy.deepcopy(ranking.bug_batches)
     e["triage"] = copy.deepcopy(ranking.triage)
     e["overlaps"] = copy.deepcopy(ranking.overlaps)
-    e["bug_where"] = dict(ranking.bug_where)
-    e["bug_origin"] = {k: v for k, v in (bug_origin or {}).items() if k in ranking.bug_where}
     known = _known_dbs()
+    e["bug_where"] = {k: v for k, v in ranking.bug_where.items() if known is None or v in known}
+    e["bug_origin"] = {k: v for k, v in (bug_origin or {}).items() if k in e["bug_where"]}
     e["where"] = {k: v for k, v in ranking.where.items() if known is None or v in known}
     e["applied"] = []
     e["pins"] = list(old["pinned"])  # also converts a legacy `pinned` list of batch names
@@ -559,10 +559,13 @@ def store(
         if p not in kept
     ]
     unknown = sorted(k for k, v in ranking.where.items() if known is not None and v not in known)
-    if unknown:
+    unknown_bugs = sorted(
+        k for k, v in ranking.bug_where.items() if known is not None and v not in known
+    )
+    if unknown or unknown_bugs:
         lines.append(
-            f"candidates: ranking {tid}: {len(unknown)} candidates have an unknown repo "
-            f"(not stored): {', '.join(unknown[:5])}"
+            f"candidates: ranking {tid}: {len(unknown)} candidates and {len(unknown_bugs)} bugs "
+            f"have an unknown repo (not stored): {', '.join((unknown + unknown_bugs)[:5])}"
         )
     return lines
 
