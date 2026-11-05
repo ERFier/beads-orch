@@ -4174,9 +4174,12 @@ def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
 
     `contained`: the integration branch contains the base again. The ticket then is not needed;
     an open one (a hand merge) is closed with its open review, and orch's own worktree and branch
-    go. Otherwise a ticket closed without its merge, with the conflict still there, falls back to
-    the human once; one orch merged itself (`Merged into <name>`) only drops the conflict, so the
-    next sync_integration merges the newer base. A bd failure keeps the state for the next pass.
+    go. Otherwise the conflict still there after the ticket closed falls back to the human once
+    (`conflict_ticket` becomes "", the epic gets `needs-human` naming the ticket). The one
+    exception is a ticket that closed with `Merged into <name>` while the base head differs from
+    the head it recorded at creation: that drops the conflict only, so the next sync_integration
+    merges the newer base. The same close reason with an unchanged base goes to the human, since
+    a retry would only create the same ticket again. A bd failure keeps the state for the next pass.
     """
     ct, epic, name = rec.get("conflict_ticket"), rec["epic"], rec["integration_branch"]
     if not ct:
