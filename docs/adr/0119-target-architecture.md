@@ -46,7 +46,7 @@ Questions and work packages are units (`UnitKind.QUESTION`, `UnitKind.WORK_PACKA
 
 ### Decision 8: Migration by strangler, one candidate per change
 
-The move happens in 16 candidates (A1–F3). Each candidate fits one change and keeps feature parity. Each builds the new path beside the old one, switches the callers, and removes the old path in the same change. Existing modules move only together with their callers. A parity matrix of strict xfails (`tests/unit/test_architecture_parity.py`) holds the promises that are not kept yet: "every merge kind emits UnitMerged" and "every unit kind counts in admission".
+The move happens in 17 candidates (A1–F3 and Q1). Each candidate fits one change and keeps feature parity. Each builds the new path beside the old one, switches the callers, and removes the old path in the same change. Existing modules move only together with their callers. A parity matrix of strict xfails (`tests/unit/test_architecture_parity.py`) holds the promises that are not kept yet: "every merge kind emits UnitMerged" and "every unit kind counts in admission".
 
 ## Rejected alternatives
 
@@ -60,7 +60,7 @@ The move happens in 16 candidates (A1–F3). Each candidate fits one change and 
 - The groundwork adds only files and moves no module. The gate runs three new unit-test files (`test_import_boundaries.py`, `test_architecture_parity.py`, `test_core_vocabulary.py`).
 - The port stubs are guesses. The candidate that first uses a port completes it and may change its methods. Nothing outside these packages imports them yet.
 - Until F2/F3, two descriptions of the flow exist: `flowdef` and the code. The drift check (ADR-0080) stays in place until then.
-- The migration is long, 16 changes. Between steps the code mixes old and new paths. Rule 1 (each step removes the old path it replaces) limits that mix to one concern at a time.
+- The migration is long, 17 changes. Between steps the code mixes old and new paths. Rule 1 (each step removes the old path it replaces) limits that mix to one concern at a time.
 
 ## Migration
 

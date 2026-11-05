@@ -71,7 +71,7 @@ In the target architecture:
 1. **Strangler.** Each step builds the new path beside the old one, switches the callers, and **removes the old path in the same change**. A step never leaves two live implementations of the same behaviour.
 2. **Feature parity per step.** A step changes no behaviour a user can see unless its candidate says so. The tests of the old path keep passing, or they move to the new path unchanged in what they check.
 3. **One candidate = one change.** Each candidate was sized to fit one change. Do not batch it with other candidates, and do not split it.
-4. **Order.** The candidates depend on each other through `blocks` dependencies and are pinned in this order: A1, C1, P1, A2, C2, E1, B1, B2, C3, D1, F1, B3, E2, F2, F3, A3.
+4. **Order.** The candidates depend on each other through `blocks` dependencies and are pinned in this order: A1, C1, P1, A2, C2, E1, B1, B2, C3, Q1, D1, F1, B3, E2, F2, F3, A3.
 5. **The parity matrix.** `tests/unit/test_architecture_parity.py` holds the promises as strict xfails. The candidate that keeps a promise replaces the probe with a real check and removes the marker.
 6. **Compatibility.** `orch.toml`, the result file, the `orch-agent` commands (the agent channel) and the stored state stay compatible. A unit record carries `schema`, and a store migrates older records when it reads them. A breaking change still needs its own ADR and a `changed`/`removed` fragment.
 7. **Non-negotiables stay.** No required runtime dependency, agent output is untrusted, no `shell=True`, the dispatcher never pushes (ADR-0090 aside), a plugin hook never stops the loop, and tests stay offline.
@@ -89,6 +89,7 @@ In the target architecture:
 | B1 | `beads-orch-ycti` merge-service | `MergeService` and `MergeSpec`; the ticket merges move onto it |
 | B2 | `beads-orch-ox4y` merge-service-changes | change merge and mini change through the merge service |
 | C3 | `beads-orch-yb73` unit-records-runs | pipeline runs, release runs, rankings and proposals as records |
+| Q1 | `beads-orch-491p` unit-records-questions | Question and WorkPackage records; one question-routing service; the agent channel unchanged |
 | D1 | `beads-orch-uyhw` admission-manager | all work limits in one place, plus a drain mode |
 | F1 | `beads-orch-26ha` flow-engine-shadow | the flowdef state machines run beside the ticket flow and report drift |
 | B3 | `beads-orch-un4i` merge-service-rest | release merges, merge-back, resolutions, one generic recovery |
