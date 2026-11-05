@@ -368,6 +368,33 @@ _RR_KEYS = ("provider", "project", "remote", "api_url", "token", "approvers")
 _RR_LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
 
+BD_GC_MAX_H = 720
+_BD_GC_KEYS = ("every_h",)
+
+
+def _check_bd_gc(repos: dict) -> None:
+    """Validate `[repos.<db>.bd_gc]` (ADR-0115 Decision 1, REQ-563)."""
+    for db, repo in repos.items():
+        table = repo.get("bd_gc") if isinstance(repo, dict) else None
+        if table is None:
+            continue
+        where = f"orch.toml: [repos.{db}.bd_gc]"
+        if not isinstance(table, dict):
+            raise ConfigError(f"{where} must be a table, got {type(table).__name__}")
+        for key in table:
+            if key not in _BD_GC_KEYS:
+                raise ConfigError(
+                    f"orch.toml: repos.{db}.bd_gc.{str(key)[:64]} is unknown; "
+                    f"keys are {_BD_GC_KEYS!r}"
+                )
+        value = table.get("every_h")
+        if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= BD_GC_MAX_H:
+            raise ConfigError(
+                f"orch.toml: repos.{db}.bd_gc.every_h must be an integer from 1 to "
+                f"{BD_GC_MAX_H}, got {value!r:.40}"
+            )
+
+
 def _check_review_requests(repos: dict, *, providers: bool = True) -> None:
     """Validate `[repos.<db>.review_requests]` (ADR-0090); the token form is checked by secrets."""
     from urllib.parse import urlsplit
@@ -616,6 +643,7 @@ class Config:
         _check_approval(self.repos)
         # A plugin may register the provider later (startup); POST_LOAD_CHECKS then checks it.
         _check_review_requests(self.repos, providers=not data.get("plugins"))
+        _check_bd_gc(self.repos)
         self.gate_shell = list(self.general.get("gate_shell", DEFAULT_GATE_SHELL))
         self.gate_hang_idle_s: int = int(
             self.general.get("gate_hang_idle_s", DEFAULT_GATE_HANG_IDLE_S)
