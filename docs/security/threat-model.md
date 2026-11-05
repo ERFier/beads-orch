@@ -3836,6 +3836,23 @@ Not rated as threats: the CLI note of `orch expedite` and `orch candidates pin`,
 
 **REQs touched** REQ-552 (class `spec`, new index line: candidate-ranking), REQ-553 (dispatch-order), REQ-554, REQ-555 (change-pipeline); **REQ-145** ("Triggers", candidate-ranking) and "Which batch comes next" (change-pipeline, no index line of its own) MODIFIED by ADR-0111, names and numbers kept; REQ-146 and REQ-160 and the CR6/CR20/CR21/CP29/FO3 controls named as existing controls, unchanged; no new `security` REQ (no new crossing, no new input class). **Outcome** new risk **R-209** (L2 × I2, Mitigate, residual in the band); no new DFD id and no new STRIDE row; no rating of an existing risk changes (R-63, R-64, R-102, R-106, R-120, R-208 unchanged); no risk outside the band, no new mitigation ticket and no human question. The requirement ↔ test mapping (status **planned**) is the paragraph after the Requirement index in `security-requirements.md`.
 
+## work limits (ADR-0117)
+
+ADR-0117 and `openspec/changes/work-limits/design.md` widen the change slots of ADR-0075: every unit with its own merge into the base branch (a planned change, a bug batch, a replanned mini change) counts against `max_changes` (REQ-571); a free slot goes to the waiting unit with the best priority, then the oldest wait (REQ-572); a bug batch waits for a slot (REQ-573); a mini change never waits (REQ-574); expedited units do not wait (REQ-575); and the ticket being merged no longer counts toward the WIP limit (REQ-576, the MODIFIED REQ-109 and REQ-549). Nothing of it is in `src/` on this branch.
+
+**The change adds no surface** (design "Invariants"). No trust boundary and no class of untrusted input is new, so no new `security` REQ, DFD element, flow, STRIDE row or risk:
+
+- **No push, tag or branch move, and merges only through `merge_into`:** a slot decides when work starts, never how it merges; the change writes only orch's state and log lines and reorders starts.
+- **No hook event** is added, so "hooks never stop the loop" is untouched.
+- **Untrusted text never decides a slot.** The untrusted inputs read are the existing Beads rows of D2 (agent input zone): the bd priorities of epics and candidates or members, used only as ints 0-4 (any other value counts as 2, as `change_merge_priority` does today), and labels, used only as known labels. Titles, descriptions, notes, memories, answers and result-file fields are not read. The other inputs are orch's own expedite marks and state fields (D4).
+- **New state fields are orch-written.** `slot`/`slot_since` of a `bugs` record and `slot_wait` of a pipeline entry are written only by orch; a malformed `slot_wait` is dropped on load (only `{"priority": <int 0-4>, "since": <Z time>}` is kept) and a `bugs` record without `slot` holds a slot, so a corrupt or older `state.json` can only make units wait, never start one over the limit. Writing `state.json` needs the operator's privileges (out of scope (operator-privileged actor)).
+- **Readers stay read-only:** `orch status`, `orch queue` and `orch pipeline` write nothing.
+- **No deadlock:** a unit frees its slot by merging or closing, which needs no slot, and mini changes and expedited units never wait. A wait that never ends would be a correctness bug: **Defect (ADR-0117)**, no risk row.
+
+A same-priority unit waiting long behind a stream of higher-priority units is the scheduling trade-off of the design ("Risks"), with `orch expedite` as the operator's tool; no attacker gains anything beyond the R-63 class (agent steers dispatch order), whose rating is unchanged.
+
+**REQs touched** REQ-571..REQ-575 (class `spec`, change-slots), REQ-576 (dispatch-order); REQ-109, REQ-549, REQ-367, REQ-159, REQ-554, REQ-370 and "Stage counts and ages" MODIFIED, names and numbers kept; no new `security` REQ. **Outcome** no new risk, no new DFD id or STRIDE row, no rating of an existing risk changes, no human question. The requirement ↔ test mapping (status **planned**) is the paragraph after the Requirement index in `security-requirements.md`.
+
 ## Main threats and current controls
 
 | Threat | Control | Residual risk |
