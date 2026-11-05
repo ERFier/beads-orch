@@ -3179,8 +3179,7 @@ def _propose_gate(ctx: StepContext) -> Outcome | None:
     """Skip `propose` through `plan` of a change-merge or free-slot run at full slots (REQ-577)."""
     e, db, s = ctx.entry, ctx.db, ctx.s
     plans = [i for i, step in enumerate(e["steps"]) if step == "plan" and i > ctx.index]
-    if not plans:
-        return None
+    last = plans[-1] if plans else ctx.index  # no later `plan`: skip `propose` alone
     try:
         _prune_in_flight(s, db, e, read_tickets=True)
         limit = C.pipelines[db].get("max_changes", 1)
@@ -3194,7 +3193,7 @@ def _propose_gate(ctx: StepContext) -> Outcome | None:
         return Outcome("wait", f"waiting for batch eligibility check ({type(ex).__name__})")
     log(f"pipeline {db}: run {e['run']} skips propose: {n} of {limit} changes in flight ({names})")
     e["skipped_propose"] = True
-    e["index"] = plans[-1]
+    e["index"] = last
     return Outcome("done", f"skipped: {n} of {limit} changes in flight")
 
 

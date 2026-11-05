@@ -999,7 +999,23 @@ def test_req577_expedited_batch_at_full_slots(env, monkeypatch, proposals, what)
         ]
     out = pipeline._propose(c)
     assert not any("skips propose" in x for x in env.logs)
-    assert out.state == "done" if what == "parked" else proposals == ["x"]
+    assert c.entry["skipped_propose"] is False
+    if what == "parked":
+        assert out.state == "done" and c.entry["batch"] == "p"
+        assert c.entry["proposal"]["ticket"] == "t-0" and c.entry["parked"] == []
+    else:
+        assert proposals == ["x"]
+
+
+@pytest.mark.req("REQ-577")
+def test_req577_full_slots_without_a_plan_step(env, monkeypatch, proposals):
+    c = _full_ctx(monkeypatch, in_flight=_flight(1), max_changes=1)
+    steps = ["close-candidates", "propose", "human:check"]
+    C.pipelines["sys"]["steps"] = steps
+    c.entry["steps"] = steps
+    out = pipeline._propose(c)
+    assert out.state == "done" and out.message == "skipped: 1 of 1 changes in flight"
+    assert proposals == [] and c.entry["index"] == 1 and c.entry["skipped_propose"] is True
 
 
 @pytest.mark.req("REQ-577")
