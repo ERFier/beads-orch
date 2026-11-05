@@ -1445,3 +1445,17 @@ def test_req554_parked_keeps_the_newest_twenty(env):
     items = [{**GOOD_PARKED, "run": f"r{i}"} for i in range(25)]
     e = pipeline.entry({"pipeline": {"sys": {"parked": items}}}, "sys")
     assert [x["run"] for x in e["parked"]] == [f"r{i}" for i in range(5, 25)]
+
+
+@pytest.mark.req("REQ-577")
+@pytest.mark.parametrize("value", ["true", 1, {}, [], None, "True"])
+def test_req577_skipped_propose_loads_only_true(env, value):
+    assert (
+        pipeline.entry({"pipeline": {"sys": {"skipped_propose": value}}}, "sys")["skipped_propose"]
+        is False
+    )
+    assert (
+        pipeline.entry({"pipeline": {"sys": {"skipped_propose": True}}}, "sys")["skipped_propose"]
+        is True
+    )
+    assert pipeline.entry({"pipeline": {"sys": {}}}, "sys")["skipped_propose"] is False
