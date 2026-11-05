@@ -870,7 +870,7 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
     for rec in list(repo.tickets()):
         if stop():
             return
-        sm = rec.approval_summary
+        sm = approval._plain(rec.approval_summary)
         if not isinstance(sm, dict) or not approval.summary_retry_due(sm):
             continue
         db, tid = rec.ref.db, rec.ref.key
@@ -907,7 +907,7 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
                 repo.put(
                     cur.evolve(
                         approval_summary={
-                            **dict(cur.approval_summary or {}),
+                            **approval._plain(cur.approval_summary or {}),
                             "status": "skipped",
                             "reason": "no longer waiting",
                             "at": utc_z(),
