@@ -826,3 +826,49 @@ def test_req572_grant_skips_repos_without_a_change_pipeline(tick_env, monkeypatc
     C.pipelines.pop("sys", None)
     tick_once({})
     assert calls == []
+
+
+@pytest.mark.req("REQ-572")
+def test_req572_grant_failure_does_not_stop_the_step(tick_env, monkeypatch):
+    def boom(s, db, now):
+        raise RuntimeError("grant down")
+
+    monkeypatch.setattr(slots, "grant", boom)
+    C.pipelines["sys"].update(steps=list(STEPS), max_changes=2)
+    s = {"pipeline": {"sys": done_entry()}, "specs": LIVE}
+    assert tick_once(s) is None
+    assert tick_env.ran, "the run's step still ran"
+    assert "pipeline sys: slot grant failed: RuntimeError" in tick_env.logs
+    assert not any("tick failed" in line for line in tick_env.logs)
+
+
+@pytest.mark.req("REQ-572")
+def test_req572_grant_runs_before_the_step(tick_env, monkeypatch):
+    order = []
+    monkeypatch.setattr(slots, "grant", lambda s, db, now: order.append("grant"))
+    inner = pipeline.run_step
+    monkeypatch.setattr(pipeline, "run_step", lambda ctx: (order.append("step"), inner(ctx))[1])
+    C.pipelines["sys"].update(steps=list(STEPS), max_changes=2)
+    tick_once({"pipeline": {"sys": done_entry()}, "specs": LIVE})
+    assert order[0] == "grant" and "step" in order
+
+
+@pytest.mark.req("REQ-572")
+@pytest.mark.parametrize("changes", [True, False], ids=["count-changes", "count-same"])
+def test_req572_grant_saves_state_only_when_the_count_changes(tick_env, monkeypatch, changes):
+    box = {"n": 0}
+
+    def grant(s, db, now):
+        if changes:
+            box["n"] += 1
+
+    monkeypatch.setattr(slots, "count", lambda s, db: box["n"])
+    monkeypatch.setattr(slots, "grant", grant)
+    pipeline._grant_slots({}, "sys", NOW)
+    assert tick_env.saved == ([1] if changes else [])
+
+
+@pytest.mark.req("REQ-572")
+def test_req572_tick_repo_does_not_raise_without_pipelines_config(tick_env, monkeypatch):
+    monkeypatch.delattr(C, "pipelines", raising=False)
+    assert tick_once({}) is None
