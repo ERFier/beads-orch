@@ -44,6 +44,9 @@ def test_req587_unknown_field_kept():
     repo.put(rec.evolve(attempts=3))
     assert s["tickets"]["db:t"]["future"] == {"a": [1]}
     assert s["tickets"]["db:t"]["attempts"] == 3
+    cur = repo.get(DB, "t")
+    repo.put(cur.evolve(extra={}))
+    assert "future" not in s["tickets"]["db:t"]
 
 
 def test_req587_malformed_field(capsys):
@@ -198,6 +201,15 @@ def test_req591_link_find_unlink_review():
     assert "review_of" not in s["tickets"]["db:r1"] and nxt.review_of == "t"
     repo.unlink_review(DB, "r1")
     assert repo.review(DB, "r1") is None and "db:r1" in s["tickets"]
+
+
+def test_req591_put_reads_review_of_from_the_mapping():
+    s = {}
+    repo = tickets(s)
+    old = repo.link_review(DB, "r1", "t1")
+    repo.link_review(DB, "r1", "t2")
+    out = repo.put(old.evolve(attempts=1))
+    assert out.review_of == "t2" and repo.review(DB, "r1").review_of == "t2"
 
 
 def test_req591_reviews_of():

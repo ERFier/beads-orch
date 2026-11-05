@@ -189,11 +189,7 @@ class StateTickets:
             raise StaleRecord(f"{k}: held version {held}, write has version {record.version}")
         present = set(old) if isinstance(old, dict) else set(_BASE_FIELDS)
         entry: dict[str, Any] = {}
-        # Keep unknown fields first, in their stored order, then the known ones.
-        if isinstance(old, dict):
-            for name in old:
-                if name not in _KINDS and name not in _META:
-                    entry[name] = copy.deepcopy(old[name])
+        # Unknown fields come only from the record's `extra`, then the known ones.
         for name, value in record.extra.items():
             if name not in _KINDS and name not in _META:
                 entry[name] = _thaw(value)
@@ -206,7 +202,11 @@ class StateTickets:
         entry["schema"] = record.schema
         self._write("tickets")[k] = entry
         self._write("index")[ref.key] = ref.db
-        return self._record(type(record), ref, entry, **_review_of(record))
+        more: dict[str, Any] = {}
+        if isinstance(record, ReviewRecord):
+            mapped = self._read("reviews").get(k)
+            more["review_of"] = mapped if isinstance(mapped, str) else record.review_of
+        return self._record(type(record), ref, entry, **more)
 
     def tickets(self) -> Iterator[TicketRecord]:
         sec = self._read("tickets")
@@ -271,10 +271,6 @@ class StateTickets:
 
     def clear_pending_review(self, db: str, tid: str) -> None:
         self._read("pending_reviews").pop(key(db, tid), None)
-
-
-def _review_of(record: TicketRecord | ReviewRecord) -> dict[str, Any]:
-    return {"review_of": record.review_of} if isinstance(record, ReviewRecord) else {}
 
 
 def tickets(s: dict) -> StateTickets:
