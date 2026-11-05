@@ -181,27 +181,37 @@ Standard library only. **Dependency direction:** imported only by `loop`; it imp
 
 ```python
 # flakydebt.py
-MAX_TICKETS = 3          # per repo per check (Decision 3)
-MAX_FLAKES = 10          # newest flakes in the JSON block (Decision 5)
+MAX_TICKETS = 3  # per repo per check (Decision 3)
+MAX_FLAKES = 10  # newest flakes in the JSON block (Decision 5)
 MAX_CASES = 10
 TITLE_MAX = 120
 LABEL = "flaky-debt"
 
-def group_of(test_id: str) -> str: ...
-    # strip one trailing "[...]"; "tests/a.py::t[gitlab]" -> "tests/a.py::t"
 
-def count(lines: list[dict], db: str, now: datetime, window_days: int,
-          recorded: Mapping[str, str]) -> dict[str, list[dict]]: ...
+def group_of(test_id: str) -> str:
+    # strip one trailing "[...]"; "tests/a.py::t[gitlab]" -> "tests/a.py::t"
+    ...
+
+
+def count(
+    lines: list[dict], db: str, now: datetime, window_days: int, recorded: Mapping[str, str]
+) -> dict[str, list[dict]]:
     # group -> counted lines (stage "rerun", flaky is True, list flaky_tests, repo == db,
     # start within the window and after recorded[group]); one line counts once per group
+    ...
 
-def ticket_text(db: str, group: str, cases: list[str], flakes: list[dict],
-                threshold: int, window_days: int) -> tuple[str, str]: ...
+
+def ticket_text(
+    db: str, group: str, cases: list[str], flakes: list[dict], threshold: int, window_days: int
+) -> tuple[str, str]:
     # (title, description) of Decision 5; JSON via json.dumps(ensure_ascii=True, sort_keys=True)
+    ...
 
-def check(s: dict, lines: list[dict]) -> bool: ...
+
+def check(s: dict, lines: list[dict]) -> bool:
     # all repos; returns False when the cap held tickets back (caller keeps the signature unset);
     # catches and logs every error per repo (REQ-560)
+    ...
 ```
 
 ### Touch points
