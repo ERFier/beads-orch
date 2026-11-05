@@ -69,11 +69,16 @@ class EventBus:
                     if event.unit not in versions:
                         versions[event.unit] = self._outbox.highest_version(event.unit) + 1
             except (OSError, RuntimeError) as error:
+                keys: list[str] = []
                 for event in events:
                     event = replace(event, version=1)
                     entry = Entry(event.key, event, tuple(self._registry.for_event(event.NAME)), ())
                     self._write_failed(entry, error)
                     self._deliver(entry, in_memory=True)
+                    keys.append(entry.key)
+                for key in keys:
+                    if key not in self._active:
+                        self._memory_marks.pop(key, None)
                 return
             fallback: dict[str, Entry] = {}
             for event in events:

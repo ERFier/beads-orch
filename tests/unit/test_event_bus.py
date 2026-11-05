@@ -210,6 +210,19 @@ def test_req583_unreadable_outbox_never_raises(setup_bus):
     assert len(seen) == 4
 
 
+def test_req583_event_after_store_recovers_is_delivered(setup_bus):
+    outbox, registry, logs, bus = setup_bus
+    seen = []
+    registry.register("observer", seen.append, ["UnitMerged"])
+    outbox.fail = "all"
+    bus.publish(merged())
+    outbox.fail = ""
+    bus.publish(merged())
+
+    assert len(seen) == 2
+    assert outbox.pending() == []
+
+
 @pytest.mark.parametrize(
     "failure,expected_log,published_count",
     [
