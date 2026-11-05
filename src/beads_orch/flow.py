@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 from typing import NamedTuple
 
 from .config import key, root_of
+from .store.tickets import tickets as ticket_repo
 
 
 class Candidate(NamedTuple):
@@ -67,9 +68,11 @@ def stage(c: Candidate, s: dict, open_rows: list[dict]) -> int:
     if c.kind in ("review", "answer"):  # both finish work already in flight
         return 1
     tid = c.issue["id"]
-    tickets = s.get("tickets", {})
-    st = tickets.get(key(c.db, tid), {})
-    if any(st.get(field, 0) > 0 for field in ("attempts", "review_rounds", "sendbacks")):
+    repo = ticket_repo(s)
+    st = repo.get(c.db, tid)
+    if st is not None and any(
+        getattr(st, field) > 0 for field in ("attempts", "review_rounds", "sendbacks")
+    ):
         return 2
     proposal = active_proposal(s, c.db)
     if proposal is not None and proposal["ticket"] == tid:
@@ -79,7 +82,8 @@ def stage(c: Candidate, s: dict, open_rows: list[dict]) -> int:
         oid = other["id"]
         if (
             oid != tid
-            and tickets.get(key(c.db, oid), {}).get("branch")
+            and (held := repo.get(c.db, oid)) is not None
+            and held.branch
             and trees(c.db, oid, s) & own_trees
         ):
             return 3
