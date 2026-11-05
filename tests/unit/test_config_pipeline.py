@@ -110,7 +110,7 @@ def test_defaults_filled(tmp_path):
     assert p["propose_role"] == "propose"
     assert p["commands"] == {} and p["human"] == {}
     assert p["max_changes"] == 1
-    assert p["propose_early"] is False
+    assert "propose_early" not in p
     assert "timeout_s" not in p
     assert PIPELINE_DEFAULTS["commands"] == {}
 
@@ -140,13 +140,13 @@ def test_unknown_key(tmp_path):
         (
             'steps = ["propose", "plan"]\nmax_changes = 2',
             "",
-            f"{PW} max_changes and propose_early need integration_branches = true in [repos.sys]",
+            f"{PW} max_changes needs integration_branches = true in [repos.sys]",
         ),
         (
             'steps = ["close-candidates", "propose", "release"]\n'
-            'propose_early = true\nrelease_branch = "release"',
+            'max_changes = 2\nrelease_branch = "release"',
             "integration_branches = true",
-            f"{PW} max_changes and propose_early need a plan step",
+            f"{PW} max_changes needs a plan step",
         ),
         (
             'steps = ["propose", "plan"]\nmax_changes = 0',
@@ -158,13 +158,8 @@ def test_unknown_key(tmp_path):
             "integration_branches = true",
             f"{PW} max_changes must be an integer >= 1, got True",
         ),
-        (
-            'steps = ["propose", "plan"]\npropose_early = "yes"',
-            "integration_branches = true",
-            f"{PW} propose_early must be a boolean, got 'yes'",
-        ),
     ],
-    ids=["without-integration-branches", "without-plan-step", "zero", "boolean", "bad-boolean"],
+    ids=["without-integration-branches", "without-plan-step", "zero", "boolean"],
 )
 def test_req369_parallel_keys(tmp_path, body, repo_extra, message):
     fails(tmp_path, body, message, repo_extra=repo_extra)
@@ -186,7 +181,47 @@ def test_default_parallel_keys_load_without_integration_branches(tmp_path):
         table('steps = ["close-candidates"]\nmax_changes = 1\npropose_early = false'),
     )
     assert cfg.pipelines["sys"]["max_changes"] == 1
-    assert cfg.pipelines["sys"]["propose_early"] is False
+    assert "propose_early" not in cfg.pipelines["sys"]
+
+
+WARNING = "[repos.sys.pipeline] propose_early is removed and ignored (ADR-0118)"
+
+
+@pytest.fixture
+def fresh_warnings():
+    from beads_orch import config
+
+    config._PROPOSE_EARLY_WARNED.clear()
+    yield
+    config._PROPOSE_EARLY_WARNED.clear()
+
+
+@pytest.mark.req("REQ-578")
+def test_req578_old_configuration(tmp_path, capsys, fresh_warnings):
+    body = table('steps = ["propose", "plan"]\nmax_changes = 1\npropose_early = true')
+    cfg = load(tmp_path, body, repo_extra="integration_branches = true")
+    load(tmp_path, body, repo_extra="integration_branches = true")
+    assert capsys.readouterr().err.count(WARNING) == 1
+    assert "propose_early" not in cfg.pipelines["sys"]
+
+
+@pytest.mark.req("REQ-578")
+def test_req578_any_value(tmp_path, capsys, fresh_warnings):
+    cfg = load(tmp_path, table('steps = ["propose", "plan"]\npropose_early = "yes"'))
+    assert WARNING in capsys.readouterr().err
+    assert "propose_early" not in cfg.pipelines["sys"]
+
+
+@pytest.mark.req("REQ-578")
+def test_req578_without_the_key(tmp_path, capsys, fresh_warnings):
+    load(tmp_path, table('steps = ["propose", "plan"]'))
+    assert "propose_early" not in capsys.readouterr().err
+
+
+@pytest.mark.req("REQ-578")
+def test_req578_counts_for_no_rule(tmp_path, fresh_warnings):
+    cfg = load(tmp_path, table('steps = ["close-candidates"]\npropose_early = true'))
+    assert cfg.pipelines["sys"]["max_changes"] == 1
 
 
 @pytest.mark.req("REQ-149")
@@ -233,6 +268,51 @@ def test_step_needs_earlier_propose(tmp_path, step):
 @pytest.mark.req("REQ-149")
 def test_propose_before_plan_loads(tmp_path):
     load(tmp_path, table('steps = ["propose", "approve-proposal", "plan"]'))
+
+
+RELEASE_AFTER = "[repos.sys.pipeline] steps: release after propose runs only in a change merge's"
+# release_branch defaults to "main": the base branch must differ (REQ-510)
+REL_KW = {"repo_extra": 'base_branch = "develop"'}
+
+
+@pytest.fixture
+def fresh_release_after_propose():
+    from beads_orch import config
+
+    config._RELEASE_AFTER_PROPOSE_WARNED.clear()
+    config._DEPRECATION_WARNED.clear()
+    yield
+    config._RELEASE_AFTER_PROPOSE_WARNED.clear()
+    config._DEPRECATION_WARNED.clear()
+
+
+@pytest.mark.req("REQ-579")
+def test_req579_release_after_plan(tmp_path, capsys, fresh_release_after_propose):
+    from beads_orch import config
+
+    load(tmp_path, table('steps = ["close-candidates", "propose", "plan", "release"]'), **REL_KW)
+    err = capsys.readouterr().err
+    assert err.count(RELEASE_AFTER) == 1
+    assert err.count(config.release_after_propose_text("sys")) == 1
+    assert err.count(config.deprecated_release_text("sys")) == 1
+
+
+@pytest.mark.req("REQ-579")
+def test_req579_release_before_propose(tmp_path, capsys, fresh_release_after_propose):
+    from beads_orch import config
+
+    load(tmp_path, table('steps = ["close-candidates", "release", "propose", "plan"]'), **REL_KW)
+    err = capsys.readouterr().err
+    assert RELEASE_AFTER not in err
+    assert err.count(config.deprecated_release_text("sys")) == 1
+
+
+@pytest.mark.req("REQ-579")
+def test_req579_warns_once(tmp_path, capsys, fresh_release_after_propose):
+    body = table('steps = ["close-candidates", "propose", "plan", "release"]')
+    load(tmp_path, body, **REL_KW)
+    load(tmp_path, body, **REL_KW)
+    assert capsys.readouterr().err.count(RELEASE_AFTER) == 1
 
 
 def test_command_install_requires_immediate_restart_self(tmp_path):

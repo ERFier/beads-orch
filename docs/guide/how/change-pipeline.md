@@ -17,12 +17,13 @@ On every loop pass, for each repo that lists `pipeline.steps`. A step runs once 
 - Log lines: `run <run> parked: batch <b> yields to expedited batch <x>`, `resumed parked proposal <ticket>`, `parked proposal <ticket> dropped: <reason>`. `orch pipeline` shows `parked: <batch> (<proposal ticket>)`.
 - Log lines for the slots: `waiting for a change slot: <n> of <max> in flight (<names>)`, `<key>: change slot granted (<n> of <max>)`, and `(mini change, change slot <n> of <max>)` for a mini change.
 - `orch pipeline` shows `In flight (<n> of <max>): <names>` and `Waiting for a slot: <names>`; `orch status` shows `Changes in flight: <db> <n>/<max> (<names>); waiting: <names>`.
+- `propose` runs only into a free change slot, from the newest ranking: with `max_changes` or more units in flight (and no expedited candidate) a run skips `propose` through `plan` (`run <run> skips propose: <n> of <max> changes in flight (<names>)`). When a slot is free and a unit is in flight, orch starts a run for it (`run <run> started for a free change slot: <n> of <max> changes in flight`; `run <run> for a free slot ended: change <name> finished first`); `orch pipeline` shows `run <run> for a free slot, started <time>`. A run without a change merge skips `release` (`run <run> skips release: no change merge in this run`). `propose_early` is removed and ignored with a warning.
 - A pause or a failed step ends in `needs-human` with a comment.
 
 ## What you can decide
 
 - `repos.<db>.pipeline.steps` and the other `pipeline` keys choose the steps, the release command and the timeouts.
-- Expedite a candidate or its batch to let its change pass a waiting one; a run of `orch pipeline start` never yields. `propose_early` sets how many changes wait.
+- Expedite a candidate or its batch to let its change pass a waiting one; a run of `orch pipeline start` never yields.
 - `max_changes` (default 1) counts every unit that ends in its own merge into the base branch: planned changes, bug batches that hold a slot and open mini changes. A free slot goes to the most urgent waiting unit by priority, across kinds. A mini change (a replan of one ticket) and an expedited unit go over the limit and never wait; running work is never stalled by it.
 - `repos.<db>.openspec_validate` is the command that checks a proposal.
 - Keys: [Configuration](../../reference/configuration.md). `repos.<db>.release` configures the separate release pipeline. Commands `pipeline`, `plan` and `release`: [CLI](../../reference/cli.md).

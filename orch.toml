@@ -332,11 +332,7 @@ steps = ["close-candidates", "follow-up", "propose", "plan"]
 # 2 -> 3 on 2026-11-02 ~09:05 UTC (user decision): the expedited change bug-batches (qgqn, 8k9x)
 # waited for a change slot while agent-context (18 open tickets) and docs-guide (not yet planned) held both.
 max_changes = 3
-# false since 2026-11-05 ~00:20 UTC (user decision): with several changes in flight an early run
-# chose its batch from a ranking that was hours old (flaky-debt, chosen 2026-11-04 02:10, took the
-# slot at 23:13 ahead of the pinned candidates). Now propose starts only when a slot is free, from
-# the ranking made at that change merge (on_change_merged).
-propose_early = false
+# propose starts only when a slot is free, from the ranking made at that change merge (REQ-577, ADR-0118).
 validate_command = "openspec validate {change} --strict"
 
 [repos.beads-orch.gate_backend_options.shell]

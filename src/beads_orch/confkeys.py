@@ -515,9 +515,15 @@ KEYS: tuple[Key, ...] = (
             "policy",
             default=value,
             help=f"Pipeline {name.replace('_', ' ')}.",
-            since="0.45.0" if name in ("max_changes", "propose_early") else "0.17.0",
+            since="0.45.0" if name == "max_changes" else "0.17.0",
         )
         for name, value in config.PIPELINE_DEFAULTS.items()
+    ),
+    Key(
+        "repos.*.pipeline.propose_early",
+        "policy",
+        help="Removed; ignored with a warning (ADR-0118).",
+        since="0.45.0",
     ),
     Key("repos.*.pipeline.steps", "policy", help="Ordered pipeline steps.", since="0.17.0"),
     Key(
