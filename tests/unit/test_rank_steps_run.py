@@ -73,7 +73,12 @@ class Run:
         assert STEPS[marker] == step
         self.calls.append(
             SimpleNamespace(
-                step=step, prompt=prompt, details=(self.snap / ".orch-rank").is_dir(), role=a, k=k
+                step=step,
+                prompt=prompt,
+                details=(self.snap / ".orch-rank").is_dir(),
+                files=[f.read_text() for f in sorted((self.snap / ".orch-rank").glob("*.json"))],
+                role=a,
+                k=k,
             )
         )
         (self.snap / ".orch-result.json").write_text("{}")
@@ -327,3 +332,38 @@ def test_shortlist_step_sees_candidates_beyond_the_final_detail_cap(run):
     assert [c["id"] for c in final["candidates"]][0] == late
     assert blocked not in {o["id"] for o in final["omitted"]}
     assert any(f"dropped shortlist entry #2 {blocked}: blocked" in m for m in run.logs)
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_blocked_pinned_and_expedited_pass_only_the_shortlist_step(run, fallback):
+    """A blocked forced id stays in the shortlist input, never in the final input or a batch."""
+    _rows(run, *[row(i, priority=1) for i in range(1, 31)])
+    run.w.details = {f"x-{i}": {"title": f"Full title of candidate {i}"} for i in range(1, 31)}
+    for i in (3, 4):
+        run.w.details[f"x-{i}"]["dependencies"] = [
+            {"id": "x-900", "dependency_type": "blocks", "status": "open", "title": "b"}
+        ]
+    run.results["shortlist"] = (
+        (False, None, {"kind": "agent", "tool": "tool"})
+        if fallback
+        else (True, {"status": "done", "shortlist": ["x-10", "x-3", "x-4"]}, OK)
+    )
+    run.results["final"] = (
+        True,
+        {"status": "done", "batches": [{"name": "a", "candidates": ["x-3", "x-20"], "size": "S"}]},
+        OK,
+    )
+    exp = [{"db": "x", "kind": "ticket", "id": "x-3", "since": "t"}]
+    s = run.go({"expedited": exp, "candidates": {"v": 1, "pins": ["x-20", "x-4"]}})
+    assert run.steps == ["shortlist", "final"]
+    short = {r["id"]: r for r in _input_of(run.calls[0])["candidates"]}
+    assert short["x-3"]["blocked"] and short["x-4"]["blocked"]
+    final = run.calls[1]
+    ids = [c["id"] for c in _input_of(final)["candidates"]]
+    assert ids[0] == "x-20"
+    assert not {"x-3", "x-4"} & set(ids)
+    assert not any('"x-3"' in f or '"x-4"' in f for f in final.files)
+    stored = [x for b in s["candidates"]["batches"] for x in b["candidates"]]
+    assert "x-3" not in stored and "x-4" not in stored
+    assert any("dropped pinned x-3 from the final step: blocked" in m for m in run.logs)
+    assert any("dropped pinned x-4 from the final step: blocked" in m for m in run.logs)
