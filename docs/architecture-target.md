@@ -28,6 +28,7 @@ orch grew one feature at a time. As a result, the same concern lives in several 
 | **Repository** | Reads and writes the unit records and the outbox over today's storage (`store/`). |
 | **Read model** | One projection per pass of unit state, waiting reason, approval need and change membership. Every status view renders from it (E1, E2). |
 | **Admission** | The one place that decides whether a unit may start: change slots, WIP, gate cores, provider pauses, schedule holds, expedite, drain (D1). |
+| **Agent channel** | The only orch tooling an agent gets: `orch-agent ask`, `backlog`, `ids` and `result`. Some roles have only `ask` and `backlog`. A question an agent asks goes to the answerer it names; a question for the human is triaged to an answer role first, so only some reach the operator. The answer comes back as data. Agents talk to orch and to each other only through this channel and the result file. |
 
 ## Layers
 
@@ -54,6 +55,17 @@ The rules in words:
 
 New code goes into the new packages. Existing modules stay where they are until a candidate moves them: tests monkeypatch module attributes, so a module that moves without its callers breaks them.
 
+## The agent channel
+
+Questions and answers are one of orch's oldest features. They exist so that a question never ends up in scrolling output or a semi-structured Markdown file: each one is a tracked unit with a state. The same mechanism is how agents communicate. An agent asks and names an answerer, orch routes the question (triage, repeats, replan routing) to an answer role or to the operator, and the answer is applied to the asking unit. Together with `backlog` (out-of-scope findings), it is the restricted interface every agent role can use.
+
+In the target architecture:
+
+- **Question and WorkPackage are units** (`UnitKind.QUESTION`, `UnitKind.WORK_PACKAGE`) with records and state machines like every other unit.
+- **`orch-agent` is the inbound adapter of the agent channel.** Its commands, their JSON input on stdin and the result file are one contract. A migration step keeps them unchanged unless its own ADR says otherwise (migration rule 6).
+- **Question routing becomes one service** over the Tracker port, with today's rules unchanged. The asker names the answerer (`--answerer`: an answer role, `system`, or `human`). A question for the human is first triaged to an answer role (ADR-0037), which answers or escalates, so only some questions reach the operator. A literal repeat is answered from the earlier answer. A ticket that piles up human questions is routed to a replan (`kinds.route_questions`). Today these rules live in `cli.cmd_ask`, `kinds` and `state`.
+- **Everything an agent sends is untrusted data.** That stays true when the channel moves: the adapter validates the input, and no answer or backlog text becomes code or arguments.
+
 ## Migration rules
 
 1. **Strangler.** Each step builds the new path beside the old one, switches the callers, and **removes the old path in the same change**. A step never leaves two live implementations of the same behaviour.
@@ -61,7 +73,7 @@ New code goes into the new packages. Existing modules stay where they are until 
 3. **One candidate = one change.** Each candidate was sized to fit one change. Do not batch it with other candidates, and do not split it.
 4. **Order.** The candidates depend on each other through `blocks` dependencies and are pinned in this order: A1, C1, P1, A2, C2, E1, B1, B2, C3, D1, F1, B3, E2, F2, F3, A3.
 5. **The parity matrix.** `tests/unit/test_architecture_parity.py` holds the promises as strict xfails. The candidate that keeps a promise replaces the probe with a real check and removes the marker.
-6. **Compatibility.** `orch.toml`, the result file and the stored state stay compatible. A unit record carries `schema`, and a store migrates older records when it reads them. A breaking change still needs its own ADR and a `changed`/`removed` fragment.
+6. **Compatibility.** `orch.toml`, the result file, the `orch-agent` commands (the agent channel) and the stored state stay compatible. A unit record carries `schema`, and a store migrates older records when it reads them. A breaking change still needs its own ADR and a `changed`/`removed` fragment.
 7. **Non-negotiables stay.** No required runtime dependency, agent output is untrusted, no `shell=True`, the dispatcher never pushes (ADR-0090 aside), a plugin hook never stops the loop, and tests stay offline.
 
 ## Candidates

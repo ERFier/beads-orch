@@ -40,7 +40,11 @@ Repositories in `store/` read and write the unit records and the outbox over tod
 
 The packages `core`, `ports`, `services`, `store`, `adapters` and `app` are layers with fixed import rules. All other modules form the `legacy` layer, which may import anything. `tests/unit/test_import_boundaries.py` checks every import against the layer map in [docs/architecture-target.md](../architecture-target.md) and compares its rules with that table. `core`, `ports` and `services` use the standard library only.
 
-### Decision 7: Migration by strangler, one candidate per change
+### Decision 7: The agent channel is a contract
+
+Questions and work packages are units (`UnitKind.QUESTION`, `UnitKind.WORK_PACKAGE`). `orch-agent` (`ask`, `backlog`, `ids`, `result`) is the inbound adapter of the agent channel. Agents talk to orch and to each other only through it and the result file. Some roles have only `ask` and `backlog`. Question routing becomes one service with today's rules: the asker names the answerer, a question for the human is triaged to an answer role first (ADR-0037), which answers or escalates, a literal repeat is answered from the earlier answer, and a ticket that piles up human questions is routed to a replan. The commands, their stdin JSON and the result file stay compatible through the migration, and everything an agent sends stays untrusted data.
+
+### Decision 8: Migration by strangler, one candidate per change
 
 The move happens in 16 candidates (A1–F3). Each candidate fits one change and keeps feature parity. Each builds the new path beside the old one, switches the callers, and removes the old path in the same change. Existing modules move only together with their callers. A parity matrix of strict xfails (`tests/unit/test_architecture_parity.py`) holds the promises that are not kept yet: "every merge kind emits UnitMerged" and "every unit kind counts in admission".
 
