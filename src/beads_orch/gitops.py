@@ -3861,7 +3861,8 @@ def held_change(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
     if found is None or not (found[1].get("conflict") or found[1].get("blocked")):
         return None
     ct = found[1].get("conflict_ticket")
-    if ct and (tid == ct or (s.get("reviews") or {}).get(key(db, tid)) == ct):
+    rv = ticket_repo(s).review(db, tid) if ct and tid != ct else None
+    if ct and (tid == ct or (rv is not None and rv.review_of == ct)):
         return None  # the resolution ticket and its review pass the hold (ADR-0038)
     if ct and any(
         q.get("db") == db and q.get("id") == tid and q.get("blocks") == ct for q in q_all()
