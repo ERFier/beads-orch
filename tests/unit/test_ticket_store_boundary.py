@@ -39,6 +39,31 @@ def _literal(node: ast.expr) -> str | None:
     return None
 
 
+def _bound_names(node: ast.AST) -> list[str]:
+    """Every identifier a node uses, defines or binds, including aliases and parameters."""
+    if isinstance(node, ast.Name):
+        return [node.id]
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+        return [node.name]
+    if isinstance(node, ast.Attribute):
+        return [node.attr]
+    if isinstance(node, ast.alias):
+        return [node.name.rsplit(".", 1)[-1], node.asname or ""]
+    if isinstance(node, ast.arg):
+        return [node.arg]
+    if isinstance(node, ast.keyword):
+        return [node.arg or ""]
+    if isinstance(node, ast.ExceptHandler):
+        return [node.name or ""]
+    if isinstance(node, (ast.Global, ast.Nonlocal)):
+        return list(node.names)
+    if isinstance(node, (ast.MatchAs, ast.MatchStar)):
+        return [node.name or ""]
+    if isinstance(node, ast.MatchMapping):
+        return [node.rest or ""]
+    return []
+
+
 def violations(source: str, module: str = "<snippet>") -> list[str]:
     """Raw accesses and `tstate` uses in a source string, as `module:line: what` lines."""
     found: list[str] = []
@@ -58,16 +83,7 @@ def violations(source: str, module: str = "<snippet>") -> list[str]:
             key = _literal(node.args[0])
             if key:
                 found.append(f"{where}: raw {node.func.attr}() of the {key!r} section")
-        names: list[str] = []
-        if isinstance(node, ast.Name):
-            names.append(node.id)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            names.append(node.name)
-        elif isinstance(node, ast.Attribute):
-            names.append(node.attr)
-        elif isinstance(node, ast.alias):
-            names.append(node.name.rsplit(".", 1)[-1])
-        if "tstate" in names:
+        if "tstate" in _bound_names(node):
             found.append(f"{where}: tstate is removed")
     return found
 
@@ -102,5 +118,15 @@ def test_req592_no_tstate():
         "def tstate(s, db, tid): ...",
         "from beads_orch.state import tstate",
         'tstate(s, "r", "t")',
+        "class tstate: pass",
+        "def f(tstate): pass",
+        "def f(*, tstate=1): pass",
+        "import state as tstate",
+        "from x import y as tstate",
+        "tstate = 1",
+        "f(tstate=1)",
+        "try:\n    pass\nexcept E as tstate:\n    pass",
+        "def f():\n    global tstate",
     ):
-        assert violations(snippet), snippet
+        found = violations(snippet, "mod.py")
+        assert found and found[0].startswith("mod.py:"), snippet
