@@ -780,6 +780,7 @@ def _parked(name="p", ids=("p-1",), change_ticket="c-5"):
 def _propose_ctx(monkeypatch, *, parked, ranking=None):
     c = _park_ctx(monkeypatch, ranking=ranking or _ranking(), marks=[])
     c.step = "propose"
+    C.pipelines["sys"]["max_changes"] = 2  # a free slot: REQ-577 skips propose at full slots
     c.entry.update(proposal=None, batch=None, change_ticket=None, parked=parked)
     return c
 
@@ -906,3 +907,147 @@ def test_req572_grant_saves_state_only_when_the_count_changes(tick_env, monkeypa
 def test_req572_tick_repo_does_not_raise_without_pipelines_config(tick_env, monkeypatch):
     monkeypatch.delattr(C, "pipelines", raising=False)
     assert tick_once({}) is None
+
+
+# ------------------------------------------- propose skipped at full slots (REQ-577)
+
+FULL_STEPS = ["close-candidates", "propose", "approve-proposal", "plan", "human:check"]
+
+
+def _flight(n):
+    return [{**y_entry(), "name": f"y{i}", "key": f"sys:openspec/changes/y{i}"} for i in range(n)]
+
+
+def _full_ctx(monkeypatch, *, in_flight, max_changes=3, marks=(), change="sys:x", early=False):
+    c = _park_ctx(
+        monkeypatch,
+        ranking=_ranking(("x", ["x-1"], []), ("p", ["p-1"], [])),
+        marks=list(marks),
+        change=change,
+        early=early,
+    )
+    C.pipelines["sys"].update(steps=FULL_STEPS, max_changes=max_changes)
+    specs = {f"sys:openspec/changes/y{i}": {"done": False} for i in range(len(in_flight))}
+    c.s["specs"] = specs
+    e = c.entry
+    e.update(proposal=None, batch=None, in_flight=in_flight, steps=list(FULL_STEPS), index=1)
+    e["change_ticket"] = None
+    c.step, c.index = "propose", 1
+    return c
+
+
+@pytest.fixture
+def proposals(monkeypatch):
+    made = []
+
+    def create(ctx, batch):
+        made.append(batch)
+        ctx.entry["proposal"] = {"ticket": "t-7", "change": batch, "folder": "f", "candidates": []}
+        return None
+
+    monkeypatch.setattr(pipeline, "_create_proposal", create)
+    monkeypatch.setattr(pipeline, "_proposal_target", lambda ctx, batch: ("f", "f", "c"))
+    return made
+
+
+@pytest.mark.req("REQ-577")
+def test_req577_slots_full_at_the_change_merge(env, monkeypatch, proposals):
+    c = _full_ctx(monkeypatch, in_flight=_flight(3))
+    out = pipeline._propose(c)
+    assert out.state == "done" and out.message == "skipped: 3 of 3 changes in flight"
+    assert proposals == [] and c.entry["proposal"] is None
+    assert f"pipeline sys: run {RUN} skips propose: 3 of 3 changes in flight (y0, y1, y2)" in (
+        env.logs
+    )
+    assert c.entry["index"] == 3  # the next advance ends on the step after plan
+
+
+@pytest.mark.req("REQ-577")
+def test_req577_free_slot_at_the_change_merge(env, monkeypatch, proposals):
+    c = _full_ctx(monkeypatch, in_flight=_flight(2))
+    out = pipeline._propose(c)
+    assert out.state == "wait" and proposals == ["x"]
+    assert not any("skips propose" in x for x in env.logs)
+
+
+@pytest.mark.req("REQ-577")
+def test_req577_steps_after_plan_still_run(tick_env, monkeypatch):
+    c = _full_ctx(monkeypatch, in_flight=_flight(3))
+    tick_env.real.add("propose")
+    e = c.entry
+    e.update(state="running", seen=[])
+    s = {**c.s, "pipeline": {"sys": e}}
+    for _ in range(2):
+        tick_once(s)
+    assert tick_env.ran == ["propose", "human:check"]
+    assert "approve-proposal" not in tick_env.ran and "plan" not in tick_env.ran
+
+
+@pytest.mark.req("REQ-577")
+@pytest.mark.parametrize("what", ["batch", "parked"])
+def test_req577_expedited_batch_at_full_slots(env, monkeypatch, proposals, what):
+    c = _full_ctx(monkeypatch, in_flight=_flight(3), marks=["x-1" if what == "batch" else "p-1"])
+    if what == "parked":
+        c.entry["parked"] = [
+            {
+                "run": "c" * 12,
+                "batch": "p",
+                "proposal": {"ticket": "t-0", "change": "p", "folder": "f", "candidates": ["p-1"]},
+                "change_ticket": None,
+                "at": "t",
+            }
+        ]
+    out = pipeline._propose(c)
+    assert not any("skips propose" in x for x in env.logs)
+    assert c.entry["skipped_propose"] is False
+    if what == "parked":
+        assert out.state == "done" and c.entry["batch"] == "p"
+        assert c.entry["proposal"]["ticket"] == "t-0" and c.entry["parked"] == []
+    else:
+        assert proposals == ["x"]
+
+
+@pytest.mark.req("REQ-577")
+def test_req577_full_slots_without_a_plan_step(env, monkeypatch, proposals):
+    c = _full_ctx(monkeypatch, in_flight=_flight(1), max_changes=1)
+    steps = ["close-candidates", "propose", "human:check"]
+    C.pipelines["sys"]["steps"] = steps
+    c.entry["steps"] = steps
+    out = pipeline._propose(c)
+    assert out.state == "done" and out.message == "skipped: 1 of 1 changes in flight"
+    assert proposals == [] and c.entry["index"] == 1 and c.entry["skipped_propose"] is True
+
+
+@pytest.mark.req("REQ-577")
+def test_req577_started_by_a_human(env, monkeypatch, proposals):
+    c = _full_ctx(monkeypatch, in_flight=_flight(3), change=None)
+    c.entry["batch"] = "z"
+    pipeline._propose(c)
+    assert proposals == ["z"] and not any("skips propose" in x for x in env.logs)
+
+
+@pytest.mark.req("REQ-577")
+def test_req577_skipped_propose_flag(env, monkeypatch, proposals):
+    c = _full_ctx(monkeypatch, in_flight=_flight(3))
+    pipeline._propose(c)
+    assert c.entry["skipped_propose"] is True
+    c.entry["in_flight"] = _flight(1)
+    c.entry["proposal"] = None
+    pipeline._propose(c)
+    assert c.entry["skipped_propose"] is False
+
+
+@pytest.mark.req("REQ-577")
+def test_req577_dead_expedited_parked_proposal_does_not_open_the_gate(env, monkeypatch, proposals):
+    env.issues["e-1"] = {"id": "e-1", "status": "closed"}
+    c = _full_ctx(monkeypatch, in_flight=_flight(3), marks=["e-1"])
+    c.entry["parked"] = [
+        _parked("dead", ("e-1",), "c-8"),
+        _parked("live", ("p-1",), "c-9"),
+    ]
+    c.entry["parked"][0]["proposal"]["ticket"] = "t-8"
+    out = pipeline._propose(c)
+    assert out.state == "done" and out.message == "skipped: 3 of 3 changes in flight"
+    assert proposals == [] and c.entry["proposal"] is None
+    assert "pipeline sys: parked proposal t-8 dropped: all candidates closed" in env.logs
+    assert [x["batch"] for x in c.entry["parked"]] == ["live"]

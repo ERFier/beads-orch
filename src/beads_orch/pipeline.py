@@ -308,6 +308,7 @@ def _change_defaults() -> dict:
         "in_flight": [],
         "parked": [],
         "early": False,
+        "skipped_propose": False,
         "slot_wait": None,
         "data": {},
     }
@@ -512,6 +513,7 @@ def _entry(s, db: str, kind: Kind = CHANGE) -> dict:
     out["in_flight"] = in_flight_of(raw.get("in_flight"), db)
     out["parked"] = _parked_of(raw.get("parked"))
     out["early"] = raw.get("early") is True
+    out["skipped_propose"] = raw.get("skipped_propose") is True
     out["slot_wait"] = slot_wait_of(raw.get("slot_wait"))
     if kind is RELEASE:
         out["pending"] = _pending_of(raw.get("pending"))
@@ -3119,21 +3121,27 @@ def _note_proposed(ctx: StepContext) -> None:
         log(line)
 
 
+def _drop_dead_parked(ctx: StepContext) -> bool:
+    """Drop parked proposals that can never be resumed; True when any parked entry is left."""
+    e, db = ctx.entry, ctx.db
+    kept = []
+    for x in e["parked"]:
+        why = parked_drop_reason(db, x)
+        if why is None:
+            kept.append(x)
+        else:
+            log(f"pipeline {db}: parked proposal {x['proposal']['ticket']} dropped: {why}")
+    e["parked"] = kept
+    return bool(kept)
+
+
 def _resume_parked(ctx: StepContext) -> Outcome | None:
     """Drop dead parked proposals, then resume the one `next_choice` names (REQ-555)."""
     e, db = ctx.entry, ctx.db
     if e["batch"] or not e.get("parked"):
         return None
     try:
-        kept = []
-        for x in e["parked"]:
-            why = parked_drop_reason(db, x)
-            if why is None:
-                kept.append(x)
-            else:
-                log(f"pipeline {db}: parked proposal {x['proposal']['ticket']} dropped: {why}")
-        e["parked"] = kept
-        if not kept:
+        if not _drop_dead_parked(ctx):
             return None
         fresh = {**ctx.s, "pipeline": {**(ctx.s.get("pipeline") or {}), db: e}}
         x = next_choice(fresh, db, live=True)[1]
@@ -3150,12 +3158,56 @@ def _resume_parked(ctx: StepContext) -> Outcome | None:
     return Outcome("done", f"resumed parked proposal {tid}")
 
 
+def _next_holds_expedited(ctx: StepContext) -> bool:
+    """True when the proposal `propose` would take next holds an expedited candidate."""
+    e, db, s = ctx.entry, ctx.db, ctx.s
+    if not e["batch"] and e.get("parked"):
+        _drop_dead_parked(ctx)  # the live set `_resume_parked` will use
+    view = _view(s, db, e)
+    name, parked, _lines = next_choice(view, db, live=True)
+    if parked is not None:
+        return _mark_rank(s, db, parked["proposal"]["candidates"]) is not None
+    if name is None:
+        return False
+    for b in candidates.entry(s)["batches"]:
+        if b["name"] == name:
+            return _mark_rank(s, db, b["candidates"]) is not None
+    return False
+
+
+def _propose_gate(ctx: StepContext) -> Outcome | None:
+    """Skip `propose` through `plan` of a change-merge or free-slot run at full slots (REQ-577)."""
+    e, db, s = ctx.entry, ctx.db, ctx.s
+    plans = [i for i, step in enumerate(e["steps"]) if step == "plan" and i > ctx.index]
+    last = plans[-1] if plans else ctx.index  # no later `plan`: skip `propose` alone
+    try:
+        _prune_in_flight(s, db, e, read_tickets=True)
+        limit = C.pipelines[db].get("max_changes", 1)
+        view = _view(s, db, e)
+        n = slots.count(view, db, read_tickets=True)
+        if n < limit or _next_holds_expedited(ctx):
+            e["skipped_propose"] = False
+            return None
+        names = ", ".join(u.name[:100] for u in slots.units(view, db, read_tickets=True))
+    except (OSError, subprocess.SubprocessError, ValueError) as ex:
+        return Outcome("wait", f"waiting for batch eligibility check ({type(ex).__name__})")
+    log(f"pipeline {db}: run {e['run']} skips propose: {n} of {limit} changes in flight ({names})")
+    e["skipped_propose"] = True
+    e["index"] = last
+    return Outcome("done", f"skipped: {n} of {limit} changes in flight")
+
+
 def _propose(ctx: StepContext) -> Outcome:
     """`propose`: the proposal ticket for the next batch, waited on until merged (Decision 8)."""
     e = ctx.entry
     if e["proposal"] is None:
+        if e.get("change") or e.get("early"):
+            skipped = _propose_gate(ctx)
+            if skipped is not None:
+                return skipped
         resumed = _resume_parked(ctx)
         if resumed is not None:
+            e["skipped_propose"] = False
             return resumed
         batch, out = _chosen_batch(ctx)
         if out is not None:
@@ -3163,6 +3215,7 @@ def _propose(ctx: StepContext) -> Outcome:
         out = _create_proposal(ctx, batch)  # type: ignore[arg-type]  # `out` None means a batch
         if out is not None:
             return out
+        e["skipped_propose"] = False
         return Outcome("wait", f"waiting for proposal {ctx.entry['proposal']['ticket']}")
     tid = e["proposal"]["ticket"]
     e["ticket"] = tid
