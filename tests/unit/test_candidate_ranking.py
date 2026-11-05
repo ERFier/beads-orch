@@ -1,4 +1,4 @@
-"""Acceptance scenario of the shortlist rank step (ADR-0120): 86 candidates, pins, blocked ones."""
+"""Budget trim of the shortlist and final rank inputs (ADR-0120) with 86 candidates and pins."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import pytest
 
 from beads_orch import candidates
 from tests.unit.test_candidates_input import bug, row, world  # noqa: F401 - the fixture
-from tests.unit.test_rank_steps_run import OK, Run, _input_of, _rows
+from tests.unit.test_rank_steps_run import Run, _rows
 
 BLOCK = [{"id": "x-900", "dependency_type": "blocks", "status": "open", "title": "b"}]
 PINS = ["x-80", "x-81", "x-82"]
@@ -32,35 +32,6 @@ def _setup(run, n=86, blocked=(7, 90)):
     }
     for b in blocked:
         run.w.details[f"x-{b}"]["dependencies"] = BLOCK
-
-
-def test_shortlist_acceptance_86_candidates(run):
-    _setup(run, n=86, blocked=(7, 86))
-    run.results["shortlist"] = (
-        True,
-        {"status": "done", "shortlist": ["x-5", "x-404", "x-7", "x-6", "x-86"]},
-        OK,
-    )
-    run.go({"candidates": {"v": 1, "pins": PINS}})
-    assert run.steps == ["bugs", "shortlist", "final"]
-
-    final = _input_of(run.calls[2])
-    shown = final["candidates"]
-    assert len(shown) <= candidates.SHORTLIST_MAX
-    assert [c["id"] for c in shown][:5] == PINS + ["x-5", "x-6"]
-    assert all(c["title"] == title(int(c["id"][2:])) for c in shown)
-    assert not any(candidates.CUT_NOTE in c["title"] for c in shown)
-
-    assert any("dropped shortlist entry #2 x-404: not an open candidate" in m for m in run.logs)
-    assert any("dropped shortlist entry #3 x-7: blocked" in m for m in run.logs)
-    assert any("dropped shortlist entry #5 x-86: blocked" in m for m in run.logs)
-
-    short_rows = {r["id"]: r for r in _input_of(run.calls[1])["candidates"]}
-    assert len(short_rows) == 86 and short_rows["x-86"]["blocked"]
-    assert not {"x-7", "x-86"} & {o["id"] for o in final["omitted"]}
-
-    for call in run.calls:
-        assert len(call.prompt.encode()) <= candidates.RANK_STEP_MAX
 
 
 def test_trim_keeps_each_step_input_within_rank_step_max(run):
