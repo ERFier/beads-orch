@@ -11,12 +11,13 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import TypeGuard
 
-from .beads import issue
+from .beads import issue, open_issues
 from .config import C
-from .flow import check_change_name, one_line
-from .util import bug_batch_of, change_name_of, log, replan_of
+from .flow import check_change_name, one_line, valid_mark
+from .util import bug_batch_of, change_name_of, log, parse_time, replan_of
 
 IN_FLIGHT_MAX = 20
 
@@ -31,6 +32,7 @@ class Unit:
     plan: str | None
     waiting: bool
     since: str | None
+    priority: int = 2
 
 
 def _id_or_none(v: object) -> str | None:
@@ -112,6 +114,13 @@ def _since(rec: dict) -> str | None:
     return v if isinstance(v, str) else None
 
 
+def _merged(s: dict, key: str) -> bool:
+    """The change's spec record is done: its merge freed the slot, the entry is pruned later."""
+    specs = s.get("specs") if isinstance(s, dict) else None
+    rec = specs.get(key) if isinstance(specs, dict) else None
+    return isinstance(rec, dict) and rec.get("done") is True
+
+
 def units(s: dict, db: str, *, read_tickets: bool = False) -> list[Unit]:
     """Planned changes in `in_flight` order, then holding records by key."""
     pipe = s.get("pipeline") if isinstance(s, dict) else None
@@ -120,7 +129,10 @@ def units(s: dict, db: str, *, read_tickets: bool = False) -> list[Unit]:
     out = [
         Unit(i["key"], i["name"], "change", i["plan"], False, None)
         for i in flight
-        if not (read_tickets and i["change_ticket"] is not None and _closed(db, i["change_ticket"]))
+        if not _merged(s, i["key"])
+        and not (
+            read_tickets and i["change_ticket"] is not None and _closed(db, i["change_ticket"])
+        )
     ]
     for key, rec in _records(s, db, read_tickets=read_tickets):
         if rec["format"] == "bugs" and rec.get("slot") == "waiting":
@@ -130,13 +142,111 @@ def units(s: dict, db: str, *, read_tickets: bool = False) -> list[Unit]:
     return out
 
 
-def waiting(s: dict, db: str) -> list[Unit]:
-    """The bug batches waiting for a slot."""
-    return [
-        Unit(key, change_name_of(key), "bugs", None, True, _since(rec))
+def slot_wait_of(v: object) -> dict | None:
+    """A valid `slot_wait` of a pipeline entry: priority int 0-4 and a time; else None."""
+    if not isinstance(v, dict):
+        return None
+    p, since = v.get("priority"), v.get("since")
+    if not _usable_priority(p) or not isinstance(since, str) or parse_time(since) is None:
+        return None
+    return {"priority": p, "since": since}
+
+
+def _entry_of(s: dict, db: str) -> dict:
+    pipe = s.get("pipeline") if isinstance(s, dict) else None
+    entry = pipe.get(db) if isinstance(pipe, dict) else None
+    return entry if isinstance(entry, dict) else {}
+
+
+def plan_name(entry: dict) -> str | None:
+    """The normalised change name that the entry's `plan` step would plan, if valid."""
+    proposal = entry.get("proposal")
+    raw = proposal.get("change") if isinstance(proposal, dict) else None
+    if not isinstance(raw, str):
+        return None
+    try:
+        return check_change_name(change_name_of(raw))
+    except ValueError:
+        return None
+
+
+def _plan_unit(s: dict, db: str) -> Unit | None:
+    """The `plan` step of the pipeline entry that waits for a slot."""
+    entry = _entry_of(s, db)
+    sw = slot_wait_of(entry.get("slot_wait"))
+    name = plan_name(entry)
+    if sw is None or name is None:
+        return None
+    return Unit(f"{db}:{name}", name, "change", None, True, sw["since"], sw["priority"])
+
+
+def _marked(s: dict, db: str, name: str, epic: str, members: list[str]) -> bool:
+    """An expedite mark covers the batch's change name, its epic or a member (ticket tree)."""
+    marks = s.get("expedited") if isinstance(s, dict) else None
+    for m in marks if isinstance(marks, list) else []:
+        if not valid_mark(m) or m["db"] != db:
+            continue
+        if m["kind"] == "change" and m["id"] == name:
+            return True
+        if m["kind"] == "ticket" and any(
+            t == m["id"] or t.startswith(m["id"] + ".") for t in [epic, *members]
+        ):
+            return True
+    return False
+
+
+def _bug_priority(s: dict, db: str, key: str, rec: dict, by_id: dict[str, object]) -> int:
+    epic = _id_or_none(rec.get("epic")) or ""
+    tickets = rec.get("tickets")
+    members = [
+        t for t in (tickets if isinstance(tickets, dict | list) else []) if isinstance(t, str)
+    ]
+    members = [t for t in members if t != epic]
+    prios = [by_id.get(t) for t in members]
+    name = change_name_of(key)
+    return change_merge_priority(by_id.get(epic), prios, _marked(s, db, name, epic, members))
+
+
+def waiting(s: dict, db: str, rows: list[dict] | None = None) -> list[Unit]:
+    """The bug batches waiting for a slot, and the `plan` step that waits for one."""
+    recs = [
+        (key, rec)
         for key, rec in _records(s, db, read_tickets=False)
         if rec["format"] == "bugs" and rec.get("slot") == "waiting"
     ]
+    by_id: dict[str, object] = {}
+    if recs:
+        try:
+            got = rows if rows is not None else open_issues(db)
+        except Exception as e:  # noqa: BLE001 - a bd failure leaves the default priority
+            log(f"{db}: priorities unreadable: {type(e).__name__}: {one_line(str(e), 200)}")
+            got = []
+        by_id = {str(x["id"]): x.get("priority") for x in got if isinstance(x, dict) and "id" in x}
+    out = [
+        Unit(
+            key,
+            change_name_of(key),
+            "bugs",
+            None,
+            True,
+            _since(rec),
+            _bug_priority(s, db, key, rec, by_id),
+        )
+        for key, rec in recs
+    ]
+    plan = _plan_unit(s, db)
+    return out + ([plan] if plan else [])
+
+
+def _rank_key(priority: int, since: str | None, key: str) -> tuple[int, int, datetime, str]:
+    t = parse_time(since)
+    if t is None:
+        return (priority, 1, datetime.max.replace(tzinfo=UTC), key)
+    return (priority, 0, t, key)
+
+
+def _rank(u: Unit) -> tuple[int, int, datetime, str]:
+    return _rank_key(u.priority, u.since, u.key)
 
 
 def count(s: dict, db: str, *, read_tickets: bool = False) -> int:
@@ -160,3 +270,46 @@ def change_merge_priority(
     if expedited:
         return 0
     return min(known) if known else 2
+
+
+def may_plan(
+    s: dict,
+    db: str,
+    priority: int,
+    since: str,
+    expedited: bool,
+    *,
+    key: str = "",
+    rows: list[dict] | None = None,
+) -> bool:
+    """Whether the waiting `plan` step takes a slot now (REQ-572, REQ-575)."""
+    if expedited:
+        return True
+    lim = limit(db)
+    if lim is None:
+        return True
+    if count(s, db) >= lim:
+        return False
+    mine = _rank_key(priority, since, key)
+    return not any(_rank(u) < mine for u in waiting(s, db, rows) if u.key != key)
+
+
+def grant(s: dict, db: str, now: datetime, rows: list[dict] | None = None) -> None:
+    """Give free slots to the waiting bug batches that rank first; stop at a waiting plan step."""
+    lim = limit(db)
+    if lim is None:
+        return
+    try:
+        n = count(s, db)
+        while n < lim:
+            queue = sorted(waiting(s, db, rows), key=_rank)
+            if not queue or queue[0].kind != "bugs":
+                return
+            first = queue[0]
+            rec = s["specs"][first.key]
+            rec.pop("slot", None)
+            rec.pop("slot_since", None)
+            n += 1
+            log(f"{first.key.split(':', 1)[1]}: change slot granted ({n} of {lim})")
+    except Exception as e:  # noqa: BLE001 - a grant must never stop the pass
+        log(f"{db}: slot grant failed: {type(e).__name__}: {one_line(str(e), 200)}")
