@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 REPO = "csaf-toolkit"
 
 
@@ -152,6 +154,58 @@ def test_no_open_records_no_block(workspace):
         },
     )
     assert "Changes:" not in ws.orch("status")
+
+
+NOT_STARTED = "not started (branch created with the first ticket)"
+
+
+@pytest.mark.parametrize(
+    "key, rec, branch, name, with_epic",
+    [
+        (
+            "openspec/changes/bd-maintenance",
+            {"integration": True, "integration_branch": None},
+            "feature/bd-maintenance",
+            "bd-maintenance",
+            True,
+        ),
+        (
+            "openspec/changes/bd-maintenance",
+            {"integration": True, "integration_branch": None},
+            "feature/bd-maintenance",
+            "bd-maintenance",
+            False,
+        ),
+        (
+            "bug-batch/b1",
+            {"integration": True, "integration_branch": None},
+            "fix/bugs-b1",
+            "b1",
+            True,
+        ),
+        (
+            "replan/t-9",
+            {"integration": True, "integration_branch": None, "branch_prefix": "fix"},
+            "fix/replan-t-9",
+            "t-9",
+            True,
+        ),
+    ],
+)
+def test_planned_change_before_its_branch_is_listed(workspace, key, rec, branch, name, with_epic):
+    ws = workspace()
+    epic = _epic(ws, name, children=10) if with_epic else ""
+    _specs(
+        ws,
+        {
+            f"{REPO}:{key}": {**rec, "epic": epic},
+            f"{REPO}:openspec/changes/unplanned": {"epic": epic},
+        },
+    )
+    tickets = "10 open tickets; " if with_epic else ""
+    assert _changes(ws.orch("status")) == [
+        f"  {branch}  change {name} (epic {epic}): {tickets}{NOT_STARTED}"
+    ]
 
 
 def test_records_without_text(workspace):
