@@ -83,7 +83,7 @@ BASELINE = [
         "config-coverage",
         "change-pipeline (since 0.17.0) is not set up: a repo runs its changes "
         "through a configured pipeline of steps",
-        "add repos.*.pipeline; see docs/extending.md",
+        "add repos.*.pipeline; see docs/guide/how/integration-branches.md, docs/extending.md",
         "docs/guide/how/change-pipeline.md",
     ),
     (

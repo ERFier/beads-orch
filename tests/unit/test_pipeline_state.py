@@ -361,6 +361,30 @@ def test_req367_ten_thousand_in_flight_items_are_capped(env):
 
 
 @pytest.mark.req("REQ-368")
+@pytest.mark.req("REQ-572")
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "x",
+        {"priority": 7, "since": "2026-11-05T10:00:00Z"},
+        {"priority": True, "since": "2026-11-05T10:00:00Z"},
+        {"priority": 1, "since": "not a time"},
+        {"priority": 1},
+        None,
+    ],
+)
+def test_req572_malformed_slot_wait_loads_as_none(env, raw):
+    e = pipeline.entry({"pipeline": {"sys": {"slot_wait": raw}}}, "sys")
+    assert e["slot_wait"] is None
+
+
+@pytest.mark.req("REQ-572")
+def test_req572_slot_wait_round_trips(env):
+    sw = {"priority": 1, "since": "2026-11-05T10:00:00Z"}
+    e = pipeline.entry({"pipeline": {"sys": {"slot_wait": dict(sw)}}}, "sys")
+    assert e["slot_wait"] == sw
+
+
 @pytest.mark.parametrize("early", ["true", 1, {}, [], None, "True"])
 def test_req368_early_loads_only_the_boolean_true(env, early):
     e = pipeline.entry({"pipeline": {"sys": {"early": early}}}, "sys")
@@ -1374,6 +1398,16 @@ def test_cheap_only_tick_stops_before_a_long_step_after_a_skip(env):
     pipeline.tick_repo(s, "sys", NOW, started_at=NOW, halt=lambda: None, cheap_only=True)
     assert ran == [] and s["pipeline"]["sys"]["index"] == 1
     assert s["pipeline_requests"] == {}
+
+
+@pytest.mark.req("REQ-572")
+def test_req572_exhausted_run_clears_slot_wait(env):
+    s = running(steps=["human:x"])
+    s["pipeline"]["sys"]["index"] = 1
+    s["pipeline"]["sys"]["slot_wait"] = {"priority": 1, "since": "2026-11-05T10:00:00Z"}
+    pipeline.tick_repo(s, "sys", NOW, started_at=NOW, halt=lambda: None)
+    e = s["pipeline"]["sys"]
+    assert e["state"] == "done" and e["slot_wait"] is None
 
 
 GOOD_PARKED = {

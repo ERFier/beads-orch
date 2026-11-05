@@ -10,7 +10,7 @@ from beads_orch.config import C
 from beads_orch.state import add_run, load_state, runs, save_state
 
 DB = "csaf-toolkit"
-LINE = "new work waits: {} in review or merge, 0 new running, wip_limit 2"
+LINE = "new work waits: {} in review, 0 queued for merge, 0 new running, wip_limit 2"
 RANK_ROLE = '\n[roles.rank]\nlevel = "repo"\nkind = "rank"\ntool = "fake"\nprompt = "ranker.md"\n'
 
 
@@ -88,7 +88,30 @@ def test_req553_running_ranking_ticket_does_not_count(workspace, monkeypatch):
     assert "new" not in runs(load_state())["job-rank"]
     ready = {DB: [r for r in loop.read_ready()[DB] if r["id"] != rank]}
     open_rows = {DB: loop.open_issues(DB)}
-    waiting, running_new = flow.wip_count(open_rows, runs(load_state()), loop.has_label)
-    assert (len(waiting), len(running_new)) == (1, 0)
+    wip = flow.wip_count(open_rows, runs(load_state()), loop.has_label)
+    assert (len(wip.review), len(wip.queued), len(wip.running_new)) == (1, 0, 0)
     _db, issue, _role = loop.next_ticket(ready_by_db=ready)
     assert issue["id"] == impl
+
+
+def test_req576_burst_after_a_merge_starts_while_a_ticket_merges(workspace, monkeypatch, capsys):
+    ws, ids = _setup(workspace, monkeypatch, 2)
+    assert loop.next_ticket()[1] is None  # two reviews fill wip_limit 2
+    assert LINE.format(2) in capsys.readouterr().out
+    ws.bd(DB, "label", "remove", ids[1], "awaiting-review")
+    ws.bd(DB, "label", "add", ids[1], "ready-to-merge")
+    s = load_state()
+    add_run(
+        s,
+        "job-merge",
+        {
+            "kind": "merge",
+            "db": DB,
+            "tid": ids[1],
+            "pid": os.getpid(),
+            "started": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+            "merging": ids[1],
+        },
+    )
+    save_state(s)
+    assert loop.next_ticket()[1] is not None  # the merging ticket is not counted: 1 of 2 used

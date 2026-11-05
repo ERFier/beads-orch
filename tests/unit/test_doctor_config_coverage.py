@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-import beads_orch.kinds  # noqa: F401  (register features before fixtures snapshot them)
+import beads_orch.beads  # noqa: F401  (register features before fixtures snapshot them)
+import beads_orch.kinds  # noqa: F401
 import beads_orch.layers  # noqa: F401
 import beads_orch.reviewreq  # noqa: F401
 from beads_orch import doctor, hooks
@@ -477,3 +478,9 @@ def test_req341_review_requests_without_human_approval(tmp_path, monkeypatch):
     # the leading key lands in the BASE [repos.sys] table, so every repo is false
     extra = "require_approval = false\n" + REQUEST_REPO + "require_approval = false\n"
     assert not names(coverage(load_context(tmp_path, extra=extra)), "review-requests")
+
+
+def test_store_collection_not_configured(tmp_path, monkeypatch):
+    _no_git(monkeypatch)
+    assert "bd-maintenance" in [f.name for f in hooks.features()]
+    assert not names(coverage(load_context(tmp_path, extra=REQUEST_REPO)), "bd-maintenance")

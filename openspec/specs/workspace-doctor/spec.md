@@ -143,7 +143,7 @@ For a configured feature, each problem its `check` returns SHALL give one `warn`
 - **THEN** one `warn` line names that feature and `KeyError`, the lines of the other features still appear, and no line of `config-coverage` shows `fail`
 
 ### Requirement: The built-in opt-in features are registered
-orch SHALL register the features `candidate-ranking` (`[roles.rank]` or `[candidates] role`), `change-pipeline` (`[repos.<db>.pipeline]`), `container-engine` (`[containers]`), `follow-up` (the step in every repo pipeline), `gate-scope` (`integration_test_command` where `integration_branches = true`), `notifications` (`[notify] ntfy_url`, `[notify] channels` or a `notify` hook; warning about a channel name no module registered) and `review-requests` (`[repos.<db>.review_requests]`), each with the version that added it.
+orch SHALL register the features `candidate-ranking` (`[roles.rank]` or `[candidates] role`), `change-pipeline` (`[repos.<db>.pipeline]`), `container-engine` (`[containers]`), `follow-up` (the step in every repo pipeline), `gate-scope` (`integration_test_command` where `integration_branches = true`), `notifications` (`[notify] ntfy_url`, `[notify] channels` or a `notify` hook; warning about a channel name no module registered), `review-requests` (`[repos.<db>.review_requests]`) and `bd-maintenance` (`[repos.<db>.bd_gc]`, no coverage warning), each with the version that added it.
 
 #### Scenario: Release without follow-up
 - **WHEN** `[repos.app.pipeline] steps` lists `release` but not `follow-up`
@@ -180,6 +180,10 @@ orch SHALL register the features `candidate-ranking` (`[roles.rank]` or `[candid
 #### Scenario: Engine not configured
 - **WHEN** `orch.toml` has no `[containers]` table
 - **THEN** no line names `container-engine`
+
+#### Scenario: Store collection not configured
+- **WHEN** no repo has a `bd_gc` table
+- **THEN** no `config-coverage` line names `bd-maintenance`, and `builtin_features()` contains `bd-maintenance` with `default_on` false and `docs` starting with `docs/guide/how/bd-maintenance.md`
 
 ### Requirement: Doctor checks that bd supports issue metadata
 `orch doctor` SHALL report `fail` with the hint `install bd 1.3.1 or later` when `bd create --help` does not list `--metadata` or `bd update --help` does not list `--set-metadata` or `--unset-metadata`, naming the missing flag. Without these flags orch SHALL still run, log once per database that gate commands stay `TEST:` lines, and write `TEST:` lines as before this change.

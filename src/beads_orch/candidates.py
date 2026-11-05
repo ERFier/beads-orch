@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TypeGuard
 
-from . import hooks, journal, specs
+from . import hooks, journal, slots, specs
 from .approval import clean
 from .beads import (
     HOLD_LABELS,
@@ -2515,6 +2515,13 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: dict, tid: str) -> None:
             "epic": epic,
             "integration": True,
         }
+        lim = slots.limit(db)
+        if (
+            lim is not None
+            and slots.count(s, db) >= lim
+            and not slots.ticket_marked(s, db, [epic, *rows])
+        ):
+            s["specs"][key].update({"slot": "waiting", "slot_since": utc_z(datetime.now(UTC))})
     save_state(s)  # before the writes: a retry finds the members through the record
     for bid, row in rows.items():
         if row.get("parent") != epic:

@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pipeline
+from beads_orch import pipeline, slots
 from beads_orch.config import C
 
 RUN = "a" * 12
@@ -16,8 +16,13 @@ WAIT_Y = "waiting for a change slot: 1 of 1 in flight (y)"
 
 @pytest.fixture
 def env(monkeypatch):
-    out = SimpleNamespace(logs=[], plans=[], issues={})
+    out = SimpleNamespace(logs=[], plans=[], issues={}, rows=[])
     monkeypatch.setattr(pipeline, "log", out.logs.append)
+    monkeypatch.setattr(slots, "log", out.logs.append)
+    monkeypatch.setattr(slots, "open_issues", lambda db: out.rows)
+    monkeypatch.setattr(
+        slots, "issue", lambda db, tid: out.issues.get(tid, {"id": tid, "status": "open"})
+    )
 
     def plan_change(s, db, folder, intro="", change_ticket=None):
         out.plans.append(folder)
@@ -121,7 +126,7 @@ def test_req367_slot(env, case, limit, in_flight, specs, closed, change, waits, 
 
 
 def test_slot_wait_message_is_cut_and_names_are_listed(env):
-    long = {**y_entry(), "name": "n" * 150}
+    long = {**y_entry(), "name": "n" * 100, "key": "sys:openspec/changes/" + "n" * 100}
     C.pipelines["sys"]["max_changes"] = 2
     two = [long, {**y_entry(), "name": "y", "key": "sys:openspec/changes/y"}]
     specs = {long["key"]: {}, "sys:openspec/changes/y": {}}
@@ -215,6 +220,21 @@ def test_req368_early_start(early_env, monkeypatch, case, kw, cfg, autonomy, sta
     assert (e["state"], e["early"], e["index"], e["change"]) == ("running", True, 1, None)
     assert f"pipeline sys: {text}" in early_env.logs
     assert ("pipeline-started", f"pipeline sys: {text}") in early_env.notes
+
+
+@pytest.mark.req("REQ-572")
+@pytest.mark.parametrize(
+    ("max_changes", "propose_early", "started"),
+    [(2, False, True), (1, False, False), (1, True, True)],
+)
+def test_req572_early_run_counts_a_bug_batch_as_the_only_unit(
+    early_env, max_changes, propose_early, started
+):
+    C.pipelines["sys"].update(max_changes=max_changes, propose_early=propose_early)
+    e = done_entry(in_flight=0)
+    s = {"specs": {BUG_KEY: {"format": "bugs", "epic": "e-1", "tickets": {"b-1": {}}}}}
+    pipeline._early_start(s, "sys", e, NOW)
+    assert (e["state"], e["early"]) == (("running", True) if started else ("done", False))
 
 
 def test_early_start_reads_no_ticket_when_a_cheap_condition_fails(early_env, monkeypatch):
@@ -493,7 +513,8 @@ def test_req554_early_run_starts_propose_in_the_same_tick(env, monkeypatch):
 
 
 @pytest.mark.req("REQ-554")
-def test_req554_expedited_batch_takes_the_slot(env, monkeypatch):
+@pytest.mark.parametrize("y_merged", [True, False])
+def test_req554_expedited_batch_takes_the_slot(env, monkeypatch, y_merged):
     C.pipelines["sys"]["max_changes"] = 1
     c = _park_ctx(
         monkeypatch,
@@ -509,10 +530,12 @@ def test_req554_expedited_batch_takes_the_slot(env, monkeypatch):
         "at": "t",
     }
     c.entry["parked"] = [parked]
-    c.entry["in_flight"] = []  # y merged
-    out = pipeline._plan(c)
+    if y_merged:
+        c.entry["in_flight"] = []
+    out = pipeline._plan(c)  # without the merge: planned over the limit
     assert out.state == "done" and env.plans == [FOLDER]
     assert c.entry["parked"] == [parked]
+    assert len(c.entry["in_flight"]) == (1 if y_merged else 2)
 
 
 @pytest.mark.req("REQ-554")
@@ -545,7 +568,7 @@ def test_req554_expedited_batch_does_not_yield(env, monkeypatch):
         own=("y", ["y-1"]),
     )
     out = pipeline._plan(c)
-    assert (out.state, out.message) == ("wait", WAIT_Y)
+    assert out.state == "done" and env.plans == [FOLDER]  # over the limit, nothing parked
     assert c.entry["parked"] == [] and not any("parked" in x for x in env.logs)
 
 
@@ -578,6 +601,161 @@ def test_req554_started_by_a_human_does_not_yield(env, monkeypatch):
     out = pipeline._plan(c)  # a human-started run never waits for a slot, so it never yields
     assert out.state == "done" and env.plans == [FOLDER]
     assert c.entry["parked"] == []
+
+
+# ------------------------------------------- change slots by priority (REQ-572, REQ-575)
+
+BUG_KEY = "sys:bug-batch/gate-output"
+X_ENTRY = {**y_entry(), "name": "x", "key": "sys:openspec/changes/x"}
+
+
+def _bug(prio_since, slot="waiting"):
+    rec = {"format": "bugs", "epic": "e-1", "tickets": {"b-1": {}}}
+    if slot:
+        rec.update(slot=slot, slot_since=prio_since)
+    return rec
+
+
+def _pass_state(env, *, z_prio, bug_prio, plan_since, bug_since, y_live=True, marks=()):
+    env.rows = [{"id": "e-1", "priority": bug_prio}]
+    env.issues["z-1"] = {"id": "z-1", "status": "open", "priority": z_prio}
+    C.pipelines["sys"].update(steps=["plan"], max_changes=1)
+    e = pipeline._defaults()
+    e.update(run=RUN, state="running", steps=["plan"], index=0, change="sys:x", seen=[])
+    e.update(in_flight=[y_entry()], change_ticket="c-2")
+    e["proposal"] = {"ticket": "t", "change": "z", "folder": FOLDER, "candidates": ["z-1"]}
+    if plan_since:
+        e["slot_wait"] = {"priority": z_prio, "since": plan_since}
+    specs = {"sys:openspec/changes/y": {"done": not y_live}, BUG_KEY: _bug("2026-10-19T11:30:00Z")}
+    specs[BUG_KEY]["slot_since"] = bug_since
+    return {"pipeline": {"sys": e}, "specs": specs, "expedited": list(marks)}
+
+
+@pytest.mark.req("REQ-572")
+def test_req572_p1_bug_batch_before_p2_change_batch(tick_env):
+    tick_env.real.add("plan")
+    s = _pass_state(
+        tick_env, z_prio=2, bug_prio=1, plan_since=None, bug_since="2026-10-19T12:00:05Z"
+    )
+    tick_once(s)  # y holds the slot: z starts to wait at NOW
+    assert s["pipeline"]["sys"]["slot_wait"] == {"priority": 2, "since": "2026-10-19T12:00:00Z"}
+    assert s["pipeline"]["sys"]["message"] == WAIT_Y
+    s["specs"]["sys:openspec/changes/y"]["done"] = True  # y merges
+    tick_once(s)
+    assert "bug-batch/gate-output: change slot granted (1 of 1)" in tick_env.logs
+    assert "slot" not in s["specs"][BUG_KEY] and tick_env.plans == []
+    assert s["pipeline"]["sys"]["message"] == (
+        "waiting for a change slot: 1 of 1 in flight (bugs-gate-output)"
+    )
+
+
+@pytest.mark.req("REQ-572")
+@pytest.mark.parametrize(
+    ("case", "z_prio", "bug_prio", "bug_since"),
+    [
+        ("same priority, earlier wait first", 1, 1, "2026-10-19T12:00:05Z"),
+        ("change batch before lower bug batch", 1, 3, "2026-10-19T10:00:00Z"),
+    ],
+)
+def test_req572_plan_first(tick_env, case, z_prio, bug_prio, bug_since):
+    tick_env.real.add("plan")
+    s = _pass_state(
+        tick_env,
+        z_prio=z_prio,
+        bug_prio=bug_prio,
+        plan_since="2026-10-19T11:00:00Z",
+        bug_since=bug_since,
+        y_live=False,
+    )
+    tick_once(s)
+    assert tick_env.plans == [FOLDER]
+    assert s["specs"][BUG_KEY]["slot"] == "waiting"
+    assert not any("slot granted" in x for x in tick_env.logs)
+    assert s["pipeline"]["sys"]["slot_wait"] is None
+
+
+@pytest.mark.req("REQ-575")
+def test_req575_expedited_batch_plans_over_the_limit(env):
+    c = ctx(in_flight=[y_entry()], specs=LIVE)
+    c.entry["proposal"]["candidates"] = ["c-1"]
+    c.s["expedited"] = [
+        {"db": "sys", "kind": "ticket", "id": "c-1", "since": "2026-11-01T00:00:00Z"}
+    ]
+    out = pipeline._plan(c)
+    assert out.state == "done" and env.plans == [FOLDER]
+    assert slots.count({"pipeline": {"sys": c.entry}}, "sys") == 2
+    assert slots.limit("sys") == 1
+
+
+@pytest.mark.req("REQ-575")
+def test_req575_change_mark_on_proposed_change_plans_over_the_limit(env):
+    def run(mark_id):
+        c = ctx(in_flight=[y_entry()], specs=LIVE)
+        c.entry["batch"] = "first"
+        c.entry["proposal"]["change"] = "a"
+        c.entry["proposal"]["candidates"] = []
+        c.s["expedited"] = [
+            {"db": "sys", "kind": "change", "id": mark_id, "since": "2026-11-01T00:00:00Z"}
+        ]
+        return c, pipeline._plan(c)
+
+    c, out = run("first")
+    assert out.state == "wait"
+    c, out = run("a")
+    assert out.state == "done"
+    assert slots.count({"pipeline": {"sys": c.entry}}, "sys") == 2
+
+
+@pytest.mark.req("REQ-575")
+def test_req575_expedited_unit_counts_for_later_units(env):
+    specs = {"sys:openspec/changes/x": {"done": False}}
+    out = pipeline._plan(ctx(in_flight=[X_ENTRY], specs=specs))
+    assert (out.state, out.message) == ("wait", "waiting for a change slot: 1 of 1 in flight (x)")
+
+
+@pytest.mark.req("REQ-367")
+def test_req367_bug_batch_takes_the_slot(env):
+    specs = {BUG_KEY: _bug(None, slot=None)}
+    out = pipeline._plan(ctx(in_flight=[], specs=specs))
+    assert (out.state, out.message) == (
+        "wait",
+        "waiting for a change slot: 1 of 1 in flight (bugs-gate-output)",
+    )
+    assert env.plans == []
+
+
+MIXED = "waiting for a change slot: 3 of 3 in flight (y, bugs-gate-output, replan-app-7)"
+
+
+def _mixed_specs(*extra):
+    specs = {
+        **LIVE,
+        BUG_KEY: _bug(None, slot=None),
+        "sys:replan/app-7": {"format": "replan", "epic": "app-8"},
+    }
+    specs.update({f"sys:bug-batch/{n}": _bug(None, slot=None) for n in extra})
+    return specs
+
+
+@pytest.mark.req("REQ-571")
+def test_req571_plan_waits_with_a_change_a_bug_batch_and_a_mini_change(env):
+    C.pipelines["sys"]["max_changes"] = 3
+    out = pipeline._plan(ctx(in_flight=[y_entry()], specs=_mixed_specs()))
+    assert (out.state, out.message) == ("wait", MIXED)
+    assert env.plans == []
+
+
+@pytest.mark.req("REQ-574")
+def test_req574_plan_over_the_limit_waits_until_below_it(env):
+    C.pipelines["sys"]["max_changes"] = 3
+    specs = _mixed_specs("extra")
+    c = ctx(in_flight=[y_entry()], specs=specs)
+    out = pipeline._plan(c)
+    assert out.state == "wait" and "4 of 3 in flight" in out.message
+    specs["sys:bug-batch/extra"]["done"] = True
+    out = pipeline._plan(c)
+    assert (out.state, out.message) == ("wait", MIXED)
+    assert env.plans == []
 
 
 # ---------------------------------------------------------------- REQ-555: resume parked
@@ -661,3 +839,70 @@ def test_req555_abandoned_parked_proposal_is_dropped(env, monkeypatch, issues, r
     assert c.entry["parked"] == [] and c.entry["proposal"] is None
     assert out.state != "done"
     assert f"pipeline sys: parked proposal t-0 dropped: {reason}" in env.logs
+
+
+@pytest.mark.req("REQ-572")
+@pytest.mark.parametrize(
+    "state", [{}, {"specs": {"sys:openspec/changes/x": {"done": False}}}], ids=["empty", "units"]
+)
+def test_req572_grant_runs_once_per_pass(tick_env, monkeypatch, state):
+    calls = []
+    monkeypatch.setattr(slots, "grant", lambda s, db, now: calls.append(db))
+    C.pipelines["sys"].update(steps=list(STEPS), max_changes=1)
+    tick_once(dict(state))
+    assert calls == ["sys"]
+
+
+@pytest.mark.req("REQ-572")
+def test_req572_grant_skips_repos_without_a_change_pipeline(tick_env, monkeypatch):
+    calls = []
+    monkeypatch.setattr(slots, "grant", lambda s, db, now: calls.append(db))
+    C.pipelines.pop("sys", None)
+    tick_once({})
+    assert calls == []
+
+
+@pytest.mark.req("REQ-572")
+def test_req572_grant_failure_does_not_stop_the_step(tick_env, monkeypatch):
+    def boom(s, db, now):
+        raise RuntimeError("grant down")
+
+    monkeypatch.setattr(slots, "grant", boom)
+    C.pipelines["sys"].update(steps=list(STEPS), max_changes=2)
+    s = {"pipeline": {"sys": done_entry()}, "specs": LIVE}
+    assert tick_once(s) is None
+    assert tick_env.ran, "the run's step still ran"
+    assert "pipeline sys: slot grant failed: RuntimeError" in tick_env.logs
+    assert not any("tick failed" in line for line in tick_env.logs)
+
+
+@pytest.mark.req("REQ-572")
+def test_req572_grant_runs_before_the_step(tick_env, monkeypatch):
+    order = []
+    monkeypatch.setattr(slots, "grant", lambda s, db, now: order.append("grant"))
+    inner = pipeline.run_step
+    monkeypatch.setattr(pipeline, "run_step", lambda ctx: (order.append("step"), inner(ctx))[1])
+    C.pipelines["sys"].update(steps=list(STEPS), max_changes=2)
+    tick_once({"pipeline": {"sys": done_entry()}, "specs": LIVE})
+    assert order[0] == "grant" and "step" in order
+
+
+@pytest.mark.req("REQ-572")
+@pytest.mark.parametrize("changes", [True, False], ids=["count-changes", "count-same"])
+def test_req572_grant_saves_state_only_when_the_count_changes(tick_env, monkeypatch, changes):
+    box = {"n": 0}
+
+    def grant(s, db, now):
+        if changes:
+            box["n"] += 1
+
+    monkeypatch.setattr(slots, "count", lambda s, db: box["n"])
+    monkeypatch.setattr(slots, "grant", grant)
+    pipeline._grant_slots({}, "sys", NOW)
+    assert tick_env.saved == ([1] if changes else [])
+
+
+@pytest.mark.req("REQ-572")
+def test_req572_tick_repo_does_not_raise_without_pipelines_config(tick_env, monkeypatch):
+    monkeypatch.delattr(C, "pipelines", raising=False)
+    assert tick_once({}) is None

@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, hooks, loop, pipeline
+from beads_orch import beads, hooks, loop, pipeline, slots
 from beads_orch.config import C
 from tests.unit.test_loop_stalled_ticket import world  # noqa: F401 - the scheduler fixture
 
@@ -22,6 +22,7 @@ LATER = NOW + timedelta(minutes=5)
 def env(monkeypatch):
     out = SimpleNamespace(logs=[], journal=[], created=[], halts=[], cfg={"steps": []})
     monkeypatch.setattr(pipeline, "C", SimpleNamespace(pipelines={"sys": out.cfg}))
+    monkeypatch.setattr(slots, "C", pipeline.C)
     monkeypatch.setattr(pipeline, "log", out.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
