@@ -1117,3 +1117,20 @@ def test_req580_release_only_steps_still_release(env, monkeypatch):
     ctx.entry.update(steps=["release"], index=0)
     pipeline._release(ctx)
     assert calls == ["release_steps"]
+
+
+@pytest.mark.parametrize("ranked", [True, False])
+def test_req578_pipeline_check_warns_with_and_without_a_rank_role(monkeypatch, ranked):
+    monkeypatch.setattr(
+        C, "raw", {"repos": {"sys": {"pipeline": {"propose_early": True}}}}, raising=False
+    )
+    monkeypatch.setattr(C, "pipelines", {"sys": {"steps": ["propose", "release"]}}, raising=False)
+    monkeypatch.setattr(C, "candidates", {"role": "r"}, raising=False)
+    monkeypatch.setattr(C, "roles", {"r": {"kind": "rank" if ranked else "worker"}}, raising=False)
+    found = pipeline._pipeline_check(C)
+    assert "[repos.sys.pipeline] propose_early is removed and ignored (ADR-0118)" in found
+    assert any("release after propose" in m and "(ADR-0118)" in m for m in found)
+    assert any("no rank role" in m for m in found) is (not ranked)
+    monkeypatch.setattr(C, "raw", {}, raising=False)
+    monkeypatch.setattr(C, "pipelines", {"sys": {"steps": ["release", "propose"]}}, raising=False)
+    assert not any("ADR-0118" in m for m in pipeline._pipeline_check(C))

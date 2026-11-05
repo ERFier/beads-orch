@@ -267,7 +267,9 @@ def test_req159_early_run_and_in_flight(workspace, monkeypatch, tmp_path):
     code, out, _ = _run(ws, "pipeline")
     assert code == 0
     lines = out.splitlines()
-    assert lines[0] == (f"Pipeline of {REPO}: run 3f2a9c0d1e4b early, started 2026-10-19 10:00 UTC")
+    assert lines[0] == (
+        f"Pipeline of {REPO}: run 3f2a9c0d1e4b for a free slot, started 2026-10-19 10:00 UTC"
+    )
     assert "plan               waiting   waiting for a change slot" in out
     flight_line = "In flight (1 of 1): x (plan p)"
     assert lines.index(flight_line) == 1 + len(STEPS)
@@ -478,3 +480,26 @@ def test_req555_orch_pipeline_shows_parked_proposals(workspace):
         }
     ]
     assert _file(ws).read_bytes() == before
+
+
+EARLY_WARNING = f"[repos.{REPO}.pipeline] propose_early is removed and ignored (ADR-0118)"
+AFTER_WARNING = (
+    f"[repos.{REPO}.pipeline] steps: release after propose runs only in a change merge's run; "
+    f"move it before propose or to [repos.{REPO}.release] (ADR-0118)"
+)
+AFTER_STEPS = ["close-candidates", "propose", "approve-proposal", "plan", "release"]
+
+
+@pytest.mark.parametrize(
+    ("steps", "extra", "warns"),
+    [(STEPS, "propose_early = true\n", True), (STEPS, "", False)],
+)
+def test_req578_doctor_warns(workspace, steps, extra, warns):
+    _, out, err = _run(_setup(workspace, steps=steps, extra=extra), "doctor")
+    assert (EARLY_WARNING in out + err) is warns
+
+
+@pytest.mark.parametrize(("steps", "warns"), [(AFTER_STEPS, True), (STEPS, False)])
+def test_req579_doctor_warns(workspace, steps, warns):
+    _, out, err = _run(_setup(workspace, steps=steps), "doctor")
+    assert (AFTER_WARNING in out + err) is warns
