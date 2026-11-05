@@ -71,6 +71,29 @@ def test_req569_line_at_stop(env, monkeypatch):
     loop._flush_bd_calls()  # never raises
 
 
+def test_req569_run_end_switches_counting_off(env, monkeypatch):
+    class Sentinel(Exception):
+        pass
+
+    def stop(_dir):
+        raise Sentinel
+
+    monkeypatch.setattr(C, "raw", {}, raising=False)
+    monkeypatch.setattr(loop, "log", lambda *a, **k: None)
+    monkeypatch.setattr(loop.signal, "signal", lambda *a: None)
+    monkeypatch.setattr(loop, "_acquire_lock", lambda path: lambda: None)
+    monkeypatch.setattr("beads_orch.preflight.check", lambda cfg: None)
+    monkeypatch.setattr(loop, "write_agent_wrapper", stop)
+    beads.set_counting(True)
+    beads._count("app", ["show"])
+
+    with pytest.raises(Sentinel):
+        loop.run(once=True)
+
+    assert beads._counting is False
+    assert beads.take_counts() == {}
+
+
 def test_req569_journal_off(env):
     C.general = {"journal": False}
     loop._bd_calls_tick(env.t)
