@@ -1,1 +1,0 @@
-A base conflict on a change whose epic carries `ready-to-merge` no longer gives its resolution ticket that label, so orch no longer merges an empty resolution branch without an agent. When a resolution ticket is merged but leaves the base out while the base has not moved, the change goes to the human instead of getting another resolution ticket.

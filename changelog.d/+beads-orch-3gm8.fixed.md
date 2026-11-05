@@ -1,1 +1,0 @@
-Trimmed candidate summaries no longer cut the database name: orch reads each candidate's database from its own rows, so a ranking keeps the full database of every candidate and the pipeline no longer skips every batch as being in other repositories.
