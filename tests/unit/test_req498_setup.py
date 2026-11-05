@@ -94,6 +94,14 @@ BASELINE = [
         "add repos.*.review_requests; see docs/extending.md",
         "docs/guide/how/review-requests.md",
     ),
+    (
+        "warn",
+        "config-coverage",
+        "flaky-debt (since 0.51.0) is not set up: a test that keeps passing only on its gate "
+        "rerun files one ticket to fix it",
+        "add repos.*.flaky_debt_threshold; see docs/reference/configuration.md",
+        "docs/guide/how/flaky-debt.md",
+    ),
 ]
 
 
