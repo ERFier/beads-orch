@@ -239,3 +239,52 @@ def test_merge_pass_merges_expedited_automatic_row_first(monkeypatch):
         "expedited": [{"db": "a", "kind": "ticket", "id": "t-2", "since": "x"}],
     }
     assert _merge_pass(monkeypatch, rows, s) == [("t-2", False), ("t-1", False)]
+
+
+def _two_target_world(monkeypatch, world):
+    """a-m is a change member merging into change/x; a-1 merges into the base `main`."""
+    from beads_orch import gitops
+
+    st, saved, logs = world
+    path = C.data / "machine.toml"
+    path.write_text(
+        '[schedule]\ndefault_profile = "p"\n[profiles.p]\nmax_parallel = 2\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(path))
+    rows = [
+        {"id": "a-m", "status": "open", "labels": ["ready-to-merge"], "issue_type": "task"},
+        {"id": "a-1", "status": "open", "labels": ["ready-to-merge"], "issue_type": "task"},
+    ]
+    monkeypatch.setattr(loop, "open_issues", lambda db: [dict(r) for r in rows])
+    monkeypatch.setattr(
+        loop, "ticket_base", lambda db, x, s: "change/x" if x["id"] == "a-m" else "main"
+    )
+    monkeypatch.setattr(loop, "merge_keys", gitops.merge_keys)
+    monkeypatch.setattr(gitops, "base_of", lambda db: "main")
+    monkeypatch.setattr(
+        gitops,
+        "change_epic",
+        lambda db, tid, s: (
+            ("a:specs/x", {"integration_branch": "change/x"}) if tid == "a-m" else None
+        ),
+    )
+    return st
+
+
+def test_base_merge_is_offered_while_a_member_merge_holds_its_integration_key(monkeypatch, world):
+    """beads-orch-0gvgo: the member merge runs; the base merge starts in the same pass."""
+    import threading
+
+    _two_target_world(monkeypatch, world)
+    base_ran = threading.Event()
+    seen: dict[str, bool] = {}
+
+    def fake_job(db, target, rows, job):
+        if target == "change/x":
+            seen["base_ran_while_member_held"] = base_ran.wait(timeout=20)
+        else:
+            base_ran.set()
+
+    monkeypatch.setattr(loop, "_run_merge_job", fake_job)
+    loop.run(once=True)
+    assert seen == {"base_ran_while_member_held": True}
