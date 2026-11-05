@@ -23,7 +23,7 @@ from ..core.units import (
 )
 from ..util import log
 
-#: Fields `tstate` creates; they are written whenever the entry is new.
+#: Fields a new entry is created with; they are written whenever the entry is new.
 _BASE_FIELDS = (
     "attempts",
     "review_rounds",
@@ -150,6 +150,12 @@ class StateTickets:
             sec = self._s[section] = {}
         return sec
 
+    def private_copy(self) -> dict:
+        """A shallow copy of the state document whose ticket section is empty."""
+        doc = dict(self._s)
+        doc["tickets"] = {}
+        return doc
+
     # -- tickets
 
     def _record(self, cls: type, ref: UnitRef, raw: object, **more: Any) -> Any:
@@ -202,7 +208,7 @@ class StateTickets:
         entry["schema"] = record.schema
         section = self._write("tickets")
         if isinstance(old, dict):
-            # Keep the entry's identity: a legacy `tstate` holder keeps seeing every write.
+            # Keep the entry's identity: a holder of the entry keeps seeing every write.
             old.clear()
             old.update(entry)
         else:

@@ -6,7 +6,8 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import gitops, loop
-from beads_orch.state import approval_of, tstate
+from beads_orch.state import approval_of
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.fakes.review_host import ReviewHost
 from tests.integration.test_req_approval_head import (  # noqa: F401
     DB,
@@ -109,7 +110,8 @@ def send_back(rr, tid, host):
     from beads_orch.state import save_state
 
     tip = _commit_on_branch(rr.repo, "feature/t", rr.tmp / "seed", "README", "again\n")
-    tstate(rr.s, DB, tid)["approval"] = entry(tip)
+    repo = ticket_repo(rr.s)
+    repo.put(repo.ticket(DB, tid).evolve(approval=entry(tip)))
     save_state(rr.s)
     host.set_head(1, tip)
     return tip

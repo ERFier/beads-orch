@@ -16,7 +16,7 @@ import pytest
 from beads_orch import gitops
 from beads_orch import notify as notify_module
 from beads_orch.config import C
-from beads_orch.state import tstate
+from beads_orch.store.tickets import tickets as ticket_repo
 
 REPO = "csaf-toolkit"
 FAKE = "score 0/40; rules: none"
@@ -98,9 +98,8 @@ def _send(ws, title, text):
     """Build and send the notification for a prepared state; return the recorded request."""
     tid = _ticket(ws, title)
     s = {"tickets": {}, "index": {}}
-    st = tstate(s, REPO, tid)
-    st["approval"] = _entry()
-    st["approval_summary"] = _summary(text)
+    repo = ticket_repo(s)
+    repo.put(repo.ticket(REPO, tid).evolve(approval=_entry(), approval_summary=_summary(text)))
     with _Ntfy() as srv:
         C.notify = {"ntfy_url": srv.url}
         gitops.notify_ready(REPO, {"id": tid, "title": title}, s)

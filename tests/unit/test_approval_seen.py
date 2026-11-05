@@ -6,7 +6,7 @@ import pytest
 
 from beads_orch import approval, config
 from beads_orch.config import Config
-from beads_orch.state import tstate
+from beads_orch.store.tickets import tickets as ticket_repo
 
 TOML = """
 [workspace]
@@ -102,7 +102,8 @@ def test_note_seen_union_keeps_stored(policy_cfg):
 @pytest.mark.parametrize("bad", ["security-sensitive", ["a", 1]])
 def test_note_seen_replaces_invalid_value(policy_cfg, bad):
     s = _state()
-    tstate(s, "r", "t1")["policy_labels_seen"] = bad
+    repo = ticket_repo(s)
+    repo.put(repo.ticket("r", "t1").evolve(extra={"policy_labels_seen": bad}))
     assert approval.note_seen(s, "r", "t1", ["security-sensitive"]) is True
     assert _stored(s)["policy_labels_seen"] == ["security-sensitive"]
 
@@ -116,14 +117,13 @@ def test_note_seen_runs_no_subprocess(policy_cfg, monkeypatch):
     assert approval.note_seen(_state(), "r", "t1", ["security-sensitive"]) is True
 
 
-def test_note_seen_keeps_a_held_tstate_entry(policy_cfg):
-    from beads_orch.store.tickets import tickets
-
+def test_note_seen_keeps_a_held_entry(policy_cfg):
     s = _state()
-    st = tstate(s, "r", "t1")
+    ticket_repo(s).ticket("r", "t1")
+    st = _stored(s)
     assert approval.note_seen(s, "r", "t1", ["security-sensitive"]) is True
     st["attempts"] += 1
     st["history"].append("run")
     assert st is s["tickets"][config.key("r", "t1")]
-    rec = tickets(s).get("r", "t1")
+    rec = ticket_repo(s).get("r", "t1")
     assert rec is not None and rec.attempts == 1 and list(rec.history) == ["run"]
