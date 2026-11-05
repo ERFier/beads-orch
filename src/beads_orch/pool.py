@@ -86,6 +86,11 @@ class Pool:
         with self._condition:
             return self._owned.copy()
 
+    @property
+    def subtree_owned(self) -> set[str]:
+        """The owned keys whose descendants must wait: those of running non-merge jobs."""
+        return {k for j in self.running() if j.kind != "merge" for k in j.keys}
+
     @contextmanager
     def claim(
         self,
