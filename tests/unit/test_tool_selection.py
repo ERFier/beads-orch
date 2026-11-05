@@ -12,6 +12,7 @@ import pytest
 from beads_orch import kinds
 from beads_orch.config import C
 from beads_orch.kinds import choose_tool, paused_providers, pick_tool
+from beads_orch.store.tickets import tickets
 
 TOOLS = {
     "a": {"cmd": ["x"], "provider": "pa"},
@@ -98,14 +99,13 @@ def test_pick_tool_without_tickets_section_and_with_a_session():
 
 
 def test_note_run_stores_the_tool_even_without_a_session_id():
-    st = {"history": []}
-    kinds.note_run(st, {"tool": "a"})
-    assert st["session"] == {"tool": "a", "id": None}
-    kinds.note_run(st, {"tool": "b", "session": "sid"})
-    assert st["session"] == {"tool": "b", "id": "sid"}
-    st2 = {"history": []}
-    kinds.note_run(st2, {})
-    assert "session" not in st2
+    rec = tickets({}).ticket("db", "t1")
+    rec = kinds.note_run(rec, {"tool": "a"})
+    assert rec.session == {"tool": "a", "id": None}
+    rec = kinds.note_run(rec, {"tool": "b", "session": "sid"})
+    assert rec.session == {"tool": "b", "id": "sid"}
+    rec2 = tickets({}).ticket("db", "t2")
+    assert kinds.note_run(rec2, {}).session is None
 
 
 @pytest.mark.parametrize("name", ["work", "review", "answer", "meta"])
@@ -416,7 +416,6 @@ def test_req529_estimation_failure_selects_and_claims_nothing(_windows, monkeypa
 
     monkeypatch.setattr(C, "snap", "/snap", raising=False)
     monkeypatch.setattr(kinds, "work_prompt_parts", broken)
-    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {})
     monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
     monkeypatch.setattr(kinds, "_select_tool", _boom)
     monkeypatch.setattr(kinds, "claimed", _boom)
@@ -436,12 +435,13 @@ def test_req529_replan_core_includes_the_kept_ref(_windows, monkeypatch):
 
     monkeypatch.setattr(C, "snap", "/snap", raising=False)
     monkeypatch.setattr(kinds, "meta_prompt_parts", parts)
-    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {"branch": "b"})
     monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
     monkeypatch.setattr(kinds, "keep_replanned", lambda *a, **k: "refs/orch/replanned/t1/1")
     monkeypatch.setattr(kinds.specs, "spec_ref", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "claimed", _boom)
-    kinds._process_meta("db", {"id": "t1"}, "planner", {"tools": ["claude-sonnet"]}, {}, "replan")
+    s: dict = {}
+    tickets(s).put(tickets(s).ticket("db", "t1").evolve(branch="b"))
+    kinds._process_meta("db", {"id": "t1"}, "planner", {"tools": ["claude-sonnet"]}, s, "replan")
     assert seen["kept"] == "refs/orch/replanned/t1/1"
     assert _windows[0][0] == "nh"  # refused before any claim
 
@@ -459,14 +459,12 @@ def test_req529_review_core_includes_the_merge_resolution(_windows, monkeypatch)
     monkeypatch.setattr(kinds, "merge_resolution_section", lambda *a, **k: "## Merge resolution\n")
     monkeypatch.setattr(kinds.shared, "adopt", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "issue", lambda db, tid: impl)
-    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {})
     monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
     monkeypatch.setattr(kinds, "worktree", lambda *a, **k: ("/wt", "br"))
     monkeypatch.setattr(kinds, "ensure_base", lambda *a, **k: ("ok", []))
     monkeypatch.setattr(kinds, "_reset_checkout", lambda p: None)
-    monkeypatch.setattr(kinds, "key", lambda db, rid: rid)
     monkeypatch.setattr(kinds, "claimed", _boom)
-    s = {"reviews": {"r1": "t1"}}
+    s = {"reviews": {"db:r1": "t1"}}
     kinds.process_review("db", {"id": "r1"}, "rev", {"tools": ["claude-sonnet"]}, s)
     assert seen["resolution"] == "## Merge resolution\n"
     assert _windows[0][0] == "nh"
@@ -475,7 +473,6 @@ def test_req529_review_core_includes_the_merge_resolution(_windows, monkeypatch)
 def _all_paused_work(monkeypatch, parts):
     monkeypatch.setattr(C, "snap", "/snap", raising=False)
     monkeypatch.setattr(kinds, "work_prompt_parts", parts)
-    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {})
     monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
     monkeypatch.setattr(kinds, "claimed", _boom)
     monkeypatch.setattr(kinds, "ticket_worktree", _boom)
