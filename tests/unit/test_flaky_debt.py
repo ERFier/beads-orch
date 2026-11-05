@@ -192,6 +192,11 @@ class FakeBd:
         self.n += 1
         return f"app-{self.n}"
 
+    def find(self, db, key, closed_ok):
+        if self.fail:
+            raise RuntimeError("bd down")
+        return self.open.get(key)
+
     def ensure(self, db, key, ttl, desc, lbls, prio, parent, itype, create=None, closed_ok=True):
         if self.fail:
             raise RuntimeError("bd down")
@@ -212,6 +217,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(flakydebt.C, "_mtime_ns", 0, raising=False)
     monkeypatch.setattr(flakydebt, "all_dbs", lambda: ["app"])
     monkeypatch.setattr(flakydebt, "ensure_ticket", e.bd.ensure)
+    monkeypatch.setattr(flakydebt, "find_keyed", e.bd.find)
     monkeypatch.setattr(flakydebt, "bd_create", e.bd.make)
     monkeypatch.setattr(flakydebt, "notify_event", lambda *a, **k: e.notes.append((a, k)))
     monkeypatch.setattr(flakydebt.journal, "enabled", lambda: True)

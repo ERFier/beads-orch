@@ -6,10 +6,9 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
-from typing import Any
 
 from . import journal, util
-from .beads import bd_create, ensure_ticket, key_part
+from .beads import bd_create, ensure_ticket, find_keyed, key_part
 from .config import C, all_dbs, key
 from .hooks import Feature, register_feature
 from .notify import event as notify_event
@@ -176,27 +175,22 @@ def _check_one(s: dict, db: str, lines: list[dict], now: datetime) -> bool:
         if new >= MAX_PER_CHECK:
             return False
         head = title(grp)
-        made: list[str] = []
-
-        def make(*args: Any, _made: list[str] = made, **kwargs: Any) -> str:
-            tid = bd_create(*args, **kwargs)
-            _made.append(tid)
-            return tid
-
+        okey = f"flaky-debt:{db}:{key_part(grp)}"
+        existed = find_keyed(db, okey, False) is not None
         tid = ensure_ticket(
             db,
-            f"flaky-debt:{db}:{key_part(grp)}",
+            okey,
             head,
             ticket_text(db, grp, rows, threshold, days),
             ["flaky-debt", f"role:{role}"],
             1,
             None,
             "bug",
-            create=make,
+            create=bd_create,
             closed_ok=False,
         )
         entries[grp] = {"ticket": tid, "filed": util.utc_z(now)}
-        if not made:
+        if existed:
             continue
         new += 1
         util.log(f"{db}: filed {tid} (flaky test {grp[:120]}: {len(rows)} flakes in {days} days)")
