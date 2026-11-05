@@ -1071,3 +1071,49 @@ def test_req577_dead_expedited_parked_proposal_does_not_open_the_gate(env, monke
     assert proposals == [] and c.entry["proposal"] is None
     assert "pipeline sys: parked proposal t-8 dropped: all candidates closed" in env.logs
     assert [x["batch"] for x in c.entry["parked"]] == ["live"]
+
+
+def _release_ctx(*, change, early):
+    e = pipeline._defaults()
+    e.update(run=RUN, change=change, early=early, index=3)
+    e["steps"] = ["close-candidates", "propose", "plan", "release"]
+    return pipeline.StepContext("sys", "release", "", 3, e, {}, {}, {}, None)  # type: ignore[arg-type]
+
+
+def _no_git(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pipeline, "git", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr(
+        pipeline, "_release_steps", lambda c: calls.append("release_steps") or pipeline._fail("x")
+    )
+    return calls
+
+
+@pytest.mark.req("REQ-580")
+@pytest.mark.parametrize(
+    "early,name",
+    [(True, "run_for_a_free_slot"), (False, "pipeline_start_run_skips_release")],
+)
+def test_req580_run_without_a_change_merge_skips_release(env, monkeypatch, early, name):
+    calls = _no_git(monkeypatch)
+    out = pipeline._release(_release_ctx(change=None, early=early))
+    assert (out.state, out.message) == ("done", "skipped: no change merge in this run")
+    assert f"pipeline sys: run {RUN} skips release: no change merge in this run" in env.logs
+    assert calls == []
+
+
+@pytest.mark.req("REQ-580")
+def test_req580_change_merge_run(env, monkeypatch):
+    calls = _no_git(monkeypatch)
+    out = pipeline._release(_release_ctx(change="sys:x", early=False))
+    assert calls == ["release_steps"] and out.state == "fail"
+    assert not any("skips release" in x for x in env.logs)
+
+
+@pytest.mark.req("REQ-580")
+def test_req580_release_only_steps_still_release(env, monkeypatch):
+    calls = _no_git(monkeypatch)
+    ctx = _release_ctx(change=None, early=False)
+    ctx.entry.update(steps=["release"], index=0)
+    pipeline._release(ctx)
+    assert calls == ["release_steps"]
