@@ -14,8 +14,9 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
@@ -73,6 +74,7 @@ from .config import (
     repo_path,
     role_tools,
 )
+from .core.units import PendingReview
 from .flow import one_line
 from .gitops import (
     change_epic,
@@ -107,9 +109,9 @@ from .state import (
     remove_run,
     runs,
     save_state,
-    tstate,
     valid_approval,
 )
+from .store.tickets import tickets as ticket_repo
 from .strategies import provider_of
 from .util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
 
@@ -864,14 +866,14 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
     """Run the review summary once for each unit that waits for approval (ADR-0024 Decision 4)."""
     if held:
         return
-    for k in sorted(s.get("tickets") or {}):
+    repo = ticket_repo(s)
+    for rec in list(repo.tickets()):
         if stop():
             return
-        entry = s["tickets"][k]
-        sm = entry.get("approval_summary") if isinstance(entry, dict) else None
+        sm = rec.approval_summary
         if not isinstance(sm, dict) or not approval.summary_retry_due(sm):
             continue
-        db, _, tid = k.partition(":")
+        db, tid = rec.ref.db, rec.ref.key
         try:
             waiting = (
                 db in C.repos
@@ -900,11 +902,18 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
                     halt()
                 return
         else:
-            sm.update(
-                status="skipped",
-                reason="no longer waiting",
-                at=utc_z(),
-            )
+            cur = repo.get(db, tid)
+            if cur is not None:
+                repo.put(
+                    cur.evolve(
+                        approval_summary={
+                            **dict(cur.approval_summary or {}),
+                            "status": "skipped",
+                            "reason": "no longer waiting",
+                            "at": utc_z(),
+                        }
+                    )
+                )
             log(f"{tid}: summary skipped: no longer waiting")
         save_state(s)
 
@@ -916,15 +925,20 @@ def _sync_one_review_request(db, x, s) -> bool:
     """
     k = key(db, x["id"])
     work = dict(s)
-    work["tickets"] = {k: copy.deepcopy((s.get("tickets") or {}).get(k) or {})}
+    work["tickets"] = {}
+    own = ticket_repo(s).get(db, x["id"])
+    if own is not None:  # the private copy starts at version 1 of its own section
+        ticket_repo(work).put(replace(own, version=1))
     # the unit's recorded approval is visible, so read_approval records no second one
     ap = (s.get("approvals") or {}).get(k)
     work["approvals"] = {k: ap} if ap is not None else {}
     if not reviewreq.sync_unit(db, x, work):
         return False
-    rec = work["tickets"][k].get("review_request")
+    done = ticket_repo(work).get(db, x["id"])
+    rec = done.review_request if done is not None else None
     fresh = load_state()
-    fresh["tickets"].setdefault(k, {})["review_request"] = copy.deepcopy(rec)
+    fresh_repo = ticket_repo(fresh)
+    fresh_repo.put(fresh_repo.ticket(db, x["id"]).evolve(review_request=rec))
     if k in work["approvals"] and approval_of(fresh, db, x["id"]) is None:
         fresh.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
         s.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
@@ -933,11 +947,16 @@ def _sync_one_review_request(db, x, s) -> bool:
             base.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
     save_state(fresh)
     # s adopts what is saved for the unit and its base follows, so s's later save changes nothing
-    merged = fresh["tickets"][k]
-    s["tickets"][k] = copy.deepcopy(merged)
-    base = getattr(s, "_base", None)
-    if isinstance(base, dict):
-        base.setdefault("tickets", {})[k] = copy.deepcopy(merged)
+    merged = fresh_repo.get(db, x["id"])
+    if merged is not None:
+        adopt_in = [s]
+        base = getattr(s, "_base", None)
+        if isinstance(base, dict):
+            adopt_in.append(base)
+        for target in adopt_in:
+            repo = ticket_repo(target)
+            held = repo.get(db, x["id"])
+            repo.put(replace(merged, version=held.version + 1 if held else 1))
     return True
 
 
@@ -1357,9 +1376,13 @@ def _exec_restart(s, restart, release, stopping=lambda: False):
 
 def _progress_mark(db: str, tid: str, i: dict, s: dict) -> str:
     """What a handler can change on a ticket: status, labels and orch's entry (attempts, ...)."""
-    entry = (s.get("tickets") or {}).get(f"{db}:{tid}")
+    rec = ticket_repo(s).get(db, tid)
+    entry = rec.to_unit().data if rec is not None else None
     return json.dumps(
-        [i.get("status"), sorted(labels(i)), entry], sort_keys=True, default=str, ensure_ascii=True
+        [i.get("status"), sorted(labels(i)), entry],
+        sort_keys=True,
+        default=lambda o: dict(o) if isinstance(o, Mapping) else str(o),
+        ensure_ascii=True,
     )
 
 
@@ -1389,7 +1412,7 @@ def _created_after(row: dict, started: str | None) -> bool:
     return made.timestamp() >= begun - 1
 
 
-def _orphan_reviews(db: str, tid: str, pending: dict, s: dict) -> list[str]:
+def _orphan_reviews(db: str, tid: str, pending: PendingReview | dict, s: dict) -> list[str]:
     """Open reviews the killed run of `tid` created before its review request was saved.
 
     The run died after `bd create` of the review (or after the hold label) and before the state
@@ -1401,24 +1424,32 @@ def _orphan_reviews(db: str, tid: str, pending: dict, s: dict) -> list[str]:
     `bd show` raises: that is not proof of no orphan, and the caller keeps the run marker so the
     next start retries.
     """
+    if isinstance(pending, dict):
+        pending = PendingReview(
+            str(pending.get("title")),
+            str(pending.get("role")),
+            str(pending.get("desc")),
+            str(pending.get("started")),
+        )
     found = []
-    reviews = s.get("reviews", {})
+    repo = ticket_repo(s)
     for row in open_issues(db):
         rid = row.get("id")
-        if not isinstance(rid, str) or row.get("title") != pending.get("title"):
+        if not isinstance(rid, str) or row.get("title") != pending.title:
             continue
-        if reviews.get(key(db, rid), tid) != tid:
+        mapped = repo.review(db, rid)
+        if mapped is not None and mapped.review_of != tid:
             continue
         full = issue(db, rid)  # list rows can omit fields (ADR-0082)
         lbls = labels(full)
         if (
             full.get("status", "open") != "closed"
-            and full.get("title") == pending.get("title")
+            and full.get("title") == pending.title
             and "review" in lbls
-            and role_of(full) == pending.get("role")
+            and role_of(full) == pending.role
             and not HOLD_LABELS & set(lbls)
-            and str(full.get("description") or "").startswith(str(pending.get("desc")))
-            and _created_after(full, pending.get("started"))
+            and str(full.get("description") or "").startswith(pending.desc)
+            and _created_after(full, pending.started)
         ):
             found.append(rid)
     return found
@@ -1430,24 +1461,23 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     The pending record stays until the hold label is written: a crash or a failed label write
     before that leaves it for the next start, and repeating the adoption is harmless.
     """
-    pkey = key(db, tid)
-    pending = s.get("pending_reviews", {}).get(pkey)
-    if not isinstance(pending, dict):
+    repo = ticket_repo(s)
+    pending = repo.pending_review(db, tid)
+    if pending is None:
         return False
     found = _orphan_reviews(db, tid, pending, s)
     if len(found) > 1:
         log(f"{tid}: several candidate reviews ({', '.join(found)}); none adopted")
         return None
     if not found:
-        s["pending_reviews"].pop(pkey, None)
+        repo.clear_pending_review(db, tid)
         save_state(s)
         return False
     rid = found[0]
-    s.setdefault("reviews", {})[key(db, rid)] = tid
-    tstate(s, db, rid)
+    repo.link_review(db, rid, tid)
     save_state(s)
     label_add(db, tid, "awaiting-review")
-    s["pending_reviews"].pop(pkey, None)
+    repo.clear_pending_review(db, tid)
     save_state(s)
     log(f"recovered interrupted run: {tid}, adopted review {rid}")
     return True

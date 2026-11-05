@@ -37,6 +37,7 @@ from .beads import (
 from .config import C, Config, all_dbs, integration_branches, root_of
 from .flow import one_line, valid_mark
 from .state import save_state
+from .store.tickets import tickets as ticket_repo
 from .util import change_name_of, log, parse_time, replan_of, utc_z
 
 LABEL = "openspec-candidate"
@@ -2576,11 +2577,16 @@ def _live_bug_member(s: dict, db: str, bid: str, rec: object) -> dict | None:
             and row.get("status") == "open"
             and isinstance(own.get("epic"), str)
             and row.get("parent") in (own["epic"], None, "")
-            and not (s.get("tickets", {}).get(f"{db}:{bid}") or {}).get("branch")
+            and not _branch_of(s, db, bid)
             and not any(x in HOLD_LABELS for x in _labels_of(row))
         ):
             return None
     return row if any(x.startswith("role:") for x in _labels_of(row)) else None
+
+
+def _branch_of(s: dict, db: str, bid: str) -> str | None:
+    held = ticket_repo(s).get(db, bid)
+    return held.branch if held is not None else None
 
 
 def _live_bug(s: dict, db: str, bid: str) -> dict:
@@ -2590,7 +2596,6 @@ def _live_bug(s: dict, db: str, bid: str) -> dict:
     except subprocess.CalledProcessError:
         raise _Skip(f"{_lg(bid)} is no longer an open, unstarted ticket outside any plan") from None
     parent = row.get("parent") if isinstance(row, dict) else None
-    started = s.get("tickets", {}).get(f"{db}:{bid}")
     if (
         not isinstance(row, dict)
         or row.get("id", bid) != bid
@@ -2598,7 +2603,7 @@ def _live_bug(s: dict, db: str, bid: str) -> dict:
         or any(x in HOLD_LABELS for x in _labels_of(row))
         or (isinstance(parent, str) and bool(parent))
         or bid in planned_ids(s).get(db, set())
-        or (isinstance(started, dict) and started.get("branch"))
+        or _branch_of(s, db, bid)
     ):
         raise _Skip(f"{_lg(bid)} is no longer an open, unstarted ticket outside any plan")
     return row
