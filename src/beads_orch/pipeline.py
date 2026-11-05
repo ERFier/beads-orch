@@ -3201,7 +3201,7 @@ def _propose(ctx: StepContext) -> Outcome:
     """`propose`: the proposal ticket for the next batch, waited on until merged (Decision 8)."""
     e = ctx.entry
     if e["proposal"] is None:
-        if e["change"] or e["early"]:
+        if e.get("change") or e.get("early"):
             skipped = _propose_gate(ctx)
             if skipped is not None:
                 return skipped
