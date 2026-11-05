@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
@@ -79,6 +79,7 @@ from .gatebackends import (
 from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
+from .slots import change_merge_priority
 from .state import (
     OID_RE,
     IdNumber,
@@ -4222,21 +4223,6 @@ def change_expedited(marks: object, db: str, name: str | None, epic: str | None)
         if m["kind"] == "ticket" and epic is not None and m["id"] == epic:
             return True
     return False
-
-
-def change_merge_priority(
-    epic_prio: object, ticket_prios: Iterable[object], expedited: bool
-) -> int:
-    """Priority of a ticket that holds up a change merge (beads-orch-hfyu).
-
-    The epic's priority, or the highest one (lowest number) among the change's tickets when that
-    is higher; 0 while the change is expedited. Values that are not ints 0-4 are ignored; 2 when
-    none is usable.
-    """
-    known = [p for p in [epic_prio, *ticket_prios] if _usable_priority(p)]
-    if expedited:
-        return 0
-    return min(known) if known else 2
 
 
 def merge_priority(db: str, rec: dict, name: str | None, s: dict | None) -> int:
