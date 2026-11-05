@@ -1,0 +1,99 @@
+# Target architecture
+
+This page describes where orch's code is going and the rules for getting there. The decision is [ADR-0119](adr/0119-target-architecture.md). [Architecture](architecture.md) describes the code as it is today. Each architecture candidate (label `area:architecture`) moves one part from there to here and refers to this page.
+
+## Why
+
+orch grew one feature at a time. As a result, the same concern lives in several places:
+
+- **Merges.** There are seven merge paths: ticket into base, ticket into change branch, change merge, mini change, bug batch, resolution, and the release merges. Each one repeats parts of the sync, gate, approve, merge and close sequence. Release triggers, notifications and journal lines are called inline from some of these paths and not from others (bug `beads-orch-lrgb`).
+- **Work limits.** Limits are checked in `loop`, `flow`, `pipeline` and `pool`. Bug batches, mini changes and single bugs took no change slot (candidate `beads-orch-rbf5`).
+- **State.** The state lives in untyped dict sections of `state.json`, read and written by key from many modules.
+- **Status views.** `orch status`, `pending`, `queue`, `graph` and `flow show` each classify Beads rows themselves, so they can disagree (bug `beads-orch-5bu2`).
+
+## Vocabulary
+
+| Term | Meaning |
+|---|---|
+| **Unit** | One piece of work with its own life: `UnitKind` in `core/units.py`: ticket, review, question, work package, change, mini change, bug batch, archive, resolution, pipeline run, release run, ranking, proposal. A question is a unit like any other: it has a record and a state (asked, answered, applied) and is never lost in a log or a file. |
+| **Unit reference** | `UnitRef(kind, db, key)`, written `<kind>:<db>:<key>`. The key is the Beads id for ticket-backed units, otherwise the change folder or run id. |
+| **Unit record** | `UnitRecord`: the unit's persisted state-machine state, a version that grows by one with every write (optimistic concurrency) and kind-specific data. |
+| **State machine** | The states and transitions of a unit kind. `flowdef` describes them today. The flow engine runs them (F1–F3). |
+| **Domain event** | `Event` in `core/events.py`. It records that something happened to a unit: `UnitCreated`, `UnitTransitioned`, `UnitMerged`, `UnitClosed`, `ChangePlanned`, `ChangeArchived`. Its idempotency key is `<name>@<unit>#<version>`. |
+| **Outbox** | The persisted list of events not yet delivered. Each subscriber gets each event at most once, also across a restart (A1). |
+| **Subscriber** | Reacts to events: release trigger, notifications, journal, plugin hooks. It never decides whether the event happened, and a failing subscriber never stops the loop. |
+| **Port** | A `typing.Protocol` for something outside orch's logic: `Tracker`, `Vcs`, `AgentRunner`, `GateRunner`, `Notifier`, `ReviewHost`, `SpecFormat` (`ports/`). |
+| **Adapter** | Implements a port: Beads, git, agent tools, gate backends, channels, code hosts (`adapters/`). The test fakes implement the same ports, and contract tests run against both. |
+| **Service** | A use case that drives units through ports: `MergeService` with a `MergeSpec` per merge kind, the admission manager, the read model and the flow engine (`services/`). |
+| **Repository** | Reads and writes the unit records and the outbox over today's storage (`store/`). |
+| **Read model** | One projection per pass of unit state, waiting reason, approval need and change membership. Every status view renders from it (E1, E2). |
+| **Admission** | The one place that decides whether a unit may start: change slots, WIP, gate cores, provider pauses, schedule holds, expedite, drain (D1). |
+| **Agent channel** | The only orch tooling an agent gets: `orch-agent ask`, `backlog`, `ids` and `result`. Some roles have only `ask` and `backlog`. A question an agent asks goes to the answerer it names; a question for the human is triaged to an answer role first, so only some reach the operator. The answer comes back as data. Agents talk to orch and to each other only through this channel and the result file. |
+
+## Layers
+
+Each module belongs to one layer. A module in one of the packages below belongs to that package's layer. Every other module of `src/beads_orch` is **legacy**. `tests/unit/test_import_boundaries.py` enforces the table and runs in every gate. It checks every import, including imports inside functions and under `TYPE_CHECKING`. The test compares its rules with this table, so change both together.
+
+<!-- layer-map -->
+| Layer | Package | May import |
+|---|---|---|
+| `core` | `beads_orch.core` | `core` |
+| `ports` | `beads_orch.ports` | `core`, `ports` |
+| `services` | `beads_orch.services` | `core`, `ports`, `services` |
+| `store` | `beads_orch.store` | `core`, `ports`, `store`, `legacy` |
+| `adapters` | `beads_orch.adapters` | `core`, `ports`, `adapters`, `legacy` |
+| `app` | `beads_orch.app` | `core`, `ports`, `services`, `store`, `adapters`, `app`, `legacy` |
+| `legacy` | every other module | `core`, `ports`, `services`, `store`, `adapters`, `app`, `legacy` |
+
+The rules in words:
+
+- `core`, `ports` and `services` import only the standard library and the layers listed for them. They start no process and touch no file, `bd` or git themselves.
+- Services reach the outside world only through ports passed to them. A service never imports an adapter, a store or a legacy module.
+- `store` and `adapters` may wrap legacy modules (for example `state.py`, `beads.py`, `gitops.py`). This is how the new code reuses today's code during the migration.
+- `app` is the composition root. It builds services with their adapters and stores. Only legacy modules (`loop`, `cli`) import it.
+- Legacy modules may import anything, so today's code keeps working while it is moved. When a module moves into a layer, the check starts enforcing that layer's rules for it.
+
+New code goes into the new packages. Existing modules stay where they are until a candidate moves them: tests monkeypatch module attributes, so a module that moves without its callers breaks them.
+
+## The agent channel
+
+Questions and answers are one of orch's oldest features. They exist so that a question never ends up in scrolling output or a semi-structured Markdown file: each one is a tracked unit with a state. The same mechanism is how agents communicate. An agent asks and names an answerer, orch routes the question (triage, repeats, replan routing) to an answer role or to the operator, and the answer is applied to the asking unit. Together with `backlog` (out-of-scope findings), it is the restricted interface every agent role can use.
+
+In the target architecture:
+
+- **Question and WorkPackage are units** (`UnitKind.QUESTION`, `UnitKind.WORK_PACKAGE`) with records and state machines like every other unit.
+- **`orch-agent` is the inbound adapter of the agent channel.** Its commands, their JSON input on stdin and the result file are one contract. A migration step keeps them unchanged unless its own ADR says otherwise (migration rule 6).
+- **Question routing becomes one service** over the Tracker port, with today's rules unchanged. The asker names the answerer (`--answerer`: an answer role, `system`, or `human`). A question for the human is first triaged to an answer role (ADR-0037), which answers or escalates, so only some questions reach the operator. A literal repeat is answered from the earlier answer. A ticket that piles up human questions is routed to a replan (`kinds.route_questions`). Today these rules live in `cli.cmd_ask`, `kinds` and `state`.
+- **Everything an agent sends is untrusted data.** That stays true when the channel moves: the adapter validates the input, and no answer or backlog text becomes code or arguments.
+
+## Migration rules
+
+1. **Strangler.** Each step builds the new path beside the old one, switches the callers, and **removes the old path in the same change**. A step never leaves two live implementations of the same behaviour.
+2. **Feature parity per step.** A step changes no behaviour a user can see unless its candidate says so. The tests of the old path keep passing, or they move to the new path unchanged in what they check.
+3. **One candidate = one change.** Each candidate was sized to fit one change. Do not batch it with other candidates, and do not split it.
+4. **Order.** The candidates depend on each other through `blocks` dependencies and are pinned in this order: A1, C1, P1, A2, C2, E1, B1, B2, C3, Q1, D1, F1, B3, E2, F2, F3, A3.
+5. **The parity matrix.** `tests/unit/test_architecture_parity.py` holds the promises as strict xfails. The candidate that keeps a promise replaces the probe with a real check and removes the marker.
+6. **Compatibility.** `orch.toml`, the result file, the `orch-agent` commands (the agent channel) and the stored state stay compatible. A unit record carries `schema`, and a store migrates older records when it reads them. A breaking change still needs its own ADR and a `changed`/`removed` fragment.
+7. **Non-negotiables stay.** No required runtime dependency, agent output is untrusted, no `shell=True`, the dispatcher never pushes (ADR-0090 aside), a plugin hook never stops the loop, and tests stay offline.
+
+## Candidates
+
+| Step | Candidate | Moves |
+|---|---|---|
+| A1 | `beads-orch-2c40` events-outbox | typed events, persisted outbox, subscriber registry; plugin hooks become a subscriber |
+| C1 | `beads-orch-td2a` unit-records-tickets | Ticket and Review records behind a repository |
+| P1 | `beads-orch-1yw7` ports-tracker-vcs | Beads and git adapters; fakes implement the same ports; contract tests |
+| A2 | `beads-orch-s7a3` event-reactions | release trigger, notifications and journal as subscribers |
+| C2 | `beads-orch-xnby` unit-records-changes | Change, MiniChange, BugBatch, Archive and Resolution records |
+| E1 | `beads-orch-gdpg` read-model | one projection for `orch status`, `pending` and `queue` |
+| B1 | `beads-orch-ycti` merge-service | `MergeService` and `MergeSpec`; the ticket merges move onto it |
+| B2 | `beads-orch-ox4y` merge-service-changes | change merge and mini change through the merge service |
+| C3 | `beads-orch-yb73` unit-records-runs | pipeline runs, release runs, rankings and proposals as records |
+| Q1 | `beads-orch-491p` unit-records-questions | Question and WorkPackage records; one question-routing service; the agent channel unchanged |
+| D1 | `beads-orch-uyhw` admission-manager | all work limits in one place, plus a drain mode |
+| F1 | `beads-orch-26ha` flow-engine-shadow | the flowdef state machines run beside the ticket flow and report drift |
+| B3 | `beads-orch-un4i` merge-service-rest | release merges, merge-back, resolutions, one generic recovery |
+| E2 | `beads-orch-elp4` read-model-graph | `orch graph` and `orch flow show` from the read model |
+| F2 | `beads-orch-r28a` flow-engine-tickets | the engine drives Ticket and Review |
+| F3 | `beads-orch-j1ot` flow-engine-changes | the engine drives the change-level units |
+| A3 | `beads-orch-ajoz` flag-propagation | priority, expedite and release flag carried from parent to units |
