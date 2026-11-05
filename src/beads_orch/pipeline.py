@@ -3524,7 +3524,10 @@ hooks.register_feature(
         "change-pipeline",
         "0.17.0",
         ("repos.*.pipeline",),
-        docs="docs/guide/how/change-pipeline.md, docs/extending.md",
+        docs=(
+            "docs/guide/how/change-pipeline.md, docs/guide/how/integration-branches.md, "
+            "docs/extending.md"
+        ),
         summary="a repo runs its changes through a configured pipeline of steps",
         tunes=(
             "repos.*.openspec_validate",
