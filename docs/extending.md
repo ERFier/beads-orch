@@ -637,7 +637,7 @@ schemas_dir      = "docs/schemas"
 [repos.my-app.approval]
 threshold      = 40                       # a merge needs a human at or above this score
 labels         = ["security-sensitive"]
-paths          = ["AGENTS.md", "CLAUDE.md", ".github/*"]
+paths          = ["AGENTS.md", "CLAUDE.md", ".claude/skills/**", ".agents/skills/**", ".github/*"]
 max_diff_lines = 400
 ```
 
@@ -659,6 +659,7 @@ Labels are written by planner agents and can be removed by any agent with `bd`. 
 - plugin modules imported by name (`[plugins] modules`, e.g. `src/<pkg>/plugins/*`); `[plugins] files` and `prompts_dir` inside the repo already wait through the built-in `loaded-file` rule (below);
 - role notes (`docs/agents/*`);
 - `AGENTS.md`, `CLAUDE.md` and `.gitattributes`;
+- installed skills (`.claude/skills/**`, `.agents/skills/**` and the `[workspace] skills_dir` folder, ADR-0091);
 - `tests/fakes/*`;
 - CI files (`.github/*`);
 - gate scripts (`scripts/gate*`).
