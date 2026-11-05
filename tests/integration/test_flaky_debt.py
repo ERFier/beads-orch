@@ -147,3 +147,59 @@ def test_req559_orch_key_holds_a_digest_not_the_id(env):
     last = t["description"].splitlines()[-1]
     assert re.fullmatch(rf"orch-key: flaky-debt:{re.escape(DB)}:[0-9a-f]{{16}}", last)
     assert "secret" not in last
+
+
+@pytest.mark.req("REQ-561")
+def test_req561_default_unchanged(env, tmp_path, monkeypatch):
+    """No `flaky_debt_threshold`: flaky gates file nothing; journal lines gain only `flaky_tests`."""
+    import subprocess
+
+    del C.repos[DB]["flaky_debt_threshold"]
+    repo = tmp_path / "wt"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
+    C.repos[DB]["gate_rerun"] = "true"
+    first = "echo 'FAILED tests/a.py::t[x]'; exit 1"
+    ok, *_ = gitops.run_gate(DB, {"id": "t-1", "description": f"TEST: {first}"}, str(repo))
+    assert ok is True
+    lines = [x for x in journal.read() if x["type"] == "gate"]
+    assert len(lines) == 2
+    run1, rerun = lines
+    variable = {
+        "start", "end", "duration_s", "nice", "host", "cpus", "cpu_model",
+        "mem_mb", "peak_rss_mb", "cpu_s", "gate_workers",
+    }  # fmt: skip
+    legacy_keys = {
+        "v",
+        "type",
+        "ticket",
+        "repo",
+        "stage",
+        "rerun_of",
+        "command",
+        "outcome",
+        "flaky",
+        "scope",
+    }
+    legacy_run1 = {
+        "v": journal.SCHEMA_VERSION, "type": "gate", "ticket": "t-1", "repo": DB,
+        "stage": "attempt", "rerun_of": None, "command": first, "outcome": "failed",
+        "flaky": False, "scope": "attempt",
+    }  # fmt: skip
+    legacy_rerun = {
+        **legacy_run1, "stage": "rerun", "rerun_of": "attempt", "command": "true",
+        "outcome": "passed", "flaky": True,
+    }  # fmt: skip
+    assert {k: v for k, v in run1.items() if k not in variable} == legacy_run1
+    rerun_fixed = {k: v for k, v in rerun.items() if k not in variable}
+    assert set(rerun_fixed) == legacy_keys | {"flaky_tests"}
+    assert rerun_fixed.pop("flaky_tests") == ["tests/a.py::t[x]"]
+    assert rerun_fixed == legacy_rerun
+    # many flaky reruns in the journal, check runs: nothing is filed, nothing is stored
+    journal_flakes(5)
+    state: dict = {}
+    flakydebt.check(state)
+    assert flaky_tickets(env) == []
+    assert not [c for c in creates(env) if c[1].startswith("Fix flaky test")]
+    assert "flaky_debt" not in state
