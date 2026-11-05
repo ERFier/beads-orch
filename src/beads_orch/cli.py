@@ -942,7 +942,8 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
         rec = specs[k]
         if not isinstance(rec, dict) or rec.get("done"):
             continue
-        if not rec.get("integration_branch") and not rec.get("blocked"):
+        planned = rec.get("integration") is True
+        if not rec.get("integration_branch") and not rec.get("blocked") and not planned:
             continue
         db = k.split(":", 1)[0]
         if db not in issues:
@@ -952,6 +953,9 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
         n = len(open_descendants(epic, issues[db])) if epic else 0
         if n:
             parts.append(f"{n} open ticket" + ("" if n == 1 else "s"))
+        if not rec.get("integration_branch") and not rec.get("blocked"):
+            # planned change: ensure_integration creates its branch with the first ticket
+            parts.append("not started (branch created with the first ticket)")
         epic_issue = next((x for x in issues[db] if x["id"] == epic), None)
         human = epic_issue is not None and has_label(db, epic_issue, "needs-human")
         ready = epic_issue is not None and has_label(db, epic_issue, "ready-to-merge")
@@ -969,7 +973,7 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
             elif human:
                 parts.append("held — needs human")
         name = PurePosixPath(k.split(":", 1)[1]).name
-        branch = rec.get("integration_branch") or integration_branch(k)
+        branch = rec.get("integration_branch") or integration_branch(k, rec)
         text = "; ".join(parts)
         lines.append(
             f"  {branch}  change {name} (epic {one_line(epic, 80)})" + (f": {text}" if text else "")
