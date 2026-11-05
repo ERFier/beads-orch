@@ -110,10 +110,28 @@ def test_req543_fixed_fields_exceeding_the_cap_shrink_links_then_bugs():
 def test_req543_summary_never_exceeds_its_cap(kw, cap):
     d = detail(description="word " * 100, **kw)
     sm = summary(d, ["b-1"], cap, ".orch-rank/c0.json", now=NOW)
+    if sm is None:  # the bare identity alone does not fit: no summary, never one over the cap
+        bare = {"id": d["id"], "db": d["db"], "detail": ".orch-rank/c0.json"}
+        assert size(bare) > cap
+        return
     assert size(sm) <= cap
     assert sm["id"]  # the id is never blanked, only cut
     if cap == SUMMARY_MAX:  # at the floor the bare skeleton may leave no room for a goal
         assert sm["goal"].endswith(candidates.CUT_NOTE)
+
+
+def test_req543_identity_larger_than_cap_is_not_rendered_but_keeps_its_db(world):
+    long = "x-" + "k" * 190  # the bare identity alone is larger than the floor
+    world.rows = [
+        row(1),
+        {"id": long, "title": "t", "status": "open", "labels": ["openspec-candidate"]},
+    ]
+    world.details = {"x-1": {"title": "t1", "description": "d " * 5}, long: {"title": "t"}}
+    inp = build_final_input({}, NOW, frozenset(), {})
+    trim_final(inp, 500, 0)
+    assert [c["id"] for c in inp.doc["candidates"]] == ["x-1"]  # no summary over the cap
+    assert all(size(c) <= SUMMARY_MAX for c in inp.doc["candidates"])
+    assert candidates.open_where(inp)[long] == "x"  # the untrimmed row still knows its database
 
 
 def test_req543_cap_shrinks_with_the_candidate_count():

@@ -6,6 +6,18 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.54.0] - 2026-11-05
+
+### Added
+
+- Groundwork for the architecture rework (ADR-0119): `docs/architecture-target.md` describes the target layers, vocabulary and migration rules. New packages `core`, `ports`, `services`, `store`, `adapters` and `app` hold the shared types (units, events, port Protocols). A gate test enforces the import boundaries between layers, and a parity matrix of strict xfails tracks the promises still open. No behaviour changes.
+
+### Fixed
+
+- A base conflict on a change whose epic carries `ready-to-merge` no longer gives its resolution ticket that label, so orch no longer merges an empty resolution branch without an agent. When a resolution ticket is merged but leaves the base out while the base has not moved, the change goes to the human instead of getting another resolution ticket.
+- Trimmed candidate summaries no longer cut the database name: orch reads each candidate's database from its own rows, so a ranking keeps the full database of every candidate and the pipeline no longer skips every batch as being in other repositories.
+
+
 ## [0.53.0] - 2026-11-05
 
 ### Added
