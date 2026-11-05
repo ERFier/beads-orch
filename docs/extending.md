@@ -1076,7 +1076,7 @@ Migration: remove `propose_early` from `orch.toml`; it is ignored with a warning
 | `max_changes` | integer >= 1 (not a boolean) | `1` | Maximum number of planned changes in flight (a waiting plan of a non-expedited batch yields its place to an expedited batch); requires `integration_branches = true` and a `plan` step when greater than 1. |
 | `propose_early` | (any) | absent | Removed and ignored with the warning `[repos.<db>.pipeline] propose_early is removed and ignored (ADR-0118)`; a later release refuses it. |
 
-Every message stops each `orch` command with exit 2; on reload the old configuration is kept (`<w>` is `orch.toml: [repos.<db>.pipeline]`):
+Every error message stops each `orch` command with exit 2; on reload the old configuration is kept (`<w>` is `orch.toml: [repos.<db>.pipeline]`). The two rows marked "warning, not an error" are logged and the configuration loads:
 
 | Condition | Message |
 |---|---|
