@@ -26,4 +26,4 @@ After each merge pass, in repos with `flaky_debt_threshold` and the journal on. 
 
 ## Details
 
-[ADR-0113](../../adr/0113-flaky-debt.md) and the spec [flaky-debt](../../../openspec/changes/flaky-debt/specs/flaky-debt/spec.md). The same idea for slow gates: [Gate debt](gate-debt.md).
+[ADR-0113](../../adr/0113-flaky-debt.md) and the spec [flaky-debt](../../../openspec/specs/flaky-debt/spec.md). The same idea for slow gates: [Gate debt](gate-debt.md).
