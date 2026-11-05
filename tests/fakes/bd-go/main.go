@@ -124,7 +124,7 @@ var helpLines = map[string][]string{
 	"create": {"-d <text>", "-p <priority>", "-t <type>", "-l <labels>", "--parent <id>",
 		"--metadata <json object>"},
 	"update": {"--title <text>", "--status <status>", "--assignee <name>", "--claim",
-		"--append-notes <text>", "-d, --description <text>", "--set-metadata <k=v>",
+		"--append-notes <text>", "--notes <text>", "-d, --description <text>", "--set-metadata <k=v>",
 		"--unset-metadata <k>"},
 }
 
@@ -720,6 +720,9 @@ func main() {
 		if hasFlag(args, "--claim") {
 			issue.Assignee = actor
 			issue.Status = "in_progress"
+		}
+		if notes, ok := optMaybe(args, "--notes"); ok {
+			issue.Notes = notes
 		}
 		if notes, ok := optMaybe(args, "--append-notes"); ok && notes != "" {
 			if issue.Notes == "" {

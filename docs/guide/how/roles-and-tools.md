@@ -18,6 +18,7 @@ Whenever orch starts an agent: it looks up the ticket's role, picks the first us
 
 - `roles.*.kind`, `roles.*.prompt`, `roles.*.tools` and the other `roles.*` keys shape a role.
 - `tools.*.cmd`, `tools.*.model`, `tools.*.provider` and the other `tools.*` keys describe a tool.
+- `general.prompt_share_pct` and `repos.*.prompt_caps` cap the start prompt of a run ([ADR-0107](../../adr/0107-prompt-budget.md)).
 - Keys are in [Configuration](../../reference/configuration.md), commands in [CLI](../../reference/cli.md); the bundled prompts are listed in [Prompts](../../reference/prompts.md).
 
 ## Details

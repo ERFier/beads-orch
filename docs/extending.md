@@ -1849,6 +1849,26 @@ Prompts are `string.Template` texts. Placeholders:
 
 The ticket section of every role's prompt (`agents.ticket_context`) holds the title and description, then, when the ticket's own notes field is not empty, `## Ticket notes` with that text, then answered questions, findings, earlier attempts, decisions and memories. Notes of the parent, epic or change ticket and `bd` comments are not added.
 
+**Prompt parts and the budget ([ADR-0107](adr/0107-prompt-budget.md)).** A prompt is a list of parts, each with a kind; a prompt override and a plugin see these kinds. The prompt sent is their concatenation, cut to the run's budget (see "Prompt budget" in [architecture.md](architecture.md#prompt-budget)). `orch prompts show` prints `<bytes> B, ~<tokens> tok` per part and, for a cut part, `cut from <orig> B`; its last line shows the budget, the tool, its `context_tokens` and the share. `--tool T` picks one of the role's tools and `--json` adds `bytes`, `tokens`, `cut` and `budget`. The journal line of an agent run carries `prompt` (`bytes`, `tokens`, `budget`, `context_tokens`, `cut`).
+
+| Kind | Content | Cut | Default cap (tokens) | Keeps |
+|---|---|---|---|---|
+| `role-prompt` | the bundled or overriding prompt | never | | |
+| `role-notes` | the repo's role notes | yes | 2 000 | start |
+| `ticket` | title and description | never | | |
+| `gate-command` | the ticket's `TEST:` line or metadata `test` | never | | |
+| `ticket-notes` | the ticket's notes field | yes | 1 500 | end (newest) |
+| `answers` | answered questions | yes | 3 000 | end (newest) |
+| `findings` | findings to address | yes | 2 500 | start (newest) |
+| `history` | the last history entries | yes | 1 000 | end (newest) |
+| `change-tickets` | open tickets of the change | yes | 1 500 | start |
+| `spec` | spec input of a planner | yes | 4 000 | start |
+| `decisions` | project decisions | yes | 3 000 | start |
+| `memory` | `bd memories` | yes | 1 500 | start |
+| `earlier-attempt` | git refs of earlier attempts | never | | |
+
+The review and answer prompts are built from the same parts; their core parts, which are never cut, are `merge-resolution` (the merge resolution text) and `question` (the question and the ticket it blocks). The caps are keys of `[repos.<db>.prompt_caps]`, each 100 to 100 000. A cut part starts with an orch-written marker line; text inside it stays untrusted data.
+
 `proposer.md` (the change proposer of the change pipeline) uses only the placeholders of `worker.md`; the batch's candidates are in its ticket text.
 
 `ranker.md` (the candidate ranker, kind `rank`, final step) and `ranker-bugs.md` (the bug folder, bug step, first line `You are the **bug folder** of this workspace (ticket $TICKET).`) add `$RANK_INPUT`, the step's input as one JSON document (candidate summaries and their context, or the candidate index and the bug rows), and `$RANK_DETAILS`, the absolute path of the folder with one detail file per candidate; see [The prompts, `$RANK_INPUT` and `$RANK_DETAILS`](#the-prompts-rank_input-and-rank_details).

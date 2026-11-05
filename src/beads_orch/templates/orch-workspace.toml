@@ -31,6 +31,7 @@ max_review_rounds    = 2
 timeout_s            = 3600
 poll_s               = 30
 security_review_role = "security-review"   # replaces the review role for tickets labeled security-sensitive
+# prompt_share_pct   = 10    # share of a tool's context_tokens for the start prompt (1 to 50; ADR-0107)
 # gate_hang_idle_s     = 600  # stop a local gate whose processes use no CPU this many seconds (0 = off, else 60 to 86400)
 # gate_hang_factor     = 2    # ... once it ran this many times its usual duration (1 to 100)
 # max_sendbacks        = 3    # send-backs per ticket before it goes to needs-human
@@ -175,6 +176,7 @@ cmd = ["claude", "-p", "{prompt}", "--model", "opus",
        "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
+# context_tokens = 200000   # the tool's context window; default 128000 (8000 to 10000000)
 # tier = "frontier"   # small | standard | frontier; roles can then ask for a tier (ADR-0088)
 
 [tools.claude-opus-readonly]

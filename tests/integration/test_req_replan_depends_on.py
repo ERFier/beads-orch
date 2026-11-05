@@ -175,7 +175,7 @@ def test_req38_h_other_kinds_ignore_depends_on(env, monkeypatch, kind):
     ws.bdlog.unlink(missing_ok=True)
     res = {"status": "done", "created": [], "depends_on": [other], "summary": "s"}
     meta = {"kind": "ok", "tool": "fake"}
-    monkeypatch.setattr(kinds, "_select_tool", lambda *a: "fake")
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "fake")
     ran = []
 
     def run_agent(*a, **k):

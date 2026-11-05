@@ -12,7 +12,7 @@ HELP = {
     "create": ["-d <text>", "-p <priority>", "-t <type>", "-l <labels>", "--parent <id>",
                "--metadata <json object>"],
     "update": ["--title <text>", "--status <status>", "--assignee <name>", "--claim",
-               "--append-notes <text>", "-d, --description <text>", "--set-metadata <k=v>",
+               "--append-notes <text>", "--notes <text>", "-d, --description <text>", "--set-metadata <k=v>",
                "--unset-metadata <k>"],
 }
 if a and a[0] in HELP and "--help" in a:  # answered without a database, like `version`
@@ -138,6 +138,8 @@ elif c == "update":
     for k in values("--unset-metadata"): meta.pop(k, None)
     if "--set-metadata" in a or "--unset-metadata" in a: store_metadata(t, meta)
     if "--claim" in a: t["assignee"] = actor; t["status"] = "in_progress"
+    if "--notes" in a and a.index("--notes") + 1 < len(a):
+        t["notes"] = opt("--notes")
     if "--append-notes" in a and a.index("--append-notes") + 1 < len(a):
         v = opt("--append-notes")
         if v:

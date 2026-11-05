@@ -38,8 +38,10 @@ def test_flaky_note_creates_the_ticket(workspace):
     assert x["priority"] == 3
     assert "backlog" in x["labels"]
     assert "bug" in (x.get("issue_type"), x.get("type"))
-    assert x["description"].startswith("orch appends one entry per gate that failed")
-    assert _notes(ws, nid).startswith(f"{date.today().isoformat()} x-1 pytest -q\n```\nboom\n```")
+    assert x["description"].startswith("orch rewrites the notes as a per-test summary")
+    today = date.today().isoformat()
+    assert f"- pytest -q: 1x, first {today} x-1, last {today} x-1" in _notes(ws, nid)
+    assert _notes(ws, nid).endswith(f"Newest output ({today} x-1):\n```\nboom\n```")
 
 
 def test_flaky_note_names_tests_as_one_first_line(workspace, tmp_path, monkeypatch):
@@ -51,16 +53,17 @@ def test_flaky_note_names_tests_as_one_first_line(workspace, tmp_path, monkeypat
     calls = [
         json.loads(x)["argv"]
         for x in log.read_text(encoding="utf-8").splitlines()
-        if "--append-notes" in x
+        if "--notes" in x and '"update"' in x
     ]
     (argv,) = calls
-    assert argv[argv.index("--append-notes") + 1 :][0].startswith("a, b\n")
-    assert len(argv) - argv.index("--append-notes") == 2  # exactly one element after the flag
-    assert _notes(ws, nid) == f"a, b\n{date.today().isoformat()} x-1 pytest\n```\nboom\n```"
+    assert len(argv) - argv.index("--notes") == 2  # exactly one element after the flag
+    today = date.today().isoformat()
+    assert argv[argv.index("--notes") + 1] == _notes(ws, nid)
+    assert f"- a: 1x, first {today} x-1, last {today} x-1\n- b: 1x" in _notes(ws, nid)
+    assert _notes(ws, nid).endswith(f"Newest output ({today} x-1):\n```\nboom\n```")
     nid2 = flaky_note(DB, "x-2", "pytest", "c")
-    assert nid2 == nid and _notes(ws, nid).endswith(
-        f"{date.today().isoformat()} x-2 pytest\n```\nc\n```"
-    )
+    assert nid2 == nid and _notes(ws, nid).endswith(f"Newest output ({today} x-2):\n```\nc\n```")
+    assert f"- pytest: 1x, first {today} x-2, last {today} x-2" in _notes(ws, nid)
 
 
 def test_flaky_note_reuses_the_ticket(workspace):
@@ -68,7 +71,7 @@ def test_flaky_note_reuses_the_ticket(workspace):
     _load(ws)
     first = flaky_note(DB, "x-1", "pytest", "a")
     assert flaky_note(DB, "x-2", "pytest", "b") == first
-    assert " x-1 " in _notes(ws, first) and " x-2 " in _notes(ws, first)
+    assert " x-1" in _notes(ws, first) and " x-2" in _notes(ws, first)
     assert len(beads.find_backlog(DB, TITLE)) == 1
 
 
@@ -163,6 +166,7 @@ def test_flaky_note_keeps_the_last_2000_characters(workspace):
     nid = flaky_note(DB, "x-1", "pytest", tail)
     assert _notes(ws, nid).endswith("\n```\n" + "b" * 2000 + "\n```")
     assert "a" not in _notes(ws, nid).split("```\n", 1)[1]
+    assert "- pytest: 1x" in _notes(ws, nid)
 
 
 def test_flaky_note_stores_hostile_tails_verbatim(workspace, tmp_path, monkeypatch):
@@ -171,7 +175,7 @@ def test_flaky_note_stores_hostile_tails_verbatim(workspace, tmp_path, monkeypat
     monkeypatch.chdir(tmp_path)
     tail = "--db=/tmp/x\n$(touch pwned)\n-rf\n```"
     nid = flaky_note(DB, "x-1", "pytest", tail)
-    assert _notes(ws, nid).endswith(f"\n```\n{tail}\n```")
+    assert _notes(ws, nid).endswith(f"\n````\n{tail}\n````")  # fence longer than the tail's
     assert not (tmp_path / "pwned").exists()
     assert not (ws.root / DB / "pwned").exists()
 
