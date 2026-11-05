@@ -13,6 +13,8 @@ One way to work on beads-orch: the dev container the maintainer uses. Nothing in
 
 The rootful daemons (containerd, dockerd, buildkitd) need the container to run `--privileged`; on a rootless host engine that is the host user's rights, not host root. There is no systemd: `postStartCommand` runs `sudo beads-orch-engines-start` at every container start, which enables cgroup v2 nesting and starts the daemons (logs in `/var/log/beads-orch-engines/`); run it again if a daemon stopped. Their storage lives in the volumes `beads-orch-docker`, `beads-orch-containerd`, `beads-orch-buildkit` and `beads-orch-containers-root`. Every process as `vscode`, agents included, can run `podman` and `docker` and use `sudo`; keeping agents away from an engine is orch's job, not the container's. Open a checkout in VS Code and choose **Reopen in Container**, or, without VS Code:
 
+For interactive Claude Code sessions, `beads-orch-post-create` also runs `.devcontainer/serena-setup.sh`. It installs `uv` (pipx) and the [Serena](https://github.com/oraios/serena) MCP server (`uv tool install`, pinned), configures it in `~/.serena/serena_config.yml` (tool interface, no web dashboard, no memories or onboarding, no shell tool), excludes `.serena/` from git, and registers it for `/workspaces/beads-orch` only (local scope), so orch's headless agent runs in worktrees do not start it. Rerun the script by hand after a failure.
+
 ```bash
 npm install -g @devcontainers/cli
 devcontainer up --workspace-folder .
