@@ -1442,7 +1442,10 @@ def _hang_why(cmd: str, hung: tuple[int, int], db: str, stage: str, ticket: str,
 
     expect = progress.estimate("gate", db, {"stage": stage, "outcome": "passed"})
     usually = "no estimate" if expect is None else f"usually {journal.duration_text(expect)}"
-    what = f"no CPU for {hung[0]} s after {hung[1]} s ({usually})"
+    if hung[0] == 0:  # a real hang has idle_s >= gate_hang_idle_s (>= 60): 0 is the rerun bound
+        what = f"rerun still running after {hung[1]} s, past its bound ({usually})"
+    else:
+        what = f"no CPU for {hung[0]} s after {hung[1]} s ({usually})"
     log(f"{ticket or db}: {stage} gate hung: {what}")
     return f"Acceptance gate hung ({cmd}): {what}; last output:\n{out[-2500:]}"
 
@@ -1637,6 +1640,13 @@ def _execute_gate(
     first = _failed(cmd, out, out[-1200:])
     rc2, out2, setup_failed2, kind2, _ = once(rerun_cmd, True, False, first_ids=gate_test_ids(out))
     if rc2 is None:
+        if hangs[-1] is not None:
+            return (
+                False,
+                f"{first}\n{_hang_why(rerun_cmd, hangs[-1], db, 'rerun', ticket, out2)}",
+                "code",
+                None,
+            )
         return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", None
     if rc2 == 0:
         return True, "", "code", (out[-2000:], gate_test_ids(out))
