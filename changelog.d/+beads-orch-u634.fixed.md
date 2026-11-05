@@ -1,0 +1,1 @@
+Archiving an OpenSpec change now points links from docs to its delta spec at the living spec, and other links into the change at the archive folder, so docs pages no longer break when the change is archived.
