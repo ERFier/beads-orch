@@ -78,6 +78,7 @@ RANK_STEP_MAX = 51_200
 RANK_INPUT_MIN = 4_096  # room a step prompt must leave for its input
 SUMMARY_MIN = 200
 SUMMARY_MAX = 600
+OMITTED_SHARE = 4  # omitted rows keep at most 1/4 of the limit while summaries are dropped
 DETAIL_TEXT_MAX = 8_000
 SUMMARY_TITLE_MAX = 120
 SUMMARY_LINKS_MAX = 10
@@ -86,6 +87,9 @@ RANK_DIR = ".orch-rank"
 CUT_NOTE = " [cut by orch]"
 
 _warned_versions: set[str] = set()
+
+
+ASKED_MAX = 200  # ids a ranking was already requested for (ADR-0111 Decision 2)
 
 
 def id_ok(x: object) -> TypeGuard[str]:
@@ -386,6 +390,7 @@ def entry(s: object) -> dict:
     bw = raw.get("bug_where")
     bo = raw.get("bug_origin")
     applied, seen = raw.get("applied"), raw.get("done_seen")
+    asked = raw.get("asked")
     return {
         "v": 1,
         "at": _str_or_none(raw.get("at")),
@@ -413,6 +418,7 @@ def entry(s: object) -> dict:
             if id_ok(k) and isinstance(v, str) and v in dbs
         },
         "previous": _previous(raw.get("previous")),
+        "asked": [x for x in asked if id_ok(x)][-ASKED_MAX:] if isinstance(asked, list) else [],
         "pinned": _pins(raw),
         "applied": [x for x in applied if isinstance(x, str) and KEY_RE.fullmatch(x)]
         if isinstance(applied, list)
@@ -887,27 +893,44 @@ def _fold_rows(
     msgs: list[str],
     unknown: _Unknown,
 ) -> list[dict]:
+    """Keep the valid fold entries; read at most MAX_BATCHES, log at most _UNKNOWN_MAX drops."""
+    rows = v if isinstance(v, list) else []
     out: list[dict] = []
     per: dict[str, int] = {}
-    for k, x in enumerate(v if isinstance(v, list) else [], 1):
+    dropped = max(0, len(rows) - MAX_BATCHES)
+    logged = 0
+
+    def drop(text: str) -> None:
+        nonlocal dropped, logged
+        dropped += 1
+        if logged < _UNKNOWN_MAX:
+            logged += 1
+            msgs.append(text)
+
+    for k, x in enumerate(rows[:MAX_BATCHES], 1):
         bug, cand = (x.get("bug"), x.get("candidate")) if isinstance(x, dict) else (None, None)
         if not isinstance(x, dict):
-            msgs.append(f"dropped fold #{k}: not an object")
+            drop(f"dropped fold #{k}: not an object")
         elif not isinstance(bug, str) or bug not in bugs or bugs[bug][1] is None:
-            msgs.append(f"dropped fold #{k}: {_t(bug)} is not a bug row with a role")
+            drop(f"dropped fold #{k}: {_t(bug)} is not a bug row with a role")
         elif not isinstance(cand, str) or cand not in where:
-            msgs.append(f"dropped fold #{k}: {_t(cand)} is not an indexed candidate")
+            drop(f"dropped fold #{k}: {_t(cand)} is not an indexed candidate")
         elif bugs[bug][0] != where[cand]:
-            msgs.append(f"dropped fold #{k}: bug {bug} and candidate {cand} are in different repos")
+            drop(f"dropped fold #{k}: bug {bug} and candidate {cand} are in different repos")
         elif bug in btaken:
-            msgs.append(f"dropped fold #{k}: bug {bug} already in {btaken[bug]}")
+            drop(f"dropped fold #{k}: bug {bug} already in {btaken[bug]}")
         elif per.get(cand, 0) >= _FOLD_MAX:
-            msgs.append(f"dropped fold #{k}: more than {_FOLD_MAX} bugs folded into {cand}")
+            drop(f"dropped fold #{k}: more than {_FOLD_MAX} bugs folded into {cand}")
         else:
             unknown.check(x, _FOLD_KEYS, f"fold[{k - 1}].")
             per[cand] = per.get(cand, 0) + 1
             btaken[bug] = f"a fold into {cand}"
             out.append({"bug": bug, "candidate": cand, "reason": _reason(x.get("reason"))})
+    if dropped > logged:
+        msgs.append(
+            f"dropped {dropped} fold entries in all (at most {MAX_BATCHES} read); "
+            f"the first {logged} drops are logged"
+        )
     return out
 
 
@@ -1129,7 +1152,43 @@ def open_ticket(s: dict) -> tuple[str, str] | None:
     return db, tid
 
 
-def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
+def rank_role_problem() -> str | None:
+    """Why no ranking ticket can be created, or None (ADR-0025 Decision 8, `rank` step 1)."""
+    name = C.candidates["role"]
+    rc = C.roles.get(name)
+    sys_entry = C.repos.get(C.system)
+    level = sys_entry.get("level", "repo") if isinstance(sys_entry, dict) else "repo"
+    if isinstance(rc, dict) and rc.get("kind") == "rank" and rc.get("level", "repo") == level:
+        return None
+    return (
+        f'orch candidates rank: no role {_s(name, 80)} of kind "rank"; '
+        f'add [roles.{_s(name, 80)}] with kind = "rank" (see docs/extending.md)'
+    )
+
+
+def unranked(e: dict, marks: object) -> list[tuple[str, str, str | None]]:
+    """(id, "expedited" | "pinned", db) of marked or pinned ids no batch holds and none asked."""
+    held = {c for b in e["batches"] for c in b["candidates"]}
+    skip = held | set(e["asked"])
+    out: list[tuple[str, str, str | None]] = []
+    seen: set[str] = set()
+
+    def add(i: object, kind: str, db: str | None) -> None:
+        if id_ok(i) and i not in skip and i not in seen:
+            seen.add(i)
+            out.append((i, kind, db))
+
+    for m in marks if isinstance(marks, list) else []:
+        if valid_mark(m) and m["kind"] == "ticket":
+            add(m["id"], "expedited", m["db"])
+    for p in e["pinned"]:
+        add(p, "pinned", e["where"].get(p))
+    return out
+
+
+def request(
+    s: dict, trigger: str, now: datetime, asked: Iterable[str] = ()
+) -> tuple[bool, str, str]:
     """Create at most one ranking ticket; the caller saves state (ADR-0025 Decision 2)."""
     o = open_ticket(s)
     if o is not None:
@@ -1137,6 +1196,7 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
     if not isinstance(s.get("candidates"), dict):
         s["candidates"] = {}
     c = s["candidates"]
+    have = entry(s)["asked"]
     c["v"] = 1
     c["requested_at"] = iso(now)
     cfg = C.candidates
@@ -1153,6 +1213,7 @@ def request(s: dict, trigger: str, now: datetime) -> tuple[bool, str, str]:
         create=bd_create,
         closed_ok=False,
     )
+    c["asked"] = [*have, *(x for x in dict.fromkeys(asked) if x not in have)][-ASKED_MAX:]
     c["open"] = {"db": C.system, "id": tid, "since": iso(now), "trigger": trigger}
     return True, C.system, tid
 
@@ -1177,6 +1238,11 @@ def due(e: dict, cfg: dict, done_keys: list[str], now: datetime) -> tuple[str | 
 
 class CandidatesError(RuntimeError):
     """The ranking input could not be built."""
+
+
+def is_open_candidate(i: object, ident: str) -> bool:
+    """is_candidate for the row `bd show ident` returned, which must be that very id."""
+    return is_candidate(i) and isinstance(i, dict) and i.get("id", ident) == ident
 
 
 def is_candidate(i: object) -> bool:
@@ -1643,6 +1709,38 @@ def _size(obj: dict) -> int:
     return len(_json(obj))
 
 
+def _cut_value(out: dict, key: str, value: str, cap: int, *, keep_one: bool) -> str:
+    """The longest cut of value that keeps out within cap (REQ-543), measured in bytes.
+
+    value[:k] + CUT_NOTE is preferred. With keep_one (ids and db names) the fallback is a bare
+    prefix of at least one character, so the name never goes blank; otherwise it is "".
+    """
+
+    def fits(text: str) -> bool:
+        out[key] = text
+        return _size(out) <= cap
+
+    lo, hi = 0, len(value)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fits(value[:mid] + CUT_NOTE):
+            lo = mid
+        else:
+            hi = mid - 1
+    if fits(value[:lo] + CUT_NOTE):  # lo == 0 is never tested by the search
+        return value[:lo] + CUT_NOTE
+    if not keep_one:
+        return ""
+    lo, hi = 1, len(value)  # one character is kept even when nothing else fits
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if fits(value[:mid]):
+            lo = mid
+        else:
+            hi = mid - 1
+    return value[:lo]
+
+
 def summary(
     detail: dict, folds: list[str], cap: int, detail_name: str, *, now: datetime | None = None
 ) -> dict:
@@ -1677,23 +1775,17 @@ def summary(
     out["goal"] = CUT_NOTE if text else ""  # room for the goal's marker
     while _size(out) > cap and (links or bugs):
         (links or bugs).pop()
-    for key in ("title", "batch", "id"):  # still too big: byte-measured cuts (non-ASCII, long ids)
-        value = out[key]
+    if _size(out) > cap:  # the id must survive: drop empty optional fields first
+        for key in ("age_d", "batch", "links", "bugs"):
+            if key in out and out[key] in (None, []):
+                del out[key]
+    for key in ("title", "batch", "db", "id"):  # still too big: byte-measured cuts
+        value = out.get(key)
         if key == "id":
             out["goal"] = ""  # the id outranks the goal's marker
         if _size(out) <= cap or not isinstance(value, str):
             continue
-        lo, hi = 0, len(value)
-        while lo < hi:
-            mid = (lo + hi + 1) // 2
-            out[key] = value[:mid] + CUT_NOTE
-            if _size(out) <= cap:
-                lo = mid
-            else:
-                hi = mid - 1
-        out[key] = value[:lo] + CUT_NOTE
-        if _size(out) > cap:  # not even the bare marker fits
-            out[key] = ""
+        out[key] = _cut_value(out, key, value, cap, keep_one=key in ("db", "id"))
 
     def goal(k: int) -> str:
         return text if k >= len(text) else text[:k] + CUT_NOTE
@@ -1802,11 +1894,20 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
         closed.pop()
     while changes and render(keep, SUMMARY_MIN) > limit:
         changes.pop(0)
+    share = limit // OMITTED_SHARE  # omitted rows may not push top candidates out
+
+    def over_share() -> bool:
+        return len(_json(omitted).encode()) > share
+
+    while omitted and over_share() and render(keep, SUMMARY_MIN) > limit:
+        omitted.pop()
     while keep and render(keep, SUMMARY_MIN) > limit:
         keep -= 1
         last = details.pop()
         if len(omitted) < OMITTED_MAX:
             omitted.append(_omit(last["db"], last))
+        while omitted and over_share():  # the share holds after every row moved, not only before
+            omitted.pop()
     cap = SUMMARY_MIN
     if keep:
         room = limit - render(0, SUMMARY_MIN)

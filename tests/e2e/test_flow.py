@@ -2740,6 +2740,32 @@ def test_replan_labels_only_accepted_descendants(monkeypatch):
     assert added == [("t.1", "change:x")]
 
 
+def test_plan_and_replan_sub_tickets_lose_inherited_hold_labels(workspace, monkeypatch):
+    monkeypatch.setenv("FAKE_PLAN_KID_LABELS", ",needs-human,human-task,awaiting-review")
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
+    monkeypatch.setenv("FAKE_REPLAN_KID_LABELS", "role:test,needs-human,ready-to-merge")
+    ws = workspace()
+    repo = "csaf-toolkit"
+    rp = ws.bd(repo, "create", "Big", "-t", "task", "-l", "role:replan,role:test")["id"]
+    ws.orch("run", "--max", "1")
+    subs = [x for i, x in ws.issues(repo).items() if i.startswith(rp + ".")]
+    assert subs and all(x["labels"] == ["role:test"] for x in subs)
+    epic = ws.bd(repo, "create", "Change", "-t", "epic")["id"]
+    plan = ws.bd(
+        repo, "create", "Plan measure", "-t", "task", "-l", "role:plan", "--parent", epic, "-p", "1"
+    )["id"]
+    for lb in ("needs-human", "awaiting-review"):  # the epic's labels bd copies to the kids
+        ws.bd(repo, "label", "add", epic, lb)
+    ws.orch("run", "--once")
+    kids = [x for x in ws.issues(repo).values() if x["title"].startswith("Add account")]
+    assert kids and plan not in {x["id"] for x in kids}
+    assert not {"needs-human", "awaiting-review"} & set(kids[0]["labels"])
+    assert "human-task" in kids[0]["labels"]
+    console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
+    for lb in ("needs-human", "awaiting-review", "ready-to-merge"):
+        assert f"removed inherited {lb} from " in console
+
+
 def test_plan_integrity_end_to_end(workspace, monkeypatch):
     from tests.e2e.test_openspec import TASKS, add_change, git
 
@@ -3422,6 +3448,26 @@ def test_codex_out_of_credits_in_a_review_waits_while_openai_is_paused(workspace
     assert "openai" in _paused(ws)
 
 
+@pytest.mark.parametrize("copies", [1, 2])
+def test_codex_out_of_credits_after_hook_lines_in_a_review_is_a_quota_stop(
+    workspace, tmp_path, copies
+):
+    """Hook-trace lines around the literal (once or twice), no result: quota, no attempt."""
+    ws, hook, dump = _rerun_ws(workspace, tmp_path, "codex")
+    hooks_ = "hook: SessionStart\nhook: SessionStart Completed\nhook: UserPromptSubmit"
+    text = "\n".join([hooks_] + [CODEX_CREDITS] * copies + ["hook: Stop Completed"])
+    marker = _role_hook(tmp_path, "**code reviewer**", text, dump)
+    _rerun_ticket(ws, marker)
+    ws.orch("run", "--max", "2")
+    review = next(
+        k for k, v in ws.issues("csaf-toolkit").items() if v["title"].startswith("Review")
+    )
+    _assert_untouched(ws, review, ["review", "role:review"])
+    entry = _paused(ws)["openai"]
+    assert entry["cls"] == "quota" and entry["detail"] == CODEX_CREDITS
+    assert len(_runs_of(dump, review)) == 1
+
+
 def test_quota_in_an_answer_run_keeps_the_answer_ticket_and_its_role(workspace, tmp_path):
     ws, hook, dump = _rerun_ws(workspace, tmp_path, "claude-code")
     hook.write_text(
@@ -3933,7 +3979,12 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 44 (was 40): beads-orch-x6g9, every merge now runs in the merge queue job, which reads the
     # ticket once more (`bd show`) before it merges
     # 45 (was 44): beads-orch-3cs4.7, cmd_backlog reads the ticket to repair a missing link
-    assert names.count("show") <= 45, names.count("show")
+    # 47 (was 45): ADR-0107, the core size is estimated before the claim, so the ticket context
+    # of a run is read once more (work and review)
+    # 48 (was 47): beads-orch-0zsd, the fake bd types --set-metadata values like real bd, so the
+    # fake planner's gate command `true` falls back to a TEST: line (one more bd show)
+    # 50 (was 48): beads-orch-f4b5, a plan run reads each sub-ticket it created for inherited labels
+    assert names.count("show") <= 50, names.count("show")
     # 287 (was 283): the one-time migration of ticket records (REQ-414) reads `bd list` once
     # for open and once for hold-labelled closed tickets in each database without the marker
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
@@ -3945,7 +3996,12 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # beads-orch-3cs4.10/.11/.12)
     # 299 (was 297): beads-orch-3cs4.7, the extra bd show of cmd_backlog and ensure_ticket lookups
     # 305 (was 299): beads-orch-3cs4.8, the remaining orch-created tickets look up their key first
-    assert len(names) <= 305, len(names)
+    # 334 (was 305): ADR-0107, the core size is estimated before the claim (ticket context built once more)
+    # 337 (was 334): beads-orch-0zsd, the same TEST: line fallback of the fake planner's gate
+    # command `true` (its extra bd calls, one show among them)
+    # 346 (was 337): beads-orch-f4b5, a plan run lists the tickets before it and reads each
+    # sub-ticket it created for inherited labels
+    assert len(names) <= 346, len(names)
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):

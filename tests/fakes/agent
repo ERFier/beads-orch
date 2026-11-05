@@ -224,7 +224,7 @@ elif "**repo architect**" in first and "refining" in first:
     epic = re.search(r"--parent (\S+)`", p) or re.search(r"--parent ([\w.-]+)", p)
     E = tid.split(".")[0]
     if db == "csaf-toolkit":
-        i = bd("create", "Add account deletion command", "-t", "feature", "-l", "role:impl-simple,security-sensitive", "--parent", E, "-d", "Goal: delete\nTEST: test -f delete.py")  # keeps its line: the fallback
+        i = bd("create", "Add account deletion command", "-t", "feature", "-l", "role:impl-simple,security-sensitive" + os.environ.get("FAKE_PLAN_KID_LABELS", ""), "--parent", E, "-d", "Goal: delete\nTEST: test -f delete.py")  # keeps its line: the fallback
         t = bd("create", "Test account deletion security cases", "-t", "task", "-l", "role:test", "--parent", E, "-d", "x")
         subprocess.run(["bd", "dep", "add", t["id"], i["id"]])
         res({"status": "done", "created": [i["id"], t["id"]], "test_commands": {t["id"]: "true"}})
@@ -376,8 +376,17 @@ elif "**change proposer**" in first:
         data = json.loads(body)
         ids = [c["id"] for c in (data.get("candidates", []) if isinstance(data, dict) else data)]
         base = os.path.join("openspec", "changes", batch)
-        w(os.path.join(base, "proposal.md"),
-          f"## Why\nFake proposal for {batch}.\n\n## What Changes\n- Fake change.\n\nCandidates: {', '.join(ids)}\n")
+        cov = os.environ.get("FAKE_PROPOSE_COVERAGE", "full")  # full, none, conflict, nofile, dir, specpartial
+        lines = {"none": "", "conflict": "".join(f"Coverage: {i} full\nCoverage: {i} partial: rest\n" for i in ids)
+                 }.get(cov, "".join(f"Coverage: {i} full\n" for i in ids))
+        if cov == "dir":  # proposal.md is a directory whose entry NAMES declare full coverage
+            for i in ids:
+                w(os.path.join(base, "proposal.md", f"Coverage: {i} full"), "")
+        if cov in ("dir", "specpartial"):  # spec.md, the fallback, declares the remainder
+            w(os.path.join(base, "spec.md"), "".join(f"Coverage: {i} partial: rest\n" for i in ids))
+        if cov not in ("nofile", "dir", "specpartial"):  # these have no proposal.md file
+            w(os.path.join(base, "proposal.md"),
+              f"## Why\nFake proposal for {batch}.\n\n## What Changes\n- Fake change.\n\nCandidates: {', '.join(ids)}\n" + lines)
         w(os.path.join(base, "tasks.md"), "## 1. Fake\n- [ ] 1.1 Do the fake thing\n")
         w(os.path.join(base, "specs", batch, "spec.md"),
           f"## ADDED Requirements\n### Requirement: Fake {batch}\nThe system SHALL do the fake thing.\n\n"

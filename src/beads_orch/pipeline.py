@@ -30,6 +30,7 @@ from .beads import (
     bd_close,
     bd_create,
     change_value_ok,
+    comment_add,
     create_child,
     dep_add,
     ensure_ticket,
@@ -60,7 +61,9 @@ from .gitops import (
     CANDIDATES_MAX,  # noqa: F401 - re-exported
     _branch_lock,
     _move_branch,
+    candidate_coverage,
     change_candidates,
+    change_proposal_text,
     create_tag,
     hold_human,
     merge_base_into,
@@ -94,6 +97,7 @@ _USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/@\s]{1,512}@")
 PROPOSED_MAX = 20
 UNRELEASED_MAX = 50
 IN_FLIGHT_MAX = 20
+PARKED_MAX = 20
 RELEASED_NAMES_MAX = 5
 PROPOSE_MAX = 50
 PROPOSE_CHARS = 100_000
@@ -126,6 +130,10 @@ class Outcome:
     output: str = ""  # the tail goes into a hold ticket on "fail"
     command: str | None = None  # the rendered command, for the journal line
     exit: int | None = None  # its exit code, for the journal line
+
+
+class _Parked(Outcome):
+    """Returned by `plan` after it parked its run and began an early run at `propose`."""
 
 
 class _Restart(Outcome):
@@ -297,6 +305,7 @@ def _change_defaults() -> dict:
         "proposed": [],
         "unreleased": [],
         "in_flight": [],
+        "parked": [],
         "early": False,
         "data": {},
     }
@@ -394,6 +403,28 @@ def _proposed_of(v: object) -> list[dict]:
             proposed["candidates"] = [tid for tid in x["candidates"] if _id_or_none(tid)]
             out.append(proposed)
     return out[-PROPOSED_MAX:]
+
+
+def _parked_of(v: object) -> list[dict]:
+    out = []
+    for x in v if isinstance(v, list) else []:
+        if not isinstance(x, dict) or not isinstance(x.get("run"), str):
+            continue
+        batch, proposal = x.get("batch"), _proposal_of(x.get("proposal"))
+        if not isinstance(batch, str) or not NAME_RE.fullmatch(batch) or proposal is None:
+            continue
+        if not isinstance(x.get("at"), str):
+            continue
+        out.append(
+            {
+                "run": x["run"],
+                "batch": batch,
+                "proposal": proposal,
+                "change_ticket": _id_or_none(x.get("change_ticket")),
+                "at": x["at"],
+            }
+        )
+    return out[-PARKED_MAX:]
 
 
 def _unreleased_of(v: object, db: str) -> list[dict]:
@@ -503,6 +534,7 @@ def _entry(s, db: str, kind: Kind = CHANGE) -> dict:
     out["proposed"] = _proposed_of(raw.get("proposed"))
     out["unreleased"] = _unreleased_of(raw.get("unreleased"), db)
     out["in_flight"] = _in_flight_of(raw.get("in_flight"), db)
+    out["parked"] = _parked_of(raw.get("parked"))
     out["early"] = raw.get("early") is True
     if kind is RELEASE:
         out["pending"] = _pending_of(raw.get("pending"))
@@ -552,13 +584,20 @@ def next_batch(s: dict, db: str, *, live: bool) -> tuple[str | None, list[str]]:
         return e["batch"], []
     if C.candidates["autonomy"] != 3:
         return None, []
+    return _ranking_choice(s, db, e, live=live)[:2]
+
+
+def _ranking_choice(
+    s: dict, db: str, e: dict, *, live: bool
+) -> tuple[str | None, list[str], int | None]:
+    """The first eligible ranking batch, its mark rank (None when not expedited), skip lines."""
     # open_ticket clears a stale reference; selection itself must not change state.
     ranking_ticket = candidates.open_ticket(copy.deepcopy(s))
     if ranking_ticket is not None:
-        return None, [f"waiting for ranking ticket {ranking_ticket[1]}"]
+        return None, [f"waiting for ranking ticket {ranking_ticket[1]}"], None
     ranking = candidates.entry(s)
     if not ranking["ticket"]:
-        return None, ["no candidate ranking yet"]
+        return None, ["no candidate ranking yet"], None
 
     lines: list[str] = []
     for row in candidates.rows(ranking, s.get("expedited", [])):
@@ -567,14 +606,53 @@ def next_batch(s: dict, db: str, *, live: bool) -> tuple[str | None, list[str]]:
         batch = row.item
         why = _batch_skip(db, batch, ranking["where"], e["proposed"], live=live)
         if why is None:
-            return batch["name"], lines
+            rank = _mark_rank(s, db, batch["candidates"]) if row.expedited else None
+            return batch["name"], lines, rank
         line = f"pipeline {db}: batch {batch['name']} skipped: {why}"
         lines.append(line)
         key = (db, e["run"], batch["name"])
         if key not in _batch_skips:
             _batch_skips.add(key)
             log(line)
-    return None, [*lines, "no batch left in the ranking"]
+    return None, [*lines, "no batch left in the ranking"], None
+
+
+def next_choice(s: dict, db: str, *, live: bool) -> tuple[str | None, dict | None, list[str]]:
+    """The next batch name, or the parked entry to resume, without writing state.
+
+    Order (REQ-555): an expedited batch or parked proposal in mark order, the oldest parked
+    proposal, the rest of the ranking.
+    """
+    e = entry(s, db)
+    if e["batch"]:
+        return e["batch"], None, []
+    if C.candidates["autonomy"] != 3:
+        return None, None, []
+    parked = e["parked"]
+    name, lines, rank = _ranking_choice(s, db, e, live=live)
+    best: tuple[int, dict] | None = None
+    for x in parked:
+        r = _mark_rank(s, db, x["proposal"]["candidates"])
+        if r is not None and (best is None or r < best[0]):
+            best = (r, x)
+    if best is not None and (name is None or rank is None or best[0] <= rank):
+        return None, best[1], lines
+    if name is not None and rank is not None:
+        return name, None, lines
+    if parked:
+        return None, parked[0], lines
+    return name, None, lines
+
+
+def parked_drop_reason(db: str, x: dict) -> str | None:
+    """Why a parked proposal can never be resumed, else None (reads tickets only)."""
+    ct = x.get("change_ticket")
+    if ct and (i := issue(db, ct)) and i.get("status") == "closed":
+        return "change ticket closed"
+    ids = x["proposal"]["candidates"]
+    if not any((i := issue(db, tid)) and i.get("status") != "closed" for tid in ids):
+        return "all candidates closed"
+    return None
 
 
 def _batch_skip(db: str, batch: dict, where: dict, proposed: list, *, live: bool) -> str | None:
@@ -1137,7 +1215,7 @@ def _step_once(
         out = run_step(ctx)
     if not data and e["data"].get(step) is data:
         del e["data"][step]
-    if isinstance(out, _Restart):
+    if isinstance(out, (_Restart, _Parked)):
         return out
     end = datetime.now(UTC)
     msg = _msg(out.message)
@@ -1438,7 +1516,9 @@ def _early_start(s, db: str, e: dict, now: datetime) -> None:
     # The finished run's batch stays on the done entry; only a fresh ranking counts.
     fresh = copy.deepcopy(s)
     fresh["pipeline"] = {**(fresh.get("pipeline") or {}), db: {**entry(s, db), "batch": None}}
-    if next_batch(fresh, db, live=False)[0] is None:
+    if next_batch(fresh, db, live=False)[0] is None and not any(
+        parked_drop_reason(db, x) is None for x in e["parked"]
+    ):
         return
     _begin(e, db, None, steps.index("propose"), now, early=True)
     _put(s, db, e)  # the first step of this tick must not see the finished run's batch
@@ -1629,6 +1709,8 @@ def _tick_repo(
             and _after_install(db, e, out, now, halt, kind)
             and not stopping()
         ):
+            out = _step_once(s, db, e, now, started_at, stopping, kind)
+        if isinstance(out, _Parked) and not stopping():
             out = _step_once(s, db, e, now, started_at, stopping, kind)
         if isinstance(out, _Restart) and not stopping():
             return Restart(_restart_argv(), db, kind)
@@ -1877,6 +1959,13 @@ def _nothing_to_do(step: str, batch: str) -> Outcome:
     return Outcome("done", msg)
 
 
+def _has_comment(row: object, text: str) -> bool:
+    comments = row.get("comments") if isinstance(row, dict) else None
+    return isinstance(comments, list) and any(
+        isinstance(c, dict) and c.get("text") == text for c in comments
+    )
+
+
 def _close_candidates(ctx: StepContext) -> Outcome:
     e, db = ctx.entry, ctx.db
     batch = _bug_batch(e)
@@ -1889,14 +1978,33 @@ def _close_candidates(ctx: StepContext) -> Outcome:
         f"Covered by change {e['name'] or '?'}, merged into {base_of(db)} at "
         f"{(e['commit'] or '')[:12]} (change pipeline run {e['run']})"
     )
-    closed = skipped = 0
+    coverage = candidate_coverage(change_proposal_text(db, e), ids)
+    closed = skipped = partial = 0
     for tid in ids:
         try:
-            if not is_candidate(issue(db, tid)):
+            row = issue(db, tid)
+            if not is_candidate(row):
                 log(
                     f"pipeline {db}: close-candidates: {tid} skipped: not an open candidate of {db}"
                 )
                 skipped += 1
+                continue
+            kind, remaining = coverage.get(tid, ("full", ""))
+            if kind == "partial":
+                note = (
+                    f"Partly covered by change {e['name'] or '?'}, merged into {base_of(db)} at "
+                    f"{(e['commit'] or '')[:12]} (change pipeline run {e['run']}); kept open. "
+                    + (
+                        f"Remaining: {one_line(clean(remaining), 500)}"
+                        if remaining
+                        else "Remaining: not declared; the proposal names a non-goal or "
+                        "deferral for it, see the proposal."
+                    )
+                )
+                if not _has_comment(row, note):  # a resumed step adds the note once
+                    comment_add(db, tid, note)
+                log(f"pipeline {db}: close-candidates: {tid} kept open: partly covered")
+                partial += 1
                 continue
             bd_close(db, tid, reason)
         except Exception:  # noqa: BLE001 - a resume retries; the closes are idempotent
@@ -1905,7 +2013,10 @@ def _close_candidates(ctx: StepContext) -> Outcome:
         for line in candidates.drop_pins(ctx.s, [(tid, "closed")]):
             log(line)
     return Outcome(
-        "done", f"closed {closed} candidates" + (f", skipped {skipped}" if skipped else "")
+        "done",
+        f"closed {closed} candidates"
+        + (f", kept {partial} open (partly covered)" if partial else "")
+        + (f", skipped {skipped}" if skipped else ""),
     )
 
 
@@ -2789,7 +2900,8 @@ def _chosen_batch(ctx: StepContext) -> tuple[str | None, Outcome | None]:
     lines: list[str] = []
     if not batch:  # the entry of this tick may not be in the state yet
         try:
-            batch, lines = next_batch(ctx.s, db, live=True)
+            fresh = {**ctx.s, "pipeline": {**(ctx.s.get("pipeline") or {}), db: e}}
+            batch, lines = next_batch(fresh, db, live=True)
         except (OSError, subprocess.SubprocessError, ValueError) as ex:
             msg = f"waiting for batch eligibility check ({type(ex).__name__})"
             return None, Outcome("wait", msg)
@@ -3014,10 +3126,44 @@ def _note_proposed(ctx: StepContext) -> None:
         log(line)
 
 
+def _resume_parked(ctx: StepContext) -> Outcome | None:
+    """Drop dead parked proposals, then resume the one `next_choice` names (REQ-555)."""
+    e, db = ctx.entry, ctx.db
+    if e["batch"] or not e.get("parked"):
+        return None
+    try:
+        kept = []
+        for x in e["parked"]:
+            why = parked_drop_reason(db, x)
+            if why is None:
+                kept.append(x)
+            else:
+                log(f"pipeline {db}: parked proposal {x['proposal']['ticket']} dropped: {why}")
+        e["parked"] = kept
+        if not kept:
+            return None
+        fresh = {**ctx.s, "pipeline": {**(ctx.s.get("pipeline") or {}), db: e}}
+        x = next_choice(fresh, db, live=True)[1]
+    except (OSError, subprocess.SubprocessError, ValueError) as ex:
+        return Outcome("wait", f"waiting for batch eligibility check ({type(ex).__name__})")
+    if x is None:
+        return None
+    tid = x["proposal"]["ticket"]
+    e["batch"] = x["batch"]
+    e["proposal"] = copy.deepcopy(x["proposal"])
+    e["change_ticket"] = x["change_ticket"]
+    e["parked"] = [y for y in e["parked"] if y["proposal"]["ticket"] != tid]
+    log(f"pipeline {db}: resumed parked proposal {tid} (batch {x['batch']})")
+    return Outcome("done", f"resumed parked proposal {tid}")
+
+
 def _propose(ctx: StepContext) -> Outcome:
     """`propose`: the proposal ticket for the next batch, waited on until merged (Decision 8)."""
     e = ctx.entry
     if e["proposal"] is None:
+        resumed = _resume_parked(ctx)
+        if resumed is not None:
+            return resumed
         batch, out = _chosen_batch(ctx)
         if out is not None:
             return out
@@ -3064,6 +3210,103 @@ def _slot_wait(ctx: StepContext) -> Outcome | None:
     return Outcome("wait", f"waiting for a change slot: {n} of {limit} in flight ({names})")
 
 
+def _expedited_ids(s: dict, db: str, ids: list[str]) -> bool:
+    """True when one of `ids` lies in the tree of a valid ticket mark of `db`."""
+    marks = s.get("expedited")
+    return any(
+        valid_mark(m)
+        and m["db"] == db
+        and m["kind"] == "ticket"
+        and any(tid == m["id"] or tid.startswith(m["id"] + ".") for tid in ids)
+        for m in (marks if isinstance(marks, list) else [])
+    )
+
+
+def _mark_rank(s: dict, db: str, ids: list[str]) -> int | None:
+    """Index among the valid ticket marks of `db` of the first one covering one of `ids`."""
+    marks = s.get("expedited")
+    valid = [
+        m
+        for m in (marks if isinstance(marks, list) else [])
+        if valid_mark(m) and m["kind"] == "ticket"
+    ]
+    for n, m in enumerate(valid):
+        if m["db"] == db and any(tid == m["id"] or tid.startswith(m["id"] + ".") for tid in ids):
+            return n
+    return None
+
+
+def expedited_batch(s: dict, db: str, e: dict) -> str | None:
+    """The batch `propose` would take first when it holds an expedited candidate, else None.
+
+    The run's own batch counts as proposed and its `batch` is cleared; no state is written.
+    """
+    p = e["proposal"]
+    own = e["batch"] or (p or {}).get("change")
+    probe = copy.deepcopy(e)
+    probe["batch"] = None
+    if p is not None and isinstance(own, str):
+        probe["proposed"] = [
+            *probe["proposed"],
+            {
+                "change": p["change"],
+                "batch": own,
+                "candidates": list(p["candidates"]),
+                "ticket": p["ticket"],
+                "change_ticket": p.get("change_ticket"),
+                "at": "",
+            },
+        ]
+    fresh = copy.deepcopy(s)
+    fresh["pipeline"] = {**(fresh.get("pipeline") or {}), db: probe}
+    best: tuple[int, str] | None = None
+    for x in probe["parked"]:
+        ids = x["proposal"]["candidates"]
+        rank = _mark_rank(s, db, ids)
+        if (
+            rank is not None
+            and any((i := issue(db, tid)) and i.get("status") != "closed" for tid in ids)
+            and (best is None or rank < best[0])
+        ):
+            best = (rank, x["batch"])
+    name = next_batch(fresh, db, live=True)[0]
+    if name is not None:
+        ranking = candidates.entry(fresh)
+        for row in candidates.rows(ranking, fresh.get("expedited", [])):
+            if row.key == f"batch:{name}":
+                rank = _mark_rank(s, db, row.item["candidates"]) if row.expedited else None
+                if rank is not None and (best is None or rank < best[0]):
+                    best = (rank, name)
+                break
+    return best[1] if best else None
+
+
+def _park_for_expedited(ctx: StepContext, waiting: Outcome, batch: str) -> Outcome | None:
+    """Park a waiting plan for an expedited batch and begin an early run at `propose`."""
+    e, db, p = ctx.entry, ctx.db, ctx.entry["proposal"]
+    steps = C.pipelines[db]["steps"]
+    if "propose" not in steps or _expedited_ids(ctx.s, db, p["candidates"]):
+        return None
+    x = expedited_batch(ctx.s, db, e)
+    if x is None:
+        return None
+    e["parked"] = [
+        *e["parked"],
+        {
+            "run": e["run"],
+            "batch": batch,
+            "proposal": copy.deepcopy(p),
+            "change_ticket": e["change_ticket"],
+            "at": iso(ctx.now),
+        },
+    ][-PARKED_MAX:]
+    log(f"pipeline {db}: run {e['run']} parked: batch {batch} yields to expedited batch {x}")
+    e["state"] = "done"
+    log(f"pipeline {db}: run {e['run']} finished")
+    _begin(e, db, None, steps.index("propose"), ctx.now, early=True)
+    return _Parked("wait", waiting.message)
+
+
 def _record_in_flight(ctx: StepContext, folder: str, tid: str) -> None:
     e, db = ctx.entry, ctx.db
     try:
@@ -3095,7 +3338,7 @@ def _plan(ctx: StepContext) -> Outcome:
     if e["change"] or e["early"]:
         waiting = _slot_wait(ctx)
         if waiting is not None:
-            return waiting
+            return _park_for_expedited(ctx, waiting, batch) or waiting
     try:
         tid = plan_change(ctx.s, db, folder, intro=intro, change_ticket=e["change_ticket"])
     except PlanError as ex:

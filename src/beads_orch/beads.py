@@ -315,6 +315,8 @@ def read_back_metadata(db: str, tid: str, key: str, value: str) -> bool:
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
         return False
     stored = meta.get(key) if isinstance(meta, dict) else None
+    if key == RELEASE_AFTER_KEY and value == "true" and stored is True:
+        return True  # real bd stores a bare `true` as the JSON boolean (ADR-0103 Decision 6)
     return isinstance(stored, str) and stored == value
 
 
@@ -473,16 +475,102 @@ def find_backlog(db: str, title: str) -> list[dict]:
 
 
 FLAKY_DESC = (
-    "orch appends one entry per gate that failed and passed on its rerun (gate_rerun): date, "
-    "ticket, gate command and the first run's output tail. Fix or stabilise the tests named in "
-    "the notes; close this ticket when they are fixed."
+    "orch rewrites the notes as a per-test summary on every gate that failed and passed on its "
+    "rerun (gate_rerun): how often each test flaked, first and last date and ticket, and the "
+    "newest output tail. Fix or stabilise the tests named in the notes; close this ticket when "
+    "they are fixed. Comment on this ticket instead of editing the notes: orch overwrites them."
 )
+
+FLAKY_HEADER = "orch flaky summary (rewritten on every flake)"
+FLAKY_MAX_TESTS = 50
+FLAKY_NAME_MAX = 120
+FLAKY_TAIL_BYTES = 2000
+_DATE = r"\d{4}-\d{2}-\d{2}"
+_FLAKY_SUMMARY = re.compile(
+    rf"^- (?P<test>.+): (?P<n>\d+)x, first (?P<d1>{_DATE}) (?P<t1>\S+), "
+    rf"last (?P<d2>{_DATE}) (?P<t2>\S+)$"
+)
+_FLAKY_LEGACY = re.compile(rf"^(?P<d>{_DATE}) (?P<t>\S+) (?P<cmd>.*)$")
+_FLAKY_FENCE = re.compile(r"^(`{3,})")
+_FLAKY_FIXED = (FLAKY_HEADER, "Newest output (", "… and ")
+
+
+def _flaky_parse(notes: str) -> dict[str, list]:
+    """Read summary lines and legacy raw entries; everything else is dropped.
+
+    Returns test -> [count, first date, first ticket, last date, last ticket]. Parsed values are
+    only written back into the notes, never used as commands, paths or arguments.
+    """
+    stats: dict[str, list] = {}
+
+    def add(test: str, n: int, d1: str, t1: str, d2: str, t2: str) -> None:
+        cur = stats.get(test)
+        if cur is None:
+            stats[test] = [n, d1, t1, d2, t2]
+            return
+        cur[0] += n
+        if d1 < cur[1]:
+            cur[1], cur[2] = d1, t1
+        if d2 >= cur[3]:
+            cur[3], cur[4] = d2, t2
+
+    fence = ""
+    pending = ""  # a line that may be the test ids of the next legacy entry
+    for line in notes.splitlines():
+        if fence:
+            if line.strip() == fence:
+                fence = ""
+            continue
+        m = _FLAKY_FENCE.match(line)
+        if m:
+            fence = m.group(1)
+            pending = ""
+            continue
+        m = _FLAKY_SUMMARY.match(line)
+        if m:
+            add(m["test"], int(m["n"]), m["d1"], m["t1"], m["d2"], m["t2"])
+            pending = ""
+            continue
+        m = _FLAKY_LEGACY.match(line)
+        if m:
+            names = [x.strip()[:FLAKY_NAME_MAX] for x in pending.split(",") if x.strip()]
+            for name in names or [m["cmd"][:FLAKY_NAME_MAX]]:
+                add(name, 1, m["d"], m["t"], m["d"], m["t"])
+            pending = ""
+            continue
+        pending = "" if line.startswith(_FLAKY_FIXED) else line
+    return stats
+
+
+_FLAKY_LINEBREAK = re.compile(r"[\r\n\v\f\x1c-\x1e\x85\u2028\u2029]+")
+
+
+def _flaky_name(name: str) -> str:
+    """A test id on one line: line breaks become a space, so it cannot forge a summary line."""
+    return _FLAKY_LINEBREAK.sub(" ", name)[:FLAKY_NAME_MAX]
+
+
+def _flaky_render(stats: dict[str, list], today: str, tid: str, tail: str) -> str:
+    items = sorted(stats.items())  # test ascending, then newest last date first (stable)
+    items.sort(key=lambda kv: kv[1][3], reverse=True)
+    lines = [FLAKY_HEADER]
+    for test, (n, d1, t1, d2, t2) in items[:FLAKY_MAX_TESTS]:
+        lines.append(f"- {test}: {n}x, first {d1} {t1}, last {d2} {t2}")
+    if len(items) > FLAKY_MAX_TESTS:
+        lines.append(f"… and {len(items) - FLAKY_MAX_TESTS} more tests")
+    cut = tail.encode("utf-8")[-FLAKY_TAIL_BYTES:].decode("utf-8", "ignore")
+    fence = "`" * max(3, max((len(r) for r in re.findall(r"`+", cut)), default=0) + 1)
+    lines.append(f"Newest output ({today} {tid}):")
+    lines.append(f"{fence}\n{cut}\n{fence}")
+    return "\n".join(lines)
 
 
 def flaky_note(db: str, tid: str, cmd: str, tail: str, tests: Sequence[str] = ()) -> str:
-    """Create or reuse `Flaky tests in the <db> gate` (P3, bug, backlog); append an entry.
+    """Create or reuse `Flaky tests in the <db> gate` (P3, bug, backlog); rewrite its notes.
 
-    With `tests` the entry starts with their ids on a line of their own (display only).
+    The notes are a bounded per-test summary (design Decision 8): old summary lines and legacy
+    raw entries are parsed, the new flake is added, and the result replaces the notes through
+    `bd update --notes`, as one argument.
     """
     title = f"Flaky tests in the {db} gate"
 
@@ -502,10 +590,17 @@ def flaky_note(db: str, tid: str, cmd: str, tail: str, tests: Sequence[str] = ()
         closed_ok=False,
         legacy=earlier,
     )
-    text = f"{date.today().isoformat()} {tid} {cmd}\n```\n{tail[-2000:]}\n```"
-    if tests:
-        text = ", ".join(tests) + "\n" + text
-    bd(db, "update", nid, "--append-notes", text)
+    stats = _flaky_parse(str(issue(db, nid).get("notes") or ""))
+    today = date.today().isoformat()
+    names = [_flaky_name(t) for t in tests if t] or [_flaky_name(cmd)]
+    for name in dict.fromkeys(names):
+        cur = stats.get(name)
+        if cur is None:
+            stats[name] = [1, today, tid, today, tid]
+        else:
+            cur[0] += 1
+            cur[3], cur[4] = today, tid
+    bd(db, "update", nid, "--notes", _flaky_render(stats, today, tid, tail))
     return nid
 
 

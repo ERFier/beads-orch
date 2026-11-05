@@ -191,6 +191,20 @@ KEYS: tuple[Key, ...] = (
         since="0.8.0b1",
     ),
     Key(
+        "general.gate_hang_idle_s",
+        "exec",
+        default=config.DEFAULT_GATE_HANG_IDLE_S,
+        help="Seconds without CPU use after which a gate counts as hung (0: off).",
+        since="",
+    ),
+    Key(
+        "general.gate_hang_factor",
+        "exec",
+        default=config.DEFAULT_GATE_HANG_FACTOR,
+        help="Multiple of the gate's usual duration before the hang check applies.",
+        since="",
+    ),
+    Key(
         "notify.ntfy_url",
         "secret",
         secret=True,
@@ -542,6 +556,28 @@ KEYS: tuple[Key, ...] = (
     Key("tools.*.coauthor", "exec", help="Commit coauthor trailer.", since="0.1.0"),
     Key(
         "tools.*.max_parallel", "exec", help="Concurrent agent limit for this tool.", since="0.32.0"
+    ),
+    Key(
+        "tools.*.context_tokens",
+        "exec",
+        default=config.CONTEXT_TOKENS_DEFAULT,
+        help="Context window of the tool in estimated tokens (8000 to 10000000).",
+    ),
+    Key(
+        "general.prompt_share_pct",
+        "policy",
+        default=config.PROMPT_SHARE_DEFAULT,
+        help="Percent of the context window the variable parts of a prompt may use (1 to 50).",
+    ),
+    Key("repos.*.prompt_caps", "policy", help="Per-kind caps of the variable prompt parts."),
+    *(
+        Key(
+            f"repos.*.prompt_caps.{kind}",
+            "policy",
+            default=cap,
+            help=f"Cap of the {kind} part of a prompt in estimated tokens (100 to 100000).",
+        )
+        for kind, cap in config.PROMPT_CAP_DEFAULTS.items()
     ),
     Key("roles.*.level", "policy", default="repo", help="Role repository level.", since="0.1.0"),
     Key("roles.*.kind", "policy", help="Role processor kind.", since="0.1.0"),

@@ -17,7 +17,7 @@ The documentation SHALL classify every key of `state.json` and every file of the
 - **THEN** no `bd` call carries the fields `session`, `last_gate` or `gate_ok`, a provider pause or a `runs` entry
 
 ### Requirement: The shared ticket record lives in Beads
-After a state save that changed a ticket's shared fields, orch SHALL write them to the ticket's metadata key `orch` as JSON text with `"v": 1`, keeping the last 20 history entries and at most 16 KiB. It SHALL write no other metadata key. A failed write SHALL be logged and retried at the next save and SHALL NOT stop the loop.
+After a state save that changed a ticket's shared fields, orch SHALL write them to the ticket's metadata key `orch` as JSON text with `"v": 1`, keeping the last 20 history entries and at most 16 KiB. It SHALL write no metadata key other than `orch` and, for a ticket's gate command, `test` (ADR-0082). A failed write SHALL be logged and retried at the next save and SHALL NOT stop the loop.
 
 #### Scenario: Attempt recorded
 - **WHEN** orch counts an attempt on ticket `t`

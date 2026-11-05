@@ -96,8 +96,10 @@ from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
     approval_branch,
     approval_tip,
+    change_epic,
     integration_branch,
     paths_text,
+    ticket_base,
 )
 from .hooks import load_plugins
 from .kinds import claim_deferred, complete_ask, set_notify_deferred
@@ -713,6 +715,71 @@ def _approved_text(ap: dict) -> str:
     )
 
 
+def _ready_marker(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
+    """Whether a ready-to-merge ticket needs a human approval now, its marker, and the tip.
+
+    Read only, the same decision as the merge (gitops.merge_or_hold, hold_for_approval and the
+    merge queue): a change member merges into its change branch without approval; a change
+    epic and a base-branch ticket follow the repo's require_approval mode, a pipeline hold and
+    the stored decision (ADR-0024). Nothing is computed or stored here.
+    """
+    tid = x["id"]
+    try:
+        tip = approval_tip(db, tid, x, s)
+    except (ConfigError, OSError, subprocess.SubprocessError):
+        tip = None
+    if has_label(db, x, "needs-human"):
+        # A merge hold: the merge queue skips the row for every target until
+        # `orch approve` clears the label, whatever the approval mode says.
+        return True, f"needs your approval → orch approve {one_line(approval.clean(tid), 80)}", tip
+    if change_epic(db, tid, s) is None:
+        target = ticket_base(db, x, s)
+        if target != base_of(db):
+            branch = one_line(approval.clean(target), 200)
+            return False, f"no approval needed: merges into its change branch {branch}", tip
+    ap = approval_of(s, db, tid)
+    if ap is not None and tip is not None and ap["tip"] == tip:
+        by = one_line(approval.clean(ap["by"]), 64)
+        return False, f"approved by {by} (tip {tip[:12]}), waiting for the merge queue", tip
+    need = f"needs your approval → orch approve {one_line(approval.clean(tid), 80)}"
+    mode = approval.mode(db)
+    if approval.forced(s, db, tid) or mode is True:
+        return True, need, tip
+    if mode is False:
+        return False, "no approval needed (approval is off for this repo)", tip
+    entry = approval.stored(s, db, tid)
+    if entry is None or tip is None:
+        return False, "not decided yet", tip
+    try:
+        current = entry["fingerprint"] == approval.fingerprint(tip, approval.policy(db))
+    except (ConfigError, OSError, subprocess.SubprocessError):
+        current = False
+    if not current:
+        # Stale: the merge queue recomputes this decision, so no outcome is shown yet.
+        return False, "not decided yet", tip
+    if entry["human"] is True:
+        return True, need, tip
+    return (
+        False,
+        f"no approval needed (policy score {entry['score']}/{entry['threshold']}, "
+        "below the threshold)",
+        tip,
+    )
+
+
+_MARKER_CACHE: dict[tuple[str, str], tuple[bool, str, str | None]] | None = None
+
+
+def _marker_once(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
+    """`_ready_marker`, computed once per (db, ticket) while a command holds the cache."""
+    if _MARKER_CACHE is None:
+        return _ready_marker(db, x, s)
+    key = (db, x["id"])
+    if key not in _MARKER_CACHE:
+        _MARKER_CACHE[key] = _ready_marker(db, x, s)
+    return _MARKER_CACHE[key]
+
+
 def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
     """The labelled summary block of one pending row (ADR-0024 Decision 7)."""
     tickets = s.get("tickets")
@@ -724,7 +791,15 @@ def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
             "   Summary (agent-written, not used for the decision):",
             *(f"     {line}" for line in approval.clean(sm["text"]).split("\n")),
         ]
-    if isinstance(sm, dict) and (status == "failed" or status == "skipped"):
+    # A stale "no summary role configured" is not shown once a summary role exists (the next
+    # loop pass runs the summary); it reads as not written yet.
+    stale = (
+        isinstance(sm, dict)
+        and status == "skipped"
+        and sm.get("reason") == "no summary role configured"
+        and "summary" in C.roles
+    )
+    if isinstance(sm, dict) and (status == "failed" or status == "skipped") and not stale:
         reason = approval.clean(str(sm.get("reason") or "unknown")).replace("\n", " ")
         return [f"   No summary available ({reason})."]
     if status == "pending" or (status != "done" and entry["human"]):
@@ -762,15 +837,15 @@ def _request_lines(s: dict, db: str, tid: str) -> list[str]:
 def cmd_pending(a):
     s = load_state()
     rows = []
+    human = False  # an open entry that needs a human, or a closed one to approve again
     for db in all_dbs():
         for x in open_issues(db):
             if not has_label(db, x, "ready-to-merge"):
                 continue
+            needs, marker, now_tip = _ready_marker(db, x, s)
+            human = human or needs
             rows.append(f"{one_line(x['id'], 80)} ({db}): {approval.clean(x.get('title', ''))}")
-            try:
-                now_tip = approval_tip(db, x["id"], x, s)
-            except (ConfigError, OSError, subprocess.SubprocessError):
-                now_tip = None
+            rows.append("   " + marker)
             rows.append(f"   tip {now_tip[:12]}" if now_tip else "   tip unreadable")
             rows += _request_lines(s, db, x["id"])
             entry = approval.stored(s, db, x["id"])
@@ -781,13 +856,17 @@ def cmd_pending(a):
                 rows.append("   " + approval.decision_text(entry))
                 rows += _summary_lines(s, db, x["id"], entry)
     for db in all_dbs():
-        rows += [
+        closed = [
             f"{x['id']} ({db}): {approval.clean(x.get('title', ''))} "
             "(closed — merge with `orch approve` after reopening)"
             for x in closed_with_labels(db)
             if has_label(db, x, "ready-to-merge")
         ]
-    print("\n".join(rows) or "Nothing waiting for approval.")
+        human = human or bool(closed)
+        rows += closed
+    if not human:
+        rows.insert(0, "Nothing waiting for approval.")
+    print("\n".join(rows))
 
 
 def cmd_approve(a):
@@ -863,7 +942,8 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
         rec = specs[k]
         if not isinstance(rec, dict) or rec.get("done"):
             continue
-        if not rec.get("integration_branch") and not rec.get("blocked"):
+        planned = rec.get("integration") is True
+        if not rec.get("integration_branch") and not rec.get("blocked") and not planned:
             continue
         db = k.split(":", 1)[0]
         if db not in issues:
@@ -873,6 +953,9 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
         n = len(open_descendants(epic, issues[db])) if epic else 0
         if n:
             parts.append(f"{n} open ticket" + ("" if n == 1 else "s"))
+        if not rec.get("integration_branch") and not rec.get("blocked"):
+            # planned change: ensure_integration creates its branch with the first ticket
+            parts.append("not started (branch created with the first ticket)")
         epic_issue = next((x for x in issues[db] if x["id"] == epic), None)
         human = epic_issue is not None and has_label(db, epic_issue, "needs-human")
         ready = epic_issue is not None and has_label(db, epic_issue, "ready-to-merge")
@@ -885,15 +968,12 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
         elif rec.get("blocked"):
             parts.append(f"held — {rec['blocked']}")
         elif rec.get("change_merge") == "pending":
-            ap = approval_of(s, db, epic) if ready else None
-            if ap:
-                parts.append(_approved_text(ap))
+            if epic_issue is not None and ready:
+                parts.append(_marker_once(db, epic_issue, s)[1])
             elif human:
                 parts.append("held — needs human")
-            elif ready:
-                parts.append(f"waiting for approval → orch approve {one_line(epic, 80)}")
         name = PurePosixPath(k.split(":", 1)[1]).name
-        branch = rec.get("integration_branch") or integration_branch(k)
+        branch = rec.get("integration_branch") or integration_branch(k, rec)
         text = "; ".join(parts)
         lines.append(
             f"  {branch}  change {name} (epic {one_line(epic, 80)})" + (f": {text}" if text else "")
@@ -923,6 +1003,8 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
     ready = has("ready-to-merge")
     if ready:
         lines.append("   Ready to merge: " + ", ".join(one_line(x["id"], 80) for x in ready))
+        for x in ready:
+            lines.append(f"     {one_line(x['id'], 80)}: {_marker_once(db, x, s)[1]}")
         for x in ready:
             entry = approval.stored(s, db, x["id"])
             if entry and entry["human"] is True:
@@ -1107,6 +1189,9 @@ def _refusal_line() -> str | None:
     return f"Not starting: {who} is dispatchable but refused: {one_line(row.get('reason'), 160)}"
 
 
+_ACTIVITY_MAX_DEPTH = 5000  # deeper rows are skipped: a forged depth must not size the indent
+
+
 def _activity_lines(now: datetime) -> list[str]:
     """Format the live activity file as printable status lines."""
     rows = progress.read_activity(C.data / "activity.json")
@@ -1122,7 +1207,11 @@ def _activity_lines(now: datetime) -> list[str]:
             if since.tzinfo is None or since.utcoffset() is None:
                 continue
             depth = row.get("depth")
-            if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
+            if (
+                isinstance(depth, bool)
+                or not isinstance(depth, int)
+                or not 0 <= depth <= _ACTIVITY_MAX_DEPTH
+            ):
                 continue
             subject, what = one_line(row.get("subject")), one_line(row.get("what"))
             local_since = since.astimezone()
@@ -1156,6 +1245,15 @@ def _activity_lines(now: datetime) -> list[str]:
 
 
 def cmd_status(a):
+    global _MARKER_CACHE
+    _MARKER_CACHE = {}
+    try:
+        _status(a)
+    finally:
+        _MARKER_CACHE = None
+
+
+def _status(a):
     from .loop import _claimed_in_progress, _orphaned_in_progress, read_ready
 
     s = load_state()
@@ -1168,8 +1266,11 @@ def cmd_status(a):
         def has(lb, items=items, db=db):
             return [x for x in items if has_label(db, x, lb)]
 
+        ready_items = has("ready-to-merge")
+        need_approval = sum(1 for x in ready_items if _marker_once(db, x, s)[0])
         print(
-            f"== {db}: {len(items)} open, {len(has('ready-to-merge'))} ready to merge, "
+            f"== {db}: {len(items)} open, {len(ready_items)} ready to merge "
+            f"({need_approval} need your approval), "
             f"{len(has('needs-human'))} need you, {len(has('human-task'))} human tasks, "
             f"{len(has('backlog'))} backlog"
         )
@@ -1756,6 +1857,24 @@ def _scope_table(rows: list[dict]) -> list[str]:
     )
 
 
+def _phase_table(rows: list[dict]) -> list[str]:
+    return _grid(
+        ["gate phases", "stage", "scope", "repo", "gates", "median", "total"],
+        [
+            [
+                r["phase"],
+                r["stage"],
+                r["scope"],
+                r["repo"],
+                str(r["gates"]),
+                journal.duration_text(r["median_s"]),
+                journal.duration_text(r["total_s"]),
+            ]
+            for r in rows
+        ],
+    )
+
+
 def _host_table(rows: list[dict]) -> list[str]:
     dash = lambda v: "-" if v is None else str(v)  # noqa: E731
     return _grid(
@@ -1943,11 +2062,14 @@ def cmd_metrics(a):
         ("day", journal.summarize(lines, day, gates=True)),
     ]
     scope = journal.scope_rows(lines)
+    phases = journal.phase_rows(lines)
     out: list[str] = []
     for title, rows in tables:
         out += _metrics_table(title, rows) + [""]
     if scope:
         out += _scope_table(scope) + [""]
+    if phases:
+        out += _phase_table(phases) + [""]
     hosts = journal.host_rows(lines)
     if hosts:
         out += _host_table(hosts) + [""]
@@ -1994,6 +2116,24 @@ def cmd_metrics(a):
                             _opt(r["median_s"]),
                         ]
                         for r in scope
+                    ],
+                )
+            if phases:
+                _write_csv(
+                    a.csv,
+                    "phases",
+                    ["repo", "stage", "scope", "phase", "gates", "median_s", "total_s"],
+                    [
+                        [
+                            r["repo"],
+                            r["stage"],
+                            r["scope"],
+                            r["phase"],
+                            r["gates"],
+                            _opt(r["median_s"]),
+                            _opt(r["total_s"]),
+                        ]
+                        for r in phases
                     ],
                 )
             if hosts:
@@ -2171,6 +2311,17 @@ def _is_mark(m, db: str | None, kind: str, ident: str) -> bool:
     )
 
 
+def _note_unranked(s: dict, ids: list[str]) -> None:
+    """Say that a ranking is requested for open candidates no ranking holds (REQ-552)."""
+    if candidates.rank_role_problem() is not None:
+        return
+    e = candidates.entry(s)
+    held = {c for b in e["batches"] for c in b["candidates"]}
+    for i in dict.fromkeys(ids):
+        if i not in held and i not in e["asked"] and _open_candidate(i):
+            print(f"{i} is not in the ranking; orch requests a ranking at its next poll")
+
+
 def cmd_expedite(a) -> int:
     kind, ident = _expedite_target(a)
     s = load_state()
@@ -2183,6 +2334,8 @@ def cmd_expedite(a) -> int:
     s["expedited"] = [*marks, {"db": db, "kind": kind, "id": ident, "since": since}]
     save_state(s)
     print(f"Expedited {ident} ({db}).")
+    if kind == "ticket":
+        _note_unranked(s, [ident])
     return 0
 
 
@@ -2198,20 +2351,6 @@ def cmd_unexpedite(a) -> int:
     save_state(s)
     print(f"Unexpedited {ident} ({hit.get('db')}).")
     return 0
-
-
-def _rank_role_problem() -> str | None:
-    """Why no ranking ticket can be created, or None (ADR-0025 Decision 8, `rank` step 1)."""
-    name = C.candidates["role"]
-    rc = C.roles.get(name)
-    sys_entry = C.repos.get(C.system)
-    level = sys_entry.get("level", "repo") if isinstance(sys_entry, dict) else "repo"
-    if isinstance(rc, dict) and rc.get("kind") == "rank" and rc.get("level", "repo") == level:
-        return None
-    return (
-        f'orch candidates rank: no role {candidates._s(name, 80)} of kind "rank"; '
-        f'add [roles.{candidates._s(name, 80)}] with kind = "rank" (see docs/extending.md)'
-    )
 
 
 def _ranking_needs_human(o: dict | None) -> bool:
@@ -2278,7 +2417,7 @@ def _candidates_show(a) -> int:
 
 
 def _candidates_rank() -> int:
-    problem = _rank_role_problem()
+    problem = candidates.rank_role_problem()
     if problem:
         print(problem, file=sys.stderr)
         return 2
@@ -2306,7 +2445,7 @@ def _open_candidate(x: str) -> bool:
             i = issue(db, x)
         except (OSError, subprocess.SubprocessError, ValueError, RuntimeError):
             continue
-        if candidates.is_candidate(i) and i.get("id", x) == x:
+        if candidates.is_open_candidate(i, x):
             return True
     return False
 
@@ -2346,6 +2485,7 @@ def _candidates_pin(a) -> int:
     s["candidates"]["pinned"] = []  # the legacy list of batch names
     save_state(s)
     print("Pins cleared." if a.clear else "Pinned: " + ", ".join(pinned))
+    _note_unranked(s, pinned)
     return 0
 
 
@@ -2502,6 +2642,9 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
             f"{_pl_text(x['name'], 100)} (plan {_pl_text(x['plan'], 80)})" for x in e["in_flight"]
         )
         lines.append(f"In flight ({len(e['in_flight'])} of {maximum}): {shown_changes}")
+    for x in e["parked"]:
+        shown_ticket = _pl_text(x["proposal"]["ticket"], 80)
+        lines.append(f"parked: {_pl_text(x['batch'], 100)} ({shown_ticket})")
     if "propose" in steps:
         lines.append("Next batch: " + _pl_next(s, db, e)[1])
     lines.append("Last tick: " + (_pl_when(e["ticked"]) if e["ticked"] else "never"))
@@ -2534,6 +2677,16 @@ def _pl_json(s, db: str, configured: bool) -> dict:
         "early": e["early"],
         "max_changes": C.pipelines.get(db, {}).get("max_changes", 1),
         "in_flight": e["in_flight"],
+        "parked": [
+            {
+                "batch": x["batch"],
+                "proposal": x["proposal"]["ticket"],
+                "change_ticket": x["change_ticket"],
+                "run": x["run"],
+                "at": x["at"],
+            }
+            for x in e["parked"]
+        ],
         "steps": [{"name": n, "status": _pl_status(e, i)} for i, n in enumerate(steps)],
         **{k: e[k] for k in ("ticket", "hold", "batch", "proposal", "plan", "version", "tag")},
         "next_batch": nxt,
@@ -3037,11 +3190,55 @@ def _show_select_ticket(a, s) -> tuple[str, str, dict] | int:
     return role, db, i
 
 
-def _show_text(parts, run_time: list[str]) -> str:
+def _show_sizes(parts, cuts) -> list[dict]:
+    """Per part: bytes, estimated tokens and the cut (None, or the original bytes and lines)."""
+    from . import budget
+
+    by_kind = {c.kind: c for c in cuts}
+    out = []
+    for p in parts:
+        c = by_kind.get(p.kind)
+        out.append(
+            {
+                "bytes": len(p.text.encode("utf-8")),
+                "tokens": budget.estimate(p.text),
+                "cut": None if c is None else {"bytes": c.orig_bytes, "lines": c.lines_left_out},
+            }
+        )
+    return out
+
+
+def _show_tool(a, role, rc, s, db, tid) -> str | None | int:
+    """The tool whose budget `prompts show` uses: --tool, else the ticket's last tool when it
+    is one of the role's tools, else the first one. Never consults pauses. Or the exit code."""
+    tools = kinds.usable_tools(rc)
+    if a.tool is not None:
+        if a.tool not in tools:
+            print(
+                f"prompts show: tool {one_line(a.tool, 64)} is not a tool of role "
+                f"{one_line(role, 64)}; tools: " + ", ".join(one_line(t, 64) for t in tools),
+                file=sys.stderr,
+            )
+            return 2
+        return a.tool
+    last = kinds._session_tool(s, db, tid) if tid else None
+    if last in tools:
+        return last
+    return tools[0] if tools else None
+
+
+def _show_text(parts, run_time: list[str], sizes=None, budget_line: str | None = None) -> str:
     lines = []
     for n, p in enumerate(parts, 1):
         source = approval.clean(p.source).replace("\n", " ")
-        lines.append(f"── {n}. {source} ──")
+        size = ""
+        if sizes is not None:
+            z = sizes[n - 1]
+            size = f" ({z['bytes']} B, ~{z['tokens']} tok"
+            if z["cut"]:
+                size += f", cut from {z['cut']['bytes']} B"
+            size += ")"
+        lines.append(f"── {n}. {source}{size} ──")
         if p.placeholders:
             lines.append(
                 "placeholders: "
@@ -3054,7 +3251,10 @@ def _show_text(parts, run_time: list[str]) -> str:
         if body and body[-1] == "":
             body.pop()
         lines.extend(f"│ {line}" for line in body)
-    lines.append("run time: " + (", ".join(run_time) or "(none)"))
+    last = "run time: " + (", ".join(run_time) or "(none)")
+    if budget_line:
+        last += "; " + budget_line
+    lines.append(last)
     return "\n".join(lines)
 
 
@@ -3114,12 +3314,18 @@ def cmd_prompts_show(a):
     run_time = frozenset(PROMPT_RUN_TIME)
     s = load_state()
     ticket = None
+    tool: str | None = None
+    fitted = None
     if a.ticket is not None:
         picked = _show_select_ticket(a, s)
         if isinstance(picked, int):
             return picked
         role, db, ticket = picked
         rc = C.roles[role]
+        chosen_tool = _show_tool(a, role, rc, s, db, ticket["id"])
+        if isinstance(chosen_tool, int):
+            return chosen_tool
+        tool = chosen_tool
         kind = rc["kind"]
         st = tstate(s, db, ticket["id"])
         tid = ticket["id"]
@@ -3135,6 +3341,7 @@ def cmd_prompts_show(a):
                     refs=(),
                     snap=C.snap,
                     run_time=run_time,
+                    tool=tool,
                     TICKET=tid,
                     BASE=ticket_base(db, ticket, s),
                 )
@@ -3149,9 +3356,12 @@ def cmd_prompts_show(a):
                     snap=C.snap,
                     ref=specs.spec_ref(ticket, db),
                     run_time=run_time,
+                    tool=tool,
                     TICKET=tid,
                     DB=db,
                 )
+            if hasattr(parts, "parts"):
+                fitted, parts = parts, parts.parts
         except (OSError, subprocess.SubprocessError, RuntimeError) as e:
             print(f"prompts show: cannot read ticket {tid}: {type(e).__name__}", file=sys.stderr)
             return 1
@@ -3162,26 +3372,51 @@ def cmd_prompts_show(a):
         role, db = chosen
         rc = C.roles[role]
         kind = rc.get("kind", "work")
+        if a.tool is not None:
+            picked_tool = _show_tool(a, role, rc, s, db, "")
+            if isinstance(picked_tool, int):
+                return picked_tool
         parts = agents.render_parts(rc, db, snap=C.snap, run_time=run_time)
     head = parts[0].text if parts else ""
     used = [f"${n}" for n in PROMPT_RUN_TIME if re.search(r"\$" + n + r"(?![A-Za-z0-9_])", head)]
+    sizes = _show_sizes(parts, fitted.cuts if fitted and not fitted.over else [])
+    info = None
+    if fitted is not None and tool is not None:
+        from . import budget as _budget
+        from .config import context_tokens, prompt_share_pct
+
+        info = {
+            "tool": tool,
+            "context_tokens": context_tokens(tool),
+            "share_pct": prompt_share_pct(),
+            "tokens": _budget.budget_of(tool),
+        }
     if a.json:
-        print(
-            json.dumps(
-                {
-                    "v": 1,
-                    "role": role,
-                    "repo": db,
-                    "ticket": ticket["id"] if ticket else None,
-                    "kind": kind,
-                    "parts": [{"source": p.source, "kind": p.kind, "text": p.text} for p in parts],
-                    "placeholders": parts[0].placeholders if parts else {},
-                    "run_time": used,
-                }
-            )
-        )
+        doc = {
+            "v": 1,
+            "role": role,
+            "repo": db,
+            "ticket": ticket["id"] if ticket else None,
+            "kind": kind,
+            "parts": [
+                {"source": p.source, "kind": p.kind, "text": p.text, **z}
+                for p, z in zip(parts, sizes, strict=True)
+            ],
+            "placeholders": parts[0].placeholders if parts else {},
+            "run_time": used,
+        }
+        if info is not None:
+            doc["budget"] = info
+        print(json.dumps(doc))
     else:
-        print(_show_text(parts, used))
+        line = None
+        if info is not None and fitted is not None and tool is not None:
+            line = (
+                f"start prompt ~{fitted.tokens} tok of budget {info['tokens']} "
+                f"(tool {approval.clean(tool)}: context_tokens {info['context_tokens']}, "
+                f"share {info['share_pct']}%)"
+            )
+        print(_show_text(parts, used, sizes, line))
     return 0
 
 
@@ -3876,6 +4111,14 @@ def build_parser():
         metavar="ID",
         help="show the next-run prompt of this ticket",
     )
+    _arg(
+        y,
+        "none",
+        "--tool",
+        metavar="T",
+        help="fit to the budget of this tool of the role (default: the ticket's last tool, "
+        "else the role's first)",
+    )
     y.add_argument("--json", action="store_true", help="print the parts as one JSON object")
     x.set_defaults(f=cmd_prompts)
 
@@ -3985,11 +4228,49 @@ def _argcomplete():
     return argcomplete
 
 
+def _unknown_subcommand(parser: argparse.ArgumentParser, line: str) -> bool:
+    """True when a word before the cursor names no subcommand of the command reached so far.
+
+    argcomplete cannot parse an invalid choice and falls back to the top-level commands, so
+    `orch accept <TAB>` would offer `--help --config ... candidates ...` (beads-orch-zj9a).
+    The words are split the way argcomplete splits them (quotes kept, the word under the
+    cursor left out), so a quoted option value with spaces stays one word.
+    """
+    from argcomplete.lexers import split_line  # lazy: only with the `completion` extra
+
+    words = split_line(line)[3]
+    current, i = parser, 1
+    while i < len(words):
+        word = words[i]
+        i += 1
+        if word.startswith("-"):
+            action = next((a for a in current._actions if word in a.option_strings), None)
+            if action is not None and action.nargs != 0 and "=" not in word:
+                i += 1  # the option's value
+            continue
+        subparsers = next(
+            (a for a in current._actions if isinstance(a, argparse._SubParsersAction)), None
+        )
+        if subparsers is None:
+            return False  # positional arguments: nothing to check
+        if word not in subparsers.choices:
+            return True
+        current = subparsers.choices[word]
+    return False
+
+
 def _complete_on_tab(parser: argparse.ArgumentParser) -> None:
     """Answer a Tab (`_ARGCOMPLETE` set); without the extra exit 1 and write nothing."""
     argcomplete = _argcomplete()
     if argcomplete is None:
         raise SystemExit(1)
+    line = os.environ.get("COMP_LINE", "")
+    try:
+        line = line[: int(os.environ["COMP_POINT"])]
+    except (KeyError, ValueError):
+        pass
+    if _unknown_subcommand(parser, line):
+        raise SystemExit(0)  # no candidates: the shell offers nothing
     argcomplete.autocomplete(
         parser,
         default_completer=argcomplete.completers.FilesCompleter(),

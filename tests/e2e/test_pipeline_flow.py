@@ -119,7 +119,16 @@ def test_req157_steps_after_a_change_close_its_candidates_then_wait_for_a_human(
         human=f'\n[repos.{REPO}.pipeline.human]\ncheck = "Look at the result."\n',
     )
     a, b = _candidate(ws, "covered"), _candidate(ws, "other")
-    _finish_change(ws, proposed=[{"change": "x", "batch": "b", "candidates": [a], "ticket": "t"}])
+    arch = ws.root / REPO / "openspec" / "changes" / "archive" / "2026-11-04-x"
+    arch.mkdir(parents=True)
+    (arch / "proposal.md").write_text(f"# x\n\nCoverage: {a} full\n", encoding="utf-8")
+    _git(ws, "add", ".")
+    _git(ws, "commit", "-qm", "Archive x")
+    _finish_change(
+        ws,
+        proposed=[{"change": "x", "batch": "b", "candidates": [a], "ticket": "t"}],
+        record={"commit": _git(ws, "rev-parse", "develop"), "format": "openspec"},
+    )
     ws.orch("run", "--once")
     ws.orch("run", "--once")
 
@@ -191,6 +200,37 @@ def test_req157_a_b_c_hand_written_candidates_line_only(workspace, monkeypatch, 
         assert ws.issues(REPO)[status_of]["status"] == "open"
     calls = [json.loads(x)["argv"] for x in log.read_text(encoding="utf-8").splitlines()]
     assert not any(c[:2] == ["label", "add"] or "--parent" in c for c in calls)
+
+
+@pytest.mark.req("REQ-157")
+def test_close_candidates_keeps_a_partly_covered_candidate_open_with_one_note(workspace):
+    ws = workspace(plugin_files=["plugins/p.py"])
+    _setup(ws, ["close-candidates"])
+    full, part = _candidate(ws, "full"), _candidate(ws, "part")
+    folder = ws.root / REPO / FOLDER
+    folder.mkdir(parents=True)
+    (folder / "proposal.md").write_text(
+        f"# x\n\nCandidates: {full}, {part}\nCoverage: {full} full\n"
+        f"Coverage: {part} partial: step 2, SQLite\n",
+        encoding="utf-8",
+    )
+    _git(ws, "add", ".")
+    _git(ws, "commit", "-qm", "Propose x")
+    _finish_change(ws, record={"commit": _git(ws, "rev-parse", "develop"), "format": "openspec"})
+    ws.orch("run", "--once")
+
+    assert (
+        _state(ws)["pipeline"][REPO]["message"]
+        == "closed 1 candidates, kept 1 open (partly covered)"
+    )
+    issues = ws.issues(REPO)
+    assert issues[full]["status"] == "closed"
+    assert issues[part]["status"] == "open"
+    assert "openspec-candidate" in issues[part]["labels"]
+    [note] = issues[part]["comments"]
+    assert (
+        "Partly covered by change x" in note["text"] and "Remaining: step 2, SQLite" in note["text"]
+    )
 
 
 @pytest.mark.req("REQ-158")

@@ -969,6 +969,16 @@ KNOWN_SITES: KnownSites = {
         ("decision", "area:", "change:"),
         "the labels are `decision`, one `area:<name>` per area and the writing ticket's change",
     ),
+    ("kinds", "_drop_inherited_labels"): (
+        (
+            "needs-human",
+            "awaiting-review",
+            "ready-to-merge",
+            "awaiting-repo",
+            "role:",
+        ),
+        "removes the hold labels and a replan's `role:replan` that bd copied from the parent",
+    ),
     ("kinds", "process_work"): (("change:",), "the children carry the change label of the ticket"),
     ("kinds", "_process_meta"): (("change:",), "the label comes from specs.change_label"),
     ("pipeline", "_create_proposal"): (("change:",), "the change ticket's `change:<batch>`"),

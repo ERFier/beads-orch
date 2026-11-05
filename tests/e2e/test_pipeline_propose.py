@@ -313,6 +313,63 @@ def test_req156_f_changes_outside_the_folder_need_a_human(workspace, monkeypatch
     assert "proposal changes src/x.py outside openspec/changes/b" in out
 
 
+@pytest.mark.parametrize(
+    ("mode", "reason"),
+    [
+        ("none", "coverage not declared for"),
+        ("nofile", "coverage not declared for"),
+        ("conflict", "is declared more than once"),
+    ],
+)
+def test_a_proposal_with_bad_coverage_needs_a_human(workspace, monkeypatch, mode, reason):
+    monkeypatch.setenv("FAKE_PROPOSE_COVERAGE", mode)
+    ws = _setup(workspace, steps=["propose", "plan"])
+    a = _candidate(ws, "first")
+    _rank(ws, ("b", [a]))
+    base = _git(ws, "rev-parse", "develop")
+    ws.orch("run", "--once")
+    _request(ws, 1, "b")
+    ws.orch("run", "--once")
+    tid, _ = _proposal(ws)
+    _pump(ws, lambda: "ready-to-merge" in _labels(ws, tid))
+    out = ws.orch("approve", tid, check=False) + ws.orch("run", "--once")
+    assert "needs-human" in _labels(ws, tid)
+    assert _git(ws, "rev-parse", "develop") == base
+    assert "proposal coverage" in out and reason in out
+
+
+def _approve_proposal(ws, monkeypatch, mode):
+    monkeypatch.setenv("FAKE_PROPOSE_COVERAGE", mode)
+    ws = _setup(ws, steps=["propose", "plan"])
+    a = _candidate(ws, "first")
+    _rank(ws, ("b", [a]))
+    ws.orch("run", "--once")
+    _request(ws, 1, "b")
+    ws.orch("run", "--once")
+    tid, _ = _proposal(ws)
+    _pump(ws, lambda: "ready-to-merge" in _labels(ws, tid))
+    out = ws.orch("approve", tid, check=False) + ws.orch("run", "--once")
+    return ws, tid, out
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="gitops._proposal_coverage reads a git tree named proposal.md as text (backlog filed)",
+)
+def test_coverage_proposal_md_as_a_directory_fails_closed_with_real_git(workspace, monkeypatch):
+    # real `git show rev:dir/proposal.md` on a tree exits 0 and lists entry names: the entry
+    # named `Coverage: <id> full` must not count, and spec.md (partial) must be read instead
+    ws, tid, out = _approve_proposal(workspace, monkeypatch, "dir")
+    assert "needs-human" in _labels(ws, tid)
+    assert "proposal coverage" in out
+
+
+def test_coverage_spec_md_fallback_without_proposal_md_passes_the_gate(workspace, monkeypatch):
+    ws, tid, out = _approve_proposal(workspace, monkeypatch, "specpartial")
+    assert "proposal coverage" not in out
+    assert "needs-human" not in _labels(ws, tid)
+
+
 def test_without_approve_proposal_propose_waits_for_the_merge_itself(workspace):
     ws = _setup(workspace, steps=["propose", "plan"])
     a = _candidate(ws, "first")

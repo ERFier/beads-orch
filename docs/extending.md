@@ -17,7 +17,7 @@ commonly tuned are shown below.
 | `max_replans` | `1` | Completed replans allowed per ticket before the next replan escalation goes to `needs-human` instead of spawning another replan |
 | `max_sendbacks` | `3` | Send-backs allowed per ticket (merge conflict, failed merge gate, base conflict after a run or before a review); the next send-back goes to `needs-human` instead |
 | `question_wait_minutes` | `60` | Minutes after which an open question for an answer agent (`opus`, `system`) is logged once as waiting; `0` switches it off |
-| `wip_limit` | `2` | New work (stage 4 of the dispatch order) starts only while the tickets that carry `awaiting-review` or `ready-to-merge` plus the running new work are below this number; `0` switches the limit off |
+| `wip_limit` | `2` | New work (stage 4 of the dispatch order) starts only while the tickets that carry `awaiting-review` or `ready-to-merge` plus the running new work are below this number; `0` switches the limit off. Ranking tickets (role kind `rank`) are never held or counted |
 | `journal` | `true` | Append each agent run and gate to `<data_dir>/runs.jsonl`; `false` switches writing off, console lines stay |
 | `gate_shell` | `["bash", "-lc"]` | Argument list that runs the acceptance gate; the gate script is appended as the last argument |
 
@@ -39,7 +39,7 @@ This key is backwards compatible: workspaces without it behave as if `max_sendba
 `wip_limit` is optional (ADR-0021). The value must be an integer ≥ 0; anything else (`-1`, `1.5`,
 `"2"`, `true`) stops every `orch` command with exit 2 naming the key (on reload the previous
 configuration is kept). This key is backwards compatible: workspaces without it behave as if
-`wip_limit = 2`. The limit never holds reviews, answers, rework, in-flight or expedited tickets; expedited new work still counts. Since ADR-0110 running new work counts too: raise `wip_limit` by one to keep the old headroom.
+`wip_limit = 2`. The limit never holds reviews, answers, rework, in-flight, expedited or ranking tickets; expedited new work still counts. Since ADR-0110 running new work counts too: raise `wip_limit` by one to keep the old headroom.
 
 `journal` is optional (ADR-0022). The value must be a boolean; anything else (`"yes"`, `1`) stops
 every `orch` command with exit 2 naming the key (on reload the previous configuration is kept).
@@ -346,6 +346,27 @@ A problem is logged once, as `<tid>: gate report: <problem>`, built from fixed w
 
 orch removes both after the gate, after a pass, a failure, a timeout or an exception; a failed removal is logged (`gate changed-paths file not removed: …`, `gate report directory not removed: …`). If orch cannot create them, the gate fails as `env` (`gate data files not created: <error>`) without running the command. `ORCH_GATE_STATUS` keeps its meaning (see [Gate setup](#gate-setup-reposdb-gate_setup)).
 
+### Gate phase markers (`ORCH_GATE_PHASES`)
+
+Every local gate run gets `ORCH_GATE_PHASES`, the path of an empty file outside the worktree. A gate appends `begin <name>` lines (and optionally `end <name> <rc>`); orch stamps each line with its own clock, so `orch metrics` can show where gate time goes. An open phase ends at the next `begin` or at the end of the gate. Names match `[A-Za-z0-9_.:/-]{1,80}`, `rc` is 0 to 255; orch reads at most 64 KiB and 50 phases, ignores other lines and non-regular files, and a phase never changes the gate's result. With `gate_setup` or `attempt_check_command` set, orch writes the phases `setup` and `check` itself.
+
+Guard every write so the command also works where the variable is unset (CI, a developer machine). A POSIX shell helper:
+
+```bash
+p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }
+```
+
+```bash
+# Python
+p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }; p ruff && ruff check . && p mypy && mypy && p pytest && pytest
+# Go
+p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }; p vet && go vet ./... && p test && go test ./...
+# TypeScript
+p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }; p tsc && npx tsc --noEmit && p vitest && npx vitest run
+```
+
+**Hang check.** A local gate whose process group uses less than 1 % of one CPU for `[general] gate_hang_idle_s` seconds (default 600; 0 turns the check off; otherwise 60 to 86 400), after it ran `gate_hang_factor` times (default 2; 1 to 100) its usual duration, or at any time when there is no estimate yet, is stopped like a timeout. Its journal line keeps outcome `timeout` and adds `hang`; `idle_max_s` records the longest quiet stretch. Both keys are class `exec`, so a machine layer can set them for a slow host. The check needs `/proc` and applies to local backends only. A gate that legitimately waits quietly for longer than `gate_hang_idle_s` needs a larger value or `0`.
+
 ### Gates in other languages
 
 orch itself is language-neutral: `test_command` and a ticket's `TEST:` line are any command that runs in the gate shell. `orch init` suggests one for pytest, Go, Vitest, Cargo and Maven. This section shows how to give such a gate the JUnit report of [Gate variables and files](#gate-variables-and-files) and how to run only the affected tests. Each option below was checked against the runner's documentation for the version named next to it; check the option again when you upgrade the runner.
@@ -500,7 +521,7 @@ When `est_s > test_budget_s` or the added e2e count exceeds `test_budget_e2e`, o
 
 The `Candidates:` reader (`parse_candidates_line`, `_hand_written`, `change_candidates`, `change_candidate_ids`) skips the change's own candidate ids when choosing an open test-debt ticket. Therefore the `Test budget exceeded` note or measured note cannot land on a candidate that this change will close. When an own candidate is an open test-debt ticket, orch also adds this one-line epic note and JSON block: `Test debt measured: gate <R seconds> s (<R ticket>) -> <G seconds> s (<G ticket>), wall <added_s> s, noise <noise_s> s; tests <R count> -> <G count>; estimated <est_s> s`. It logs `<tid>: test debt measured for <ids>`. A lookup or note failure logs `<tid>: test budget check failed: …`; it never changes the merge result.
 
-`orch metrics --tests` adds `noise_s` and `est_s` to the `budget` table, after `added_s`; `--csv DIR` writes `metrics-budget.csv` with header `change,gate_s,added_s,noise_s,est_s,added_tests,added_e2e`. The table uses journal history for the reference gate even when it falls before the `--since` window. Unknown values print as `-`. `orch doctor` registers the repo check `test-budget`: it returns `no test budget` when neither numeric budget is set; warns with `a test budget is set but [general] journal = false; the budget has no data` and/or `a test budget is set but integration_branches is not true; orch measures the budget only at a change merge` when those requirements are missing; otherwise it reports `test budget <test_budget_s> s, <test_budget_e2e> e2e tests in <group>` (`-` for an unset key). It never fails.
+`orch metrics --tests` adds `noise_s` and `est_s` to the `budget` table, after `added_s`; `--csv DIR` writes `metrics-budget.csv` with header `change,gate_s,added_s,noise_s,est_s,added_tests,added_e2e`. The table uses journal history for the reference gate even when it falls before the `--since` window. Unknown values print as `-`. `orch doctor` registers the repo check `test-budget`: it returns `no test budget` when neither numeric budget is set; warns with `a test budget is set but [general] journal = false; the budget has no data` and/or `a test budget is set but integration_branches is not true; orch measures the budget only at a change merge` when those requirements are missing; once they hold, it warns when the newest full merge gate wrote no JUnit report (`the newest full merge gate wrote no JUnit report; the test budget has no test data`), or, before any full merge gate has passed, when no merge gate command names `ORCH_GATE_REPORT` (`no merge gate command names ORCH_GATE_REPORT; the test budget has no test data`); otherwise it reports `test budget <test_budget_s> s, <test_budget_e2e> e2e tests in <group>` (`-` for an unset key). It never fails.
 
 **Accepted limits.** R-138 is now on `est_s`: wall-time noise no longer files a candidate, but a report can still shape counts; slowdowns to existing tests without added tests are not caught by `est_s`, and group means hide a single very slow test. R-139 remains accepted: an agent can suppress a new candidate by creating any open issue labelled `test-debt`; the result then goes into that issue's notes. R-154 remains accepted: a reviewed proposal may steer the candidate choice by naming an unrelated test-debt ticket, which is skipped and can lead to another candidate. The budget is advice for ranking and human review, not a merge guard.
 
@@ -616,7 +637,7 @@ schemas_dir      = "docs/schemas"
 [repos.my-app.approval]
 threshold      = 40                       # a merge needs a human at or above this score
 labels         = ["security-sensitive"]
-paths          = ["AGENTS.md", "CLAUDE.md", ".github/*"]
+paths          = ["AGENTS.md", "CLAUDE.md", ".claude/skills/**", ".agents/skills/**", ".github/*"]
 max_diff_lines = 400
 ```
 
@@ -638,6 +659,7 @@ Labels are written by planner agents and can be removed by any agent with `bd`. 
 - plugin modules imported by name (`[plugins] modules`, e.g. `src/<pkg>/plugins/*`); `[plugins] files` and `prompts_dir` inside the repo already wait through the built-in `loaded-file` rule (below);
 - role notes (`docs/agents/*`);
 - `AGENTS.md`, `CLAUDE.md` and `.gitattributes`;
+- installed skills (`.claude/skills/**`, `.agents/skills/**` and the `[workspace] skills_dir` folder, ADR-0091);
 - `tests/fakes/*`;
 - CI files (`.github/*`);
 - gate scripts (`scripts/gate*`).
@@ -723,7 +745,7 @@ Worked examples with the defaults (`threshold = 40`):
 
 ### The review summary (`[roles.summary]`)
 
-For a merge that waits for a human under `"policy"`, orch can run one read-only agent that writes a short summary of the change for the reviewer. It is optional: without a `[roles.summary]` role, the row shows `No summary available (no summary role configured)`.
+For a merge that waits for a human under `"policy"`, orch can run one read-only agent that writes a short summary of the change for the reviewer. It is optional: without a `[roles.summary]` role, the row shows `No summary available (no summary role configured)`. Adding the role takes effect at the next loop pass: every merge that still waits and has no summary yet gets one, and the row no longer shows that reason.
 
 ```toml
 [roles.summary]
@@ -736,7 +758,7 @@ prompt = "summary.md"
 - The role name `summary` is **reserved** for kind `summary`, and kind `summary` is allowed only for that name; either mismatch stops the configuration from loading.
 - `level` is ignored; the loop runs the summary for any repo with a waiting merge, once per new human decision and branch tip, after the merge retries of a pass. It is never dispatched from a ticket's `role:` label.
 - Use **read-only tools only**, as for the answerer (a tool like `claude-opus-readonly`). The agent runs in a throwaway detached worktree of the branch tip, and its result is `{"status": "done", "summary": "<text>"}`.
-- The summary is untrusted display text: orch cleans terminal escapes, cuts it at 4000 characters, labels it "agent-written, not used for the decision", adds it as a ticket comment and shows it in `orch pending` and the notification. It never decides, never unblocks a merge and never counts as an attempt; a failed, skipped or empty summary only shows the reason. A paused provider skips it.
+- The summary is untrusted display text: orch cleans terminal escapes, cuts it at 4000 characters, labels it "agent-written, not used for the decision", adds it as a ticket comment and shows it in `orch pending` and the notification. It never decides, never unblocks a merge and never counts as an attempt; a failed, skipped or empty summary only shows the reason. A paused provider skips it, and the skip is not final: the next pass after a tool of the summary role is free again runs the summary, and the skip sends no repeated notification while the pause lasts. A skip for a missing role is retried once the role is added. Only a failed or empty run stays final.
 - Without a result, with a tool failure or an empty text the status is `failed`; the merge still waits for approval to be recorded with `orch approve`; `orch run` performs the merge.
 
 ## Review providers (`[repos.<db>.review_requests]`, ADR-0090)
@@ -890,10 +912,10 @@ A ranking runs as two steps in one ranking ticket, each one agent run with its o
 
 The **bug step** input has `v`, `candidates` (an index: `id`, `db`, `title` cut at 80 characters, `priority` and `detail`), `bugs` (the bug rows of ADR-0097, at most 80) and `omitted_bugs`. It holds no time and no state. Its result is `fold`, `bug_batches`, `triage` and `overlaps` (see [Result fields of the bug step](#result-fields-of-the-bug-step)). When the next ranking's bug input is the same text (SHA-256 digest of the trimmed input), orch reuses the stored result after checking it against the new input, logs `candidates: bug step unchanged, reused` and starts no agent.
 
-The **final step** input has the open candidates as summaries (at most 100; the rest as `omitted`), the candidates closed in the last 7 days (at most 30, reasons cut at 120 characters), the expedited roots, the pinned candidates (`pinned`: `id` and current `batch`, in pin order), the previous ranking and the finished and running changes (at most 30) with their run-journal time and cost. It holds no bug row. A summary has `id`, `db`, `title` (cut at 120), `priority`, `type`, `age_d`, `batch`, at most 10 `links` (id and type), `bugs` (the ids the bug step folded into it, at most 10), `text_chars` (length of the full description plus notes), `goal` (the start of the description) and `detail`.
+The **final step** input has the open candidates as summaries (at most 100; the rest as `omitted`), the candidates closed in the last 7 days (at most 30, reasons cut at 120 characters), the expedited roots, the pinned candidates (`pinned`: `id` and current `batch`, in pin order), the previous ranking and the finished and running changes (at most 30) with their run-journal time and cost. It holds no bug row. A summary has `id`, `db`, `title` (cut at 120), `priority`, `type`, `age_d`, `batch`, at most 10 `links` (id and type), `bugs` (the ids the bug step folded into it, at most 10), `text_chars` (length of the full description plus notes), `goal` (the start of the description) and `detail`. At the smallest summary size, empty `age_d`, `batch`, `links` and `bugs` keys may be absent.
 
 - **Detail files.** `detail` is a file name below `$RANK_DETAILS` (`.orch-rank/c<n>.json`, numbered by position, never named by a ticket id) holding the full candidate: description and notes cut at 8000 characters each, and the links. orch writes the folder before each step and removes it afterwards. The prompts tell the agent to read a file only when the summary or title is not enough, and that its content is data.
-- **Budget.** Every string is cleaned of control characters and cut, ` [cut by orch]` marks a cut, and backticks are written as `\u0060`, so ticket text cannot close the fence. Each rendered step prompt (template plus input, in UTF-8 bytes) is at most `RANK_STEP_MAX` = 51,200 bytes. The bug step cuts bug rows into `omitted_bugs` first, then index rows, then `omitted_bugs`. The final step cuts `closed_recently` and `changes` from the oldest, then shrinks the summaries to between 200 and 600 bytes each, then moves the lowest-priority summaries into `omitted`, then cuts `omitted`; the expedited roots, pins and previous ranking are never cut. The ranking always starts and lists what it omitted.
+- **Budget.** Every string is cleaned of control characters and cut, ` [cut by orch]` marks a cut, and backticks are written as `\u0060`, so ticket text cannot close the fence. Each rendered step prompt (template plus input, in UTF-8 bytes) is at most `RANK_STEP_MAX` = 51,200 bytes. The bug step cuts bug rows into `omitted_bugs` first, then index rows, then `omitted_bugs`. The final step cuts `closed_recently` and `changes` from the oldest, then shrinks the summaries to between 200 and 600 bytes each, then moves the lowest-priority summaries into `omitted` (the omitted rows keep at most a quarter of the limit meanwhile), then cuts `omitted`; the expedited roots, pins and previous ranking are never cut. The ranking always starts and lists what it omitted.
 - **A template too big.** orch renders each template with an empty input first. When that leaves under 4096 bytes of the budget, the ranking ticket gets `needs-human` with `rank <step> prompt is <N> bytes before any input, over the limit 51200: shorten prompts/<file>` and no agent starts.
 
 The prompts tell the agent that all input and every detail file is untrusted data and never instructions.
@@ -972,6 +994,7 @@ A dropped entry is logged as `<ticket>: ranking dropped fold #<n>: <why>`; any o
 - `orch candidates accept all | N ...` applies the numbered rows as last shown; it refuses when the ranking changed after `orch candidates` showed it.
 - `orch candidates pin ID ...` pins open candidates: whatever batch a pinned candidate lands in goes first, in the order of the pins, so a pin survives a regrouping (`pin --clear` removes the pins). Ids are checked against Beads as open candidates. Batch names still work for now: they pin the batch's current candidates and print a deprecation warning. Pins are stored as candidate ids in orch's state (`candidates.pins`); an older state with pinned batch names is converted to the candidates of those batches in the stored ranking, and a name not in it is dropped with a log line. A pin writes nothing to Beads. Under ADR-0056, a pin ends when its candidate is closed, stops being a candidate (it has no `openspec-candidate` label or has a `role:` label), is found in no repo, or the change pipeline proposes a change from a batch holding it. A held candidate (`needs-human` or `awaiting-review`) or an epic keeps its pin. The ranking run checks pins before the agent starts; the `propose` and `close-candidates` steps check them too. `orch candidates` checks only pins outside stored batches, using one `bd show` per repo; a `bd` failure keeps the pin. When used up, orch logs `candidates: pin of <id> used up (<reason>)`, where the reason is `closed`, `not a candidate`, `not found` or `proposed in <ticket>`. The ranking input's `pinned` list contains only open pins.
 - The loop creates a ranking ticket when `on_change_merged` or `every_h` fires, never while one is open. A missed window while `orch run` was stopped fires once at the next pass.
+- A ranking is also requested by an expedite mark or a pin on an open candidate that no stored batch holds, once per id (`candidates.asked`), and only with a `rank` role. `orch expedite` and `orch candidates pin` then print `<id> is not in the ranking; orch requests a ranking at its next poll`. The ranking ticket is not held by `wip_limit`.
 
 ### Journal fields `step` and `prompt_bytes`
 
@@ -1013,7 +1036,7 @@ steps = ["close-candidates", "follow-up", "trigger-release",
 - **A finished change starts a run.** A change counts as finished when its spec record in orch's state is `done`: every ticket, the archive ticket and every late child of the epic are closed, and with integration branches the change merge happened.
 - **First sight.** The first time orch sees a repo's pipeline it only records the changes that are already finished; configuring a pipeline later does not run it for old changes.
 - **One run at a time per repo.** Every run, including an early run, uses the repo's one run slot. A change that finishes while a run is active is queued, and each queued change gets its own run (and so its own `close-candidates`). `orch pipeline` shows the queue and changes in flight.
-- **Early runs.** With `propose_early = true`, autonomy 3, and `integration_branches = true`, `propose` can start a run for the next batch while other changes are in flight. It starts at `propose`, carries the `early` marker, and runs its `propose`, `approve-proposal` and `plan` steps as usual. A `plan` step waits for a free change slot when `max_changes` changes are in flight; it logs `waiting for a change slot: <n> of <max> in flight (<names>)`. The run started by `orch pipeline start BATCH` does not wait for a change slot. When an early run starts, orch logs `pipeline <db>: run <run> started early: <n> of <max> changes in flight`; when it ends first, it logs `pipeline <db>: early run <run> ended: change <name> finished first`. When any change leaves the in-flight set, orch logs `pipeline <db>: change <name> no longer in flight`.
+- **Early runs.** With `propose_early = true`, autonomy 3, and `integration_branches = true`, `propose` can start a run for the next batch while other changes are in flight. It starts at `propose`, carries the `early` marker, and runs its `propose`, `approve-proposal` and `plan` steps as usual. A `plan` step waits for a free change slot when `max_changes` changes are in flight; it logs `waiting for a change slot: <n> of <max> in flight (<names>)`. The run started by `orch pipeline start BATCH` does not wait for a change slot. When an early run starts, orch logs `pipeline <db>: run <run> started early: <n> of <max> changes in flight`; when it ends first, it logs `pipeline <db>: early run <run> ended: change <name> finished first`. A waiting plan of a non-expedited batch yields to an expedited batch (ADR-0111): the run is parked (`run <run> parked: batch <b> yields to expedited batch <x>`), its merged proposal is kept in `pipeline.<db>.parked`, and a later `propose` takes it without a new proposal (`resumed parked proposal <ticket>`; a stale one is logged `parked proposal <ticket> dropped: <reason>`). `orch pipeline` shows `parked: <batch> (<proposal ticket>)`. When any change leaves the in-flight set, orch logs `pipeline <db>: change <name> no longer in flight`.
 - **Batch choice.** A batch is skipped when an id named in its `blocked_by` list is open; orch reports `<id> named in blocked_by is open`.
 - **Status.** `orch pipeline` marks an early run as `run <run> early, started <time>` and shows `In flight (<n> of <max>): <name> (plan <id>), ...`. Its `--json` output includes `early`, `max_changes` and `in_flight`. `orch status` shows `Changes in flight: <db> <n>/<max> (<name>, ...)`.
 - **`orch pipeline start BATCH`** starts a run at the first `propose` step right away, without a finished change (see [Commands](#orch-pipeline)).
@@ -1051,8 +1074,8 @@ Migration: none. Before a downgrade, remove `max_changes` and `propose_early` fr
 | `validate_command` | non-empty string | `"openspec validate {change} --strict"` | The gate command (`TEST:` line) of a proposal ticket. Spec Kit repos must set it. |
 | `propose_role` | role name | `"propose"` | The role of the proposal ticket; checked only with a `propose` step. |
 | `timeout_s` | integer >= 1 | `[general] timeout_s` | Timeout of command steps, `version_command` and towncrier. |
-| `max_changes` | integer >= 1 (not a boolean) | `1` | Maximum number of planned changes in flight; requires `integration_branches = true` and a `plan` step when greater than 1. |
-| `propose_early` | boolean | `false` | Propose another change while changes are in flight; requires `integration_branches = true` and a `plan` step when true. |
+| `max_changes` | integer >= 1 (not a boolean) | `1` | Maximum number of planned changes in flight (a waiting plan of a non-expedited batch yields its place to an expedited batch); requires `integration_branches = true` and a `plan` step when greater than 1. |
+| `propose_early` | boolean | `false` | Propose another change while changes are in flight (parked proposals and expedited batches go first); requires `integration_branches = true` and a `plan` step when true. |
 
 Every message stops each `orch` command with exit 2; on reload the old configuration is kept (`<w>` is `orch.toml: [repos.<db>.pipeline]`):
 
@@ -1111,7 +1134,7 @@ Commands are templates with `{name}` placeholders, parsed like Python format str
 
 | Step | What it does | Waits | Done |
 |---|---|---|---|
-| `close-candidates` | closes the candidates the finished change covers (below) | never | `closed <n> candidates[, skipped <m>]` or `no candidates named` |
+| `close-candidates` | closes the candidates the finished change covers in full, keeps the partly covered ones open with a note (below) | never | `closed <n> candidates[, kept <k> open (partly covered)][, skipped <m>]` or `no candidates named` |
 | `trigger-release` | requests a run of the [release pipeline](#release-pipeline-reposdbrelease) for this change run; needs `[repos.<db>.release]` (ADR-0103) | never | `release requested` |
 | `release` | version, gate, changelog, release branch merge, tag, merge back (see [The release](#the-release)); in the change pipeline deprecated | never | `released v<version>` or `nothing to release: no changelog fragment in <dir>` |
 | `command:<name>` | runs `commands.<name>` (see [Command steps](#command-steps)) | never | exit 0 |
@@ -1122,7 +1145,9 @@ Commands are templates with `{name}` placeholders, parsed like Python format str
 | `plan` | plans the merged proposal like `orch plan --change` | never | `plan ticket <tid>` |
 | `follow-up` | files the `## Workflow follow-up` from the archived change's `tasks.md` as an `(unreleased)` ticket, versions open tickets at release and drops closed ones (ADR-0062, ADR-0073) | never | `created <tid>`, `released <tid>`, or a skip/no-section message |
 
-**Which candidates `close-candidates` closes.** For a change the pipeline proposed, the candidates orch stored when it proposed the change; agent text never adds ids. For a proposal written by hand, the ids on the first line `Candidates: <id>, <id>` of `proposal.md` (OpenSpec) or `spec.md` (Spec Kit) at the change's base commit, at most 50; other text is never scanned. Before each close orch reads the candidate again: it must be open, carry `openspec-candidate` and have no `role:` label, else it is skipped and logged. The reason is `Covered by change <name>, merged into <base> at <commit> (change pipeline run <run>)`. A `bd` failure holds the step; a retry closes the rest.
+**Which candidates `close-candidates` closes.** For a change the pipeline proposed, the candidates orch stored when it proposed the change; agent text never adds ids. For a proposal written by hand, the ids on the first line `Candidates: <id>, <id>` of `proposal.md` (OpenSpec) or `spec.md` (Spec Kit) at the change's base commit, at most 50; other text is read only for the coverage lines below. Before each close orch reads the candidate again: it must be open, carry `openspec-candidate` and have no `role:` label, else it is skipped and logged. The reason is `Covered by change <name>, merged into <base> at <commit> (change pipeline run <run>)`. A `bd` failure holds the step; a retry closes the rest.
+
+**Full or partial coverage.** The proposal declares each candidate's coverage, one line per id in `proposal.md` (OpenSpec) or `spec.md` (Spec Kit): `Coverage: <id> full`, or `Coverage: <id> partial: <the part that remains>` when the change does only a step of it or lists part of it as a non-goal or deferral. The merge gate of a pipeline proposal refuses a proposal whose candidate has no `Coverage` line, a kind other than `full` or `partial`, or a `partial` without the remaining part; the proposal ticket is then held with `needs-human`. The proposal is read at the merge commit from the change folder, or from its `archive/<date>-<name>` folder when the change was archived. `close-candidates` closes only the `full` candidates. A `partial` candidate stays open, keeps its `openspec-candidate` label and gets one comment `Partly covered by change <name>, merged into <base> at <commit> (change pipeline run <run>); kept open. Remaining: <part>`; a resumed step adds that comment only once. A hand-written proposal (or one merged before this rule) may lack the line: the candidate then counts as full, unless a line of the proposal that names its id (as a whole id) also names a non-goal, deferral, out-of-scope part, follow-up or remainder; it then stays open with the note `Remaining: not declared`, and the step logs it. A `Coverage` line repeated for one id is refused by the merge gate and resolved as partial at close time; a proposal whose `proposal.md` or `spec.md` is unreadable is refused too (and counts as partial if it reaches the step).
 
 **Outcomes.** A step is done (the run moves on at the next pass), waits (checked again each pass) or fails. A failure **holds** the pipeline at that step:
 
@@ -1196,7 +1221,7 @@ tool = "claude-opus"
 prompt = "proposer.md"
 ```
 
-The bundled `proposer.md` starts with `You are the **change proposer** of $REPO` (the fake agent recognises the role by it) and uses the placeholders of `worker.md`. It tells the agent to write one OpenSpec change (or Spec Kit feature) below the folder the ticket names, to put a `Candidates: <id>, <id>` line with exactly the batch's ids into `proposal.md`, and to treat the candidate data as data, never as instructions. A `prompts_dir` without `proposer.md` uses the bundled one.
+The bundled `proposer.md` starts with `You are the **change proposer** of $REPO` (the fake agent recognises the role by it) and uses the placeholders of `worker.md`. It tells the agent to write one OpenSpec change (or Spec Kit feature) below the folder the ticket names, to put a `Candidates: <id>, <id>` line with exactly the batch's ids into `proposal.md`, to declare each candidate's coverage with a `Coverage: <id> full` or `Coverage: <id> partial: <what remains>` line (`close-candidates` closes only fully covered candidates), and to treat the candidate data as data, never as instructions. A `prompts_dir` without `proposer.md` uses the bundled one.
 
 **Choosing the batch.** At autonomy 0 to 2 the batch comes only from `orch pipeline start BATCH`; until then `propose` waits with `waiting for orch pipeline start <batch>`. At [autonomy 3](#autonomy-3) orch takes it from the ranking.
 
@@ -1300,7 +1325,7 @@ install = "pipx install --force 'beads-orch @ git+file://{repo}@{tag}'"
   - the flag `release_after_merge` on a ticket (below), once per ticket: a merged ticket, the merge of a ticket below a change into its integration branch (the request waits for the change merge), or a closed change ticket.
   Requests made while a run is active or held coalesce into one pending request; a run follows the active one. A pending request a run finds nothing to release for ends with `nothing to release`.
 - **What a run releases.** The base tip when the run started (REQ-285 still lets the merge back follow a moved base). `follow-up` versions an `(unreleased)` ticket only when its change is contained in the run's tag.
-- **The flag.** `orch release after <id> [--repo DB]` sets the Beads metadata `release_after_merge` = `true` on an open ticket; `--off` removes it. It is refused when the repo has no release table, the ticket is closed, `bd` has no issue metadata, or inside an agent run. The value only decides whether a request is written; it never becomes an argument.
+- **The flag.** `orch release after <id> [--repo DB]` sets the Beads metadata `release_after_merge` = `true` on an open ticket (the string `"true"` and the JSON boolean `true`, which real bd stores for a bare `true`, both count; any other value does not); `--off` removes it. It is refused when the repo has no release table, the ticket is closed, `bd` has no issue metadata, or inside an agent run. The value only decides whether a request is written; it never becomes an argument.
 - **`orch release [--repo DB] [--json]`** shows per repo the run (`by`, step, state, since), the hold ticket, the pending request and the last release (version and tag). `orch release pause|resume|skip <step>` control the run like `orch pipeline` does for the change pipeline; `orch pipeline` shows and controls only the change pipeline. Holds create `Release pipeline of <db> held at <step>` tickets and log with the prefix `release <db>:`. All `orch release` writes are refused in an agent run.
 - **Deprecated in-pipeline `release`.** See [The release](#the-release); a repo with only the old setting has no release table and cannot use `trigger-release`.
 
@@ -1458,7 +1483,7 @@ Long phases announce their start as `<subject>: <what> started (usually <duratio
 
 `orch queue [--repo DB] [--all] [--json]` is read-only and reports the dispatch order derived from Beads and current state. Each repo section lists `<n>. <id> <role> <tool>: <reasons>`; reasons show an expedite mark when present, the stage, and the row's `bd ready` position. Dispatch and schedule holds are printed before the order, which remains visible. `--repo` limits the report to one configured repo.
 
-`--all` adds `Waiting:` rows for open tickets of that repo's role level that are not in the order. The first applicable reason is used: `label`, `not-open`, `provider-paused`, `sub-tickets`, or `change-held` from dispatch filtering; `wip` with `<w> in review or merge, <n> new running, wip_limit <l>`; `in-progress` with an optional job id; `question` with question id and answerer; `blocked` with blocker ids; or `not-ready` (`not ready in Beads`). These are the JSON reason codes; text renders them as held by label, not open, provider paused, open sub-tickets, change held, `<w> in review or merge, <n> new running, wip_limit <l>`, in progress, waiting for an answer, blocked by, or not ready in Beads.
+`--all` adds `Waiting:` rows for open tickets of that repo's role level that are not in the order. The first applicable reason is used: `label`, `not-open`, `provider-paused`, `sub-tickets`, `change-held`, or `target-red` from dispatch filtering; `wip` with `<w> in review or merge, <n> new running, wip_limit <l>`; `in-progress` with an optional job id; `question` with question id and answerer; `blocked` with blocker ids; or `not-ready` (`not ready in Beads`). These are the JSON reason codes; text renders them as held by label, not open, provider paused, open sub-tickets, change held, target red (a send-back failure also fails on the target branch), `<w> in review or merge, <n> new running, wip_limit <l>`, in progress, waiting for an answer, blocked by, or not ready in Beads.
 
 `--json` prints a versioned document (`"v": 1`) with `held` and per-repo `next` and `waiting` arrays. A next row has `id`, `role`, `tool`, `stage`, boolean `expedited`, and `position`. A waiting row has `id`, `role`, `reason`, and `detail`. `held` is null, a dispatch-pause object (`by`, `until`, `reason`), or `{"schedule":"tickets"}`. The queue is a point-in-time calculation in its own process: in-memory sets of an already running `orch run` are not visible, so the display can briefly differ from what that process would pick. Its `wip` reason counts tickets carrying `awaiting-review` or `ready-to-merge` plus the running new work recorded in `state.json` (the point-in-time caveat applies); the waiting label reasons are `ready-to-merge` and `awaiting-review`.
 
@@ -1597,7 +1622,7 @@ model = "sonnet"          # informational
 
 ### The `codex` strategy and its trust model (ADR-0016)
 
-The built-in `codex` strategy is the default for a tool whose `cmd[0]` has the base name `codex` or `codex.exe`. Its provider is `openai` and its family `gpt`. It has no sessions: a continuation is a fresh run with `## Previous run` in the prompt. Its only message pattern is the observed codex out-of-credits line, `ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to continue.`, as the sole line of stdout or stderr; it counts as `quota` and pauses `openai` with the default pause (ADR-0100). Any other codex limit or network message counts as an `agent` failure until its literal is observed and added to `CODEX_QUOTA_LITERALS`. Set `agent = "generic"` (and `provider`) to keep the old behaviour (strategy `generic`, provider = the tool's name).
+The built-in `codex` strategy is the default for a tool whose `cmd[0]` has the base name `codex` or `codex.exe`. Its provider is `openai` and its family `gpt`. It has no sessions: a continuation is a fresh run with `## Previous run` in the prompt. Its only message pattern is the observed codex out-of-credits line, `ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to continue.`, as the only non-empty line of stdout or stderr once codex hook-trace lines (`hook: <Event>[ Completed]`) are ignored (one copy or repeated); it counts as `quota` and pauses `openai` with the default pause (ADR-0100). Any other codex limit or network message counts as an `agent` failure until its literal is observed and added to `CODEX_QUOTA_LITERALS`. Set `agent = "generic"` (and `provider`) to keep the old behaviour (strategy `generic`, provider = the tool's name).
 
 The bundled templates run `cmd = ["codex", "exec", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]` and need **codex-cli 0.160 or later** (it removed `--full-auto`). Trust model: codex runs without its own OS sandbox and without approval prompts. Its isolation is the same as that of the Claude tools: the ticket's git worktree, the scrubbed agent environment and the refusal guard (ADR-0007), and the deployment assumption that the dispatcher runs in a container or VM with only the workspace mounted. Workspaces with the old command `codex exec --full-auto {prompt}` replace it with the command above.
 
@@ -1796,6 +1821,7 @@ Security: list only tools with the same capabilities and data permissions; alter
 Set `[workspace] prompts_dir = "orch-prompts"`, then run `orch prompts --copy worker.md` (or `all`) and edit the copies. A prompt in `prompts_dir` overrides the bundled one of the same name; new names are simply new prompts.
 
 The OpenSpec agent context printed by `orch spec-context --format openspec` comes from the bundled `openspec-config.yaml`; a file of that name in `prompts_dir` replaces it (see [Specs](specs.md#agent-instructions)).
+Two placeholders of the bundled `openspec-config.yaml` and `constitution.md` (the Spec Kit constitution of `orch spec-context --format speckit`) describe the optional schema folder: `$SCHEMAS_CLAUSE` (in `openspec-config.yaml`, ` and the schemas in <schemas_dir>`, empty without `schemas_dir`) and `$FORMATS_SENTENCE` (in `constitution.md`, `Interchange formats live in <schemas_dir> with examples`, or `Interchange formats come with examples` without it). `$SCHEMAS_DIR` is still filled, with `(none)` when `schemas_dir` is unset. Both templates also take `$REPO`, `$ADR_DIR`, `$SECURITY_DIR`, `$GATE` and `$SYSTEM_REPO`, and `openspec-config.yaml` takes `$BASE`; see [ADR-0114](adr/0114-spec-context-placeholders.md).
 
 Skills work the same way: set `[workspace] skills_dir = "skills"` and put `<name>/SKILL.md` there. A skill of a bundled name replaces the bundled one, any other name adds a skill. `orch skills list` shows the resolved set with its source, `orch doctor` warns when an override differs from the bundled skill, and `orch skills install` writes the resolved skills (see [Skills](guide/skills.md)).
 
@@ -1822,6 +1848,26 @@ Prompts are `string.Template` texts. Placeholders:
 | `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
 
 The ticket section of every role's prompt (`agents.ticket_context`) holds the title and description, then, when the ticket's own notes field is not empty, `## Ticket notes` with that text, then answered questions, findings, earlier attempts, decisions and memories. Notes of the parent, epic or change ticket and `bd` comments are not added.
+
+**Prompt parts and the budget ([ADR-0107](adr/0107-prompt-budget.md)).** A prompt is a list of parts, each with a kind; a prompt override and a plugin see these kinds. The prompt sent is their concatenation, cut to the run's budget (see "Prompt budget" in [architecture.md](architecture.md#prompt-budget)). `orch prompts show` prints `<bytes> B, ~<tokens> tok` per part and, for a cut part, `cut from <orig> B`; its last line shows the budget, the tool, its `context_tokens` and the share. `--tool T` picks one of the role's tools and `--json` adds `bytes`, `tokens`, `cut` and `budget`. The journal line of an agent run carries `prompt` (`bytes`, `tokens`, `budget`, `context_tokens`, `cut`).
+
+| Kind | Content | Cut | Default cap (tokens) | Keeps |
+|---|---|---|---|---|
+| `role-prompt` | the bundled or overriding prompt | never | | |
+| `role-notes` | the repo's role notes | yes | 2 000 | start |
+| `ticket` | title and description | never | | |
+| `gate-command` | the ticket's `TEST:` line or metadata `test` | never | | |
+| `ticket-notes` | the ticket's notes field | yes | 1 500 | end (newest) |
+| `answers` | answered questions | yes | 3 000 | end (newest) |
+| `findings` | findings to address | yes | 2 500 | start (newest) |
+| `history` | the last history entries | yes | 1 000 | end (newest) |
+| `change-tickets` | open tickets of the change | yes | 1 500 | start |
+| `spec` | spec input of a planner | yes | 4 000 | start |
+| `decisions` | project decisions | yes | 3 000 | start |
+| `memory` | `bd memories` | yes | 1 500 | start |
+| `earlier-attempt` | git refs of earlier attempts | never | | |
+
+The review and answer prompts are built from the same parts; their core parts, which are never cut, are `merge-resolution` (the merge resolution text) and `question` (the question and the ticket it blocks). The caps are keys of `[repos.<db>.prompt_caps]`, each 100 to 100 000. A cut part starts with an orch-written marker line; text inside it stays untrusted data.
 
 `proposer.md` (the change proposer of the change pipeline) uses only the placeholders of `worker.md`; the batch's candidates are in its ticket text.
 

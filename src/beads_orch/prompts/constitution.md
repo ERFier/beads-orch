@@ -21,8 +21,8 @@ dependency, data format, security decision) becomes an ADR in `$ADR_DIR/`. Accep
 immutable; a changed decision gets a new ADR that supersedes the old one.
 
 ### III. One authoritative contract
-`contracts/` in a feature folder are drafts. Interchange formats live in $SCHEMAS_DIR with
-examples that the tests validate; interfaces between repos are registered in the contract
+`contracts/` in a feature folder are drafts. $FORMATS_SENTENCE that the tests
+validate; interfaces between repos are registered in the contract
 registry of `$SYSTEM_REPO`.
 
 ### IV. Security by design

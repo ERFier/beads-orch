@@ -20,9 +20,10 @@ Give every ticket exactly one `role:` label from this list. Prefer the role with
 4. Otherwise create 2–5 sub-tickets in the planner's mandatory format (Goal, Files, Contract, Security, Rules, Context, Task, Tests, Changelog, Acceptance, Do not; the test selection goes into the result field `test_commands` as in the planner's rule, and documents-only tickets have none), with imperative titles of at most 72 characters:
    `bd create "<Title>" -t task -p <prio> -l role:<role> --parent $TICKET -d "<description>" --json`
    Choose role per sub-ticket; keep `security-sensitive` if the original has it.
-   `bd create --parent` copies $TICKET's labels, `role:replan` included. After the run orch removes that inherited `role:replan` from every ticket below $TICKET that this run created, if the ticket has another `role:`; a sub-ticket that really must be replanned again gets `role:replan` as its only role.
+   `bd create --parent` copies $TICKET's labels, `role:replan` included. After the run orch removes that inherited `role:replan` from every ticket below $TICKET that this run created, if the ticket has another `role:`; a sub-ticket that really must be replanned again gets `role:replan` as its only role. orch also removes inherited hold labels (`needs-human`, `awaiting-review`, `ready-to-merge`, `awaiting-repo`); an inherited `human-task` stays, so do not create sub-tickets of a `human-task` ticket without checking that label.
 5. Order between them: `bd dep add <later> <earlier>`. Do not add a dependency from $TICKET to its sub-tickets: orch holds $TICKET until all of them are closed.
 6. The original then only integrates and checks the acceptance criteria:
+   Put every deliberate narrowing of the original scope into the goal of the sub-ticket that carries it: orch shows the integrating run and its review the sub-tickets' goals as `## Replanned scope`, and they judge against them.
    `bd label remove $TICKET role:replan` and `bd label add $TICKET role:<role>` (the role that integrates)
 
 ## Earlier work

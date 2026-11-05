@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -121,13 +120,11 @@ func hasFlag(args []string, flag string) bool {
 
 var metadataFlags = []string{"--metadata", "--set-metadata", "--unset-metadata"}
 
-var numberRe = regexp.MustCompile(`^-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?$`)
-
 var helpLines = map[string][]string{
 	"create": {"-d <text>", "-p <priority>", "-t <type>", "-l <labels>", "--parent <id>",
 		"--metadata <json object>"},
 	"update": {"--title <text>", "--status <status>", "--assignee <name>", "--claim",
-		"--append-notes <text>", "-d, --description <text>", "--set-metadata <k=v>",
+		"--append-notes <text>", "--notes <text>", "-d, --description <text>", "--set-metadata <k=v>",
 		"--unset-metadata <k>"},
 }
 
@@ -147,11 +144,15 @@ func values(args []string, flag string) []string {
 	return out
 }
 
-// metadataValue is the JSON text stored for --set-metadata: a string, or with
-// ORCH_FAKE_BD_TYPED_METADATA a bare true, false or number.
+// metadataValue is the JSON text stored for --set-metadata. Like real bd 1.3.1, a value
+// that is valid JSON is stored typed (true becomes the boolean true); anything else,
+// including a quoted string (its quotes stay), is stored as the string it is.
 func metadataValue(v string) json.RawMessage {
-	if os.Getenv("ORCH_FAKE_BD_TYPED_METADATA") != "" && (v == "true" || v == "false" || numberRe.MatchString(v)) {
-		return json.RawMessage(v)
+	if json.Valid([]byte(v)) && !strings.HasPrefix(strings.TrimSpace(v), `"`) {
+		var buf bytes.Buffer
+		if json.Compact(&buf, []byte(v)) == nil {
+			return json.RawMessage(buf.Bytes())
+		}
 	}
 	b, _ := jsonNoHTML(v)
 	return json.RawMessage(b)
@@ -719,6 +720,9 @@ func main() {
 		if hasFlag(args, "--claim") {
 			issue.Assignee = actor
 			issue.Status = "in_progress"
+		}
+		if notes, ok := optMaybe(args, "--notes"); ok {
+			issue.Notes = notes
 		}
 		if notes, ok := optMaybe(args, "--append-notes"); ok && notes != "" {
 			if issue.Notes == "" {

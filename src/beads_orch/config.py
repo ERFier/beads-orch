@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
+DEFAULT_GATE_HANG_IDLE_S = 600
+DEFAULT_GATE_HANG_FACTOR = 2
 GATE_STAGES = ("attempt", "integration", "base")
 TIERS: tuple[str, ...] = ("small", "standard", "frontier")
 _CAPABILITY_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
@@ -75,6 +77,22 @@ PIPELINE_DEFAULTS: dict = {
     "propose_role": "propose",
     "commands": {},
     "human": {},
+}
+CONTEXT_TOKENS_DEFAULT = 128_000
+CONTEXT_TOKENS_RANGE = (8_000, 10_000_000)
+PROMPT_SHARE_DEFAULT = 10
+PROMPT_SHARE_RANGE = (1, 50)
+PROMPT_CAPS_RANGE = (100, 100_000)
+PROMPT_CAP_DEFAULTS: dict[str, int] = {
+    "ticket-notes": 1500,
+    "answers": 3000,
+    "findings": 2500,
+    "history": 1000,
+    "change-tickets": 1500,
+    "role-notes": 2000,
+    "spec": 4000,
+    "decisions": 3000,
+    "memory": 1500,
 }
 STEP_NAME_RE = re.compile(r"[a-z][a-z0-9-]{0,39}(:[a-z0-9][a-z0-9_-]{0,39})?")
 PIPELINE_NAME_RE = re.compile(r"[a-z0-9][a-z0-9_-]{0,39}")
@@ -151,10 +169,23 @@ def _check_general(general: dict) -> None:
             raise ConfigError(
                 f"orch.toml: [general] question_wait_minutes must be an integer >= 0, got {value!r}"
             )
+    if "prompt_share_pct" in general:
+        value = general["prompt_share_pct"]
+        low, high = PROMPT_SHARE_RANGE
+        if not _is_int(value, low) or value > high:
+            raise ConfigError(
+                f"orch.toml: [general] prompt_share_pct must be an integer from {low} to "
+                f"{high}, got {value!r}"
+            )
     if "journal" in general and not isinstance(general["journal"], bool):
         raise ConfigError(
             f"orch.toml: [general] journal must be true or false, got {general['journal']!r}"
         )
+
+
+def _is_number(value: object, kind: type | tuple[type, ...]) -> bool:
+    """True for a value of `kind` that is not a bool (TOML true is not a number here)."""
+    return isinstance(value, kind) and not isinstance(value, bool)
 
 
 def _check_gate_keys(general: dict, repos: dict) -> None:
@@ -163,6 +194,19 @@ def _check_gate_keys(general: dict, repos: dict) -> None:
         raise ConfigError(
             "orch.toml: [general] gate_shell must be a non-empty list of non-empty strings, "
             f"got {shell!r}"
+        )
+    idle = general.get("gate_hang_idle_s", DEFAULT_GATE_HANG_IDLE_S)
+    if not _is_number(idle, int) or not (idle == 0 or 60 <= idle <= 86400):
+        raise ConfigError(
+            "orch.toml: [general] gate_hang_idle_s must be 0 or an integer from 60 to 86400, "
+            f"got {idle!r}"
+        )
+    factor = general.get("gate_hang_factor", DEFAULT_GATE_HANG_FACTOR)
+    # The chained comparison also rejects NaN and inf; math.isfinite would raise OverflowError
+    # on a huge TOML integer, which is not a float.
+    if not _is_number(factor, (int, float)) or not 1 <= factor <= 100:
+        raise ConfigError(
+            f"orch.toml: [general] gate_hang_factor must be a number from 1 to 100, got {factor!r}"
         )
     for db, repo in repos.items():
         if not isinstance(repo, dict):
@@ -471,6 +515,28 @@ def _check_test_budget(repos: dict) -> None:
                 )
 
 
+def _check_prompt_caps(repos: dict) -> None:
+    """Validate [repos.<db>.prompt_caps]: only the known kinds, each within range."""
+    low, high = PROMPT_CAPS_RANGE
+    for db, repo in repos.items():
+        if not isinstance(repo, dict) or "prompt_caps" not in repo:
+            continue
+        table = repo["prompt_caps"]
+        if not isinstance(table, dict):
+            raise ConfigError(f"orch.toml: [repos.{db}] prompt_caps must be a table")
+        for kind, value in table.items():
+            if kind not in PROMPT_CAP_DEFAULTS:
+                raise ConfigError(
+                    f"orch.toml: [repos.{db}.prompt_caps] unknown key {str(kind)[:64]!r}; "
+                    f"known: {', '.join(PROMPT_CAP_DEFAULTS)}"
+                )
+            if not _is_int(value, low) or value > high:
+                raise ConfigError(
+                    f"orch.toml: repos.{db}.prompt_caps.{kind} must be an integer from "
+                    f"{low} to {high}, got {value!r}"
+                )
+
+
 def _check_temp_root(cfg: Config) -> None:
     """`temp_root` must not hold anything but orch's run dirs (ADR-0042 Decision 3).
 
@@ -551,6 +617,12 @@ class Config:
         # A plugin may register the provider later (startup); POST_LOAD_CHECKS then checks it.
         _check_review_requests(self.repos, providers=not data.get("plugins"))
         self.gate_shell = list(self.general.get("gate_shell", DEFAULT_GATE_SHELL))
+        self.gate_hang_idle_s: int = int(
+            self.general.get("gate_hang_idle_s", DEFAULT_GATE_HANG_IDLE_S)
+        )
+        self.gate_hang_factor: float = float(
+            self.general.get("gate_hang_factor", DEFAULT_GATE_HANG_FACTOR)
+        )
         self.roles = data["roles"]
         self.tools = data.get("tools", {})
         _check_tool_keys(self.tools)
@@ -560,6 +632,7 @@ class Config:
         _check_gate_target(self.repos, self.roles)
         _check_conflict_role(self.repos, self.roles)
         _check_test_budget(self.repos)
+        _check_prompt_caps(self.repos)
         _check_summary_role(self.roles)
         _check_rank_roles(self.roles)
         _check_question_triage(self.roles)
@@ -727,6 +800,13 @@ def _check_tool_keys(tools: dict) -> None:
                 f"orch.toml: tools.{name}.max_parallel must be an integer of at least 1, "
                 f"got {t['max_parallel']!r}"
             )
+        if "context_tokens" in t:
+            low, high = CONTEXT_TOKENS_RANGE
+            if not _is_int(t["context_tokens"], low) or t["context_tokens"] > high:
+                raise ConfigError(
+                    f"orch.toml: tools.{name}.context_tokens must be an integer from {low} "
+                    f"to {high}, got {t['context_tokens']!r}"
+                )
         strategy = _strategy_name(t)
         if strategy == "codex":
             for c in t.get("cmd") or []:
@@ -1433,6 +1513,21 @@ def tool_model(tool: str, cfg: Config | None = None) -> str | None:
 
 def tool_tier(tool: str, cfg: Config | None = None) -> str | None:
     return (cfg or C).tools.get(tool, {}).get("tier")
+
+
+def context_tokens(tool: str, cfg: Config | None = None) -> int:
+    """The tool's context window in estimated tokens (unset: CONTEXT_TOKENS_DEFAULT)."""
+    return (cfg or C).tools.get(tool, {}).get("context_tokens", CONTEXT_TOKENS_DEFAULT)
+
+
+def prompt_share_pct(cfg: Config | None = None) -> int:
+    """Percent of the context window a prompt's variable parts may use."""
+    return (cfg or C).general.get("prompt_share_pct", PROMPT_SHARE_DEFAULT)
+
+
+def prompt_caps(db: str, cfg: Config | None = None) -> dict[str, int]:
+    """Per-kind caps of a repo: the defaults merged with [repos.<db>.prompt_caps]."""
+    return {**PROMPT_CAP_DEFAULTS, **(cfg or C).repos[db].get("prompt_caps", {})}
 
 
 def find_config(explicit: str | None = None) -> Path:

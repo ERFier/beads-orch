@@ -75,6 +75,16 @@ def test_req463_branch_rule_refuses_without_running_git(calls, branch):
     assert calls.sh == [] and calls.git == []
 
 
+def test_review_branch_refuses_release_branch_of_release_table_only_repo(calls):
+    gitops.C.pipelines = {}
+    gitops.C.releases = {"db": {"release_branch": "stable", "steps": ["release"]}}
+    r = gitops.push_review_branch("db", "stable", TIP)
+    assert r == gitops.PushResult(False, "branch refused")
+    assert calls.sh == []
+    assert gitops.release_movable("db", "stable")
+    assert not gitops.release_movable("db", "develop")
+
+
 def test_req463_refuses_a_tip_that_is_not_an_oid(calls):
     assert gitops.push_review_branch("db", "feature/x", "HEAD").reason == "branch refused"
     assert calls.sh == []

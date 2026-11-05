@@ -120,7 +120,7 @@ def test_a_raising_create_child_keeps_the_pending_review(monkeypatch):
     request stays for startup recovery to adopt or clear."""
     from contextlib import nullcontext
 
-    from beads_orch import kinds
+    from beads_orch import config, kinds
 
     saved = []
     ok = {"status": "done", "summary": "s"}
@@ -159,6 +159,9 @@ def test_a_raising_create_child_keeps_the_pending_review(monkeypatch):
         "remove_worktree": lambda *a, **k: None,
         "save_state": lambda s: saved.append(repr(s.get("pending_reviews"))),
     }
+    # prompt fitting reads the real config object (Decision 7): give it tools, general, repos
+    for key, value in (("tools", {}), ("general", {}), ("repos", {"a": {}})):
+        monkeypatch.setattr(config.C, key, value, raising=False)
     for name, value in stubs.items():
         monkeypatch.setattr(kinds, name, value)
 

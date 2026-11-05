@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import beads, gitops, kinds
+from beads_orch import beads, config, gitops, kinds
 from beads_orch.agents import Part
 from tests.integration.test_fake_agent import FAKE
 from tests.integration.test_req_change_integration_sync import (  # noqa: F401
@@ -78,6 +78,31 @@ def test_req221_a_failing_bd_create_falls_back_to_needs_human(bd):
         "Merge it into feature/x by hand; orch continues when feature/x contains develop."
     )
     assert "conflict_ticket" not in bd.record
+
+
+@pytest.mark.parametrize(
+    ("epic_prio", "ticket_prios", "expedited", "expected"),
+    [
+        (2, {"e-1.1": 1, "e-1.2": 3}, False, 1),  # a recorded ticket is higher than the epic
+        (3, {"e-1.1": 4}, False, 3),  # the epic is higher than its recorded tickets
+        (3, {"e-1.1": 4}, True, 0),  # an expedite mark on the change
+    ],
+)
+def test_req221_resolution_ticket_takes_the_priority_of_its_change(
+    bd, monkeypatch, epic_prio, ticket_prios, expedited, expected
+):
+    prios = {"e-1": epic_prio, **ticket_prios}
+    monkeypatch.setattr(
+        gitops,
+        "issue",
+        lambda db, tid: {"id": tid, "labels": ["change:x"], "priority": prios[tid]},
+    )
+    marks = [{"db": "db", "kind": "change", "id": "x", "since": "2026-11-04T00:00:00Z"}]
+    monkeypatch.setattr(gitops, "load_state", lambda: {"expedited": marks if expedited else []})
+    conflicting_base(bd)
+    bd.record["tickets"] = {t: [] for t in ticket_prios}
+    assert gitops.sync_integration("db", KEY, bd.record) == ("conflict", ["a.py"])
+    assert len(bd.created) == 1 and bd.created[0]["prio"] == expected
 
 
 def test_req222_the_description_carries_only_orchs_text(bd):
@@ -308,6 +333,9 @@ def run(tickets, monkeypatch):
     for name, fn in stubs.items():
         monkeypatch.setattr(kinds, name, fn)
     monkeypatch.setattr(gitops.C, "tools", {}, raising=False)
+    # prompt fitting reads the real config object, which `world` does not load (Decision 7)
+    for key, value in (("tools", {}), ("general", {}), ("repos", {"db": {}})):
+        monkeypatch.setattr(config.C, key, value, raising=False)
     tickets.wt = wt
 
     def go():

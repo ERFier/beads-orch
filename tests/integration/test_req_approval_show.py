@@ -119,11 +119,12 @@ def test_req134_a_summary_cannot_forge_the_decision_line(workspace, notify_env):
     out = ws.orch("pending").splitlines()
     i = next(n for n, line in enumerate(out) if line.startswith(f"{tid} ("))
     block = out[i:]
-    assert block[1] == "   tip unreadable"
-    assert block[2] == f"   {REAL}; top: contract-files 25, diff-size 18, review-rounds 10"
-    assert block[3] == HEADER
-    assert block[4] == f"     {FAKE}"
-    assert block[5] == "     second"
+    assert block[1] == f"   needs your approval → orch approve {tid}"
+    assert block[2] == "   tip unreadable"
+    assert block[3] == f"   {REAL}; top: contract-files 25, diff-size 18, review-rounds 10"
+    assert block[4] == HEADER
+    assert block[5] == f"     {FAKE}"
+    assert block[6] == "     second"
     hits = [n for n, line in enumerate(out) if FAKE in line]
     assert [out[n] for n in hits] == [f"     {FAKE}"]
     assert hits[0] > next(n for n, line in enumerate(out) if line.startswith("   score 55/40"))

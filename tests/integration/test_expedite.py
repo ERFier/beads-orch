@@ -215,3 +215,38 @@ def test_argparse_needs_exactly_one_target(ws, cmd):
 def test_help_lists_both_commands(ws):
     out = _run(ws, "--help")[1]
     assert "expedite" in out and "unexpedite" in out
+
+
+_RANK = '\n[roles.rank]\nlevel = "system"\nkind = "rank"\ntool = "fake"\nprompt = "ranker.md"\n'
+_NOTE = "is not in the ranking; orch requests a ranking at its next poll"
+
+
+def _candidate(w):
+    return w.bd("csaf-toolkit", "create", "C", "-t", "task", "-l", "openspec-candidate")["id"]
+
+
+def test_req552_expedite_of_an_unranked_candidate_says_a_ranking_is_requested(
+    workspace, monkeypatch, tmp_path
+):
+    w = workspace(extra_roles=_RANK)
+    monkeypatch.setenv("FAKE_BD_LOG", str(tmp_path / "bd.log"))
+    cid = _candidate(w)
+    code, out = _run(w, "expedite", cid)
+    assert code == 0 and f"Expedited {cid}" in out and f"{cid} {_NOTE}" in out
+
+
+def test_req552_expedite_says_nothing_without_a_rank_role(workspace, monkeypatch, tmp_path):
+    monkeypatch.setenv("FAKE_BD_LOG", str(tmp_path / "bd.log"))
+    plain = workspace()
+    assert _NOTE not in _run(plain, "expedite", _candidate(plain))[1]
+
+
+def test_req552_expedite_says_nothing_for_a_ranked_candidate(workspace, monkeypatch, tmp_path):
+    monkeypatch.setenv("FAKE_BD_LOG", str(tmp_path / "bd.log"))
+    w = workspace(extra_roles=_RANK)
+    cid = _candidate(w)
+    f = _state_file(w)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    batch = {"name": "b", "candidates": [cid], "size": "S", "blocked_by": [], "reason": ""}
+    f.write_text(json.dumps({"candidates": {"v": 1, "batches": [batch]}}))
+    assert _NOTE not in _run(w, "expedite", cid)[1]

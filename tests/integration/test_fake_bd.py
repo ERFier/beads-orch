@@ -569,7 +569,7 @@ class TestFakeBdCallControls:
         assert metadata() == {"test": "a=b"}
         assert run("update", issue_id, "--set-metadata", "test=first").returncode == 0
         assert run("update", issue_id, "--set-metadata", "test=last", "--set-metadata", "x=1")
-        assert metadata() == {"test": "last", "x": "1"}
+        assert metadata() == {"test": "last", "x": 1}
         assert run("update", issue_id, "--unset-metadata", "test", "--unset-metadata", "x")
         assert metadata() is None
 
@@ -606,9 +606,8 @@ class TestFakeBdCallControls:
             assert result.returncode == 1
             assert "unknown flag" in result.stderr
 
-    def test_typed_metadata_switch_stores_json_values(self, fake):
+    def test_set_metadata_stores_json_values_like_real_bd(self, fake):
         run, env, _ = fake
-        env["ORCH_FAKE_BD_TYPED_METADATA"] = "1"
         issue_id = json.loads(run("create", "T").stdout)["id"]
         for kv in ("a=true", "b=false", "c=12", "d=1.5", "e=pytest", "f=007"):
             assert run("update", issue_id, "--set-metadata", kv).returncode == 0
@@ -904,6 +903,7 @@ class TestFakeBdVersion:
             "  --assignee <name>\n"
             "  --claim\n"
             "  --append-notes <text>\n"
+            "  --notes <text>\n"
             "  -d, --description <text>\n"
             "  --set-metadata <k=v>\n"
             "  --unset-metadata <k>\n"
@@ -946,7 +946,7 @@ class TestFakeBdMetadataAndClaims:
         assert bd("update", i, "--set-metadata", "orch=a=b").returncode == 0
         assert self._show(bd)["metadata"] == {"orch": "a=b"}
         bd("update", i, "--set-metadata", "orch=2", "--set-metadata", "x=1")
-        assert self._show(bd)["metadata"] == {"orch": "2", "x": "1"}
+        assert self._show(bd)["metadata"] == {"orch": 2, "x": 1}
         bd("update", i, "--unset-metadata", "orch", "--unset-metadata", "x")
         assert "metadata" not in self._show(bd)
 

@@ -37,7 +37,10 @@ docs    = "docs"
 path             = "beads-orch"      # must match the folder name of this repo
 level            = "repo"
 base_branch      = "develop"
-require_approval = false   # temporarily off (2026-10-07): approved reviews merge automatically
+# "policy" from 2026-11-04 09:53 (user decision, follow-up beads-orch-c5dn item 4); back to false
+# at ~15:15 the same day (user decision): 7 of 16 merges waited, all through the hard rules
+# adr-dir and label:security-sensitive. Analysis and options in beads-orch-mpws.
+require_approval = false
 integration_branches = true   # one feature/<change> branch per planned change, merged once (ADR-0019)
 integration_conflict_role = "merge-resolve"   # base conflicts on feature/<change> go to a resolution ticket (ADR-0038)
 # The gate tests the worktree's code: dev tools only in this venv, the code via PYTHONPATH.
@@ -303,6 +306,15 @@ tool = "claude-opus-readonly"
 prompt = "answerer.md"
 notes = "architect"
 
+# 2026-11-04 (user decision): a read-only review summary for each merge that waits for a human
+# under require_approval = "policy" (shown in orch pending, as a ticket comment and in the
+# notification; agent-written, never decides). docs/extending.md "The review summary".
+[roles.summary]
+level = "repo"
+kind = "summary"
+tool = "claude-opus-readonly"
+prompt = "summary.md"
+
 [roles.spec-archive]
 level = "repo"
 kind = "openspec-archive"
@@ -320,8 +332,17 @@ steps = ["close-candidates", "follow-up", "propose", "plan"]
 # 2 -> 3 on 2026-11-02 ~09:05 UTC (user decision): the expedited change bug-batches (qgqn, 8k9x)
 # waited for a change slot while agent-context (18 open tickets) and docs-guide (not yet planned) held both.
 max_changes = 3
-propose_early = true
+# false since 2026-11-05 ~00:20 UTC (user decision): with several changes in flight an early run
+# chose its batch from a ranking that was hours old (flaky-debt, chosen 2026-11-04 02:10, took the
+# slot at 23:13 ahead of the pinned candidates). Now propose starts only when a slot is free, from
+# the ranking made at that change merge (on_change_merged).
+propose_early = false
 validate_command = "openspec validate {change} --strict"
+
+[repos.beads-orch.gate_backend_options.shell]
+# 2026-11-04 (user decision, beads-orch-c5dn item 4): a change to what the gate runs needs a human
+# (approval rule gate-definition:<glob> under require_approval = "policy").
+definition = ["pyproject.toml", "**/conftest.py"]
 
 [repos.beads-orch.release]
 # Moved here from the change pipeline after v0.49.0 (follow-up beads-orch-6pe4, 2026-11-04).
