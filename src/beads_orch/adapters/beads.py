@@ -39,6 +39,14 @@ class BeadsTracker:
             self.db, label=label, limit=limit, include_closed=include_closed, check=check
         )
 
+    def list_probe(self) -> object:
+        """Raw readability probe for `orch doctor`; Beads-specific, not part of the port."""
+        return beads.list_probe(self.db)
+
+    def recover_claim(self, tid: str) -> object:
+        """Release an interrupted run's claim; Beads-specific, not part of the port."""
+        return beads.recover_claim(self.db, tid)
+
     def memories(self, *, check: bool = False) -> Mapping[str, str]:
         return beads.memories(self.db, check=check)
 
@@ -79,8 +87,8 @@ class BeadsTracker:
     def add_label(self, issue_id: str, label: str) -> None:
         beads.label_add(self.db, issue_id, label)
 
-    def remove_label(self, issue_id: str, label: str) -> None:
-        beads.label_rm(self.db, issue_id, label)
+    def remove_label(self, issue_id: str, label: str, *, check: bool = False) -> None:
+        beads.label_rm(self.db, issue_id, label, check=check)
 
     def set_metadata(self, issue_id: str, key: str, value: str) -> None:
         beads.set_metadata(self.db, issue_id, key, value)

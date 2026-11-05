@@ -296,6 +296,16 @@ def list_issues(
     return rows.get("issues", []) if isinstance(rows, dict) else rows
 
 
+def list_probe(db: str) -> object:
+    """Raw `bd list --limit 1` result for the doctor: parsed JSON or None, exceptions pass."""
+    return bd(db, "list", "--limit", "1", js=True, check=False)
+
+
+def recover_claim(db: str, tid: str) -> object:
+    """Hand an interrupted run's claim back: open, no assignee; a failure is ignored."""
+    return bd(db, "update", tid, "--status", "open", "--assignee", "", check=False)
+
+
 def reopen(db: str, tid: str) -> None:
     """Reopen one issue."""
     bd(db, "reopen", tid)
@@ -643,8 +653,8 @@ def title_set(db: str, tid: str, title: str, note: str) -> None:
     bd(db, "update", tid, "--title", title, "--append-notes", note)
 
 
-def label_rm(db, tid, lb):
-    bd(db, "label", "remove", tid, lb, check=False)
+def label_rm(db, tid, lb, *, check: bool = False):
+    bd(db, "label", "remove", tid, lb, check=check)
 
 
 def set_priority(db: str, tid: str, prio: int) -> None:

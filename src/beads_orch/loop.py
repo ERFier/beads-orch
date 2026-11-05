@@ -41,6 +41,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     specs,
     util,
 )
+from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
 from .beads import (
     HOLD_LABELS,
@@ -60,7 +61,6 @@ from .beads import (
     role_of,
     set_status,
 )
-from .beads import bd as run_bd
 from .config import (
     AGENT_ANSWERERS,
     C,
@@ -1793,7 +1793,7 @@ def run(once=False, max_tickets=None):
                     if _finish_merged(cdb, ctid, s):
                         recovered.add(ctid)
                         continue
-                    run_bd(cdb, "update", ctid, "--status", "open", "--assignee", "", check=False)
+                    tracker(cdb).recover_claim(ctid)
                     recovered.add(ctid)
                     log(f"recovered interrupted run: {ctid} (claim)")
             else:
