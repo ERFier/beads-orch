@@ -1196,7 +1196,7 @@ def test_conflict_resolution_replay_reuses_an_open_ticket_only(replay, monkeypat
 def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, monkeypatch):
     from contextlib import contextmanager
 
-    from beads_orch import beads, kinds
+    from beads_orch import beads, config, kinds
 
     @contextmanager
     def lease(rc, db):
@@ -1226,6 +1226,9 @@ def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, mo
         "base_of": "develop",
         "_select_tool": "t",
     }
+    # prompt fitting reads the real config object (Decision 7): give it tools, general, repos
+    for key, value in (("tools", {}), ("general", {}), ("repos", {"db": {}})):
+        monkeypatch.setattr(config.C, key, value, raising=False)
     for name, value in quiet.items():
         monkeypatch.setattr(kinds, name, lambda *a, _v=value, **k: _v)
     monkeypatch.setattr(kinds, "create_child", beads.create_child)

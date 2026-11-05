@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import agents, gitops, kinds, pool, specs
-from beads_orch.agents import result_path
+from beads_orch.agents import Part, result_path
 from beads_orch.config import C
 
 JOIN = 15
@@ -33,6 +33,9 @@ def two_slots(tmp_path, monkeypatch):
     g(repo, "add", "README.md")
     g(repo, "commit", "-q", "-m", "init")
     monkeypatch.setattr(C, "snap", tmp_path / "snap", raising=False)
+    # prompt fitting reads the real config object (Decision 7)
+    for key, value in (("tools", {}), ("general", {}), ("repos", {"repo": {}})):
+        monkeypatch.setattr(C, key, value, raising=False)
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "_max_slots", lambda: 2)
@@ -57,6 +60,15 @@ def _stub_processor_edges(monkeypatch, seen, answers):
         return True, got, {"kind": "ok", "tool": "t"}
 
     monkeypatch.setattr(kinds, "render", render)
+    # test-seam update required by Decision 7 of prompt-budget: the prompt is built from parts
+    monkeypatch.setattr(
+        kinds,
+        "render_parts",
+        lambda rc, db, refs=(), snap=None, **kw: [
+            Part("", "role-prompt", render(rc, db, snap=snap, **kw))
+        ],
+    )
+    monkeypatch.setattr(kinds, "ticket_context_parts", lambda *a, **k: [Part("", "ticket", "")])
     monkeypatch.setattr(kinds, "run_agent", run_agent)
     monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "t")
     monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
