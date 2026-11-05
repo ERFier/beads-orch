@@ -439,7 +439,7 @@ def test_req263_wip_limit_counts_running_new_ticket_jobs(
         _wait(lambda: {f"start {a}", f"start {b}"} <= set(_events(events)), p, "both start", out)
     else:
         # the first start counts as running new work: the second ticket waits
-        out.wait_for("new work waits: 0 in review or merge, 1 new running, wip_limit 1")
+        out.wait_for("new work waits: 0 in review, 0 queued for merge, 1 new running, wip_limit 1")
         _wait(lambda: any(e.startswith("start ") for e in _events(events)), p, "one start", out)
         started = [e for e in _events(events) if e.startswith("start ")]
         assert len(started) == 1
