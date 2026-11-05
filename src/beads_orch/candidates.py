@@ -84,6 +84,11 @@ SUMMARY_TITLE_MAX = 120
 SUMMARY_LINKS_MAX = 10
 SUMMARY_BUGS_MAX = 10
 RANK_DIR = ".orch-rank"
+SHORTLIST_MAX = 20  # candidates the final step ranks (ADR-0120)
+SHORTLIST_LINKS_MAX = 5
+SHORTLIST_GROUPS_MAX = 10
+SHORTLIST_GROUP_IDS_MAX = 10
+SHORTLIST_REST = "shortlist-rest"
 CUT_NOTE = " [cut by orch]"
 
 _warned_versions: set[str] = set()
@@ -107,6 +112,8 @@ class RankInput:
     # final step only: the full detail per candidate (position = file number) and folded bug ids
     details: list[dict] = dataclasses.field(default_factory=list)
     folds: dict[str, list[str]] = dataclasses.field(default_factory=dict)
+    # pre-step only: details of the readable candidates beyond CANDIDATES_MAX, for the shortlist
+    rest: list[dict] = dataclasses.field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -129,6 +136,15 @@ class BugPart:
     triage: list[dict] = dataclasses.field(default_factory=list)
     overlaps: list[dict] = dataclasses.field(default_factory=list)
     bug_where: dict[str, str] = dataclasses.field(default_factory=dict)  # bug id -> database
+
+
+@dataclass(frozen=True)
+class ShortlistPart:
+    """The validated result of the shortlist step (ADR-0120): forced ids first, then its picks."""
+
+    ids: list[str]
+    groups: list[dict] = dataclasses.field(default_factory=list)  # {"name", "candidates", "reason"}
+    where: dict[str, str] = dataclasses.field(default_factory=dict)  # id -> database (untrimmed)
 
 
 @dataclass(frozen=True)
@@ -905,6 +921,7 @@ def _overlap_rows(
 _FOLD_KEYS = ("bug", "candidate", "reason")
 _BUG_TOP_KEYS = ("status", "summary", "fold", "bug_batches", "triage", "overlaps")
 _FINAL_TOP_KEYS = ("status", "summary", "batches", "housekeeping")
+_SHORTLIST_KEYS = ("status", "summary", "shortlist", "groups")
 _FINAL_IGNORED = ("bugs", "bug_batches", "triage", "overlaps")
 _FOLD_MAX = 10
 
@@ -998,8 +1015,13 @@ def validate_bugs(res: object, inp: RankInput) -> tuple[BugPart | None, list[str
     return BugPart(fold, bug_batches, triage, overlaps, {x: bugs[x][0] for x in sorted(used)}), msgs
 
 
-def validate_final(res: object, inp: RankInput) -> tuple[FinalPart | None, list[str]]:
-    """Keep the valid part of a final step result; bug fields are ignored with one log line."""
+def validate_final(
+    res: object, inp: RankInput, *, reserved: frozenset[str] = frozenset()
+) -> tuple[FinalPart | None, list[str]]:
+    """Keep the valid part of a final step result; bug fields are ignored with one log line.
+
+    A batch named in `reserved` is dropped (the shortlist step's fallback batch name, ADR-0120).
+    """
     msgs: list[str] = []
     if not isinstance(res, dict) or res.get("status") != "done":
         return None, msgs
@@ -1013,6 +1035,9 @@ def validate_final(res: object, inp: RankInput) -> tuple[FinalPart | None, list[
     taken: dict[str, str] = {}
     names: set[str] = set()
     for k, b in enumerate(raw[:MAX_BATCHES], 1):
+        if isinstance(b, dict) and b.get("name") in reserved:
+            msgs.append(f"dropped batch {b['name']}: reserved name")
+            continue
         if isinstance(b, dict) and "bugs" in b:
             b = {x: y for x, y in b.items() if x != "bugs"}
             if "bugs" not in ignored:
@@ -1041,12 +1066,34 @@ def validate_final(res: object, inp: RankInput) -> tuple[FinalPart | None, list[
 
 
 def combine(
-    bug_part: BugPart | None, final_part: FinalPart | None
+    bug_part: BugPart | None,
+    final_part: FinalPart | None,
+    short_part: ShortlistPart | None = None,
 ) -> tuple[Ranking | None, list[str]]:
-    """The Ranking `store` takes from the two step results (ADR-0109 Decision 6)."""
+    """The Ranking `store` takes from the step results (ADR-0109 Decision 6, ADR-0120).
+
+    Shortlisted candidates the final step did not place follow its batches in one last batch,
+    in the shortlist step's order.
+    """
     msgs: list[str] = []
     bp = bug_part if bug_part is not None else BugPart()
     batches = [dict(b) for b in (final_part.batches if final_part else [])]
+    where = dict(final_part.where) if final_part else {}
+    if short_part is not None and final_part is not None:
+        placed = {c for b in batches for c in b["candidates"]}
+        rest = [x for x in short_part.ids if x not in placed and x in short_part.where]
+        if rest:
+            rest = rest[:MAX_IDS]
+            batches.append(
+                {
+                    "name": SHORTLIST_REST,
+                    "candidates": rest,
+                    "size": "M",
+                    "blocked_by": [],
+                    "reason": "shortlisted, not placed by the final step",
+                }
+            )
+            where.update({x: short_part.where[x] for x in rest})
     folded: dict[str, list[str]] = {}
     for f in bp.fold:
         folded.setdefault(f["candidate"], []).append(f["bug"])
@@ -1086,7 +1133,7 @@ def combine(
     ranking = Ranking(
         batches,
         list(final_part.housekeeping) if final_part else [],
-        dict(final_part.where) if final_part else {},
+        where,
         bug_batches,
         list(bp.triage),
         list(bp.overlaps),
@@ -1584,18 +1631,27 @@ def _open_sorted(
     )
 
 
-def _split_open(open_rows: list[tuple[str, dict]]) -> tuple[list[dict], list[dict]]:
-    """(details of the first CANDIDATES_MAX readable rows, omitted rows): one bd show each."""
+def _split_open(
+    open_rows: list[tuple[str, dict]], wide: bool = False
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """(details of the first CANDIDATES_MAX readable rows, omitted rows, rest): one bd show each.
+
+    With `wide` the rows beyond CANDIDATES_MAX are read too and returned as `rest` (for the
+    shortlist step, ADR-0120) instead of becoming omitted rows; unreadable ones stay omitted.
+    """
     details: list[dict] = []
     omitted: list[dict] = []
+    rest: list[dict] = []
     for n, (db, r) in enumerate(open_rows):
-        d = _detail(db, r) if n < CANDIDATES_MAX else None
+        d = _detail(db, r) if n < CANDIDATES_MAX or wide else None
         if d is None:
             if len(omitted) < OMITTED_MAX:
                 omitted.append(_omit(db, r))
-        else:
+        elif n < CANDIDATES_MAX:
             details.append(d)
-    return details, omitted
+        else:
+            rest.append(d)
+    return details, omitted, rest
 
 
 def _live_pins(e: dict, rows: list[tuple[str, dict]]) -> tuple[list[str], list[tuple[str, str]]]:
@@ -1863,13 +1919,29 @@ def build_final_input(
     covered: Collection[tuple[str, str]],
     folds: dict[str, list[str]],
     rows: list[tuple[str, dict]] | None = None,
+    shortlist: ShortlistPart | None = None,
+    base: RankInput | None = None,
+    wide: bool = False,
 ) -> RankInput:
-    """The final rank step input: a summary per candidate, details kept for write_details."""
+    """The final rank step input: a summary per candidate, details kept for write_details.
+
+    With a `shortlist` (ADR-0120) only its ids get summaries and detail files, in its order;
+    the other candidates that are not blocked become compact omitted rows. `base` is an earlier
+    input of the same rows, whose details are reused instead of reading them again. With `wide`
+    the candidates beyond CANDIDATES_MAX are read too and kept in `rest`, not summarised.
+    """
     dbs = list(all_dbs())
     if rows is None:
         rows = _rows_of(dbs)
     seed = {db: specs.parents_of(r for d, r in rows if d == db) for db in dbs}
-    details, omitted = _split_open(_open_sorted(rows, covered))
+    if base is not None:
+        details, omitted = list(base.details), [dict(o) for o in base.doc["omitted"]]
+        rest = list(base.rest)
+    else:
+        details, omitted, rest = _split_open(_open_sorted(rows, covered), wide)
+    if shortlist is not None:
+        details, omitted = _narrow(details + rest, omitted, shortlist.ids)
+        rest = []
     head, spent = _head(s, now, rows, seed)
     doc = {
         "v": 1,
@@ -1886,7 +1958,205 @@ def build_final_input(
         "omitted": omitted,
         **{k: head[k] for k in _TAIL_KEYS},
     }
-    return RankInput(doc, spent=tuple(spent), details=details, folds=dict(folds))
+    if shortlist is not None:
+        doc["shortlist_groups"] = shortlist.groups
+    return RankInput(doc, spent=tuple(spent), details=details, folds=dict(folds), rest=rest)
+
+
+# --- the shortlist step (ADR-0120) ---
+
+
+def blocked_by(d: dict) -> list[str]:
+    """Ids of the open tickets the candidate detail `d` waits for."""
+    return [
+        x["id"]
+        for x in d.get("links", [])
+        if isinstance(x, dict)
+        and x.get("direction") == "out"
+        and x.get("type") == "blocks"
+        and x.get("status") != "closed"
+    ]
+
+
+def needs_shortlist(pre: RankInput) -> bool:
+    """The shortlist step runs when the final step could not rank every candidate anyway."""
+    every = pre.details + pre.rest
+    return len(every) > SHORTLIST_MAX or any(blocked_by(d) for d in every)
+
+
+def _short_row(d: dict) -> dict:
+    blockers = blocked_by(d)
+    others = [x["id"] for x in d.get("links", []) if x["id"] not in blockers]
+    return {
+        "id": d["id"],
+        "db": d["db"],
+        "title": _cut(d.get("title"), SUMMARY_TITLE_MAX),
+        "priority": d.get("priority"),
+        "blocked": bool(blockers),
+        "blocked_by": blockers,
+        "batch": d.get("batch"),
+        "links": others[:SHORTLIST_LINKS_MAX],
+    }
+
+
+def _forced(doc: dict, known: Collection[str]) -> list[str]:
+    """Expedited tickets, then pins, that are open candidates, deduplicated, in the human order.
+
+    The shortlist input lists both as plain ids, the final input as rows with an `id`.
+    """
+
+    def ident(x: object) -> object:
+        return x.get("id") if isinstance(x, dict) else x
+
+    ids = [
+        ident(m)
+        for m in doc.get("expedited", [])
+        if not isinstance(m, dict) or m.get("kind") == "ticket"
+    ]
+    ids += [ident(p) for p in doc.get("pinned", [])]
+    return list(dict.fromkeys(x for x in ids if isinstance(x, str) and x in known))[:SHORTLIST_MAX]
+
+
+def build_shortlist_input(pre: RankInput) -> RankInput:
+    """The shortlist step input: one compact row per readable open candidate, blocked ones too."""
+    doc = {
+        "v": 1,
+        "candidates": [_short_row(d) for d in pre.details + pre.rest],
+        "pinned": [p["id"] for p in pre.doc.get("pinned", [])],
+        "expedited": [m["id"] for m in pre.doc.get("expedited", []) if m.get("kind") == "ticket"],
+    }
+    return RankInput(doc, details=pre.details + pre.rest)
+
+
+def trim_shortlist(inp: RankInput, limit: int, template: int) -> None:
+    """Fit template + shortlist input into `limit` bytes: rows from the end, pins and marks stay.
+
+    A blocked pinned or expedited row is trimmed like any other (blocked wins, as in
+    `_ready_forced`): it can never reach the final step, so it must not hold the budget.
+    """
+    doc = inp.doc
+    rows_ = doc.get("candidates")
+    if not isinstance(rows_, list):
+        return
+    blocked = {r["id"] for r in rows_ if r.get("blocked")}
+    keep = set(_forced(doc, {r["id"] for r in rows_})) - blocked
+    while template + len(input_text(inp).encode()) > limit:
+        at = next((i for i in range(len(rows_) - 1, -1, -1) if rows_[i]["id"] not in keep), None)
+        if at is None:
+            return
+        del rows_[at]
+
+
+def _short_rows(inp: RankInput) -> dict[str, dict]:
+    """id -> row of the shortlist input; an id seen with two dbs is left out (as open_where)."""
+    rows_ = inp.doc.get("candidates")
+    out: dict[str, dict] = {}
+    clash: set[str] = set()
+    for r in rows_ if isinstance(rows_, list) else []:
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+            continue
+        if r["id"] in out and out[r["id"]].get("db") != r.get("db"):
+            clash.add(r["id"])
+        out.setdefault(r["id"], r)
+    for x in clash:
+        del out[x]
+    return out
+
+
+def _ready_forced(inp: RankInput, shown: dict[str, dict], msgs: list[str]) -> list[str]:
+    """Expedited and pinned ids that may reach the final step: blocked rows stay in this step."""
+    out: list[str] = []
+    for x in _forced(inp.doc, shown):
+        if shown[x].get("blocked"):
+            msgs.append(f"dropped pinned {x} from the final step: blocked")
+        else:
+            out.append(x)
+    return out
+
+
+def _short_part(
+    inp: RankInput, picked: list[str], groups: list[dict], msgs: list[str]
+) -> ShortlistPart:
+    shown = _short_rows(inp)
+    forced = _ready_forced(inp, shown, msgs)
+    ids = (forced + [x for x in picked if x not in forced])[:SHORTLIST_MAX]
+    db = {x: shown[x]["db"] for x in ids}
+    have = {d["id"] for d in inp.details}
+    return ShortlistPart(ids, groups, {x: db[x] for x in ids if x in have})
+
+
+def fallback_shortlist(inp: RankInput) -> tuple[ShortlistPart, list[str]]:
+    """Pins, then the first ready rows in priority order, when the step gave nothing usable."""
+    picked = [r["id"] for r in _short_rows(inp).values() if not r.get("blocked")]
+    msgs: list[str] = []
+    part = _short_part(inp, picked, [], msgs)
+    return part, msgs + ["shortlist step gave no usable entry, priority order used"]
+
+
+def _groups(raw: object, shown: dict[str, dict], msgs: list[str]) -> list[dict]:
+    out: list[dict] = []
+    names: set[str] = set()
+    for k, g in enumerate(raw[:SHORTLIST_GROUPS_MAX] if isinstance(raw, list) else [], 1):
+        name = g.get("name") if isinstance(g, dict) else None
+        if not (isinstance(name, str) and NAME_RE.fullmatch(name)) or name in names:
+            msgs.append(f"dropped shortlist group #{k}: needs a unique name")
+            continue
+        raw_ids = g.get("candidates")
+        ids = (
+            [x for x in raw_ids if isinstance(x, str) and x in shown]
+            if isinstance(raw_ids, list)
+            else []
+        )
+        if not ids:
+            msgs.append(f"dropped shortlist group {name}: no known candidate")
+            continue
+        names.add(name)
+        out.append(
+            {
+                "name": name,
+                "candidates": list(dict.fromkeys(ids))[:SHORTLIST_GROUP_IDS_MAX],
+                "reason": _cut(g.get("reason"), REASON_CLOSED_MAX),
+            }
+        )
+    return out
+
+
+def validate_shortlist(res: object, inp: RankInput) -> tuple[ShortlistPart | None, list[str]]:
+    """Keep the valid part of a shortlist result (ADR-0120); unknown and blocked ids are dropped."""
+    msgs: list[str] = []
+    if not isinstance(res, dict) or res.get("status") != "done":
+        return None, msgs
+    unknown = _Unknown(msgs)
+    unknown.check(res, _SHORTLIST_KEYS, "")
+    shown = _short_rows(inp)
+    raw = res.get("shortlist")
+    picked: list[str] = []
+    for k, x in enumerate(raw[:MAX_BATCHES] if isinstance(raw, list) else [], 1):
+        if not isinstance(x, str) or x not in shown:
+            msgs.append(f"dropped shortlist entry #{k} {_t(x)}: not an open candidate")
+        elif shown[x].get("blocked"):
+            msgs.append(f"dropped shortlist entry #{k} {_t(x)}: blocked")
+        elif x in picked:
+            msgs.append(f"dropped shortlist entry #{k} {_t(x)}: duplicate")
+        else:
+            picked.append(x)
+    groups = _groups(res.get("groups"), shown, msgs)
+    if unknown.more:
+        msgs.append(f"ignored {unknown.more} more unknown fields")
+    part = _short_part(inp, picked, groups, msgs)
+    if not part.ids:
+        return None, msgs
+    return part, msgs
+
+
+def _narrow(
+    details: list[dict], omitted: list[dict], ids: Sequence[str]
+) -> tuple[list[dict], list[dict]]:
+    """The shortlisted details in shortlist order; the other ready candidates go to omitted."""
+    pos = {x: n for n, x in enumerate(ids)}
+    chosen = sorted((d for d in details if d["id"] in pos), key=lambda d: pos[d["id"]])
+    rest = [_omit(d["db"], d) for d in details if d["id"] not in pos and not blocked_by(d)]
+    return chosen, (omitted + rest)[:OMITTED_MAX]
 
 
 def _short_previous(prev: object) -> None:
@@ -2836,7 +3106,7 @@ hooks.register_feature(
         summary="orch candidates ranks spec candidates with a role of kind rank",
         tunes=("candidates",),
         commands=("candidates", "backlog"),
-        prompts=("ranker.md", "ranker-bugs.md"),
+        prompts=("ranker.md", "ranker-bugs.md", "ranker-shortlist.md"),
         configured=_ranking_configured,
         check=_ranking_check,
     ),

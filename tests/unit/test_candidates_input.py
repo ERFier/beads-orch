@@ -957,9 +957,9 @@ def _rank_run(world, monkeypatch, tmp_path, template_size):
 def test_rank_still_starts_when_trimming_applied(world, monkeypatch, tmp_path):
     prompts, fails = _rank_run(world, monkeypatch, tmp_path, 5000)
     assert not fails
-    (prompt,) = prompts
+    (prompt,) = prompts  # 100 candidates: the shortlist step comes first (ADR-0120)
     assert len(prompt.encode("utf-8")) <= candidates.RANK_STEP_MAX < 131_072
-    assert '"omitted"' in prompt
+    assert prompt.count('"blocked_by"') == 100 and '"omitted"' not in prompt
 
 
 @pytest.mark.parametrize("template_size", [candidates.RANK_STEP_MAX + 10, 48_000])
@@ -968,7 +968,8 @@ def test_rank_with_oversized_template_fails_without_starting_the_agent(
 ):
     prompts, fails = _rank_run(world, monkeypatch, tmp_path, template_size)
     assert not prompts
-    assert len(fails) == 1 and "shorten prompts/ranker.md" in fails[0]
+    # 100 candidates: the first step to start is the shortlist step (ADR-0120)
+    assert len(fails) == 1 and "shorten prompts/ranker-shortlist.md" in fails[0]
 
 
 def test_final_input_leaves_out_candidates_a_merged_change_covers(world):

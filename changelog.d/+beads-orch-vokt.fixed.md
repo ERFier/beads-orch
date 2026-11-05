@@ -1,0 +1,1 @@
+The candidate ranking no longer ranks bare ids when many candidates are open: a shortlist step picks at most 20 and the final ranker reads their full titles and goals, with pinned candidates first and blocked ones left out of the final step.
