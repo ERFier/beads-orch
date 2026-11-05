@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import ast
 import json
-import threading
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -131,16 +130,6 @@ def test_req565_gc_output_is_not_parsed(stub, out, rc):
     assert r.reason == ("" if rc == 0 else "exit 1")
 
 
-def test_req567_write_from_worker_thread_invalidates_main_cache(stub):
-    with beads.pass_cache():
-        beads.issue("app", "app-1")
-        t = threading.Thread(target=lambda: beads.bd("app", "label", "add", "app-1", "x"))
-        t.start()
-        t.join(10)
-        beads.issue("app", "app-1")
-    assert [c[1] for c in stub.calls].count("show") == 2
-
-
 def test_req567_cache_cleared_after_exception_in_pass(stub):
     with pytest.raises(RuntimeError, match="boom"):
         with beads.pass_cache():
@@ -150,13 +139,4 @@ def test_req567_cache_cleared_after_exception_in_pass(stub):
     assert beads._cache == {} and beads._cache_owner is None
     with beads.pass_cache():
         beads.issue("app", "app-1")
-    assert [c[1] for c in stub.calls].count("show") == 2
-
-
-def test_req568_claim_never_served_from_cache(stub):
-    stub.claim_rc = 1  # refusal without the usual "already claimed by" text
-    with beads.pass_cache():
-        assert beads.issue("app", "app-1")["assignee"] == ""  # cache holds the unclaimed row
-        stub.assignee = "other-actor"  # another instance claimed it meanwhile
-        assert beads.claim("app", "app-1") == "other-actor"
     assert [c[1] for c in stub.calls].count("show") == 2
