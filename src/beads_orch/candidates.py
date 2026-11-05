@@ -2051,9 +2051,22 @@ def _short_rows(inp: RankInput) -> dict[str, dict]:
     )
 
 
-def _short_part(inp: RankInput, picked: list[str], groups: list[dict]) -> ShortlistPart:
+def _ready_forced(inp: RankInput, shown: dict[str, dict], msgs: list[str]) -> list[str]:
+    """Expedited and pinned ids that may reach the final step: blocked rows stay in this step."""
+    out: list[str] = []
+    for x in _forced(inp.doc, shown):
+        if shown[x].get("blocked"):
+            msgs.append(f"dropped pinned {x} from the final step: blocked")
+        else:
+            out.append(x)
+    return out
+
+
+def _short_part(
+    inp: RankInput, picked: list[str], groups: list[dict], msgs: list[str]
+) -> ShortlistPart:
     shown = _short_rows(inp)
-    forced = _forced(inp.doc, shown)
+    forced = _ready_forced(inp, shown, msgs)
     ids = (forced + [x for x in picked if x not in forced])[:SHORTLIST_MAX]
     db = {d["id"]: d["db"] for d in inp.details}
     return ShortlistPart(ids, groups, {x: db[x] for x in ids if x in db})
@@ -2062,9 +2075,9 @@ def _short_part(inp: RankInput, picked: list[str], groups: list[dict]) -> Shortl
 def fallback_shortlist(inp: RankInput) -> tuple[ShortlistPart, list[str]]:
     """Pins, then the first ready rows in priority order, when the step gave nothing usable."""
     picked = [r["id"] for r in _short_rows(inp).values() if not r.get("blocked")]
-    return _short_part(inp, picked, []), [
-        "shortlist step gave no usable entry, priority order used"
-    ]
+    msgs: list[str] = []
+    part = _short_part(inp, picked, [], msgs)
+    return part, msgs + ["shortlist step gave no usable entry, priority order used"]
 
 
 def _groups(raw: object, shown: dict[str, dict], msgs: list[str]) -> list[dict]:
@@ -2115,9 +2128,10 @@ def validate_shortlist(res: object, inp: RankInput) -> tuple[ShortlistPart | Non
     groups = _groups(res.get("groups"), shown, msgs)
     if unknown.more:
         msgs.append(f"ignored {unknown.more} more unknown fields")
-    if not picked and not _forced(inp.doc, shown):
+    part = _short_part(inp, picked, groups, msgs)
+    if not part.ids:
         return None, msgs
-    return _short_part(inp, picked, groups), msgs
+    return part, msgs
 
 
 def _narrow(

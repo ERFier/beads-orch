@@ -21,7 +21,7 @@ Rejected: raising `RANK_STEP_MAX` or lowering `SUMMARY_MIN` (against the user's 
 ## Consequences and risks
 
 - A ranking with more than 20 candidates or a blocked one costs one more agent run; rows are small (about 100 bytes each), so the run is cheap.
-- A shortlist that misses a good candidate hides it from the final step until the next ranking; the candidate stays in `omitted`, and a pin always passes.
+- A shortlist that misses a good candidate hides it from the final step until the next ranking; the candidate stays in `omitted`, and a pin always passes (a blocked pinned or expedited candidate passes only the shortlist step).
 
 ## Implementation guidance
 

@@ -194,6 +194,35 @@ def test_shortlist_fallback_with_every_row_blocked_is_empty():
     assert part.ids == []
 
 
+# --- blocked pinned and expedited rows pass only the shortlist step ------------------------------
+
+
+def _forced_world():
+    inp = short(count=30, blocked=(1, 2), pinned=("x-1", "x-5"), expedited=("x-2",))
+    rows = {r["id"]: r for r in inp.doc["candidates"]}
+    assert rows["x-1"]["blocked"] and rows["x-2"]["blocked"]  # still shown, marked blocked
+    return inp
+
+
+@pytest.mark.parametrize("path", ["step", "fallback"])
+def test_shortlist_blocked_forced_ids_never_reach_the_final_step(path):
+    inp = _forced_world()
+    if path == "step":
+        part, msgs = run(inp, shortlist=["x-1", "x-3"])
+    else:
+        part, msgs = fallback_shortlist(inp)
+    assert part is not None
+    assert not {"x-1", "x-2"} & set(part.ids) and not {"x-1", "x-2"} & set(part.where)
+    assert part.ids[0] == "x-5"
+    assert any("dropped pinned x-1 from the final step: blocked" in m for m in msgs)
+    assert any("dropped pinned x-2 from the final step: blocked" in m for m in msgs)
+
+
+def test_shortlist_only_blocked_forced_ids_gives_no_part():
+    part, _ = run(short(count=3, blocked=(1,), pinned=("x-1",)), shortlist=[])
+    assert part is None
+
+
 # --- trim ---------------------------------------------------------------------------------------
 
 
