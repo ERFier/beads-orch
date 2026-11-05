@@ -16,12 +16,13 @@ import time
 import traceback
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 
 from . import (  # noqa: F401 - register the built-in kinds
     approval,
     archive,
+    beads,
     candidates,
     containers,
     flow,
@@ -383,6 +384,49 @@ def _expire_pauses(s, now) -> None:
             del _WAITING[k]
         emit("provider_resumed", provider=p, cls=e["cls"])
         notify_event("provider-resumed", f"{safe(p, 100)} available again", subject=safe(p, 100))
+
+
+def _bd_gc_due(s: dict, db: str, every_h: int, now: datetime, busy: bool) -> bool:
+    """Whether the `bd gc` of `db` is due now (ADR-0115 Decision 3, REQ-564).
+
+    No usable `at` is due and overdue; otherwise due after `every_h` hours, and while a job of
+    the repo runs it waits until `at` is older than twice that.
+    """
+    entry = s.get("bd_gc", {}).get(db)
+    at = util.parse_time(entry.get("at")) if isinstance(entry, dict) else None
+    if at is None:
+        return True
+    age = now - at
+    interval = timedelta(hours=every_h)
+    return age >= interval and (not busy or age > 2 * interval)
+
+
+def _run_bd_gc(s: dict, now: datetime, busy_dbs: set[str], stopping: Callable[[], bool]) -> bool:
+    """Run each due `bd gc` in the main thread and record it; never raises (REQ-564, REQ-565)."""
+    changed = False
+    for db in sorted(C.repos):
+        table = C.repos[db].get("bd_gc")
+        if not isinstance(table, dict) or stopping():
+            continue
+        if not _bd_gc_due(s, db, int(table["every_h"]), now, db in busy_dbs):
+            continue
+        ok = False
+        try:
+            r = beads.gc(db)
+            ok = r.ok
+            journal.append_bd_gc(
+                repo=db,
+                ok=r.ok,
+                duration_s=r.duration_s,
+                store_before=r.store_before,
+                store_after=r.store_after,
+                reason=None if r.ok else r.reason,
+            )
+        except Exception as e:  # noqa: BLE001 - a collection never stops the loop
+            log(f"bd gc {db} failed: {type(e).__name__}")
+        s.setdefault("bd_gc", {})[db] = {"at": utc_z(now), "ok": ok}
+        changed = True
+    return changed
 
 
 def _log_dispatch_hold(dp: dict | None) -> None:
@@ -1851,6 +1895,13 @@ def run(once=False, max_tickets=None):
                 s = load_state()
                 now = datetime.now(UTC)
                 _expire_pauses(s, now)
+                if _run_bd_gc(
+                    s,
+                    now,
+                    {j.db for j in jobs.running() if j.db},
+                    lambda: stop_requested[0],
+                ):
+                    save_state(s)
                 dp = dispatch_pause(s, now)
                 paused = dp is not None and dp["active"]
                 _log_dispatch_hold(dp if paused else None)
