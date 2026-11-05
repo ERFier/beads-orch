@@ -235,3 +235,12 @@ def test_req591_pending_review_round_trip():
     assert repo.pending_review(DB, "t") == req
     repo.clear_pending_review(DB, "t")
     assert repo.pending_review(DB, "t") is None
+
+
+def test_req589_put_keeps_entry_identity_and_held_records():
+    s, repo = _repo_at(4)
+    entry = s["tickets"]["db:t"]
+    rec = repo.get(DB, "t")
+    repo.put(rec.evolve(attempts=2))
+    assert s["tickets"]["db:t"] is entry and entry["attempts"] == 2
+    assert rec.attempts == 1 and rec.version == 4

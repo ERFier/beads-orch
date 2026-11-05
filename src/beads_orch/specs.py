@@ -47,7 +47,8 @@ from .config import (
     repo_path,
     root_of,
 )
-from .state import flagged, tstate, write_release_trigger
+from .state import flagged, write_release_trigger
+from .store.tickets import tickets
 from .util import bug_batch_of, git, log, replan_of
 
 SPEC_LINE = re.compile(r"^Spec:\s*(?:(?P<repo>[\w.-]+):)?(?P<path>[^\s:]+)\s*$", re.MULTILINE)
@@ -518,7 +519,8 @@ def _change_merge(s, repo, k, rec, why):
         return
     epic = rec["epic"]
     rec["change_merge"] = "pending"
-    tstate(s, repo, epic)["branch"] = rec["integration_branch"]
+    store = tickets(s)
+    store.put(store.ticket(repo, epic).evolve(branch=rec["integration_branch"]))
     log(f"{k}: all tickets merged into {rec['integration_branch']} → change merge")
     gitops.merge_or_hold(repo, issue(repo, epic), s)
 
