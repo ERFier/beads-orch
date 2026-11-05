@@ -39,6 +39,7 @@ EXEMPT: dict[str, str] = {
     "host.name": "basic layout key, covered by docs/guide/getting-started.md",
     "repos.*.path": "basic layout key, covered by docs/guide/getting-started.md",
     "repos.*.base_branch": "basic layout key, covered by docs/guide/getting-started.md",
+    "repos.*.bd_gc.every_h": "bd-maintenance key, covered by docs/adr/0115-bd-maintenance.md until its guide page lands",
 }
 
 
