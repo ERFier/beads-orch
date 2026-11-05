@@ -88,8 +88,22 @@ def test_req586_old_entry_removed(st):
     assert keys == {young.key, pend.key}
 
 
-@pytest.mark.parametrize("bad", ["name", "version", "at"])
-def test_req586_unknown_event_name_skipped_and_logged(st, bad):
+MISSING = object()
+
+
+@pytest.mark.parametrize(
+    ("holder", "field", "bad"),
+    [
+        ("event", "name", "Nope"),
+        ("event", "version", "x"),
+        ("event", "at", "not-a-timestamp"),
+        ("entry", "seq", MISSING),
+        ("entry", "seq", "x"),
+        ("entry", "seq", True),
+        ("entry", "seq", 0),
+    ],
+)
+def test_req586_unknown_event_name_skipped_and_logged(st, holder, field, bad):
     logs: list[str] = []
     ob = new(logs)
     good = entry("g")
@@ -97,7 +111,12 @@ def test_req586_unknown_event_name_skipped_and_logged(st, bad):
     ob.add(entry("x", age_days=8))
     d = doc(st)
     key = entry("x").key
-    d["outbox"][key]["event"][bad] = {"name": "Nope", "version": "x", "at": "not-a-timestamp"}[bad]
+    stored = d["outbox"][key]
+    target = stored["event"] if holder == "event" else stored
+    if bad is MISSING:
+        del target[field]
+    else:
+        target[field] = bad
     (st / "state.json").write_text(json.dumps(d), encoding="utf-8")
     assert [e.key for e in ob.pending()] == [good.key]
     assert logs and logs[0].startswith(f"events: skipped stored entry {key}: ")
@@ -146,3 +165,16 @@ def test_req586_fully_delivered_entry_with_unreadable_at_removed_at_once(st):
     (st / "state.json").write_text(json.dumps(d), encoding="utf-8")
     ob.prune(utc_z())
     assert e.key not in doc(st)["outbox"]
+
+
+def test_req586_mark_leaves_bad_entry_unchanged(st):
+    ob = new()
+    e = entry("x")
+    ob.add(e)
+    d = doc(st)
+    d["outbox"][e.key]["event"]["name"] = "Nope"
+    (st / "state.json").write_text(json.dumps(d), encoding="utf-8")
+    before = doc(st)["outbox"][e.key]
+    ob.mark(e.key, "s1")
+    assert doc(st)["outbox"][e.key] == before
+    assert before["delivered"] == []
