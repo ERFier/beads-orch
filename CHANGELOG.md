@@ -6,6 +6,14 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.51.1] - 2026-11-05
+
+### Fixed
+
+- A flagged change epic (`release_after_merge`) merged through its integration branch now requests a release, as a flagged ticket merged directly already does.
+- Archiving an OpenSpec change now points links from docs to its delta spec at the living spec, and other links into the change at the archive folder, so docs pages no longer break when the change is archived.
+
+
 ## [0.51.0] - 2026-11-05
 
 ### Added
