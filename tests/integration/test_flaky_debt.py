@@ -147,3 +147,32 @@ def test_req559_orch_key_holds_a_digest_not_the_id(env):
     last = t["description"].splitlines()[-1]
     assert re.fullmatch(rf"orch-key: flaky-debt:{re.escape(DB)}:[0-9a-f]{{16}}", last)
     assert "secret" not in last
+
+
+@pytest.mark.req("REQ-561")
+def test_req561_default_unchanged(env, tmp_path, monkeypatch):
+    """No `flaky_debt_threshold`: flaky gates file nothing; journal lines gain only `flaky_tests`."""
+    import subprocess
+
+    del C.repos[DB]["flaky_debt_threshold"]
+    repo = tmp_path / "wt"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
+    C.repos[DB]["gate_rerun"] = "true"
+    first = "echo 'FAILED tests/a.py::t[x]'; exit 1"
+    ok, *_ = gitops.run_gate(DB, {"id": "t-1", "description": f"TEST: {first}"}, str(repo))
+    assert ok is True
+    lines = [x for x in journal.read() if x["type"] == "gate"]
+    run1 = next(x for x in lines if x["stage"] != "rerun")
+    rerun = next(x for x in lines if x["stage"] == "rerun")
+    assert rerun["flaky"] is True and rerun["flaky_tests"] == ["tests/a.py::t[x]"]
+    assert "flaky_tests" not in run1
+    assert set(rerun) - {"flaky_tests"} <= set(run1) | {"flaky", "rerun_of"}
+    # many flaky reruns in the journal, check runs: nothing is filed, nothing is stored
+    journal_flakes(5)
+    state: dict = {}
+    flakydebt.check(state)
+    assert flaky_tickets(env) == []
+    assert not [c for c in creates(env) if c[1].startswith("Fix flaky test")]
+    assert "flaky_debt" not in state
