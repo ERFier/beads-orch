@@ -66,8 +66,22 @@ def test_shortlist_non_string_ids_dropped_without_exception(bad):
 
 
 def test_shortlist_duplicate_ids_kept_once():
-    part, _ = run(short(), shortlist=["x-2", "x-1", "x-2", "x-1"])
+    part, msgs = run(short(), shortlist=["x-2", "x-1", "x-2", "x-1"])
     assert part is not None and part.ids == ["x-2", "x-1"]
+    assert "dropped shortlist entry #3 x-2: duplicate" in msgs
+    assert "dropped shortlist entry #4 x-1: duplicate" in msgs
+
+
+def test_shortlist_id_in_two_dbs_is_rejected_everywhere():
+    a = {**detail(1), "id": "same-1", "db": "a"}
+    b = {**a, "db": "b"}
+    inp = build_shortlist_input(
+        RankInput({"pinned": [{"id": "same-1"}]}, details=[a, b, detail(2)])
+    )
+    part, _ = run(inp, shortlist=["same-1", "x-2"])
+    assert part is not None and part.ids == ["x-2"] and set(part.where) == {"x-2"}
+    fb, _ = fallback_shortlist(inp)
+    assert fb.ids == ["x-2"] and "same-1" not in fb.where
 
 
 @pytest.mark.parametrize("raw", ["x-1", {"x-1": 1}, 7, None, True])

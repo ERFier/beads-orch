@@ -2043,12 +2043,19 @@ def trim_shortlist(inp: RankInput, limit: int, template: int) -> None:
 
 
 def _short_rows(inp: RankInput) -> dict[str, dict]:
+    """id -> row of the shortlist input; an id seen with two dbs is left out (as open_where)."""
     rows_ = inp.doc.get("candidates")
-    return (
-        {r["id"]: r for r in rows_ if isinstance(r, dict) and isinstance(r.get("id"), str)}
-        if (isinstance(rows_, list))
-        else {}
-    )
+    out: dict[str, dict] = {}
+    clash: set[str] = set()
+    for r in rows_ if isinstance(rows_, list) else []:
+        if not isinstance(r, dict) or not isinstance(r.get("id"), str):
+            continue
+        if r["id"] in out and out[r["id"]].get("db") != r.get("db"):
+            clash.add(r["id"])
+        out.setdefault(r["id"], r)
+    for x in clash:
+        del out[x]
+    return out
 
 
 def _ready_forced(inp: RankInput, shown: dict[str, dict], msgs: list[str]) -> list[str]:
@@ -2068,8 +2075,9 @@ def _short_part(
     shown = _short_rows(inp)
     forced = _ready_forced(inp, shown, msgs)
     ids = (forced + [x for x in picked if x not in forced])[:SHORTLIST_MAX]
-    db = {d["id"]: d["db"] for d in inp.details}
-    return ShortlistPart(ids, groups, {x: db[x] for x in ids if x in db})
+    db = {x: shown[x]["db"] for x in ids}
+    have = {d["id"] for d in inp.details}
+    return ShortlistPart(ids, groups, {x: db[x] for x in ids if x in have})
 
 
 def fallback_shortlist(inp: RankInput) -> tuple[ShortlistPart, list[str]]:
@@ -2123,7 +2131,9 @@ def validate_shortlist(res: object, inp: RankInput) -> tuple[ShortlistPart | Non
             msgs.append(f"dropped shortlist entry #{k} {_t(x)}: not an open candidate")
         elif shown[x].get("blocked"):
             msgs.append(f"dropped shortlist entry #{k} {_t(x)}: blocked")
-        elif x not in picked:
+        elif x in picked:
+            msgs.append(f"dropped shortlist entry #{k} {_t(x)}: duplicate")
+        else:
             picked.append(x)
     groups = _groups(res.get("groups"), shown, msgs)
     if unknown.more:
