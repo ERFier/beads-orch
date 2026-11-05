@@ -404,8 +404,9 @@ def _bd_gc_due(s: dict, db: str, every_h: int, now: datetime, busy: bool) -> boo
 def _run_bd_gc(s: dict, now: datetime, busy_dbs: set[str], stopping: Callable[[], bool]) -> bool:
     """Run each due `bd gc` in the main thread and record it; never raises (REQ-564, REQ-565)."""
     changed = False
-    for db in sorted(C.repos):
-        table = C.repos[db].get("bd_gc")
+    repos = getattr(C, "repos", None) or {}  # a test may stub the config without repos
+    for db in sorted(repos):
+        table = repos[db].get("bd_gc") if isinstance(repos[db], dict) else None
         if not isinstance(table, dict) or stopping():
             continue
         if not _bd_gc_due(s, db, int(table["every_h"]), now, db in busy_dbs):
