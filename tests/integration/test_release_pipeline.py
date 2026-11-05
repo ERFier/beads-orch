@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline, pool
+from beads_orch.adapters import git as adapters_git
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
@@ -98,6 +99,7 @@ def env(tmp_path, monkeypatch):
     for mod in (gitops, pipeline):
         monkeypatch.setattr(mod, "C", config)
     out.config = config
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     for mod in (gitops, pipeline):
         monkeypatch.setattr(mod, "repo_path", lambda db: repo)
         monkeypatch.setattr(mod, "base_of", lambda db: "develop")
@@ -150,6 +152,7 @@ def env(tmp_path, monkeypatch):
         return real_git(*args, **kw)
 
     monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr(adapters_git, "git", spy)
     monkeypatch.setattr(pipeline, "git", spy)
     return out
 

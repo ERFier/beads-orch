@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops, pool
+from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import result_path
 from beads_orch.config import C
 
@@ -440,6 +441,7 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
 @pytest.fixture
 def integration(repo, tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "worktrees"))
     calls = {"human": [], "remove": [], "log": []}
     monkeypatch.setattr(gitops, "needs_human", lambda *a: calls["human"].append(a))
@@ -1050,6 +1052,7 @@ def test_record_flaky_restarts_from_zero_for_a_bool_counter():
 
 def test_summary_worktree_leaves_concurrent_ref_changes_alone(repo, tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}, wt_root=tmp_path / "wt"))
     tip = g(repo, "rev-parse", "HEAD").stdout.strip()
     g(repo, "branch", "feature/x", tip)

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops, hooks, pipeline, specs
+from beads_orch.adapters import git as adapters_git
 from beads_orch.config import C
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
@@ -45,6 +46,7 @@ def env(tmp_path, monkeypatch):
     e.s = {"specs": {}, "index": {}, "tickets": {}}
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "wt"))
     monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (True, "", "code"))
     monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: e.events.append(("close", tid)))
