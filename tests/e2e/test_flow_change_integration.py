@@ -424,3 +424,53 @@ def _drive_to_epic(ws, rounds=30):
 
 def _parents(ws, ref):
     return _git(ws, "rev-list", "--parents", "-n", "1", ref).split()[1:]
+
+
+def test_req229_a_live_merge_job_does_not_starve_the_resolution_ticket(
+    workspace, monkeypatch, tmp_path
+):
+    """REQ-229: the develop merge job claims the key of the epic whose change merge waits in its
+    queue; while it runs (another ticket's slow merge gate), the ready resolution ticket below
+    the epic still starts instead of waiting for the job to end."""
+    ws = workspace()
+    settings = tmp_path / "machine.toml"
+    settings.write_text(
+        '[schedule]\ndefault_profile = "p"\n[profiles.p]\nmax_parallel = 3\n', encoding="utf-8"
+    )
+    monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(settings))
+    slow = tmp_path / "slow"
+    monkeypatch.setenv("FAKE_RESOLVER", "union")
+    # once `slow` exists every gate takes a moment, so the merge job of the queue stays alive
+    _configure(ws, resolver=True, gate=f"[ -f {slow} ] && sleep 2; true")
+    plain = ws.bd(
+        REPO,
+        "create",
+        "Update readme",
+        "-t",
+        "docs",
+        "-l",
+        "role:arch",
+        "-d",
+        "TEST: true",
+        "-p",
+        "0",
+    )["id"]
+    ws.orch("run", "--once", "--max", "1")  # the plain ticket waits for approval
+    _plan(ws)
+    _drive_one_member(ws)
+    _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
+    # the first pass queues the member's merge, the second finds the conflict and files the
+    # resolution ticket (the one slot goes to another ticket)
+    ws.orch("run", "--once", "--max", "1")
+    ws.orch("run", "--once", "--max", "1")
+    ((tid, _ticket),) = _resolution(ws).items()
+    ws.bd(REPO, "update", tid, "--status", "open")  # ready, not started
+    # the develop queue now holds the plain ticket and the epic, whose change merge waits
+    ws.orch("approve", plain)
+    ws.bd(REPO, "label", "add", _epic(ws), "ready-to-merge")
+    slow.write_text("", encoding="utf-8")
+    out = ws.orch("run", "--once")
+    lines = out.splitlines()
+    starting = next((n for n, x in enumerate(lines) if f"{tid} ({REPO}): starting" in x), None)
+    merge_end = next((n for n, x in enumerate(lines) if f"{plain}: merge gate passed" in x), None)
+    assert starting is not None and merge_end is not None and starting < merge_end
