@@ -1440,3 +1440,10 @@ def test_every_orch_created_ticket_goes_through_a_key():
         "def create(*a):\n    return bd_create(*a)\nensure_ticket(db, k, t, d, [], create=create)\n"
     )
     assert _unkeyed_creations(bad, "x.py") == ["x.py:2 bd_create in create"]
+
+
+@pytest.mark.parametrize("raw", [None, [], "x"])
+def test_req565_bd_gc_defaults_to_empty_dict(st, raw):
+    doc = {"tickets": {}} if raw is None else {"bd_gc": raw}
+    (st / "state.json").write_text(json.dumps(doc))
+    assert load_state()["bd_gc"] == {}

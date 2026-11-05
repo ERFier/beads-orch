@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import subprocess
 import threading
+import time
 from collections.abc import Iterable, Sequence
+from dataclasses import dataclass
 from datetime import date
+from pathlib import Path
 
 from .config import all_dbs, repo_path
 from .flow import one_line
@@ -51,6 +55,88 @@ def bd(db, *args, js=False, check=True):
     if r.returncode or not out:
         return None
     return json.loads(out)
+
+
+GC_ARGV = ("gc", "--skip-decay", "--force")
+GC_TIMEOUT_S = 3600
+
+
+def _tree_bytes(root: Path, skip: Path | None) -> int:
+    """Sum of file sizes under root without skip; symlinks count 0 and are not followed."""
+    total = 0
+    if root.is_symlink():
+        return 0
+    stack = [root]
+    while stack:
+        d = stack.pop()
+        if skip is not None and d == skip:
+            continue
+        try:
+            with os.scandir(d) as it:
+                entries = list(it)
+        except OSError:
+            continue
+        for e in entries:
+            try:
+                if e.is_symlink():
+                    continue
+                if e.is_dir(follow_symlinks=False):
+                    stack.append(Path(e.path))
+                elif e.is_file(follow_symlinks=False):
+                    total += e.stat(follow_symlinks=False).st_size
+            except OSError:
+                continue
+    return total
+
+
+def store_bytes(db: str) -> int:
+    """Size of the repo's .beads without .beads/backup."""
+    beads = repo_path(db) / ".beads"
+    return _tree_bytes(beads, beads / "backup")
+
+
+def backup_bytes(db: str) -> int:
+    """Size of .beads/backup alone."""
+    return _tree_bytes(repo_path(db) / ".beads" / "backup", None)
+
+
+@dataclass(frozen=True)
+class GcResult:
+    ok: bool
+    duration_s: float
+    store_before: int
+    store_after: int
+    reason: str
+
+
+def gc(db: str) -> GcResult:
+    """Run the fixed `bd gc` under the repo's bd lock; never parses its output (REQ-565)."""
+    before = store_bytes(db)
+    t0 = time.monotonic()
+    ok, reason, detail = True, "", ""
+    try:
+        with _db_lock(db):
+            r = sh(
+                ["bd", *GC_ARGV],
+                cwd=repo_path(db),
+                check=False,
+                extra_env=bd_env(db),
+                timeout=GC_TIMEOUT_S,
+            )
+        if r.returncode:
+            ok = False
+            reason = f"exit {r.returncode}"
+            detail = one_line(r.stderr or r.stdout or "", 200)
+    except subprocess.TimeoutExpired:
+        ok, reason = False, "timeout"
+    except (OSError, subprocess.SubprocessError) as e:
+        ok, reason, detail = False, type(e).__name__, one_line(e, 200)
+    duration = time.monotonic() - t0
+    after = store_bytes(db)
+    if not ok:
+        # bd's own text goes to the log only, never into the result or the journal (REQ-111 f)
+        log(f"bd gc {db} failed: {reason}" + (f": {detail}" if detail else ""))
+    return GcResult(ok, duration, before, after, reason)
 
 
 def one(d):
