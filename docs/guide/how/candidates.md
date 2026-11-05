@@ -19,7 +19,7 @@ When you run `orch candidates`, and in a pipeline step that takes the next candi
 ## What you can decide
 
 - `[candidates]` holds the ranking settings, such as the role to use.
-- `[roles.rank]` defines the ranker role (kind `rank`); the bundled prompt is `ranker.md`.
+- `[roles.rank]` defines the ranker role (kind `rank`); the bundled prompts are `ranker.md` (final step), `ranker-bugs.md` (bug step) and `ranker-shortlist.md` (shortlist step, [ADR-0120](../../adr/0120-rank-shortlist.md)).
 - Expediting or pinning a new candidate is enough to get it ranked; no `orch candidates rank` is needed.
 - Keys: [Configuration](../../reference/configuration.md). Commands `candidates` and `backlog`: [CLI](../../reference/cli.md).
 

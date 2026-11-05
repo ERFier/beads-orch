@@ -9,6 +9,10 @@ Candidates are Beads issues labelled `openspec-candidate`: ideas that are not ye
 
 An approved proposal runs as in [Changes](changes.md).
 
+## Many candidates: the shortlist
+
+With more than 20 open candidates, or any blocked one, a shortlist step ([ADR-0120](../adr/0120-rank-shortlist.md)) reads every candidate as one short row and picks at most 20. Blocked candidates are shown only to this step. The final ranker then reads full summaries of those 20, so titles and goals are not cut. Pinned and expedited candidates always pass first, except blocked ones: those pass only the shortlist step, and only ready forced candidates reach the final ranking. `orch candidates` shows the final order first, then the other shortlisted candidates as batch `shortlist-rest`.
+
 ## Bugs in the ranking
 
 Since [ADR-0097](../adr/0097-bug-batches.md) the ranking also sees open bugs and untriaged backlog tickets.
