@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import re
 import subprocess
 from datetime import timedelta
 
@@ -37,7 +38,7 @@ def _git(ws, *args):
     ).stdout.strip()
 
 
-def _setup(workspace, *, max_changes=2, wip=None):
+def _setup(workspace, *, max_changes=2, wip=None, steps=None, on_change_merged=False):
     """Integration branches, autonomy 3, `max_changes` slots and a release step with a fake towncrier."""
     ws = workspace(extra_roles=ROLES)
     tools = ws.root / "tools"
@@ -56,7 +57,8 @@ def _setup(workspace, *, max_changes=2, wip=None):
     toml.write_text(
         text
         + "\n[candidates]\nautonomy = 3\n"
-        + f"\n[repos.{REPO}.pipeline]\nsteps = {json.dumps(STEPS)}\n"
+        + ("on_change_merged = true\n" if on_change_merged else "")
+        + f"\n[repos.{REPO}.pipeline]\nsteps = {json.dumps(steps or STEPS)}\n"
         + 'validate_command = "true {change}"\nrelease_branch = "main"\n'
         + f"max_changes = {max_changes}\n",
         encoding="utf-8",
@@ -486,3 +488,106 @@ def test_req572_bug_batch_gets_the_freed_slot_end_to_end(workspace, _python_bd):
     ws.approve_and_run(epic)
     assert ws.issues(REPO)[epic]["status"] == "closed"
     go(lambda: any(x["name"] == "z" for x in _entry(ws)["in_flight"]))
+
+
+def _plan_batch_logged(ws, seen, batch):
+    """`_plan_batch`, collecting the log of every pass in `seen`."""
+    _pump_logged(ws, seen, lambda: _proposal(ws, batch)[0] is not None)
+    tid = _proposal(ws, batch)[0]
+    _pump_logged(ws, seen, lambda: "ready-to-merge" in (ws.issues(REPO)[tid].get("labels") or []))
+    seen.append(ws.approve_and_run(tid) or "")
+    _pump_logged(ws, seen, lambda: any(x["name"] == batch for x in _entry(ws)["in_flight"]))
+
+
+@pytest.mark.req("REQ-577", "REQ-368")
+def test_req577_skipped_propose_then_free_slot_run(workspace, monkeypatch, tmp_path):
+    ws = _setup(workspace, on_change_merged=True)
+    seen: list[str] = []
+
+    def logged(text):  # runs that logged `text` (a line may show up more than once per run)
+        return len(set(re.findall(rf"run (\S+) {re.escape(text)}", "".join(seen))))
+
+    y, z, w = (_candidate(ws, f"for {n}") for n in "yzw")
+    v = _candidate(ws, "for v")
+    _rank(ws, ("y", [y]), ("z", [z]), ("w", [w]))
+    # the newer ranking (stored when y merges) puts v ahead of w
+    batches = [
+        {"name": n, "candidates": [c], "size": "S", "blocked_by": [], "reason": "r"}
+        for n, c in (("v", v), ("w", w), ("z", z))
+    ]
+    result = tmp_path / "rank.json"
+    result.write_text(
+        json.dumps({"status": "done", "batches": batches, "housekeeping": []}), encoding="utf-8"
+    )
+    monkeypatch.setenv("FAKE_RANK_RESULT", str(result))
+    _request(ws, 1, "start")
+    _plan_batch_logged(ws, seen, "y")
+    _plan_batch_logged(ws, seen, "z")
+    assert [x["name"] for x in _entry(ws)["in_flight"]] == ["y", "z"]
+    _pump_logged(ws, seen, lambda: _ready(ws, "y"))
+    _fragment(ws, "y", y)
+    mini = _mini_change(ws)  # opened over the limit: 3 units, max_changes = 2
+    early_before = logged("started for a free change slot")
+
+    # y merges: 2 of 2 changes in flight (z and the mini change), so its run skips propose.
+    seen.append(ws.approve_and_run(_epic(ws, "y")) or "")
+    assert ws.issues(REPO)[_epic(ws, "y")]["status"] == "closed"
+    _pump_logged(ws, seen, lambda: _entry(ws)["state"] == "done" and not _entry(ws)["queue"])
+    assert logged("skips propose: 2 of 2 changes in flight (") == 1
+    assert _entry(ws)["skipped_propose"] is True
+    assert _proposal(ws, "w")[0] is None
+
+    # The ranking changes while the mini change holds the slot; wait until it is stored.
+    _pump_logged(
+        ws,
+        seen,
+        lambda: [b["name"] for b in _state(ws)["candidates"].get("batches", [])][:1] == ["v"],
+    )
+    assert _proposal(ws, "v")[0] is None and _proposal(ws, "w")[0] is None
+
+    # Nothing starts at full slots, however many passes run.
+    for _ in range(3):
+        seen.append(ws.orch("run", "--once"))
+    assert logged("started for a free change slot") == early_before
+    assert _proposal(ws, "w")[0] is None
+
+    # The mini change ends: a run for the free slot starts and proposes from the ranking.
+    _finish_mini_change(ws, mini)
+    _pump_logged(ws, seen, lambda: _proposal(ws, "v")[0] is not None)
+    assert logged("started for a free change slot: 1 of 2") == early_before + 1
+    titles = [x["title"] for x in ws.issues(REPO).values()]
+    assert titles.count("Propose v") == 1 and "Propose w" not in titles
+    _plan_batch_logged(ws, seen, "v")
+    assert sorted(x["name"] for x in _entry(ws)["in_flight"]) == ["v", "z"]
+
+
+@pytest.mark.req("REQ-580")
+def test_req580_free_slot_run_does_not_release(workspace):
+    ws = _setup(workspace, steps=["close-candidates", "propose", "plan", "release"])
+    seen: list[str] = []
+    y, z, w = (_candidate(ws, f"for {n}") for n in "yzw")
+    _rank(ws, ("y", [y]), ("z", [z]), ("w", [w]))
+    main = _git(ws, "rev-parse", "main")
+    _request(ws, 1, "start")
+    _plan_batch_logged(ws, seen, "y")
+    _plan_batch_logged(ws, seen, "z")  # the run for a free slot plans z
+    first, early = (x["run"] for x in _entry(ws)["in_flight"])
+    assert _entry(ws)["early"] is True and _entry(ws)["run"] == early
+    _pump_logged(ws, seen, lambda: _entry(ws)["state"] == "done")
+    text = "".join(seen)
+    assert f"run {early} skips release: no change merge in this run" in text
+    assert _git(ws, "tag", "--list", "v*").split() == ["v0.1.0"]
+    assert _git(ws, "rev-parse", "main") == main
+
+    # The next change merge's run releases as before.
+    _pump_logged(ws, seen, lambda: _ready(ws, "y"))
+    _fragment(ws, "y", y)
+    seen.append(ws.approve_and_run(_epic(ws, "y")) or "")
+    _plan_batch_logged(ws, seen, "w")
+    run_y = next(x["run"] for x in _entry(ws)["in_flight"] if x["name"] == "w")
+    _pump_logged(ws, seen, lambda: _entry(ws)["state"] == "done")
+    assert f"run {run_y} skips release" not in "".join(seen)
+    releases = [x for x in _runs(ws) if x["step"] == "release" and x["outcome"] == "done"]
+    assert run_y in [x["run"] for x in releases]
+    assert _git(ws, "tag", "--list", "v*").split() == ["v0.1.0", "v0.2.0"]
+    assert _git(ws, "rev-parse", "main") != main
