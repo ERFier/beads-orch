@@ -11,7 +11,11 @@ REQ-52 (e), the `orch backlog` deduplication, needs no new test: the unchanged t
 
 from __future__ import annotations
 
-from beads_orch import beads
+import subprocess
+
+import pytest
+
+from beads_orch import beads, gitops, journal
 from beads_orch.beads import bd_create, flaky_note
 from beads_orch.config import C
 from tests.e2e.test_req_gate_flaky import DB, TITLE, _note_calls
@@ -45,3 +49,25 @@ def test_req52_d_unlabelled_and_closed_tickets_are_not_used(workspace):
     issues = ws.issues(DB)
     assert "backlog" in issues[nid]["labels"] and issues[nid]["status"] != "closed"
     assert not issues[plain].get("notes") and not issues[closed].get("notes")
+
+
+@pytest.mark.req("REQ-561")
+def test_req561_flaky_rerun_with_test_ids(tmp_path, monkeypatch):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    (tmp_path / "data").mkdir()
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"db": {"gate_rerun": "true"}}, raising=False)
+    first = "echo 'FAILED tests/test_a.py::test_x[gitlab]'; exit 1"
+    ok, *_ = gitops.run_gate("db", {"id": "t-1", "description": f"TEST: {first}"}, str(repo))
+    assert ok is True
+    lines = [x for x in journal.read() if x["type"] == "gate"]
+    run1, run2 = (
+        [x for x in lines if x["stage"] != "rerun"][0],
+        [x for x in lines if x["stage"] == "rerun"][0],
+    )
+    assert run2["flaky"] is True and run2["flaky_tests"] == ["tests/test_a.py::test_x[gitlab]"]
+    assert "flaky_tests" not in run1
