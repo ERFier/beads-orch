@@ -52,8 +52,8 @@ def test_req565_failure(repo, monkeypatch):
     monkeypatch.setattr(beads, "sh", lambda *a, **k: _res(1, "", "boom\nsecond line"))
     monkeypatch.setattr(beads, "log", logged.append)
     r = beads.gc("app")
-    assert not r.ok and r.reason == "boom"
-    assert logged == ["bd gc app failed: boom"]
+    assert not r.ok and r.reason == "exit 1"
+    assert logged == ["bd gc app failed: exit 1: boom"]
 
 
 def test_req565_timeout_is_a_failure(repo, monkeypatch):
@@ -65,8 +65,8 @@ def test_req565_timeout_is_a_failure(repo, monkeypatch):
     monkeypatch.setattr(beads, "sh", fake)
     monkeypatch.setattr(beads, "log", logged.append)
     r = beads.gc("app")
-    assert not r.ok and r.reason == "timed out after 3600 s"
-    assert logged == ["bd gc app failed: timed out after 3600 s"]
+    assert not r.ok and r.reason == "timeout"
+    assert logged == ["bd gc app failed: timeout"]
 
 
 def test_req565_no_overlap_with_orchs_own_calls(repo, monkeypatch):
@@ -112,6 +112,34 @@ def test_req566_successful_collection(repo, monkeypatch):
     assert line["type"] == "bd-gc" and line["repo"] == "app" and line["ok"] is True
     assert isinstance(line["store_before"], int) and isinstance(line["store_after"], int)
     assert line["store_before"] == 100 and "reason" not in line
+
+
+def test_req111_f_bd_output_never_reaches_the_journal(repo, monkeypatch):
+    monkeypatch.setattr(beads, "sh", lambda *a, **k: _res(1, "OUT-MARK", "ERR-MARK"))
+    monkeypatch.setattr(beads, "log", lambda m: None)
+    r = beads.gc("app")
+    assert journal.append_bd_gc(
+        repo="app",
+        ok=r.ok,
+        duration_s=r.duration_s,
+        store_before=r.store_before,
+        store_after=r.store_after,
+        reason=r.reason,
+    )
+    (line,) = journal.read()
+    assert set(line) <= {
+        "v",
+        "type",
+        "repo",
+        "ok",
+        "duration_s",
+        "store_before",
+        "store_after",
+        "reason",
+    }
+    assert line["ok"] is False and line["reason"] == "exit 1"
+    text = (C.data / "runs.jsonl").read_text()
+    assert "OUT-MARK" not in text and "ERR-MARK" not in text
 
 
 def test_req566_failure_line_has_cut_reason(repo):
@@ -176,6 +204,9 @@ def test_req566_symlink_not_followed_and_unreadable_counts_zero(repo, tmp_path, 
 
     monkeypatch.setattr(beads.os, "scandir", Scan)
     assert beads.store_bytes("app") == 10
+    monkeypatch.setattr(beads.os, "scandir", orig)
+    (repo / ".beads" / "backup").symlink_to(outside)
+    assert beads.backup_bytes("app") == 0
 
 
 def test_req566_journal_off_writes_nothing(repo, monkeypatch):

@@ -64,6 +64,8 @@ GC_TIMEOUT_S = 3600
 def _tree_bytes(root: Path, skip: Path | None) -> int:
     """Sum of file sizes under root without skip; symlinks count 0 and are not followed."""
     total = 0
+    if root.is_symlink():
+        return 0
     stack = [root]
     while stack:
         d = stack.pop()
@@ -111,7 +113,7 @@ def gc(db: str) -> GcResult:
     """Run the fixed `bd gc` under the repo's bd lock; never parses its output (REQ-565)."""
     before = store_bytes(db)
     t0 = time.monotonic()
-    ok, reason = True, ""
+    ok, reason, detail = True, "", ""
     try:
         with _db_lock(db):
             r = sh(
@@ -123,15 +125,17 @@ def gc(db: str) -> GcResult:
             )
         if r.returncode:
             ok = False
-            reason = one_line(r.stderr or r.stdout or f"exit {r.returncode}", 200)
+            reason = f"exit {r.returncode}"
+            detail = one_line(r.stderr or r.stdout or "", 200)
     except subprocess.TimeoutExpired:
-        ok, reason = False, f"timed out after {GC_TIMEOUT_S} s"
+        ok, reason = False, "timeout"
     except (OSError, subprocess.SubprocessError) as e:
-        ok, reason = False, one_line(e, 200)
+        ok, reason, detail = False, type(e).__name__, one_line(e, 200)
     duration = time.monotonic() - t0
     after = store_bytes(db)
     if not ok:
-        log(f"bd gc {db} failed: {reason}")
+        # bd's own text goes to the log only, never into the result or the journal (REQ-111 f)
+        log(f"bd gc {db} failed: {reason}" + (f": {detail}" if detail else ""))
     return GcResult(ok, duration, before, after, reason)
 
 
