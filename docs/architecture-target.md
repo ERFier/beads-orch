@@ -15,7 +15,7 @@ orch grew one feature at a time. As a result, the same concern lives in several 
 
 | Term | Meaning |
 |---|---|
-| **Unit** | One piece of work with its own life: `UnitKind` in `core/units.py`: ticket, review, change, mini change, bug batch, archive, resolution, pipeline run, release run, ranking, proposal. |
+| **Unit** | One piece of work with its own life: `UnitKind` in `core/units.py`: ticket, review, question, work package, change, mini change, bug batch, archive, resolution, pipeline run, release run, ranking, proposal. A question is a unit like any other: it has a record and a state (asked, answered, applied) and is never lost in a log or a file. |
 | **Unit reference** | `UnitRef(kind, db, key)`, written `<kind>:<db>:<key>`. The key is the Beads id for ticket-backed units, otherwise the change folder or run id. |
 | **Unit record** | `UnitRecord`: the unit's persisted state-machine state, a version that grows by one with every write (optimistic concurrency) and kind-specific data. |
 | **State machine** | The states and transitions of a unit kind. `flowdef` describes them today. The flow engine runs them (F1–F3). |

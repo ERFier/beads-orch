@@ -1,9 +1,10 @@
 """Units: the things orch drives through a state machine (ADR-0119).
 
-Types only. A unit is one piece of work with its own life: a ticket, its review, a change and
-the runs around them. Every unit has a kind, a reference that names it across restarts, and a
-versioned record. The repositories that read and write records live in `store` (candidates
-beads-orch-td2a, -xnby, -yb73); the state machines live in the flow engine (beads-orch-26ha).
+Types only. A unit is one piece of work with its own life: a ticket, its review, a question
+for an agent or a human, a delegated work package, a change and the runs around them. Every
+unit has a kind, a reference that names it across restarts, and a versioned record. The
+repositories that read and write records live in `store` (candidates beads-orch-td2a, -xnby,
+-yb73); the state machines live in the flow engine (beads-orch-26ha).
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ class UnitKind(StrEnum):
 
     TICKET = "ticket"
     REVIEW = "review"
+    QUESTION = "question"
+    WORK_PACKAGE = "work-package"
     CHANGE = "change"
     MINI_CHANGE = "mini-change"
     BUG_BATCH = "bug-batch"
