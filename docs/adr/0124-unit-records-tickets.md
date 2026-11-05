@@ -41,10 +41,10 @@ Rejected:
 
 ```python
 class TicketRepository(Protocol):
-    def ticket(self, db: str, tid: str) -> TicketRecord: ...          # creates default entry + index entry
-    def get(self, db: str, tid: str) -> TicketRecord | None: ...      # reads without creating
-    def put(self, record: TicketRecord) -> TicketRecord: ...          # raises StaleRecord
-    def tickets(self) -> Iterator[TicketRecord]: ...                  # key order
+    def ticket(self, db: str, tid: str) -> TicketRecord: ...  # creates default entry + index entry
+    def get(self, db: str, tid: str) -> TicketRecord | None: ...  # reads without creating
+    def put(self, record: TicketRecord) -> TicketRecord: ...  # raises StaleRecord
+    def tickets(self) -> Iterator[TicketRecord]: ...  # key order
     def db_of(self, tid: str) -> str | None: ...
     def review(self, db: str, rid: str) -> ReviewRecord | None: ...
     def link_review(self, db: str, rid: str, tid: str) -> ReviewRecord: ...
