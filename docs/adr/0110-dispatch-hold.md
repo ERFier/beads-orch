@@ -1,6 +1,6 @@
 # ADR-0110: Running new work counts against the WIP limit, and an unknown need falls back to wider history
 
-Status: Accepted · Date: 2026-11-03 · Candidates `beads-orch-7zwk`, `beads-orch-bhyi` · Spec `openspec/changes/dispatch-hold` · Amends [ADR-0021](0021-dispatch-order-wip-limit-and-expedite.md) Decision 3 (the WIP count adds running new work; new work starts only below the limit; the hold budget is spent within a pass) · Amends [ADR-0046](0046-parallel-dispatch.md) Decision 5 (a key without history falls back to the same work with any tool, then the same type in the repo) and Decision 6 (only a repo without a measured line of the type keeps "waits until nothing else runs") · Builds on [ADR-0049](0049-gate-profile-journal.md) (gate profile fallback), [ADR-0098](0098-pool-admission.md) (parked admission) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
+Status: Accepted · Date: 2026-11-03 · Candidates `beads-orch-7zwk`, `beads-orch-bhyi` · Spec `openspec/changes/dispatch-hold` · Amends [ADR-0021](0021-dispatch-order-wip-limit-and-expedite.md) Decision 3 (the WIP count adds running new work; new work starts only below the limit; the hold budget is spent within a pass) · Amends [ADR-0046](0046-parallel-dispatch.md) Decision 5 (a key without history falls back to the same work with any tool, then the same type in the repo) and Decision 6 (only a repo without a measured line of the type keeps "waits until nothing else runs") · Builds on [ADR-0049](0049-gate-profile-journal.md) (gate profile fallback), [ADR-0098](0098-pool-admission.md) (parked admission) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency) · Amended by [ADR-0117](0117-work-limits.md) (Decision 1: the ticket being merged does not count toward `wip_limit`)
 
 ## Context
 
@@ -39,6 +39,8 @@ The new risk is R-208 (see "Consequences and risks"). The security-architecture 
 ## Decision
 
 ### Decision 1: Running new work counts against the limit (REQ-548, modified "Limit on unfinished work")
+
+*Amendment 2026-11-05:* amended by [ADR-0117](0117-work-limits.md) Decision 8 (REQ-576): the WIP count leaves out the `ready-to-merge` ticket that a running merge job is merging (merge gate included); queued merges and human waits still count, and `awaiting-review` still counts.
 
 The WIP count is:
 - the open tickets with `awaiting-review` or `ready-to-merge` in every database (today's `flow.waiting`);
