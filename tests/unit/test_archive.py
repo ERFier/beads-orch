@@ -102,3 +102,42 @@ def test_req101_i_adopted_foreign_branch_is_never_deleted_on_first_dispatch(monk
 
     assert s["tickets"]["r:r-1"]["branch"] is None
     assert not [c for c in calls if c[:2] == ("branch", "-D")]
+
+
+def test_archived_how_page_links_point_at_the_living_spec(tmp_path):
+    """A how page that links the delta spec of an archived change links the living spec."""
+    (tmp_path / "openspec/changes/archive/2026-11-05-flaky-debt").mkdir(parents=True)
+    page = tmp_path / "docs/guide/how/flaky-debt.md"
+    page.parent.mkdir(parents=True)
+    page.write_text(
+        "See [the spec](../../../openspec/changes/flaky-debt/specs/flaky-debt/spec.md#req-1)\n"
+        "and [again][s].\n\n"
+        "[s]: ../../../openspec/changes/flaky-debt/specs/flaky-debt/spec.md\n"
+        "[other]: ../../../openspec/changes/flaky-debt-other/specs/x/spec.md\n",
+        encoding="utf-8",
+    )
+
+    assert archive.rewrite_links(tmp_path, "flaky-debt", ["docs/guide/how/flaky-debt.md"]) == [
+        "docs/guide/how/flaky-debt.md"
+    ]
+
+    assert page.read_text(encoding="utf-8") == (
+        "See [the spec](../../../openspec/specs/flaky-debt/spec.md#req-1)\n"
+        "and [again][s].\n\n"
+        "[s]: ../../../openspec/specs/flaky-debt/spec.md\n"
+        "[other]: ../../../openspec/changes/flaky-debt-other/specs/x/spec.md\n"
+    )
+
+
+def test_archived_links_to_other_change_files_point_into_the_archive_folder(tmp_path):
+    """Links to proposal, design or tasks of an archived change point at its archive folder."""
+    (tmp_path / "openspec/changes/archive/2026-11-05-flaky-debt").mkdir(parents=True)
+    page = tmp_path / "docs/guide/how/flaky-debt.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("[p](../../../openspec/changes/flaky-debt/proposal.md)\n", encoding="utf-8")
+
+    archive.rewrite_links(tmp_path, "flaky-debt", ["docs/guide/how/flaky-debt.md"])
+
+    assert page.read_text(encoding="utf-8") == (
+        "[p](../../../openspec/changes/archive/2026-11-05-flaky-debt/proposal.md)\n"
+    )
