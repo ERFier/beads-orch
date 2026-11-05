@@ -902,8 +902,12 @@ def has_label(db, x, lb):
 
 
 def find_db(tid, state=None):
-    if state and tid in state.get("index", {}):
-        return state["index"][tid]
+    if state:
+        from .store.tickets import tickets
+
+        known = tickets(state).db_of(tid)
+        if known is not None:
+            return known
     for db in all_dbs():
         if one(bd(db, "show", tid, js=True, check=False)).get("id") == tid:
             return db
