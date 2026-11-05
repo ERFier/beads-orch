@@ -1831,7 +1831,15 @@ def process_rank(db, i, role, rc, s):
                 )
                 ok, res, meta = step_run("final", prompt, final_inp.details)
                 if ok:
-                    final_part, msgs = candidates.validate_final(res, final_inp)
+                    final_part, msgs = candidates.validate_final(
+                        res,
+                        final_inp,
+                        reserved=(
+                            frozenset({candidates.SHORTLIST_REST})
+                            if short_part is not None
+                            else frozenset()
+                        ),
+                    )
                     for m in msgs:
                         log(f"{tid}: ranking {m}")
                 else:

@@ -1015,8 +1015,13 @@ def validate_bugs(res: object, inp: RankInput) -> tuple[BugPart | None, list[str
     return BugPart(fold, bug_batches, triage, overlaps, {x: bugs[x][0] for x in sorted(used)}), msgs
 
 
-def validate_final(res: object, inp: RankInput) -> tuple[FinalPart | None, list[str]]:
-    """Keep the valid part of a final step result; bug fields are ignored with one log line."""
+def validate_final(
+    res: object, inp: RankInput, *, reserved: frozenset[str] = frozenset()
+) -> tuple[FinalPart | None, list[str]]:
+    """Keep the valid part of a final step result; bug fields are ignored with one log line.
+
+    A batch named in `reserved` is dropped (the shortlist step's fallback batch name, ADR-0120).
+    """
     msgs: list[str] = []
     if not isinstance(res, dict) or res.get("status") != "done":
         return None, msgs
@@ -1030,6 +1035,9 @@ def validate_final(res: object, inp: RankInput) -> tuple[FinalPart | None, list[
     taken: dict[str, str] = {}
     names: set[str] = set()
     for k, b in enumerate(raw[:MAX_BATCHES], 1):
+        if isinstance(b, dict) and b.get("name") in reserved:
+            msgs.append(f"dropped batch {b['name']}: reserved name")
+            continue
         if isinstance(b, dict) and "bugs" in b:
             b = {x: y for x, y in b.items() if x != "bugs"}
             if "bugs" not in ignored:
@@ -1074,7 +1082,7 @@ def combine(
     if short_part is not None and final_part is not None:
         placed = {c for b in batches for c in b["candidates"]}
         rest = [x for x in short_part.ids if x not in placed and x in short_part.where]
-        if rest and SHORTLIST_REST not in {b["name"] for b in batches}:
+        if rest:
             rest = rest[:MAX_IDS]
             batches.append(
                 {
