@@ -13,7 +13,6 @@ from beads_orch.app import events as app_events
 from beads_orch.config import C
 from beads_orch.core.events import UnitMerged
 from beads_orch.core.units import UnitKind, UnitRef
-from beads_orch.ports.outbox import Entry
 from beads_orch.services.events import EventBus, SubscriberRegistry
 from beads_orch.store.outbox import StateOutbox
 from beads_orch.util import utc_z
@@ -110,22 +109,29 @@ def test_req586_malformed_outbox_section_never_fatal(st, capsys):
     assert len(calls) == 1 and len(calls[0]["ticket"]["title"]) == 2_000_000
 
 
-def test_req582_concurrent_publish_delivers_once(st):
+def test_req582_concurrent_publish_delivers_once(st, monkeypatch):
     calls = {"s1": 0, "s2": 0}
     reg = SubscriberRegistry()
     for name in calls:
         reg.register(name, lambda e, n=name: calls.__setitem__(n, calls[n] + 1), ["UnitMerged"])
     outbox = StateOutbox(lambda m: None)
+    # Force the same key in both threads despite automatic version allocation.
+    monkeypatch.setattr(outbox, "highest_version", lambda unit: 0)
+    added: list[bool] = []
+    real_add = outbox.add
+
+    def recording_add(entry):
+        result = real_add(entry)
+        added.append(result)
+        return result
+
+    monkeypatch.setattr(outbox, "add", recording_add)
     bus = EventBus(outbox, reg, lambda m: None, utc_z)
-    ev = merged()
-    entry = Entry(ev.key, ev, ("s1", "s2"), ())
     barrier = Barrier(2)
-    added = []
 
     def work():
         barrier.wait()
-        added.append(outbox.add(entry))
-        bus.drain()
+        bus.publish(merged())
 
     threads = [Thread(target=work) for _ in range(2)]
     for t in threads:
