@@ -6,6 +6,22 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.53.0] - 2026-11-05
+
+### Added
+
+- With `[repos.<db>] flaky_debt_threshold`, orch files one priority 1 ticket `Fix flaky test <test>` (label `flaky-debt`, role `flaky_debt_role`) when a test passed only on its gate rerun that many times within `flaky_debt_window_days`, and sends the notification `flaky-debt`. Flaky rerun lines in the journal name their tests in `flaky_tests`.
+
+### Changed
+
+- A `release` step after `propose` in `[repos.<db>.pipeline] steps` now warns and is skipped in runs without a change merge (`run <run> skips release: no change merge in this run`); move it before `propose` or use `[repos.<db>.release]`.
+- A run proposes only into a free change slot: with `max_changes` changes in flight it skips `propose` through `plan` (`run <run> skips propose: <n> of <max> changes in flight (<names>)`). Early runs are now runs for a free slot (`run <run> started for a free change slot: ...`, `run <run> for a free slot ended: change <name> finished first`, `orch pipeline` shows `run <run> for a free slot, started <time>`). The load errors are now `max_changes needs a plan step` and `max_changes needs integration_branches = true in [repos.<db>]`.
+
+### Removed
+
+- `[repos.<db>.pipeline] propose_early` is ignored with a warning; remove it from `orch.toml`. A later release refuses it (ADR-0118).
+
+
 ## [0.52.0] - 2026-11-05
 
 ### Added
