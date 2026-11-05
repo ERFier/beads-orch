@@ -138,24 +138,11 @@ def wt_path(db, tid):
 
 
 def worktree(db: str, i: dict, st: dict, base: str | None = None) -> tuple[Path, str]:
-    tid, rp = i["id"], repo_path(db)
+    tid = i["id"]
     st["branch"] = st.get("branch") or branch_name(i)
     path, branch = wt_path(db, tid), st["branch"]
     if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        git("worktree", "prune", cwd=rp, check=False)  # folder deleted by hand
-        if git("rev-parse", "--verify", "--quiet", branch, cwd=rp, check=False).returncode == 0:
-            git("worktree", "add", str(path), branch, cwd=rp)
-        else:
-            git(
-                "worktree",
-                "add",
-                "-b",
-                branch,
-                str(path),
-                f"refs/heads/{base or base_of(db)}",
-                cwd=rp,
-            )
+        vcs(db).worktree(path, branch, base or base_of(db))
     return path, branch
 
 
@@ -381,9 +368,8 @@ def keep_replanned(db: str, tid: str, branch: str | None, base: str | None = Non
         if kept_sha == sha:
             return name
     ref = f"{REPLANNED_REFS}/{tid}/{int(kept[-1][0].rsplit('/', 1)[1]) + 1 if kept else 1}"
-    r = git("update-ref", ref, sha, "0" * len(sha), cwd=rd, check=False)  # never overwrites
-    if r.returncode:
-        raise KeepError(f"git update-ref {ref} failed: {(r.stderr or '').strip()}")
+    if not vcs(db).update_ref(ref, sha, "0" * len(sha)):  # never overwrites
+        raise KeepError(f"git update-ref {ref} failed")
     return ref
 
 
@@ -394,7 +380,7 @@ def prune_replanned(db: str, tid: str) -> None:
     except KeepError:
         return  # unreadable refs stay
     for name, _ in refs:
-        git("update-ref", "-d", name, cwd=ref_dir(db), check=False)
+        vcs(db).delete_ref(name)
 
 
 def prune_closed_replanned(db: str) -> list[str]:
@@ -1749,11 +1735,7 @@ def gate_fingerprint(
 
 def _head(path: str | Path, rev: str = "HEAD") -> str:
     """`git rev-parse <rev>` in path; "" on any failure."""
-    try:
-        r = sh(["git", "rev-parse", rev], cwd=path, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return r.stdout.strip() if not r.returncode else ""
+    return vcs("").resolve(rev, at=Path(path)) or ""
 
 
 def note_gate_commit(st: dict, path: str) -> None:
@@ -2473,13 +2455,13 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
             return False, f"After merging {target}: {why}", kind
         if not pinned or _head(rp, f"refs/heads/{branch}") != pinned:
             return False, f"{branch} changed while the merge gate ran.", "moved"
-        ok, kind, why = merge_into(
-            db,
+        merged = vcs(db).merge_into(
             branch,
             target,
             allowed=lambda b: movable(db, b, s),
             trailers=review_trailers(st),
         )
+        ok, kind, why = merged.ok, merged.kind, merged.why
         if ok:
             break
         if kind == "conflict":
@@ -2705,13 +2687,13 @@ def _merge_change(
                 return False, f"After merging {base}: {why}", kind
             if not head or _head(str(rp), ref) != head:
                 return False, f"{name} changed while the merge gate ran.", "moved"
-            ok, kind, why = merge_into(
-                db,
+            merged = vcs(db).merge_into(
                 name,
                 base,
                 trailers=review_trailers(tstate(s, db, tid)),
                 allowed=lambda b: movable(db, b, s),
             )
+            ok, kind, why = merged.ok, merged.kind, merged.why
         finally:
             try:
                 git("worktree", "remove", "--force", str(p), cwd=rp)
@@ -3903,7 +3885,7 @@ def release_worktree(
                     f"branch {branch} exists and is not orch's release commit; "
                     "delete it or skip release"
                 )
-            if others := checkouts_of(db, branch):
+            if others := vcs(db).checkouts(branch):
                 raise RuntimeError(
                     f"git worktree add failed: {branch} is checked out in {others[0]}"
                 )
@@ -4266,14 +4248,14 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
         if rec.get("integration_branch") != name or rec.get("done") or not k.startswith(f"{db}:"):
             raise ValueError(f"Integration branch is not movable: {name}")
         with _branch_lock(db, name):
-            ok, kind, why = _move_branch(
-                db,
+            moved = vcs(db).move_branch(
                 name,
                 new,
                 old,
                 allowed=lambda b: b == rec["integration_branch"] and not rec.get("done"),
-                msg=f"orch: merge {base} into {name}",
+                message=f"orch: merge {base} into {name}",
             )
+            ok, kind, why = moved.ok, moved.kind, moved.why
         if ok:
             return "merged", []
         if kind == "env":

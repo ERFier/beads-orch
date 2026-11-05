@@ -13,10 +13,27 @@ from beads_orch import gitops, pool
 from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import result_path
 from beads_orch.config import C
+from beads_orch.ports.vcs import MoveOutcome
 
 
 def g(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+
+
+def patch_vcs(monkeypatch, **over):
+    """Replace methods of the Vcs of `gitops`; each override is called as fn(real, *args, **kw)."""
+    real_vcs = gitops.vcs
+
+    class Over:
+        def __init__(self, db):
+            self.real = real_vcs(db)
+
+        def __getattr__(self, name):
+            if name in over:
+                return lambda *a, **kw: over[name](self.real, *a, **kw)
+            return getattr(self.real, name)
+
+    monkeypatch.setattr(gitops, "vcs", lambda db: Over(db))
 
 
 def commit(repo: Path, name: str, text: str, msg: str = "c") -> None:
@@ -432,7 +449,7 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
 
     monkeypatch.setattr(gitops, "run_gate", gate)
     seen = []
-    monkeypatch.setattr(gitops, "merge_into", lambda *a: seen.append(a))
+    patch_vcs(monkeypatch, merge_into=lambda *a, **kw: seen.append(a))
     ok, why, kind = gitops.do_merge("db", "t-1", _s())
     assert (ok, kind) == (False, "moved") and seen == []
     assert g(repo, "rev-parse", "develop").stdout == before
@@ -562,18 +579,17 @@ def test_sync_integration_conflict_deduplicates(repo, integration, monkeypatch):
 def test_sync_integration_concurrent_commit_retries(repo, integration, monkeypatch):
     rec, calls = integration
     integration_advance(repo)
-    real_move = gitops._move_branch
     injected = []
 
-    def move(db, name, new, old, **kw):
+    def move(real, name, new, old, **kw):
         # A human publishes another commit after the detached merge was built.
         tree = g(repo, "rev-parse", f"{old}^{{tree}}").stdout.strip()
         head = g(repo, "commit-tree", tree, "-p", old, "-m", "human commit").stdout.strip()
         assert g(repo, "update-ref", f"refs/heads/{name}", head, old).returncode == 0
         injected.append(head)
-        return real_move(db, name, new, old, **kw)
+        return real.move_branch(name, new, old, **kw)
 
-    monkeypatch.setattr(gitops, "_move_branch", move)
+    patch_vcs(monkeypatch, move_branch=move)
     assert gitops.sync_integration("db", "db:change", rec) == ("retry", [])
     assert g(repo, "rev-parse", "feature/x").stdout.strip() == injected[0]
     assert calls["human"] == calls["remove"] == []
@@ -585,7 +601,7 @@ def test_sync_integration_publish_failure_retries(repo, integration, monkeypatch
     rec, calls = integration
     integration_advance(repo)
     old = g(repo, "rev-parse", "feature/x").stdout
-    monkeypatch.setattr(gitops, "_move_branch", lambda *a, **kw: (False, kind, "unavailable"))
+    patch_vcs(monkeypatch, move_branch=lambda *a, **kw: MoveOutcome(False, kind, "unavailable"))
     assert gitops.sync_integration("db", "db:change", rec) == ("retry", [])
     assert g(repo, "rev-parse", "feature/x").stdout == old
     assert calls["human"] == calls["remove"] == []
@@ -678,7 +694,7 @@ def test_sync_integration_rejects_unowned_record(repo, integration, monkeypatch,
 
         monkeypatch.setattr(gitops, "git", mutate)
     old = g(repo, "rev-parse", "feature/x").stdout
-    monkeypatch.setattr(gitops, "_move_branch", lambda *a, **kw: pytest.fail("published"))
+    patch_vcs(monkeypatch, move_branch=lambda *a, **kw: pytest.fail("published"))
     with pytest.raises(ValueError, match="not movable"):
         gitops.sync_integration("db", key, rec)
     assert g(repo, "rev-parse", "feature/x").stdout == old
@@ -854,6 +870,7 @@ def test_worktree_keyword_starts_at_integration_branch(repo, tmp_path, monkeypat
     tip = make_int(repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}, wt_root=tmp_path / "wt"))
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     i = {"id": "t-1", "title": "T", "labels": []}
     st: dict = {}
     path, branch = gitops.worktree("db", i, st, base="feature/int")
@@ -871,6 +888,7 @@ def test_worktree_default_base_is_base_of(repo, tmp_path, monkeypatch):
     make_int(repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}, wt_root=tmp_path / "wt"))
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     path, _ = gitops.worktree("db", {"id": "t-2", "title": "T"}, {})
     assert g(path, "rev-parse", "HEAD").stdout == g(repo, "rev-parse", "develop").stdout
 
@@ -1017,7 +1035,7 @@ def dmh(cc, monkeypatch):
         raise AssertionError("must not get here")
 
     monkeypatch.setattr(gitops, "worktree", boom)
-    monkeypatch.setattr(gitops, "merge_into", boom)
+    patch_vcs(monkeypatch, merge_into=boom)
     return cc
 
 
