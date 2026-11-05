@@ -67,4 +67,6 @@ The bug step of a candidate ranking (`ranker-bugs.md`, ADR-0109) puts bugs into 
 
 A bad entry is dropped and logged; the rest still counts. orch fills each change batch's `bugs` with the folded bugs of its candidates. `bug_batches`, `triage` and `overlaps` also come only from the bug step. See [Result fields of the bug step](../extending.md#result-fields-of-the-bug-step).
 
+The shortlist step (`ranker-shortlist.md`, ADR-0120) writes `shortlist` (an ordered list of candidate ids, at most 20) and `groups` (a list of `name`, `candidates`, `reason`). Unknown, blocked and duplicate ids are dropped with a log line.
+
 The final step's result (`ranker.md`) is read only for `batches` and `housekeeping`. Its `bugs`, `bug_batches`, `triage`, `overlaps` and each batch's `bugs` are ignored with one log line, so an older custom `ranker.md` that still asks for them keeps working.
