@@ -91,7 +91,7 @@ def test_req331_ticket(ws, case):
         assert "- be nice" in data["parts"][1]["text"]
         rc, out, _ = _show(ws, "--ticket", tid)
         headers = [x for x in out.splitlines() if x.startswith("── ")]
-        assert rc == 0 and len(headers) == 6 and headers[4].endswith("(state.json) ──")
+        assert rc == 0 and len(headers) == 6 and "(state.json) (" in headers[4]
     elif case == "review":
         tid = _ticket(ws, "review")
         rc, _, err = _show(ws, "--ticket", tid)
@@ -350,3 +350,27 @@ def test_req332_work_with_kept_ancestor_refs_equals_run_parts(ws, inproc):
     )
     assert [p["text"] for p in parts] == [p.text for p in expect]
     assert [p["kind"] for p in parts] == [p.kind for p in expect]
+
+
+def test_req531_cut_notes_shown(ws):
+    tid = _ticket(ws, "noter")
+    body = "".join(f"entry-{i:02d}: " + "x" * 2415 + "\n" for i in range(95))
+    body += "z" * (230510 - len(body))
+    for at in range(0, len(body), 60000):  # one argument stays below the OS limit
+        ws.bd(REPO, "update", tid, "--append-notes", body[at : at + 60000])
+    rc, out, err = _show(ws, "--ticket", tid, "--json")
+    assert rc == 0, err
+    orig = next(p for p in json.loads(out)["parts"] if p["kind"] == "ticket-notes")["cut"]["bytes"]
+    assert orig >= 230510
+    rc, out, err = _show(ws, "--ticket", tid)
+    assert rc == 0, err
+    lines = out.splitlines()
+    header = next(x for x in lines if "ticket notes" in x.lower() or "notes (" in x.lower())
+    assert header.startswith("── ") and f"cut from {orig} B" in header
+    assert " B, ~" in header and " tok" in header
+    n = lines.index(header)
+    shown = [x for x in lines[n + 1 :] if x.startswith("│ ") and x != "│ "]
+    assert shown[1].startswith("│ [cut by orch: ticket-notes ")  # after the heading
+    assert lines[-1].startswith("run time: ")
+    assert "; start prompt ~" in lines[-1]
+    assert "of budget " in lines[-1] and "(tool fake: context_tokens " in lines[-1]

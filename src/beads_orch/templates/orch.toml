@@ -28,6 +28,7 @@ security_review_role = "security-review"
 # gate_shell           = ["bash", "-lc"]  # argument list; the gate command is appended
 # max_replans          = 1    # completed replans per ticket before escalation goes to needs-human
 # max_sendbacks        = 3    # send-backs per ticket before it goes to needs-human
+# prompt_share_pct   = 10    # share of a tool's context_tokens for the start prompt (1 to 50; ADR-0107)
 # wip_limit            = 2    # new work waits while more tickets are in review or merge; 0 = off
 # question_wait_minutes = 60 # log an open question for an answer agent waiting longer than this; 0 = off
 # journal              = true # append each agent run and gate to <data_dir>/runs.jsonl
@@ -155,6 +156,7 @@ cmd = ["claude", "-p", "{prompt}", "--model", "opus",
        "--permission-mode", "acceptEdits", "--allowedTools", "Bash,Read,Edit,Write,Glob,Grep"]
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
+# context_tokens = 200000   # the tool's context window; default 128000 (8000 to 10000000)
 # tier = "frontier"   # small | standard | frontier; roles can then ask for a tier (ADR-0088)
 # max_parallel = 1   # optional: agent runs of this tool at once (ADR-0046)
 # agent = "claude-code"  # strategy; default claude-code for a claude program, else generic
