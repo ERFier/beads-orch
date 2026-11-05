@@ -337,3 +337,175 @@ def test_req456_a_role_with_no_usable_tool_waits_until_the_program_appears(
     assert "waiting for a program" not in capsys.readouterr().out
     present.add("opencode")  # installed now, no reload
     assert loop.next_ticket(frozenset(), {})[1]["id"] == "t1"
+
+
+# ---- budget in the tool choice (ADR-0107 Decision 6) ----
+
+CORE = 15000  # tokens: above the budget of a 128000 window (12800), below that of 1000000
+
+
+@pytest.fixture
+def _windows(_tiers, monkeypatch):
+    for name, window in (
+        ("claude-haiku", 128000),
+        ("codex-luna", 128000),
+        ("qwen", 128000),
+        ("claude-sonnet", 1000000),
+    ):
+        monkeypatch.setitem(TIER_TOOLS[name], "context_tokens", window)
+    calls: list = []
+    monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: calls.append(("nh", tid, why)))
+    monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: calls.append(("status", tid, st)))
+    yield calls
+    for name in TIER_TOOLS:
+        TIER_TOOLS[name].pop("context_tokens", None)
+
+
+def test_req529_larger_window_in_the_list(_windows, capsys):
+    rc = {"kind": "work", "tools": ["claude-haiku", "claude-sonnet"]}
+    assert kinds._select_tool({}, "db", "t1", "impl-x", rc, core_tokens=CORE) == "claude-sonnet"
+    seen = capsys.readouterr()
+    line = next(x for x in (seen.out + seen.err).splitlines() if "switching" in x)
+    assert "claude-haiku" in line and "claude-sonnet" in line and "budget" in line
+    assert _windows == []
+    # without core_tokens the choice is today's
+    assert kinds._select_tool({}, "db", "t1", "impl-x", rc) == "claude-haiku"
+
+
+def test_req529_no_higher_tier(_windows):
+    rc = {"kind": "work", "tier": "small", "tools": []}
+    assert kinds._select_tool({}, "db", "t1", "impl-simple", rc, core_tokens=CORE) is None
+    assert [c[0] for c in _windows] == ["nh", "status"]
+    why = _windows[0][2]
+    # first of the tied largest budgets; never the standard tool
+    assert why == (
+        "ticket context 58.6 KiB over the budget 50 KiB of tool claude-haiku; "
+        "split or compact the ticket"
+    )
+    assert _windows[1] == ("status", "t1", "open")
+
+
+def test_req529_fitting_tool_paused(_windows, capsys):
+    s = {"paused": _paused("anthropic")}
+    rc = {"kind": "work", "tools": ["claude-haiku", "claude-sonnet"]}
+    assert kinds._select_tool(s, "db", "t1", "r", rc, core_tokens=CORE) is None
+    assert _windows == [("status", "t1", "open")]  # waits, no needs-human
+    assert "no available tool for role r" in capsys.readouterr().out
+    assert "paused" in s and set(s["paused"]) == {"anthropic"}
+
+
+def test_req529_review_floor_and_family_among_fitting_tools(_windows, monkeypatch):
+    monkeypatch.setitem(TIER_TOOLS["codex-luna"], "tier", "standard")
+    monkeypatch.setitem(TIER_TOOLS["codex-luna"], "context_tokens", 1000000)
+    rc = {"kind": "review", "tools": ["claude-haiku", "codex-luna", "claude-sonnet"]}
+    pick = kinds._select_tool
+    # floor standard: haiku is below the floor and too small anyway
+    assert pick({}, "db", "r1", "rev", rc, floor="standard", core_tokens=CORE) == "codex-luna"
+    # outside the claude family: only codex-luna remains among the fitting tools
+    got = pick({}, "db", "r1", "rev", rc, avoid_family="claude", core_tokens=CORE)
+    assert got == "codex-luna"
+
+
+def _boom(*a, **k):
+    raise AssertionError("must not be reached")
+
+
+def test_req529_estimation_failure_selects_and_claims_nothing(_windows, monkeypatch):
+    def broken(*a, **k):
+        raise ValueError("no prompt")
+
+    monkeypatch.setattr(C, "snap", "/snap", raising=False)
+    monkeypatch.setattr(kinds, "work_prompt_parts", broken)
+    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {})
+    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr(kinds, "_select_tool", _boom)
+    monkeypatch.setattr(kinds, "claimed", _boom)
+    monkeypatch.setattr(kinds, "ticket_worktree", _boom)
+    rc = {"kind": "work", "tools": ["claude-haiku", "claude-sonnet"]}
+    kinds.process_work("db", {"id": "t1"}, "impl-x", rc, {})
+    assert [c[:2] for c in _windows] == [("nh", "t1"), ("status", "t1")]
+    assert "could not be estimated" in _windows[0][2]
+
+
+def test_req529_replan_core_includes_the_kept_ref(_windows, monkeypatch):
+    seen: dict = {}
+
+    def parts(*a, **k):
+        seen["kept"] = k.get("kept")
+        raise ValueError("stop here")
+
+    monkeypatch.setattr(C, "snap", "/snap", raising=False)
+    monkeypatch.setattr(kinds, "meta_prompt_parts", parts)
+    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {"branch": "b"})
+    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr(kinds, "keep_replanned", lambda *a, **k: "refs/orch/replanned/t1/1")
+    monkeypatch.setattr(kinds.specs, "spec_ref", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "claimed", _boom)
+    kinds._process_meta("db", {"id": "t1"}, "planner", {"tools": ["claude-sonnet"]}, {}, "replan")
+    assert seen["kept"] == "refs/orch/replanned/t1/1"
+    assert _windows[0][0] == "nh"  # refused before any claim
+
+
+def test_req529_review_core_includes_the_merge_resolution(_windows, monkeypatch):
+    seen: dict = {}
+
+    def parts(*a, **k):
+        seen["resolution"] = k.get("merge_resolution")
+        raise ValueError("stop here")
+
+    impl = {"id": "t1"}
+    monkeypatch.setattr(C, "snap", "/snap", raising=False)
+    monkeypatch.setattr(kinds, "_review_parts", parts)
+    monkeypatch.setattr(kinds, "merge_resolution_section", lambda *a, **k: "## Merge resolution\n")
+    monkeypatch.setattr(kinds.shared, "adopt", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "issue", lambda db, tid: impl)
+    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {})
+    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr(kinds, "worktree", lambda *a, **k: ("/wt", "br"))
+    monkeypatch.setattr(kinds, "ensure_base", lambda *a, **k: ("ok", []))
+    monkeypatch.setattr(kinds, "_reset_checkout", lambda p: None)
+    monkeypatch.setattr(kinds, "key", lambda db, rid: rid)
+    monkeypatch.setattr(kinds, "claimed", _boom)
+    s = {"reviews": {"r1": "t1"}}
+    kinds.process_review("db", {"id": "r1"}, "rev", {"tools": ["claude-sonnet"]}, s)
+    assert seen["resolution"] == "## Merge resolution\n"
+    assert _windows[0][0] == "nh"
+
+
+def _all_paused_work(monkeypatch, parts):
+    monkeypatch.setattr(C, "snap", "/snap", raising=False)
+    monkeypatch.setattr(kinds, "work_prompt_parts", parts)
+    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {})
+    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr(kinds, "claimed", _boom)
+    monkeypatch.setattr(kinds, "ticket_worktree", _boom)
+    s = {"paused": {**_paused("anthropic"), **_paused("openai")}}
+    rc = {"kind": "work", "tools": ["claude-haiku", "codex-luna"]}
+    return s, rc
+
+
+def test_req529_all_paused_and_none_fits_needs_human(_windows, monkeypatch, capsys):
+    from beads_orch import budget
+
+    monkeypatch.setattr(budget, "core_tokens", lambda parts, tid: CORE)
+    s, rc = _all_paused_work(monkeypatch, lambda *a, **k: [])
+    before = dict(s["paused"])
+    kinds.process_work("db", {"id": "t1"}, "impl-x", rc, s)
+    assert [c[:2] for c in _windows] == [("nh", "t1"), ("status", "t1")]
+    assert _windows[0][2] == (
+        "ticket context 58.6 KiB over the budget 50 KiB of tool claude-haiku; "
+        "split or compact the ticket"
+    )
+    seen = capsys.readouterr()
+    assert "no available tool" not in seen.out + seen.err
+    assert s["paused"] == before
+
+
+def test_req529_all_paused_estimation_failure_waits(_windows, monkeypatch, capsys):
+    def broken(*a, **k):
+        raise ValueError("no prompt")
+
+    s, rc = _all_paused_work(monkeypatch, broken)
+    kinds.process_work("db", {"id": "t1"}, "impl-x", rc, s)
+    assert _windows == [("status", "t1", "open")]
+    assert "no available tool for role impl-x" in capsys.readouterr().out

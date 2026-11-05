@@ -878,7 +878,20 @@ def _strategy_call(strategy, name, tid, *args):
 
 
 def _journal_run(
-    db, tid, tool, strategy, role, attempt, session, cwd, run, kind, rerun, step=None, prompt=None
+    db,
+    tid,
+    tool,
+    strategy,
+    role,
+    attempt,
+    session,
+    cwd,
+    run,
+    kind,
+    rerun,
+    prompt_info=None,
+    step=None,
+    prompt=None,
 ):
     """Append the agent line of one run (ADR-0022 Decisions 2 and 3); never raises."""
     if not journal.enabled():
@@ -934,6 +947,7 @@ def _journal_run(
             peak_rss_mb=run.get("peak_rss_mb"),
             cpu_s=run.get("cpu_s"),
             host=host,
+            prompt=prompt_info,
             step=step if rank else None,
             prompt_bytes=len(prompt.encode("utf-8")) if rank and isinstance(prompt, str) else None,
         )
@@ -979,6 +993,7 @@ def run_agent(
     role=None,
     attempt=None,
     s=None,
+    prompt_info: dict | None = None,
     step: str | None = None,
 ):
     """Run one headless agent. Its only structured output is the result file, read as data.
@@ -997,6 +1012,7 @@ def run_agent(
             return _run_agent(
                 db, tool, prompt, cwd, tid, add_dirs, keep_role_labels=keep_role_labels,
                 role=role, attempt=attempt, s=s, step=step, temp=temp_env(run_dir),
+                prompt_info=prompt_info,
             )  # fmt: skip
     finally:
         with _RUNS_LOCK:
@@ -1017,6 +1033,7 @@ def _run_agent(
     s=None,
     step: str | None = None,
     temp: dict[str, str] | None = None,
+    prompt_info: dict | None = None,
 ):
     """One `run_agent` call; `temp` holds TMPDIR, TEMP and TMP of the run (ADR-0042).
 
@@ -1042,7 +1059,7 @@ def _run_agent(
         }  # fmt: skip
         _journal_run(
             db, tid, tool, strategy, role, attempt, None, cwd, synthetic, "tool", False,
-            step, prompt,
+            prompt_info, step, prompt,
         )  # fmt: skip
         return False, None, meta | {"session": None}
     add_flags = []
@@ -1068,7 +1085,20 @@ def _run_agent(
     kind, failure, detail = _classify_run(db, tid, cwd, strategy, run)
     jsession = session if strategy.sessions else None
     _journal_run(
-        db, tid, tool, strategy, role, attempt, jsession, cwd, run, kind, False, step, prompt
+        db,
+        tid,
+        tool,
+        strategy,
+        role,
+        attempt,
+        jsession,
+        cwd,
+        run,
+        kind,
+        False,
+        prompt_info,
+        step,
+        prompt,
     )
     first = None
     if kind in ("protocol", "unfinished"):
@@ -1099,7 +1129,7 @@ def _run_agent(
             jsession = session if strategy.sessions else None
             _journal_run(
                 db, tid, tool, strategy, role, attempt, jsession, cwd, run, kind, True,
-                step, sent,
+                prompt_info, step, sent,
             )  # fmt: skip
     meta = {
         "kind": kind,
@@ -1250,7 +1280,7 @@ hooks.register_feature(
         docs="docs/guide/how/roles-and-tools.md, docs/reference/configuration.md",
         summary="each ticket role runs a prompt with a configured tool, with cross-family review",
         default_on=True,
-        tunes=("roles.*", "tools.*"),
+        tunes=("roles.*", "tools.*", "general.prompt_share_pct", "repos.*.prompt_caps"),
         prompts=("worker.md", "tester.md"),
     ),
     module=__name__,

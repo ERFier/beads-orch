@@ -1,0 +1,1 @@
+Agent prompts are cut to a budget derived from the tool's context window, with a marker per cut part. A ticket whose core does not fit any tool of its role goes to needs-human before the start. The flaky-test ticket's notes are rewritten as a per-test summary.

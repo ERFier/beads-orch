@@ -183,6 +183,7 @@ def append_agent(
     cpu_s: float | None = None,
     resources: bool = True,
     host: str | None = None,
+    prompt: dict | None = None,
     step: str | None = None,
     prompt_bytes: int | None = None,
 ) -> bool:
@@ -214,6 +215,8 @@ def append_agent(
     cleaned = clean_usage(usage)
     if cleaned is not None:
         d["usage"] = cleaned
+    if prompt is not None:  # REQ-532: size and cuts of the start prompt; absent in older lines
+        d["prompt"] = prompt
     if resources:
         d.update(_resources(peak_rss_mb, cpu_s))
     if step is not None:
