@@ -515,6 +515,20 @@ Anything else is ignored. A missing or unparsable file counts as a failed run.
 
 A non-system, non-pre-existing threat from a review of a ticket in an integration change whose merge has not started is filed below the change's epic and merged with the change; it holds the change merge until closed. Other threats are filed at the top level on the base branch.
 
+### Prompt budget
+
+Every start prompt of the kinds `work`, `plan`, `replan`, `review` and `answer` is held to a budget derived from the context window of the tool that runs it ([ADR-0107](adr/0107-prompt-budget.md), `budget.py`). Nothing is summarised by a model; the same inputs always give the same prompt.
+
+- **Estimate.** `ceil(bytes / 4)` of the UTF-8 text. No tokenizer is used.
+- **Budget.** `floor(context_tokens * prompt_share_pct / 100)` of the run's tool. `[tools.<name>] context_tokens` defaults to 128 000 and `[general] prompt_share_pct` to 10, so the default budget is 12 800 estimated tokens (51 200 bytes).
+- **Caps.** Parts that grow have a cap in estimated tokens, tunable per repo with `[repos.<db>.prompt_caps]`: `ticket-notes` 1 500, `answers` 3 000, `findings` 2 500, `history` 1 000, `change-tickets` 1 500, `role-notes` 2 000, `spec` 4 000, `decisions` 3 000, `memory` 1 500.
+- **Cuts.** A cut drops whole lines from the less relevant end of the part's body and keeps its heading. If the capped total is still over the budget, orch cuts further in the order `memory`, `change-tickets`, `history`, `role-notes`, `decisions`, `ticket-notes`, `spec`, `answers`, `findings`. The core (role prompt, ticket title and description, gate command, earlier-attempt refs) is never cut.
+- **Marker.** A cut part gets one orch-written line under its heading, `[cut by orch: <kind> <orig> bytes, kept the <newest|first> <kept> bytes, <n> lines left out; full text: <where>]`, and a cut that leaves a code fence open is closed.
+- **Refusal.** If the core alone does not fit, the run does not start. The ticket goes to needs-human with the reason `ticket context <N> KiB over the budget <M> KiB of tool <T>; split or compact the ticket`. That counts no attempt and is not an environment or tool failure.
+- **Tool skip.** Before the claim, tool selection treats a tool whose budget is below the ticket's core size as unavailable for that ticket only. If no tool of the role fits, the refusal above applies; if only paused tools fit, the ticket waits.
+
+`orch prompts show` prints the part sizes, cuts and the budget, and the run journal line records `prompt` (see [Custom prompts](extending.md#2-custom-prompts)). orch rewrites the notes of the flaky-test ticket as a per-test summary so that they stay small.
+
 ### After the run
 
 After every run (exit, timeout or interrupt) orch ends the agent's process group (POSIX) or process tree (Windows). On Linux it also ends processes that detached from the group, for example a background dispatcher: it scans `/proc/<pid>/environ` of the user's own processes for the exact entry `ORCH_RUN_ID=<run id>`. Each match gets SIGTERM, and SIGKILL after 5 s if it is still alive. Every process is logged with the ticket, PID and the first 200 characters of its command line, and the ticket's history gets a summary.
