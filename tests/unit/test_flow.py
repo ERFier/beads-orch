@@ -428,13 +428,13 @@ def test_req548_wip_count_counts_a_waiting_new_ticket_once():
         return x["id"] == "a-1" and lb == "awaiting-review"
 
     rows = {"a": [{"id": "a-1"}, {"id": "a-2"}]}
-    assert wip_count(rows, runs, has) == (["a:a-1"], ["a:a-2"])
+    assert wip_count(rows, runs, has) == (["a:a-1"], [], [], ["a:a-2"])
 
 
 @pytest.mark.parametrize("value", ["true", 1, None, "yes"])
 def test_req548_non_bool_new_is_not_new(value):
     runs = {"j": {"kind": "ticket", "db": "a", "tid": "a-1", "new": value}}
-    assert wip_count({"a": []}, runs, lambda *a: False) == ([], [])
+    assert wip_count({"a": []}, runs, lambda *a: False) == ([], [], [], [])
 
 
 @pytest.mark.parametrize(
@@ -448,7 +448,7 @@ def test_req548_non_bool_new_is_not_new(value):
     ],
 )
 def test_req548_wip_count_ignores_other_entries(entry):
-    assert wip_count({"a": []}, {"j": entry}, lambda *a: False) == ([], [])
+    assert wip_count({"a": []}, {"j": entry}, lambda *a: False) == ([], [], [], [])
 
 
 @pytest.mark.parametrize(
@@ -492,3 +492,34 @@ def test_req553_rank_keeps_its_place():
     # the rank ticket neither takes the one free place nor loses its index order among stage 4
     assert order([impl, rank, review], {}, [], [], free) == [review, impl, rank]
     free.assert_called_once_with()
+
+
+def _has_labels(labels):
+    return lambda db, x, lb: lb in labels.get(x["id"], ())
+
+
+def test_req576_merging_ticket_not_counted():
+    rows = {"a": [{"id": f"a-{n}"} for n in range(1, 5)]}
+    labels = {
+        "a-1": {"awaiting-review"},
+        "a-2": {"ready-to-merge"},
+        "a-3": {"ready-to-merge"},
+        "a-4": {"ready-to-merge"},
+    }
+    runs = {
+        "m": {"kind": "merge", "db": "a", "tid": "a-2", "merging": "a-2"},
+        "bad": {"kind": "merge", "db": "a", "tid": "a-3", "merging": 3},
+        "bad2": {"kind": "merge", "db": 1, "tid": "a-4", "merging": "a-4"},
+        "bad3": "not a dict",
+        "other": {"kind": "ticket", "db": "a", "tid": "a-5", "merging": "a-3"},
+    }
+    got = wip_count(rows, runs, _has_labels(labels))
+    # a non-merge entry with a string `merging` leaves its ticket queued
+    assert got == (["a:a-1"], ["a:a-3", "a:a-4"], ["a:a-2"], [])
+
+
+def test_req576_merge_job_ended():
+    rows = {"a": [{"id": "a-2"}]}
+    labels = {"a-2": {"ready-to-merge"}}
+    runs = {"m": {"kind": "merge", "db": "a", "tid": "a-2", "merging": None}}
+    assert wip_count(rows, runs, _has_labels(labels)) == ([], ["a:a-2"], [], [])

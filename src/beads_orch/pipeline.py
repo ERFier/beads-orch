@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TypeGuard
 
-from . import __version__, agents, candidates, config, confkeys, hooks, pool, progress
+from . import __version__, agents, candidates, config, confkeys, hooks, pool, progress, slots
 from .agents import install_fingerprint
 from .approval import clean
 from .beads import (
@@ -63,6 +63,7 @@ from .gitops import (
     _move_branch,
     candidate_coverage,
     change_candidates,
+    change_expedited,
     change_proposal_text,
     create_tag,
     hold_human,
@@ -83,9 +84,10 @@ from .gitops import (
 from .journal import append_pipeline, iso
 from .notify import event as notify_event
 from .notify import safe
+from .slots import IN_FLIGHT_MAX, change_merge_priority, in_flight_of, slot_wait_of
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import save_state, tstate
-from .util import bug_batch_of, change_name_of, git, log, replan_of
+from .util import bug_batch_of, change_name_of, git, log, replan_of, utc_z
 
 C_DEFAULT_VALIDATE = PIPELINE_DEFAULTS["validate_command"]
 STATES = ("running", "waiting", "held", "done")
@@ -96,7 +98,6 @@ SECRET_ENV_RE = re.compile(r"(?i)token|secret|passw|key|auth|cred")
 _USERINFO_RE = re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,31}://)[^/@\s]{1,512}@")
 PROPOSED_MAX = 20
 UNRELEASED_MAX = 50
-IN_FLIGHT_MAX = 20
 PARKED_MAX = 20
 RELEASED_NAMES_MAX = 5
 PROPOSE_MAX = 50
@@ -307,6 +308,7 @@ def _change_defaults() -> dict:
         "in_flight": [],
         "parked": [],
         "early": False,
+        "slot_wait": None,
         "data": {},
     }
 
@@ -451,32 +453,6 @@ def _unreleased_of(v: object, db: str) -> list[dict]:
     return out[-UNRELEASED_MAX:]
 
 
-def _in_flight_of(v: object, db: str) -> list[dict]:
-    out = []
-    for x in v if isinstance(v, list) else []:
-        if not isinstance(x, dict):
-            continue
-        if not {"name", "key", "change_ticket", "plan", "run"} <= x.keys():
-            continue
-        name, key, run = x.get("name"), x.get("key"), x.get("run")
-        plan = _id_or_none(x.get("plan"))
-        change_ticket = _id_or_none(x.get("change_ticket"))
-        if not isinstance(name, str) or not isinstance(key, str) or not key.startswith(f"{db}:"):
-            continue
-        if plan is None or (x["change_ticket"] is not None and change_ticket is None):
-            continue
-        if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{12}", run):
-            continue
-        try:
-            check_change_name(name)
-        except ValueError:
-            continue
-        out.append(
-            {"name": name, "key": key, "change_ticket": change_ticket, "plan": plan, "run": run}
-        )
-    return out[-IN_FLIGHT_MAX:]
-
-
 def _pending_of(v: object) -> dict | None:
     if not isinstance(v, dict) or not _is_str_list(v.get("by")) or not isinstance(v.get("at"), str):
         return None
@@ -533,9 +509,10 @@ def _entry(s, db: str, kind: Kind = CHANGE) -> dict:
     out["paused"] = raw.get("paused") is True
     out["proposed"] = _proposed_of(raw.get("proposed"))
     out["unreleased"] = _unreleased_of(raw.get("unreleased"), db)
-    out["in_flight"] = _in_flight_of(raw.get("in_flight"), db)
+    out["in_flight"] = in_flight_of(raw.get("in_flight"), db)
     out["parked"] = _parked_of(raw.get("parked"))
     out["early"] = raw.get("early") is True
+    out["slot_wait"] = slot_wait_of(raw.get("slot_wait"))
     if kind is RELEASE:
         out["pending"] = _pending_of(raw.get("pending"))
         if _is_str_list(raw.get("by")):
@@ -950,6 +927,7 @@ def _begin(
         installed=False,
         restart=None,
         early=early,
+        slot_wait=None,
         data={},
     )
     if kind is RELEASE:
@@ -1499,13 +1477,12 @@ def _early_start(s, db: str, e: dict, now: datetime) -> None:
         or e["paused"]
         or "propose" not in steps
         or "plan" not in steps
-        or not e["in_flight"]
         or C.candidates["autonomy"] != 3
     ):
         return
 
     def slot() -> bool:
-        n, limit = len(e["in_flight"]), cfg.get("max_changes", 1)
+        n, limit = slots.count(_view(s, db, e), db), cfg.get("max_changes", 1)
         return 1 <= n < limit or (n == limit and cfg.get("propose_early", False))
 
     if not slot():
@@ -1682,10 +1659,12 @@ def _tick_repo(
         else:
             _early_start(s, db, e, now)
         if e["paused"] or e["state"] in ("done", "held"):
+            e["slot_wait"] = None
             release_agent_hold(db, kind)
             return None
         if e["index"] >= len(e["steps"]):
             e["state"] = "done"
+            e["slot_wait"] = None
             release_agent_hold(db, kind)
             return None
         if cheap_only and _kind_key(e["steps"][e["index"]]) not in CHEAP_STEPS:
@@ -1726,6 +1705,14 @@ def pipeline_repos() -> list[str]:
     return [db for db in all_dbs() if any(db in kind.tables() for kind in KINDS)]
 
 
+def _grant_slots(s: dict, db: str, now: datetime) -> None:
+    """Give free change slots once per pass (REQ-572, design Decision 3)."""
+    before = slots.count(s, db)
+    slots.grant(s, db, now)
+    if slots.count(s, db) != before:
+        save_state(s)
+
+
 def tick_repo(
     s,
     db: str,
@@ -1751,6 +1738,12 @@ def tick_repo(
         halt()
 
     kinds = (kind,) if kind else KINDS
+    if CHANGE in kinds:
+        try:
+            if db in CHANGE.tables():
+                _grant_slots(s, db, now)
+        except Exception as ex:  # noqa: BLE001 - the pipeline must never stop the loop
+            log(f"pipeline {db}: slot grant failed: {type(ex).__name__}")
     for k in kinds:
         try:
             if k is RELEASE and db not in k.tables():
@@ -3198,15 +3191,53 @@ def _approve_proposal(ctx: StepContext) -> Outcome:
     return Outcome("wait", f"waiting for orch approve {tid}")
 
 
+def _view(s: dict, db: str, e: dict) -> dict:
+    """A shallow copy of the state that holds `e` as the entry of `db` (no write to `s`)."""
+    return {**s, "pipeline": {**(s.get("pipeline") or {}), db: e}}
+
+
+def _open_priorities(db: str, ids: list[str]) -> list[object]:
+    out: list[object] = []
+    for tid in ids:
+        try:
+            i = issue(db, tid)
+        except Exception as ex:  # noqa: BLE001 - an unreadable candidate counts as no priority
+            log(f"pipeline {db}: {tid}: priority unreadable: {type(ex).__name__}")
+            continue
+        if i and i.get("status") != "closed":
+            out.append(i.get("priority"))
+    return out
+
+
 def _slot_wait(ctx: StepContext) -> Outcome | None:
-    """A wait outcome while `max_changes` planned changes are in flight, else None."""
-    e, db = ctx.entry, ctx.db
-    _prune_in_flight(ctx.s, db, e, read_tickets=True)
-    n = len(e["in_flight"])
-    limit = C.pipelines[db].get("max_changes", 1)
-    if n < limit:
+    """A wait outcome while the change slots are taken or a unit ranks first, else None."""
+    e, db, s = ctx.entry, ctx.db, ctx.s
+    _prune_in_flight(s, db, e, read_tickets=True)
+    p = e["proposal"] or {}
+    cands = [c for c in p.get("candidates", []) if isinstance(c, str)]
+    name = slots.plan_name(e)
+    if _expedited_ids(s, db, cands) or change_expedited(
+        s.get("expedited"), db, name or "", e["change_ticket"]
+    ):
+        e["slot_wait"] = None
         return None
-    names = ", ".join(x["name"][:100] for x in e["in_flight"])
+    limit = C.pipelines[db].get("max_changes", 1)
+    view = _view(s, db, e)
+    n = slots.count(view, db, read_tickets=True)
+    if n < limit and not slots.waiting(view, db):
+        e["slot_wait"] = None
+        return None
+    if e["slot_wait"] is None:
+        prio = change_merge_priority(None, _open_priorities(db, cands), False)
+        e["slot_wait"] = {"priority": prio, "since": utc_z(ctx.now)}
+        view = _view(s, db, e)
+    sw = e["slot_wait"]
+    if n < limit and slots.may_plan(
+        view, db, sw["priority"], sw["since"], False, key=f"{db}:{name}" if name else ""
+    ):
+        e["slot_wait"] = None
+        return None
+    names = ", ".join(u.name[:100] for u in slots.units(view, db, read_tickets=True))
     return Outcome("wait", f"waiting for a change slot: {n} of {limit} in flight ({names})")
 
 
@@ -3355,6 +3386,7 @@ def _plan(ctx: StepContext) -> Outcome:
             log(f"pipeline {db}: plan: note on {cid} failed: {type(ex).__name__}")
     _plan_bugs(ctx, folder, batch)
     e["plan"] = tid
+    e["slot_wait"] = None
     _record_in_flight(ctx, folder, tid)
     return Outcome("done", f"plan ticket {tid}")
 
@@ -3492,7 +3524,10 @@ hooks.register_feature(
         "change-pipeline",
         "0.17.0",
         ("repos.*.pipeline",),
-        docs="docs/guide/how/change-pipeline.md, docs/extending.md",
+        docs=(
+            "docs/guide/how/change-pipeline.md, docs/guide/how/integration-branches.md, "
+            "docs/extending.md"
+        ),
         summary="a repo runs its changes through a configured pipeline of steps",
         tunes=(
             "repos.*.openspec_validate",

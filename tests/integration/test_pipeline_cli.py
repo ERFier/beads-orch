@@ -163,7 +163,7 @@ def test_json_has_the_documented_keys(workspace):
         "db", "configured", "run", "change", "name", "started", "state", "paused", "index",
         "steps", "ticket", "hold", "batch", "proposal", "plan", "version", "tag",
         "next_batch", "last_tick", "queue", "requests",
-        "early", "max_changes", "in_flight", "parked",
+        "early", "max_changes", "in_flight", "parked", "slot_waiting",
     }  # fmt: skip
     assert repo["db"] == REPO and repo["configured"] is True and repo["ticket"] == "p"
     assert [x["status"] for x in repo["steps"]] == ["done", "done", "done", "waiting", None]
@@ -278,7 +278,7 @@ def test_req159_early_run_and_in_flight(workspace, monkeypatch, tmp_path):
     (repo,) = json.loads(out)["repos"]
     assert repo["early"] is True
     assert repo["max_changes"] == 1
-    assert repo["in_flight"] == [item]
+    assert repo["in_flight"] == [item | {"kind": "change"}]
     assert _file(ws).read_bytes() == before
     calls = [json.loads(x)["argv"] for x in log.read_text().splitlines()] if log.exists() else []
     assert calls == []

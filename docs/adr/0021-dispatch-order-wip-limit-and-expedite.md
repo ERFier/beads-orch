@@ -1,6 +1,6 @@
 # ADR-0021: Dispatch order, WIP limit and expedite
 
-Status: Accepted · Date: 2026-10-17 · Builds on ADR-0006 (loop safeguards), ADR-0012 (change label and ticket hierarchy), ADR-0018 (send-back counting in `st["sendbacks"]`), ADR-0019 (integration branches and the change merge) · Amended by [ADR-0110](0110-dispatch-hold.md) (Decision 3: running new work counts; new work starts only below the limit) and [ADR-0111](0111-expedite-ranking.md) (Decision 3: a ticket of a `rank` role is never held or counted by the WIP limit)
+Status: Accepted · Date: 2026-10-17 · Builds on ADR-0006 (loop safeguards), ADR-0012 (change label and ticket hierarchy), ADR-0018 (send-back counting in `st["sendbacks"]`), ADR-0019 (integration branches and the change merge) · Amended by [ADR-0110](0110-dispatch-hold.md) (Decision 3: running new work counts; new work starts only below the limit) and [ADR-0111](0111-expedite-ranking.md) (Decision 3: a ticket of a `rank` role is never held or counted by the WIP limit) and [ADR-0117](0117-work-limits.md) (Decision 3: the ticket being merged does not count; the hold line splits review, queued and merging)
 
 ## Context
 
@@ -41,6 +41,8 @@ This ADR records Decisions 1–7 of `openspec/changes/flow-order/design.md` (del
 The pure functions read state with `.get()` only and never call `state.tstate`, which would create entries.
 
 ### 3. WIP count from one read per pass
+
+*Amendment 2026-11-05:* amended by [ADR-0117](0117-work-limits.md) Decisions 8 and 9: a `ready-to-merge` ticket that a running merge job names in its `merging` field does not count toward `wip_limit`; the log line becomes `new work waits: <a> in review, <q> queued for merge (+<m> merging, not counted), <k> new running, wip_limit <n>`.
 
 - **Waiting set:** `flow.waiting(open_by_db, has) -> list[str]` returns the sorted `"<db>:<tid>"` of open tickets in every database that carry `awaiting-review` or `ready-to-merge`. `has` is injected (the loop and status pass `beads.has_label`), so the function stays pure.
 - **When it is read:** at most once per pass, and only when the first row of some database's ordered list is a stage-4 row outside every expedited tree and `wip_limit > 0`. It is a lazy callable handed to `order`. Because `order` sorts expedited rows first and stage 4 last, a held stage-4 row means every later row of that database is held too.

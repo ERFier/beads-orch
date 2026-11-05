@@ -5,10 +5,12 @@ from __future__ import annotations
 import itertools
 import json
 import subprocess
+from datetime import timedelta
 
 import pytest
 
 from beads_orch import journal
+from beads_orch.util import parse_time, utc_z
 from tests.e2e.test_flow_change_integration import _configure
 from tests.e2e.test_pipeline_propose import ROLES, _candidate, _edit, _rank, _state
 
@@ -281,7 +283,11 @@ def test_req554_expedited_batch_is_planned_before_the_parked_one(workspace, monk
     _request(ws, 1, "start")
     _plan_batch(ws, "y")
     # y's first ticket reaches review: the WIP limit of 1 now holds new work
-    go(lambda: logged("new work waits: 1 in review"))
+    go(
+        lambda: (
+            logged("new work waits: 1 in review") or logged("new work waits: 0 in review, 1 queued")
+        )
+    )
 
     # The early run of p proposes; its plan waits for the only slot.
     go(lambda: _proposal(ws, "p")[0] is not None)
@@ -304,7 +310,11 @@ def test_req554_expedited_batch_is_planned_before_the_parked_one(workspace, monk
     monkeypatch.setenv("FAKE_RANK_RESULT", str(result))
     assert f"Expedited {n}" in ws.orch("expedite", n)
     go(lambda: logged(f"expedited {n}, not in the ranking") > 0)
-    assert logged("new work waits: 1 in review") > 0
+    assert (
+        logged("new work waits: 1 in review, 0 queued")
+        + logged("new work waits: 0 in review, 1 queued")
+        > 0
+    )
 
     # The ranking is stored, the early run parks for the batch x, and x is proposed.
     go(lambda: _entry(ws)["parked"])
@@ -331,6 +341,11 @@ def test_req554_expedited_batch_is_planned_before_the_parked_one(workspace, monk
     assert not [i for i, x in ws.issues(REPO).items() if x["title"].startswith("Plan p")]
     assert not [r for r in _runs(ws) if r["run"] == run_p and r["step"] == "plan"]
     if resumed:  # the resumed run waits at plan and names x as the in-flight change
+        go(lambda: _entry(ws)["message"].startswith("waiting for a change slot"))
+        entry = _entry(ws)
+        assert [x["name"] for x in entry["in_flight"]] == ["x"]
+        assert not [i for i, x in ws.issues(REPO).items() if x["title"].startswith("Plan p")]
+        assert not [r for r in _runs(ws) if r["run"] == run_p and r["step"] == "plan"]
         assert entry["steps"][entry["index"]] == "plan"
         assert entry["message"].startswith("waiting for a change slot") and "x" in entry["message"]
     assert [x["title"] for x in ws.issues(REPO).values()].count("Propose p") == 1
@@ -342,3 +357,99 @@ def test_req554_expedited_batch_is_planned_before_the_parked_one(workspace, monk
     go(lambda: [x["name"] for x in _entry(ws)["in_flight"]] == ["p"])
     assert logged(f"resumed parked proposal {tid_p}") >= 1
     assert _entry(ws)["parked"] == []
+
+
+@pytest.fixture
+def _python_bd(monkeypatch):
+    """Only the Python fake `bd` reparents with `update --parent` (the Go fake cannot)."""
+    monkeypatch.setenv("ORCH_TEST_FAKE_BD", "python")
+
+
+@pytest.mark.req("REQ-572")
+def test_req572_bug_batch_gets_the_freed_slot_end_to_end(workspace, _python_bd):
+    ws = _setup(workspace, max_changes=1, early=True)
+    seen: list[str] = []
+
+    def go(until, rounds=30):
+        _pump_logged(ws, seen, until, rounds)
+
+    def logged(text):
+        return "".join(seen).count(text)
+
+    y, z = _candidate(ws, "for y"), _candidate(ws, "for z")
+    _rank(ws, ("y", [y]), ("z", [z]))
+    _request(ws, 1, "start")
+    _plan_batch(ws, "y")
+
+    # The early run of z proposes; its plan (P2) waits for the only slot.
+    go(lambda: _proposal(ws, "z")[0] is not None)
+    tid_z = _proposal(ws, "z")[0]
+    go(lambda: "ready-to-merge" in (ws.issues(REPO)[tid_z].get("labels") or []))
+    seen.append(ws.approve_and_run(tid_z) or "")
+    go(lambda: _entry(ws)["message"].startswith("waiting for a change slot"))
+    assert [x["name"] for x in _entry(ws)["in_flight"]] == ["y"]
+
+    # A P1 bug batch with two members waits since later, as a stored bug-batch plan record.
+    epic = ws.bd(REPO, "create", "Bug batch gate-output", "-t", "epic", "-p", "1")["id"]
+    bugs = [
+        ws.bd(
+            REPO,
+            "create",
+            f"Gate output bug {n}",
+            "-t",
+            "bug",
+            "-p",
+            "1",
+            "-l",
+            "backlog,role:impl-simple",
+            "-d",
+            "Found while working on y.",
+        )["id"]
+        for n in ("one", "two")
+    ]
+    for b in bugs:
+        ws.bd(REPO, "update", b, "--parent", epic)
+
+    # The bug batch waits strictly later than z, so only priority can put it first.
+    z_since = parse_time(_entry(ws)["slot_wait"]["since"])
+    bug_since = utc_z(z_since + timedelta(seconds=1))
+    assert parse_time(bug_since) > z_since
+
+    def put(s):
+        s["specs"][f"{REPO}:bug-batch/gate-output"] = {
+            "format": "bugs",
+            "tickets": {b: [] for b in bugs},
+            "tasks": {},
+            "epic": epic,
+            "integration": True,
+            "slot": "waiting",
+            "slot_since": bug_since,
+        }
+
+    _edit(ws, put)
+    seen.append(ws.orch("run", "--once"))
+    for b in bugs:  # held while it waits
+        assert not _state(ws)["tickets"].get(f"{REPO}:{b}", {}).get("branch")
+
+    # y merges: the next pass gives the slot to the P1 bug batch, not to the P2 plan.
+    go(lambda: _ready(ws, "y"))
+    _fragment(ws, "y", y)
+    seen.append(ws.approve_and_run(_epic(ws, "y")) or "")
+    assert ws.issues(REPO)[_epic(ws, "y")]["status"] == "closed"
+    go(lambda: logged("bug-batch/gate-output: change slot granted (1 of 1)") > 0)
+    assert logged("bug-batch/gate-output: change slot granted (1 of 1)") == 1
+
+    # The members start and build on the fix branch; z's plan keeps waiting.
+    go(lambda: all(_state(ws)["tickets"].get(f"{REPO}:{b}", {}).get("branch") for b in bugs))
+    assert _entry(ws)["steps"][_entry(ws)["index"]] == "plan"
+    assert "waiting for a change slot: 1 of 1 in flight (bugs-gate-output)" in _entry(ws)["message"]
+    assert not [i for i, x in ws.issues(REPO).items() if x["title"].startswith("Plan z")]
+
+    # Only after the bug batch merges is z planned.
+    go(lambda: "ready-to-merge" in ws.issues(REPO)[epic]["labels"])
+    fix_log = _git(ws, "log", "--first-parent", "--format=%s", "fix/bugs-gate-output")
+    assert fix_log.count("into fix/bugs-gate-output") == 2  # both members built on the fix branch
+    assert not [i for i, x in ws.issues(REPO).items() if x["title"].startswith("Plan z")]
+    ws.approve_and_run(epic)
+    assert ws.issues(REPO)[epic]["status"] == "closed"
+    go(lambda: any(x["name"] == "z" for x in _entry(ws)["in_flight"]))
