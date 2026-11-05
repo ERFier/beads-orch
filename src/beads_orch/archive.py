@@ -30,6 +30,11 @@ LOCK = "openspec/changes/archive/.openspec-archive.lock"
 DEST = re.compile(r"(\]\(<?|^\s{0,3}\[[^\]\n]+\]:\s*<?)([^\s)>]+)", re.MULTILINE)
 DELTA_REST = re.compile(r"specs/([^/]+)/spec\.md")
 ARCHIVED = r"\d{4}-\d{2}-\d{2}-"
+# Fenced code: an opening fence of backticks or tildes (up to 3 spaces of indent), closed by a
+# fence of the same character at least as long. Inline code: a backtick run closed by a run of
+# the same length. Text inside either is an example, not a link, and is never rewritten.
+FENCE_OPEN = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+INLINE_CODE = re.compile(r"(?<![\\`])(`+)(?!`).*?(?<!`)\1(?!`)", re.DOTALL)
 
 
 def _run(cmd, cwd):
@@ -82,21 +87,66 @@ def _archived_folder(root: Path, name: str) -> str | None:
     return found[-1] if found else None
 
 
+def _blank(s: str) -> str:
+    """`s` with every character but the newlines replaced by a space (same length, same lines)."""
+    return re.sub(r"[^\n]", " ", s)
+
+
+def _mask_code(text: str) -> str:
+    """`text` with fenced and inline code blanked out, so link positions still line up with it."""
+    out = []
+    fence = None  # the opening fence of the code block we are in
+    for line in text.splitlines(keepends=True):
+        if fence is None:
+            opened = FENCE_OPEN.match(line)
+            if opened is not None:
+                fence = opened[1]
+                out.append(_blank(line))
+                continue
+            out.append(line)
+            continue
+        closing = FENCE_OPEN.match(line)
+        if (
+            closing is not None
+            and closing[1][0] == fence[0]
+            and len(closing[1]) >= len(fence)
+            and not line[closing.end() :].strip()
+        ):
+            fence = None
+        out.append(_blank(line))
+    return INLINE_CODE.sub(lambda m: _blank(m[0]), "".join(out))
+
+
+def _rewrite_text(text: str, name: str, archived: str | None) -> str:
+    """`text` with the link destinations into the archived change `name` rewritten.
+
+    Only real link destinations are rewritten: a destination inside fenced or inline code is an
+    example and stays as it is.
+    """
+    masked = _mask_code(text)
+    out = []
+    last = 0
+    for m in DEST.finditer(masked):
+        out.append(text[last : m.start(2)])
+        out.append(_rewrite_target(text[m.start(2) : m.end(2)], name, archived))
+        last = m.end(2)
+    out.append(text[last:])
+    return "".join(out)
+
+
 def rewrite_links(root: Path, name: str, pages: list[str]) -> list[str]:
     """Rewrite the links to the archived change `name` in the Markdown `pages` (repo-relative).
 
     Returns the pages that changed. Links from a how page to the delta spec of a change are dead
-    once the CLI moved the folder; this makes them point at the living spec instead.
+    once the CLI moved the folder; this makes them point at the living spec instead. Code (fenced
+    or inline) is left alone.
     """
     archived = _archived_folder(root, name)
     changed = []
     for rel in pages:
         page = root / rel
         text = page.read_text(encoding="utf-8")
-        new = DEST.sub(
-            lambda m: m[1] + _rewrite_target(m[2], name, archived),
-            text,
-        )
+        new = _rewrite_text(text, name, archived)
         if new != text:
             mode = stat.S_IMODE(page.stat().st_mode)
             atomic_write(page, new, mode=mode)

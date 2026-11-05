@@ -141,3 +141,30 @@ def test_archived_links_to_other_change_files_point_into_the_archive_folder(tmp_
     assert page.read_text(encoding="utf-8") == (
         "[p](../../../openspec/changes/archive/2026-11-05-flaky-debt/proposal.md)\n"
     )
+
+
+def test_links_inside_code_are_examples_and_stay_as_written(tmp_path):
+    """A real link is rewritten; the same text in inline code or a fence is an example, not one."""
+    (tmp_path / "openspec/changes/archive/2026-11-05-flaky-debt").mkdir(parents=True)
+    page = tmp_path / "docs/guide/how/flaky-debt.md"
+    page.parent.mkdir(parents=True)
+    literal = "[spec](../../../openspec/changes/flaky-debt/specs/flaky-debt/spec.md)"
+    page.write_text(
+        f"Real: {literal}\n\n"
+        f"Inline: `{literal}` and ``{literal}``.\n\n"
+        f"```markdown\n{literal}\n```\n\n"
+        f"~~~\n{literal}\n~~~\n",
+        encoding="utf-8",
+    )
+
+    assert archive.rewrite_links(tmp_path, "flaky-debt", ["docs/guide/how/flaky-debt.md"]) == [
+        "docs/guide/how/flaky-debt.md"
+    ]
+
+    rewritten = "[spec](../../../openspec/specs/flaky-debt/spec.md)"
+    assert page.read_text(encoding="utf-8") == (
+        f"Real: {rewritten}\n\n"
+        f"Inline: `{literal}` and ``{literal}``.\n\n"
+        f"```markdown\n{literal}\n```\n\n"
+        f"~~~\n{literal}\n~~~\n"
+    )
