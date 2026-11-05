@@ -160,10 +160,16 @@ def bug_where(inp: RankInput) -> dict[str, tuple[str, str | None]]:
 
 
 def open_where(inp: RankInput) -> dict[str, str]:
-    """id -> db of every candidate row; an id seen with two different dbs is left out."""
+    """id -> db of every candidate the agent was shown; an id seen with two dbs is left out.
+
+    Read from orch's own rows, never from the summaries: the final step's details (the kept
+    candidates, in file order) or, without details, the bug step's index rows (not cut).
+    """
     out: dict[str, str] = {}
     clash: set[str] = set()
-    rows = inp.doc.get("candidates")
+    rows: object = [{"id": d.get("id"), "db": d.get("db")} for d in inp.details]
+    if not rows:
+        rows = inp.doc.get("candidates")
     for row in rows if isinstance(rows, list) else []:
         if not isinstance(row, dict):
             continue
@@ -482,6 +488,14 @@ def bug_origins(inp: RankInput) -> dict[str, str]:
     return out
 
 
+def _known_dbs() -> set[str] | None:
+    """The configured databases, or None while the config is not loaded (nothing to check)."""
+    try:
+        return set(all_dbs())
+    except AttributeError:
+        return None
+
+
 def store(
     s: dict,
     db: str,
@@ -518,7 +532,8 @@ def store(
     e["overlaps"] = copy.deepcopy(ranking.overlaps)
     e["bug_where"] = dict(ranking.bug_where)
     e["bug_origin"] = {k: v for k, v in (bug_origin or {}).items() if k in ranking.bug_where}
-    e["where"] = dict(ranking.where)
+    known = _known_dbs()
+    e["where"] = {k: v for k, v in ranking.where.items() if known is None or v in known}
     e["applied"] = []
     e["pins"] = list(old["pinned"])  # also converts a legacy `pinned` list of batch names
     e["pinned"] = []
@@ -543,6 +558,12 @@ def store(
         for p in old["pinned"]
         if p not in kept
     ]
+    unknown = sorted(k for k, v in ranking.where.items() if known is not None and v not in known)
+    if unknown:
+        lines.append(
+            f"candidates: ranking {tid}: {len(unknown)} candidates have an unknown repo "
+            f"(not stored): {', '.join(unknown[:5])}"
+        )
     return lines
 
 
@@ -1709,11 +1730,10 @@ def _size(obj: dict) -> int:
     return len(_json(obj))
 
 
-def _cut_value(out: dict, key: str, value: str, cap: int, *, keep_one: bool) -> str:
+def _cut_value(out: dict, key: str, value: str, cap: int) -> str:
     """The longest cut of value that keeps out within cap (REQ-543), measured in bytes.
 
-    value[:k] + CUT_NOTE is preferred. With keep_one (ids and db names) the fallback is a bare
-    prefix of at least one character, so the name never goes blank; otherwise it is "".
+    value[:k] + CUT_NOTE is preferred; when nothing fits the result is "".
     """
 
     def fits(text: str) -> bool:
@@ -1729,16 +1749,7 @@ def _cut_value(out: dict, key: str, value: str, cap: int, *, keep_one: bool) -> 
             hi = mid - 1
     if fits(value[:lo] + CUT_NOTE):  # lo == 0 is never tested by the search
         return value[:lo] + CUT_NOTE
-    if not keep_one:
-        return ""
-    lo, hi = 1, len(value)  # one character is kept even when nothing else fits
-    while lo < hi:
-        mid = (lo + hi + 1) // 2
-        if fits(value[:mid]):
-            lo = mid
-        else:
-            hi = mid - 1
-    return value[:lo]
+    return ""
 
 
 def summary(
@@ -1747,7 +1758,10 @@ def summary(
     """The bounded summary of one candidate (design Decision 3); size at most `cap` bytes.
 
     The fixed fields come first and the goal gets what is left. When the fixed fields alone
-    exceed the cap, links and then bugs shrink from the end.
+    exceed the cap, links and then bugs shrink from the end, and the title and batch are cut.
+    The id, the db and the detail name are never cut: when even they do not fit, the summary
+    is just those three fields (orch reads the database from its own rows, but the agent needs
+    the full id and db to refer to a candidate).
     """
     created = parse_time(detail.get("created"))
     age = max(0, (now - created).days) if now is not None and created is not None else None
@@ -1779,13 +1793,14 @@ def summary(
         for key in ("age_d", "batch", "links", "bugs"):
             if key in out and out[key] in (None, []):
                 del out[key]
-    for key in ("title", "batch", "db", "id"):  # still too big: byte-measured cuts
+    for key in ("title", "batch"):  # still too big: byte-measured cuts
         value = out.get(key)
-        if key == "id":
-            out["goal"] = ""  # the id outranks the goal's marker
         if _size(out) <= cap or not isinstance(value, str):
             continue
-        out[key] = _cut_value(out, key, value, cap, keep_one=key in ("db", "id"))
+        out[key] = _cut_value(out, key, value, cap)
+    out["goal"] = ""  # the id, db and detail outrank the goal's marker
+    if _size(out) > cap:  # the bare identity of the candidate: never cut
+        return {"id": out["id"], "db": out["db"], "detail": detail_name}
 
     def goal(k: int) -> str:
         return text if k >= len(text) else text[:k] + CUT_NOTE

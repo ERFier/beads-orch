@@ -974,3 +974,26 @@ def test_final_input_leaves_out_candidates_a_merged_change_covers(world):
     w.rows = [row(1), row(2)]
     inp = build_final_input({}, NOW, {("x", "x-1")}, {})
     assert [c["id"] for c in inp.doc["candidates"]] == ["x-2"]
+
+
+def test_trimmed_summaries_keep_each_candidates_full_database(world, monkeypatch):
+    w, _ = world
+    monkeypatch.setattr(candidates, "all_dbs", lambda: ["beads-orch"])
+    ids = [f"beads-orch-{i:03d}-" + "k" * 140 for i in range(1, 82)]
+    w.rows = [
+        {"id": tid, "title": "T" * 200, "status": "open", "labels": ["openspec-candidate"]}
+        for tid in ids
+    ]
+    w.details = {tid: {"title": "T" * 200} for tid in ids}
+    inp = build(w)
+    candidates.trim_final(inp, 25_000, 0)
+    shown = inp.doc["candidates"]
+    assert shown
+    assert all(c["db"] == "beads-orch" and c["id"] in ids for c in shown)
+    res = {
+        "status": "done",
+        "batches": [{"name": "pin-1", "candidates": [c["id"] for c in shown[:3]], "size": "S"}],
+    }
+    fp, msgs = candidates.validate_final(res, inp)
+    assert fp is not None and not msgs
+    assert {fp.where[c["id"]] for c in shown[:3]} == {"beads-orch"}
