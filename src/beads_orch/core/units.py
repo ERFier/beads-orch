@@ -9,10 +9,11 @@ repositories that read and write records live in `store` (candidates beads-orch-
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from types import MappingProxyType
+from typing import ClassVar, Self
 
 #: Version of the record layout; a store migrates older records when it reads them.
 RECORD_SCHEMA = 1
@@ -100,3 +101,111 @@ class UnitRecord:
             updated=updated,
             data=MappingProxyType({**self.data, **data}),
         )
+
+
+class StaleRecord(RuntimeError):
+    """A repository write did not advance its held record's version by one."""
+
+
+def _freeze(value: object) -> object:
+    """Copy stored containers so nested mappings cannot mutate a record."""
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: _freeze(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(v) for v in value)
+    return value
+
+
+@dataclass(frozen=True, kw_only=True)
+class _RunRecord:
+    """Run fields shared by tickets and their review tickets.
+
+    Optional fields default to None because tstate does not create them. Findings remain
+    stored text; history and created ids are immutable sequences in the typed view.
+    """
+
+    _KIND: ClassVar[UnitKind]
+    ref: UnitRef = field(kw_only=False)
+    version: int = 1
+    schema: int = RECORD_SCHEMA
+    attempts: int = 0
+    review_rounds: int = 0
+    sendbacks: int = 0
+    replans: int = 0
+    history: tuple[str, ...] = ()
+    findings: str | None = None
+    branch: str | None = None
+    sent_back: Mapping[str, object] | None = None
+    questions_at_replan: int | None = None
+    review_tool: str | None = None
+    session: Mapping[str, object] | None = None
+    last_gate: Mapping[str, object] | None = None
+    gate_ok: Mapping[str, object] | None = None
+    target_red: Mapping[str, object] | None = None
+    created: Sequence[str] | None = None
+    had_defect: bool | None = None
+    flaky_gates: int | None = None
+    decision: Mapping[str, object] | None = None
+    approval: Mapping[str, object] | None = None
+    approval_summary: Mapping[str, object] | None = None
+    human_approval: str | None = None
+    review_request: Mapping[str, object] | None = None
+    extra: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        if self.ref.kind is not self._KIND:
+            raise ValueError(f"{type(self).__name__} requires a {self._KIND.value} reference")
+        if self.version < 1:
+            raise ValueError(f"record version must be >= 1: {self.version}")
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if isinstance(value, (Mapping, list, tuple)):
+                object.__setattr__(self, f.name, _freeze(value))
+
+    def evolve(self, **changes: object) -> Self:
+        """Return the next version; identity and record metadata cannot be replaced."""
+        allowed = {f.name for f in fields(self)} - {"ref", "version", "schema"}
+        unknown = changes.keys() - allowed
+        if unknown:
+            raise TypeError(f"fields cannot be evolved: {', '.join(sorted(unknown))}")
+        # Field names are checked above; replace cannot statically type dynamic keyword values.
+        return replace(self, version=self.version + 1, **changes)  # type: ignore[arg-type]
+
+    def noted(self, *lines: str) -> Self:
+        """Append history lines in a new version."""
+        return self.evolve(history=(*self.history, *lines))
+
+    def to_unit(self) -> UnitRecord:
+        """Give later services the unit view without inventing a lifecycle state."""
+        data = dict(self.extra)
+        data.update(
+            (f.name, getattr(self, f.name))
+            for f in fields(self)
+            if f.name not in {"ref", "version", "schema", "extra"}
+        )
+        return UnitRecord(self.ref, "recorded", version=self.version, schema=self.schema, data=data)
+
+
+@dataclass(frozen=True)
+class TicketRecord(_RunRecord):
+    """Typed, versioned run state of a ticket."""
+
+    _KIND: ClassVar[UnitKind] = UnitKind.TICKET
+
+
+@dataclass(frozen=True)
+class ReviewRecord(_RunRecord):
+    """A review ticket's run state and the ticket it reviews."""
+
+    _KIND: ClassVar[UnitKind] = UnitKind.REVIEW
+    review_of: str
+
+
+@dataclass(frozen=True)
+class PendingReview:
+    """A review creation request retained for crash recovery."""
+
+    title: str
+    role: str
+    desc: str
+    started: str
