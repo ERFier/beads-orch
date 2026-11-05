@@ -308,19 +308,38 @@ def test_req99_f_gate_setup_failure_at_merge_holds_without_counting(workspace, t
 # ---------------------------------------------------------------- (g)
 
 
-@pytest.mark.parametrize("bad", ["x", -5, True], ids=["string", "negative", "bool"])
-def test_req99_g_malformed_stored_count_counts_as_the_limit(workspace, tmp_path, bad):
-    ws = workspace()
-    _set_keys(ws, 'test_command = "false"')
-    tid = _ticket(ws, tmp_path)
-    ws.orch("run", "--max", "1")
+def _store_bad_count(ws, tid, bad):
     f = ws.sys / ".orchestra" / "state.json"
     data = json.loads(f.read_text(encoding="utf-8"))
     data["tickets"][f"{REPO}:{tid}"]["sendbacks"] = bad
     f.write_text(json.dumps(data), encoding="utf-8")
+
+
+def test_req99_g_negative_stored_count_counts_as_the_limit(workspace, tmp_path):
+    ws = workspace()
+    _set_keys(ws, 'test_command = "false"')
+    tid = _ticket(ws, tmp_path)
+    ws.orch("run", "--max", "1")
+    _store_bad_count(ws, tid, -5)
     out = _approve_and_merge(ws, tid)
     assert "Traceback" not in out
     assert "send-back limit reached:" in out
     i = _issue(ws, tid)
     assert "needs-human" in i["labels"] and "ready-to-merge" not in i["labels"]
     assert i["status"] != "open"
+
+
+@pytest.mark.parametrize("bad, kind", [("x", "str"), (True, "bool")], ids=["string", "bool"])
+def test_req587_malformed_stored_count_reads_as_zero(workspace, tmp_path, bad, kind):
+    # REQ-587 / design Decision 7: a malformed stored field reads as its default and is logged
+    ws = workspace()
+    _set_keys(ws, 'test_command = "false"')
+    tid = _ticket(ws, tmp_path)
+    ws.orch("run", "--max", "1")
+    _store_bad_count(ws, tid, bad)
+    out = _approve_and_merge(ws, tid)
+    assert "Traceback" not in out
+    assert f"state: {REPO}:{tid} sendbacks malformed ({kind}); read as default" in out
+    assert "send-back limit reached:" not in out
+    assert "approval removed, sent back" in out
+    assert "needs-human" not in _issue(ws, tid)["labels"]
