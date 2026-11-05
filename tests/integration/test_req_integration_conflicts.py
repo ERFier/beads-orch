@@ -17,6 +17,7 @@ import pytest
 
 from beads_orch import beads, config, gitops, kinds
 from beads_orch.agents import Part
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_fake_agent import FAKE
 from tests.integration.test_req_change_integration_sync import (  # noqa: F401
     commit,
@@ -400,7 +401,7 @@ def run(tickets, monkeypatch):
 def test_req224_every_attempt_starts_with_the_base_merge_in_progress(run):
     run.go()
     assert run.started == g(run.repo, "rev-parse", "develop")  # MERGE_HEAD is the base tip
-    finding = gitops.tstate(run.state, "db", "e-1.1")["findings"]
+    finding = ticket_repo(run.state).ticket("db", "e-1.1").findings
     assert finding.startswith(
         "A merge of `develop` into your branch is in progress with conflicts in: a.py."
     )
@@ -466,8 +467,8 @@ def merge(run, monkeypatch):
     run.log_gitops = run.logs
     monkeypatch.setattr(gitops, "run_gate", gate)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
-    monkeypatch.setattr(gitops, "review_trailers", lambda st: [])
-    run.state["tickets"].setdefault("db:e-1.1", {})
+    monkeypatch.setattr(gitops, "review_trailers", lambda rec: [])
+    ticket_repo(run.state).ticket("db", "e-1.1")
     return run
 
 

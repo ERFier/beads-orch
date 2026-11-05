@@ -89,7 +89,6 @@ def test_movable_and_do_merge_still_refuse_release_branch(repo, monkeypatch):
     assert gitops.movable(DB, "main", s) is False
     assert gitops.movable(DB, "develop", s) is True
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {})
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     monkeypatch.setattr(gitops, "change_epic", lambda db, tid, s: None)
     with pytest.raises(ValueError, match="not a branch orch may move"):
         gitops.do_merge(DB, "x-1", s, target="main")

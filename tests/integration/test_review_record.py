@@ -27,6 +27,12 @@ def _entry(s, db, tid):
     return s["tickets"][f"{db}:{tid}"]
 
 
+def _rec(**fields):
+    """A ticket record with `fields` set, read back through the repository."""
+    s: dict = {"index": {}, "tickets": {"db:t": fields}, "reviews": {}, "wps": {}}
+    return tickets(s).ticket("db", "t")
+
+
 def _set_review_tool(s, db, tid, tool):
     repo = tickets(s)
     repo.put(repo.ticket(db, tid).evolve(review_tool=tool))
@@ -40,7 +46,7 @@ def tools(monkeypatch):
 
 @pytest.mark.req("REQ-166")
 def test_review_trailers_configured_tool(tools):
-    assert gitops.review_trailers({"review_tool": "rev"}) == ("Reviewed-by: R <r@example.com>",)
+    assert gitops.review_trailers(_rec(review_tool="rev")) == ("Reviewed-by: R <r@example.com>",)
 
 
 @pytest.mark.parametrize(
@@ -55,13 +61,13 @@ def test_review_trailers_configured_tool(tools):
 )
 @pytest.mark.req("REQ-166")
 def test_review_trailers_ignored(tools, st):
-    assert gitops.review_trailers(st) == ()
+    assert gitops.review_trailers(_rec(**st)) == ()
 
 
 @pytest.mark.req("REQ-166")
 def test_review_trailers_non_string_coauthor(monkeypatch):
     monkeypatch.setattr(gitops, "C", SimpleNamespace(tools={"rev": {"coauthor": 5}}))
-    assert gitops.review_trailers({"review_tool": "rev"}) == ()
+    assert gitops.review_trailers(_rec(review_tool="rev")) == ()
 
 
 @pytest.mark.req("REQ-166")
@@ -73,7 +79,7 @@ def test_send_back_removes_review_tool(monkeypatch):
     st = _entry(s, "db", "t-1")
     st["review_tool"] = "rev"
     assert gitops.send_back("db", {"id": "t-1", "labels": []}, s, "why", path="/nowhere")
-    assert "review_tool" not in st
+    assert s["tickets"]["db:t-1"].get("review_tool") is None  # stored as a cleared field
 
 
 @pytest.mark.req("REQ-166")
@@ -446,17 +452,17 @@ def test_req166_b_failed_merge_gate_leaves_no_review_tool_and_the_next_names_the
         ok, why, kind = gitops.do_merge(db, "t-1", s)
         if not ok:
             gitops.reopen_after_merge_failure(db, impl, s, why)
-        after["ok"], after["tool"] = ok, st.get("review_tool", "<none>")
+        after["ok"], after["tool"] = ok, env.s["tickets"]["db:t-1"].get("review_tool") or "<none>"
 
     old = g(env.repo, "rev-parse", "develop")
     _run_review(monkeypatch, "rev", {"status": "approved"}, st_impl=st, s=env.s, merge=merge)
     assert after == {"ok": False, "tool": "<none>"}
-    assert "review_tool" not in st
+    assert env.s["tickets"]["db:t-1"].get("review_tool") is None
     assert g(env.repo, "rev-parse", "develop") == old
     _run_review(
         monkeypatch, "rev2", {"status": "approved"}, rid="r-2", st_impl=st, s=env.s, merge=merge
     )
-    assert after["ok"] is True and st["review_tool"] == "rev2"
+    assert after["ok"] is True and env.s["tickets"]["db:t-1"]["review_tool"] == "rev2"
     assert _subject_and_body(env.repo).endswith("\n\nReviewed-by: R2 <r2@example.com>")
     assert "R <r@example.com>" not in _subject_and_body(env.repo)
 
@@ -674,7 +680,7 @@ def test_review_state_is_saved_before_readiness_and_the_finalizer_keeps_the_merg
         merge_state = load_state()  # the merge job starts at once
         impl = merge_state["tickets"]["db:t-1"]
         seen["tool"] = impl.get("review_tool")
-        seen["trailers"] = gitops.review_trailers(impl)
+        seen["trailers"] = gitops.review_trailers(tickets(merge_state).ticket("db", "t-1"))
         impl.setdefault("history", []).append("merge job")
         save_state(merge_state)
 

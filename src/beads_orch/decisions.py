@@ -11,14 +11,16 @@ import hashlib
 import re
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import date as _date
 from pathlib import Path
+from typing import Any
 
 from . import beads
 from .approval import clean
 from .beads import change_value_ok
+from .core.units import TicketRecord
 from .hooks import Feature, register_feature
 from .util import git, log
 
@@ -335,27 +337,27 @@ def _today() -> str:
     return _date.today().isoformat()
 
 
-def ensure_record(db: str, tid: str, st: dict, change: str | None) -> None:
-    """Create the record of `st["decision"]` once and keep its id and digest in it; raises."""
-    d = st.get("decision")
-    if not isinstance(d, dict):
-        return
-    d["change"] = change
+def ensure_record(db: str, tid: str, rec: TicketRecord, change: str | None) -> TicketRecord:
+    """Create the record of the ticket's `decision` once; return the next ticket record that
+    keeps its change, id and digest (the same record when there is no decision); raises."""
+    d: Mapping[str, Any] | None = rec.decision
+    if not isinstance(d, Mapping):
+        return rec
     if d.get("record"):
-        return
+        return rec.evolve(decision={**d, "change": change})
     source = f"ticket {tid}" + (f", ADR {d['adr']}" if d.get("adr") else "")
     rid, sha = create(
         db,
         d["text"],
         source=source,
         adr=d.get("adr"),
-        areas=d.get("areas") or [],
+        areas=list(d.get("areas") or []),
         change=change,
         key=f"decision:{db}:{tid}",
     )
     if not _id_ok(rid) or not _SHA_RE.fullmatch(sha):
         raise ValueError("decision record id or digest is invalid")
-    d["record"], d["sha"] = rid, sha
+    return rec.evolve(decision={**d, "change": change, "record": rid, "sha": sha})
 
 
 def supersede(
@@ -393,11 +395,11 @@ def supersede(
                     warn(old, "link not written: bd refused")
 
 
-def register_merged(s: dict, db: str, tid: str, st: dict, scope: str, target: str) -> None:
+def register_merged(s: dict, db: str, tid: str, rec: TicketRecord, scope: str, target: str) -> None:
     """Register the record of a merged ticket, supersede, then close it (ADR-0074 Decision 4)."""
-    d = st.get("decision")
-    rid = d.get("record") if isinstance(d, dict) else None
-    if not isinstance(d, dict) or not isinstance(rid, str) or not isinstance(d.get("sha"), str):
+    d: Mapping[str, Any] | None = rec.decision
+    rid = d.get("record") if isinstance(d, Mapping) else None
+    if not isinstance(d, Mapping) or not isinstance(rid, str) or not isinstance(d.get("sha"), str):
         return
     if rid not in registry(s, db):
         try:
@@ -408,7 +410,7 @@ def register_merged(s: dict, db: str, tid: str, st: dict, scope: str, target: st
                 sha=d["sha"],
                 date=_today(),
                 adr=d.get("adr"),
-                areas=d.get("areas") or [],
+                areas=list(d.get("areas") or []),
                 change=d.get("change"),
                 scope=scope,
                 source=f"ticket:{tid}",
@@ -416,7 +418,7 @@ def register_merged(s: dict, db: str, tid: str, st: dict, scope: str, target: st
         except ValueError as e:
             log(f"decisions {db}: {rid} not registered: {e}")
             return
-        supersede(s, db, rid, d.get("supersedes") or [])
+        supersede(s, db, rid, list(d.get("supersedes") or []))
     try:
         beads.bd_close(db, rid, f"Recorded at the merge of {tid} into {target}")
     except Exception as e:  # noqa: BLE001
