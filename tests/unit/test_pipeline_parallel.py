@@ -176,7 +176,7 @@ def early_env(env, monkeypatch):
         lambda db, tid: env.shown.append(tid) or env.issues.get(tid, {"status": "open"}),
     )
     monkeypatch.setattr(C, "candidates", {"autonomy": 3}, raising=False)
-    C.pipelines["sys"].update(steps=list(STEPS), max_changes=2, propose_early=False)
+    C.pipelines["sys"].update(steps=list(STEPS), max_changes=2)
     return env
 
 
@@ -191,9 +191,9 @@ def done_entry(*, in_flight=1, queue=(), paused=False):
 @pytest.mark.parametrize(
     ("case", "kw", "cfg", "autonomy", "started"),
     [
-        ("Propose early with one slot", {}, {}, 3, True),
-        ("Two changes in flight", {"in_flight": 2}, {}, 3, False),
-        ("Two in flight with propose_early", {"in_flight": 2}, {"propose_early": True}, 3, True),
+        ("Propose early with one slot", {}, {"max_changes": 1, "propose_early": True}, 3, False),
+        ("Two changes in flight", {}, {}, 3, True),
+        ("Both slots taken", {"in_flight": 2}, {}, 3, False),
         ("Below autonomy 3", {}, {}, 2, False),
         ("Defaults", {}, {"max_changes": 1}, 3, False),
         ("Nothing in flight", {"in_flight": 0}, {}, 3, False),
@@ -213,10 +213,10 @@ def test_req368_early_start(early_env, monkeypatch, case, kw, cfg, autonomy, sta
     pipeline._early_start(s, "sys", e, NOW)
     if not started:
         assert e["state"] == "done" and e["early"] is False
-        assert not any("started early" in line for line in early_env.logs)
+        assert not any("for a free change slot" in line for line in early_env.logs)
         return
     n = len(e["in_flight"])
-    text = f"run {e['run']} started early: {n} of {C.pipelines['sys']['max_changes']} changes in flight"
+    text = f"run {e['run']} started for a free change slot: {n} of {C.pipelines['sys']['max_changes']} changes in flight"
     assert (e["state"], e["early"], e["index"], e["change"]) == ("running", True, 1, None)
     assert f"pipeline sys: {text}" in early_env.logs
     assert ("pipeline-started", f"pipeline sys: {text}") in early_env.notes
@@ -224,17 +224,33 @@ def test_req368_early_start(early_env, monkeypatch, case, kw, cfg, autonomy, sta
 
 @pytest.mark.req("REQ-572")
 @pytest.mark.parametrize(
-    ("max_changes", "propose_early", "started"),
-    [(2, False, True), (1, False, False), (1, True, True)],
+    ("max_changes", "started"),
+    [(2, True), (1, False)],
 )
-def test_req572_early_run_counts_a_bug_batch_as_the_only_unit(
-    early_env, max_changes, propose_early, started
-):
-    C.pipelines["sys"].update(max_changes=max_changes, propose_early=propose_early)
+def test_req572_early_run_counts_a_bug_batch_as_the_only_unit(early_env, max_changes, started):
+    C.pipelines["sys"].update(max_changes=max_changes)
     e = done_entry(in_flight=0)
+    e["skipped_propose"] = True
     s = {"specs": {BUG_KEY: {"format": "bugs", "epic": "e-1", "tickets": {"b-1": {}}}}}
     pipeline._early_start(s, "sys", e, NOW)
     assert (e["state"], e["early"]) == (("running", True) if started else ("done", False))
+
+
+@pytest.mark.req("REQ-368")
+def test_req368_slot_freed_without_a_change_merge(early_env):
+    C.pipelines["sys"].update(max_changes=1)
+    s = {"specs": {}}
+    idle = done_entry(in_flight=0)
+    pipeline._early_start(s, "sys", idle, NOW)
+    assert (idle["state"], idle["early"]) == ("done", False)
+    e = done_entry(in_flight=0)
+    e["skipped_propose"] = True
+    pipeline._early_start(s, "sys", e, NOW)
+    assert (e["state"], e["early"], e["index"]) == ("running", True, 1)
+    assert (
+        f"pipeline sys: run {e['run']} started for a free change slot: 0 of 1 changes in flight"
+        in early_env.logs
+    )
 
 
 def test_early_start_reads_no_ticket_when_a_cheap_condition_fails(early_env, monkeypatch):
@@ -280,7 +296,9 @@ def test_req368_change_merge_first(early_env):
     e = running_early()
     e["queue"] = ["sys:openspec/changes/y"]
     pipeline._start_condition({"specs": {}}, "sys", e, NOW)
-    assert f"pipeline sys: early run {RUN} ended: change y finished first" in early_env.logs
+    assert (
+        f"pipeline sys: run {RUN} for a free slot ended: change y finished first" in early_env.logs
+    )
     assert (e["state"], e["early"], e["index"], e["change"]) == (
         "running",
         False,
@@ -406,7 +424,9 @@ def test_req368_two_queued_changes_end_the_early_run_once(tick_env):
         assert not (cur["early"] and cur["change"])
         seen.append((cur["change"], cur["run"]))
     ended = [line for line in tick_env.logs if "ended: change" in line]
-    assert len(ended) == 1 and f"early run {RUN} ended: change p finished first" in ended[0]
+    assert (
+        len(ended) == 1 and f"run {RUN} for a free slot ended: change p finished first" in ended[0]
+    )
     started = [line for line in tick_env.logs if "started for change" in line]
     assert [line.rsplit(" ", 1)[-1] for line in started] == ["p", "q"]
     runs = {run for change, run in seen if change}
@@ -801,7 +821,7 @@ def test_req555_parked_proposal_resumed(env, monkeypatch):
 @pytest.mark.req("REQ-555")
 def test_req555_early_run_for_a_parked_proposal(early_env, monkeypatch):
     early_env.batch = (None, ["no batch left in the ranking"])
-    C.pipelines["sys"].update(max_changes=2, propose_early=False)
+    C.pipelines["sys"].update(max_changes=2)
     e = done_entry()
     e["parked"] = [_parked()]
     s = {"specs": LIVE, "candidates": _ranking(), "expedited": []}

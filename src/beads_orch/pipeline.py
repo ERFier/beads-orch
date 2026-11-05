@@ -134,7 +134,7 @@ class Outcome:
 
 
 class _Parked(Outcome):
-    """Returned by `plan` after it parked its run and began an early run at `propose`."""
+    """Returned by `plan` after it parked its run and began a run for a free slot at `propose`."""
 
 
 class _Restart(Outcome):
@@ -937,7 +937,7 @@ def _begin(
         return
     if early:
         text = (
-            f"run {e['run']} started early: {len(e['in_flight'])} of "
+            f"run {e['run']} started for a free change slot: {len(e['in_flight'])} of "
             f"{C.pipelines[db].get('max_changes', 1)} changes in flight"
         )
         log(f"pipeline {db}: {text}")
@@ -1445,7 +1445,7 @@ def _start_condition(s, db: str, e: dict, now: datetime) -> None:
             name = check_change_name(change_name_of(e["queue"][0]))
         except ValueError:
             name = "?"
-        log(f"pipeline {db}: early run {e['run']} ended: change {name} finished first")
+        log(f"pipeline {db}: run {e['run']} for a free slot ended: change {name} finished first")
         e["state"] = "done"
     if e["state"] == "done" and e["queue"]:
         _begin(e, db, e["queue"].pop(0), 0, now)
@@ -1470,7 +1470,7 @@ def _prune_in_flight(s, db: str, e: dict, *, read_tickets: bool) -> None:
 
 
 def _early_start(s, db: str, e: dict, now: datetime) -> None:
-    """Start an early run at propose while changes are in flight (ADR-0075 Decision 4)."""
+    """Start a run at propose for a free change slot (ADR-0118 Decision 3)."""
     cfg = C.pipelines[db]
     steps = cfg["steps"]
     if (
@@ -1485,7 +1485,7 @@ def _early_start(s, db: str, e: dict, now: datetime) -> None:
 
     def slot() -> bool:
         n, limit = slots.count(_view(s, db, e), db), cfg.get("max_changes", 1)
-        return 1 <= n < limit or (n == limit and cfg.get("propose_early", False))
+        return n < limit and (n >= 1 or e["skipped_propose"])
 
     if not slot():
         return
@@ -3366,7 +3366,7 @@ def expedited_batch(s: dict, db: str, e: dict) -> str | None:
 
 
 def _park_for_expedited(ctx: StepContext, waiting: Outcome, batch: str) -> Outcome | None:
-    """Park a waiting plan for an expedited batch and begin an early run at `propose`."""
+    """Park a waiting plan for an expedited batch and begin a run for a free slot at `propose`."""
     e, db, p = ctx.entry, ctx.db, ctx.entry["proposal"]
     steps = C.pipelines[db]["steps"]
     if "propose" not in steps or _expedited_ids(ctx.s, db, p["candidates"]):
