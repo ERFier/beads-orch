@@ -320,3 +320,21 @@ def test_dispatchable_skips_a_member_of_a_waiting_record(pipes, monkeypatch):
     )
     s["specs"]["app:bug-batch/late"].pop("slot", None)
     assert [c.issue["id"] for c in run(None)] == ["app-10"]
+
+
+def test_req571_single_ticket_takes_no_slot(monkeypatch):
+    from beads_orch import loop
+
+    monkeypatch.setattr(C, "pipelines", {"app": {"max_changes": 1}}, raising=False)
+    monkeypatch.setattr(slots, "open_issues", lambda db: [])
+    monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)
+    monkeypatch.setattr(C, "repos", {"app": {}}, raising=False)
+    monkeypatch.setattr(loop, "log", lambda *_: None)
+    monkeypatch.setattr(loop, "_full", lambda db, r: r)
+    monkeypatch.setattr(loop, "held_change", lambda *_: None)
+    monkeypatch.setattr(loop, "target_red_held", lambda *_: None)
+    s = {"pipeline": _state()["pipeline"]}
+    rows = [{"id": "app-9", "status": "open", "priority": 1, "labels": ["role:impl"]}]
+    got = loop.dispatchable("app", rows, frozenset(), None, s, lambda: rows, quiet=True)
+    assert [c.issue["id"] for c in got] == ["app-9"]
+    assert slots.count(s, "app") == 1
