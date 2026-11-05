@@ -2357,9 +2357,12 @@ def _drop_inherited_labels(
     else:
         log(f"{tid}: inherited hold labels not checked, pre-run ticket list unavailable")
     prefixes = tuple(p + "." for p in (tid, epic) if p)
-    known: set[str] = set()
-    if s is not None:
-        known = {f"{r.ref.db}:{r.ref.key}" for r in ticket_repo(s).tickets()}
+    repo = ticket_repo(s) if s is not None else None
+
+    def is_known(x: str) -> bool:
+        # a ticket entry, or a review that is linked even without an entry of its own
+        return repo is not None and (repo.get(db, x) is not None or repo.review(db, x) is not None)
+
     for x in dict.fromkeys(todo):
         if x == tid or not x.startswith(prefixes):
             continue
@@ -2375,7 +2378,7 @@ def _drop_inherited_labels(
                 before is not None
                 and x not in before
                 and parent in (tid, epic)
-                and key(db, x) not in known
+                and not is_known(x)
                 and i.get("status") == "open"
                 and not i.get("assignee")
             ):
@@ -2714,7 +2717,11 @@ def summarize(db: str, tid: str, s: dict) -> None:
 
     def store() -> None:
         # read afresh: the run may have written the unit's record meanwhile
-        repo.put(repo.ticket(db, tid).evolve(approval_summary=sm))
+        rec = repo.ticket(db, tid)
+        cur = rec.approval_summary
+        # a new tip may have replaced the summary meanwhile: that newer value stays
+        if cur is not None and cur.get("tip") == held.get("tip"):
+            repo.put(rec.evolve(approval_summary=sm))
 
     now = _util.utc_z
     try:
