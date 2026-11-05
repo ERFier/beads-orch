@@ -23,4 +23,4 @@ At the start of a loop pass, only when the interval has passed. Take `bd backup`
 
 ## Details
 
-[ADR-0115](../../adr/0115-bd-maintenance.md), the bd-maintenance spec in `openspec/changes/bd-maintenance` and the keys in the [configuration reference](../../reference/configuration.md).
+[ADR-0115](../../adr/0115-bd-maintenance.md), the [bd-maintenance spec](../../../openspec/changes/bd-maintenance/specs/bd-maintenance/spec.md) and the keys in the [configuration reference](../../reference/configuration.md).
