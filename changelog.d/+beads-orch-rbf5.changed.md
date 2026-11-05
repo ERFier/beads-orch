@@ -1,1 +1,0 @@
-`max_changes` now counts every unit with its own merge, bug batches and mini changes included. A free change slot goes to the most urgent waiting unit by priority; mini changes and expedited units go over the limit instead of waiting.

@@ -1,1 +1,0 @@
-`[repos.<db>.bd_gc] every_h` lets orch run `bd gc --skip-decay` on a schedule; `orch doctor` reports the Beads store size (`bd-store`); the journal records each collection (`bd-gc`) and orch's own `bd` calls per hour (`bd-calls`).
