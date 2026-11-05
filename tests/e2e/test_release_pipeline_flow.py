@@ -8,6 +8,8 @@ import subprocess
 import pytest
 
 from beads_orch import journal
+from tests.e2e.test_flow_change_integration import KEY as CHANGE_KEY
+from tests.e2e.test_flow_change_integration import _configure, _drive_to_epic, _plan
 from tests.e2e.test_pipeline_propose import ROLES, _candidate, _edit, _rank, _state
 
 REPO = "csaf-toolkit"
@@ -231,6 +233,34 @@ def test_req515_flagged_merge_releases_while_change_pipeline_proposes(workspace)
         if i["title"].startswith(("Pipeline of ", "Release pipeline of "))
         and " held at " in i["title"]
     ]
+
+
+@pytest.mark.req("REQ-515")
+def test_req515_flagged_change_epic_through_its_integration_branch_starts_a_release(workspace):
+    ws = workspace()
+    _configure(ws)  # integration_branches = true
+    toml = ws.sys / "orch.toml"
+    toml.write_text(
+        toml.read_text(encoding="utf-8")
+        + f'\n[repos.{REPO}.release]\nsteps = ["release", "follow-up"]\nrelease_branch = "main"\n',
+        encoding="utf-8",
+    )
+    subprocess.run(
+        ["git", "commit", "-qam", "Add a release pipeline"],
+        cwd=ws.sys, check=True, capture_output=True, encoding="utf-8",
+    )  # fmt: skip
+    _plan(ws)
+    epic = _drive_to_epic(ws)
+    eid = epic["id"]
+    ws.orch("release", "after", eid)
+    assert ws.issues(REPO)[eid]["metadata"]["release_after_merge"] is True
+    assert _state(ws).get("release_triggers", {}) == {}
+
+    ws.approve_and_run(eid)  # the change merge into develop; the loop then runs the release tick
+    assert ws.issues(REPO)[eid]["status"] == "closed"
+    assert _state(ws)["specs"][CHANGE_KEY]["change_merge"] == "merged"
+    run = _state(ws)["release_pipeline"][REPO]
+    assert run["by"] == [eid]
 
 
 def _tagged(ws):

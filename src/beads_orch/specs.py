@@ -497,7 +497,8 @@ def _closed(repo, tid):
 def _finish(s, repo, k, rec, why):
     epic = rec.get("epic")
     if epic and not _closed(repo, epic):
-        if flagged(issue(repo, epic)):
+        # a change merged through its integration branch wrote the trigger in _after_merge
+        if flagged(issue(repo, epic)) and not rec.get("change_merge"):
             write_release_trigger(s, repo, str(epic), None)
         bd_close(repo, epic, why)
     rec["done"] = True
