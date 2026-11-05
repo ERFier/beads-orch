@@ -524,6 +524,7 @@ def _run_once(
                 phases,
                 gitops._hang_dict(hung),
                 idle_max_s,
+                flaky_tests=tuple(request.rerun_tests) if rerun else (),
             )
         )
     except Exception as e:  # noqa: BLE001 - a report must not change the gate result

@@ -1426,6 +1426,7 @@ class GateRun(NamedTuple):
     phases: list[dict] | None = None  # the phases the gate reported (ADR-0108), if any
     hang: dict | None = None  # {"idle_s", "after_s"} of a hung gate (REQ-540); outcome "timeout"
     idle_max_s: int | None = None  # longest stretch below the CPU threshold (local gates)
+    flaky_tests: tuple[str, ...] = ()  # the first run's test ids; set only on a rerun (REQ-561)
 
 
 _gate_hung_seen = threading.local()  # (idle_s, after_s) | None of the last backend run
@@ -1549,7 +1550,7 @@ def _execute_gate(
             flaky = (done.flaky[1], list(done.flaky[2]))
         return ok, why, kind, flaky
 
-    def once(command, rerun, more, check="", shown=None):
+    def once(command, rerun, more, check="", shown=None, first_ids=()):
         t0, m0 = journal.now(), time.monotonic()
         env = None
         if files is not None:
@@ -1602,6 +1603,7 @@ def _execute_gate(
                         phases=phases,
                         hang=_hang_dict(hung) if outcome == "timeout" else None,
                         idle_max_s=idle_max_s,
+                        flaky_tests=tuple(first_ids) if rerun else (),
                     )
                 )
             except Exception as e:  # noqa: BLE001 - a report must not change the gate result
@@ -1633,7 +1635,7 @@ def _execute_gate(
             return False, f"gate setup failed (exit {rc})\n{out[-2500:]}", gate_kind, None
         return False, _failed(cmd, out, out[-2500:], broken), gate_kind, None
     first = _failed(cmd, out, out[-1200:])
-    rc2, out2, setup_failed2, kind2, _ = once(rerun_cmd, True, False)
+    rc2, out2, setup_failed2, kind2, _ = once(rerun_cmd, True, False, first_ids=gate_test_ids(out))
     if rc2 is None:
         return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", None
     if rc2 == 0:
@@ -1925,6 +1927,7 @@ def _journal_run(
         phases=run.phases,
         hang=run.hang,
         idle_max_s=run.idle_max_s,
+        flaky_tests=run.flaky_tests,
     )
 
 
