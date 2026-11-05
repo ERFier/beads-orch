@@ -1,1 +1,0 @@
-`[tools.<name>] context_tokens`, `[general] prompt_share_pct` and `[repos.<db>.prompt_caps]` set a start-prompt budget per run; `orch prompts show` shows part sizes, cuts and the budget; agent journal lines record the start prompt size.
