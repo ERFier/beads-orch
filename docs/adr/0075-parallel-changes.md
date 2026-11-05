@@ -1,6 +1,6 @@
 # ADR-0075: Parallel changes through a plan slot limit and early runs
 
-Status: Accepted · Date: 2026-10-30 · Ticket `beads-orch-qe0f` · Spec `openspec/changes/parallel-changes` · Amends ADR-0026 ("one run at a time per repo" stays; the `plan` step gets a slot limit; early runs) · Builds on ADR-0019 (integration branches, `merge_into`), ADR-0038 (`integration_conflict_role`) · Amended by [ADR-0111](0111-expedite-ranking.md) (Decision 4: a waiting plan of a non-expedited batch parks for an expedited batch; parked proposals go before the rest of the ranking)
+Status: Accepted · Date: 2026-10-30 · Ticket `beads-orch-qe0f` · Spec `openspec/changes/parallel-changes` · Amends ADR-0026 ("one run at a time per repo" stays; the `plan` step gets a slot limit; early runs) · Builds on ADR-0019 (integration branches, `merge_into`), ADR-0038 (`integration_conflict_role`) · Amended by [ADR-0111](0111-expedite-ranking.md) (Decision 4: a waiting plan of a non-expedited batch parks for an expedited batch; parked proposals go before the rest of the ranking) · Amended by [ADR-0118](0118-propose-free-slot.md) (Decisions 1, 4 and 6: `propose` only into a free slot, runs for a free slot replace early runs, `propose_early` removed and ignored)
 
 ## Context
 
@@ -38,6 +38,8 @@ Functional rules live in OpenSpec specs (ADR-0044 Decision 5). The ADDED require
 ## Decision
 
 ### Decision 1: One run slot per repo; parallelism comes from the plan limit and early runs
+
+> **Amended by [ADR-0118](0118-propose-free-slot.md) (2026-11-05).** `propose_early` is removed and ignored, and a run reaches `propose` only when fewer than `max_changes` changes are in flight (or its batch is expedited); otherwise it skips `propose` through `plan`. The worked example below, where B's run proposes D while C still holds the slot, no longer happens.
 
 ADR-0026's "one run at a time per repo" stays. The entry keeps one run. Two mechanisms put more changes in flight:
 
@@ -99,6 +101,8 @@ Rejected:
 
 ### Decision 4: Early runs (REQ-368)
 
+> **Amended by [ADR-0118](0118-propose-free-slot.md) (2026-11-05).** Early runs become runs for a free change slot (REQ-368 renamed "orch starts a run for a free change slot"): orch starts one when `n < max_changes` and either `n ≥ 1` or the last run skipped `propose`; the start at `n = max_changes` with `propose_early` goes away. The state field and `--json` key `early` stay; the texts say "for a free slot".
+
 > **Amended by [ADR-0111](0111-expedite-ranking.md) (2026-11-04).** When the `plan` step of a run started by a change merge or early would wait for a change slot, its batch holds no expedited candidate, and `propose` would take a batch with an expedited candidate, the run parks: its merged proposal goes to `pipeline.<db>.parked`, the run ends and an early run starts at `propose` in the same tick. `propose` then takes an expedited batch or parked proposal first, then the oldest parked proposal, then the rest of the ranking; an early run also starts for a parked proposal.
 
 At each tick, after `_start_condition` and `_check_hold`, orch starts an early run with `_begin(e, db, None, pidx, now)` and `e["early"] = True` when all of these hold:
@@ -141,6 +145,8 @@ Rejected:
 - **Treating a non-empty `blocked_by` as blocked.** A blocker that is already closed would then block forever.
 
 ### Decision 6: The keys and their check (REQ-369)
+
+> **Amended by [ADR-0118](0118-propose-free-slot.md) (2026-11-05).** `propose_early` is removed: for at least one release it is accepted with any value, ignored and warned about (REQ-578), and later refused. The REQ-369 rule and its messages name only `max_changes` (`max_changes needs a plan step`, `max_changes needs integration_branches = true in [repos.<db>]`).
 
 `[repos.<db>.pipeline]` gets two optional keys:
 
