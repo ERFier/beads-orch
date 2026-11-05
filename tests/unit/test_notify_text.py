@@ -271,7 +271,7 @@ def test_req352_ranking_sent_once(sent, monkeypatch):
     monkeypatch.setattr(
         kinds.candidates,
         "build_final_input",
-        lambda *a, **k: SimpleNamespace(spent=[], doc={"candidates": [{}]}, details=[]),
+        lambda *a, **k: SimpleNamespace(spent=[], doc={"candidates": [{}]}, details=[], rest=[]),
     )
     monkeypatch.setattr(
         kinds.candidates, "build_bug_input", lambda *a, **k: SimpleNamespace(doc={})
@@ -281,7 +281,7 @@ def test_req352_ranking_sent_once(sent, monkeypatch):
     monkeypatch.setattr(kinds.candidates, "write_details", lambda *a: [])
     monkeypatch.setattr(kinds.candidates, "clear_details", lambda *a: None)
     monkeypatch.setattr(kinds.candidates, "validate_final", lambda res, inp: ("part", []))
-    monkeypatch.setattr(kinds.candidates, "combine", lambda bug, final: (ranking, []))
+    monkeypatch.setattr(kinds.candidates, "combine", lambda bug, final, short=None: (ranking, []))
     monkeypatch.setattr(kinds.candidates, "bug_origins", lambda inp: {})
     monkeypatch.setattr(kinds.candidates, "store", lambda *a: [])
     monkeypatch.setattr(C, "candidates", {"autonomy": 1}, raising=False)
