@@ -325,6 +325,8 @@ def load_state() -> _State:
     for k in ("tickets", "reviews", "wps", "index"):
         s.setdefault(k, {})
     s.setdefault("notified", [])
+    if not isinstance(s.get("bd_gc"), dict):
+        s["bd_gc"] = {}
     from .decisions import load_map  # lazy: decisions imports approval, which imports state
 
     s["decisions"] = load_map(s.get("decisions"))
