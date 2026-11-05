@@ -14,7 +14,7 @@ At start for plugins: orch imports them once. At each agent run for prompts: a f
 - Your prompt text in the agent's task instead of the bundled one.
 - `orch prompts` lists the bundled prompts or copies them out for editing.
 - A plugin that fails is logged; it never stops the loop.
-- The hooks `merged` and `closed_unchanged` go through a stored outbox: each runs at most once per event, also across a restart. A hook that was pending when orch stopped runs at the next start. The outbox is the `outbox` section of `.orchestra/state.json`: a map from an event key to the event, its subscribers and the ones already delivered. Entries are removed after 7 days.
+- The hooks `merged` and `closed_unchanged` go through a stored outbox: each runs at most once per event, also across a restart. A hook that was pending when orch stopped runs at the next start. The outbox is the `outbox` section of `.orchestra/state.json`: a map from an event key to the event, its subscribers and the ones already delivered. Fully delivered entries are removed after 7 days; pending entries stay until they are delivered.
 - Log lines start with `events:`, for example `events: delivering 2 pending events`, `events: plugin-hooks failed on <key>: <error>` and `events: outbox not written (<error>); delivering <key> in memory`.
 
 ## What you can decide
