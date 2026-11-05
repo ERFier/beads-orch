@@ -281,7 +281,11 @@ def test_req554_expedited_batch_is_planned_before_the_parked_one(workspace, monk
     _request(ws, 1, "start")
     _plan_batch(ws, "y")
     # y's first ticket reaches review: the WIP limit of 1 now holds new work
-    go(lambda: logged("new work waits: 1 in review"))
+    go(
+        lambda: (
+            logged("new work waits: 1 in review") or logged("new work waits: 0 in review, 1 queued")
+        )
+    )
 
     # The early run of p proposes; its plan waits for the only slot.
     go(lambda: _proposal(ws, "p")[0] is not None)
@@ -304,7 +308,11 @@ def test_req554_expedited_batch_is_planned_before_the_parked_one(workspace, monk
     monkeypatch.setenv("FAKE_RANK_RESULT", str(result))
     assert f"Expedited {n}" in ws.orch("expedite", n)
     go(lambda: logged(f"expedited {n}, not in the ranking") > 0)
-    assert logged("new work waits: 1 in review") > 0
+    assert (
+        logged("new work waits: 1 in review, 0 queued")
+        + logged("new work waits: 0 in review, 1 queued")
+        > 0
+    )
 
     # The ranking is stored, the early run parks for the batch x, and x is proposed.
     go(lambda: _entry(ws)["parked"])

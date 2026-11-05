@@ -584,23 +584,32 @@ def dispatch_order(
         if limit == 0:
             return 1 << 30
         if not counted:
-            waiting, running_new = flow.wip_count(
-                {d: _open(d) for d in all_dbs()}, runs(load_state()), has_label
+            wip = flow.wip_count({d: _open(d) for d in all_dbs()}, runs(load_state()), has_label)
+            counted_keys = set(wip.review) | set(wip.queued) | set(wip.running_new)
+            extra = started - counted_keys - set(wip.merging)
+            room = max(
+                0, limit - len(wip.review) - len(wip.queued) - len(wip.running_new) - len(extra)
             )
-            extra = started - set(waiting) - set(running_new)
-            room = max(0, limit - len(waiting) - len(running_new) - len(extra))
             counted.append(room)
             if quiet:
                 pass
             elif room > 0:
                 _WIP = None
             else:
-                memo = (tuple(waiting), tuple(running_new), started)
+                memo = (
+                    tuple(wip.review),
+                    tuple(wip.queued),
+                    tuple(wip.merging),
+                    tuple(wip.running_new),
+                    started,
+                )
                 if memo != _WIP:
                     _WIP = memo
+                    aside = f" (+{len(wip.merging)} merging, not counted)" if wip.merging else ""
                     log(
-                        f"new work waits: {len(waiting)} in review or merge, "
-                        f"{len(running_new) + len(extra)} new running, wip_limit {limit}"
+                        f"new work waits: {len(wip.review)} in review, "
+                        f"{len(wip.queued)} queued for merge{aside}, "
+                        f"{len(wip.running_new) + len(extra)} new running, wip_limit {limit}"
                     )
         return counted[0]
 

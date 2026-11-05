@@ -1061,7 +1061,8 @@ def _pipeline_lines(
         )
     marks = s.get("expedited")
     marks = [m for m in marks if flow.valid_mark(m)] if isinstance(marks, list) else []
-    waiting, running_new = flow.wip_count(open_by_db, runs(s), has_label)
+    wip = flow.wip_count(open_by_db, runs(s), has_label)
+    waiting, running_new = [*wip.review, *wip.queued], wip.running_new
     lines: list[str] = []
     if cands or waiting:
         parts = []
@@ -1621,7 +1622,8 @@ def cmd_queue(a):
             for d in all_dbs():
                 if d not in open_by_db:
                     open_by_db[d] = open_issues(d)
-            held, running_new = flow.wip_count(open_by_db, runs(s), has_label)
+            wip = flow.wip_count(open_by_db, runs(s), has_label)
+            held, running_new = [*wip.review, *wip.queued], wip.running_new
             waiting = _queue_waiting(
                 db,
                 open_by_db[db],
