@@ -19,8 +19,9 @@ After every `done` result of a work ticket (the attempt gate) and when a unit is
 
 - `test_command` and `gate_setup` set the command and its setup; `gate_rules` choose a command by changed paths; `reuse_gate_results` switches reuse off.
 - `general.gate_shell` sets the shell that runs the command; `gate_backends` replaces the shell for a stage.
+- `general.gate_hang_idle_s` and `general.gate_hang_factor` tune the hang check: a local gate whose process group uses almost no CPU for `gate_hang_idle_s` seconds, after `gate_hang_factor` times its usual duration (or at once when there is no estimate), is stopped like a timeout; `0` turns it off.
 - Keys: [Configuration](../../reference/configuration.md). Command `gate`: [CLI](../../reference/cli.md).
 
 ## Details
 
-[ADR-0011](../../adr/0011-gate-setup-and-gate-shell.md), [ADR-0013](../../adr/0013-gate-stages-reuse-and-rerun.md), [ADR-0079](../../adr/0079-gate-backends.md) and the specs [acceptance-gate](../../../openspec/specs/acceptance-gate/spec.md) and [gate-backends](../../../openspec/specs/gate-backends/spec.md). Reruns: [Flaky tests](flaky-tests.md).
+[ADR-0011](../../adr/0011-gate-setup-and-gate-shell.md), [ADR-0013](../../adr/0013-gate-stages-reuse-and-rerun.md), [ADR-0079](../../adr/0079-gate-backends.md), [ADR-0108](../../adr/0108-gate-runtime.md) and the specs [acceptance-gate](../../../openspec/specs/acceptance-gate/spec.md) and [gate-backends](../../../openspec/specs/gate-backends/spec.md). Reruns: [Flaky tests](flaky-tests.md).

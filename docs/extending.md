@@ -17,7 +17,7 @@ commonly tuned are shown below.
 | `max_replans` | `1` | Completed replans allowed per ticket before the next replan escalation goes to `needs-human` instead of spawning another replan |
 | `max_sendbacks` | `3` | Send-backs allowed per ticket (merge conflict, failed merge gate, base conflict after a run or before a review); the next send-back goes to `needs-human` instead |
 | `question_wait_minutes` | `60` | Minutes after which an open question for an answer agent (`opus`, `system`) is logged once as waiting; `0` switches it off |
-| `wip_limit` | `2` | New work (stage 4 of the dispatch order) starts only while the tickets that carry `awaiting-review` or `ready-to-merge` plus the running new work are below this number; `0` switches the limit off |
+| `wip_limit` | `2` | New work (stage 4 of the dispatch order) starts only while the tickets that carry `awaiting-review` or `ready-to-merge` plus the running new work are below this number; `0` switches the limit off. Ranking tickets (role kind `rank`) are never held or counted |
 | `journal` | `true` | Append each agent run and gate to `<data_dir>/runs.jsonl`; `false` switches writing off, console lines stay |
 | `gate_shell` | `["bash", "-lc"]` | Argument list that runs the acceptance gate; the gate script is appended as the last argument |
 
@@ -39,7 +39,7 @@ This key is backwards compatible: workspaces without it behave as if `max_sendba
 `wip_limit` is optional (ADR-0021). The value must be an integer ≥ 0; anything else (`-1`, `1.5`,
 `"2"`, `true`) stops every `orch` command with exit 2 naming the key (on reload the previous
 configuration is kept). This key is backwards compatible: workspaces without it behave as if
-`wip_limit = 2`. The limit never holds reviews, answers, rework, in-flight or expedited tickets; expedited new work still counts. Since ADR-0110 running new work counts too: raise `wip_limit` by one to keep the old headroom.
+`wip_limit = 2`. The limit never holds reviews, answers, rework, in-flight, expedited or ranking tickets; expedited new work still counts. Since ADR-0110 running new work counts too: raise `wip_limit` by one to keep the old headroom.
 
 `journal` is optional (ADR-0022). The value must be a boolean; anything else (`"yes"`, `1`) stops
 every `orch` command with exit 2 naming the key (on reload the previous configuration is kept).
@@ -346,6 +346,27 @@ A problem is logged once, as `<tid>: gate report: <problem>`, built from fixed w
 
 orch removes both after the gate, after a pass, a failure, a timeout or an exception; a failed removal is logged (`gate changed-paths file not removed: …`, `gate report directory not removed: …`). If orch cannot create them, the gate fails as `env` (`gate data files not created: <error>`) without running the command. `ORCH_GATE_STATUS` keeps its meaning (see [Gate setup](#gate-setup-reposdb-gate_setup)).
 
+### Gate phase markers (`ORCH_GATE_PHASES`)
+
+Every local gate run gets `ORCH_GATE_PHASES`, the path of an empty file outside the worktree. A gate appends `begin <name>` lines (and optionally `end <name> <rc>`); orch stamps each line with its own clock, so `orch metrics` can show where gate time goes. An open phase ends at the next `begin` or at the end of the gate. Names match `[A-Za-z0-9_.:/-]{1,80}`, `rc` is 0 to 255; orch reads at most 64 KiB and 50 phases, ignores other lines and non-regular files, and a phase never changes the gate's result. With `gate_setup` or `attempt_check_command` set, orch writes the phases `setup` and `check` itself.
+
+Guard every write so the command also works where the variable is unset (CI, a developer machine). A POSIX shell helper:
+
+```bash
+p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }
+```
+
+```bash
+# Python
+p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }; p ruff && ruff check . && p mypy && mypy && p pytest && pytest
+# Go
+p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }; p vet && go vet ./... && p test && go test ./...
+# TypeScript
+p() { [ -z "$ORCH_GATE_PHASES" ] || printf 'begin %s\n' "$1" >> "$ORCH_GATE_PHASES"; }; p tsc && npx tsc --noEmit && p vitest && npx vitest run
+```
+
+**Hang check.** A local gate whose process group uses less than 1 % of one CPU for `[general] gate_hang_idle_s` seconds (default 600; 0 turns the check off; otherwise 60 to 86 400), after it ran `gate_hang_factor` times (default 2; 1 to 100) its usual duration, or at any time when there is no estimate yet, is stopped like a timeout. Its journal line keeps outcome `timeout` and adds `hang`; `idle_max_s` records the longest quiet stretch. Both keys are class `exec`, so a machine layer can set them for a slow host. The check needs `/proc` and applies to local backends only. A gate that legitimately waits quietly for longer than `gate_hang_idle_s` needs a larger value or `0`.
+
 ### Gates in other languages
 
 orch itself is language-neutral: `test_command` and a ticket's `TEST:` line are any command that runs in the gate shell. `orch init` suggests one for pytest, Go, Vitest, Cargo and Maven. This section shows how to give such a gate the JUnit report of [Gate variables and files](#gate-variables-and-files) and how to run only the affected tests. Each option below was checked against the runner's documentation for the version named next to it; check the option again when you upgrade the runner.
@@ -616,7 +637,7 @@ schemas_dir      = "docs/schemas"
 [repos.my-app.approval]
 threshold      = 40                       # a merge needs a human at or above this score
 labels         = ["security-sensitive"]
-paths          = ["AGENTS.md", "CLAUDE.md", ".github/*"]
+paths          = ["AGENTS.md", "CLAUDE.md", ".claude/skills/**", ".agents/skills/**", ".github/*"]
 max_diff_lines = 400
 ```
 
@@ -638,6 +659,7 @@ Labels are written by planner agents and can be removed by any agent with `bd`. 
 - plugin modules imported by name (`[plugins] modules`, e.g. `src/<pkg>/plugins/*`); `[plugins] files` and `prompts_dir` inside the repo already wait through the built-in `loaded-file` rule (below);
 - role notes (`docs/agents/*`);
 - `AGENTS.md`, `CLAUDE.md` and `.gitattributes`;
+- installed skills (`.claude/skills/**`, `.agents/skills/**` and the `[workspace] skills_dir` folder, ADR-0091);
 - `tests/fakes/*`;
 - CI files (`.github/*`);
 - gate scripts (`scripts/gate*`).
@@ -972,6 +994,7 @@ A dropped entry is logged as `<ticket>: ranking dropped fold #<n>: <why>`; any o
 - `orch candidates accept all | N ...` applies the numbered rows as last shown; it refuses when the ranking changed after `orch candidates` showed it.
 - `orch candidates pin ID ...` pins open candidates: whatever batch a pinned candidate lands in goes first, in the order of the pins, so a pin survives a regrouping (`pin --clear` removes the pins). Ids are checked against Beads as open candidates. Batch names still work for now: they pin the batch's current candidates and print a deprecation warning. Pins are stored as candidate ids in orch's state (`candidates.pins`); an older state with pinned batch names is converted to the candidates of those batches in the stored ranking, and a name not in it is dropped with a log line. A pin writes nothing to Beads. Under ADR-0056, a pin ends when its candidate is closed, stops being a candidate (it has no `openspec-candidate` label or has a `role:` label), is found in no repo, or the change pipeline proposes a change from a batch holding it. A held candidate (`needs-human` or `awaiting-review`) or an epic keeps its pin. The ranking run checks pins before the agent starts; the `propose` and `close-candidates` steps check them too. `orch candidates` checks only pins outside stored batches, using one `bd show` per repo; a `bd` failure keeps the pin. When used up, orch logs `candidates: pin of <id> used up (<reason>)`, where the reason is `closed`, `not a candidate`, `not found` or `proposed in <ticket>`. The ranking input's `pinned` list contains only open pins.
 - The loop creates a ranking ticket when `on_change_merged` or `every_h` fires, never while one is open. A missed window while `orch run` was stopped fires once at the next pass.
+- A ranking is also requested by an expedite mark or a pin on an open candidate that no stored batch holds, once per id (`candidates.asked`), and only with a `rank` role. `orch expedite` and `orch candidates pin` then print `<id> is not in the ranking; orch requests a ranking at its next poll`. The ranking ticket is not held by `wip_limit`.
 
 ### Journal fields `step` and `prompt_bytes`
 
@@ -1013,7 +1036,7 @@ steps = ["close-candidates", "follow-up", "trigger-release",
 - **A finished change starts a run.** A change counts as finished when its spec record in orch's state is `done`: every ticket, the archive ticket and every late child of the epic are closed, and with integration branches the change merge happened.
 - **First sight.** The first time orch sees a repo's pipeline it only records the changes that are already finished; configuring a pipeline later does not run it for old changes.
 - **One run at a time per repo.** Every run, including an early run, uses the repo's one run slot. A change that finishes while a run is active is queued, and each queued change gets its own run (and so its own `close-candidates`). `orch pipeline` shows the queue and changes in flight.
-- **Early runs.** With `propose_early = true`, autonomy 3, and `integration_branches = true`, `propose` can start a run for the next batch while other changes are in flight. It starts at `propose`, carries the `early` marker, and runs its `propose`, `approve-proposal` and `plan` steps as usual. A `plan` step waits for a free change slot when `max_changes` changes are in flight; it logs `waiting for a change slot: <n> of <max> in flight (<names>)`. The run started by `orch pipeline start BATCH` does not wait for a change slot. When an early run starts, orch logs `pipeline <db>: run <run> started early: <n> of <max> changes in flight`; when it ends first, it logs `pipeline <db>: early run <run> ended: change <name> finished first`. When any change leaves the in-flight set, orch logs `pipeline <db>: change <name> no longer in flight`.
+- **Early runs.** With `propose_early = true`, autonomy 3, and `integration_branches = true`, `propose` can start a run for the next batch while other changes are in flight. It starts at `propose`, carries the `early` marker, and runs its `propose`, `approve-proposal` and `plan` steps as usual. A `plan` step waits for a free change slot when `max_changes` changes are in flight; it logs `waiting for a change slot: <n> of <max> in flight (<names>)`. The run started by `orch pipeline start BATCH` does not wait for a change slot. When an early run starts, orch logs `pipeline <db>: run <run> started early: <n> of <max> changes in flight`; when it ends first, it logs `pipeline <db>: early run <run> ended: change <name> finished first`. A waiting plan of a non-expedited batch yields to an expedited batch (ADR-0111): the run is parked (`run <run> parked: batch <b> yields to expedited batch <x>`), its merged proposal is kept in `pipeline.<db>.parked`, and a later `propose` takes it without a new proposal (`resumed parked proposal <ticket>`; a stale one is logged `parked proposal <ticket> dropped: <reason>`). `orch pipeline` shows `parked: <batch> (<proposal ticket>)`. When any change leaves the in-flight set, orch logs `pipeline <db>: change <name> no longer in flight`.
 - **Batch choice.** A batch is skipped when an id named in its `blocked_by` list is open; orch reports `<id> named in blocked_by is open`.
 - **Status.** `orch pipeline` marks an early run as `run <run> early, started <time>` and shows `In flight (<n> of <max>): <name> (plan <id>), ...`. Its `--json` output includes `early`, `max_changes` and `in_flight`. `orch status` shows `Changes in flight: <db> <n>/<max> (<name>, ...)`.
 - **`orch pipeline start BATCH`** starts a run at the first `propose` step right away, without a finished change (see [Commands](#orch-pipeline)).
@@ -1051,8 +1074,8 @@ Migration: none. Before a downgrade, remove `max_changes` and `propose_early` fr
 | `validate_command` | non-empty string | `"openspec validate {change} --strict"` | The gate command (`TEST:` line) of a proposal ticket. Spec Kit repos must set it. |
 | `propose_role` | role name | `"propose"` | The role of the proposal ticket; checked only with a `propose` step. |
 | `timeout_s` | integer >= 1 | `[general] timeout_s` | Timeout of command steps, `version_command` and towncrier. |
-| `max_changes` | integer >= 1 (not a boolean) | `1` | Maximum number of planned changes in flight; requires `integration_branches = true` and a `plan` step when greater than 1. |
-| `propose_early` | boolean | `false` | Propose another change while changes are in flight; requires `integration_branches = true` and a `plan` step when true. |
+| `max_changes` | integer >= 1 (not a boolean) | `1` | Maximum number of planned changes in flight (a waiting plan of a non-expedited batch yields its place to an expedited batch); requires `integration_branches = true` and a `plan` step when greater than 1. |
+| `propose_early` | boolean | `false` | Propose another change while changes are in flight (parked proposals and expedited batches go first); requires `integration_branches = true` and a `plan` step when true. |
 
 Every message stops each `orch` command with exit 2; on reload the old configuration is kept (`<w>` is `orch.toml: [repos.<db>.pipeline]`):
 

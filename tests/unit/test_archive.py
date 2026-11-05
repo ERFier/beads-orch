@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import archive
+from beads_orch import archive, config, shared, util
 
 
 def test_archive_failure_output_keeps_error_ahead_of_warnings(monkeypatch, tmp_path):
@@ -77,3 +77,28 @@ def test_failed_cleanup_keeps_the_marker_and_stops_the_pass(monkeypatch, tmp_pat
     monkeypatch.setattr(archive, "ticket_worktree", lambda *a: reached.append(1))
     archive.process_archive("r", {"id": "r-1"}, None, None, s)
     assert reached == [] and "sent_back" in st
+
+
+def test_req101_i_adopted_foreign_branch_is_never_deleted_on_first_dispatch(monkeypatch, tmp_path):
+    """An archive ticket without a local record, whose Beads record names another ticket's
+    existing branch and holds sent_back, deletes no branch (REQ-101 (i), R-183)."""
+    calls = []
+
+    def fake_git(*a, **k):
+        calls.append(a)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(util, "git", fake_git)
+    monkeypatch.setattr(config, "repo_path", lambda db: Path("/repo"))
+    monkeypatch.setattr(archive, "repo_path", lambda db: Path("/repo"))
+    monkeypatch.setattr(archive, "wt_path", lambda db, tid: tmp_path / "absent")
+    monkeypatch.setattr(archive, "log", lambda *a: None)
+    monkeypatch.setattr(archive, "git", fake_git)
+    s = {"index": {}, "tickets": {}}
+    orch = {"v": 1, "branch": "feature/r-2-other", "sent_back": {"tree": "t", "base": "b"}}
+
+    shared.adopt(s, "r", {"id": "r-1", "metadata": {"orch": orch}})
+    assert archive._drop_sent_back("r", "r-1", s)
+
+    assert s["tickets"]["r:r-1"]["branch"] is None
+    assert not [c for c in calls if c[:2] == ("branch", "-D")]

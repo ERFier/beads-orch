@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
-from beads_orch import loop
+import os
+from datetime import datetime
+
+from beads_orch import flow, loop
 from beads_orch.config import C
+from beads_orch.state import add_run, load_state, runs, save_state
 
 DB = "csaf-toolkit"
 LINE = "new work waits: {} in review or merge, 0 new running, wip_limit 2"
+RANK_ROLE = '\n[roles.rank]\nlevel = "repo"\nkind = "rank"\ntool = "fake"\nprompt = "ranker.md"\n'
 
 
-def _setup(workspace, monkeypatch, waiting):
-    ws = workspace()
+def _setup(workspace, monkeypatch, waiting, extra_roles=""):
+    ws = workspace(extra_roles=extra_roles)
     cfg = ws.sys / "orch.toml"
     cfg.write_text(
         cfg.read_text().replace("max_attempts = 2\n", "max_attempts = 2\nwip_limit = 2\n")
@@ -47,3 +52,43 @@ def test_hold_logs_once_per_change_of_the_waiting_set(workspace, monkeypatch, ca
         ws.bd(DB, "label", "add", t, "awaiting-review")
     assert loop.next_ticket()[1] is None
     assert capsys.readouterr().out.count(LINE.format(3)) == 1
+
+
+def test_req553_ranking_ticket_starts_while_new_work_is_held(workspace, monkeypatch):
+    ws, _ids = _setup(workspace, monkeypatch, 3, extra_roles=RANK_ROLE)
+    rank = ws.bd(DB, "create", "Rank", "-t", "chore", "-l", "role:rank")["id"]
+    _db, issue, role = loop.next_ticket()
+    assert (issue["id"], role) == (rank, "rank")
+
+
+def test_req553_running_ranking_ticket_does_not_count(workspace, monkeypatch):
+    ws, _ids = _setup(workspace, monkeypatch, 1, extra_roles=RANK_ROLE)
+    rank = ws.bd(DB, "create", "Rank", "-t", "chore", "-l", "role:rank")["id"]
+    impl = [i for i in ws.issues(DB).values() if i["title"] == "New"][0]["id"]
+    # the ranking ticket is the only ready row here, so pick_ticket dispatches it
+    only_rank = {DB: [r for r in loop.read_ready()[DB] if r["id"] == rank]}
+    db, picked, role, new = loop.pick_ticket(ready_by_db=only_rank)
+    assert (db, picked["id"], role, new) == (DB, rank, "rank", False)
+    # record the job the way _run_ticket_job does, from the value pick_ticket returned
+    s = load_state()
+    add_run(
+        s,
+        "job-rank",
+        {
+            "kind": "ticket",
+            "db": DB,
+            "tid": rank,
+            "pid": os.getpid(),
+            "started": datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+            "merging": None,
+            **({"new": True} if new else {}),
+        },
+    )
+    save_state(s)
+    assert "new" not in runs(load_state())["job-rank"]
+    ready = {DB: [r for r in loop.read_ready()[DB] if r["id"] != rank]}
+    open_rows = {DB: loop.open_issues(DB)}
+    waiting, running_new = flow.wip_count(open_rows, runs(load_state()), loop.has_label)
+    assert (len(waiting), len(running_new)) == (1, 0)
+    _db, issue, _role = loop.next_ticket(ready_by_db=ready)
+    assert issue["id"] == impl
