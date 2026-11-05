@@ -995,7 +995,19 @@ def process_work(db, i, role, rc, s):
             st["history"].append(f"No change over {base}: closed without review")
             st.update(branch=None, findings=None)
             log(f"{tid}: no change over {base}, closed without review")
-            emit("closed_unchanged", db=db, ticket=i, target=base)
+            from .app import events as app_events
+            from .core.events import UnitClosed
+            from .core.units import UnitKind, UnitRef
+
+            try:
+                app_events.publish(
+                    UnitClosed(
+                        UnitRef(UnitKind.TICKET, db, tid), 0, _util.utc_z(),
+                        reason=reason, outcome="unchanged", target=base, row=i,
+                    )
+                )  # fmt: skip
+            except Exception as e:  # noqa: BLE001 - closed already; never stop the loop
+                log(f"{tid}: could not publish the close event: {e}")
             return
 
     review_role = rc.get("review_role", "")
