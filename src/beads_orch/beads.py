@@ -131,24 +131,30 @@ def _run(
     thread cannot clear the db's entries between the read and its store.
     """
     asked = time.monotonic()
-    with _db_lock(db):  # one bd call at a time per database
-        started = time.monotonic()
-        try:
-            if not argv or argv[0] not in READ_SUBCOMMANDS:
-                _cache.pop(db, None)
-            r = sh(
-                ["bd", *argv],
-                cwd=repo_path(db),
-                check=check,
-                extra_env=bd_env(db),
-                timeout=timeout,
-            )
-            if store and not r.returncode:
-                _cache.setdefault(db, {})[tuple(argv)] = r.stdout
-            return r
-        finally:
-            ended = time.monotonic()
-            _count(db, argv, wait_s=started - asked, run_s=ended - started)
+    started = asked
+    ended = asked
+    try:
+        with _db_lock(db):  # one bd call at a time per database
+            started = time.monotonic()
+            ended = started
+            try:
+                if not argv or argv[0] not in READ_SUBCOMMANDS:
+                    _cache.pop(db, None)
+                r = sh(
+                    ["bd", *argv],
+                    cwd=repo_path(db),
+                    check=check,
+                    extra_env=bd_env(db),
+                    timeout=timeout,
+                )
+                if store and not r.returncode:
+                    _cache.setdefault(db, {})[tuple(argv)] = r.stdout
+                return r
+            finally:
+                ended = time.monotonic()
+    finally:
+        # counted after the bd lock is released: the count guard never nests with it
+        _count(db, argv, wait_s=started - asked, run_s=ended - started)
 
 
 def bd(db, *args, js=False, check=True, fresh=False):
