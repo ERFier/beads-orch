@@ -58,7 +58,7 @@ def test_req571_mini_change_frees_its_slot(pipes):
 
 
 def test_req571_closed_epic_frees_its_slot(pipes, monkeypatch):
-    status = {"app-3": "closed", "app-8": "open"}
+    status = {"app-3": "closed", "app-8": "open", "app-1": "open"}
     monkeypatch.setattr(slots, "issue", lambda db, tid: {"status": status[tid]})
     s = _state()
     assert [u.kind for u in slots.units(s, "app", read_tickets=True)] == ["change", "replan"]
@@ -72,13 +72,43 @@ def test_req571_closed_epic_frees_its_slot(pipes, monkeypatch):
     assert slots.count(s, "app", read_tickets=True) == 3
 
 
+def test_req571_closed_change_ticket_frees_its_slot(pipes, monkeypatch):
+    status = {"app-1": "closed", "app-3": "open", "app-8": "open"}
+    monkeypatch.setattr(slots, "issue", lambda db, tid: {"status": status[tid]})
+    s = _state()
+    assert [u.kind for u in slots.units(s, "app", read_tickets=True)] == ["bugs", "replan"]
+    assert slots.count(s, "app") == 3
+
+    def boom(db, tid):
+        raise RuntimeError("bd down")
+
+    monkeypatch.setattr(slots, "issue", boom)
+    monkeypatch.setattr(slots, "log", lambda m: None)
+    assert slots.count(s, "app", read_tickets=True) == 3
+
+
+def test_req571_malformed_records_skipped(pipes):
+    s = _state()
+    s["specs"]["app:other/x"] = {"format": "bugs", "epic": "app-4"}
+    s["specs"]["app:bug-batch/noepic"] = {"format": "bugs", "tickets": {}}
+    s["specs"]["app:bug-batch/badepic"] = {"format": "bugs", "epic": "-x"}
+    s["specs"]["app:replan/bad/key"] = {"format": "replan", "epic": "app-5"}
+    s["specs"]["app:bug-batch/wrongfmt"] = {"format": "replan", "epic": "app-5"}
+    assert [u.name for u in slots.units(s, "app")] == ["y", "bugs-gate-output", "replan-app-7"]
+
+
 def test_req571_repo_without_pipeline(pipes):
     assert slots.limit("lib") is None
 
 
 def test_req571_older_state(pipes):
     s = _state()
-    s["specs"]["app:bug-batch/late"] = {"format": "bugs", "slot": "waiting", "slot_since": "t"}
+    s["specs"]["app:bug-batch/late"] = {
+        "format": "bugs",
+        "epic": "app-9",
+        "slot": "waiting",
+        "slot_since": "t",
+    }
     s["specs"]["app:bug-batch/junk"] = "not a record"
     assert "bugs-late" not in [u.name for u in slots.units(s, "app")]
     assert [(u.name, u.waiting, u.since) for u in slots.waiting(s, "app")] == [

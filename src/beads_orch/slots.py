@@ -16,7 +16,7 @@ from typing import TypeGuard
 from .beads import issue
 from .config import C
 from .flow import check_change_name, one_line
-from .util import change_name_of, log
+from .util import bug_batch_of, change_name_of, log, replan_of
 
 IN_FLIGHT_MAX = 20
 
@@ -94,7 +94,12 @@ def _records(s: dict, db: str, *, read_tickets: bool) -> list[tuple[str, dict]]:
         rec = specs[key]
         if not key.startswith(f"{db}:") or not isinstance(rec, dict):
             continue
-        if rec.get("format") not in ("bugs", "replan") or rec.get("done") is True:
+        fmt = rec.get("format")
+        if fmt not in ("bugs", "replan") or rec.get("done") is True:
+            continue
+        if (bug_batch_of(key) if fmt == "bugs" else replan_of(key)) is None:
+            continue
+        if _id_or_none(rec.get("epic")) is None:
             continue
         if read_tickets and _closed(db, rec.get("epic")):
             continue
@@ -112,7 +117,11 @@ def units(s: dict, db: str, *, read_tickets: bool = False) -> list[Unit]:
     pipe = s.get("pipeline") if isinstance(s, dict) else None
     entry = pipe.get(db) if isinstance(pipe, dict) else None
     flight = in_flight_of(entry.get("in_flight") if isinstance(entry, dict) else None, db)
-    out = [Unit(i["key"], i["name"], "change", i["plan"], False, None) for i in flight]
+    out = [
+        Unit(i["key"], i["name"], "change", i["plan"], False, None)
+        for i in flight
+        if not (read_tickets and i["change_ticket"] is not None and _closed(db, i["change_ticket"]))
+    ]
     for key, rec in _records(s, db, read_tickets=read_tickets):
         if rec["format"] == "bugs" and rec.get("slot") == "waiting":
             continue
