@@ -280,7 +280,7 @@ def test_req352_ranking_sent_once(sent, monkeypatch):
     monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "")
     monkeypatch.setattr(kinds.candidates, "write_details", lambda *a: [])
     monkeypatch.setattr(kinds.candidates, "clear_details", lambda *a: None)
-    monkeypatch.setattr(kinds.candidates, "validate_final", lambda res, inp: ("part", []))
+    monkeypatch.setattr(kinds.candidates, "validate_final", lambda res, inp, **_kw: ("part", []))
     monkeypatch.setattr(kinds.candidates, "combine", lambda bug, final, short=None: (ranking, []))
     monkeypatch.setattr(kinds.candidates, "bug_origins", lambda inp: {})
     monkeypatch.setattr(kinds.candidates, "store", lambda *a: [])
