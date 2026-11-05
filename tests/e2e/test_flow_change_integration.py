@@ -265,12 +265,13 @@ def _resolution(ws):
     return _titled(ws, f"Merge develop into {BRANCH}")
 
 
-def _conflict_setup(ws, monkeypatch, mode):
+def _conflict_setup(ws, monkeypatch, mode, land=True):
     monkeypatch.setenv("FAKE_RESOLVER", mode)
     _configure(ws, resolver=True)
     _plan(ws)
     _drive_one_member(ws)
-    _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
+    if land:
+        _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
 
 
 def test_agent_resolves_a_base_conflict_and_the_held_member_runs(workspace, monkeypatch):
@@ -368,6 +369,43 @@ def test_resolver_out_of_attempts_leaves_the_change_held_without_escalation(work
     assert _rev(ws, BRANCH) == branch
     assert not _contains_develop(ws)
     assert len(_resolution(ws)) == 1
+
+
+def _pass_until_resolution(ws, rounds=4):
+    for _ in range(rounds):
+        ws.orch("run", "--once")
+        if _resolution(ws):
+            break
+    ((tid, ticket),) = _resolution(ws).items()
+    return tid, ticket
+
+
+def test_resolution_ticket_under_a_ready_to_merge_epic_is_not_merged_empty(workspace, monkeypatch):
+    ws = workspace()
+    _conflict_setup(ws, monkeypatch, "leave", land=False)
+    ws.bd(REPO, "update", _epic(ws), "--add-label", "ready-to-merge")
+    _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
+    tid, ticket = _pass_until_resolution(ws)
+    assert "ready-to-merge" not in ticket["labels"]
+    for _ in range(2):
+        ws.orch("run", "--once")
+    ticket = ws.issues(REPO)[tid]
+    assert ticket.get("close_reason") != f"Merged into {BRANCH}"
+    assert len(_resolution(ws)) == 1 and not _contains_develop(ws)
+
+
+def test_resolution_merged_without_the_base_and_an_unmoved_base_ends_with_the_human(
+    workspace, monkeypatch
+):
+    ws = workspace()
+    _conflict_setup(ws, monkeypatch, "leave")
+    tid, _ = _pass_until_resolution(ws)
+    ws.bd(REPO, "close", tid, "--reason", f"Merged into {BRANCH}")
+    for _ in range(3):
+        ws.orch("run", "--once")
+    epic = ws.issues(REPO)[_epic(ws)]
+    assert "needs-human" in epic["labels"]
+    assert len(_resolution(ws)) == 1 and not _contains_develop(ws)
 
 
 def _epic(ws):
