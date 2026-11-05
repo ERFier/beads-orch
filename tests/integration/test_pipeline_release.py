@@ -12,6 +12,7 @@ import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline, pool
 from beads_orch.adapters import git as adapters_git
+from beads_orch.ports.vcs import MergeOutcome
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 WAIT_S = 30  # fails a hang; nothing is timed
@@ -578,15 +579,33 @@ def moved_develop(env):
     return sha
 
 
+class _VcsProxy:
+    """The real Vcs of one repo, with merge_into replaced by `merge(real_merge, source, target, kw)`."""
+
+    def __init__(self, real, merge):
+        self._real, self._merge = real, merge
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def merge_into(self, source, target, **kw):
+        return self._merge(self._real.merge_into, source, target, kw)
+
+
+def patch_merge(monkeypatch, merge):
+    real_vcs = pipeline.vcs
+    monkeypatch.setattr(pipeline, "vcs", lambda db: _VcsProxy(real_vcs(db), merge))
+
+
 def fail_once(monkeypatch, name, result):
+    assert name == "merge_into"
     calls = []
-    real = getattr(pipeline, name)
 
-    def fn(*a, **kw):
-        calls.append(a)
-        return result if len(calls) == 1 else real(*a, **kw)
+    def merge(real, source, target, kw):
+        calls.append(source)
+        return MergeOutcome(*result) if len(calls) == 1 else real(source, target, **kw)
 
-    monkeypatch.setattr(pipeline, name, fn)
+    patch_merge(monkeypatch, merge)
 
 
 def move_after_tag(env, monkeypatch, mover=moved_develop):
@@ -716,18 +735,17 @@ def test_req285_conflict_in_the_merge_back_holds_and_changes_nothing(env, monkey
 def test_req285_base_moves_again_before_the_merge(env, monkeypatch):
     moved = []
     move_after_tag(env, monkeypatch, lambda env: moved.append(moved_develop(env)))
-    real = pipeline.merge_into
     calls = []
 
-    def move_then_merge(db, branch, target, **kw):
+    def move_then_merge(real, branch, target, kw):
         calls.append(target)
         if target == "develop" and calls.count("develop") == 1:
             git(env.repo, "checkout", "-q", "develop")
             moved.append(commit(env.repo, {"more.txt": "m\n"}, "merged again"))
             git(env.repo, "checkout", "-q", "--detach")
-        return real(db, branch, target, **kw)
+        return real(branch, target, **kw)
 
-    monkeypatch.setattr(pipeline, "merge_into", move_then_merge)
+    patch_merge(monkeypatch, move_then_merge)
     s = start(env)
     e = tick(s)
     assert e["state"] == "waiting" and e["message"] == (
@@ -835,15 +853,14 @@ def test_step_3_and_5_failure_kinds(env, monkeypatch):
     s = start(env)
     held(tick(s), "merge into main failed (checkout): dirty")
     calls = []
-    real = pipeline.merge_into
 
-    def second(db, branch, target, **kw):
+    def second(real, branch, target, kw):
         calls.append(target)
         if target == "develop":
-            return False, "env", "git exploded"
-        return real(db, branch, target, **kw)
+            return MergeOutcome(False, "env", "git exploded")
+        return real(branch, target, **kw)
 
-    monkeypatch.setattr(pipeline, "merge_into", second)
+    patch_merge(monkeypatch, second)
     e = resume(s)
     held(e, "merge into develop failed (env): git exploded")
     assert calls == ["main", "develop"]
@@ -862,15 +879,14 @@ def test_base_not_movable_at_step_5(env, monkeypatch):
 
 
 def test_tag_appears_between_steps_3_and_4(env, monkeypatch):
-    real = pipeline.merge_into
 
-    def merge_then_tag(db, branch, target, **kw):
-        res = real(db, branch, target, **kw)
+    def merge_then_tag(real, branch, target, kw):
+        res = real(branch, target, **kw)
         if target == "main":
             git(env.repo, "tag", "-a", "v0.17.0", "-m", "x", env.tip)  # not merged into develop
         return res
 
-    monkeypatch.setattr(pipeline, "merge_into", merge_then_tag)
+    patch_merge(monkeypatch, merge_then_tag)
     e = run(env)
     held(e, "tag v0.17.0 exists; the existing tag is unchanged")
     assert git(env.repo, "rev-parse", "v0.17.0^{commit}") == env.tip
@@ -974,13 +990,12 @@ def moved_to_side_commit(env):
 
 def held_back(env, monkeypatch, fail_with=(False, "env", "boom")):
     """Run to step 5 with a moved develop, so `release.back` is set, and hold at the last merge."""
-    real = pipeline.merge_into
 
-    def merge(db, branch, target, **kw):
-        return fail_with if target == "develop" else real(db, branch, target, **kw)
+    def merge(real, branch, target, kw):
+        return MergeOutcome(*fail_with) if target == "develop" else real(branch, target, **kw)
 
     move_after_tag(env, monkeypatch)
-    monkeypatch.setattr(pipeline, "merge_into", merge)
+    patch_merge(monkeypatch, merge)
     s = start(env)
     return s, tick(s)
 

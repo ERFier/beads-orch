@@ -542,13 +542,20 @@ def test_req166_e_change_merge_carries_the_trailer(change_env, rtools, monkeypat
 @pytest.mark.req("REQ-166")
 def test_req166_e_release_merges_carry_no_trailer(release_env, monkeypatch):  # noqa: F811
     seen = []
-    real = pipeline.merge_into
+    real_vcs = pipeline.vcs
 
-    def spy(db, branch, target, **kw):
-        seen.append((target, set(kw) - {"allowed"}))
-        return real(db, branch, target, **kw)
+    class Spy:
+        def __init__(self, db):
+            self._real = real_vcs(db)
 
-    monkeypatch.setattr(pipeline, "merge_into", spy)
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def merge_into(self, source, target, **kw):
+            seen.append((target, set(kw) - {"allowed"}))
+            return self._real.merge_into(source, target, **kw)
+
+    monkeypatch.setattr(pipeline, "vcs", Spy)
     e = release_run(release_env)
     assert e["state"] == "done"
     assert seen == [("main", set()), ("develop", set())]
