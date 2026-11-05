@@ -53,6 +53,7 @@ NOTIFY_EVENTS: dict[str, tuple[str, str]] = {
     "batch-chosen": ("info", "Batch chosen"),
     "provider-resumed": ("info", "Provider resumed"),
     "gate-flaky": ("info", "Gate flaky"),
+    "flaky-debt": ("info", "Flaky test ticket"),
 }
 NOTIFY_GROUPS = ("action", "info")
 AGENT_ANSWERERS = frozenset({"opus", "system"})  # answerers that are agents, not the human

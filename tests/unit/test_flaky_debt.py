@@ -177,3 +177,217 @@ def test_flaky_debt_counts_scale():
         return min(samples)
 
     assert cpu_time(large) <= 20 * cpu_time(small)
+
+
+class FakeBd:
+    """Stands in for `ensure_ticket`: one open ticket per key until `close` is called."""
+
+    def __init__(self):
+        self.open: dict[str, str] = {}
+        self.calls: list[dict] = []
+        self.fail = False
+        self.n = 10
+
+    def make(self, *args, **kwargs):
+        self.n += 1
+        return f"app-{self.n}"
+
+    def find(self, db, key, closed_ok):
+        if self.fail:
+            raise RuntimeError("bd down")
+        return self.open.get(key)
+
+    def ensure(self, db, key, ttl, desc, lbls, prio, parent, itype, create=None, closed_ok=True):
+        if self.fail:
+            raise RuntimeError("bd down")
+        self.calls.append(
+            {"db": db, "key": key, "title": ttl, "labels": lbls, "prio": prio, "type": itype}
+        )
+        if key not in self.open:
+            self.open[key] = create(db, ttl, desc, lbls, prio, parent, itype)
+        return self.open[key]
+
+
+@pytest.fixture
+def env(monkeypatch, tmp_path):
+    e = type("Env", (), {})()
+    e.bd, e.lines, e.logs, e.notes, e.now = FakeBd(), [], [], [], NOW
+    e.repo = {"flaky_debt_threshold": 3, "flaky_debt_role": "impl-complex"}
+    monkeypatch.setattr(flakydebt.C, "repos", {"app": e.repo}, raising=False)
+    monkeypatch.setattr(flakydebt.C, "_mtime_ns", 0, raising=False)
+    monkeypatch.setattr(flakydebt, "all_dbs", lambda: ["app"])
+    monkeypatch.setattr(flakydebt, "ensure_ticket", e.bd.ensure)
+    monkeypatch.setattr(flakydebt, "find_keyed", e.bd.find)
+    monkeypatch.setattr(flakydebt, "bd_create", e.bd.make)
+    monkeypatch.setattr(flakydebt, "notify_event", lambda *a, **k: e.notes.append((a, k)))
+    monkeypatch.setattr(flakydebt.journal, "enabled", lambda: True)
+    monkeypatch.setattr(flakydebt.journal, "read", lambda: list(e.lines))
+    monkeypatch.setattr(flakydebt.journal, "path", lambda: tmp_path / "journal.jsonl")
+    monkeypatch.setattr(flakydebt.journal, "now", lambda: e.now)
+    monkeypatch.setattr(flakydebt.util, "log", e.logs.append)
+    monkeypatch.setattr(flakydebt, "_seen", None)
+    return e
+
+
+def flakes(env, test=GITLAB, n=3, hours=1):
+    env.lines.extend(
+        flake(test, days=0, start=(NOW - timedelta(hours=hours + i)).isoformat()) for i in range(n)
+    )
+
+
+def test_req558_threshold_reached(env):
+    flakes(env)
+    s: dict = {}
+    flakydebt.check(s)
+    (call,) = env.bd.calls
+    assert call["title"] == f"Fix flaky test {GROUP}"
+    assert call["prio"] == 1 and call["type"] == "bug"
+    assert call["labels"] == ["flaky-debt", "role:impl-complex"]
+    assert s["flaky_debt"]["app"][GROUP] == {"ticket": "app-11", "filed": "2026-11-05T12:00:00Z"}
+    assert any("app-11" in x and GROUP in x and "3 flakes in 7 days" in x for x in env.logs)
+
+
+def test_req558_below_threshold(env):
+    flakes(env, n=2)
+    flakydebt.check({})
+    assert not env.bd.calls
+
+
+def rerun(s):
+    flakydebt._seen = None  # the fake journal file never changes, so force the next check
+    flakydebt.check(s)
+
+
+def test_req558_one_ticket_per_test_at_a_time(env):
+    flakes(env)
+    s: dict = {}
+    flakydebt.check(s)
+    s["flaky_debt"]["app"][GROUP]["filed"] = "2026-11-05T00:00:00Z"
+    env.lines[:] = [
+        flake(GITLAB, start=(NOW - timedelta(minutes=m)).isoformat()) for m in (3, 2, 1)
+    ]
+    rerun(s)
+    assert len(env.bd.calls) == 2 and len(env.notes) == 1
+    assert s["flaky_debt"]["app"][GROUP] == {"ticket": "app-11", "filed": "2026-11-05T12:00:00Z"}
+    # after the close, flakes before `filed` no longer count: three new ones are needed
+    env.bd.open.clear()
+    rerun(s)
+    assert len(env.notes) == 1
+    env.now = NOW + timedelta(hours=2)
+    later = [
+        flake(GITLAB, start=(NOW + timedelta(hours=1, minutes=m)).isoformat()) for m in range(3)
+    ]
+    env.lines[:] = later[:2]
+    rerun(s)
+    assert len(env.notes) == 1
+    env.lines[:] = later
+    rerun(s)
+    assert len(env.notes) == 2 and s["flaky_debt"]["app"][GROUP]["ticket"] == "app-12"
+
+
+def test_req558_no_refiling_from_old_data(env):
+    flakes(env, n=2, hours=1)
+    s = {"flaky_debt": {"app": {GROUP: {"ticket": "app-11", "filed": "2026-11-05T09:00:00Z"}}}}
+    flakydebt.check(s)
+    assert not env.bd.calls and not env.notes
+
+
+def test_req558_at_most_three_per_check(env):
+    for k, n in enumerate((7, 6, 5, 4, 3)):
+        flakes(env, test=f"tests/g{k}.py::t", n=n)
+    s: dict = {}
+    flakydebt.check(s)
+    assert [c["title"] for c in env.bd.calls] == [
+        f"Fix flaky test tests/g{k}.py::t" for k in range(3)
+    ]
+    rerun(s)  # the cap held two back: the signature was not recorded
+    assert len(env.notes) == 5
+    assert set(s["flaky_debt"]["app"]) == {f"tests/g{k}.py::t" for k in range(5)}
+    n = len(env.bd.calls)
+    flakydebt.check(s)  # now the signature holds
+    assert len(env.bd.calls) == n
+
+
+def test_req558_check_off(env):
+    del env.repo["flaky_debt_threshold"]
+    flakes(env, n=20)
+    flakydebt.check({})
+    assert not env.bd.calls and not env.notes
+
+
+def test_req560_bd_fails(env):
+    flakes(env)
+    s: dict = {}
+    env.bd.fail = True
+    flakydebt.check(s)
+    assert not s.get("flaky_debt", {}).get("app")
+    assert any("app: flaky debt check failed: RuntimeError: bd down" in x for x in env.logs)
+    assert flakydebt._seen is None
+    env.bd.fail = False
+    flakydebt.check(s)
+    assert s["flaky_debt"]["app"][GROUP]["ticket"] == "app-11"
+
+
+@pytest.mark.parametrize("entry", ["app-11", {"ticket": 5, "filed": "x"}, {"ticket": "a"}])
+def test_req560_malformed_state(env, entry):
+    flakes(env)
+    s = {"flaky_debt": {"app": {GROUP: entry}}}
+    flakydebt.check(s)
+    assert any(f"flaky debt state ignored for {GROUP} (malformed)" in x for x in env.logs)
+    assert len(env.bd.calls) == 1 and s["flaky_debt"]["app"][GROUP]["ticket"] == "app-11"
+
+
+def test_req560_journal_unreadable_and_off(env, monkeypatch):
+    flakes(env)
+
+    def boom():
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(flakydebt.journal, "read", boom)
+    flakydebt.check({})
+    assert any("flaky debt check failed: OSError" in x for x in env.logs)
+    monkeypatch.setattr(flakydebt.journal, "enabled", lambda: False)
+    flakydebt.check({})
+    assert not env.bd.calls and not env.notes
+
+
+def test_req562_ticket_filed(env):
+    flakes(env)
+    flakydebt.check({})
+    ((args, kw),) = env.notes
+    assert args[0] == "flaky-debt"
+    assert args[1] == f"app-11 Fix flaky test {GROUP} (app)"
+    assert kw == {"db": "app", "subject": "app:app-11"}
+
+
+def test_req562_open_ticket_more_flakes(env):
+    flakes(env)
+    s: dict = {}
+    flakydebt.check(s)
+    s["flaky_debt"]["app"][GROUP]["filed"] = "2026-11-05T00:00:00Z"
+    env.lines[:] = [
+        flake(GITLAB, start=(NOW - timedelta(minutes=m)).isoformat()) for m in (3, 2, 1)
+    ]
+    rerun(s)
+    assert len(env.bd.calls) == 2 and len(env.notes) == 1
+    assert s["flaky_debt"]["app"][GROUP]["filed"] == "2026-11-05T12:00:00Z"
+
+
+def test_req558_pruned_or_lost_state_is_not_a_new_ticket(env):
+    flakes(env)
+    s: dict = {}
+    flakydebt.check(s)
+    assert len(env.notes) == 1
+    # the entry falls out of the window while the ticket stays open
+    env.now = NOW + timedelta(days=10)
+    env.lines[:] = [
+        flake(GITLAB, start=(env.now - timedelta(minutes=m)).isoformat()) for m in (3, 2, 1)
+    ]
+    rerun(s)
+    assert len(env.notes) == 1 and s["flaky_debt"]["app"][GROUP]["ticket"] == "app-11"
+    # state lost after a crash: the open ticket is found again, nothing is filed or notified
+    s.clear()
+    rerun(s)
+    assert len(env.notes) == 1 and s["flaky_debt"]["app"][GROUP]["ticket"] == "app-11"
+    assert sum("filed app-11" in x for x in env.logs) == 1
+    assert flakydebt._seen is not None

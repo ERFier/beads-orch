@@ -24,6 +24,7 @@ from . import (  # noqa: F401 - register the built-in kinds
     archive,
     candidates,
     containers,
+    flakydebt,
     flow,
     gitops,
     journal,
@@ -1875,6 +1876,7 @@ def run(once=False, max_tickets=None):
                         keys.update(pool.ticket_key(db, x["id"]) for x in rows)
                         offer("merge", keys, partial(_run_merge_job, db, target, rows), db=db)
                 _gate_debt(s)
+                flakydebt.check(s)
                 save_state(s)
                 if not restarts:
                     offer(
