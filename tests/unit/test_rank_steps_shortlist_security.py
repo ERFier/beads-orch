@@ -258,6 +258,19 @@ def test_shortlist_trim_with_forced_rows_over_the_limit_keeps_them_and_stops():
     assert [r["id"] for r in inp.doc["candidates"]] == ["x-29", "x-30"]
 
 
+def test_shortlist_trim_drops_blocked_forced_rows_and_reaches_the_budget():
+    inp = short(count=30, blocked=(28, 29), pinned=("x-29", "x-30"), expedited=("x-28",))
+    template = 100
+    limit = template + len(input_text(short(count=1)).encode()) + 400
+    trim_shortlist(inp, limit, template)
+    ids = [r["id"] for r in inp.doc["candidates"]]
+    assert "x-30" in ids  # the unblocked pin stays
+    assert "x-29" not in ids and "x-28" not in ids  # blocked pin and expedited mark are trimmed
+    assert template + len(input_text(inp).encode()) <= limit
+    part, _ = run(inp, shortlist=[])
+    assert part is not None and "x-29" not in part.ids and "x-28" not in part.ids
+
+
 def test_shortlist_trim_ignores_a_doc_without_candidate_rows():
     inp = RankInput({"candidates": "junk"})
     trim_shortlist(inp, 1, 0)

@@ -2029,12 +2029,17 @@ def build_shortlist_input(pre: RankInput) -> RankInput:
 
 
 def trim_shortlist(inp: RankInput, limit: int, template: int) -> None:
-    """Fit template + shortlist input into `limit` bytes: rows from the end, pins and marks stay."""
+    """Fit template + shortlist input into `limit` bytes: rows from the end, pins and marks stay.
+
+    A blocked pinned or expedited row is trimmed like any other (blocked wins, as in
+    `_ready_forced`): it can never reach the final step, so it must not hold the budget.
+    """
     doc = inp.doc
     rows_ = doc.get("candidates")
     if not isinstance(rows_, list):
         return
-    keep = set(_forced(doc, {r["id"] for r in rows_}))
+    blocked = {r["id"] for r in rows_ if r.get("blocked")}
+    keep = set(_forced(doc, {r["id"] for r in rows_})) - blocked
     while template + len(input_text(inp).encode()) > limit:
         at = next((i for i in range(len(rows_) - 1, -1, -1) if rows_[i]["id"] not in keep), None)
         if at is None:
