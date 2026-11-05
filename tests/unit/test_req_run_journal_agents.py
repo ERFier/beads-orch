@@ -439,3 +439,33 @@ def test_req547_rank_rerun_without_sessions_journals_the_full_rerun_prompt(lines
     assert first["prompt_bytes"] == len("rank é prompt".encode())
     assert rerun["rerun"] is True
     assert rerun["prompt_bytes"] == len(sent[1].encode("utf-8")) > first["prompt_bytes"]
+
+
+@pytest.mark.req("REQ-532")
+def test_req532_older_agent_lines_give_the_same_metrics_totals(tmp_path, monkeypatch, capsys):
+    import json
+    from argparse import Namespace
+
+    from beads_orch import cli
+    from beads_orch.config import C
+
+    def agent_line(i, prompt):
+        e = {"v": 1, "type": "agent", "ticket": f"a.{i}", "repo": "r", "kind": "work",
+             "tool": "t", "start": f"2026-10-17T12:0{i}:00+00:00", "duration_s": 10.0 * i,
+             "outcome": "done"}  # fmt: skip
+        if prompt:
+            e["prompt"] = {"bytes": 100, "context_tokens": 128000, "budget": 12800, "cut": []}
+        return e
+
+    def totals(with_prompt):
+        p = tmp_path / "runs.jsonl"
+        monkeypatch.setattr(journal, "path", lambda: p)
+        monkeypatch.setattr(cli, "load_state", lambda: {})
+        monkeypatch.setattr(C, "repos", {"r": {}}, raising=False)
+        lines = [agent_line(i, with_prompt) for i in (1, 2, 3)]
+        p.write_text("".join(json.dumps(e) + "\n" for e in lines), encoding="utf-8")
+        cli.cmd_metrics(Namespace(since=None, csv=None, tests=False))
+        return capsys.readouterr().out
+
+    old = totals(False)
+    assert old.strip() and old == totals(True)
