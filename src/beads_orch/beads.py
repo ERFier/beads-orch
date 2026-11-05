@@ -47,6 +47,18 @@ READ_SUBCOMMANDS = frozenset({"show", "list", "ready"})
 # the main loop thread. It takes no lock; clearing a db is one atomic `pop`.
 _cache: dict[str, dict[tuple[str, ...], str]] = {}
 _cache_owner: int | None = None
+_fresh_local = threading.local()
+
+
+@contextlib.contextmanager
+def _fresh_reads() -> Iterator[None]:
+    """Reads of this thread inside the block bypass the pass cache (REQ-568)."""
+    before = getattr(_fresh_local, "on", False)
+    _fresh_local.on = True
+    try:
+        yield
+    finally:
+        _fresh_local.on = before
 
 
 @contextlib.contextmanager
@@ -100,6 +112,7 @@ def bd(db, *args, js=False, check=True, fresh=False):
     argv = list(args) + (["--json"] if js else [])
     cacheable = (
         not fresh
+        and not getattr(_fresh_local, "on", False)
         and bool(args)
         and args[0] in READ_SUBCOMMANDS
         and _cache_owner == threading.get_ident()
@@ -198,8 +211,8 @@ def one(d):
     return (d[0] if d else {}) if isinstance(d, list) else (d or {})
 
 
-def issue(db, tid, fresh: bool = False):
-    return one(bd(db, "show", tid, js=True, fresh=fresh))
+def issue(db, tid):
+    return one(bd(db, "show", tid, js=True))
 
 
 def labels(i):
@@ -247,7 +260,9 @@ def find_keyed_row(db: str, key: str, closed_ok: bool) -> dict | None:
     A failing lookup raises: it is never read as "no ticket".
     """
     marker = ORCH_KEY_PREFIX + key
-    for x in all_issues(db, fresh=True) if closed_ok else open_issues(db, fresh=True):
+    with _fresh_reads():
+        rows = all_issues(db) if closed_ok else open_issues(db)
+    for x in rows:
         if marker in (x.get("description") or "").splitlines():
             return x
     return None
@@ -374,7 +389,8 @@ def claim(db: str, tid: str) -> str | None:
             _held.add((db, tid))
             return None
         return m.group(1)
-    holder = issue(db, tid, fresh=True).get("assignee") or ""
+    with _fresh_reads():
+        holder = issue(db, tid).get("assignee") or ""
     if holder and holder != instance_id():
         return holder
     raise subprocess.CalledProcessError(r.returncode, r.args, r.stdout, r.stderr)
@@ -449,7 +465,8 @@ def unset_metadata(db, tid, key):
 def read_back_metadata(db: str, tid: str, key: str, value: str) -> bool:
     """Whether the ticket's metadata `key` is the string `value`; False on any bd failure."""
     try:
-        meta = (issue(db, tid, fresh=True) or {}).get("metadata")
+        with _fresh_reads():
+            meta = (issue(db, tid) or {}).get("metadata")
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
         return False
     stored = meta.get(key) if isinstance(meta, dict) else None
@@ -571,8 +588,8 @@ def set_role(db, tid, old, new):
     label_add(db, tid, f"role:{new}")
 
 
-def open_issues(db, fresh: bool = False):
-    d = bd(db, "list", "--limit", "0", js=True, fresh=fresh)
+def open_issues(db):
+    d = bd(db, "list", "--limit", "0", js=True)
     if d is None:
         raise RuntimeError(f"bd list in {db} returned no output")
     if isinstance(d, dict):
@@ -580,9 +597,9 @@ def open_issues(db, fresh: bool = False):
     return [i for i in d if i.get("status") != "closed"]
 
 
-def all_issues(db: str, fresh: bool = False) -> list[dict]:
+def all_issues(db: str) -> list[dict]:
     """Every issue of the repo, closed ones included (`open_issues` without the status filter)."""
-    d = bd(db, "list", "--all", "--limit", "0", js=True, fresh=fresh)
+    d = bd(db, "list", "--all", "--limit", "0", js=True)
     if d is None:
         raise RuntimeError(f"bd list --all in {db} returned no output")
     if isinstance(d, dict):

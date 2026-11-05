@@ -147,7 +147,7 @@ def test_req568_claim_check_after_another_instance_wrote(stub):
         stub.assignee = "someone-else"
         beads.issue("app", "app-1")  # primes the cache with the new owner
         stub.assignee = "third"
-        assert beads.issue("app", "app-1", fresh=True)["assignee"] == "third"
+        assert beads.bd("app", "show", "app-1", js=True, fresh=True)[0]["assignee"] == "third"
     assert len(shows(stub)) == 2
 
 
@@ -188,11 +188,11 @@ def test_req568_read_back_metadata_reads_fresh(stub):
 
 def test_req568_fresh_reads_leave_cache_unchanged(stub):
     with beads.pass_cache():
-        beads.issue("app", "app-1", fresh=True)
+        beads.bd("app", "show", "app-1", js=True, fresh=True)
         assert beads._cache == {}
         beads.issue("app", "app-1")
         before = {d: dict(v) for d, v in beads._cache.items()}
-        beads.issue("app", "app-1", fresh=True)
+        beads.bd("app", "show", "app-1", js=True, fresh=True)
         assert beads._cache == before
     assert len(shows(stub)) == 3
 
