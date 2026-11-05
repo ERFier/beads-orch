@@ -1,6 +1,6 @@
 # ADR-0075: Parallel changes through a plan slot limit and early runs
 
-Status: Accepted · Date: 2026-10-30 · Ticket `beads-orch-qe0f` · Spec `openspec/changes/parallel-changes` · Amends ADR-0026 ("one run at a time per repo" stays; the `plan` step gets a slot limit; early runs) · Builds on ADR-0019 (integration branches, `merge_into`), ADR-0038 (`integration_conflict_role`) · Amended by [ADR-0111](0111-expedite-ranking.md) (Decision 4: a waiting plan of a non-expedited batch parks for an expedited batch; parked proposals go before the rest of the ranking)
+Status: Accepted · Date: 2026-10-30 · Ticket `beads-orch-qe0f` · Spec `openspec/changes/parallel-changes` · Amends ADR-0026 ("one run at a time per repo" stays; the `plan` step gets a slot limit; early runs) · Builds on ADR-0019 (integration branches, `merge_into`), ADR-0038 (`integration_conflict_role`) · Amended by [ADR-0111](0111-expedite-ranking.md) (Decision 4: a waiting plan of a non-expedited batch parks for an expedited batch; parked proposals go before the rest of the ranking) and [ADR-0117](0117-work-limits.md) (Decisions 2 and 3: the change count holds bug batches and mini changes; slots are granted by priority; expedited batches do not wait)
 
 ## Context
 
@@ -62,6 +62,8 @@ Rejected:
 
 ### Decision 2: The pipeline records its own changes in flight
 
+*Amendment 2026-11-05:* amended by [ADR-0117](0117-work-limits.md) Decision 1 and Decision 10: in a repo with a pipeline, the change count also holds open bug batch records that do not wait and open mini change records; a change planned by hand with `orch plan` still holds none, and the `in_flight` validator moves to `slots.py`.
+
 The entry gets the long-lived field `in_flight`, a list of entries of this form:
 
 ```
@@ -82,6 +84,8 @@ Rejected:
 - **Reading the change ticket on every tick.** It adds one `bd show` per change in flight to every pass. The spec record already gives the normal end.
 
 ### Decision 3: The `plan` step waits for a slot (REQ-367)
+
+*Amendment 2026-11-05:* amended by [ADR-0117](0117-work-limits.md) Decisions 3 and 6: the `plan` step waits while the count of all units (`slots.count`) is at or over `max_changes` or a waiting unit ranks before it by priority and wait start; a batch with an expedited candidate or change mark plans at once, also over the limit.
 
 Before `plan_change`, `_plan` prunes `in_flight` and compares its length `n` with the key `max_changes` (default 1):
 
