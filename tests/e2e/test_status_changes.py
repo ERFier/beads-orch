@@ -154,6 +154,26 @@ def test_no_open_records_no_block(workspace):
     assert "Changes:" not in ws.orch("status")
 
 
+def test_planned_change_before_its_branch_is_listed(workspace):
+    ws = workspace()
+    epic = _epic(ws, "bd-maintenance", children=10)
+    _specs(
+        ws,
+        {
+            f"{REPO}:openspec/changes/bd-maintenance": {
+                "integration": True,
+                "integration_branch": None,
+                "epic": epic,
+            },
+            f"{REPO}:openspec/changes/unplanned": {"epic": epic},
+        },
+    )
+    assert _changes(ws.orch("status")) == [
+        f"  feature/bd-maintenance  change bd-maintenance (epic {epic}): 10 open tickets; "
+        "not started (branch created with the first ticket)"
+    ]
+
+
 def test_records_without_text(workspace):
     ws = workspace()
     closed = _epic(ws, "d")
