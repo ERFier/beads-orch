@@ -1,1 +1,0 @@
-Gates can mark phases by appending `begin <name>` lines to `$ORCH_GATE_PHASES`; gate journal lines record `phases` and `idle_max_s`, `orch metrics` shows a gate-phase table (`metrics-phases.csv`), and gate-debt tickets carry the phase medians. `[general] gate_hang_idle_s` and `gate_hang_factor` configure the hang check.

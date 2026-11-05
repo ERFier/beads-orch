@@ -6,6 +6,48 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.51.0] - 2026-11-05
+
+### Added
+
+- Gates can mark phases by appending `begin <name>` lines to `$ORCH_GATE_PHASES`; gate journal lines record `phases` and `idle_max_s`, `orch metrics` shows a gate-phase table (`metrics-phases.csv`), and gate-debt tickets carry the phase medians. `[general] gate_hang_idle_s` and `gate_hang_factor` configure the hang check.
+- `[tools.<name>] context_tokens`, `[general] prompt_share_pct` and `[repos.<db>.prompt_caps]` set a start-prompt budget per run; `orch prompts show` shows part sizes, cuts and the budget; agent journal lines record the start prompt size.
+
+### Changed
+
+- A local gate whose process group uses no CPU for `gate_hang_idle_s` (default 600 s) after `gate_hang_factor` times its usual duration is stopped as hung instead of running until `timeout_s`; its journal line keeps outcome `timeout` and adds `hang`. Set `gate_hang_idle_s = 0` for the old behaviour.
+- Agent prompts are cut to a budget derived from the tool's context window, with a marker per cut part. A ticket whose core does not fit any tool of its role goes to needs-human before the start. The flaky-test ticket's notes are rewritten as a per-test summary.
+- The README now names the review-branch push exception (ADR-0090) and advises a credential scoped to the review project, and it names the ticket's gate command (metadata key `test`, else the first `TEST:` line) as the accepted shell-command risk.
+
+### Fixed
+
+- A merge that was waiting for approval before a summary role was configured, or while its provider was paused, now gets its review summary at a later loop pass (once the role exists, or once the provider is unpaused), and `orch pending` no longer reports "no summary role configured" once a summary role exists.
+- A release branch defined only in `[repos.<db>.release]` is now protected like one from the change pipeline: review requests never push it and `release_movable` accepts it.
+- A replanned bug-batch member's sub-tickets now build on and merge into the bug batch's integration branch instead of the base branch.
+- A review request whose approval read-back fails now notifies once, not at every pass, and a listed approver's change request after a recorded approval shows in `orch pending`.
+- A send-back whose failing tests (outside the ticket's files) also fail on the target branch holds the ticket until the target changes instead of spending attempts.
+- A test id with a line break can no longer forge an entry in the flaky-tests summary; line breaks in ids become spaces.
+- An attempt-limit stop now gives the triager the latest send-back findings, the ticket's Files and Do-not sections, and whether the failing tests lie in the ticket's files.
+- An expedited batch now starts its proposal run at once instead of holding at propose behind the parked batch.
+- An unknown review provider named in `[repos.<db>.review_requests]` now makes `orch run` exit 2 with the error on stderr, before anything is written to Beads, as the spec requires; it used to exit 1.
+- Archive tickets, the test-debt ticket and base-conflict resolution tickets now take the priority of their change (the epic's, or the highest among its tickets; 0 while the change is expedited) instead of a fixed priority, and an open archive ticket is raised when the change's priority rises, so a finished change no longer waits behind unrelated work.
+- Attempt-limit triage now receives the send-back reason, and a send-back whose failing tests are also red on the target branch no longer spends attempts.
+- Codex out-of-credits is now recognised as a provider quota stop even when hook trace lines surround it, so reviews no longer fail as attempts.
+- Forged or corrupt live-activity data can no longer crash or flood `orch status`: activity rows nested deeper than 5000 levels are skipped, and an activity file with a boolean or non-integer version is ignored.
+- Omitted rows in the ranking input are bounded to a quarter of the budget, so they no longer push top-ranked candidates out.
+- Rank bug step: fold entries are read at most MAX_BATCHES (100) and their drops are logged at most 20 lines plus one summary line, so a large bug step result no longer produces hundreds of log lines.
+- Rank summaries at the smallest size keep their id instead of blanking it.
+- Shell completion no longer offers the top-level commands after an unknown subcommand such as `orch accept <TAB>`; it offers nothing there, as the command does not exist.
+- Sub-tickets created by a plan or replan run no longer keep a `needs-human`, `awaiting-review`, `ready-to-merge` or `awaiting-repo` label copied from their parent; orch removes it after the run and logs each removal.
+- The `close-candidates` step no longer closes a candidate that its change covers only in part: a proposal declares `Coverage: <id> full` or `Coverage: <id> partial: <what remains>`, and a partly covered candidate (or one the proposal names in a non-goal or deferral without a declaration) stays open with a note naming the change and the remaining part.
+- The final run of a replanned ticket and its review now see the goals of the closed sub-tickets as a "Replanned scope" section, so the review no longer asks to undo narrowing the split chose on purpose.
+- The ranking ticket is no longer held by the WIP limit.
+- `orch release after <id>` now works with the real `bd`, which stores the flag as a JSON boolean: orch reads it back and a merged ticket flagged that way triggers the release.
+- `orch status` and `orch pending` mark each ready-to-merge entry with whether it needs your approval (`orch approve <id>`) or not, so a sub-ticket that merges into its change branch is no longer mistaken for one waiting for you; the status headline counts the ready-to-merge entries and those that need your approval. `orch graph` is unchanged and still shows `ticket:approval` for every ready-to-merge unit.
+- `orch status` now lists a planned change whose integration branch does not exist yet (no ticket has started), marked as not started, instead of hiding it from the Changes section.
+- spec-context no longer prints the placeholder "(the repo's schema folder)" when a repo sets no schemas_dir: the OpenSpec config and the Spec Kit constitution leave the schema part out, and name the folder when schemas_dir is set.
+
+
 ## [0.50.0] - 2026-11-04
 
 ### Added
