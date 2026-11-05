@@ -41,7 +41,7 @@ import json
 import os
 import subprocess
 
-from beads_orch import approval, gitops, hooks, util
+from beads_orch import approval, beads, gitops, hooks, util
 
 LOG = os.environ.get("PROBE_LOG")
 NOTES = os.environ.get("PROBE_NOTES")
@@ -100,7 +100,7 @@ if FAULT == "diff-timeout":
 
     approval.git = git
 elif FAULT == "bd-fails":
-    _bd = approval.bd
+    _bd = beads.show_many
 
     def bd(*a, **k):
         old = os.environ.get("FAKE_BD_FAIL")
@@ -113,7 +113,7 @@ elif FAULT == "bd-fails":
             else:
                 os.environ["FAKE_BD_FAIL"] = old
 
-    approval.bd = bd
+    beads.show_many = bd
 elif FAULT == "decide-raises":
 
     def decide(*a, **k):

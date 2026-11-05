@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
 
@@ -92,7 +93,11 @@ class MemoryTracker:
         if label not in labels:
             labels.append(label)
 
-    def remove_label(self, issue_id: str, label: str) -> None:
+    def remove_label(self, issue_id: str, label: str, *, check: bool = False) -> None:
+        if issue_id not in self.issues:
+            if check:
+                raise subprocess.CalledProcessError(1, ["bd", "label", "remove", issue_id, label])
+            return
         labels = self.issues[issue_id]["labels"]
         if label in labels:
             labels.remove(label)
