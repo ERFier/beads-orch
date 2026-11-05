@@ -86,7 +86,8 @@ from .notify import event as notify_event
 from .notify import safe
 from .slots import IN_FLIGHT_MAX, change_merge_priority, in_flight_of, slot_wait_of
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
-from .state import save_state, tstate
+from .state import save_state
+from .store.tickets import tickets
 from .util import bug_batch_of, change_name_of, git, log, replan_of, utc_z
 
 C_DEFAULT_VALIDATE = PIPELINE_DEFAULTS["validate_command"]
@@ -3074,7 +3075,8 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
     if in_field and not read_back_metadata(db, tid, "test", cmd):
         write_gate_command(db, tid, cmd)  # retries the field, else the TEST: line; never raises
     if "approve-proposal" in e["steps"][e["index"] + 1 :]:
-        tstate(ctx.s, db, tid)["human_approval"] = "approve-proposal"
+        repo = tickets(ctx.s)
+        repo.put(repo.ticket(db, tid).evolve(human_approval="approve-proposal"))
     e["ticket"] = tid
     e["proposal"] = {
         "ticket": tid,
