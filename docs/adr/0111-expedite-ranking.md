@@ -1,6 +1,6 @@
 # ADR-0111: An unranked expedited candidate requests a ranking, the ranking ticket is outside the WIP hold, and a waiting plan yields to an expedited batch
 
-Status: Accepted · Date: 2026-11-04 · Candidate `beads-orch-so52` · Spec `openspec/changes/expedite-ranking` · Amends [ADR-0025](0025-candidate-ranking.md) Decision 9 (an expedite mark or pin on an unranked open candidate requests a ranking once per id), [ADR-0021](0021-dispatch-order-wip-limit-and-expedite.md) Decision 3 (a ticket of a `rank` role is never held or counted by the WIP limit) and [ADR-0075](0075-parallel-changes.md) Decision 4 (a waiting plan of a non-expedited batch parks for an expedited batch; parked proposals go before the rest of the ranking) · Builds on [ADR-0026](0026-change-pipeline.md) (one run at a time per repo), [ADR-0110](0110-dispatch-hold.md) (the WIP count and its budget) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
+Status: Accepted · Date: 2026-11-04 · Candidate `beads-orch-so52` · Spec `openspec/changes/expedite-ranking` · Amends [ADR-0025](0025-candidate-ranking.md) Decision 9 (an expedite mark or pin on an unranked open candidate requests a ranking once per id), [ADR-0021](0021-dispatch-order-wip-limit-and-expedite.md) Decision 3 (a ticket of a `rank` role is never held or counted by the WIP limit) and [ADR-0075](0075-parallel-changes.md) Decision 4 (a waiting plan of a non-expedited batch parks for an expedited batch; parked proposals go before the rest of the ranking) · Builds on [ADR-0026](0026-change-pipeline.md) (one run at a time per repo), [ADR-0110](0110-dispatch-hold.md) (the WIP count and its budget) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency) · Amended by [ADR-0118](0118-propose-free-slot.md) (Decisions 4 and 7: the run after a park and the run for a parked proposal are runs for a free slot)
 
 ## Context
 
@@ -73,6 +73,8 @@ Rejected: **expediting the ranking ticket automatically.** An expedite mark woul
 
 ### Decision 4: A waiting plan yields to an expedited batch (REQ-554)
 
+> **Amended by [ADR-0118](0118-propose-free-slot.md) (2026-11-05).** The run that begins at `propose` after a park is a run for a free slot (the field `early` stays); its `propose` passes the free-slot check of REQ-577 because its batch is expedited. Parking itself is unchanged.
+
 When `_slot_wait` would return a wait, `_plan` first checks the yield rule. All of these hold:
 
 - the run started from a change merge or early (the same runs that wait for a slot);
@@ -96,6 +98,8 @@ The yield needs an eligible batch in the stored ranking. A waiting plan does not
 Rejected: **holding the next free slot while a ranking that may see an expedited candidate is open.** The ranker may not batch the candidate, and the slot would stay empty. With Decisions 1 and 3, a ranking runs at the next poll and is not held, so the window is short.
 
 ### Decision 7: The order of `propose` (REQ-555, modified "Which batch comes next")
+
+> **Amended by [ADR-0118](0118-propose-free-slot.md) (2026-11-05).** The run that `_early_start` begins for a parked proposal is a run for a free slot (REQ-368 renamed); the order of `propose` is unchanged.
 
 With `autonomy = 3`, `propose` takes the first of:
 

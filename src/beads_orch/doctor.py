@@ -1476,6 +1476,29 @@ def _gate_target(ctx: Context) -> list[Result]:
     return [Result("ok", f"gate target {target} s over {window} gates")]
 
 
+def _flaky_debt(ctx: Context) -> list[Result]:
+    repo = _cfg(ctx).repos[_item(ctx)]
+    threshold = repo.get("flaky_debt_threshold")
+    if threshold is None:
+        return [Result("ok", "no flaky-debt threshold")]
+    if not _cfg(ctx).general.get("journal", True):
+        reason = "[general] journal = false"
+        fix = "set [general] journal = true"
+    elif not repo.get("gate_rerun"):
+        reason = f"gate_rerun is empty in [repos.{ctx.item}]"
+        fix = f"set gate_rerun in [repos.{ctx.item}]"
+    else:
+        window = repo.get("flaky_debt_window_days") or 7
+        return [Result("ok", f"flaky-debt threshold {threshold} over {window} days")]
+    return [
+        Result(
+            "warn",
+            f"flaky_debt_threshold is set but {reason}; the flaky-debt check has no data",
+            f"{fix} or remove flaky_debt_threshold from [repos.{ctx.item}]",
+        )
+    ]
+
+
 def _review_requests(ctx: Context) -> list[Result]:
     """Local setup of `[repos.<db>.review_requests]`; with --live also the remote and access.
 
@@ -1960,6 +1983,12 @@ _BUILTINS: tuple[Check, ...] = (
         doc="Each configured gate backend is registered and available.",
     ),
     Check("test-budget", "repo", _test_budget, doc="A repo's test budget can be measured."),
+    Check(
+        "flaky-debt",
+        "repo",
+        _flaky_debt,
+        doc="A repo's flaky-debt check has journal and rerun data.",
+    ),
     Check(
         "review-requests",
         "repo",

@@ -53,6 +53,7 @@ NOTIFY_EVENTS: dict[str, tuple[str, str]] = {
     "batch-chosen": ("info", "Batch chosen"),
     "provider-resumed": ("info", "Provider resumed"),
     "gate-flaky": ("info", "Gate flaky"),
+    "flaky-debt": ("info", "Flaky test ticket"),
 }
 NOTIFY_GROUPS = ("action", "info")
 AGENT_ANSWERERS = frozenset({"opus", "system"})  # answerers that are agents, not the human
@@ -71,7 +72,6 @@ PIPELINE_PLACEHOLDERS: dict[str, tuple[str, ...]] = {
 }
 PIPELINE_DEFAULTS: dict = {
     "max_changes": 1,
-    "propose_early": False,
     "release_branch": "main",
     "validate_command": "openspec validate {change} --strict",
     "propose_role": "propose",
@@ -497,6 +497,39 @@ def _check_gate_target(repos: dict, roles: dict) -> None:
             )
 
 
+def _check_flaky_debt(repos: dict, roles: dict) -> None:
+    """Validate the flaky-debt keys of each repo (ADR-0113, REQ-556)."""
+    for db, repo in repos.items():
+        if not isinstance(repo, dict):
+            continue
+        for name, low, high in (
+            ("flaky_debt_threshold", 1, None),
+            ("flaky_debt_window_days", 1, 90),
+        ):
+            if name not in repo:
+                continue
+            value = repo[name]
+            if (
+                not isinstance(value, int)
+                or isinstance(value, bool)
+                or value < low
+                or (high is not None and value > high)
+            ):
+                bound = f">= {low}" if high is None else f"from {low} to {high}"
+                raise ConfigError(
+                    f"orch.toml: [repos.{db}] {name} must be an integer {bound}, got {value!r}"
+                )
+        if "flaky_debt_threshold" not in repo:
+            continue
+        role = repo.get("flaky_debt_role", "impl-complex")
+        rc = roles.get(role) if isinstance(role, str) else None
+        if not isinstance(rc, dict) or rc.get("kind") != "work":
+            raise ConfigError(
+                f'orch.toml: [repos.{db}] flaky_debt_role must name a role of kind "work" '
+                f"in [roles], got {role!r}"
+            )
+
+
 def _check_conflict_role(repos: dict, roles: dict) -> None:
     """Validate integration_conflict_role of each repo (integration-conflicts)."""
     for db, repo in repos.items():
@@ -658,6 +691,7 @@ class Config:
         _check_role_need(self.roles, self.tools)
         _check_role_keys(self.roles)
         _check_gate_target(self.repos, self.roles)
+        _check_flaky_debt(self.repos, self.roles)
         _check_conflict_role(self.repos, self.roles)
         _check_test_budget(self.repos)
         _check_prompt_caps(self.repos)
@@ -1152,6 +1186,32 @@ def deprecated_release_text(db: str) -> str:
     )
 
 
+_RELEASE_AFTER_PROPOSE_WARNED: set[str] = set()
+
+
+def release_after_propose_text(db: str) -> str:
+    return (
+        f"[repos.{db}.pipeline] steps: release after propose runs only in a change merge's run; "
+        f"move it before propose or to [repos.{db}.release] (ADR-0118)"
+    )
+
+
+def release_after_propose(steps: list[str]) -> bool:
+    """True when `release` is listed after `propose` in a change pipeline's steps (ADR-0118)."""
+    return (
+        "release" in steps
+        and "propose" in steps
+        and steps.index("release") > steps.index("propose")
+    )
+
+
+_PROPOSE_EARLY_WARNED: set[str] = set()
+
+
+def removed_propose_early_text(db: str) -> str:
+    return f"[repos.{db}.pipeline] propose_early is removed and ignored (ADR-0118)"
+
+
 def _check_releases(repos: dict, pipelines: dict[str, dict]) -> dict[str, dict]:
     """Validate `[repos.<db>.release]` (ADR-0103 Decisions 2 and 7) and the cross-table rules."""
     out: dict[str, dict] = {}
@@ -1246,6 +1306,9 @@ def _check_pipeline_table(db: str, repo: dict, roles: dict) -> dict:
         raise ConfigError(f"{where} steps must be a non-empty list of step names, got {steps!r}")
     cmds, human = _check_commands_human(where, table, PIPELINE_PLACEHOLDERS["commands"])
     _check_step_order(where, f"[repos.{db}.pipeline.commands]", steps, cmds)
+    if release_after_propose(steps) and db not in _RELEASE_AFTER_PROPOSE_WARNED:
+        _RELEASE_AFTER_PROPOSE_WARNED.add(db)
+        _warn_stderr(release_after_propose_text(db))
     rb = table.get("release_branch", PIPELINE_DEFAULTS["release_branch"])
     if "release_branch" in table and (not isinstance(rb, str) or not BRANCH_RE.fullmatch(rb)):
         raise ConfigError(f"{where} release_branch must be a branch name, got {rb!r}")
@@ -1271,18 +1334,18 @@ def _check_pipeline_table(db: str, repo: dict, roles: dict) -> dict:
     max_changes = table.get("max_changes", PIPELINE_DEFAULTS["max_changes"])
     if not _is_int(max_changes, 1):
         raise ConfigError(f"{where} max_changes must be an integer >= 1, got {max_changes!r}")
-    propose_early = table.get("propose_early", PIPELINE_DEFAULTS["propose_early"])
-    if not isinstance(propose_early, bool):
-        raise ConfigError(f"{where} propose_early must be a boolean, got {propose_early!r}")
-    if max_changes > 1 or propose_early:
+    if max_changes > 1:
         if "plan" not in steps:
-            raise ConfigError(f"{where} max_changes and propose_early need a plan step")
+            raise ConfigError(f"{where} max_changes needs a plan step")
         if repo.get("integration_branches") is not True:
             raise ConfigError(
-                f"{where} max_changes and propose_early need integration_branches = true "
-                f"in [repos.{db}]"
+                f"{where} max_changes needs integration_branches = true in [repos.{db}]"
             )
+    if "propose_early" in table and db not in _PROPOSE_EARLY_WARNED:
+        _PROPOSE_EARLY_WARNED.add(db)
+        _warn_stderr(removed_propose_early_text(db))
     merged = {**PIPELINE_DEFAULTS, **table}
+    merged.pop("propose_early", None)
     merged["steps"] = list(steps)
     merged["commands"] = dict(cmds)
     merged["human"] = dict(human)

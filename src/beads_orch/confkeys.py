@@ -418,6 +418,26 @@ KEYS: tuple[Key, ...] = (
         since="0.19.0",
     ),
     Key(
+        "repos.*.flaky_debt_threshold",
+        "gate",
+        help="Gate-rerun passes in the window that file flaky-debt work; unset disables.",
+        since="0.51.0",
+    ),
+    Key(
+        "repos.*.flaky_debt_window_days",
+        "gate",
+        default=7,
+        help="Days (1 to 90) of gate-rerun passes the flaky-debt check counts.",
+        since="0.51.0",
+    ),
+    Key(
+        "repos.*.flaky_debt_role",
+        "policy",
+        default="impl-complex",
+        help="Role assigned flaky-debt work.",
+        since="0.51.0",
+    ),
+    Key(
         "repos.*.test_budget_s",
         "gate",
         help="Added-test duration budget in seconds.",
@@ -495,9 +515,15 @@ KEYS: tuple[Key, ...] = (
             "policy",
             default=value,
             help=f"Pipeline {name.replace('_', ' ')}.",
-            since="0.45.0" if name in ("max_changes", "propose_early") else "0.17.0",
+            since="0.45.0" if name == "max_changes" else "0.17.0",
         )
         for name, value in config.PIPELINE_DEFAULTS.items()
+    ),
+    Key(
+        "repos.*.pipeline.propose_early",
+        "policy",
+        help="Removed; ignored with a warning (ADR-0118).",
+        since="0.45.0",
     ),
     Key("repos.*.pipeline.steps", "policy", help="Ordered pipeline steps.", since="0.17.0"),
     Key(

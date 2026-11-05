@@ -42,6 +42,7 @@ table has one row for it, not one per name.
 | `defect` | A convention for a ticket about a bug found by a tester; orch does not read it. | human | none | yes, as a mark for yourself | yes |
 | `test-debt` | The ticket records test debt of a change; orch reuses an open one instead of filing another. | orch (gitops) | orch (gitops) | yes, to mark a ticket as test debt | yes, once the debt is paid |
 | `gate-debt` | The ticket records gate-duration debt: orch files it when the median duration of the successful full merge gates exceeds `gate_target_s` over `gate_target_window` gates; at most one open ticket of this label per repo. | orch (loop) | orch (loop) | yes, to mark a ticket as gate debt | yes, once the gate duration debt is paid (the gate is faster than the target again) |
+| `flaky-debt` | The ticket records a flaky test: orch files it when a test's flaky gate reruns reach `flaky_debt_threshold`; at most one open ticket per test. | orch (loop) | orch (loop) | yes, to mark a ticket as flaky debt | yes, once the test is fixed |
 
 `label:<n>` in an approval decision is a display form of the policy's matched labels and not a
 Beads label. `hk:<n>` is a ranking key of the candidates and not a label.

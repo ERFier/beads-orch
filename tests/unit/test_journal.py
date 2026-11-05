@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import journal, pool, state
+from beads_orch import gatebackends, journal, pool, state
 from beads_orch.config import C
 
 
@@ -215,6 +215,59 @@ def test_req396_backend_fields(jd):
     ]
     rows = journal.summarize([new], lambda ln: ln["repo"], gates=True)
     assert rows[0]["gate_s"] == 1.3
+
+
+@pytest.mark.req("REQ-561")
+def test_req561_flaky_rerun_without_test_ids(jd):
+    assert _gate(resources=False, flaky=True, flaky_tests=()) is True
+    (line,) = journal.read()
+    assert line["flaky"] is True and "flaky_tests" not in line
+
+
+@pytest.mark.req("REQ-561")
+def test_req561_failed_rerun(jd):
+    assert _gate(resources=False, flaky=False, flaky_tests=("tests/a.py::t",)) is True
+    (line,) = journal.read()
+    assert "flaky_tests" not in line
+
+
+@pytest.mark.req("REQ-561")
+def test_req561_drops_bad_ids(jd):
+    good = [f"tests/a.py::t{n}" for n in range(12)]
+    bad = ["-x", "a\nb", "a" * 201, 5, None]
+    assert _gate(resources=False, flaky=True, flaky_tests=(*bad, *good)) is True
+    (line,) = journal.read()
+    assert line["flaky_tests"] == good[:10]
+
+
+@pytest.mark.req("REQ-561")
+@pytest.mark.parametrize("bad", ["tests/a.py::t", {"a": 1}, [1, 2, 3], None, 7])
+def test_req561_malformed_flaky_tests_read_and_summarize(jd, bad):
+    assert _gate(resources=False, flaky=True, flaky_tests=("t.py::a",), stage="rerun") is True
+    (line,) = journal.read()
+    line["flaky_tests"] = bad
+    import json
+
+    journal.path().write_text(json.dumps(line) + "\n", encoding="utf-8")
+    (back,) = journal.read()
+    assert back["flaky_tests"] == bad
+    rows = journal.summarize([back], lambda ln: ln["repo"], gates=True)
+    assert rows[0]["gate_s"] == 1.3
+
+
+@pytest.mark.req("REQ-561")
+def test_req561_test_id_pattern_matches_gatebackends():
+    assert journal._TEST_ID.pattern == gatebackends._ID_OK.pattern
+
+
+@pytest.mark.req("REQ-561")
+def test_req561_older_lines(jd):
+    assert _gate(resources=False, flaky=True, stage="rerun") is True
+    assert _gate(resources=False, flaky=True, flaky_tests=("t.py::a",), stage="rerun") is True
+    old, new = journal.read()
+    assert "flaky_tests" not in old and new["flaky_tests"] == ["t.py::a"]
+    rows = journal.summarize([old, new], lambda ln: ln["repo"], gates=True)
+    assert rows[0]["gate_s"] == 2.6
 
 
 @pytest.mark.req("REQ-535")

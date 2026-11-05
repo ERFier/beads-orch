@@ -2623,7 +2623,8 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
         head = f"Pipeline of {d}: last run {_pl_text(e['run'], 20)} finished"
     elif e["early"]:
         head = (
-            f"Pipeline of {d}: run {_pl_text(e['run'], 20)} early, started {_pl_when(e['started'])}"
+            f"Pipeline of {d}: run {_pl_text(e['run'], 20)} for a free slot, "
+            f"started {_pl_when(e['started'])}"
         )
     else:
         what = (
