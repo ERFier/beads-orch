@@ -2605,6 +2605,10 @@ def _kept_release_values(db: str, e: dict) -> None:
 
 def _release(ctx: StepContext) -> Outcome:
     """`release`: version, release commit, merges and tag, resumable (ADR-0026 Decision 6)."""
+    steps, at = ctx.entry.get("steps") or [], ctx.entry.get("index", ctx.index)
+    if ctx.kind is CHANGE and not ctx.entry.get("change") and "propose" in steps[:at]:
+        log(f"pipeline {ctx.db}: run {ctx.entry['run']} skips release: no change merge in this run")
+        return Outcome("done", "skipped: no change merge in this run")
     try:
         return _release_steps(ctx)
     except (ValueError, RuntimeError, OSError) as ex:
