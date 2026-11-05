@@ -16,6 +16,7 @@ from datetime import date
 from pathlib import Path
 
 from .config import all_dbs, repo_path
+from .feature_registry import Feature, register_feature
 from .flow import one_line
 from .shared import instance_id, known_instance_id
 from .util import log, sh
@@ -907,3 +908,16 @@ def find_db(tid, state=None):
         if one(bd(db, "show", tid, js=True, check=False)).get("id") == tid:
             return db
     return None
+
+
+register_feature(
+    Feature(
+        "bd-maintenance",
+        since="0.51.0",
+        keys=("repos.*.bd_gc.every_h",),
+        docs="docs/guide/how/bd-maintenance.md, docs/reference/configuration.md",
+        summary="scheduled bd gc keeps a repo's Beads store small",
+        applies=lambda c: False,
+    ),
+    module=__name__,
+)
