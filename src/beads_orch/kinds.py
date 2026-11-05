@@ -1072,7 +1072,6 @@ def _plan_mitigations(db, i, res):
         root_of(tid),
         create=bd_create,
         closed_ok=False,
-        inherit_labels=False,
     )
     dep_add(db, pid, tid)
     log(f"{tid}: {len(mitigations)} measure(s) → planning ticket {pid}")
