@@ -56,7 +56,7 @@ GUARDS = (
     Guard("base-check", "base check", "gitops.ensure_base"),
     Guard("merge-gate", "merge gate", "gitops.run_gate"),
     Guard("approval", "approval", "gitops.hold_for_approval"),
-    Guard("merge-into", "merge into", "gitops.merge_into"),
+    Guard("merge-into", "merge into", "adapters.git.GitVcs"),
     Guard("release-gate", "release gate", "gitops.release_gate"),
 )
 BOUNDS = (
