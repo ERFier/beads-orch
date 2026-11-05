@@ -430,6 +430,33 @@ def _run_bd_gc(s: dict, now: datetime, busy_dbs: set[str], stopping: Callable[[]
     return changed
 
 
+BD_CALLS_EVERY_S = 3600
+
+
+def _flush_bd_calls() -> None:
+    """Write one bd-calls line per db with calls and reset the counts; never raises (REQ-569)."""
+    try:
+        for db, c in sorted(beads.take_counts().items()):
+            journal.append_bd_calls(
+                repo=db,
+                calls=c["calls"],
+                cache_hits=c["cache_hits"],
+                run_s=c["run_s"],
+                wait_s=c["wait_s"],
+            )
+    except Exception as e:  # noqa: BLE001 - a journal line never stops the loop
+        log(f"bd calls journal failed: {type(e).__name__}")
+
+
+def _bd_calls_tick(last: float) -> float:
+    """Start of a pass: set the counting switch; flush when an hour passed since `last`."""
+    beads.set_counting(journal.enabled())
+    if time.monotonic() - last < BD_CALLS_EVERY_S:
+        return last
+    _flush_bd_calls()
+    return time.monotonic()
+
+
 def _log_dispatch_hold(dp: dict | None) -> None:
     """Log once when the dispatch pause starts to hold and once when it ends (ADR-0030)."""
     global _DISPATCH_HELD
@@ -1888,8 +1915,10 @@ def run(once=False, max_tickets=None):
                 serial_wait()  # one job at a time: today's order
             return job
 
+        bd_calls_at = time.monotonic()
         try:
             while (max_tickets is None or done < max_tickets) and not stop_requested[0]:
+                bd_calls_at = _bd_calls_tick(bd_calls_at)
                 with beads.pass_cache():
                     C.reload_if_changed()
                     schedule.reload_if_changed()
@@ -2081,6 +2110,7 @@ def run(once=False, max_tickets=None):
         try:
             jobs.stop(JOIN_S)
         finally:
+            _flush_bd_calls()
             try:
                 progress.uninstall()
             finally:

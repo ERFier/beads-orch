@@ -24,7 +24,7 @@ from .util import log, parse_time
 SCHEMA_VERSION = 1
 FILE_NAME = "runs.jsonl"
 _MAX_LINE = 2**20
-_TYPES = ("agent", "gate", "pipeline", "release-pipeline", "gate_discarded", "bd-gc")
+_TYPES = ("agent", "gate", "pipeline", "release-pipeline", "gate_discarded", "bd-gc", "bd-calls")
 SCOPES = ("attempt", "integration", "full")
 _NAME = 200
 _PATH = 4096
@@ -636,6 +636,24 @@ def append_bd_gc(
     if not ok:
         entry["reason"] = _cut(reason or "", 200)
     return append(entry)
+
+
+def append_bd_calls(
+    *, repo: str, calls: dict[str, int], cache_hits: int, run_s: float, wait_s: float
+) -> bool:
+    """Append one bd-calls line of a db: calls since the last line (ADR-0115 Decision 8)."""
+    if not enabled():
+        return False
+    return append(
+        {
+            "type": "bd-calls",
+            "repo": _cut(repo, _NAME),
+            "calls": {_cut(k, 32): int(calls[k]) for k in sorted(calls)},
+            "cache_hits": int(cache_hits),
+            "run_s": round(run_s, 1),
+            "wait_s": round(wait_s, 1),
+        }
+    )
 
 
 def append_gate_discarded(*, ticket: str, repo: str, target: str, commit: str, reason: str) -> bool:

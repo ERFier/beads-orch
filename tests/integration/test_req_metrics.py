@@ -371,3 +371,24 @@ def test_damaged_line_is_skipped_by_metrics(workspace):
     rc, out = _metrics(ws)
     assert rc == 0 and "Traceback" not in out
     assert "Total: 2 runs" in out and "zz" not in out
+
+
+def test_req566_metrics_unchanged(workspace):
+    ws = workspace()
+    base = [_agent(A1, 5, ticket="m.1"), _gate(G1, 1, "attempt", ticket="m.1")]
+    extra = [
+        {"v": 1, "type": "bd-gc", "repo": "app", "ok": True, "duration_s": 1.0},
+        {
+            "v": 1,
+            "type": "bd-calls",
+            "repo": "app",
+            "calls": {"show": 3},
+            "cache_hits": 2,
+            "run_s": 1.0,
+            "wait_s": 0.0,
+        },
+    ]
+    _write(ws, base)
+    plain = _metrics(ws)
+    _write(ws, [base[0], extra[0], base[1], extra[1]])
+    assert _metrics(ws) == plain and plain[0] == 0
