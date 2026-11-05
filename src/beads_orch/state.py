@@ -45,6 +45,7 @@ _DICT_SECTIONS = (
     "ids",
     "decisions",
     "beads_migrated",
+    "outbox",
 )
 
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")

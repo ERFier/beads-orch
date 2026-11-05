@@ -22,6 +22,8 @@ Everything orch drives is a **unit** of a known kind (`core.units.UnitKind`). It
 
 ### Decision 2: Domain events with an outbox
 
+**Amendment (2026-11-05, `beads-orch-2c40`):** [ADR-0122](0122-events-outbox.md) Decision 4 sets a provisional version rule until unit records exist (C1, `beads-orch-td2a`): an event's version is one more than the highest stored version of that unit in the outbox, or 1; events of one publish call for one unit share it.
+
 Every transition that others react to emits a typed **domain event** (`core.events`). Events are written to a persisted outbox and delivered to subscribers at most once each. The idempotency key is `<name>@<unit>#<version>`. The release trigger, notifications, journal lines and plugin hooks become subscribers, and their inline call sites are removed. As with plugin hooks today, a subscriber can never stop the loop.
 
 ### Decision 3: One merge service
