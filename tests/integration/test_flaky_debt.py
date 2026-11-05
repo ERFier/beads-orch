@@ -164,11 +164,38 @@ def test_req561_default_unchanged(env, tmp_path, monkeypatch):
     ok, *_ = gitops.run_gate(DB, {"id": "t-1", "description": f"TEST: {first}"}, str(repo))
     assert ok is True
     lines = [x for x in journal.read() if x["type"] == "gate"]
-    run1 = next(x for x in lines if x["stage"] != "rerun")
-    rerun = next(x for x in lines if x["stage"] == "rerun")
-    assert rerun["flaky"] is True and rerun["flaky_tests"] == ["tests/a.py::t[x]"]
-    assert "flaky_tests" not in run1
-    assert set(rerun) - {"flaky_tests"} <= set(run1) | {"flaky", "rerun_of"}
+    assert len(lines) == 2
+    run1, rerun = lines
+    variable = {
+        "start", "end", "duration_s", "nice", "host", "cpus", "cpu_model",
+        "mem_mb", "peak_rss_mb", "cpu_s", "gate_workers",
+    }  # fmt: skip
+    legacy_keys = {
+        "v",
+        "type",
+        "ticket",
+        "repo",
+        "stage",
+        "rerun_of",
+        "command",
+        "outcome",
+        "flaky",
+        "scope",
+    }
+    legacy_run1 = {
+        "v": journal.SCHEMA_VERSION, "type": "gate", "ticket": "t-1", "repo": DB,
+        "stage": "attempt", "rerun_of": None, "command": first, "outcome": "failed",
+        "flaky": False, "scope": "attempt",
+    }  # fmt: skip
+    legacy_rerun = {
+        **legacy_run1, "stage": "rerun", "rerun_of": "attempt", "command": "true",
+        "outcome": "passed", "flaky": True,
+    }  # fmt: skip
+    assert {k: v for k, v in run1.items() if k not in variable} == legacy_run1
+    rerun_fixed = {k: v for k, v in rerun.items() if k not in variable}
+    assert set(rerun_fixed) == legacy_keys | {"flaky_tests"}
+    assert rerun_fixed.pop("flaky_tests") == ["tests/a.py::t[x]"]
+    assert rerun_fixed == legacy_rerun
     # many flaky reruns in the journal, check runs: nothing is filed, nothing is stored
     journal_flakes(5)
     state: dict = {}

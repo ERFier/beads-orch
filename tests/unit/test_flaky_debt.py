@@ -585,3 +585,28 @@ def test_req558_unchanged_journal_is_not_read_twice(env, monkeypatch, tmp_path):
     (tmp_path / "journal.jsonl").write_text("{}\n{}\n")  # the journal grew
     flakydebt.check(s)
     assert len(reads) == 3
+
+
+EXPECTED_GROUPS = {
+    **dict.fromkeys(
+        (
+            "question human-task needs-human ready-to-merge merge-blocked merge-blocked-env "
+            "approval-void provider-paused pipeline-close-check message"
+        ).split(),
+        "action",
+    ),
+    **dict.fromkeys(
+        (
+            "pipeline-started pipeline-finished pipeline-step release-started released restarted "
+            "change-merged ranking batch-chosen provider-resumed gate-flaky flaky-debt"
+        ).split(),
+        "info",
+    ),
+}
+
+
+def test_req562_catalogue_groups():
+    from beads_orch.config import NOTIFY_EVENTS
+
+    assert {name: group for name, (group, _) in NOTIFY_EVENTS.items()} == EXPECTED_GROUPS
+    assert NOTIFY_EVENTS["flaky-debt"] == ("info", "Flaky test ticket")
