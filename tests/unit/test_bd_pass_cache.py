@@ -204,3 +204,33 @@ def test_req565_every_bd_subprocess_holds_the_lock(stub):
     beads.bd("app", "show", "app-1", js=True)
     beads.gc("app")
     assert len(stub.calls) >= 5 and all(stub.locked)
+
+
+def test_req567_write_during_read_clears(stub):
+    workers = []
+    orig = beads.sh
+
+    def racing(cmd, **kw):
+        r = orig(cmd, **kw)
+        if cmd[1] == "show" and not workers:
+            # a worker's write waits for the db lock the read still holds
+            def write():
+                stub.assignee = "new"
+                beads.bd("app", "update", "app-1", "--assignee", "new")
+
+            t = threading.Thread(target=write)
+            workers.append(t)
+            t.start()
+        return r
+
+    beads.sh = racing  # type: ignore[assignment]
+    try:
+        with beads.pass_cache():
+            first = beads.issue("app", "app-1")
+            workers[0].join(5)
+            second = beads.issue("app", "app-1")
+    finally:
+        beads.sh = orig
+    assert first["assignee"] == ""
+    assert second["assignee"] == "new"
+    assert len(shows(stub)) == 2

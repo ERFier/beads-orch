@@ -69,19 +69,31 @@ def pass_cache() -> Iterator[None]:
 
 
 def _run(
-    db: str, argv: list[str], *, check: bool, timeout: float | None = None
+    db: str,
+    argv: list[str],
+    *,
+    check: bool,
+    timeout: float | None = None,
+    store: bool = False,
 ) -> subprocess.CompletedProcess:
-    """The one path to a bd subprocess: under the db lock; a write clears the db's cache."""
+    """The one path to a bd subprocess: under the db lock; a write clears the db's cache.
+
+    With `store`, a successful read is stored while the lock is still held, so a write of another
+    thread cannot clear the db's entries between the read and its store.
+    """
     with _db_lock(db):  # one bd call at a time per database
         if not argv or argv[0] not in READ_SUBCOMMANDS:
             _cache.pop(db, None)
-        return sh(
+        r = sh(
             ["bd", *argv],
             cwd=repo_path(db),
             check=check,
             extra_env=bd_env(db),
             timeout=timeout,
         )
+        if store and not r.returncode:
+            _cache.setdefault(db, {})[tuple(argv)] = r.stdout
+        return r
 
 
 def bd(db, *args, js=False, check=True, fresh=False):
@@ -95,12 +107,10 @@ def bd(db, *args, js=False, check=True, fresh=False):
     key = tuple(argv)
     stdout = _cache.get(db, {}).get(key) if cacheable else None
     if stdout is None:
-        r = _run(db, argv, check=check)
+        r = _run(db, argv, check=check, store=cacheable)
         stdout = r.stdout
         if r.returncode:
             return None if js else stdout
-        if cacheable:
-            _cache.setdefault(db, {})[key] = stdout
     if not js:
         return stdout
     out = stdout.strip()
