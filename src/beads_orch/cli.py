@@ -46,6 +46,7 @@ from . import (
     progress,
     secrets,
     skills,
+    slots,
     speckit,
     specs,
     strategies,
@@ -1080,16 +1081,22 @@ def _pipeline_lines(
             parts.append(part)
         lines.append("Pipeline: " + ", ".join(parts))
     for db in pipeline.pipeline_repos():
-        in_flight = pipeline.entry(s, db)["in_flight"]
-        if in_flight:
-            maximum = C.pipelines[db].get("max_changes", 1)
-            names = ", ".join(_pl_text(x["name"], 100) for x in in_flight)
-            lines.append(
-                f"Changes in flight: {_pl_text(db, 80)} {len(in_flight)}/{maximum} ({names})"
-            )
-    if waiting or running_new:
+        flying = slots.units(s, db)
+        queue = sorted(slots.waiting(s, db), key=slots._rank)
+        if flying or queue:
+            maximum = slots.limit(db)
+            text = f"Changes in flight: {_pl_text(db, 80)} {len(flying)}/{maximum}"
+            if flying:
+                text += " (" + ", ".join(_pl_text(u.name, 100) for u in flying) + ")"
+            if queue:
+                text += "; waiting: " + ", ".join(_pl_text(u.name, 100) for u in queue)
+            lines.append(text)
+    if wip.review or wip.queued or wip.merging or running_new:
         limit = C.general.get("wip_limit", 2)
-        text = f"in review or merge {len(waiting)}, new running {len(running_new)}"
+        text = f"in review {len(wip.review)}, queued for merge {len(wip.queued)}"
+        if wip.merging:
+            text += f" (+{len(wip.merging)} merging, not counted)"
+        text += f", new running {len(running_new)}"
         if limit == 0:
             text += " (no limit)"
         else:
@@ -1485,6 +1492,7 @@ QUEUE_REASONS = {
     "provider-paused": "provider paused",
     "sub-tickets": "open sub-tickets",
     "change-held": "change held",
+    "change-slot": "waiting for a change slot",
 }
 
 
@@ -1532,6 +1540,8 @@ def _queue_waiting(db, rows, ready_ids, ordered, skipped, s, questions, wip_text
 def _queue_reason_text(reason: str, detail: str) -> str:
     text = _queue_detail(reason, detail)
     if reason == "wip":
+        return text
+    if reason == "change-slot" and text.startswith(QUEUE_REASONS[reason]):
         return text
     if reason == "in-progress":
         return "in progress" + (f" (job {text})" if text else "")
@@ -1623,7 +1633,7 @@ def cmd_queue(a):
                 if d not in open_by_db:
                     open_by_db[d] = open_issues(d)
             wip = flow.wip_count(open_by_db, runs(s), has_label)
-            held, running_new = [*wip.review, *wip.queued], wip.running_new
+            running_new = wip.running_new
             waiting = _queue_waiting(
                 db,
                 open_by_db[db],
@@ -1632,8 +1642,9 @@ def cmd_queue(a):
                 [e for e in skipped if any(r.get("id") == e[0] for r in ready_by_db[db])],
                 s,
                 questions,
-                f"{len(held)} in review or merge, {len(running_new)} new running, "
-                f"wip_limit {C.general.get('wip_limit', 2)}",
+                f"{len(wip.review)} in review, {len(wip.queued)} queued for merge"
+                + (f" (+{len(wip.merging)} merging, not counted)" if wip.merging else "")
+                + f", {len(running_new)} new running, wip_limit {C.general.get('wip_limit', 2)}",
             )
         out_repos.append((db, nexts, waiting))
     if a.json:
@@ -2638,12 +2649,23 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
                 f"  Retry: close {tid} or orch pipeline resume --repo {d}; "
                 f"continue: orch pipeline skip {_pl_text(step, 60)} --repo {d}"
             )
-    if e["in_flight"]:
+    flying = slots.units(s, db)
+    if flying:
         maximum = C.pipelines[db].get("max_changes", 1)
         shown_changes = ", ".join(
-            f"{_pl_text(x['name'], 100)} (plan {_pl_text(x['plan'], 80)})" for x in e["in_flight"]
+            f"{_pl_text(u.name, 100)} ("
+            + {
+                "change": f"plan {_pl_text(u.plan or '', 80)}",
+                "bugs": "bug batch",
+                "replan": "mini change",
+            }[u.kind]
+            + ")"
+            for u in flying
         )
-        lines.append(f"In flight ({len(e['in_flight'])} of {maximum}): {shown_changes}")
+        lines.append(f"In flight ({len(flying)} of {maximum}): {shown_changes}")
+    queue = sorted(slots.waiting(s, db), key=slots._rank)
+    if queue:
+        lines.append("Waiting for a slot: " + ", ".join(_pl_text(u.name, 100) for u in queue))
     for x in e["parked"]:
         shown_ticket = _pl_text(x["proposal"]["ticket"], 80)
         lines.append(f"parked: {_pl_text(x['batch'], 100)} ({shown_ticket})")
@@ -2678,7 +2700,25 @@ def _pl_json(s, db: str, configured: bool) -> dict:
         **{k: e[k] for k in keys},
         "early": e["early"],
         "max_changes": C.pipelines.get(db, {}).get("max_changes", 1),
-        "in_flight": e["in_flight"],
+        "in_flight": [
+            {
+                **next((x for x in e["in_flight"] if x["key"] == u.key), {}),
+                "name": u.name,
+                "key": u.key,
+                "kind": u.kind,
+            }
+            for u in slots.units(s, db)
+        ],
+        "slot_waiting": [
+            {
+                "key": u.key,
+                "name": u.name,
+                "kind": u.kind,
+                "priority": u.priority,
+                "since": u.since,
+            }
+            for u in sorted(slots.waiting(s, db), key=slots._rank)
+        ],
         "parked": [
             {
                 "batch": x["batch"],
