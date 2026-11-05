@@ -1,6 +1,6 @@
 # ADR-0105: A replanned ticket's sub-tickets build on one integration branch (mini change)
 
-Status: Accepted · Date: 2026-11-03 · Candidate `beads-orch-jrnu` · Spec `openspec/changes/replanned-mini-change` · Builds on [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (integration branches, `merge_into`), [ADR-0038](0038-integration-conflicts.md) (conflict hold), [ADR-0041](0041-change-ticket-tree.md) (ticket tree, replans in place) and [ADR-0097](0097-bug-batches.md) (bug batches as plan records without a change folder; `specs.is_bug_batch` becomes `specs.has_no_folder`)
+Status: Accepted · Date: 2026-11-03 · Candidate `beads-orch-jrnu` · Spec `openspec/changes/replanned-mini-change` · Builds on [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (integration branches, `merge_into`), [ADR-0038](0038-integration-conflicts.md) (conflict hold), [ADR-0041](0041-change-ticket-tree.md) (ticket tree, replans in place) and [ADR-0097](0097-bug-batches.md) (bug batches as plan records without a change folder; `specs.is_bug_batch` becomes `specs.has_no_folder`) · Amended by [ADR-0117](0117-work-limits.md) (Decision 1: a mini change takes a change slot at once; the log line names the count)
 
 ## Context
 
@@ -49,6 +49,8 @@ The new risk is R-204 (see "Consequences and risks"). The security-architecture 
 ## Decision
 
 ### Decision 1: A `replan` plan record, opened after a completed replan (REQ-521)
+
+*Amendment 2026-11-05:* amended by [ADR-0117](0117-work-limits.md) Decision 5: an open mini change takes a change slot at once, also over `max_changes`, and in a repo with a pipeline the log line reads `<tid>: sub-tickets build on <branch> (mini change, change slot <n> of <max>)`.
 
 At the end of a completed replan (`status: done`, after `_replan_depends_on`), orch calls `gitops.open_replan_change(db, i, s)`. It opens a record only when all of these hold:
 

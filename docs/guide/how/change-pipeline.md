@@ -15,12 +15,15 @@ On every loop pass, for each repo that lists `pipeline.steps`. A step runs once 
 - `orch pipeline` shows each repo's current step; `orch plan` turns a request or a spec into tickets.
 - The `release` step builds the changelog, merges the release branch, creates the tag `v<version>` and never pushes. `follow-up` then files a ticket for the change's follow-up checks.
 - Log lines: `run <run> parked: batch <b> yields to expedited batch <x>`, `resumed parked proposal <ticket>`, `parked proposal <ticket> dropped: <reason>`. `orch pipeline` shows `parked: <batch> (<proposal ticket>)`.
+- Log lines for the slots: `waiting for a change slot: <n> of <max> in flight (<names>)`, `<key>: change slot granted (<n> of <max>)`, and `(mini change, change slot <n> of <max>)` for a mini change.
+- `orch pipeline` shows `In flight (<n> of <max>): <names>` and `Waiting for a slot: <names>`; `orch status` shows `Changes in flight: <db> <n>/<max> (<names>); waiting: <names>`.
 - A pause or a failed step ends in `needs-human` with a comment.
 
 ## What you can decide
 
 - `repos.<db>.pipeline.steps` and the other `pipeline` keys choose the steps, the release command and the timeouts.
-- Expedite a candidate or its batch to let its change pass a waiting one; a run of `orch pipeline start` never yields. `max_changes` and `propose_early` set how many changes wait.
+- Expedite a candidate or its batch to let its change pass a waiting one; a run of `orch pipeline start` never yields. `propose_early` sets how many changes wait.
+- `max_changes` (default 1) counts every unit that ends in its own merge into the base branch: planned changes, bug batches that hold a slot and open mini changes. A free slot goes to the most urgent waiting unit by priority, across kinds. A mini change (a replan of one ticket) and an expedited unit go over the limit and never wait; running work is never stalled by it.
 - `repos.<db>.openspec_validate` is the command that checks a proposal.
 - Keys: [Configuration](../../reference/configuration.md). `repos.<db>.release` configures the separate release pipeline. Commands `pipeline`, `plan` and `release`: [CLI](../../reference/cli.md).
 

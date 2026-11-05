@@ -106,7 +106,7 @@ def test_req548_burst_after_a_merge_starts_one_new_ticket(workspace, monkeypatch
         while not any(m.exists() for m in markers.values()):
             assert time.monotonic() < deadline, "no new ticket started"
             time.sleep(0.1)
-        out.wait_for("new work waits: 1 in review or merge, 1 new running, wip_limit 2")
+        out.wait_for("new work waits: 0 in review, 1 queued for merge, 1 new running, wip_limit 2")
         # the read at seen+1 belongs to the next pass, the read at seen+2 happens only after
         # that pass finished its dispatch selection, with the first job still blocked
         seen = ready_reads()

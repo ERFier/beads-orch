@@ -120,6 +120,7 @@ def test_tick_repo_never_raises(monkeypatch):
 
     monkeypatch.setattr(pipeline, "_tick_repo", boom)
     monkeypatch.setattr(pipeline, "log", logs.append)
+    monkeypatch.setattr(C, "pipelines", {}, raising=False)
     now = datetime.now(UTC)
     assert pipeline.tick_repo({}, "sys", now, started_at=now, halt=lambda: None) is None
     assert logs == ["pipeline sys: tick failed: RuntimeError"]
