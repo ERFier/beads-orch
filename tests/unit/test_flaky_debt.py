@@ -474,28 +474,35 @@ def test_req557_unqualified_lines_are_never_counted(env, bad):
     assert not env.bd.calls and not env.notes
 
 
+_UNLOGGED = pytest.mark.xfail(
+    strict=True,
+    reason="finding: flakydebt._recorded resets a non-dict flaky_debt state without logging (REQ-560)",
+)
+
+
 @pytest.mark.parametrize(
-    "state",
+    ("state", "logged"),
     [
-        [],
-        ["app"],
-        "x",
-        {"app": "app-11"},
-        {"app": ["app-11"]},
-        {"app": {GROUP: {"ticket": "app-11"}}},
-        {"app": {GROUP: {"ticket": "app-11", "filed": "2026-11-04T12:00:00"}}},
-        {"app": {GROUP: {"ticket": "app-11", "filed": "yesterday"}}},
-        {"app": {GROUP: {"ticket": "app-11", "filed": None}}},
-        {"app": {GROUP: ["app-11", "2026-11-05T09:00:00Z"]}},
-        {"app": {GROUP: {"ticket": "app-11", "filed": "2026-10-01T00:00:00Z"}}},
+        pytest.param([], True, marks=_UNLOGGED),
+        pytest.param(["app"], True, marks=_UNLOGGED),
+        pytest.param("x", True, marks=_UNLOGGED),
+        ({"app": "app-11"}, True),
+        ({"app": ["app-11"]}, True),
+        ({"app": {GROUP: {"ticket": "app-11"}}}, True),
+        ({"app": {GROUP: {"ticket": "app-11", "filed": "2026-11-04T12:00:00"}}}, True),
+        ({"app": {GROUP: {"ticket": "app-11", "filed": "yesterday"}}}, True),
+        ({"app": {GROUP: {"ticket": "app-11", "filed": None}}}, True),
+        ({"app": {GROUP: ["app-11", "2026-11-05T09:00:00Z"]}}, True),
+        ({"app": {GROUP: {"ticket": "app-11", "filed": "2026-10-01T00:00:00Z"}}}, False),
     ],
 )
-def test_req560_state_shapes_are_survived(env, state):
+def test_req560_state_shapes_are_survived(env, state, logged):
     flakes(env)
     s = {"flaky_debt": state}
     flakydebt.check(s)
     assert len(env.bd.calls) == 1
     assert s["flaky_debt"]["app"][GROUP] == {"ticket": "app-11", "filed": "2026-11-05T12:00:00Z"}
+    assert any("malformed" in x for x in env.logs) == logged
 
 
 def test_req560_old_entries_are_dropped(env):
