@@ -53,6 +53,7 @@ NOTIFY_EVENTS: dict[str, tuple[str, str]] = {
     "batch-chosen": ("info", "Batch chosen"),
     "provider-resumed": ("info", "Provider resumed"),
     "gate-flaky": ("info", "Gate flaky"),
+    "flaky-debt": ("info", "Flaky test ticket"),
 }
 NOTIFY_GROUPS = ("action", "info")
 AGENT_ANSWERERS = frozenset({"opus", "system"})  # answerers that are agents, not the human
@@ -496,6 +497,39 @@ def _check_gate_target(repos: dict, roles: dict) -> None:
             )
 
 
+def _check_flaky_debt(repos: dict, roles: dict) -> None:
+    """Validate the flaky-debt keys of each repo (ADR-0113, REQ-556)."""
+    for db, repo in repos.items():
+        if not isinstance(repo, dict):
+            continue
+        for name, low, high in (
+            ("flaky_debt_threshold", 1, None),
+            ("flaky_debt_window_days", 1, 90),
+        ):
+            if name not in repo:
+                continue
+            value = repo[name]
+            if (
+                not isinstance(value, int)
+                or isinstance(value, bool)
+                or value < low
+                or (high is not None and value > high)
+            ):
+                bound = f">= {low}" if high is None else f"from {low} to {high}"
+                raise ConfigError(
+                    f"orch.toml: [repos.{db}] {name} must be an integer {bound}, got {value!r}"
+                )
+        if "flaky_debt_threshold" not in repo:
+            continue
+        role = repo.get("flaky_debt_role", "impl-complex")
+        rc = roles.get(role) if isinstance(role, str) else None
+        if not isinstance(rc, dict) or rc.get("kind") != "work":
+            raise ConfigError(
+                f'orch.toml: [repos.{db}] flaky_debt_role must name a role of kind "work" '
+                f"in [roles], got {role!r}"
+            )
+
+
 def _check_conflict_role(repos: dict, roles: dict) -> None:
     """Validate integration_conflict_role of each repo (integration-conflicts)."""
     for db, repo in repos.items():
@@ -657,6 +691,7 @@ class Config:
         _check_role_need(self.roles, self.tools)
         _check_role_keys(self.roles)
         _check_gate_target(self.repos, self.roles)
+        _check_flaky_debt(self.repos, self.roles)
         _check_conflict_role(self.repos, self.roles)
         _check_test_budget(self.repos)
         _check_prompt_caps(self.repos)

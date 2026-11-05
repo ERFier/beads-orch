@@ -89,6 +89,14 @@ BASELINE = [
     (
         "warn",
         "config-coverage",
+        "flaky-debt (since 0.51.0) is not set up: a test that keeps passing only on its gate "
+        "rerun files one ticket to fix it",
+        "add repos.*.flaky_debt_threshold; see docs/reference/configuration.md",
+        "docs/guide/how/flaky-debt.md",
+    ),
+    (
+        "warn",
+        "config-coverage",
         "review-requests (since 0.47.0) is not set up: review requests on a git host "
         "for units waiting for approval",
         "add repos.*.review_requests; see docs/extending.md",
@@ -115,4 +123,4 @@ def test_req498_templates_only_gain_guide_pages_in_hints(tmp_path, name):
         assert page, line.hint
         stripped = line.hint.replace(page.group(0) + ", ", "", 1)
         actual.append((line.status, line.label, line.message, stripped, page.group(0)))
-    assert actual == BASELINE
+    assert sorted(actual) == sorted(BASELINE)  # registration order depends on import order

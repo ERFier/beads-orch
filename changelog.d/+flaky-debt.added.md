@@ -1,0 +1,1 @@
+With `[repos.<db>] flaky_debt_threshold`, orch files one priority 1 ticket `Fix flaky test <test>` (label `flaky-debt`, role `flaky_debt_role`) when a test passed only on its gate rerun that many times within `flaky_debt_window_days`, and sends the notification `flaky-debt`. Flaky rerun lines in the journal name their tests in `flaky_tests`.

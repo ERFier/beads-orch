@@ -1529,6 +1529,7 @@ orch sends every notification as a typed **event**. Each event has a group, a ti
 | `info` | `batch-chosen` | Batch chosen |
 | `info` | `provider-resumed` | Provider resumed |
 | `info` | `gate-flaky` | Gate flaky |
+| `info` | `flaky-debt` | Flaky debt |
 
 `action` events ask for you; `info` events report finished work and are low priority. Besides the events above, orch now reports runs, releases, change merges and rankings as `info` events.
 
