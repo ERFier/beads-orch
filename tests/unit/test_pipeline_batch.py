@@ -435,3 +435,59 @@ def test_req507_bug_a_bug_batch_already_took_stays_and_is_logged(bugs_env):
     assert bugs_env.parents == []
     assert s["specs"]["sys:openspec/changes/doctor"]["tickets"] == {}
     assert len([x for x in bugs_env.logs if "x-7 keeps the direct path" in x]) == 1
+
+
+# ---------------------------------------------------------------- REQ-555: parked proposals
+
+
+def parked(name, *ids):
+    return {
+        "run": "c" * 12,
+        "batch": name,
+        "proposal": {
+            "ticket": f"t-{name}",
+            "change": name,
+            "folder": "f",
+            "candidates": list(ids),
+            "change_ticket": None,
+        },
+        "change_ticket": None,
+        "at": "t",
+    }
+
+
+def with_parked(s, *entries):
+    s["pipeline"]["sys"]["parked"] = list(entries)
+    return s
+
+
+def mark(tid):
+    return {"db": "sys", "id": tid, "kind": "ticket", "since": "now"}
+
+
+@pytest.mark.req("REQ-555")
+@pytest.mark.parametrize("live", [False, True])
+def test_req555_parked_proposal_before_the_rest(env, live):
+    s = with_parked(state(batch("first", "c-1")), parked("p", "p-1"), parked("q", "q-1"))
+    before = copy.deepcopy(s)
+    out = pipeline.next_choice(s, "sys", live=live)
+    assert (out[0], out[1]["batch"], out[2]) == (None, "p", [])
+    assert s == before
+
+
+@pytest.mark.req("REQ-555")
+def test_req555_expedited_batch_before_a_parked_proposal(env):
+    s = with_parked(state(batch("first", "c-1"), batch("urgent", "u-1")), parked("p", "p-1"))
+    s["expedited"] = [mark("u-1")]
+    assert pipeline.next_choice(s, "sys", live=True) == ("urgent", None, [])
+    s["expedited"] = [mark("p-1"), mark("u-1")]  # the parked proposal is marked first
+    assert pipeline.next_choice(s, "sys", live=True)[1]["batch"] == "p"
+    s["expedited"] = [mark("u-1"), mark("p-1")]
+    assert pipeline.next_choice(s, "sys", live=True)[0] == "urgent"
+
+
+@pytest.mark.req("REQ-555")
+def test_req555_expedited_parked_proposal_before_the_oldest_one(env):
+    s = with_parked(state(batch("first", "c-1")), parked("o", "o-1"), parked("p", "p-1"))
+    s["expedited"] = [mark("p-1")]
+    assert pipeline.next_choice(s, "sys", live=True)[1]["batch"] == "p"

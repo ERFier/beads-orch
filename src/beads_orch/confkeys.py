@@ -191,6 +191,20 @@ KEYS: tuple[Key, ...] = (
         since="0.8.0b1",
     ),
     Key(
+        "general.gate_hang_idle_s",
+        "exec",
+        default=config.DEFAULT_GATE_HANG_IDLE_S,
+        help="Seconds without CPU use after which a gate counts as hung (0: off).",
+        since="",
+    ),
+    Key(
+        "general.gate_hang_factor",
+        "exec",
+        default=config.DEFAULT_GATE_HANG_FACTOR,
+        help="Multiple of the gate's usual duration before the hang check applies.",
+        since="",
+    ),
+    Key(
         "notify.ntfy_url",
         "secret",
         secret=True,

@@ -26,6 +26,8 @@ if TYPE_CHECKING:
 
 CONFIG_NAME = "orch.toml"
 DEFAULT_GATE_SHELL: list[str] = ["bash", "-lc"]
+DEFAULT_GATE_HANG_IDLE_S = 600
+DEFAULT_GATE_HANG_FACTOR = 2
 GATE_STAGES = ("attempt", "integration", "base")
 TIERS: tuple[str, ...] = ("small", "standard", "frontier")
 _CAPABILITY_RE = re.compile(r"[a-z][a-z0-9-]{0,31}")
@@ -181,12 +183,30 @@ def _check_general(general: dict) -> None:
         )
 
 
+def _is_number(value: object, kind: type | tuple[type, ...]) -> bool:
+    """True for a value of `kind` that is not a bool (TOML true is not a number here)."""
+    return isinstance(value, kind) and not isinstance(value, bool)
+
+
 def _check_gate_keys(general: dict, repos: dict) -> None:
     shell = general.get("gate_shell", DEFAULT_GATE_SHELL)
     if not isinstance(shell, list) or not shell or not all(isinstance(x, str) and x for x in shell):
         raise ConfigError(
             "orch.toml: [general] gate_shell must be a non-empty list of non-empty strings, "
             f"got {shell!r}"
+        )
+    idle = general.get("gate_hang_idle_s", DEFAULT_GATE_HANG_IDLE_S)
+    if not _is_number(idle, int) or not (idle == 0 or 60 <= idle <= 86400):
+        raise ConfigError(
+            "orch.toml: [general] gate_hang_idle_s must be 0 or an integer from 60 to 86400, "
+            f"got {idle!r}"
+        )
+    factor = general.get("gate_hang_factor", DEFAULT_GATE_HANG_FACTOR)
+    # The chained comparison also rejects NaN and inf; math.isfinite would raise OverflowError
+    # on a huge TOML integer, which is not a float.
+    if not _is_number(factor, (int, float)) or not 1 <= factor <= 100:
+        raise ConfigError(
+            f"orch.toml: [general] gate_hang_factor must be a number from 1 to 100, got {factor!r}"
         )
     for db, repo in repos.items():
         if not isinstance(repo, dict):
@@ -597,6 +617,12 @@ class Config:
         # A plugin may register the provider later (startup); POST_LOAD_CHECKS then checks it.
         _check_review_requests(self.repos, providers=not data.get("plugins"))
         self.gate_shell = list(self.general.get("gate_shell", DEFAULT_GATE_SHELL))
+        self.gate_hang_idle_s: int = int(
+            self.general.get("gate_hang_idle_s", DEFAULT_GATE_HANG_IDLE_S)
+        )
+        self.gate_hang_factor: float = float(
+            self.general.get("gate_hang_factor", DEFAULT_GATE_HANG_FACTOR)
+        )
         self.roles = data["roles"]
         self.tools = data.get("tools", {})
         _check_tool_keys(self.tools)

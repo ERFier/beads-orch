@@ -1,6 +1,6 @@
 # ADR-0021: Dispatch order, WIP limit and expedite
 
-Status: Accepted · Date: 2026-10-17 · Builds on ADR-0006 (loop safeguards), ADR-0012 (change label and ticket hierarchy), ADR-0018 (send-back counting in `st["sendbacks"]`), ADR-0019 (integration branches and the change merge) · Amended by [ADR-0110](0110-dispatch-hold.md) (Decision 3: running new work counts; new work starts only below the limit)
+Status: Accepted · Date: 2026-10-17 · Builds on ADR-0006 (loop safeguards), ADR-0012 (change label and ticket hierarchy), ADR-0018 (send-back counting in `st["sendbacks"]`), ADR-0019 (integration branches and the change merge) · Amended by [ADR-0110](0110-dispatch-hold.md) (Decision 3: running new work counts; new work starts only below the limit) and [ADR-0111](0111-expedite-ranking.md) (Decision 3: a ticket of a `rank` role is never held or counted by the WIP limit)
 
 ## Context
 
@@ -48,6 +48,8 @@ The pure functions read state with `.get()` only and never call `state.tstate`, 
 - **Log line:** `new work waits for <n> tickets in review or merge`, once per change of the waiting set. The module-level memo `loop._WIP: tuple[str, ...] | None` holds the last logged set and is reset to `None` in any pass where the limit does not hold, so a later hold logs again.
 
 Amended by [ADR-0110](0110-dispatch-hold.md) (2026-11-03): the count also includes running ticket jobs whose `runs` entry has `"new": true` (stage 4 at dispatch) and whose ticket carries neither label, and a non-expedited stage-4 ticket starts only while that count is **below** `wip_limit`; the free places are spent within a pass, and the log line becomes `new work waits: <w> in review or merge, <n> new running, wip_limit <l>`.
+
+Amended by [ADR-0111](0111-expedite-ranking.md) (2026-11-04): a ticket whose role has kind `rank` (the ranking ticket) is never held by the WIP limit and never counted as new work, like review and answer tickets; its stage and priority keep their place in the order.
 
 ### 4. Expedite in state
 

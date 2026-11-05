@@ -1,0 +1,1 @@
+The README now names the review-branch push exception (ADR-0090) and advises a credential scoped to the review project, and it names the ticket's gate command (metadata key `test`, else the first `TEST:` line) as the accepted shell-command risk.

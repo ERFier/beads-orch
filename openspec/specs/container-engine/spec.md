@@ -44,7 +44,7 @@ orch SHALL classify the engine as `rootless-local`, `rootful-local` or `remote` 
 - **THEN** the variant is `remote`
 
 ### Requirement: Compose files come from the base revision and are checked
-A lease SHALL write its compose file from `git show <rev>:<path>` of the base branch into a fresh directory outside every worktree, and SHALL fail before compose runs when `<rev>` is not on the base branch or the file can name a host file. It SHALL give compose an allow-listed environment, create the containers unstarted, and tear the lease down unstarted when a container has a bind mount, is privileged, adds devices or capabilities, uses host network, PID or IPC, or lacks the project label.
+A lease SHALL write its compose file from `git show <rev>:<path>` of the base branch into a fresh directory outside every worktree, and SHALL fail before compose runs when `<rev>` is not on the base branch or the file can name a host file. It SHALL give compose an allow-listed environment, create the containers unstarted, and tear the lease down unstarted when a container has a bind mount or mounts a named volume whose Driver is not `local` or whose Options is not empty (`null` counts as empty), is privileged, adds devices or capabilities, uses host network, PID or IPC, or lacks the project label.
 
 #### Scenario: Compose file changed on an agent branch
 - **WHEN** an agent branch adds a bind mount of `/run/podman/podman.sock` to the compose file and a lease is opened on the base revision
@@ -53,6 +53,10 @@ A lease SHALL write its compose file from `git show <rev>:<path>` of the base br
 #### Scenario: Bind mount on the base revision
 - **WHEN** the base revision's compose file binds `./data` into a service
 - **THEN** the lease fails naming the container and `bind mount`, no container was started, and the project is removed
+
+#### Scenario: Named volume with bind options on the base revision
+- **WHEN** the base revision's compose file declares a local volume with `driver_opts` `o: bind` and a service mounts it
+- **THEN** the lease fails naming the container and `volume options`, no container was started, and the project is removed
 
 #### Scenario: Revision off the base branch
 - **WHEN** a lease is opened with the tip of an agent branch as revision
