@@ -170,7 +170,7 @@ def test_req543_summary_cap_edges(room, n, want):
     assert SUMMARY_MIN <= summary_cap(room, n) <= SUMMARY_MAX
 
 
-def test_req543_trim_final_never_drops_expedited_pinned_or_previous():
+def test_req543_trim_final_never_drops_expedited_or_pinned():
     cands = [detail(i, description="d " * 3000) for i in range(30)]
     doc = {
         "v": 1,
@@ -184,11 +184,13 @@ def test_req543_trim_final_never_drops_expedited_pinned_or_previous():
         "previous": {"batches": [{"name": "p", "candidates": ["x-3"], "reason": "r" * 200}]},
         "changes": [{"id": f"ch-{i}", "title": "c" * 60} for i in range(60)],
     }
-    keep = {k: json.dumps(doc[k]) for k in ("expedited", "pinned", "previous")}
+    keep = {k: json.dumps(doc[k]) for k in ("expedited", "pinned")}
     inp = RankInput(doc, details=cands, folds={})
     # a limit far below anything the trim can reach: only the protected parts stay
     trim_final(inp, 300, 0)
     for k, want in keep.items():
         assert json.dumps(inp.doc[k]) == want
+    # previous is cut to its batch names in order once the context goes (ADR-0109 trim order)
+    assert inp.doc["previous"] == {"batches": [{"name": "p"}]}
     assert len(inp.doc["closed_recently"]) <= candidates.CLOSED_MAX
     assert len(inp.doc["changes"]) <= candidates.CHANGES_MAX

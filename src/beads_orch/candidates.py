@@ -1889,12 +1889,20 @@ def build_final_input(
     return RankInput(doc, spent=tuple(spent), details=details, folds=dict(folds))
 
 
+def _short_previous(prev: object) -> None:
+    """The previous ranking in its shortest form: batch names in order, no candidate lists."""
+    if isinstance(prev, dict) and isinstance(prev.get("batches"), list):
+        prev["batches"] = [{"name": b.get("name")} for b in prev["batches"] if isinstance(b, dict)]
+
+
 def trim_final(inp: RankInput, limit: int, template: int) -> None:
     """Fit template + input into `limit` bytes (design Decision 5, final step).
 
-    Order: closed_recently from the oldest, changes from the oldest, summaries (cap computed
-    from the room, lowest priority to omitted below the floor), omitted from the end.
-    expedited, pinned and previous are never trimmed.
+    Summaries outrank the context: closed_recently from the oldest, changes from the oldest and
+    previous in its shortest form are trimmed until every kept summary can keep its whole title
+    at the cap the room allows (ADR-0109). Then the lowest-priority summaries go to omitted
+    below the floor, the omitted rows are trimmed from the end, and the cap is lowered toward
+    SUMMARY_MIN. expedited and pinned are never trimmed.
     """
     doc = inp.doc
     closed, changes, omitted = doc.get("closed_recently"), doc.get("changes"), doc.get("omitted")
@@ -1907,23 +1915,49 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
     del changes[: max(0, len(changes) - CHANGES_MAX)]
 
     unrendered: list[dict] = []  # candidates whose identity does not fit the cap
+    full = [_cut(d.get("title"), SUMMARY_TITLE_MAX) for d in details]
+    # a title that cannot stay whole even at SUMMARY_MAX is not a reason to trim the context
+    titled = []
+    for n, d in enumerate(details):
+        sm = summary(d, inp.folds.get(d["id"], []), SUMMARY_MAX, detail_name(n), now=now)
+        titled.append(sm is not None and sm.get("title") == full[n])
+    clipped = 0  # kept candidates that lose a title they could keep
 
     def render(k: int, cap: int) -> int:
+        nonlocal clipped
         shown: list[dict] = []
         unrendered.clear()
+        clipped = 0
         for n, d in enumerate(details[:k]):
             sm = summary(d, inp.folds.get(d["id"], []), cap, detail_name(n), now=now)
             if sm is None:
                 unrendered.append(d)
+                clipped += titled[n]
             else:
                 shown.append(sm)
+                clipped += titled[n] and sm.get("title") != full[n]
         doc["candidates"] = shown
         return template + len(input_text(inp).encode())
 
-    while closed and render(keep, SUMMARY_MIN) > limit:
-        closed.pop()
-    while changes and render(keep, SUMMARY_MIN) > limit:
-        changes.pop(0)
+    def whole_titles() -> bool:
+        """True when the input fits and every kept summary keeps its whole title (room cap)."""
+        room = limit - render(0, SUMMARY_MIN)
+        total = render(keep, summary_cap(room, keep))
+        if total > limit:  # nested in the input the summaries take more than their own sizes
+            total = render(keep, summary_cap(room - (total - limit), keep))
+        return total <= limit and clipped == 0
+
+    previous_short = False
+    while not whole_titles():
+        if closed:
+            closed.pop()
+        elif changes:
+            changes.pop(0)
+        elif not previous_short:
+            previous_short = True
+            _short_previous(doc.get("previous"))
+        else:
+            break
     share = limit // OMITTED_SHARE  # omitted rows may not push top candidates out
 
     def over_share() -> bool:
@@ -1934,6 +1968,8 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
     while keep and render(keep, SUMMARY_MIN) > limit:
         keep -= 1
         last = details.pop()
+        full.pop()
+        titled.pop()
         if len(omitted) < OMITTED_MAX:
             omitted.append(_omit(last["db"], last))
         while omitted and over_share():  # the share holds after every row moved, not only before

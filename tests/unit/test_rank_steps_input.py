@@ -169,6 +169,56 @@ def test_req543_cap_at_floor_moves_lowest_priority_to_omitted(world):
     assert all(size(c) <= SUMMARY_MAX for c in inp.doc["candidates"])
 
 
+def test_req543_summaries_keep_their_titles_before_the_context_is_cut(world):
+    closed = [
+        row(100 + i, status="closed", closed_at="2026-10-18T09:00:00Z", close_reason="r" * 120)
+        for i in range(30)
+    ]
+    world.rows = [row(i) for i in range(81)] + closed
+    titles = {
+        f"x-{i}": f"candidate title {i:02d} " + "lorem ipsum dolor sit amet " * 4 for i in range(81)
+    }
+    world.details = {
+        f"x-{i}": {
+            "title": titles[f"x-{i}"],
+            "priority": 2,
+            "issue_type": "feature",
+            "created_at": "2026-10-10T09:00:00Z",
+            "description": "d " * 300,
+            "notes": "n" * 200,
+            "labels": ["openspec-candidate", "batch:" + "b" * 60],
+            "dependencies": [
+                {"id": f"x-{i + 1}", "title": "L" * 40, "dependency_type": "blocks"},
+                {"id": f"x-{i + 2}", "title": "L" * 40, "dependency_type": "related"},
+            ],
+        }
+        for i in range(81)
+    }
+    folds = {f"x-{i}": [f"bug-{i}-{j}" for j in range(3)] for i in range(81)}
+    s = {"specs": {f"x:openspec/changes/c{i}": {"done": False} for i in range(30)}}
+    inp = build_final_input(s, NOW, frozenset(), folds)
+    inp.doc["previous"] = {
+        "at": "2026-10-18T09:00:00Z",
+        "batches": [
+            {
+                "name": f"batch-{b}",
+                "candidates": [f"beads-orch-ovdvu.{i}" for i in range(12)],
+                "size": 12,
+            }
+            for b in range(20)
+        ],
+    }
+    template = 6_045
+    trim_final(inp, RANK_STEP_MAX, template)
+    kept = inp.doc["candidates"]
+    assert len(kept) == 81 and not inp.doc["omitted"]
+    assert {c["id"]: c["title"] for c in kept} == {
+        k: candidates._cut(v, candidates.SUMMARY_TITLE_MAX) for k, v in titles.items()
+    }  # every title in full
+    assert len(inp.doc["closed_recently"]) < 30  # the context goes first, the oldest rows first
+    assert template + len(input_text(inp).encode()) <= RANK_STEP_MAX
+
+
 def test_req544_detail_file_written(world, tmp_path):
     world.rows = [row(3)]
     world.details["x-3"] = {
