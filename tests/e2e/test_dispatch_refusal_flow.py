@@ -18,6 +18,7 @@ entry's step index between the passes. The only thing then dropping the hold is
 from __future__ import annotations
 
 import json
+from contextlib import ExitStack
 
 from beads_orch import loop, pipeline, pool
 from beads_orch.config import C
@@ -118,3 +119,61 @@ def test_dispatch_stale_hold_of_a_plan_step_does_not_stop_a_ready_ticket(
     assert not refusal.exists()
     assert pipeline.agent_block_reason() is None
     assert all(ws.issues(REPO)[t]["status"] != "closed" for t in tickets)
+
+
+def test_held_key_merge_refusal_is_published_and_shown(workspace, monkeypatch, capsys):
+    """A merge job refused for a held target key is published, shown and cleared (0gvgo.5).
+
+    What is real: the ticket runs and is approved through `orch run`/`orch approve` subprocesses,
+    the scheduler's merge queue in `loop.run(once=True)` refuses the merge job through
+    `Pool.refusal`, writes `merge-refusal.json` and logs the wait once, and `orch status` and
+    `orch queue --all` are subprocesses reading the same data dir. Once the key is free the next
+    pass merges the ticket, removes the file and the line.
+
+    What is seeded: the held key. `Pool.__init__` is wrapped so the scheduler's own pool has the
+    develop target key claimed (as a running job would own it) for the whole first run. The test
+    FAILS when loop.py stops writing the file or cli stops printing the line (verified by hand;
+    the failing variants are not committed).
+    """
+    ws = workspace()
+    toml = ws.sys / "orch.toml"
+    C.__init__()
+    C.load(toml)
+    monkeypatch.chdir(ws.sys)
+    monkeypatch.setattr(loop, "all_dbs", lambda: [REPO])
+    tid = ws.bd(
+        REPO, "create", "Update readme", "-t", "docs", "-l", "role:arch", "-d", "TEST: true"
+    )["id"]
+    ws.orch("run", "--max", "1")
+    ws.orch("approve", tid)
+    assert "ready-to-merge" in ws.issues(REPO)[tid]["labels"]
+    refusal = C.data / "merge-refusal.json"
+    key = pool.target_key(REPO, "develop")
+
+    real_init = pool.Pool.__init__
+    claims = ExitStack()
+
+    def seeded(self, *args, **kwargs):
+        real_init(self, *args, **kwargs)
+        claims.enter_context(self.claim([key], wait=False, stopping=lambda: False))
+
+    capsys.readouterr()
+    with claims, monkeypatch.context() as m:
+        m.setattr(pool.Pool, "__init__", seeded)
+        loop.run(once=True)
+    out = capsys.readouterr().out
+    assert out.count("queue job waits") == 1
+    assert f"merge {REPO} -> develop: queue job waits, key {key} owned by job ?" in out
+    row = json.loads(refusal.read_text())
+    assert row == {"db": REPO, "target": "develop", "reason": f"key {key} owned by job ?"}
+    assert ws.issues(REPO)[tid]["status"] != "closed"
+    line = f"Merge waiting: {REPO} -> develop: key {key} owned by job ?"
+    assert line in ws.orch("status")
+    assert line in ws.orch("queue", "--all")
+
+    # the key is free (the claim ended with the block): the next pass merges
+    loop.run(once=True)
+    assert ws.issues(REPO)[tid]["status"] == "closed"
+    assert not refusal.exists()
+    assert "Merge waiting:" not in ws.orch("status")
+    assert "Merge waiting:" not in ws.orch("queue", "--all")
