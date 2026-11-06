@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from beads_orch import cli
 from beads_orch.services.readmodel import (
     ApprovalFacts,
     ChangeFacts,
@@ -167,3 +168,53 @@ def test_ungathered_fields_raise_lookup_error():
     with pytest.raises(LookupError):
         _ = m.repos[0].closed
     assert project(Facts(repos=(r,), gathered=Need.CLOSED | Need.TOOLS)).repos[0].closed == ()
+
+
+@pytest.mark.parametrize(
+    ("kw", "needs", "text"),
+    [
+        (
+            {"is_change_epic": False, "target": "fix/chg"},
+            False,
+            "no approval needed: merges into its change branch fix/chg",
+        ),
+        (
+            {"needs_human": True, "is_change_epic": False, "target": "fix/chg"},
+            True,
+            "needs your approval → orch approve t-1",
+        ),
+        ({"mode": True}, True, "needs your approval → orch approve t-1"),
+        (
+            {"forced": True, "has_decision": True, "fingerprint_current": True},
+            True,
+            "needs your approval → orch approve t-1",
+        ),
+        (
+            {"approved_tip": "t1", "approved_by": "tommy", "mode": True},
+            False,
+            "approved by tommy (tip t1), waiting for the merge queue",
+        ),
+        (
+            {"approved_tip": "moved", "approved_by": "tommy", "mode": True},
+            True,
+            "needs your approval → orch approve t-1",
+        ),
+        ({"mode": False}, False, "no approval needed (approval is off for this repo)"),
+        ({"has_decision": True, "fingerprint_current": False}, False, "not decided yet"),
+        ({}, False, "not decided yet"),
+        (
+            {"has_decision": True, "fingerprint_current": True, "decision_human": True},
+            True,
+            "needs your approval → orch approve t-1",
+        ),
+        (
+            {"has_decision": True, "fingerprint_current": True, "score": 12, "threshold": 40},
+            False,
+            "no approval needed (policy score 12/40, below the threshold)",
+        ),
+    ],
+)
+def test_req617_marker_text_per_kind(kw, needs, text):
+    v = approval_need(af(**kw))
+    assert v.needs_human is needs
+    assert cli._marker_text("t-1", v) == text

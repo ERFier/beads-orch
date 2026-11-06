@@ -22,7 +22,7 @@ import time
 import tomllib
 import uuid
 import weakref
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from importlib import resources
 from pathlib import Path, PurePosixPath
@@ -53,6 +53,7 @@ from . import (
     util,
 )
 from .adapters.beads import tracker
+from .app import readmodel as _read_model
 from .beads import (
     RELEASE_AFTER_KEY,
     bd_create,
@@ -96,14 +97,13 @@ from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
     approval_branch,
     approval_tip,
-    change_epic,
     integration_branch,
     paths_text,
-    ticket_base,
 )
 from .hooks import load_plugins
 from .kinds import claim_deferred, complete_ask, set_notify_deferred
 from .notify import event as notify_event
+from .services.readmodel import ApprovalView, Need, approval_need
 from .state import (
     QUESTION_ROUTE_AT,
     approval_of,
@@ -727,68 +727,51 @@ def _approved_text(ap: dict) -> str:
     )
 
 
-def _ready_marker(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
-    """Whether a ready-to-merge ticket needs a human approval now, its marker, and the tip.
+def _needs_text(tid: str, v: ApprovalView) -> str:
+    return f"needs your approval → orch approve {one_line(approval.clean(tid), 80)}"
 
-    Read only, the same decision as the merge (gitops.merge_or_hold, hold_for_approval and the
-    merge queue): a change member merges into its change branch without approval; a change
-    epic and a base-branch ticket follow the repo's require_approval mode, a pipeline hold and
-    the stored decision (ADR-0024). Nothing is computed or stored here.
-    """
-    tid = x["id"]
-    try:
-        tip = approval_tip(db, tid, x, s)
-    except (ConfigError, OSError, subprocess.SubprocessError):
-        tip = None
-    if has_label(db, x, "needs-human"):
-        # A merge hold: the merge queue skips the row for every target until
-        # `orch approve` clears the label, whatever the approval mode says.
-        return True, f"needs your approval → orch approve {one_line(approval.clean(tid), 80)}", tip
-    if change_epic(db, tid, s) is None:
-        target = ticket_base(db, x, s)
-        if target != base_of(db):
-            branch = one_line(approval.clean(target), 200)
-            return False, f"no approval needed: merges into its change branch {branch}", tip
-    ap = approval_of(s, db, tid)
-    if ap is not None and tip is not None and ap["tip"] == tip:
-        by = one_line(approval.clean(ap["by"]), 64)
-        return False, f"approved by {by} (tip {tip[:12]}), waiting for the merge queue", tip
-    need = f"needs your approval → orch approve {one_line(approval.clean(tid), 80)}"
-    mode = approval.mode(db)
-    if approval.forced(s, db, tid) or mode is True:
-        return True, need, tip
-    if mode is False:
-        return False, "no approval needed (approval is off for this repo)", tip
-    entry = approval.stored(s, db, tid)
-    if entry is None or tip is None:
-        return False, "not decided yet", tip
-    try:
-        current = entry["fingerprint"] == approval.fingerprint(tip, approval.policy(db))
-    except (ConfigError, OSError, subprocess.SubprocessError):
-        current = False
-    if not current:
-        # Stale: the merge queue recomputes this decision, so no outcome is shown yet.
-        return False, "not decided yet", tip
-    if entry["human"] is True:
-        return True, need, tip
-    return (
-        False,
-        f"no approval needed (policy score {entry['score']}/{entry['threshold']}, "
-        "below the threshold)",
-        tip,
-    )
+
+_MARKER_TEXT: dict[str, Callable[[str, ApprovalView], str]] = {
+    "hold": _needs_text,
+    "required": _needs_text,
+    "policy-human": _needs_text,
+    "change-branch": lambda tid, v: (
+        "no approval needed: merges into its change branch "
+        f"{one_line(approval.clean(v.target), 200)}"
+    ),
+    "approved": lambda tid, v: (
+        f"approved by {one_line(approval.clean(v.approved_by), 64)} "
+        f"(tip {(v.tip or '')[:12]}), waiting for the merge queue"
+    ),
+    "off": lambda tid, v: "no approval needed (approval is off for this repo)",
+    "undecided": lambda tid, v: "not decided yet",
+    "policy-auto": lambda tid, v: (
+        f"no approval needed (policy score {v.score}/{v.threshold}, below the threshold)"
+    ),
+}
+
+
+def _marker_text(tid: str, view: ApprovalView) -> str:
+    """Today's marker text of an approval view (REQ-617), one table for every command."""
+    return _MARKER_TEXT[view.kind](tid, view)
+
+
+def _ready_marker_of(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
+    """Whether a ready-to-merge ticket needs a human approval, its marker and tip (read only)."""
+    view = approval_need(_read_model._approval_facts(db, x, s))
+    return view.needs_human, _marker_text(x["id"], view), view.tip
 
 
 _MARKER_CACHE: dict[tuple[str, str], tuple[bool, str, str | None]] | None = None
 
 
 def _marker_once(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
-    """`_ready_marker`, computed once per (db, ticket) while a command holds the cache."""
+    """`_ready_marker_of`, computed once per (db, ticket) while a command holds the cache."""
     if _MARKER_CACHE is None:
-        return _ready_marker(db, x, s)
+        return _ready_marker_of(db, x, s)
     key = (db, x["id"])
     if key not in _MARKER_CACHE:
-        _MARKER_CACHE[key] = _ready_marker(db, x, s)
+        _MARKER_CACHE[key] = _ready_marker_of(db, x, s)
     return _MARKER_CACHE[key]
 
 
@@ -848,29 +831,31 @@ def cmd_pending(a):
     s = load_state()
     rows = []
     human = False  # an open entry that needs a human, or a closed one to approve again
-    for db in all_dbs():
-        for x in open_issues(db):
-            if not has_label(db, x, "ready-to-merge"):
+    model = _read_model.build(s, Need.CLOSED)
+    for repo in model.repos:
+        db = repo.db
+        for t in repo.tickets:
+            view = t.approval
+            if view is None:
                 continue
-            needs, marker, now_tip = _ready_marker(db, x, s)
-            human = human or needs
-            rows.append(f"{one_line(x['id'], 80)} ({db}): {approval.clean(x.get('title', ''))}")
-            rows.append("   " + marker)
-            rows.append(f"   tip {now_tip[:12]}" if now_tip else "   tip unreadable")
-            rows += _request_lines(s, db, x["id"])
-            entry = approval.stored(s, db, x["id"])
-            ap = approval_of(s, db, x["id"])
+            human = human or view.needs_human
+            rows.append(f"{one_line(t.id, 80)} ({db}): {approval.clean(t.title)}")
+            rows.append("   " + _marker_text(t.id, view))
+            rows.append(f"   tip {view.tip[:12]}" if view.tip else "   tip unreadable")
+            rows += _request_lines(s, db, t.id)
+            entry = approval.stored(s, db, t.id)
+            ap = approval_of(s, db, t.id)
             if ap:
                 rows.append("   " + _approved_text(ap))
             if entry:
                 rows.append("   " + approval.decision_text(entry))
-                rows += _summary_lines(s, db, x["id"], entry)
-    for db in all_dbs():
+                rows += _summary_lines(s, db, t.id, entry)
+    for repo in model.repos:
         closed = [
-            f"{x['id']} ({db}): {approval.clean(x.get('title', ''))} "
+            f"{c.id} ({repo.db}): {approval.clean(c.title)} "
             "(closed — merge with `orch approve` after reopening)"
-            for x in closed_with_labels(db)
-            if has_label(db, x, "ready-to-merge")
+            for c in repo.closed
+            if "ready-to-merge" in c.labels
         ]
         human = human or bool(closed)
         rows += closed
