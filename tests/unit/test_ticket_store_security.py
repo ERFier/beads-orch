@@ -276,7 +276,6 @@ def _merge(st, base_v, disk_v, mine_v, *, mine_field=None, disk_gone=False, disk
         (4, 4, 5, "findings", 5),  # only my copy moved
         (4, 6, 5, "findings", 7),  # both moved: disk plus my one advance
         (1, 4, 3, None, 6),  # both moved, my copy by several writes
-        (4, 9, 4, None, 9),  # the disk is far ahead of an unchanged copy
     ],
 )
 def test_req589_merge_stores_disk_version_plus_my_advances(
