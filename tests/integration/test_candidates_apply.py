@@ -7,9 +7,10 @@ import json
 import pytest
 
 from beads_orch import candidates
-from beads_orch.candidates import apply, auto_keys, entry
+from beads_orch.candidates import apply, auto_keys
 from beads_orch.config import C
 from beads_orch.store.changes import changes as change_repo
+from beads_orch.store.ranking import ranking
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.integration.test_candidates_cli import RANK_ROLE, _cand, _put, _run
 
@@ -109,7 +110,7 @@ def test_link_close_and_reason_limit(env):
     r = issue(env, c)["close_reason"]
     assert r.startswith("Covered by ") and f"candidate ranking {TID}" in r and len(r) <= 600
     assert issue(env, c)["status"] == "closed"
-    assert auto_keys(entry(s)) == ["hk:0"]
+    assert auto_keys(ranking(s).ranking()) == ["hk:0"]
 
 
 def test_auto_keys_lists_batches_then_links(env):
@@ -119,7 +120,7 @@ def test_auto_keys_lists_batches_then_links(env):
         [{"name": "n1", "candidates": [a]}, {"name": "n2", "candidates": [b]}],
         [{"type": "close", "ids": [a], "target": b}, {"type": "link", "ids": [a, b]}],
     )
-    assert auto_keys(entry(s)) == ["batch:n1", "batch:n2", "hk:1"]
+    assert auto_keys(ranking(s).ranking()) == ["batch:n1", "batch:n2", "hk:1"]
 
 
 def test_req142_c_merge_appends_once_when_first_close_fails(env, monkeypatch):
@@ -226,7 +227,7 @@ def test_req140_e_merge_target_is_rechecked(env):
 def test_req140_e_unknown_db_and_req141_d_option_like_id_are_skipped(env):
     a = mk(env, "a")
     s = state(env, [{"name": "z", "candidates": [a]}], where={a: "nowhere"})
-    assert entry(s)["where"] == {}
+    assert dict(ranking(s).ranking().where) == {}
     assert apply(s, ["batch:z"], stale=False, path="accept") == [("batch:z", "skipped")]
     s = state(
         env,
@@ -832,7 +833,7 @@ def test_req503_applied_twice(env):
     s = triage_state(env, bid)
     apply(s, ["tr:0"], stale=False, path="accept")
     env.log.write_text("")
-    candidates._apply_triage(s, 0, s["candidates"]["triage"][0], s["candidates"], TID)
+    candidates._apply_triage(s, 0, s["candidates"]["triage"][0], ranking(s).ranking(), TID)
     assert writes(env) == []
     assert issue(env, bid)["notes"].count("Triaged as design-sized") == 1
 
@@ -932,7 +933,7 @@ def test_req505_applied_twice(python_bd, env, monkeypatch):
     apply(s, ["bugs:gate-bugs"], stale=False, path="accept")
     env.log.write_text("")
     c = s["candidates"]
-    candidates._apply_bug_batch(s, "gate-bugs", c["bug_batches"][0], c, TID)
+    candidates._apply_bug_batch(s, "gate-bugs", c["bug_batches"][0], ranking(s).ranking(), TID)
     assert writes(env) == []
     assert len(epics(env)) == 1
 
@@ -1072,7 +1073,7 @@ def test_req506_held_member_of_a_recorded_batch_is_not_reparented(python_bd, env
     env.bd(DB, "label", "add", b, "needs-human")
     env.log.write_text("")
     cand = s["candidates"]
-    candidates._apply_bug_batch(s, "gate-bugs", cand["bug_batches"][0], cand, TID)
+    candidates._apply_bug_batch(s, "gate-bugs", cand["bug_batches"][0], ranking(s).ranking(), TID)
     assert writes(env) == []  # the held member keeps its place; nothing is changed or merged
     assert issue(env, b)["parent"] == epic["id"]
     assert set(s["specs"][f"{DB}:bug-batch/gate-bugs"]["tickets"]) == {a, b, c3}
@@ -1233,7 +1234,7 @@ def test_req573_batch_applied_while_the_slots_are_full(python_bd, env, monkeypat
     # a second apply keeps the fields
     since = rec["slot_since"]
     c = s["candidates"]
-    candidates._apply_bug_batch(s, "gate-bugs", c["bug_batches"][0], c, TID)
+    candidates._apply_bug_batch(s, "gate-bugs", c["bug_batches"][0], ranking(s).ranking(), TID)
     assert rec["slot"] == "waiting" and rec["slot_since"] == since
 
 

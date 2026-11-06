@@ -10,6 +10,9 @@ from beads_orch import candidates as cand
 from beads_orch import gitops
 from beads_orch.config import C
 from beads_orch.state import load_state, save_state
+from beads_orch.store.ranking import ranking as ranking_repo
+
+from .ranking_view import record, view
 
 
 @pytest.fixture(autouse=True)
@@ -20,7 +23,7 @@ def dbs(monkeypatch):
 
 def test_req146_a_defaults():
     for s in ({}, {"candidates": "x"}, {"candidates": {"batches": {}}}, "junk", None):
-        e = cand.entry(s)
+        e = view(s)
         assert e["v"] == 1 and e["batches"] == [] and e["where"] == {} and e["open"] is None
         assert e["done_seen"] is None and e["shown"] is None and e["previous"] is None
 
@@ -29,13 +32,13 @@ def test_req146_a_version_logged_once(monkeypatch):
     msgs = []
     monkeypatch.setattr(cand, "log", msgs.append)
     s = {"candidates": {"v": 2, "pins": ["x-1"]}}
-    assert cand.entry(s)["pinned"] == []
-    cand.entry(s)
+    assert view(s)["pinned"] == []
+    view(s)
     assert msgs == ["state: candidates entry of version 2 ignored"]
 
 
 def test_req146_a_bad_field_keeps_others():
-    e = cand.entry({"candidates": {"pins": ["x-1"], "batches": 5}})
+    e = view({"candidates": {"pins": ["x-1"], "batches": 5}})
     assert e["pinned"] == ["x-1"] and e["batches"] == []
 
 
@@ -71,7 +74,7 @@ def test_req146_c_bad_items_skipped():
         "applied": ["batch:a", "hk:01", 3],
         "pins": ["x-1", "B b", 1, "x-1"],
     }
-    e = cand.entry({"candidates": raw})
+    e = view({"candidates": raw})
     assert [b["name"] for b in e["batches"]] == ["ok"]
     assert e["batches"][0]["candidates"] == ["x-1"]
     assert e["batches"][0]["blocked_by"] == [] and e["batches"][0]["reason"] == ""
@@ -91,31 +94,29 @@ def test_req146_a_good_open_shown_previous():
         "shown": {"ticket": "t", "at": "now", "keys": "no"},
         "previous": {"batches": "no"},
     }
-    e = cand.entry({"candidates": raw})
+    e = view({"candidates": raw})
     assert e["open"]["db"] == "y" and e["shown"] == {"ticket": "t", "at": "now", "keys": []}
     assert e["previous"] is None
     assert (
-        cand.entry({"candidates": {"open": {"db": "x", "id": "x-1", "since": 1, "trigger": "t"}}})[
-            "open"
-        ]
+        view({"candidates": {"open": {"db": "x", "id": "x-1", "since": 1, "trigger": "t"}}})["open"]
         is None
     )
-    assert cand.entry({"candidates": {"open": 3}})["open"] is None
-    assert cand.entry({"candidates": {"shown": {"ticket": 1}}})["shown"] is None
+    assert view({"candidates": {"open": 3}})["open"] is None
+    assert view({"candidates": {"shown": {"ticket": 1}}})["shown"] is None
 
 
 def test_req146_a_no_aliasing():
     raw = {"pins": ["x-1"], "where": {"x-1": "x"}}
-    e = cand.entry({"candidates": raw})
+    e = view({"candidates": raw})
     e["pinned"].append("x-2")
     e["where"]["x-9"] = "x"
     assert raw == {"pins": ["x-1"], "where": {"x-1": "x"}}
 
 
 def test_done_seen_distinguishes_none_empty_sorted():
-    assert cand.entry({"candidates": {}})["done_seen"] is None
-    assert cand.entry({"candidates": {"done_seen": []}})["done_seen"] == []
-    assert cand.entry({"candidates": {"done_seen": ["b", "a", 1]}})["done_seen"] == ["a", "b"]
+    assert view({"candidates": {}})["done_seen"] is None
+    assert view({"candidates": {"done_seen": []}})["done_seen"] == []
+    assert view({"candidates": {"done_seen": ["b", "a", 1]}})["done_seen"] == ["a", "b"]
 
 
 def test_id_ok_and_pattern():
@@ -169,7 +170,7 @@ def test_candidates_merge_per_field(st):
 def test_state_without_candidates_loads_and_saves(st):
     (st / "state.json").write_text(json.dumps({"tickets": {"k": {"v": 1}}}), encoding="utf-8")
     s = load_state()
-    assert cand.entry(s)["batches"] == []
+    assert view(s)["batches"] == []
     save_state(s)
     disk = json.loads((st / "state.json").read_text(encoding="utf-8"))
     assert disk["tickets"] == {"k": {"v": 1}}
@@ -184,20 +185,20 @@ def test_req146_c_target_ticket_db_must_be_valid(monkeypatch):
         "shown": {"ticket": "-h", "keys": []},
         "previous": {"ticket": "-h", "batches": []},
     }
-    e = cand.entry({"candidates": raw})
+    e = view({"candidates": raw})
     assert e["db"] is None and e["ticket"] is None
     assert e["housekeeping"][0]["target"] is None
     assert e["shown"] is None and e["previous"]["ticket"] is None
 
 
 def test_req146_a_version_true_and_unloaded_config(monkeypatch):
-    assert cand.entry({"candidates": {"v": True, "pinned": ["a"]}})["pinned"] == []
+    assert view({"candidates": {"v": True, "pinned": ["a"]}})["pinned"] == []
 
     def boom():
         raise AttributeError("system")
 
     monkeypatch.setattr(cand, "all_dbs", boom)
-    assert cand.entry({"candidates": {"db": "x", "where": {"x-1": "x"}}})["where"] == {}
+    assert view({"candidates": {"db": "x", "where": {"x-1": "x"}}})["where"] == {}
 
 
 def _b(name, *ids):
@@ -234,7 +235,7 @@ def test_store_first_and_second(monkeypatch):
     t1 = datetime(2026, 1, 1, tzinfo=UTC)
     lines = cand.store(s, "x", "x-1", _rank("a", "b"), t1)
     assert lines == ["candidates: ranking x-1 stored: 2 batches, 0 proposals"]
-    assert s["candidates"]["previous"] is None
+    assert s["candidates"].get("previous") is None
     s["candidates"].update(
         applied=["batch:a"],
         pins=["x-1"],
@@ -299,17 +300,19 @@ def test_req144_c_missing_pin_is_logged(monkeypatch):
     ],
 )
 def test_req146_a_malformed_entries_never_raise(raw):
-    e = cand.entry({"candidates": raw})
+    e = view({"candidates": raw})
     assert e["v"] == 1 and e["batches"] == [] and e["where"] == {}
     assert e["shown"] is None and e["open"] is None and e["applied"] == []
     assert all(p["type"] in ("merge", "link", "close", "split") for p in e["housekeeping"])
-    assert cand.rows(e, []) == [] or all(r.key.startswith("hk:") for r in cand.rows(e, []))
+    assert cand.rows(record(e), []) == [] or all(
+        r.key.startswith("hk:") for r in cand.rows(record(e), [])
+    )
 
 
 def test_req146_a_non_dict_state_and_entry_keeps_valid_pinned():
     for s in (None, "s", 3, [], {"candidates": [1]}):
-        assert cand.entry(s)["pinned"] == []
-    e = cand.entry({"candidates": {"pins": ["x-1"], "batches": 5}})
+        assert view(s)["pinned"] == []
+    e = view({"candidates": {"pins": ["x-1"], "batches": 5}})
     assert e["pinned"] == ["x-1"] and e["batches"] == []
 
 
@@ -317,9 +320,9 @@ def test_req146_a_unknown_version_logged_once_per_process(monkeypatch):
     msgs = []
     monkeypatch.setattr(cand, "log", msgs.append)
     for _ in range(3):
-        assert cand.entry({"candidates": {"v": 2}})["batches"] == []
+        assert view({"candidates": {"v": 2}})["batches"] == []
     assert msgs == ["state: candidates entry of version 2 ignored"]
-    assert cand.entry({"candidates": {"v": 1, "pins": ["x-1"]}})["pinned"] == ["x-1"]
+    assert view({"candidates": {"v": 1, "pins": ["x-1"]}})["pinned"] == ["x-1"]
     assert len(msgs) == 1
 
 
@@ -334,7 +337,7 @@ def test_req146_b_previous_release_state_round_trips_without_candidates(st):
     (st / "state.json").write_text(json.dumps(old), encoding="utf-8")
     s = load_state()
     assert "candidates" not in s or not s["candidates"]
-    assert cand.entry(s)["batches"] == []
+    assert view(s)["batches"] == []
     assert "candidates" not in s or not s["candidates"]
     save_state(s)
     disk = json.loads((st / "state.json").read_text(encoding="utf-8"))
@@ -358,16 +361,16 @@ def test_req146_c_forged_entry_reaches_neither_entry_nor_rows():
             "keys": ["rm -rf", "batch:-x", "hk:01", "batch:good"],
         },
     }
-    e = cand.entry({"candidates": raw})
+    e = view({"candidates": raw})
     assert [b["name"] for b in e["batches"]] == ["good"]
     assert e["batches"][0]["candidates"] == ["x-2"]
     assert e["housekeeping"][0]["ids"] == ["x-3"] and e["housekeeping"][0]["target"] is None
     assert e["where"] == {"x-2": "x", "x-3": "x"}
     assert e["shown"]["keys"] == ["batch:good"]
-    text = json.dumps([(r.key, r.item) for r in cand.rows(e, [])])
+    text = json.dumps([(r.key, r.item) for r in cand.rows(record(e), [])])
     for bad in ("role:x", "--all", "-x", "rm -rf", "nope", "hk:01"):
         assert bad not in text
-    assert [r.key for r in cand.rows(e, [])] == ["batch:good", "hk:0"]
+    assert [r.key for r in cand.rows(record(e), [])] == ["batch:good", "hk:0"]
 
 
 def _iss(**kw):
@@ -425,7 +428,7 @@ def test_req293_hostile_pins_never_reach_issue_or_the_log(monkeypatch):
     monkeypatch.setattr(cli, "all_dbs", lambda: ["x", "y"])
     monkeypatch.setattr(cli, "issue", issue)
     s = {"candidates": {"v": 1, "pins": ["-h", "x-1;rm", "x 2", "x-3"]}}
-    spent = cli._spent_pins(cand.entry(s))
+    spent = cli._spent_pins(ranking_repo(s).ranking())
     assert spent == [("x-3", "closed")]
     assert seen == [("x", "x-3"), ("y", "x-3")]
     hostile = [(c, "closed") for c in ("-h", "x-1;rm", "x 2")]
@@ -453,12 +456,12 @@ def test_req293_view_keeps_pin_open_in_another_repo(monkeypatch):
     }
     monkeypatch.setattr(cli, "all_dbs", lambda: ["x", "y"])
     monkeypatch.setattr(cli, "issue", lambda db, tid: by_db[db])
-    e = cand.entry({"candidates": {"v": 1, "pins": ["x-1"]}})
-    assert cli._spent_pins(e) == []
+    e = view({"candidates": {"v": 1, "pins": ["x-1"]}})
+    assert cli._spent_pins(record(e)) == []
 
 
 def test_old_entry_reads_new_fields_as_empty():
-    e = cand.entry({"candidates": {"batches": [], "housekeeping": []}})
+    e = view({"candidates": {"batches": [], "housekeeping": []}})
     assert e["bug_batches"] == [] and e["triage"] == [] and e["overlaps"] == []
     assert e["bug_where"] == {}
 
@@ -482,7 +485,7 @@ def test_store_and_entry_round_trip_of_bug_fields(monkeypatch):
     assert lines == [
         "candidates: ranking x-1 stored: 1 batches, 1 bug batches, 1 verdicts, 0 proposals"
     ]
-    e = cand.entry(json.loads(json.dumps(s)))
+    e = view(json.loads(json.dumps(s)))
     assert e["bug_batches"] == r.bug_batches and e["triage"] == r.triage
     assert e["overlaps"] == r.overlaps and e["bug_where"] == r.bug_where
     r2 = cand.Ranking([_b("a")], [], {}, [{"name": "other", "bugs": ["x-7", "x-9"], "reason": ""}])
@@ -500,7 +503,7 @@ def test_store_keeps_only_known_databases_in_the_bug_repo_map(monkeypatch):
     lines = cand.store(
         s, "x", "x-1", r, datetime(2026, 1, 1, tzinfo=UTC), {"x-7": "human", "x-8": "human"}
     )
-    e = cand.entry(s)
+    e = view(s)
     assert e["bug_where"] == {"x-7": "x"}
     assert e["bug_origin"] == {"x-7": "human"}
     assert lines[-1] == (
@@ -515,7 +518,7 @@ def test_entry_drops_malformed_bug_items():
         "overlaps": [{"id": "x-1"}, {"id": "x-1", "with": "x-2"}],
         "bug_where": {"x-1": "x", "x-2": "zz", "bad id": "x"},
     }
-    e = cand.entry({"candidates": raw})
+    e = view({"candidates": raw})
     assert e["bug_batches"] == [{"name": "ok", "bugs": ["x-1"], "reason": ""}]
     assert [t["id"] for t in e["triage"]] == ["x-2"]
     assert e["overlaps"] == [{"id": "x-1", "with": "x-2", "reason": ""}]
@@ -523,30 +526,30 @@ def test_entry_drops_malformed_bug_items():
 
 
 def test_req552_asked_defaults_empty_drops_bad_ids_and_keeps_the_last_200():
-    assert cand.entry({})["asked"] == []
-    assert cand.entry({"candidates": {"asked": "x"}})["asked"] == []
-    assert cand.entry({"candidates": {"asked": ["x-1", "--all", 3, "x-2"]}})["asked"] == [
+    assert view({})["asked"] == []
+    assert view({"candidates": {"asked": "x"}})["asked"] == []
+    assert view({"candidates": {"asked": ["x-1", "--all", 3, "x-2"]}})["asked"] == [
         "x-1",
         "x-2",
     ]
     many = [f"x-{n}" for n in range(250)]
-    assert cand.entry({"candidates": {"asked": many}})["asked"] == many[-200:]
+    assert view({"candidates": {"asked": many}})["asked"] == many[-200:]
 
 
 @pytest.mark.parametrize("asked", [5, None, {"c-1": 1}, ("c-1",), True])
 def test_req552_asked_that_is_not_a_list_reads_as_empty(asked):
-    assert cand.entry({"candidates": {"asked": asked}})["asked"] == []
+    assert view({"candidates": {"asked": asked}})["asked"] == []
 
 
 def test_req552_asked_drops_non_strings_and_bad_ids_keeping_order():
     raw = ["c-1", 5, None, ["c-2"], {"a": 1}, "c-1\nx", "c-" + "9" * 300, "$(id)", "--x", "c-3", ""]
-    assert cand.entry({"candidates": {"asked": raw}})["asked"] == ["c-1", "c-3"]
+    assert view({"candidates": {"asked": raw}})["asked"] == ["c-1", "c-3"]
 
 
 def test_req552_asked_of_1000_ids_keeps_the_last_200():
     ids = [f"c-{n}" for n in range(1000)]
-    got = cand.entry({"candidates": {"asked": ids}})["asked"]
+    got = view({"candidates": {"asked": ids}})["asked"]
     assert got == ids[-200:] and len(got) == cand.ASKED_MAX == 200
     mixed = [x for i in ids for x in (i, 7, "bad id")]
-    got = cand.entry({"candidates": {"asked": mixed}})["asked"]
+    got = view({"candidates": {"asked": mixed}})["asked"]
     assert got == ids[-200:] and all(cand.id_ok(x) for x in got)
