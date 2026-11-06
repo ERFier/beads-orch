@@ -143,7 +143,7 @@ def env(tmp_path, monkeypatch):
     return out
 
 
-def start(env, **entry):
+def start(env, follow_ups=None, **entry):
     e = {
         "v": 1,
         "seen": [],
@@ -155,7 +155,10 @@ def start(env, **entry):
         "commit": env.tip,
     }
     e.update(entry)
-    return {"pipeline": {"sys": e}}
+    s: dict = {"pipeline": {"sys": e}}
+    if follow_ups:
+        s["follow_ups"] = follow_ups
+    return s
 
 
 def tick(s):
@@ -1254,8 +1257,11 @@ def test_req298_release_notification_names_every_unreleased_change(
     sent: list[tuple] = []
     monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: sent.append(a))
     monkeypatch.setattr(reactions, "notify_event", lambda *a, **k: sent.append(a))
-    recs = [{"ticket": f"beads-orch-a{i}", "name": x, "run": "a" * 12} for i, x in enumerate(names)]
-    assert run(env, unreleased=recs, **own)["state"] == "done"
+    recs = {
+        f"sys:{x}@{'a' * 40}": {"db": "sys", "name": x, "ticket": f"beads-orch-a{i}"}
+        for i, x in enumerate(names)
+    }
+    assert run(env, follow_ups=recs, **own)["state"] == "done"
     released = [a[1] for a in sent if a[0] == "released"]
     assert released == [f"pipeline sys: released v0.17.0, tag v0.17.0, {text}"]
 
