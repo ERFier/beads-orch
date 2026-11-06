@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
 
 from . import util
-from .beads import bd, bd_close, bd_create, ensure_ticket, issue, label_add, label_rm, label_value
+from .beads import bd_close, bd_create, ensure_ticket, issue, label_add, label_rm, label_value
 from .config import C, is_system_level, key, repo_path, root_of
 from .flow import one_line
 from .hooks import Feature, emit, register_feature
@@ -1226,16 +1226,12 @@ def memories_text(db):
     parts = []
     for d in _dbs_for(db):
         try:
-            m = bd(d, "memories", js=True, check=False)
+            from .adapters.beads import tracker  # lazy: beads imports state
+
+            m = tracker(d).memories(check=False)
         except (json.JSONDecodeError, subprocess.CalledProcessError):
             continue
-        if isinstance(m, list):
-            m = {
-                e.get("key", "?"): e.get("value") or e.get("body", "")
-                for e in m
-                if isinstance(e, dict)
-            }
-        if isinstance(m, dict) and m:
+        if m:
             parts.append(f"### {d}\n" + "\n".join(f"- `{k}`: {str(v)[:400]}" for k, v in m.items()))
     return "\n\n".join(parts)
 

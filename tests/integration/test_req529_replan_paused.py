@@ -6,6 +6,7 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 
 from beads_orch import budget, gitops, kinds
+from beads_orch.adapters import git as agit
 from beads_orch.config import C
 
 TOOLS = {"ta": {"cmd": ["x"], "provider": "pa", "context_tokens": 128000}}
@@ -26,6 +27,7 @@ def test_req529_replan_paused_refusal_keeps_the_ref(tmp_path, monkeypatch):
     g("checkout", "-q", "-b", "feature/x")
     g("commit", "-q", "--allow-empty", "-m", "work")
     monkeypatch.setattr(gitops, "ref_dir", lambda db: tmp_path)
+    monkeypatch.setattr(agit, "ref_dir", lambda db: tmp_path)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     calls: list = []
     monkeypatch.setattr(C, "tools", TOOLS, raising=False)

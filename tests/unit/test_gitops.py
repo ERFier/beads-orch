@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import gitops
+from beads_orch.ports.vcs import MergeOutcome
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gitops import TW_KEY, _s
 
@@ -53,11 +54,12 @@ def dm(monkeypatch):
     monkeypatch.setattr(gitops, "run_gate", gate)
     results = []
 
-    def merge_into(db, branch, target, **kw):
-        calls["merge_into"].append((branch, target))
-        return results.pop(0)
+    class Vcs:
+        def merge_into(self, branch, target, **kw):
+            calls["merge_into"].append((branch, target))
+            return MergeOutcome(*results.pop(0))
 
-    monkeypatch.setattr(gitops, "merge_into", merge_into)
+    monkeypatch.setattr(gitops, "vcs", lambda db: Vcs())
     monkeypatch.setattr(gitops.journal, "append_gate_discarded", lambda **e: True)
     return calls, results
 
@@ -88,9 +90,12 @@ def mc(monkeypatch, tmp_path, discards):
     gate = []
     monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: gate.append(1) or (True, "", "code"))
     results = []
-    monkeypatch.setattr(
-        gitops, "merge_into", lambda *a, **k: results.pop(0) if results else (True, "", "")
-    )
+
+    class Vcs:
+        def merge_into(self, *a, **k):
+            return MergeOutcome(*(results.pop(0) if results else (True, "", "")))
+
+    monkeypatch.setattr(gitops, "vcs", lambda db: Vcs())
     monkeypatch.setattr(gitops.decisions, "promote_change", lambda *a: None)
     monkeypatch.setattr(gitops, "ticket_text", lambda *a: "text")
     monkeypatch.setattr(gitops, "_after_merge", lambda *a, **k: None)

@@ -341,7 +341,7 @@ def test_beads_db_failure(workspace, monkeypatch):
 
 @pytest.mark.parametrize(
     ("data", "status"),
-    [([], "ok"), ({"issues": []}, "ok"), ({"issues": 1}, "fail"), ("x", "fail")],
+    [([], "ok"), ({"issues": []}, "ok"), ({"issues": 1}, "fail"), ("x", "fail"), (None, "fail")],
 )
 def test_beads_db_json_shapes(workspace, monkeypatch, data, status):
     ws, ctx = _ctx(workspace)
