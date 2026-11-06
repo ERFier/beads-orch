@@ -155,8 +155,8 @@ coauthor = "OpenAI Codex <noreply@openai.com>"
 tier = "frontier"
 
 [tools.codex-terra]
-cmd = ["codex", "exec", "-m", "gpt-5.6-terra", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
-model = "gpt-5.6-terra"
+cmd = ["codex", "exec", "-m", "gpt-6.1-terra", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
+model = "gpt-6.1-terra"   # user 2026-11-06: the current Terra (was gpt-5.6-terra)
 coauthor = "OpenAI Codex <noreply@openai.com>"
 tier = "standard"
 
@@ -171,21 +171,24 @@ tier = "small"
 [roles.plan]
 level = "repo"
 kind = "plan"
-tool = "claude-opus"
+tools = ["claude-opus", "codex"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "frontier"
 prompt = "planner.md"
 notes = "architect"
 
 [roles.replan]
 level = "repo"
 kind = "replan"
-tool = "claude-opus"
+tools = ["claude-opus", "codex"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "frontier"
 prompt = "replanner.md"
 notes = "architect"
 
 [roles.arch]
 level = "repo"
 kind = "work"
-tool = "claude-opus"
+tools = ["claude-opus", "codex"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "frontier"
 prompt = "architect.md"
 reference = "none"
 notes = "architect"
@@ -195,7 +198,8 @@ run_tests = false   # writes ADRs only; the merge gate still runs before the mer
 [roles.security-arch]
 level = "repo"
 kind = "work"
-tool = "claude-opus"
+tools = ["claude-opus", "codex"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "frontier"
 prompt = "security-architect.md"
 reference = "none"
 notes = "security-architect"
@@ -205,7 +209,8 @@ run_tests = false   # writes threat models only; the merge gate still runs befor
 [roles.impl-simple]
 level = "repo"
 kind = "work"
-tier = "small"   # model tiers (ADR-0088, n1oj 2026-11-02): every small tool; qwen once it has a tier
+tools = ["claude-haiku", "codex-luna"]   # user 2026-11-06: both small tools listed; qwen once it has a tier
+tier = "small"   # model tiers (ADR-0088, n1oj 2026-11-02)
 prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
@@ -213,16 +218,7 @@ escalate_to = "impl-complex"
 question_triage = "answer-opus"   # agent-answerable questions go to answer-opus (ADR-0037)
 needs_human_triage = true   # limit stops go to triage first (needs-human-triage, 0.34.0)
 
-[roles.impl-codex]
-level = "repo"
-kind = "work"
-tool = "codex"
-prompt = "worker.md"
-notes = "implementer"
-review_role = "review"   # n1oj 2026-11-02: the review floor (tier of the implementing tool) replaces review-opus
-escalate_to = "impl-complex"
-question_triage = "answer-opus"   # agent-answerable questions go to answer-opus (ADR-0037)
-needs_human_triage = true   # limit stops go to triage first (needs-human-triage, 0.34.0)
+# [roles.impl-codex] removed (user 2026-11-06): impl-complex (tier standard, codex-terra) covers it
 
 [roles.impl-complex]
 level = "repo"
@@ -249,7 +245,8 @@ escalate_to = ""                           # needs-human on the resolution ticke
 [roles.test]
 level = "repo"
 kind = "work"
-tool = "claude-sonnet"
+tools = ["claude-sonnet", "codex-terra"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "standard"
 prompt = "tester.md"
 notes = "tester"
 review_role = "review-opus"
@@ -270,6 +267,7 @@ notes = "reviewer"
 level = "repo"
 kind = "review"
 tools = ["codex", "claude-opus"]
+tier = "frontier"   # user 2026-11-06: frontier floor, cross_family orders the families
 cross_family = true
 prompt = "reviewer.md"
 notes = "reviewer"
@@ -277,20 +275,24 @@ notes = "reviewer"
 [roles.security-review]
 level = "repo"
 kind = "review"
-tool = "claude-opus"
+tools = ["claude-opus", "codex"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "frontier"
 prompt = "security-review.md"
 notes = "security-reviewer"
 
 [roles.propose]
 level = "repo"
 kind = "work"
-tool = "claude-opus"
+tools = ["claude-opus", "codex"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "frontier"
 prompt = "proposer.md"
 
 [roles.rank]
 level = "repo"
 kind = "rank"
-tool = "claude-opus-readonly"
+tool = "claude-opus-readonly"  # tiers for every role (user 2026-11-06); a codex read-only fallback needs its own tool (live test pending)
+tier = "frontier"
+needs = ["read-only"]
 prompt = "ranker.md"
 
 # Candidate ranking (orch candidates, ADR-0025): report only; rank on request.
@@ -302,7 +304,9 @@ on_change_merged = true   # rank again after every finished change
 [roles.answer-opus]
 level = "repo"
 kind = "answer"
-tool = "claude-opus-readonly"
+tool = "claude-opus-readonly"  # tiers for every role (user 2026-11-06); a codex read-only fallback needs its own tool (live test pending)
+tier = "frontier"
+needs = ["read-only"]
 prompt = "answerer.md"
 notes = "architect"
 
@@ -312,7 +316,9 @@ notes = "architect"
 [roles.summary]
 level = "repo"
 kind = "summary"
-tool = "claude-opus-readonly"
+tool = "claude-opus-readonly"  # tiers for every role (user 2026-11-06); a codex read-only fallback needs its own tool (live test pending)
+tier = "frontier"
+needs = ["read-only"]
 prompt = "summary.md"
 
 [roles.spec-archive]
