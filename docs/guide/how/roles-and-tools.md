@@ -18,7 +18,7 @@ Whenever orch starts an agent: it looks up the ticket's role, picks the first us
 
 - `roles.*.kind`, `roles.*.prompt`, `roles.*.tools` and the other `roles.*` keys shape a role.
 - `tools.*.cmd`, `tools.*.model`, `tools.*.provider` and the other `tools.*` keys describe a tool.
-- `general.prompt_share_pct` and `repos.*.prompt_caps` cap the start prompt of a run ([ADR-0107](../../adr/0107-prompt-budget.md)).
+- `tools.*.context_tokens` is the context window of the tool's model. The start prompt of a run is capped to `general.prompt_share_pct` of it (10 % by default), and `repos.*.prompt_caps` limit each growing part. Worked examples, what is cut and how to check it: [Context windows and the prompt budget](../operations.md#context-windows-and-the-prompt-budget); the rule is [ADR-0107](../../adr/0107-prompt-budget.md).
 - Keys are in [Configuration](../../reference/configuration.md), commands in [CLI](../../reference/cli.md); the bundled prompts are listed in [Prompts](../../reference/prompts.md).
 
 ## Details
