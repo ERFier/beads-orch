@@ -6,6 +6,15 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.54.1] - 2026-11-06
+
+### Fixed
+
+- A change whose merge waits for its base-conflict resolution ticket no longer blocks that ticket from starting, and `orch queue --all` lists a ticket that waits for the running job of an ancestor ticket as `ancestor-running` instead of showing it as next.
+- A rerun of a flaky gate that does not finish within a bound of its usual duration (at least 60 s, twice the estimate) is now stopped as hung and counted as a failed gate, so it no longer holds up a release's install step.
+- The candidate ranking no longer ranks bare ids when many candidates are open: a shortlist step picks at most 20 and the final ranker reads their full titles and goals, with pinned candidates first and blocked ones left out of the final step.
+
+
 ## [0.54.0] - 2026-11-05
 
 ### Added
