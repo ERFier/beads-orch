@@ -291,23 +291,32 @@ def _sole_line(text: str) -> str | None:
 
 
 _HOOK_TRACE = re.compile(r"hook: [A-Za-z]+( Completed)?")
+_CODEX_COUNT = re.compile(r"[0-9][0-9,]*")
 
 
-def _codex_line(text: str) -> str | None:
-    """The one distinct non-empty line of text once codex hook-trace lines are dropped.
+def _codex_last_line(text: str) -> str | None:
+    """The last meaningful line of one codex output stream, or None if there is none.
 
-    The same line may repeat; any other line (even a second kind) gives None.
+    Walking back from the end, empty lines and hook-trace lines are skipped, and so is codex's
+    footer in its exact shape: a count line directly after a `tokens used` line (empty lines
+    allowed between). Nothing before the returned line is read.
     """
-    found: str | None = None
-    for line in text.split("\n"):
-        if line.endswith("\r"):
-            line = line[:-1]
+    lines = [line[:-1] if line.endswith("\r") else line for line in text.split("\n")]
+    i = len(lines) - 1
+    while i >= 0:
+        line = lines[i]
         if not line.strip() or _HOOK_TRACE.fullmatch(line):
+            i -= 1
             continue
-        if found is not None and line != found:
-            return None
-        found = line
-    return found
+        if _CODEX_COUNT.fullmatch(line):
+            j = i - 1
+            while j >= 0 and not lines[j].strip():
+                j -= 1
+            if j >= 0 and lines[j] == "tokens used":
+                i = j - 1
+                continue
+        return line
+    return None
 
 
 @hooks.strategy("claude-code")
@@ -395,11 +404,10 @@ class ClaudeCode(Strategy):
         return None
 
 
-# The codex output literals that classify as quota (ADR-0016 Decision 4, amended by the 2026-11-02
-# decision on beads-orch-5qco). Codex hook-trace lines (`hook: <Event>[ Completed]`) are
-# ignored; every other non-empty line must be the same one literal (one copy or repeats), and
-# nothing else in codex output is read. Add a literal only once its exact wording has been
-# observed.
+# The codex output literals that classify as quota (ADR-0016 Decision 4, amended by ADR-0100).
+# Codex.classify reads only the last meaningful line of each stream (after hook-trace lines and
+# the exact `tokens used` footer); that line must equal one of these literals. Add a literal only
+# once its exact wording has been observed.
 CODEX_QUOTA_LITERALS = frozenset(
     {
         "ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to "
@@ -442,9 +450,13 @@ class Codex(Strategy):
         return result
 
     def classify(self, stdout: str, stderr: str) -> Failure | None:
-        """quota for one observed literal as the only line (hook traces aside); else None."""
+        """quota if the last meaningful line of stdout or of stderr is a literal; else None.
+
+        Each stream is checked separately (ADR-0100). Hook-trace lines and the exact
+        `tokens used` footer are skipped; nothing before the last line is read.
+        """
         for text in (stdout, stderr):
-            line = _codex_line(text)
+            line = _codex_last_line(text)
             if line is not None and line in CODEX_QUOTA_LITERALS:
                 return Failure("quota", sanitise(line))
         return None
