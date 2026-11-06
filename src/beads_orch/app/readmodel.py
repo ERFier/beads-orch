@@ -364,9 +364,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
             if Need.CLOSED in need
             else ()
         )
-        changes, holding, queue = _change_facts(
-            db, s, rows, approvals, admission, with_approvals
-        )
+        changes, holding, queue = _change_facts(db, s, rows, approvals, admission, with_approvals)
         repos.append(
             RepoFacts(
                 db=db,
