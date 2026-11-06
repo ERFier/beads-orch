@@ -222,3 +222,21 @@ def test_req611_integration_branch_never_dropped(st):
     save_state(s2)
     out = _disk(st)["specs"][f"db:{CHANGE}"]
     assert out["integration_branch"] == "integration/x" and out["change_merge"] == "pending"
+
+
+def test_changes_skips_non_string_keys():
+    s = {"specs": {5: {}, f"db:{CHANGE}": {"format": "openspec"}}}
+    assert [r.ref.key for r in changes(s).changes()] == [CHANGE]
+
+
+def test_req608_reopened_over_a_malformed_conflict_ends_without_conflict():
+    s = {"specs": {f"db:{CHANGE}": {"format": "openspec", "done": True, "conflict": "c"}}}
+    repo = changes(s)
+    rec = repo.get(DB, CHANGE)
+    repo.put(rec.reopened(new_plan=True, integration=False))
+    assert "conflict" not in s["specs"][f"db:{CHANGE}"]
+
+
+def test_empty_mapping_member_reads_as_no_tasks():
+    s = {"specs": {f"db:{CHANGE}": {"format": "openspec", "tickets": {"t1": {}}}}}
+    assert changes(s).get(DB, CHANGE).tickets == {"t1": ()}
