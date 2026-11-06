@@ -29,7 +29,7 @@ def recorded(monkeypatch: pytest.MonkeyPatch) -> list[Notification]:
 
 def _run_change(env, change: str = "login") -> None:
     s = start(env)
-    pipeline._begin(s["pipeline"]["sys"], "sys", change, 0, NOW)
+    pipeline._save(s, pipeline._begin(pipeline._run(s, "sys"), "sys", change, 0, NOW))
     assert tick(s)["state"] == "done"
 
 

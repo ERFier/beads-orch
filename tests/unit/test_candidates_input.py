@@ -17,6 +17,7 @@ from beads_orch.candidates import (
 )
 from beads_orch.config import C
 from beads_orch.specs import change_group as real_change_group
+from beads_orch.store.runs import runs
 
 NOW = datetime(2026, 10, 19, 9, 0, 0, tzinfo=UTC)
 KEYS = [
@@ -1011,5 +1012,6 @@ def test_trimmed_summaries_keep_each_candidates_full_database(world, monkeypatch
     monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"status": "open"})
     monkeypatch.setattr(pipeline, "log", env.logs.append)
     s["pipeline"] = {"beads-orch": {"run": "run-1"}}
-    assert pipeline.next_batch(s, "beads-orch", live=False) == ("pin-1", [])
+    run = runs(s).run("pipeline", "beads-orch")
+    assert pipeline.next_batch(s, "beads-orch", run, live=False) == ("pin-1", [])
     assert not env.logs
