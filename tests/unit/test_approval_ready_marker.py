@@ -27,7 +27,7 @@ BRANCH = "fix/change-integration"
 
 
 def ticket(tid="t-1"):
-    return {"id": tid, "title": f"Ticket {tid}", "labels": {"ready-to-merge"}}
+    return {"id": tid, "title": f"Ticket {tid}", "status": "open", "labels": ["ready-to-merge"]}
 
 
 def state(entry=None, approved_tip=None, forced=None):
@@ -82,13 +82,24 @@ def _patch_pending(monkeypatch, m, s):
     monkeypatch.setattr(cli, "load_state", lambda: s)
 
 
-def _patch_status_facts(monkeypatch, issues, s, by_id):
-    """`orch status` reads its issues through cli and the approval facts through app.readmodel."""
-    monkeypatch.setattr(cli, "all_dbs", lambda: [DB])
-    monkeypatch.setattr(cli, "open_issues", lambda d: issues)
-    monkeypatch.setattr(cli, "has_label", lambda d, x, lb: lb in x["labels"])
-    monkeypatch.setattr(cli, "closed_with_labels", lambda d: [])
+def _patch_build_readers(monkeypatch, issues, s):
+    """`orch status` reads through one `build`: its readers live in app.readmodel."""
+    from beads_orch import loop as loop_mod
+    from beads_orch import pipeline
+    from beads_orch.config import C
+
+    monkeypatch.setattr(pipeline, "pipeline_repos", lambda: [])
+    monkeypatch.setattr(C, "repos", {DB: {}}, raising=False)
+    monkeypatch.setattr(C, "general", {"wip_limit": 2}, raising=False)
+    monkeypatch.setattr(readmodel, "all_dbs", lambda: [DB])
+    monkeypatch.setattr(readmodel, "open_issues", lambda d: issues)
+    monkeypatch.setattr(readmodel, "closed_with_labels", lambda d: [])
+    monkeypatch.setattr(loop_mod, "read_ready", lambda: {})
     monkeypatch.setattr(cli, "load_state", lambda: s)
+
+
+def _patch_status_facts(monkeypatch, issues, s, by_id):
+    _patch_build_readers(monkeypatch, issues, s)
     monkeypatch.setattr(readmodel, "_approval_facts", lambda db, x, st: by_id(x["id"]))
 
 
@@ -124,7 +135,8 @@ def test_stale_approval_is_still_shown_but_never_promises_a_merge(monkeypatch, c
 
     cli.cmd_pending(None)
     out = capsys.readouterr().out
-    status = "\n".join(cli._inflight_lines(DB, [ticket()], s, []))
+    repo = readmodel.build(s, Need.NONE).repo(DB)
+    status = "\n".join(cli._inflight_lines(repo, s, []))
 
     for text in (out, status):
         assert "needs your approval → orch approve t-1" in text
@@ -154,8 +166,8 @@ def _quiet_status(monkeypatch):
 
 
 def test_status_headline_counts_only_entries_that_need_approval(monkeypatch, capsys):
-    member = {"id": "t-member", "title": "Member", "labels": {"ready-to-merge"}}
-    waiting = {"id": "t-wait", "title": "Waiting", "labels": {"ready-to-merge"}}
+    member = {"id": "t-member", "title": "Member", "status": "open", "labels": ["ready-to-merge"]}
+    waiting = {"id": "t-wait", "title": "Waiting", "status": "open", "labels": ["ready-to-merge"]}
     _patch_status_facts(
         monkeypatch,
         [member, waiting],
@@ -163,7 +175,7 @@ def test_status_headline_counts_only_entries_that_need_approval(monkeypatch, cap
         lambda tid: facts(target=BRANCH, needs_human=tid == "t-wait"),
     )
     _quiet_status(monkeypatch)
-    monkeypatch.setattr(cli, "_changes_lines", lambda s, o: [])
+    monkeypatch.setattr(cli, "_changes_lines", lambda m: [])
 
     cli.cmd_status(None)
     out = capsys.readouterr().out
@@ -176,8 +188,8 @@ def test_status_headline_counts_only_entries_that_need_approval(monkeypatch, cap
 def test_status_computes_the_marker_once_per_ready_entry_including_the_change_epic(
     monkeypatch, capsys
 ):
-    member = {"id": "t-member", "title": "Member", "labels": {"ready-to-merge"}}
-    epic = {"id": "epic-1", "title": "Epic", "labels": {"ready-to-merge"}}
+    member = {"id": "t-member", "title": "Member", "status": "open", "labels": ["ready-to-merge"]}
+    epic = {"id": "epic-1", "title": "Epic", "status": "open", "labels": ["ready-to-merge"]}
     s = {
         "specs": {
             f"{DB}:openspec/changes/x": {
@@ -195,7 +207,6 @@ def test_status_computes_the_marker_once_per_ready_entry_including_the_change_ep
 
     _patch_status_facts(monkeypatch, [member, epic], s, spy)
     _quiet_status(monkeypatch)
-    monkeypatch.setattr(cli, "open_descendants", lambda e, items: [])
 
     cli.cmd_status(None)
     out = capsys.readouterr().out
@@ -214,7 +225,7 @@ def test_status_computes_the_marker_once_per_ready_entry_including_the_change_ep
     ],
 )
 def test_ready_change_epic_line_in_status_carries_the_epic_marker(monkeypatch, mode, entry, text):
-    epic = {"id": "epic-1", "title": "Epic", "labels": {"ready-to-merge"}}
+    epic = {"id": "epic-1", "title": "Epic", "status": "open", "labels": ["ready-to-merge"]}
     s = {
         "specs": {
             f"{DB}:openspec/changes/x": {
@@ -225,8 +236,7 @@ def test_ready_change_epic_line_in_status_carries_the_epic_marker(monkeypatch, m
         },
         "tickets": {f"{DB}:epic-1": {"approval": entry}},
     }
-    monkeypatch.setattr(cli, "has_label", lambda d, x, lb: lb in x["labels"])
-    monkeypatch.setattr(readmodel, "has_label", lambda d, x, lb: lb in x["labels"])
+    _patch_build_readers(monkeypatch, [epic], s)
     monkeypatch.setattr(readmodel, "change_epic", lambda db, tid, s: ("db:spec", {"epic": tid}))
     monkeypatch.setattr(readmodel, "ticket_base", lambda db, i, s: "develop")
     monkeypatch.setattr(readmodel, "base_of", lambda db: "develop")
@@ -235,6 +245,6 @@ def test_ready_change_epic_line_in_status_carries_the_epic_marker(monkeypatch, m
     monkeypatch.setattr(approval, "policy", lambda db: None)
     monkeypatch.setattr(approval, "fingerprint", lambda tip, cfg: {"tip": TIP, "config": "c"})
 
-    lines = cli._changes_lines(s, {DB: [epic]})
+    lines = cli._changes_lines(readmodel.build(s, Need.NONE))
 
     assert lines == [f"  {BRANCH}  change x (epic epic-1): {text}"]
