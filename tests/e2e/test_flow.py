@@ -1631,7 +1631,7 @@ def _reviews_of(ws, tid):
     ids=["after-review-create", "after-hold-label", "first-recovery-scan-fails",
          "without-metadata", "fallback-placement"],
 )  # fmt: skip
-def test_interrupted_review_request_is_adopted_at_restart(
+def test_req591_interrupted_review_request_is_adopted_at_restart(
     workspace, monkeypatch, tmp_path, kill_after, scan_fails_first, env
 ):
     """orch is killed right after the review is created (or the hold label is written), before
