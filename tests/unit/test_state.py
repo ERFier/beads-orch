@@ -14,6 +14,8 @@ from beads_orch import state as state_mod
 from beads_orch.config import C
 from beads_orch.state import load_state, save_state
 
+from .entry_ctx import EntryContext
+
 
 @pytest.fixture
 def st(tmp_path, monkeypatch):
@@ -1147,20 +1149,22 @@ def replay(store, monkeypatch):
 
 def test_hold_ticket_replay_reuses_an_open_ticket_only(replay):
     from beads_orch import pipeline
+    from beads_orch.core.units import PipelineRunRecord
 
-    e = {"run": "r1", "name": "x", "index": 3}
+    e = PipelineRunRecord(db="db", run="r1", name="x", index=3)
     site = lambda: pipeline._hold_ticket("db", e, "gate", "m", "o")  # noqa: E731
     assert replay([pipeline], site, False) == "orch-key: hold:r1:gate:3"
 
 
 def test_human_task_replay_reuses_the_ticket_even_when_closed(replay):
     from beads_orch import pipeline
+    from beads_orch.core.units import PipelineRunRecord
 
     def site():
-        e = {"run": "r1", "name": "x", "index": 1, "ticket": None}  # state lost: no ticket
-        ctx = SimpleNamespace(db="db", step="human:check", arg="check", entry=e, cfg={})
+        rec = PipelineRunRecord(db="db", run="r1", name="x", index=1)  # state lost: no ticket
+        ctx = SimpleNamespace(db="db", step="human:check", arg="check", record=rec, cfg={})
         pipeline._human(ctx)
-        return e["ticket"]
+        return ctx.record.ticket
 
     assert replay([pipeline], site, True) == "orch-key: human:r1:1:human:check"
 
@@ -1400,7 +1404,13 @@ def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkey
     from beads_orch import pipeline
 
     ranking = {"batches": [{"name": "b-1", "candidates": []}], "where": {}}
-    monkeypatch.setattr(pipeline.candidates, "entry", lambda s: ranking)
+    from types import SimpleNamespace
+
+    from tests.unit.ranking_view import record
+
+    monkeypatch.setattr(
+        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: record(ranking))
+    )
     monkeypatch.setattr(
         pipeline, "_proposal_target", lambda ctx, b: ("openspec", "openspec/changes/b-1", "true")
     )
@@ -1422,7 +1432,7 @@ def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkey
         }
 
     def ctx(e):
-        return pipeline.StepContext(
+        return EntryContext(
             db="sys",
             step="propose",
             arg="",

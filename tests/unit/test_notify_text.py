@@ -14,9 +14,12 @@ import pytest
 from beads_orch import cli, gitops, kinds, loop, pipeline, schedule
 from beads_orch import notify as notify_module
 from beads_orch.config import C
+from beads_orch.core.units import PipelineRunRecord
 from beads_orch.notify import Notification
 from beads_orch.schedule import Active
 from beads_orch.store.questions import question_from
+
+from .ranking_view import record
 
 
 def _question_repo(rows):
@@ -111,8 +114,7 @@ def _provider_paused(monkeypatch):
 def _close_check(monkeypatch):
     monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: True)
     monkeypatch.setattr(pipeline, "log", lambda *a: None)
-    e = {"close_check": None}
-    pipeline._close_needs_confirm("app", e, "app-7", datetime.now(UTC))
+    pipeline._close_needs_confirm("app", PipelineRunRecord(db="app"), "app-7", datetime.now(UTC))
 
 
 def _release_started(monkeypatch):
@@ -129,7 +131,7 @@ def _release_started(monkeypatch):
     monkeypatch.setattr(pipeline, "test_cmd", lambda *a, **k: "true")
     monkeypatch.setattr(pipeline, "release_worktree", worktree)
     monkeypatch.setattr(pipeline, "release_gate", stop)
-    ctx = SimpleNamespace(entry={"commit": "c", "change": "add-x"}, db="app")
+    ctx = SimpleNamespace(record=PipelineRunRecord(db="app", commit="c", change="add-x"), db="app")
     with pytest.raises(Stop):
         pipeline._release_commit(ctx, {"version": "1.2.3", "branch": "release/1.2.3"}, ".", "f")
 
@@ -253,14 +255,13 @@ def _ctx(entry=None):
 @pytest.mark.req("REQ-352")
 def test_req352_batch_chosen(sent, monkeypatch):
     monkeypatch.setattr(pipeline, "log", lambda *a: None)
-    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, live: ("login", []))
+    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, run, live: ("login", []))
     monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"id": tid, "title": "Add login"})
+    ranking = record({"batches": [{"name": "login", "candidates": ["app-3"]}]})
     monkeypatch.setattr(
-        pipeline.candidates,
-        "entry",
-        lambda s: {"batches": [{"name": "login", "candidates": ["app-3"]}]},
+        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: ranking)
     )
-    ctx = SimpleNamespace(s={}, db="app", entry={"batch": None, "change_ticket": None})
+    ctx = SimpleNamespace(s={}, db="app", record=PipelineRunRecord(db="app"), kind=pipeline.CHANGE)
     assert pipeline._chosen_batch(ctx) == ("login", None)
     (n,) = sent
     assert (n.event, n.db, n.subject) == ("batch-chosen", "app", "app")
@@ -320,7 +321,7 @@ def test_req352_restarted_sent_once(sent, monkeypatch):
     monkeypatch.setattr(pipeline, "log", lambda *a: None)
     ctx = SimpleNamespace(
         stopping=lambda: False,
-        entry={"since": "2026-10-19T12:00:00+00:00"},
+        record=PipelineRunRecord(db="app", since="2026-10-19T12:00:00+00:00"),
         db="app",
         started_at=datetime(2026, 10, 19, 13, 0, tzinfo=UTC),
     )

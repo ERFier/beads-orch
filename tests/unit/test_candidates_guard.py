@@ -7,6 +7,8 @@ import pytest
 
 from beads_orch import beads, candidates
 
+from .ranking_view import record
+
 WRITERS = {
     "bd_create",
     "set_parent",
@@ -162,8 +164,8 @@ def test_req140_c_auto_keys_hold_only_batches_and_links():
         "batches": [{"name": "one"}, {"name": "two"}],
         "housekeeping": [_hk(t) for t in ("close", "link", "merge", "split", "link")],
     }
-    assert candidates.auto_keys(e) == ["batch:one", "batch:two", "hk:1", "hk:4"]
-    assert candidates.auto_keys({"batches": [], "housekeeping": [_hk("close")]}) == []
+    assert candidates.auto_keys(record(e)) == ["batch:one", "batch:two", "hk:1", "hk:4"]
+    assert candidates.auto_keys(record({"batches": [], "housekeeping": [_hk("close")]})) == []
 
 
 @pytest.fixture

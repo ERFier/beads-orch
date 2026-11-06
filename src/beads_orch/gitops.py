@@ -92,6 +92,7 @@ from .state import (
 )
 from .store.changes import changes as change_repo
 from .store.questions import questions as question_repo
+from .store.runs import runs as run_repo
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
 from .util import (
@@ -1331,8 +1332,7 @@ def change_candidate_ids(s: dict, db: str, k: str) -> list[str]:
 
     Reads plain state, never free text.
     """
-    level = s.get("pipeline", {}).get(db) if isinstance(s.get("pipeline"), dict) else None
-    proposed = level.get("proposed") if isinstance(level, dict) else None
+    proposed = run_repo(s).proposed_candidates(db)
     try:
         name = flow.check_change_name(k.rsplit("/", 1)[-1])
     except ValueError:
@@ -1340,7 +1340,7 @@ def change_candidate_ids(s: dict, db: str, k: str) -> list[str]:
     return change_candidates(
         s,
         db,
-        {"change": k, "name": name, "proposed": proposed if isinstance(proposed, list) else []},
+        {"change": k, "name": name, "proposed": proposed},
     )
 
 

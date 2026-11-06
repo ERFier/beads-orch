@@ -10,6 +10,7 @@ from typing import NamedTuple
 from .config import key, root_of
 from .ports.units import ChangeRepository
 from .store.changes import changes as change_repo
+from .store.runs import runs as run_repo
 from .store.tickets import tickets as ticket_repo
 
 
@@ -28,12 +29,8 @@ _PROPOSAL_ID = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")  # same shape as gitop
 
 def active_proposal(s: dict, db: str) -> dict | None:
     """The `proposal` of an active pipeline run in db (shape-checked read), else None."""
-    pipe = s.get("pipeline")
-    e = pipe.get(db) if isinstance(pipe, dict) else None
-    if not isinstance(e, dict) or e.get("state") == "done":
-        return None
-    p = e.get("proposal")
-    if not isinstance(p, dict):
+    p = run_repo(s).stored_proposal(db)
+    if p is None:
         return None
     tid = p.get("ticket")
     if not isinstance(tid, str) or tid.startswith("-") or not _PROPOSAL_ID.fullmatch(tid):

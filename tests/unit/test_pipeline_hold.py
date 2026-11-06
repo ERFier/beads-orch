@@ -3,6 +3,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import pipeline
+from beads_orch.core.units import PipelineRunRecord, RunHold, RunState
 
 
 def _text(output, env=None, message="boom"):
@@ -73,19 +74,11 @@ def test_req277_hold_ticket_closed_during_an_agent_run(monkeypatch, closed):
     monkeypatch.setattr(pipeline, "notify_event", lambda name, text, **k: notes.append(text))
     monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: True)
     monkeypatch.setattr(pipeline, "issue", lambda db, tid: closed)
-    e = pipeline._defaults()
-    e["state"] = "held"
-    e["hold"] = {
-        "ticket": "h-1",
-        "step": "command:install",
-        "index": 0,
-        "since": "x",
-        "reason": "r",
-    }
+    e = PipelineRunRecord(db="sys").held(RunHold("h-1", "command:install", 0, "x", "r"))
     now = datetime(2026, 10, 19, 12, tzinfo=UTC)
     for _ in range(2):
-        pipeline._check_hold("sys", e, now)
-    assert e["state"] == "held" and e["hold"] is not None
-    assert e["close_check"] == {"ticket": "h-1", "state": "unconfirmed"}
-    assert "orch pipeline resume sys" in e["message"]
+        e = pipeline._check_hold("sys", e, now)
+    assert e.run_state is RunState.HELD and e.hold is not None
+    assert (e.close_check.ticket, e.close_check.state) == ("h-1", "unconfirmed")
+    assert "orch pipeline resume sys" in e.message
     assert sum("orch pipeline resume sys" in x for x in logs) == 1 and len(notes) == 1

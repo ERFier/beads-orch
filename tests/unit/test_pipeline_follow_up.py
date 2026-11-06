@@ -6,6 +6,10 @@ import pytest
 
 from beads_orch import gitops, pipeline
 from beads_orch.candidates import CUT_NOTE
+from beads_orch.store import runs as run_store
+from beads_orch.store.runs import runs, stored
+
+from .entry_ctx import EntryContext
 
 
 @pytest.mark.req("REQ-326")
@@ -157,10 +161,10 @@ def test_req606_follow_up_step_is_done_at_once_also_for_a_bug_batch(monkeypatch)
 
     logs = []
     monkeypatch.setattr(pipeline, "log", logs.append)
-    e = pipeline.entry({}, "db")
+    e = stored(runs({}).run("pipeline", "db"))
     e["change"] = "db:bug-batch/gate-bugs"
     e["name"] = "bugs-gate-bugs"
-    ctx = pipeline.StepContext(
+    ctx = EntryContext(
         db="db",
         step="follow-up",
         arg="",
@@ -247,6 +251,7 @@ def test_req520_lowest_of_two_tags(monkeypatch):
 def test_req606_malformed_records_are_skipped_and_logged(monkeypatch):
     logs = []
     monkeypatch.setattr(pipeline, "log", logs.append)
+    monkeypatch.setattr(run_store, "log", logs.append)  # the migration moved into the run store
     good = {"ticket": "t-1", "name": "chg", "run": "0123456789ab", "commit": C1}
     doc = {
         "pipeline": {

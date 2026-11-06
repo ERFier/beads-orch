@@ -47,6 +47,8 @@ Repositories in `store/` read and write the unit records and the outbox over tod
 > **Note (2026-11-05):** [ADR-0124](0124-unit-records-tickets.md) implements this decision for the Ticket and Review units (typed, versioned records behind `store/tickets.py`).
 >
 > **Note (2026-11-06):** [ADR-0131](0131-unit-records-changes.md) implements this decision for the Change, MiniChange, BugBatch, Archive and Resolution units (typed, versioned records behind `store/changes.py`).
+>
+> **Note (2026-11-06):** [ADR-0135](0135-unit-records-runs.md) implements this decision for the PipelineRun, ReleaseRun, Ranking and Proposal units (typed, versioned records behind `store/runs.py` and `store/ranking.py`).
 
 > **Note (2026-11-06):** [ADR-0132](0132-read-model.md) implements the read-model part of this decision for `orch status`, `pending` and `queue` (step E1). `orch graph` and `orch flow show` (E2, `beads-orch-elp4`) stay open.
 

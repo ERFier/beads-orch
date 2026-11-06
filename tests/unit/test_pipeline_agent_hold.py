@@ -44,7 +44,7 @@ def env(monkeypatch):
     @hooks.step_kind("command:", builtin=True)
     def command(ctx):
         out.calls.append(ctx.step)
-        ctx.entry["installed"] = out.changes
+        ctx.record = ctx.record.evolve(installed=out.changes)
         return pipeline.Outcome("done")
 
     @hooks.step_kind("other")
@@ -133,7 +133,7 @@ def test_a_non_command_step_discards_the_hold(env):
 def test_a_non_command_step_that_installs_never_stops_agents(env):
     @hooks.step_kind("inst")
     def inst(ctx):
-        ctx.entry["installed"] = True
+        ctx.record = ctx.record.evolve(installed=True)
         return pipeline.Outcome("done")
 
     tick(env, steps=("inst", "other"))

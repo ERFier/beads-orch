@@ -10,6 +10,10 @@ from beads_orch import pipeline, slots
 from beads_orch.app import events, reactions
 from beads_orch.config import C
 from beads_orch.core.events import UnitClosed
+from beads_orch.core.units import PipelineRunRecord
+from beads_orch.store.runs import runs, stored
+
+from .entry_ctx import EntryContext
 
 RUN = "a" * 12
 FOLDER = "openspec/changes/z"
@@ -38,6 +42,16 @@ def env(monkeypatch):
     return out
 
 
+def blank():
+    """The stored form of an entry that has never run (what `pipeline._defaults` was)."""
+    return stored(PipelineRunRecord(db="sys"))
+
+
+def rec_of(e):
+    """The run record of a stored-form entry."""
+    return runs({"pipeline": {"sys": e}}).run("pipeline", "sys")
+
+
 def y_entry():
     return {
         "name": "y",
@@ -49,7 +63,7 @@ def y_entry():
 
 
 def ctx(*, in_flight, specs, change="sys:x", early=False):
-    e = pipeline._defaults()
+    e = blank()
     e.update(
         run=RUN,
         change=change,
@@ -58,7 +72,7 @@ def ctx(*, in_flight, specs, change="sys:x", early=False):
         in_flight=in_flight,
         proposal={"ticket": "t-1", "change": "z", "folder": FOLDER, "candidates": []},
     )
-    return pipeline.StepContext(
+    return EntryContext(
         "sys",
         "plan",
         "",
@@ -144,7 +158,7 @@ def test_slot_wait_is_logged_once_over_three_ticks(env, monkeypatch):
         lambda *evs: [f(x) for x in evs for f in (reactions.notifications, reactions.journal)],
     )
     monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
-    e = pipeline._defaults()
+    e = blank()
     e.update(run=RUN, state="running", steps=["plan"], index=0, change="sys:x")
     e.update(in_flight=[y_entry()], proposal={"ticket": "t", "change": "z", "folder": FOLDER})
     e["proposal"]["candidates"] = []
@@ -178,7 +192,7 @@ def early_env(env, monkeypatch):
     monkeypatch.setattr(
         pipeline, "git", lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n")
     )
-    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, live: env.batch)
+    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, run, live: env.batch)
     monkeypatch.setattr(
         pipeline,
         "issue",
@@ -190,7 +204,7 @@ def early_env(env, monkeypatch):
 
 
 def done_entry(*, in_flight=1, queue=(), paused=False):
-    e = pipeline._defaults()
+    e = blank()
     e.update(state="done", queue=list(queue), paused=paused, seen=[])
     e["in_flight"] = [y_entry() for _ in range(in_flight)]
     return e
@@ -219,7 +233,7 @@ def test_req368_early_start(early_env, monkeypatch, case, kw, cfg, autonomy, sta
     monkeypatch.setitem(C.candidates, "autonomy", autonomy)
     e = done_entry(**kw)
     s = {"specs": {"sys:openspec/changes/y": {"done": False}}}
-    pipeline._early_start(s, "sys", e, NOW)
+    e = stored(pipeline._early_start(s, "sys", rec_of(e), NOW))
     if not started:
         assert e["state"] == "done" and e["early"] is False
         assert not any("for a free change slot" in line for line in early_env.logs)
@@ -241,7 +255,7 @@ def test_req572_early_run_counts_a_bug_batch_as_the_only_unit(early_env, max_cha
     e = done_entry(in_flight=0)
     e["skipped_propose"] = True
     s = {"specs": {BUG_KEY: {"format": "bugs", "epic": "e-1", "tickets": {"b-1": {}}}}}
-    pipeline._early_start(s, "sys", e, NOW)
+    e = stored(pipeline._early_start(s, "sys", rec_of(e), NOW))
     assert (e["state"], e["early"]) == (("running", True) if started else ("done", False))
 
 
@@ -250,11 +264,11 @@ def test_req368_slot_freed_without_a_change_merge(early_env):
     C.pipelines["sys"].update(max_changes=1)
     s = {"specs": {}}
     idle = done_entry(in_flight=0)
-    pipeline._early_start(s, "sys", idle, NOW)
+    idle = stored(pipeline._early_start(s, "sys", rec_of(idle), NOW))
     assert (idle["state"], idle["early"]) == ("done", False)
     e = done_entry(in_flight=0)
     e["skipped_propose"] = True
-    pipeline._early_start(s, "sys", e, NOW)
+    e = stored(pipeline._early_start(s, "sys", rec_of(e), NOW))
     assert (e["state"], e["early"], e["index"]) == ("running", True, 1)
     assert (
         f"pipeline sys: run {e['run']} started for a free change slot: 0 of 1 changes in flight"
@@ -266,7 +280,7 @@ def test_early_start_reads_no_ticket_when_a_cheap_condition_fails(early_env, mon
     monkeypatch.setitem(C.candidates, "autonomy", 2)
     e = done_entry()
     e["in_flight"][0]["change_ticket"] = "c-1"
-    pipeline._early_start({"specs": LIVE}, "sys", e, NOW)
+    e = stored(pipeline._early_start({"specs": LIVE}, "sys", rec_of(e), NOW))
     assert early_env.shown == []
 
 
@@ -274,7 +288,7 @@ def test_early_start_prunes_with_tickets_after_the_cheap_conditions(early_env):
     early_env.issues["c-1"] = {"status": "closed"}
     e = done_entry()
     e["in_flight"][0]["change_ticket"] = "c-1"
-    pipeline._early_start({"specs": LIVE}, "sys", e, NOW)
+    e = stored(pipeline._early_start({"specs": LIVE}, "sys", rec_of(e), NOW))
     assert early_env.shown == ["c-1"] and e["state"] == "done"
 
 
@@ -289,8 +303,8 @@ def test_early_start_ignores_the_finished_runs_batch(early_env, monkeypatch):
     e = done_entry()
     e["batch"] = "b-old"
     s = {"specs": LIVE, "pipeline": {"sys": e}}
-    assert pipeline.next_batch(s, "sys", live=False)[0] == "b-old"
-    pipeline._early_start(s, "sys", e, NOW)
+    assert pipeline.next_batch(s, "sys", rec_of(e), live=False)[0] == "b-old"
+    e = stored(pipeline._early_start(s, "sys", rec_of(e), NOW))
     assert e["state"] == "done" and e["early"] is False
 
 
@@ -304,7 +318,7 @@ def running_early(proposal=None):
 def test_req368_change_merge_first(early_env):
     e = running_early()
     e["queue"] = ["sys:openspec/changes/y"]
-    pipeline._start_condition({"specs": {}}, "sys", e, NOW)
+    e = stored(pipeline._start_condition({"specs": {}}, "sys", rec_of(e), NOW))
     assert (
         f"pipeline sys: run {RUN} for a free slot ended: change y finished first" in early_env.logs
     )
@@ -323,7 +337,7 @@ def test_req600_early_run_end_publishes_finished(early_env, monkeypatch):
     monkeypatch.setattr(events, "publish", published.append)
     e = running_early()
     e["queue"] = ["sys:openspec/changes/y"]
-    pipeline._start_condition({"specs": {}}, "sys", e, NOW)
+    e = stored(pipeline._start_condition({"specs": {}}, "sys", rec_of(e), NOW))
     closed = [x for x in published if isinstance(x, UnitClosed)]
     assert [(str(x.unit), x.outcome) for x in closed] == [(f"pipeline-run:sys:{RUN}", "finished")]
     assert e["run"] != RUN
@@ -331,9 +345,9 @@ def test_req600_early_run_end_publishes_finished(early_env, monkeypatch):
 
 @pytest.mark.req("REQ-368")
 def test_req368_early_run_with_a_proposal_is_not_ended(early_env):
-    e = running_early(proposal={"ticket": "t-1", "change": "z", "folder": FOLDER})
+    e = running_early(proposal={"ticket": "t-1", "change": "z", "folder": FOLDER, "candidates": []})
     e["queue"] = ["sys:openspec/changes/y"]
-    pipeline._start_condition({"specs": {}}, "sys", e, NOW)
+    e = stored(pipeline._start_condition({"specs": {}}, "sys", rec_of(e), NOW))
     assert (e["state"], e["early"], e["run"]) == ("running", True, RUN)
     assert e["queue"] == ["sys:openspec/changes/y"]
 
@@ -342,7 +356,8 @@ def test_req368_early_run_with_a_proposal_is_not_ended(early_env):
 def test_req368_start_request_keeps_the_early_run(early_env):
     e = running_early()
     e.update(steps=list(STEPS), index=1)
-    why = pipeline._apply_one("sys", {"action": "start", "batch": "b2"}, e, NOW)
+    why, rec = pipeline._apply_one("sys", {"action": "start", "batch": "b2"}, rec_of(e), NOW)
+    e = stored(rec)
     assert why is None and e["batch"] == "b2" and e["early"] is True
 
 
@@ -379,7 +394,7 @@ def test_req367_issue_failures_never_raise_out_of_the_tick(tick_env, monkeypatch
     monkeypatch.setattr(pipeline, "issue", down)
     tick_env.real.add("plan")
     # the slot rule: a running plan step with the slot taken keeps the entry and waits
-    e = pipeline._defaults()
+    e = blank()
     e.update(run=RUN, state="running", steps=["plan"], index=0, change="sys:x", seen=[])
     e.update(
         in_flight=[y_entry()],
@@ -458,14 +473,14 @@ def test_req368_two_queued_changes_end_the_early_run_once(tick_env):
 
 def test_req523_start_condition_queues_a_folder_but_not_a_replan_record(monkeypatch):
     begun = []
-    monkeypatch.setattr(pipeline, "_begin", lambda e, db, key, i, now: begun.append(key))
+    monkeypatch.setattr(pipeline, "_begin", lambda rec, db, key, i, now: begun.append(key) or rec)
     e = done_entry()
     e.update(seen=[], queue=[])
     specs = {
         "sys:replan/x-7": {"done": True, "format": "replan"},
         "sys:openspec/changes/y": {"done": True},
     }
-    pipeline._start_condition({"specs": specs}, "sys", e, NOW)
+    e = stored(pipeline._start_condition({"specs": specs}, "sys", rec_of(e), NOW))
     assert begun == ["sys:openspec/changes/y"]
     assert e["seen"] == ["sys:openspec/changes/y"]
 
@@ -583,7 +598,13 @@ def test_req554_expedited_batch_takes_the_slot(env, monkeypatch, y_merged):
     parked = {
         "run": "c" * 12,
         "batch": "p",
-        "proposal": {"ticket": "t-0", "change": "p", "folder": "f", "candidates": ["p-1"]},
+        "proposal": {
+            "ticket": "t-0",
+            "change": "p",
+            "folder": "f",
+            "candidates": ["p-1"],
+            "change_ticket": None,
+        },
         "change_ticket": None,
         "at": "t",
     }
@@ -678,7 +699,7 @@ def _pass_state(env, *, z_prio, bug_prio, plan_since, bug_since, y_live=True, ma
     env.rows = [{"id": "e-1", "priority": bug_prio}]
     env.issues["z-1"] = {"id": "z-1", "status": "open", "priority": z_prio}
     C.pipelines["sys"].update(steps=["plan"], max_changes=1)
-    e = pipeline._defaults()
+    e = blank()
     e.update(run=RUN, state="running", steps=["plan"], index=0, change="sys:x", seen=[])
     e.update(in_flight=[y_entry()], change_ticket="c-2")
     e["proposal"] = {"ticket": "t", "change": "z", "folder": FOLDER, "candidates": ["z-1"]}
@@ -863,20 +884,20 @@ def test_req555_early_run_for_a_parked_proposal(early_env, monkeypatch):
     e = done_entry()
     e["parked"] = [_parked()]
     s = {"specs": LIVE, "candidates": _ranking(), "expedited": []}
-    pipeline._early_start(s, "sys", e, NOW)
+    e = stored(pipeline._early_start(s, "sys", rec_of(e), NOW))
     assert (e["state"], e["early"], e["index"]) == ("running", True, 1)
     # the early run resumes the parked proposal at propose and plans it
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
     monkeypatch.setattr(pipeline.candidates, "all_dbs", lambda: ["sys"])
     created = []
     monkeypatch.setattr(pipeline, "_create_proposal", lambda *a, **k: created.append(a))
-    c = pipeline.StepContext("sys", "propose", "", 1, e, {}, {}, s, None)  # type: ignore[arg-type]
+    c = EntryContext("sys", "propose", "", 1, e, {}, {}, s, None)  # type: ignore[arg-type]
     c.now = NOW
     out = pipeline._propose(c)
     assert (out.state, out.message) == ("done", "resumed parked proposal t-0")
     assert e["parked"] == [] and created == []
     assert (e["batch"], e["proposal"]["ticket"], e["change_ticket"]) == ("p", "t-0", "c-5")
-    c = pipeline.StepContext("sys", "plan", "", 3, e, {}, {}, s, None)  # type: ignore[arg-type]
+    c = EntryContext("sys", "plan", "", 3, e, {}, {}, s, None)  # type: ignore[arg-type]
     c.now = NOW
     out = pipeline._plan(c)
     assert out.state == "done" and early_env.plans == ["openspec/changes/p"]
@@ -1112,10 +1133,10 @@ def test_req577_dead_expedited_parked_proposal_does_not_open_the_gate(env, monke
 
 
 def _release_ctx(*, change, early):
-    e = pipeline._defaults()
+    e = blank()
     e.update(run=RUN, change=change, early=early, index=3)
     e["steps"] = ["close-candidates", "propose", "plan", "release"]
-    return pipeline.StepContext("sys", "release", "", 3, e, {}, {}, {}, None)  # type: ignore[arg-type]
+    return EntryContext("sys", "release", "", 3, e, {}, {}, {}, None)  # type: ignore[arg-type]
 
 
 def _no_git(monkeypatch):

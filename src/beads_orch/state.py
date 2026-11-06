@@ -578,6 +578,9 @@ def _id_set_merges(base, mine, disk, f) -> bool:
 
 _WRITE_ONCE_FIELDS = frozenset({"integration_branch"})
 
+#: Sections whose entries are run records that win whole; only `record_version` is merged.
+_RUN_SECTIONS = ("pipeline", "release_pipeline")
+
 #: Sections whose entries are records merged per field when both sides changed one.
 _FIELD_MERGED_SECTIONS = ("specs", "tickets")
 
@@ -588,6 +591,18 @@ def _merge_version(base, mine, disk):
         v if isinstance(v, int) and not isinstance(v, bool) else 1 for v in (base, mine, disk)
     )
     return d + (m - b)
+
+
+def _merge_record_version(mine, base, disk) -> None:
+    """A whole run entry of the saver wins; its `record_version` is the disk's plus the saver's
+    own advances, so the entry's version never steps back (ADR-0135 Decision 4)."""
+    if not (isinstance(mine, dict) and isinstance(disk, dict)):
+        return
+    base = base if isinstance(base, dict) else {}
+    if any("record_version" in x for x in (base, mine, disk)):
+        mine["record_version"] = _merge_version(
+            base.get("record_version"), mine.get("record_version"), disk.get("record_version")
+        )
 
 
 def _merge_fields(base, mine, disk):
@@ -751,19 +766,23 @@ def flagged(i: dict) -> bool:
     return v is True or v == "true"
 
 
-def write_release_trigger(s: dict, db: str, source: str, after: str | None) -> bool:
-    """Write the release trigger `<db>:<source>` once per source; True when written.
+def run_dbs(s: dict, kind: str = "pipeline") -> list[str]:
+    """The repos that have a stored run entry of `kind` ("pipeline" or "release"), sorted."""
+    sec = s.get("release_pipeline" if kind == "release" else "pipeline")
+    return sorted(k for k in sec if isinstance(k, str)) if isinstance(sec, dict) else []
 
-    `release_requested` remembers every source that ever wrote a trigger, so a trigger taken
-    into a pending request or a run is not written again (REQ-515 "at most once")."""
-    sec = s.setdefault("release_triggers", {})
-    done = s.setdefault("release_requested", {})
-    k = f"{db}:{source}"
-    if k in sec or k in done:
-        return False
-    done[k] = {"at": util.utc_z()}
-    sec[k] = {"db": db, "source": source, "after": after, "at": util.utc_z()}
-    return True
+
+def flagged_dbs(s: dict) -> set[str]:
+    """The repos named by a key of a release trigger or a release request."""
+    out: set[str] = set()
+    for name in ("release_triggers", "release_requests"):
+        sec = s.get(name)
+        out.update(
+            k.partition(":")[0]
+            for k in (sec if isinstance(sec, dict) else {})
+            if isinstance(k, str)
+        )
+    return out
 
 
 def save_state(s):
@@ -834,6 +853,12 @@ def save_state(s):
                             else:
                                 s_sec[k] = copy.deepcopy(disk_sec[k])
                             continue
+                    if section == "candidates" and k == "record_version" and in_s and in_disk:
+                        # Both sides advanced the ranking: disk's version plus this copy's own
+                        # advances (ADR-0135 Decision 4).
+                        s_sec[k] = _merge_version(base_sec.get(k), s_sec[k], disk_sec[k])
+                        merged_sec[k] = s_sec[k]
+                        continue
                     if section == "candidates" and k == "pins":
                         base_p, mine_p, disk_p = (
                             base_sec.get(k, []),
@@ -882,6 +907,8 @@ def save_state(s):
                             f"{saver} held an older copy; kept the saver's value, the other "
                             f"change is lost"
                         )
+                        if section in _RUN_SECTIONS and in_s and in_disk:
+                            _merge_record_version(s_sec[k], base_sec.get(k), disk_sec[k])
                 if in_s:
                     merged_sec[k] = s_sec[k]
                 else:
