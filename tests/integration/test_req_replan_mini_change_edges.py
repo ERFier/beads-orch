@@ -341,9 +341,8 @@ def test_req521_open_twice_gives_the_same_record_and_one_log_line_per_run(env):
 
 
 def test_req523_epic_closed_before_its_merge_is_recorded_is_merged_not_abandoned(env, monkeypatch):
-    # the parent's close lands before `_finish_replan` records the merge (a pass reads the close
+    # the parent's close lands before the mini-change effect records the merge (a pass reads the close
     # first): the closed epic is merged, because its integration branch is in develop
-    monkeypatch.setattr(gitops, "_finish_replan", lambda *a: None)
     monkeypatch.setattr(app_merge.GitMergeEffects, "after_close", lambda *a: None)  # the crash
     s = fresh_state(tickets={})
     run_mini_change(env, s)

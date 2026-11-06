@@ -1,8 +1,7 @@
 """Ticket merge specs, the `MergeEffects` over `gitops`, and the service wiring (REQ-621).
 
 `gitops` functions are called through the module attribute at call time, so the monkeypatches
-of the tests keep working (ADR-0133 Decision 3). `gitops.do_merge`, `finish_merged` and
-`_finish_change_merge` call it.
+of the tests keep working (ADR-0133 Decision 3). `gitops.do_merge` and `finish_merged` call it.
 """
 
 from __future__ import annotations
@@ -220,7 +219,9 @@ class GitMergeEffects:
         if spec.kind in _CHANGE_KINDS:
             key = spec.after.change_key
             held = gitops._record_at(s, key)
-            if held is not None:
+            if held is not None and getattr(held, "change_merge", None) == "merged":
+                held = None  # a retried close: the budget was measured with the merge
+            elif held is not None:
                 held = gitops._apply(s, held, lambda r: r.merged())
             decisions.promote_change(s, db, _change_name(key))
         self._register_decision(spec)
@@ -360,31 +361,18 @@ def finish_ticket(db: str, tid: str, s: dict, target: str) -> bool:
     return _service(db, tid, s, i, target).finish(UnitRef(UnitKind.TICKET, db, tid), spec, commit)
 
 
-class _LegacyChangeEffects(GitMergeEffects):
-    """The effects of `finish_change`: its caller records `merged()`/`finished()` itself."""
-
-    def before_close(self, spec: MergeSpec) -> None:
-        self._register_decision(spec)
-        held = gitops._record_at(self.s, spec.after.change_key)
-        if held is not None:
-            gitops._test_budget(self.db, self.tid, held, self.s)
-
-    def after_close(self, spec: MergeSpec) -> None:
-        return None
-
-
 def finish_change(
     db: str, tid: str, s: dict, epic_issue: dict, k: str, rec: ChangeUnit, name: str, base: str,
     *, what: str = "",
 ) -> bool:  # fmt: skip
-    """The epilogue of a change merge (the epic's close, events and effects) via the service."""
+    """The epilogue of a change merge (records, close, events, branch) via the service."""
     spec = replace(
         change_spec(db, tid, s, rec, decided=None, approved=False, what=what),
         source=name,
         target=base,
     )
     commit = gitops.vcs(db).head(f"refs/heads/{base}")
-    effects = _LegacyChangeEffects(s, db, tid, epic_issue)
+    effects = GitMergeEffects(s, db, tid, epic_issue)
     return _service(db, tid, s, epic_issue, base, effects).finish(
         UnitRef(UnitKind.TICKET, db, tid), spec, commit
     )
@@ -393,7 +381,7 @@ def finish_change(
 def merge_change(
     db: str, tid: str, s: dict, rec: ChangeUnit, *, decided: str | None, approved: bool
 ) -> tuple[bool, str, str]:
-    """Merge a change epic through the merge service: (ok, why, kind). Nothing calls it yet."""
+    """Merge a change epic through the merge service: (ok, why, kind); `do_merge` calls it."""
     if approved and decided is None:
         raise ValueError("an approved merge needs the approved tip (decided).")
     i = gitops.issue(db, tid)

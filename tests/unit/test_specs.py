@@ -2,10 +2,12 @@ from __future__ import annotations
 
 import subprocess
 import time
+from types import SimpleNamespace
 
 import pytest
 
 from beads_orch import beads, gitops, specs
+from beads_orch.app import merge as app_merge
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
 from beads_orch.specs import (
     TasksLineError,
@@ -14,6 +16,7 @@ from beads_orch.specs import (
     recorded_tasks,
     tasks_line,
 )
+from beads_orch.store.changes import changes as change_repo
 from tests.linearity import assert_linear
 
 OS = {"1.1", "1.2", "2.3"}
@@ -476,6 +479,17 @@ def _finishing(monkeypatch, rec):
     monkeypatch.setattr(
         specs.gitops, "merge_or_hold", lambda repo, i, s: calls.append(("merge", i["id"]))
     )
+    monkeypatch.setattr(specs.gitops, "issue", lambda repo, tid: {"id": tid})
+    monkeypatch.setattr(specs.gitops, "base_of", lambda repo: "develop")
+    monkeypatch.setattr(specs.gitops, "vcs", lambda repo: SimpleNamespace(head=lambda rev: "c0"))
+
+    class Service:  # the epilogue of a change merge that is merged already
+        def finish(self, unit, spec, commit):
+            calls.append(("close", (unit.db, unit.key, spec.after.close_reason)))
+            change_repo(s).put(change_repo(s).get("db", "openspec/changes/x").finished())
+            return True
+
+    monkeypatch.setattr(app_merge, "_service", lambda *a, **k: Service())
     rec = {"tickets": {"t1": []}, "epic": "e", "format": "openspec", "archive_ticket": "a", **rec}
     s = {"specs": {"db:openspec/changes/x": rec}, "index": {}, "tickets": {}}
     specs.sync_specs(s)
@@ -829,7 +843,7 @@ def test_req523_sync_specs_leaves_an_open_replan_record_open(monkeypatch):
     monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid != "x-7")
     monkeypatch.setattr(specs, "log", lambda m: None)
     boom = AssertionError("a replan record is no folder")
-    for name in ("_change_merge", "ensure_ticket", "_late_children"):
+    for name in ("_finish_or_merge", "ensure_ticket", "_late_children"):
         monkeypatch.setattr(specs, name, lambda *a, **k: (_ for _ in ()).throw(boom))
     rec = {"format": "replan", "epic": "x-7", "integration": True, "tickets": {"x-7.1": []}}
     s = {"specs": {"db:replan/x-7": rec}, "index": {}, "tickets": {}}
