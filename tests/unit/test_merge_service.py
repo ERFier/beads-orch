@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -41,11 +42,25 @@ class World:
         self.logs: list[str] = []
         self.discards: list[str] = []
         self.ancestors: set[tuple[str, str]] = set()
+        self.row: dict = {}
+        self.detached_opened = 0
+        self.detached_closed = 0
+        self.gate_paths: list = []
 
     # Vcs
     def sync(self, checkout, target):
         self.calls.append("sync")
         return self.sync_out
+
+    @contextmanager
+    def detached(self, branch):
+        self.calls.append("detached")
+        self.detached_opened += 1
+        try:
+            yield Path("/detached")
+        finally:
+            self.calls.append("detached_end")
+            self.detached_closed += 1
 
     def head(self, rev="HEAD", *, at=None):
         self.calls.append("head")
@@ -75,11 +90,12 @@ class World:
     # GateRunner
     def run(self, request):
         self.calls.append("gate")
+        self.gate_paths.append(request.checkout)
         return self.gate
 
     # Tracker
     def get(self, issue_id, *, check=True):
-        return {"id": issue_id}
+        return {"id": issue_id, **self.row}
 
     def remove_label(self, issue_id, label, *, check=False):
         self.calls.append("remove_label")
@@ -98,6 +114,10 @@ class World:
         return replace(record, version=self.version)
 
     # effects
+    def effects_sync(self, spec):
+        self.calls.append("sync")
+        return self.sync_out
+
     def check(self, spec):
         self.calls.append("check")
         return self.check_result
@@ -235,3 +255,90 @@ def test_req623_events_carry_the_saved_version():
     service(w).finish(UNIT, spec(after=after), "abcdef1234567890")
     assert all(e.version == 0 and e.unit.kind is UnitKind.CHANGE for e in w.published)
     assert "commit" not in w.calls
+
+
+def change_spec(**kw) -> MergeSpec:
+    after = AfterEffects("done", "scope", change_key="repo:openspec/changes/c", change_merge=True)
+    base = dict(
+        kind=MergeKind.CHANGE_MERGE,
+        source="feature/c",
+        checkout=None,
+        sync="integration",
+        detached=True,
+        after=after,
+    )
+    base.update(kw)
+    return spec(**base)
+
+
+def change_service(w: World) -> MergeService:
+    effects = _Effects(w)
+    return MergeService(w, w, w, w, effects, w.publish, w.logs.append, lambda: AT)
+
+
+class _Effects:
+    """The world as MergeEffects, with `sync` taken from `effects_sync`."""
+
+    def __init__(self, w: World) -> None:
+        self._w = w
+        self.sync = w.effects_sync
+
+    def __getattr__(self, name):
+        return getattr(self._w, name)
+
+
+def test_req639_base_sync_conflicts():
+    w = World()
+    w.sync_out = SyncOutcome("conflict")
+    result = change_service(w).merge(UNIT, change_spec())
+    assert result == MergeResult(
+        False, "Merging main into feature/c did not finish (conflict).", "change"
+    )
+    assert "gate" not in w.calls and "merge_into" not in w.calls and w.detached_opened == 0
+
+
+def test_req639_integration_sync_retry():
+    w = World()
+    w.sync_out = SyncOutcome("retry")
+    result = change_service(w).merge(UNIT, change_spec())
+    assert result == MergeResult(
+        False, "Merging main into feature/c did not finish (retry).", "moved"
+    )
+
+
+def test_req639_base_moved_during_change_gate():
+    w = World()
+    w.merges = [MergeOutcome(False, "conflict", "x"), MergeOutcome(False, "conflict", "x")]
+    result = change_service(w).merge(UNIT, change_spec())
+    assert (result.ok, result.kind) == (False, "moved")
+    assert w.calls.count("gate") == 2 and w.calls.count("discarded") == 2
+    assert (w.detached_opened, w.detached_closed) == (2, 2)
+    assert w.gate_paths == [Path("/detached")] * 2
+
+
+def test_req639_failing_change_gate():
+    w = World()
+    w.gate = GateOutcome(False, 0.0, "code", "boom")
+    result = change_service(w).merge(UNIT, change_spec())
+    assert (result.ok, result.kind) == (False, "gate")
+    assert result.why.startswith("After merging main: ")
+    assert "merge_into" not in w.calls
+    assert (w.detached_opened, w.detached_closed) == (1, 1)
+
+
+def test_req641_epic_closed_by_hand():
+    w = World()
+    w.row = {"status": "closed"}
+    assert change_service(w).finish(UNIT, change_spec(), "abc") is True
+    assert "close" not in w.calls and "publish" not in w.calls and "remove_label" not in w.calls
+    assert w.calls == ["before_close", "after_close"]
+    assert w.logs == []
+
+
+def test_req639_order_of_a_passing_detached_merge():
+    w = World()
+    assert change_service(w).merge(UNIT, change_spec()).ok
+    assert w.calls == [
+        "check", "sync", "detached", "head", "gate", "head", "merge_into", "detached_end",
+        "remove_label", "remove_label", "before_close", "close", "publish", "after_close",
+    ]  # fmt: skip

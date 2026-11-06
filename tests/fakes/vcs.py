@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import shutil
+import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 from beads_orch.ports.vcs import MergeOutcome, MoveOutcome, SyncOutcome
@@ -20,6 +23,8 @@ class MemoryVcs:
         self.checkout_map: dict[Path, tuple[str, bool]] = {}
         self._locks: dict[str, threading.Lock] = {}
         self.conflicting: set[str] = set()  # target tips whose merge into a checkout conflicts
+        self.detached_opened = 0
+        self.detached_closed = 0
 
     def commit(self, *parents: str) -> str:
         commit = f"{len(self.commits) + 1:040x}"
@@ -90,6 +95,25 @@ class MemoryVcs:
                 self.refs[ref] = commit
             self.checkout_map[path] = branch, False
         return path
+
+    def detached(self, branch: str) -> AbstractContextManager[Path]:
+        return self._detached(branch)
+
+    @contextmanager
+    def _detached(self, branch: str) -> Iterator[Path]:
+        """A temporary directory registered in `checkout_map` at the tip of `branch`."""
+        tip = self.resolve(branch)
+        if tip is None:
+            raise RuntimeError(f"Branch {branch} not found in {self.db}.")
+        path = Path(tempfile.mkdtemp(prefix="detached-"))
+        self.detached_opened += 1
+        self.checkout_map[path] = tip, False  # the commit id: a detached HEAD
+        try:
+            yield path
+        finally:
+            self.checkout_map.pop(path, None)
+            shutil.rmtree(path, ignore_errors=True)
+            self.detached_closed += 1
 
     def update_ref(self, ref: str, new: str, old: str | None, message: str = "") -> bool:
         if self.refs.get(ref) != old or new not in self.commits:

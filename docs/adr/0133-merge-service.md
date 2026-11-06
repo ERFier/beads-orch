@@ -33,6 +33,8 @@ Goals: one service runs the ticket merges into the base and into a change branch
 
 Non-goals: the change merge's sequence and the mini change (B2); release merges, merge-back, bug batches and the resolution flow (B3; a resolution ticket's own merge into its change branch already runs through `do_merge`, so it moves with the ticket path, but its parity row stays an xfail until B3); the hold decision before the merge queue (`merge_or_hold`, `hold_for_approval`); event versions of change and run units; moving `gitops` functions into other modules (adapters call them through the module attribute).
 
+*Amendment 2026-11-06:* amended by [ADR-0137](0137-merge-service-changes.md) Decision 5: the bug batch's merge into the base moves in B2 with the change merge, because both run through `_merge_change`; the bug batch's pipeline steps (`pipeline._bug_batch`, `close-candidates` for a batch) stay in B3.
+
 ### Requirement numbers
 
 Functional rules live in OpenSpec specs (ADR-0044 Decision 5): [`openspec/changes/merge-service`](https://github.com/tommylehmann/beads-orch/tree/develop/openspec/changes/merge-service). The ADDED requirements have the reserved ids REQ-620 to REQ-624 of the new capability `merge-service`. Their index lines in the security requirements are a follow-up of the security architect.
