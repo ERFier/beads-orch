@@ -3,19 +3,29 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-from typing import Protocol
+from typing import Literal, Protocol
 
 from ..core.units import (
     BugBatchRecord,
     ChangeRecord,
     MiniChangeRecord,
     PendingReview,
+    PipelineRunRecord,
+    RankingRecord,
+    ReleaseRunRecord,
+    ReleaseTrigger,
     ReviewRecord,
+    RunRequest,
     TicketRecord,
 )
 
 #: The records of the `specs` section: a change, a bug batch or the replan of one ticket.
 ChangeUnit = ChangeRecord | MiniChangeRecord | BugBatchRecord
+
+#: The two kinds of run: the change pipeline and the release pipeline.
+RunKind = Literal["pipeline", "release"]
+#: The records of the `pipeline` and `release_pipeline` sections.
+RunRecord = PipelineRunRecord | ReleaseRunRecord
 
 
 class TicketRepository(Protocol):
@@ -87,4 +97,61 @@ class ChangeRepository(Protocol):
 
     def changes(self, db: str | None = None) -> Iterator[ChangeUnit]:
         """Yield the records in key order, skipping entries that are not dicts."""
+        ...
+
+
+class RunRepository(Protocol):
+    """Read and write the run records, requests and release triggers (ADR-0135)."""
+
+    def run(self, kind: RunKind, db: str) -> RunRecord:
+        """Return the record of the repo's run; never raises.
+
+        A missing, non-dict or other-schema entry gives the default record at version 1.
+        """
+        ...
+
+    def put(self, record: RunRecord) -> RunRecord:
+        """Write the whole entry; raise `StaleRecord` unless the version is the held one + 1.
+
+        For an absent entry the record must be at version 1.
+        """
+        ...
+
+    def requests(self, kind: RunKind, db: str) -> Iterator[RunRequest]:
+        """Yield the repo's requests in key order."""
+        ...
+
+    def add_request(self, kind: RunKind, request: RunRequest) -> str:
+        """Store the request under a new key and return the key."""
+        ...
+
+    def drop_request(self, kind: RunKind, key: str) -> None:
+        """Remove the request."""
+        ...
+
+    def triggers(self, db: str) -> Iterator[ReleaseTrigger]:
+        """Yield the repo's release triggers in key order."""
+        ...
+
+    def add_trigger(self, trigger: ReleaseTrigger, once: bool = True) -> bool:
+        """Write the trigger `<db>:<source>`; False when it is refused.
+
+        With `once` a source that wrote a trigger before is refused.
+        """
+        ...
+
+    def drop_trigger(self, key: str) -> None:
+        """Remove the trigger."""
+        ...
+
+
+class RankingRepository(Protocol):
+    """Read and write the workspace's candidate ranking record (ADR-0135)."""
+
+    def ranking(self) -> RankingRecord:
+        """Return the record; never raises. An entry of another schema reads as empty."""
+        ...
+
+    def put(self, record: RankingRecord) -> RankingRecord:
+        """Write the changed fields; raise `StaleRecord` unless the version is the held one + 1."""
         ...
