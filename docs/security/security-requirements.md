@@ -497,6 +497,12 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-596 | spec | tracker-vcs-ports: Branch refs are written only by the git adapter |
 | REQ-597 | spec | tracker-vcs-ports: Test fakes implement the ports |
 | REQ-598 | spec | tracker-vcs-ports: Contract tests run against the adapter and the fake |
+| REQ-614 | spec | read-model: One read model per command |
+| REQ-615 | spec | read-model: Unit state and change membership |
+| REQ-616 | spec | read-model: One waiting rule |
+| REQ-617 | spec | read-model: One approval decision |
+| REQ-618 | spec | read-model: Views render only from the read model |
+| REQ-619 | spec | status-report: Every change unit has a Changes line |
 | REQ-599 | spec | event-reactions: The release trigger is written by one subscriber |
 | REQ-600 | spec | event-reactions: Pipeline and release runs publish events |
 | REQ-601 | spec | event-reactions: Merge and run notifications are sent by a subscriber |

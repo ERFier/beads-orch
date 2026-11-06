@@ -6,6 +6,8 @@ import threading
 from types import SimpleNamespace
 
 from beads_orch import cli, loop, pipeline, pool
+from beads_orch.app import readmodel
+from beads_orch.services.readmodel import Facts, RepoFacts, project
 
 
 def _entry(step: str, **kw):
@@ -186,7 +188,9 @@ def _stub_status(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "all_dbs", lambda: ["db"])
     monkeypatch.setattr(cli, "open_issues", lambda d: [])
     monkeypatch.setattr(cli, "has_label", lambda d, x, lb: False)
-    monkeypatch.setattr(cli, "closed_with_labels", lambda d: [])
+    monkeypatch.setattr(
+        readmodel, "build", lambda s, need, **kw: project(Facts((RepoFacts("db"),), need))
+    )
     monkeypatch.setattr(cli, "load_state", lambda: {"reviews": {}})
     monkeypatch.setattr(cli, "q_all", lambda: [])
     monkeypatch.setattr(cli, "_inflight_lines", lambda *a: [])
@@ -196,7 +200,7 @@ def _stub_status(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "_orphaned_in_progress", lambda **kw: [])
     monkeypatch.setattr(loop, "_claimed_in_progress", lambda o: [])
     monkeypatch.setattr(cli, "_activity_lines", lambda now: [])
-    monkeypatch.setattr(cli, "_changes_lines", lambda s, o: [])
+    monkeypatch.setattr(cli, "_changes_lines", lambda m: [])
     monkeypatch.setattr(schedule, "settings_path", lambda: Path("/nonexistent/schedule.json"))
     monkeypatch.setattr(schedule, "load", lambda path: None)
     pool.write_refusal(
@@ -225,10 +229,6 @@ def test_dispatch_queue_all_command_prints_the_refusal(monkeypatch, tmp_path, ca
     monkeypatch.setattr("beads_orch.beads.ready", lambda db: [])
     monkeypatch.setattr(cli, "dispatch_pause", lambda s, now: None)
     monkeypatch.setattr(cli, "pause_inputs", lambda s, now: (set(), None))
-    monkeypatch.setattr(cli, "runs", lambda s: {})
-    monkeypatch.setattr(cli, "_queue_waiting", lambda *a: [])
-    monkeypatch.setattr(cli.flow, "wip_count", lambda *a: cli.flow.Wip([], [], [], []))
-    monkeypatch.setattr(loop, "dispatch_order", lambda *a, **k: iter(()))
     monkeypatch.setattr(C, "general", {}, raising=False)
     ns = SimpleNamespace(repo="db", all=True, json=False)
     assert cli.cmd_queue(ns) == 0
