@@ -116,6 +116,15 @@ def _freeze(value: object) -> object:
     return value
 
 
+def _thaw(value: object) -> object:
+    """Turn frozen containers back into plain JSON data: mappings to dicts, tuples to lists."""
+    if isinstance(value, Mapping):
+        return {k: _thaw(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_thaw(v) for v in value]
+    return value
+
+
 @dataclass(frozen=True, kw_only=True)
 class _RunRecord:
     """Run fields shared by tickets and their review tickets.
@@ -562,7 +571,7 @@ class QuestionRecord:
 
     def stored(self) -> dict[str, object]:
         """The dict of the stored form: extra first, then every field that is set or present."""
-        out: dict[str, object] = dict(self.extra)
+        out: dict[str, object] = {k: _thaw(v) for k, v in self.extra.items()}
         for name in self._STORED:
             value = getattr(self, name)
             if name in ("db", "id", "blocks", "question"):
@@ -618,4 +627,8 @@ class WorkPackageRecord:
         return UnitRef(UnitKind.WORK_PACKAGE, self.db, self.key)
 
     def stored(self) -> dict[str, object]:
-        return {**self.extra, "db": self.target, "epic": self.epic}
+        return {
+            **{k: _thaw(v) for k, v in self.extra.items()},
+            "db": self.target,
+            "epic": self.epic,
+        }

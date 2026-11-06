@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
+import types
 from types import MappingProxyType
 
 import pytest
@@ -575,10 +577,56 @@ def test_req633_transitions_match_todays_writers(monkeypatch):
     ]
     for rec, fn in cases:
         assert fields_of(rec.stored()) == todays(fn)
-    esc = todays(lambda d: d.update(answerer="human", opus_note="why"))
-    assert fields_of(q.escalated("why").stored()) == esc
-    assert q.mirrored("sys", "m-1").stored()["mirror"] == {"db": "sys", "id": "m-1"}
-    assert q.reused("q-0").stored()["reused_from"] == "q-0"
+
+    # escalation: drive the real kinds.process_answer path with its collaborators stubbed
+    stub = {
+        "q_by_ticket": lambda db, i: d_esc,
+        "_choose_for": lambda *a, **k: "tool",
+        "claimed": lambda *a: True,
+        "issue": lambda *a: {},
+        "answer_prompt_parts": lambda *a, **k: types.SimpleNamespace(parts=[]),
+        "_refused_over": lambda *a: False,
+        "_prompt_info": lambda *a, **k: {},
+        "run_agent": lambda *a, **k: (True, {"escalate": True, "reason": "why"}, {}),
+        "handle_unavailable": lambda *a, **k: False,
+        "label_rm": lambda *a: None,
+        "label_add": lambda *a: None,
+        "set_status": lambda *a: None,
+        "notify_event": lambda *a, **k: None,
+        "q_display": lambda q: "",
+        "snapshot_lease": lambda dbs: contextlib.nullcontext(None),
+        "all_dbs": lambda: [],
+    }
+    for name, fn in stub.items():
+        monkeypatch.setattr(kinds, name, fn)
+    d_esc = todays(lambda d: None)
+    kinds.process_answer("r1", {"id": "t-1"}, "answer-opus", {}, {})
+    assert fields_of(q.escalated("why").stored()) == fields_of(d_esc)
+
+    # mirrored: the mirror write of the real kinds.complete_ask
+    monkeypatch.setattr(kinds, "blocks_ids", lambda b: [])
+    monkeypatch.setattr(kinds, "dep_add", lambda *a: None)
+    monkeypatch.setattr(kinds, "ensure_ticket", lambda *a, **k: "m-1")
+    monkeypatch.setattr(kinds.C, "system", "sys", raising=False)
+    d_mir = todays(lambda d: d.update(asked_for="system"))
+    kinds.complete_ask(d_mir, blocked={})
+    qs = _question({**_QDICT, "asked_for": "system"})
+    assert fields_of(qs.mirrored("sys", "m-1").stored()) == fields_of(d_mir)
+
+    # reused: cli._reuse_answer writes the field as one literal assignment (its other steps
+    # create tickets), so this compares with that assignment rather than calling it.
+    d_re = todays(lambda d: d.update(reused_from="q-0"))
+    assert fields_of(q.reused("q-0").stored()) == fields_of(d_re)
+
+
+def test_req632_stored_is_plain_json():
+    extra = {"n": {"x": [1, {"y": 2}]}, "t": [1, 2]}
+    d = {**_QDICT, "extra_nested": extra}
+    out = _question(d).stored()
+    assert json.loads(json.dumps(out))["extra_nested"] == extra
+    assert out["extra_nested"] == extra
+    wp = WorkPackageRecord(db="system", key="sys-1", target="r1", epic="e", extra=extra)
+    assert json.loads(json.dumps(wp.stored())) == {**extra, "db": "r1", "epic": "e"}
 
 
 def test_req632_question_stored_round_trip():
