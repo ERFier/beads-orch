@@ -2041,6 +2041,9 @@ def run(once=False, max_tickets=None):
             return job
 
         merge_refused: dict[tuple[str, str], str] = {}
+        # New-work jobs started by this loop, job id -> ticket key: they count against wip_limit
+        # from the start, before the job thread has written its own `runs` entry.
+        new_jobs: dict[str, str] = {}
         bd_calls_at = time.monotonic()
         try:
             while (max_tickets is None or done < max_tickets) and not stop_requested[0]:
@@ -2141,7 +2144,10 @@ def run(once=False, max_tickets=None):
                     pending.clear()
                     started = False
                     refused: tuple[str | None, str] | None = None
-                    started_new: set[str] = set()
+                    live = {j.id for j in jobs.running()}
+                    for jid in [k for k in new_jobs if k not in live]:
+                        del new_jobs[jid]
+                    started_new: set[str] = set(new_jobs.values())
                     while (
                         (max_tickets is None or done < max_tickets)
                         and not stop_requested[0]
@@ -2208,6 +2214,7 @@ def run(once=False, max_tickets=None):
                         started = True
                         if new:
                             started_new.add(flow.key(db, i["id"]))
+                            new_jobs[job.id] = flow.key(db, i["id"])
                         done += 1
                         if schedule.current().max_parallel == 1:
                             break  # one job per pass, as before
