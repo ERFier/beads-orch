@@ -19,7 +19,7 @@ def repo() -> dict:
 
 
 def _pytest_runs(cmd: str) -> list[str]:
-    return [p.strip() for p in cmd.split("&&") if "pytest" in p]
+    return [p.strip() for p in cmd.split("&&") if "pytest" in p and not p.strip().startswith("p ")]
 
 
 def test_test_command_runs_parallel_then_serial_without_tier_filter(repo):
