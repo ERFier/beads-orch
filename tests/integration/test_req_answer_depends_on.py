@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import contextlib
 import json
+from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import kinds, specs
+from beads_orch import beads, kinds, specs
 from beads_orch.agents import Part
 from beads_orch.config import C
+from beads_orch.core.units import QuestionRecord
+from beads_orch.services.questions import QuestionRouter
 
 DB = "csaf-toolkit"
 
@@ -50,7 +53,6 @@ def answer(ws, tid, res, db=DB):
 @pytest.fixture
 def run_answer(env, monkeypatch):
     """Run process_answer / _answer_stop in process with a stubbed agent result."""
-    q_saved: list[dict] = []
     recorded: list[str] = []
     labels: list[tuple] = []
     monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "t")
@@ -65,18 +67,21 @@ def run_answer(env, monkeypatch):
     monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "needs_human", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "q_save", q_saved.append)
-    monkeypatch.setattr(kinds, "label_add", lambda *a: labels.append(("add", *a)))
-    monkeypatch.setattr(kinds, "label_rm", lambda *a: labels.append(("rm", *a)))
-    monkeypatch.setattr(
-        kinds, "record_answer", lambda q, a, by, note=None, general=False: recorded.append(a)
-    )
+    monkeypatch.setattr(beads, "set_status", lambda *a, **k: None)
+    monkeypatch.setattr(beads, "label_add", lambda *a, **k: labels.append(("add", *a)))
+    monkeypatch.setattr(beads, "label_rm", lambda *a, **k: labels.append(("rm", *a)))
+
+    def record(self, q, a, by, note=None, general=False, **k):
+        recorded.append(a)
+        return q
+
+    monkeypatch.setattr(QuestionRouter, "answer", record)
 
     def run(tid, res, db=DB, stop=None):
-        q = {"id": "q-1", "db": db, "blocks": tid, "question": "?"}
-        if stop:
-            q["stop"] = stop
-        monkeypatch.setattr(kinds, "q_by_ticket", lambda d, t: q)
+        q = QuestionRecord(db=db, id="q-1", blocks=tid, question="?", stop=stop)
+        monkeypatch.setattr(
+            kinds, "question_repo", lambda: SimpleNamespace(of_ticket=lambda d, t: q)
+        )
         monkeypatch.setattr(kinds, "run_agent", lambda *a, **k: (True, res, {}))
         s = {"index": {}, "tickets": {}, "reviews": {}}
         kinds.process_answer(db, {"id": "ans-1"}, "answerer", {"kind": "answer"}, s)
@@ -156,9 +161,9 @@ def test_the_limit_stop_path_applies_the_field(env, monkeypatch):
     ws = env
     tid = _create(ws, "Work", "-l", "change:x")
     other = _create(ws, "Other", "-l", "change:x")
-    monkeypatch.setattr(kinds, "record_answer", lambda *a, **k: None)
+    monkeypatch.setattr(QuestionRouter, "answer", lambda self, q, *a, **k: q)
     s = {"index": {}, "tickets": {}}
-    q = {"id": "q-1", "db": DB, "blocks": tid, "stop": "attempts"}
+    q = QuestionRecord(db=DB, id="q-1", blocks=tid, question="?", stop="attempts")
     kinds._answer_stop(q, {"option": "A", "answer": "rerun", "depends_on": [other]}, s)
     assert ws.issues(DB)[tid]["deps"] == [other]
     assert s["tickets"][f"{DB}:{tid}"]["attempts"] == 0

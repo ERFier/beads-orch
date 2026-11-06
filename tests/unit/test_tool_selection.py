@@ -6,11 +6,13 @@ REQ-85, REQ-86, REQ-93: the rule never returns a name that is not listed and nev
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from beads_orch import kinds
 from beads_orch.config import C
+from beads_orch.core.units import QuestionRecord
 from beads_orch.kinds import choose_tool, paused_providers, pick_tool
 from beads_orch.store.tickets import tickets
 
@@ -127,7 +129,15 @@ def test_processors_open_the_ticket_when_every_tool_is_paused(monkeypatch, capsy
         monkeypatch.setattr(kinds, "worktree", lambda *a, **k: ("/nonexistent", "b"))
         kinds.process_review("db", i, "r", rc, s)
     elif name == "answer":
-        monkeypatch.setattr(kinds, "q_by_ticket", lambda db, tid: {"db": "db", "blocks": "t0"})
+        monkeypatch.setattr(
+            kinds,
+            "question_repo",
+            lambda: SimpleNamespace(
+                of_ticket=lambda db, tid: QuestionRecord(
+                    db="db", id="q-1", blocks="t0", question="?"
+                )
+            ),
+        )
         kinds.process_answer("db", i, "r", rc, s)
     else:
         kinds._process_meta("db", i, "r", rc, s, "plan")

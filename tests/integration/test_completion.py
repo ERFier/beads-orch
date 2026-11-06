@@ -151,7 +151,8 @@ def put_questions(ws, *items):
     qdir = ws.data / "questions"
     qdir.mkdir(exist_ok=True)
     for n, q in enumerate(items):
-        (qdir / f"{n}.json").write_text(json.dumps(q), encoding="utf-8")
+        # the question store keys a question by its db and id, as every stored question has
+        (qdir / f"{n}.json").write_text(json.dumps({"db": "r", **q}), encoding="utf-8")
 
 
 def bd_verbs(ws):

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from beads_orch import agents, kinds
@@ -18,7 +20,9 @@ def make_review_prompt(tmp_path, monkeypatch):
     )
     C.__init__()
     C.load(ws / "orch.toml")
-    monkeypatch.setattr(agents, "q_all", lambda: [])
+    monkeypatch.setattr(
+        agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
 

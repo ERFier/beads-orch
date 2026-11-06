@@ -25,6 +25,9 @@ from beads_orch.core.units import (
     PipelineRunRecord,
     ProposalRecord,
     ProposalState,
+    QuestionMirror,
+    QuestionRecord,
+    QuestionState,
     RankingRecord,
     RankingState,
     RankOpen,
@@ -39,6 +42,7 @@ from beads_orch.core.units import (
     UnitKind,
     UnitRecord,
     UnitRef,
+    WorkPackageRecord,
 )
 
 from . import frozen_pipeline as frozen
@@ -511,6 +515,169 @@ def test_change_record_to_unit_and_key():
     assert unit.data["archive"].ticket == "t-2"
     assert unit.data["resolution"].state is ResolutionState.RESOLVING
     assert rec.key == "db:openspec/changes/x"
+
+
+_QDICT = {
+    "db": "r1", "id": "q-1", "blocks": "r1-9", "question": "Which?", "context": "ctx",
+    "options": {"A": "one", "B": "two"}, "suggest": "A", "answerer": "human",
+    "asked_for": "human", "asked_at": "2026-11-06 10:00", "notify_deferred": False,
+    "custom": 1,
+}  # fmt: skip
+
+
+def _question(d=None):
+    d = dict(_QDICT if d is None else d)
+    known = set(QuestionRecord._STORED)
+    kw = {k: v for k, v in d.items() if k in known and k != "mirror"}
+    if d.get("mirror"):
+        kw["mirror"] = QuestionMirror(**d["mirror"])
+    extra = {k: v for k, v in d.items() if k not in known}
+    return QuestionRecord(**kw, extra=extra, _present=frozenset(d) & known)
+
+
+def test_req633_question_states():
+    q = _question()
+    assert q.state is QuestionState.ASKED
+    assert q.deferred().state is QuestionState.DEFERRED
+    assert q.deferred().answered("x", "me", "t", False).state is QuestionState.ANSWERED
+
+
+def test_req633_triage_transition():
+    q = _question({**_QDICT, "answerer": "human", "asked_for": "human"})
+    t = q.triaged("answer-opus")
+    assert (t.answerer, t.triage_role, t.notify_deferred) == ("opus", "answer-opus", False)
+    assert t.asked_for == "human"
+    assert t.version == q.version + 1
+
+
+def test_req633_transitions_match_todays_writers(monkeypatch, tmp_path):
+    """The question service writes the dicts the old writers wrote, field for field."""
+    from beads_orch.config import C
+    from beads_orch.services.questions import QuestionRouter, QuestionSettings
+    from beads_orch.store.questions import FileQuestions
+
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
+
+    class _Tracker:
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    class _Effects:
+        def ensure_ticket(self, *a, **k):
+            return "m-1"
+
+        def key_part(self, text):
+            return "k"
+
+        def describe(self, question):
+            return question.question
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    router = QuestionRouter(
+        FileQuestions(),
+        lambda db: _Tracker(),
+        _Effects(),
+        QuestionSettings(system_db="sys"),
+        now=lambda: "2026-11-06 11:00",
+    )
+
+    def fields_of(d):
+        return {k: v for k, v in d.items() if k not in ("version", "schema")}
+
+    def written(rec):
+        """The stored form after the service wrote `rec`'s question file."""
+        return fields_of(FileQuestions().get(rec.db, rec.id).stored())
+
+    def seed(d):
+        return FileQuestions().put(_question({**_QDICT, **d}))
+
+    q = _question()
+    # triaged: a deferred human question released by the loop goes to the triage role
+    held = seed({"notify_deferred": True, "triage_role": "r"})
+    router.release([held])
+    expected = {**_QDICT, "answerer": "opus", "triage_role": "r", "notify_deferred": False}
+    assert written(held) == expected == fields_of(q.triaged("r").stored())
+
+    # deferred, released: the flag is the only change
+    assert fields_of(q.deferred().stored()) == {**_QDICT, "notify_deferred": True}
+    assert fields_of(q.deferred().released().stored()) == _QDICT
+
+    # answered: a letter becomes `A) text — note`, who, when, general
+    base = seed({"id": "q-4"})
+    answered = router.answer(base, "a", "architect", note="n", general=True)
+    expected = {
+        **_QDICT, "id": "q-4", "answer": "A) one — n", "answered_by": "architect",
+        "answered_at": "2026-11-06 11:00", "general": True,
+    }  # fmt: skip
+    assert written(answered) == expected
+    assert written(answered) == fields_of(
+        _question({**_QDICT, "id": "q-4"})
+        .answered("A) one — n", "architect", "2026-11-06 11:00", True)
+        .stored()
+    )
+
+    # escalated: the answer run's reason becomes the note and the question goes to the human
+    other = _question({**_QDICT, "id": "q-2"})
+    FileQuestions().put(other)
+    escalated = router.escalate(other, "why")
+    assert written(escalated) == fields_of(
+        _question({**_QDICT, "id": "q-2"}).escalated("why").stored()
+    )
+    assert written(escalated)["opus_note"] == "why"
+
+    # mirrored: the system mirror of a question asked for the system
+    system = _question({**_QDICT, "id": "q-3", "asked_for": "system"})
+    FileQuestions().put(system)
+    mirrored = router.complete(system, blocked={})
+    assert written(mirrored) == fields_of(system.mirrored("sys", "m-1").stored())
+    assert written(mirrored)["mirror"] == {"db": "sys", "id": "m-1"}
+
+    # reused: `reused_from` is the one field the reuse path adds on top of the answer
+    assert fields_of(q.reused("q-0").stored()) == {**_QDICT, "reused_from": "q-0"}
+
+
+def test_req632_stored_is_plain_json():
+    extra = {"n": {"x": [1, {"y": 2}]}, "t": [1, 2]}
+    d = {**_QDICT, "extra_nested": extra}
+    out = _question(d).stored()
+    assert json.loads(json.dumps(out))["extra_nested"] == extra
+    assert out["extra_nested"] == extra
+    wp = WorkPackageRecord(db="system", key="sys-1", target="r1", epic="e", extra=extra)
+    assert json.loads(json.dumps(wp.stored())) == {**extra, "db": "r1", "epic": "e"}
+
+
+def test_req632_question_stored_round_trip():
+    d = {**_QDICT, "mirror": {"db": "sys", "id": "m-1"}}
+    out = _question(d).stored()
+    assert out == {**d, "version": 1, "schema": RECORD_SCHEMA}
+    assert "answer" not in out
+    assert _question().to_unit().data["custom"] == 1
+
+
+def test_req632_question_record_is_frozen_and_strict():
+    q = _question()
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        q.answer = "x"  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        q.evolve(nope=1)
+    with pytest.raises(TypeError):
+        q.evolve(version=5)
+    with pytest.raises(TypeError):
+        q.options["C"] = "x"  # type: ignore[index]
+    assert q.ref == UnitRef(UnitKind.QUESTION, "r1", "q-1")
+
+
+def test_req632_work_package_record():
+    wp = WorkPackageRecord(db="system", key="sys-1", target="r1", epic="e-1", extra={"x": 1})
+    assert str(wp.ref) == "work-package:system:sys-1"
+    assert WorkPackageRecord(db="system", key="sys-1", target="r1", epic="e").stored() == {
+        "db": "r1",
+        "epic": "e",
+    }
+    assert wp.stored() == {"x": 1, "db": "r1", "epic": "e-1"}
 
 
 # ---------------------------------------------------------------- runs and ranking (ADR-0135)
