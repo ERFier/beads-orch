@@ -67,7 +67,7 @@ def env(tmp_path, monkeypatch):
         "epic": "epic",
         "integration": True,
         "integration_branch": "feature/x",
-        "tickets": {"t1": {}},
+        "tickets": {"t1": []},
         "change_merge": "pending",
     }
     s = {"specs": {"db:x": rec}, "index": {}, "tickets": {}, "reviews": {}, "wps": {}}

@@ -22,7 +22,7 @@ def test_dispatch_no_agent_started_reason_is_logged(workspace):
                         "format": "replan",
                         "integration": True,
                         "epic": tid,
-                        "conflict": True,
+                        "conflict": ["a.py"],
                     }
                 },
             }

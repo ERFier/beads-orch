@@ -5,7 +5,17 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Protocol
 
-from ..core.units import PendingReview, ReviewRecord, TicketRecord
+from ..core.units import (
+    BugBatchRecord,
+    ChangeRecord,
+    MiniChangeRecord,
+    PendingReview,
+    ReviewRecord,
+    TicketRecord,
+)
+
+#: The records of the `specs` section: a change, a bug batch or the replan of one ticket.
+ChangeUnit = ChangeRecord | MiniChangeRecord | BugBatchRecord
 
 
 class TicketRepository(Protocol):
@@ -61,4 +71,20 @@ class TicketRepository(Protocol):
 
     def clear_pending_review(self, db: str, tid: str) -> None:
         """Remove the review request."""
+        ...
+
+
+class ChangeRepository(Protocol):
+    """Read and write the records of changes, bug batches and mini changes (ADR-0131)."""
+
+    def get(self, db: str, key: str) -> ChangeUnit | None:
+        """Return the record, or None for no entry or a non-dict entry; creates nothing."""
+        ...
+
+    def put(self, record: ChangeUnit) -> ChangeUnit:
+        """Write the whole entry; raise `StaleRecord` unless the version is the held one + 1."""
+        ...
+
+    def changes(self, db: str | None = None) -> Iterator[ChangeUnit]:
+        """Yield the records in key order, skipping entries that are not dicts."""
         ...

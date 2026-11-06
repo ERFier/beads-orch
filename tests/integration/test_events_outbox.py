@@ -146,8 +146,8 @@ def test_req585_change_closed_without_a_change_merge(env, monkeypatch):
     monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: env.order.append("close"))
     monkeypatch.setattr(specs, "log", lambda *a: None)
     monkeypatch.setattr(EventBus, "drain", lambda self: 0)  # keep the entry, and its row, stored
-    rec = {"epic": "epic-1"}
-    specs._finish({}, "r", "r:openspec/changes/c", rec, "done")
-    assert rec["done"] is True
+    s = {"specs": {"r:openspec/changes/c": {"epic": "epic-1"}}}
+    specs._finish(s, "r", "r:openspec/changes/c", "done")
+    assert s["specs"]["r:openspec/changes/c"]["done"] is True
     closed = stored()["UnitClosed@change:r:c#1"]
     assert closed.outcome == "finished" and dict(closed.row) == row

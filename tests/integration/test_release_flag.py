@@ -209,7 +209,7 @@ def test_req515_change_ticket(env, monkeypatch):
     monkeypatch.setattr(specs, "bd_close", close)
     rec = {"epic": "app-9"}
     env.s["specs"][CHANGE_KEY] = rec
-    specs._finish(env.s, "app", CHANGE_KEY, rec, "done")
+    specs._finish(env.s, "app", CHANGE_KEY, "done")
     assert env.events == [("close", "app-9", False)]  # the subscriber writes it after the close
     assert triggers(env)["app:app-9"]["after"] is None and rec["done"] is True
 
@@ -421,7 +421,7 @@ def test_req599_change_closed_without_a_change_merge(env, monkeypatch):
     monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: env.events.append(("close", tid)))
     rec = {"epic": "app-9"}
     env.s["specs"][CHANGE_KEY] = rec
-    specs._finish(env.s, "app", CHANGE_KEY, rec, "done")
+    specs._finish(env.s, "app", CHANGE_KEY, "done")
     assert env.events == [("close", "app-9")]
     ((key, trig),) = triggers(env).items()
     assert key == "app:app-9" and trig["after"] is None

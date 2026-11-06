@@ -7,13 +7,11 @@ stay at `core`, `ports`, `config` and `util` so that legacy modules can import i
 
 from __future__ import annotations
 
-import copy
-from collections.abc import Iterator, Mapping
+from collections.abc import Iterator
 from typing import Any
 
 from ..config import key
 from ..core.units import (
-    RECORD_SCHEMA,
     PendingReview,
     ReviewRecord,
     StaleRecord,
@@ -21,7 +19,10 @@ from ..core.units import (
     UnitKind,
     UnitRef,
 )
-from ..util import log
+from ._fields import _LOGGED as _LOGGED  # one log-once set shared by the stores
+from ._fields import META as _META
+from ._fields import read_fields
+from ._fields import thaw as _thaw
 
 #: Fields a new entry is created with; they are written whenever the entry is new.
 _BASE_FIELDS = (
@@ -59,77 +60,6 @@ _KINDS: dict[str, str] = {
     "human_approval": "str?",
     "review_request": "map?",
 }
-_META = ("version", "schema")
-
-#: (entry key, field) pairs already logged as malformed in this process.
-_LOGGED: set[tuple[str, str]] = set()
-
-
-def _valid(kind: str, value: object) -> bool:
-    if value is None:
-        return kind.endswith("?")
-    base = kind.rstrip("?")
-    if base == "int":
-        return isinstance(value, int) and not isinstance(value, bool)
-    if base == "bool":
-        return isinstance(value, bool)
-    if base == "str":
-        return isinstance(value, str)
-    if base == "map":
-        return isinstance(value, Mapping)
-    return isinstance(value, (list, tuple)) and all(isinstance(v, str) for v in value)
-
-
-def _default(kind: str) -> object:
-    if kind == "int":
-        return 0
-    if kind == "strs":
-        return ()
-    return None
-
-
-def _thaw(value: Any) -> Any:
-    """Copy a record value back into plain dicts and lists for JSON."""
-    if isinstance(value, Mapping):
-        return {k: _thaw(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_thaw(v) for v in value]
-    return copy.deepcopy(value)
-
-
-def _malformed(entry_key: str, field: str, value: object) -> None:
-    if (entry_key, field) in _LOGGED:
-        return
-    _LOGGED.add((entry_key, field))
-    log(f"state: {entry_key} {field} malformed ({type(value).__name__}); read as default")
-
-
-def _read_fields(entry_key: str, raw: object) -> dict[str, Any]:
-    """Typed fields of a stored entry; a malformed value reads as the field's default."""
-    if not isinstance(raw, dict):
-        _malformed(entry_key, "entry", raw)
-        raw = {}
-    out: dict[str, Any] = {}
-    for name, kind in _KINDS.items():
-        if name not in raw:
-            out[name] = _default(kind)
-        elif _valid(kind, raw[name]):
-            out[name] = raw[name]
-        else:
-            _malformed(entry_key, name, raw[name])
-            out[name] = _default(kind)
-    for name in _META:
-        value = raw.get(name)
-        if name in raw and not _valid("int", value):
-            _malformed(entry_key, name, value)
-            value = None
-        out[name] = (
-            value
-            if isinstance(value, int) and value >= 1
-            else (1 if name == "version" else RECORD_SCHEMA)
-        )
-    out["extra"] = {k: v for k, v in raw.items() if k not in _KINDS and k not in _META}
-    return out
 
 
 class StateTickets:
@@ -159,7 +89,7 @@ class StateTickets:
     # -- tickets
 
     def _record(self, cls: type, ref: UnitRef, raw: object, **more: Any) -> Any:
-        fields = _read_fields(key(ref.db, ref.key), raw)
+        fields = read_fields(key(ref.db, ref.key), raw, _KINDS)
         return cls(ref, **fields, **more)
 
     def ticket(self, db: str, tid: str) -> TicketRecord:
@@ -190,7 +120,7 @@ class StateTickets:
         k = key(ref.db, ref.key)
         sec = self._read("tickets")
         old = sec.get(k)
-        held = _read_fields(k, old)["version"] if k in sec else 0
+        held = read_fields(k, old, _KINDS)["version"] if k in sec else 0
         if record.version != (held + 1 if held else 1):
             raise StaleRecord(f"{k}: held version {held}, write has version {record.version}")
         present = set(old) if isinstance(old, dict) else set(_BASE_FIELDS)

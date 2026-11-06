@@ -45,6 +45,8 @@ Each part of the outside world gets a `typing.Protocol` in `ports/`: the tracker
 Repositories in `store/` read and write the unit records and the outbox over today's storage (`state.json` and the Beads orch record). One admission manager decides whether a unit may start. One read model per pass feeds every status view.
 
 > **Note (2026-11-05):** [ADR-0124](0124-unit-records-tickets.md) implements this decision for the Ticket and Review units (typed, versioned records behind `store/tickets.py`).
+>
+> **Note (2026-11-06):** [ADR-0131](0131-unit-records-changes.md) implements this decision for the Change, MiniChange, BugBatch, Archive and Resolution units (typed, versioned records behind `store/changes.py`).
 
 ### Decision 6: Layers with an import check in the gate
 

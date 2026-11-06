@@ -425,7 +425,7 @@ def test_req573_members_in_the_queue(ws):
                 "format": "bugs",
                 "integration": True,
                 "epic": "zz-1",
-                "tickets": {t: {}},
+                "tickets": {t: []},
                 "slot": "waiting",
                 "slot_since": "2026-11-01T10:00:00Z",
             }
