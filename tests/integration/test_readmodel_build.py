@@ -1,0 +1,152 @@
+"""REQ-614, REQ-615: the read model builder gathers every fact once and writes nothing.
+
+In-process on real temporary repositories with the fake `bd` (ADR-0132). Reads are counted at
+`beads.bd`, the one door of every `bd` call, and at the tip reader the builder calls.
+"""
+
+# ruff: noqa: F811  (the `env` fixture is imported, then requested by name)
+
+from __future__ import annotations
+
+import copy
+import json
+from collections import Counter
+
+import pytest
+
+from beads_orch import beads, kinds
+from beads_orch.app import readmodel as builder
+from beads_orch.beads import label_add
+from beads_orch.config import C
+from beads_orch.services.readmodel import Need
+from beads_orch.state import load_state
+from tests.integration.test_req_approval_head import (  # noqa: F401
+    DB,
+    SPEC,
+    _change,
+    _ticket,
+    env,
+)
+
+
+@pytest.fixture
+def bd_calls(monkeypatch):
+    """Every `bd` call as (db, argv), counted before the pass cache."""
+    calls: list[tuple[str, tuple]] = []
+    real = beads.bd
+
+    def spy(db, *args, **kw):
+        calls.append((db, args))
+        return real(db, *args, **kw)
+
+    monkeypatch.setattr(beads, "bd", spy)
+    return calls
+
+
+def _view(model, tid):
+    return next(t for t in model.repo(DB).tickets if t.id == tid)
+
+
+def test_req614_marker_computed_once(env, monkeypatch):  # noqa: F811
+    """A ready change epic that is a ticket row and the epic of a change reads its tip once."""
+    C.repos[DB]["require_approval"] = True
+    eid, _, tip = _change(env)
+    label_add(DB, eid, "ready-to-merge")
+    tips: list[str] = []
+    real = builder.approval_tip
+
+    def spy(db, tid, x, s):
+        tips.append(tid)
+        return real(db, tid, x, s)
+
+    monkeypatch.setattr(builder, "approval_tip", spy)
+
+    model = builder.build(env.s, Need.CLOSED, repo=DB)
+
+    assert tips == [eid]
+    change = next(c for c in model.repo(DB).changes if c.epic == eid)
+    assert change.epic_approval == _view(model, eid).approval
+    assert change.epic_approval.tip == tip and change.epic_approval.needs_human is True
+
+
+@pytest.mark.parametrize(
+    ("need", "shows", "tools"),
+    [(Need.CLOSED, 0, 0), (Need.TOOLS, 0, 1), (Need.WAITING, 1, 0)],
+)
+def test_req614_reads_each_repo_once_and_gathers_extras_only_when_asked(
+    env,
+    monkeypatch,
+    bd_calls,
+    need,
+    shows,
+    tools,  # noqa: F811
+):
+    """Open, ready and closed rows are read once per repo; `bd show` for blockers only with
+    `Need.WAITING`; a tool choice only with `Need.TOOLS` (status needs neither)."""
+    blocked, _ = _ticket(env, branch="feature/a")
+    blocker, _ = _ticket(env, branch="feature/b")
+    beads.dep_add(DB, blocked, blocker, "blocks")
+    picked: list[str] = []
+    real = kinds.pick_tool
+    monkeypatch.setattr(kinds, "pick_tool", lambda *a, **k: picked.append(a[2]) or real(*a, **k))
+    bd_calls.clear()
+
+    model = builder.build(env.s, need)
+
+    reads = Counter((db, args) for db, args in bd_calls)
+    assert reads and set(reads.values()) == {1}
+    assert sum(1 for _, a in bd_calls if a[:1] == ("show",)) == shows
+    assert len(picked) == tools
+    assert model.repo(DB) is not None
+
+
+def test_req615_a_slot_unit_without_a_record_is_an_unplanned_change_holding_its_slot(env):  # noqa: F811
+    name = "y"
+    env.s["pipeline"] = {
+        DB: {
+            "in_flight": [
+                {
+                    "name": name,
+                    "key": f"{DB}:openspec/changes/{name}",
+                    "change_ticket": None,
+                    "plan": "plan-1",
+                    "run": "0123456789ab",
+                }
+            ]
+        }
+    }
+
+    model = builder.build(env.s, Need.NONE, repo=DB)
+
+    (view,) = [c for c in model.repo(DB).changes if c.name == name]
+    assert (view.state, view.slot, view.epic) == ("unplanned", "holding", "")
+
+
+def test_req615_a_change_record_gives_its_state_epic_and_members(env):  # noqa: F811
+    eid, name, _ = _change(env)
+    env.s["specs"][SPEC]["change_merge"] = "pending"
+
+    model = builder.build(env.s, Need.NONE, repo=DB)
+
+    (view,) = [c for c in model.repo(DB).changes if c.epic == eid]
+    assert (view.state, view.branch, view.slot) == ("merge-pending", name, "none")
+    assert view.open_members == ()
+
+
+def test_req614_build_leaves_state_json_byte_identical(env):  # noqa: F811
+    C.repos[DB]["require_approval"] = "policy"
+    tid, _ = _ticket(env)
+    eid, _, _ = _change(env)
+    for t in (tid, eid):
+        label_add(DB, t, "ready-to-merge")
+    env.s["expedited"] = [{"kind": "ticket", "db": DB, "id": tid}]
+    C.state_file.parent.mkdir(parents=True, exist_ok=True)
+    C.state_file.write_text(json.dumps(env.s, indent=2), encoding="utf-8")
+    before = C.state_file.read_bytes()
+    s = load_state()
+    snapshot = copy.deepcopy(dict(s))
+
+    builder.build(s, Need.CLOSED | Need.WAITING | Need.TOOLS)
+
+    assert C.state_file.read_bytes() == before
+    assert dict(s) == snapshot
