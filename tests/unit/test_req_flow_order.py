@@ -48,14 +48,14 @@ def test_req108_c_invalid_entries_rank_nothing_among_valid_marks():
 
 def test_req108_c_prune_removes_invalid_entries():
     marks = [1, {}, {"db": "a"}]
-    kept, removed = prune(marks, {}, {}, lambda db, name: True)
+    kept, removed = prune(marks, {}, change_repo({}), lambda db, name: True)
     assert kept == []
     assert removed == marks
 
 
 @pytest.mark.parametrize("expedited", ["x", None, 7])
 def test_req108_c_prune_of_a_non_list_removes_it(expedited):
-    kept, removed = prune(expedited, {}, {}, lambda db, name: True)
+    kept, removed = prune(expedited, {}, change_repo({}), lambda db, name: True)
     assert kept == []
     assert removed == [expedited]
 
@@ -70,7 +70,7 @@ def test_req108_c_prune_of_a_non_list_removes_it(expedited):
     ],
 )
 def test_req108_c_wrong_field_types_are_invalid(mark):
-    kept, removed = prune([mark], {"a": [{"id": "t"}]}, {}, lambda db, name: True)
+    kept, removed = prune([mark], {"a": [{"id": "t"}]}, change_repo({}), lambda db, name: True)
     assert (kept, removed) == ([], [mark])
     assert expedite_rank(cand("t"), [mark], {}) == 1
 
