@@ -1,9 +1,10 @@
-"""The merge service is the only ticket merge path (REQ-622, openspec change merge-service, task 6.1).
+"""The merge service is the only ticket and change merge path (REQ-622, openspec change merge-service, task 6.1).
 
 Ticket merges, change merges and the crash recovery share the service's epilogue. These tests
 scan the package's syntax tree for a second path: a call of `merge_into` outside the modules
-that own a merge step, a ticket close with a `Merged into` reason outside the service, or a
-revived `_after_merge` hook.
+that own a merge step, a ticket or change close with a `Merged into` or `Change merged into`
+reason outside the service, or a revived `_after_merge`, `_merge_change`, `_finish_change_merge`,
+`_finish_replan` or `_change_merge` function.
 """
 
 from __future__ import annotations
@@ -24,8 +25,20 @@ ALLOWED_MERGE_INTO: dict[str, set[str] | None] = {
     "pipeline.py": None,
 }
 
-#: The one module that may close a ticket with a `Merged into` reason.
+#: The one module that may close a ticket or a change with a merge reason.
 CLOSE_OWNER = "services/merge.py"
+
+#: Function names the service replaced; a `def` of any of them outside the service is a path.
+REMOVED_NAMES = (
+    "_after_merge",
+    "_merge_change",
+    "_finish_change_merge",
+    "_finish_replan",
+    "_change_merge",
+)
+
+#: Close-reason prefixes that mark a merge; each one names its finding.
+CLOSE_PREFIXES = ("Merged into", "Change merged into")
 
 
 def _enclosing_functions(tree: ast.Module) -> dict[int, str]:
@@ -47,17 +60,21 @@ def _callee(node: ast.Call) -> str:
     return ""
 
 
-def _is_merged_reason(node: ast.expr) -> bool:
+def _merged_prefix(node: ast.expr) -> str | None:
+    """The merge prefix a close-reason argument starts with, or None."""
+    text: str | None = None
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value.startswith("Merged into")
-    if isinstance(node, ast.JoinedStr) and node.values:
+        text = node.value
+    elif isinstance(node, ast.JoinedStr) and node.values:
         head = node.values[0]
-        return (
-            isinstance(head, ast.Constant)
-            and isinstance(head.value, str)
-            and head.value.startswith("Merged into")
-        )
-    return False
+        if isinstance(head, ast.Constant) and isinstance(head.value, str):
+            text = head.value
+    if text is None:
+        return None
+    for prefix in CLOSE_PREFIXES:
+        if text.startswith(prefix):
+            return prefix
+    return None
 
 
 def second_paths(source: str, where: str) -> list[str]:
@@ -66,8 +83,8 @@ def second_paths(source: str, where: str) -> list[str]:
     owner = _enclosing_functions(tree)
     found: list[str] = []
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "_after_merge":
-            found.append(f"{where}:{node.lineno} def _after_merge")
+        if isinstance(node, ast.FunctionDef) and node.name in REMOVED_NAMES:
+            found.append(f"{where}:{node.lineno} def {node.name}")
         if not isinstance(node, ast.Call):
             continue
         name = _callee(node)
@@ -80,8 +97,11 @@ def second_paths(source: str, where: str) -> list[str]:
             found.append(f"{where}:{node.lineno} merge_into")
         if name in ("bd_close", "close") and where != CLOSE_OWNER:
             args = [*node.args, *(kw.value for kw in node.keywords)]
-            if any(_is_merged_reason(arg) for arg in args):
-                found.append(f"{where}:{node.lineno} {name} Merged into")
+            for arg in args:
+                prefix = _merged_prefix(arg)
+                if prefix is not None:
+                    found.append(f"{where}:{node.lineno} {name} {prefix}")
+                    break
     return found
 
 
@@ -95,6 +115,23 @@ def test_req622_second_path_found() -> None:
     ]
     snippet = "def merge(v):\n    v.merge_into('b', 'main', allowed=ok)\n"
     assert second_paths(snippet, "services/merge.py") == []
+    # the change merge moved into the service: a `gitops.py` with `_merge_change` calling
+    # `merge_into` is two findings, the def and the call
+    change = "def _merge_change(v):\n    v.merge_into('b', 'main', allowed=ok)\n"
+    assert second_paths(change, "gitops.py") == [
+        "gitops.py:1 def _merge_change",
+        "gitops.py:2 merge_into",
+    ]
+    for name in REMOVED_NAMES:
+        assert second_paths(f"def {name}():\n    pass\n", "gitops.py") == [
+            f"gitops.py:1 def {name}"
+        ]
+
+
+def test_req622_second_change_close_found() -> None:
+    close = 'def f(db, t, x):\n    bd_close(db, t, f"Change merged into {x}")\n'
+    assert second_paths(close, "loop.py") == ["loop.py:2 bd_close Change merged into"]
+    assert second_paths(close, "services/merge.py") == []
 
 
 def test_req622_tree_is_clean() -> None:
