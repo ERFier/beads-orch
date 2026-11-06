@@ -25,7 +25,7 @@ import weakref
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from importlib import resources
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from . import (
@@ -58,7 +58,6 @@ from .beads import (
     RELEASE_AFTER_KEY,
     bd_create,
     change_value_ok,
-    closed_with_labels,
     dep_add,
     ensure_ticket,
     find_backlog,
@@ -69,7 +68,6 @@ from .beads import (
     label_rm,
     labels,
     metadata_support,
-    open_descendants,
     open_issues,
     read_back_metadata,
     role_of,
@@ -97,13 +95,12 @@ from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
     approval_branch,
     approval_tip,
-    integration_branch,
     paths_text,
 )
 from .hooks import load_plugins
 from .kinds import claim_deferred, complete_ask, set_notify_deferred
 from .notify import event as notify_event
-from .services.readmodel import ApprovalView, Need, approval_need
+from .services.readmodel import UNPLANNED, ApprovalView, Need, ReadModel, RepoView
 from .state import (
     QUESTION_ROUTE_AT,
     approval_of,
@@ -125,7 +122,6 @@ from .state import (
     runs,
     save_state,
 )
-from .store.changes import changes as change_repo
 from .store.tickets import tickets as ticket_repo
 from .util import git, parse_time, utc_z
 
@@ -756,25 +752,6 @@ def _marker_text(tid: str, view: ApprovalView) -> str:
     return _MARKER_TEXT[view.kind](tid, view)
 
 
-def _ready_marker_of(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
-    """Whether a ready-to-merge ticket needs a human approval, its marker and tip (read only)."""
-    view = approval_need(_read_model._approval_facts(db, x, s))
-    return view.needs_human, _marker_text(x["id"], view), view.tip
-
-
-_MARKER_CACHE: dict[tuple[str, str], tuple[bool, str, str | None]] | None = None
-
-
-def _marker_once(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
-    """`_ready_marker_of`, computed once per (db, ticket) while a command holds the cache."""
-    if _MARKER_CACHE is None:
-        return _ready_marker_of(db, x, s)
-    key = (db, x["id"])
-    if key not in _MARKER_CACHE:
-        _MARKER_CACHE[key] = _ready_marker_of(db, x, s)
-    return _MARKER_CACHE[key]
-
-
 def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
     """The labelled summary block of one pending row (ADR-0024 Decision 7)."""
     rec = ticket_repo(s).get(db, tid)
@@ -928,84 +905,74 @@ def _local_until(until) -> str:
     return f"{until.astimezone():%Y-%m-%d %H:%M} (local)"
 
 
-def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> list[str]:
-    """One line per open integration record, sorted by key (ADR-0019 Decision 6)."""
-    repo = change_repo(s)
-    issues: dict[str, list[dict]] = open_by_db if open_by_db is not None else {}
+def _changes_lines(model: ReadModel) -> list[str]:
+    """One line per change unit, sorted by state key (ADR-0019 Decision 6, REQ-619)."""
+    rows = [(r, c) for r in model.repos for c in r.changes]
     lines = []
-    for rec in repo.changes():
-        if rec.done:
+    for repo, c in sorted(rows, key=lambda rc: rc[1].key):
+        branch = c.branch or "-"
+        if c.state == UNPLANNED:
+            lines.append(f"  {branch}  change {one_line(c.name, 80)}: not planned yet")
             continue
-        db, k = rec.ref.db, f"{rec.ref.db}:{rec.ref.key}"
-        planned = rec.integration
-        if not rec.integration_branch and not rec.blocked and not planned:
-            continue
-        if db not in issues:
-            issues[db] = open_issues(db)
-        epic = rec.epic or ""
         parts = []
-        n = len(open_descendants(epic, issues[db])) if epic else 0
+        n = len(c.open_members)
         if n:
             parts.append(f"{n} open ticket" + ("" if n == 1 else "s"))
-        if not rec.integration_branch and not rec.blocked:
+        if c.not_started:
             # planned change: ensure_integration creates its branch with the first ticket
             parts.append("not started (branch created with the first ticket)")
-        epic_issue = next((x for x in issues[db] if x["id"] == epic), None)
-        human = epic_issue is not None and has_label(db, epic_issue, "needs-human")
-        ready = epic_issue is not None and has_label(db, epic_issue, "ready-to-merge")
-        if rec.resolution is not None and rec.resolution.paths:
-            text = f"held — base conflict in {paths_text(list(rec.resolution.paths))}"
-            ct = rec.resolution.ticket
-            if isinstance(ct, str) and ct:
-                text += f"; resolving in {one_line(ct, 80)}"
+        epic = next((t for t in repo.tickets if t.id == c.epic), None)
+        if c.conflicts:
+            text = f"held — base conflict in {paths_text(list(c.conflicts))}"
+            if c.resolution:
+                text += f"; resolving in {one_line(c.resolution, 80)}"
             parts.append(text)
-        elif rec.blocked:
-            parts.append(f"held — {rec.blocked}")
-        elif getattr(rec, "change_merge", None) == "pending":
-            if epic_issue is not None and ready:
-                parts.append(_marker_once(db, epic_issue, s)[1])
-            elif human:
+        elif c.blocked_reason:
+            parts.append(f"held — {c.blocked_reason}")
+        elif c.merge_pending:
+            if c.epic_approval is not None:
+                parts.append(_marker_text(c.epic, c.epic_approval))
+            elif epic is not None and "needs-human" in epic.labels:
                 parts.append("held — needs human")
-        name = PurePosixPath(k.split(":", 1)[1]).name
-        branch = rec.integration_branch or integration_branch(k, rec)
         text = "; ".join(parts)
         lines.append(
-            f"  {branch}  change {name} (epic {one_line(epic, 80)})" + (f": {text}" if text else "")
+            f"  {branch}  change {c.name} (epic {one_line(c.epic, 80)})"
+            + (f": {text}" if text else "")
         )
     return lines
 
 
-def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) -> list[str]:
-    """Sections for tickets in review and waiting in one db (ADR-0021 Decision 5)."""
+def _inflight_lines(repo: RepoView, s: dict, questions: list[dict]) -> list[str]:
+    """Sections for tickets in review and waiting in one repo (ADR-0021 Decision 5)."""
+    db = repo.db
 
     def has(lb):
-        return [x for x in items if has_label(db, x, lb)]
+        return [t for t in repo.tickets if lb in t.labels]
 
     lines: list[str] = []
-    open_ids = {x["id"] for x in items}
-    repo = ticket_repo(s)
-    in_review = []
-    for x in has("awaiting-review"):
-        rids = [rid for rid in repo.reviews_of(db, x["id"]) if rid in open_ids]
-        in_review.append(f"     {x['id']} → review {', '.join(rids) if rids else '?'}")
+    in_review = [
+        f"     {t.id} → review {', '.join(t.review) if t.review else '?'}"
+        for t in has("awaiting-review")
+    ]
     if in_review:
         lines += ["   In review:", *in_review]
     ready = has("ready-to-merge")
     if ready:
-        lines.append("   Ready to merge: " + ", ".join(one_line(x["id"], 80) for x in ready))
-        for x in ready:
-            lines.append(f"     {one_line(x['id'], 80)}: {_marker_once(db, x, s)[1]}")
-        for x in ready:
-            entry = approval.stored(s, db, x["id"])
+        lines.append("   Ready to merge: " + ", ".join(one_line(t.id, 80) for t in ready))
+        for t in ready:
+            if t.approval is not None:
+                lines.append(f"     {one_line(t.id, 80)}: {_marker_text(t.id, t.approval)}")
+        for t in ready:
+            entry = approval.stored(s, db, t.id)
             if entry and entry["human"] is True:
-                lines.append(f"     {one_line(x['id'], 80)}: {approval.decision_text(entry)}")
-        for x in ready:
-            ap = approval_of(s, db, x["id"])
+                lines.append(f"     {one_line(t.id, 80)}: {approval.decision_text(entry)}")
+        for t in ready:
+            ap = approval_of(s, db, t.id)
             if ap:
-                lines.append(f"     {one_line(x['id'], 80)}: {_approved_text(ap)}")
-        for x in ready:
-            for line in _request_lines(s, db, x["id"]):
-                lines.append(f"     {one_line(x['id'], 80)}:{line[2:]}")
+                lines.append(f"     {one_line(t.id, 80)}: {_approved_text(ap)}")
+        for t in ready:
+            for line in _request_lines(s, db, t.id):
+                lines.append(f"     {one_line(t.id, 80)}:{line[2:]}")
     asks = [
         f"     {one_line(q['blocks'], 80)}: {q['id']} ({q.get('answerer', '?')}"
         f"{', answer agent' if q.get('answerer') in AGENT_ANSWERERS else ''}"
@@ -1016,95 +983,45 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
     ]
     if asks:
         lines += ["   Waiting for an answer:", *asks]
-    wps = s.get("wps") or {}
-    waits = [
-        f"     {x['id']} → {wps[x['id']].get('db', '?')}"
-        for x in has("awaiting-repo")
-        if isinstance(wps.get(x["id"]), dict)
-    ]
+    waits = [f"     {t.id} → {t.wp_repo}" for t in has("awaiting-repo") if t.wp_repo]
     if waits:
         lines += ["   Waiting for a repo:", *waits]
     return lines
 
 
-def _pipeline_lines(
-    s: dict,
-    now: datetime,
-    ready_by_db: dict[str, list[dict]],
-    open_by_db: dict[str, list[dict]],
-) -> list[str]:
-    """Pipeline, WIP and Expedited lines of `orch status`, from the loop's own filter and flow."""
-    from .loop import _until_text, dispatchable
-
-    active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
-    until = {p: _until_text(e["until"]) for p, e in active.items()}
-    cands: list[flow.Candidate] = []
-    for db, rows in ready_by_db.items():
-        cands += dispatchable(
-            db,
-            rows,
-            frozenset(active),
-            until,
-            s,
-            lambda db=db: open_by_db.get(db, []),  # type: ignore[misc]
-            quiet=True,
-        )
-    marks = s.get("expedited")
-    marks = [m for m in marks if flow.valid_mark(m)] if isinstance(marks, list) else []
-    wip = flow.wip_count(open_by_db, runs(s), has_label)
-    waiting, running_new = [*wip.review, *wip.queued], wip.running_new
+def _pipeline_lines(model: ReadModel) -> list[str]:
+    """Pipeline, WIP and Expedited lines of `orch status`, from the read model."""
+    wip = model.wip
     lines: list[str] = []
-    if cands or waiting:
-        parts = []
-        for n, name in enumerate(flow.STAGES, 1):
-            raw = [
-                c.issue.get("updated_at")
-                for c in cands
-                if flow.stage(c, s, open_by_db.get(c.db, [])) == n
-            ]
-            part = f"{name} {len(raw)}"
-            if raw:
-                stamps = [_stamp(x) for x in raw]
-                oldest = min(range(len(raw)), key=lambda k: stamps[k])
-                part += f" (oldest {flow.age_text(raw[oldest], now)})"
-            parts.append(part)
+    if any(n for _, n, _ in model.stages) or wip.review or wip.queued:
+        parts = [
+            f"{name} {n}" + (f" (oldest {oldest})" if n else "") for name, n, oldest in model.stages
+        ]
         lines.append("Pipeline: " + ", ".join(parts))
-    for db in pipeline.pipeline_repos():
-        flying = slots.units(s, db)
-        queue = sorted(slots.waiting(s, db), key=slots._rank)
-        if flying or queue:
-            maximum = slots.limit(db)
-            text = f"Changes in flight: {_pl_text(db, 80)} {len(flying)}/{maximum}"
-            if flying:
-                text += " (" + ", ".join(_pl_text(u.name, 100) for u in flying) + ")"
-            if queue:
-                text += "; waiting: " + ", ".join(_pl_text(u.name, 100) for u in queue)
-            lines.append(text)
-    if wip.review or wip.queued or wip.merging or running_new:
-        limit = C.general.get("wip_limit", 2)
-        text = f"in review {len(wip.review)}, queued for merge {len(wip.queued)}"
+    for db in model.pipeline_repos:
+        repo = model.repo(db)
+        if repo is None or not (repo.holding or repo.waiting):
+            continue
+        name_of = {c.ref: c.slot_name for c in repo.changes}
+        text = f"Changes in flight: {_pl_text(db, 80)} {len(repo.holding)}/{repo.slot_limit}"
+        if repo.holding:
+            text += " (" + ", ".join(_pl_text(name_of[r], 100) for r in repo.holding) + ")"
+        if repo.waiting:
+            text += "; waiting: " + ", ".join(_pl_text(name_of[r], 100) for r in repo.waiting)
+        lines.append(text)
+    if wip.review or wip.queued or wip.merging or wip.running_new:
+        text = f"in review {wip.review}, queued for merge {wip.queued}"
         if wip.merging:
-            text += f" (+{len(wip.merging)} merging, not counted)"
-        text += f", new running {len(running_new)}"
-        if limit == 0:
+            text += f" (+{wip.merging} merging, not counted)"
+        text += f", new running {wip.running_new}"
+        if wip.limit == 0:
             text += " (no limit)"
         else:
-            text += f", limit {limit}"
-            if len(waiting) + len(running_new) >= limit and any(
-                flow.stage(c, s, open_by_db.get(c.db, [])) == 4
-                and flow.expedite_rank(c, marks, s) == len(marks)
-                for c in cands
-            ):
+            text += f", limit {wip.limit}"
+            if wip.held:
                 text += ": new work held"
         lines.append(text)
-    shown = []
-    for m in marks:
-        tree = 0
-        for x in open_by_db.get(m["db"], []):
-            ref = specs.spec_ref(x, m["db"])
-            c = flow.Candidate(m["db"], x, "", "", 0, ref.key if ref else None)
-            tree += flow.in_tree(c, m, s)
-        shown.append(f"{m['id']} ({tree} open)")
+    shown = [f"{mid} ({n} open)" for mid, n in model.marks]
     if shown:
         lines.append("Expedited: " + ", ".join(shown))
         lines.append("expedite reorders only; other work still starts")
@@ -1253,50 +1170,40 @@ def _activity_lines(now: datetime) -> list[str]:
 
 
 def cmd_status(a):
-    global _MARKER_CACHE
-    _MARKER_CACHE = {}
-    try:
-        _status(a)
-    finally:
-        _MARKER_CACHE = None
-
-
-def _status(a):
-    from .loop import _claimed_in_progress, _orphaned_in_progress, read_ready
+    from .loop import _claimed_in_progress, _orphaned_in_progress
 
     s = load_state()
     questions = q_all()
     now = datetime.now(UTC)
-    open_by_db: dict[str, list[dict]] = {}
-    for db in all_dbs():
-        items = open_by_db[db] = open_issues(db)
+    model = _read_model.build(s, Need.CLOSED)
+    for repo in model.repos:
+        db = repo.db
 
-        def has(lb, items=items, db=db):
-            return [x for x in items if has_label(db, x, lb)]
+        def has(lb, repo=repo):
+            return [t for t in repo.tickets if lb in t.labels]
 
         ready_items = has("ready-to-merge")
-        need_approval = sum(1 for x in ready_items if _marker_once(db, x, s)[0])
+        need_approval = sum(1 for t in ready_items if t.approval and t.approval.needs_human)
         print(
-            f"== {db}: {len(items)} open, {len(ready_items)} ready to merge "
+            f"== {db}: {len(repo.tickets)} open, {len(ready_items)} ready to merge "
             f"({need_approval} need your approval), "
             f"{len(has('needs-human'))} need you, {len(has('human-task'))} human tasks, "
             f"{len(has('backlog'))} backlog"
         )
         # A ticket with both labels (a pipeline hold) is listed once; counts stay per label.
         listed: set[str] = set()
-        for x in has("needs-human") + has("human-task"):
-            if x["id"] in listed:
+        for t in has("needs-human") + has("human-task"):
+            if t.id in listed:
                 continue
-            listed.add(x["id"])
-            print(f"   {x['id']}: {one_line(x.get('title', ''), 80)}")
-        stranded = closed_with_labels(db)
-        if stranded:
+            listed.add(t.id)
+            print(f"   {t.id}: {one_line(t.title, 80)}")
+        if repo.closed:
             print("   Closed with unmerged work:")
-            for x in stranded:
-                print(f"     {x['id']}: {one_line(x.get('title', ''), 80)}")
-        for line in _inflight_lines(db, items, s, questions):
+            for c in repo.closed:
+                print(f"     {c.id}: {one_line(c.title, 80)}")
+        for line in _inflight_lines(repo, s, questions):
             print(line)
-        open_ids = {x["id"] for x in items}
+        open_ids = {t.id for t in repo.tickets}
         done = [
             f"     {one_line(q['blocks'], 80)}: {one_line(q.get('id'), 80)} "
             f"({one_line(q.get('answered_by'), 64)}"
@@ -1309,12 +1216,12 @@ def _status(a):
             print("   Answered without you:")
             for line in done:
                 print(line)
-    for line in _pipeline_lines(s, now, read_ready(), open_by_db):
+    for line in _pipeline_lines(model):
         print(line)
     open_h = [q for q in questions if not q.get("answer") and q.get("answerer") == "human"]
     print(f"Open questions for you: {len(open_h)}")
     job_lines, job_tids = _job_lines(s)
-    orphans = _orphaned_in_progress(skip_tid=job_tids, open_by_db=open_by_db)
+    orphans = _orphaned_in_progress(skip_tid=job_tids, open_by_db=model.open_rows)
     if orphans:
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
@@ -1323,7 +1230,7 @@ def _status(a):
 
     foreign = [
         (db, i, who)
-        for db, i, who in _claimed_in_progress(open_by_db)
+        for db, i, who in _claimed_in_progress(model.open_rows)
         if who != known_instance_id()
     ]
     for db, i, who in foreign:
@@ -1393,7 +1300,7 @@ def _status(a):
     activity_lines = _activity_lines(now)
     if activity_lines:
         print("\n".join(activity_lines))
-    changes = _changes_lines(s, open_by_db)
+    changes = _changes_lines(model)
     if changes:
         print("Changes:")
         print("\n".join(changes))

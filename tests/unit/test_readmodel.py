@@ -218,3 +218,27 @@ def test_req617_marker_text_per_kind(kw, needs, text):
     v = approval_need(af(**kw))
     assert v.needs_human is needs
     assert cli._marker_text("t-1", v) == text
+
+
+def test_req615_project_keeps_the_slot_order_and_names_of_every_kind_of_unit():
+    from beads_orch.core.units import UnitKind, UnitRef
+
+    def ref(name):
+        return UnitRef(UnitKind.CHANGE, "app", name)
+
+    names = {"y": "y", "app-7": "replan-app-7", "gate-output": "bugs-gate-output", "z": "bugs-z"}
+    repo = RepoFacts(
+        "app",
+        changes=tuple(
+            ChangeFacts("app", n, "", state=None, slot_name=s, key=f"app:{n}")
+            for n, s in names.items()
+        ),
+        holding=(ref("y"), ref("app-7")),
+        waiting=(ref("z"), ref("gate-output")),
+    )
+
+    view = project(Facts(repos=(repo,))).repos[0]
+
+    by_ref = {c.ref: c.slot_name for c in view.changes}
+    assert [by_ref[r] for r in view.holding] == ["y", "replan-app-7"]
+    assert [by_ref[r] for r in view.waiting] == ["bugs-z", "bugs-gate-output"]

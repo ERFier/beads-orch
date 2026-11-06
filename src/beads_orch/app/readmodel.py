@@ -13,7 +13,7 @@ import subprocess
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from .. import approval, flow, kinds, slots, specs
+from .. import approval, flow, kinds, pipeline, slots, specs
 from ..beads import (
     closed_with_labels,
     has_label,
@@ -25,6 +25,7 @@ from ..beads import (
 )
 from ..beads import issue as bd_issue
 from ..config import C, ConfigError, all_dbs, base_of, integration_branches, level_of
+from ..core.units import UnitKind, UnitRef
 from ..gitops import approval_tip, change_epic, integration_branch, ticket_base
 from ..services.readmodel import (
     ApprovalFacts,
@@ -116,10 +117,16 @@ def _change_facts(
     s: dict,
     rows: list[dict],
     approvals: dict[tuple[str, str], ApprovalFacts],
-) -> tuple[ChangeFacts, ...]:
-    """Slot units and the records `_changes_lines` lists, one entry per unit (Decision 6)."""
-    holding = {u.key: u for u in slots.units(s, db)}
-    queued = {u.key: u for u in slots.waiting(s, db, rows)}
+) -> tuple[tuple[ChangeFacts, ...], tuple[UnitRef, ...], tuple[UnitRef, ...]]:
+    """Slot units and the records `_changes_lines` lists, one entry per unit (Decision 6).
+
+    Also the refs of the units holding a slot (`slots.units` order) and of the waiting units
+    (dispatch-rank order), from the one `slots.units`/`slots.waiting` call of the repo.
+    """
+    holding_units = slots.units(s, db)
+    queue_units = sorted(slots.waiting(s, db, rows), key=slots._rank)
+    holding = {u.key: u for u in holding_units}
+    queued = {u.key: u for u in queue_units}
     records = {
         rec.key: rec
         for rec in change_repo(s).changes(db)
@@ -132,46 +139,61 @@ def _change_facts(
                 records[key] = rec
     by_id = {str(x.get("id")): x for x in rows}
     out: list[ChangeFacts] = []
+    ref_of: dict[str, UnitRef] = {}
     for key in [*records, *(k for k in [*holding, *queued] if k not in records)]:
         rec = records.get(key)
         slot: Slot = "holding" if key in holding else "waiting" if key in queued else "none"
+        unit = holding.get(key) or queued.get(key)
+        slot_name = unit.name if unit is not None else ""
         if rec is None:
             unit = holding.get(key) or queued[key]
             branch = None
             if integration_branches(db):
                 branch = integration_branch(key)
-            out.append(ChangeFacts(db, unit.name, "", branch, None, slot))
+            facts = ChangeFacts(db, unit.name, "", branch, None, slot, key=key, slot_name=slot_name)
+            out.append(facts)
+            ref_of[key] = UnitRef(UnitKind.CHANGE, db, facts.name)
             continue
         epic = rec.epic or ""
         branch = rec.integration_branch
-        if not branch and (rec.integration or integration_branches(db)):
+        # A record `_changes_lines` listed before REQ-619 keeps the branch name it showed; a record
+        # that is listed only because it holds a slot gets one only in a repo with integration
+        # branches, and `-` otherwise.
+        listed_before = bool(rec.integration_branch or rec.blocked or rec.integration)
+        if not branch and (listed_before or integration_branches(db)):
             branch = integration_branch(key, rec)
         epic_row = by_id.get(epic)
+        pending = getattr(rec, "change_merge", None) == "pending"
         epic_approval = None
-        if (
-            epic_row is not None
-            and getattr(rec, "change_merge", None) == "pending"
-            and has_label(db, epic_row, "ready-to-merge")
-        ):
+        if epic_row is not None and pending and has_label(db, epic_row, "ready-to-merge"):
             epic_approval = approvals.get((db, epic))
             if epic_approval is None:
                 epic_approval = approvals[(db, epic)] = _approval_facts(db, epic_row, s)
         res = rec.resolution
-        out.append(
-            ChangeFacts(
-                db=db,
-                name=PurePosixPath(rec.ref.key).name,
-                epic=epic,
-                branch=branch or None,
-                state=rec.state.value,
-                slot=slot,
-                resolution=(res.ticket or "") if res is not None else "",
-                blocked_reason=rec.blocked or "",
-                conflicts=tuple(res.paths) if res is not None else (),
-                epic_approval=epic_approval,
-            )
+        facts = ChangeFacts(
+            db=db,
+            name=PurePosixPath(rec.ref.key).name,
+            epic=epic,
+            branch=branch or None,
+            state=rec.state.value,
+            slot=slot,
+            resolution=(res.ticket or "") if res is not None else "",
+            blocked_reason=rec.blocked or "",
+            conflicts=tuple(res.paths) if res is not None else (),
+            epic_approval=epic_approval,
+            key=key,
+            slot_name=slot_name,
+            not_started=bool(rec.integration and not rec.integration_branch and not rec.blocked),
+            merge_pending=pending,
         )
-    return tuple(sorted(out, key=lambda c: (c.state or "", c.db, c.name)))
+        out.append(facts)
+        ref_of[key] = UnitRef(UnitKind.CHANGE, db, facts.name)
+    changes = tuple(sorted(out, key=lambda c: c.key))
+    return (
+        changes,
+        tuple(ref_of[u.key] for u in holding_units),
+        tuple(ref_of[u.key] for u in queue_units),
+    )
 
 
 def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
@@ -209,6 +231,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
     raw_wps = s.get("wps")
     wps: dict = raw_wps if isinstance(raw_wps, dict) else {}
     repos: list[RepoFacts] = []
+    all_cands: list[flow.Candidate] = []
     for db in dbs:
         rows = open_by_db.get(db, [])
         skipped: list[tuple[str, str, str]] = []
@@ -220,6 +243,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
             db, ready_by_db.get(db, []), frozenset(active), until, s, opened,
             quiet=True, skipped=skipped,
         )  # fmt: skip
+        all_cands += cands
         ordered = order_ready(db, cands, s, rows, order_marks, lambda: room) if cands else []
         kept: list[flow.Candidate] = []
         for c in ordered:
@@ -311,11 +335,12 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
             if Need.CLOSED in need
             else ()
         )
+        changes, holding, queue = _change_facts(db, s, rows, approvals)
         repos.append(
             RepoFacts(
                 db=db,
                 tickets=tuple(tickets),
-                changes=_change_facts(db, s, rows, approvals),
+                changes=changes,
                 wip=WipFacts(
                     len(wip.review),
                     len(wip.queued),
@@ -328,6 +353,8 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
                 order=tuple(str(c.issue["id"]) for c in kept),
                 stages=_stages(cands, s, open_by_db, now),
                 closed=closed,
+                holding=holding,
+                waiting=queue,
             )
         )
     counted = []
@@ -342,7 +369,25 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
     paused = (
         f"{dp['by']} until {_until_text(dp['until'])}" if dp is not None and dp["active"] else None
     )
-    return project(Facts(tuple(repos), need, paused, tuple(counted)))
+    return project(
+        Facts(
+            tuple(repos),
+            need,
+            paused,
+            tuple(counted),
+            _stages(all_cands, s, open_by_db, now),
+            tuple(pipeline.pipeline_repos()),
+            WipFacts(
+                len(wip.review),
+                len(wip.queued),
+                len(wip.merging),
+                len(wip.running_new),
+                limit,
+                any(r.wip.held for r in repos),
+            ),
+            open_by_db,
+        )
+    )
 
 
 def _tool(s: dict, db: str, tid: str, rc: dict, agentless: object) -> str:

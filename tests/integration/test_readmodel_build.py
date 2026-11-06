@@ -150,3 +150,34 @@ def test_req614_build_leaves_state_json_byte_identical(env):  # noqa: F811
 
     assert C.state_file.read_bytes() == before
     assert dict(s) == snapshot
+
+
+def test_req615_build_names_slot_units_and_keeps_the_slot_order(env, monkeypatch):  # noqa: F811
+    from beads_orch import slots
+
+    monkeypatch.setattr(C, "pipelines", {DB: {"max_changes": 2}}, raising=False)
+    env.s["specs"] = {
+        f"{DB}:replan/app-7": {"format": "replan", "epic": "app-8"},
+        f"{DB}:bug-batch/gate-output": {
+            "format": "bugs",
+            "epic": "app-3",
+            "tickets": {},
+            "slot": "waiting",
+            "slot_since": "2026-11-01T10:00:00Z",
+        },
+        f"{DB}:bug-batch/late": {
+            "format": "bugs",
+            "epic": "app-4",
+            "tickets": {},
+            "slot": "waiting",
+            "slot_since": "2026-11-01T09:00:00Z",
+        },
+    }
+
+    repo = builder.build(env.s, Need.NONE, repo=DB).repo(DB)
+
+    name_of = {c.ref: c.slot_name for c in repo.changes}
+    held = [u.name for u in slots.units(env.s, DB)]
+    queue = [u.name for u in sorted(slots.waiting(env.s, DB), key=slots._rank)]
+    assert [name_of[r] for r in repo.holding] == held == ["replan-app-7"]
+    assert [name_of[r] for r in repo.waiting] == queue == ["bugs-late", "bugs-gate-output"]

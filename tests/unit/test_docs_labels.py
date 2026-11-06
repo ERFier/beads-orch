@@ -961,10 +961,6 @@ KNOWN_SITES: KnownSites = {
         ("question", "role:", "answer:human", "answer:system"),
         "the answerer picks a role label or an answer label out of a fixed dict",
     ),
-    ("cli", "has"): (
-        ("awaiting-review", "ready-to-merge", "awaiting-repo", "needs-human", "human-task"),
-        "the local helper of the status and inflight listings, called with these labels",
-    ),
     ("decisions", "create"): (
         ("decision", "area:", "change:"),
         "the labels are `decision`, one `area:<name>` per area and the writing ticket's change",

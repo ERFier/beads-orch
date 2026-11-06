@@ -8,7 +8,8 @@ the builder in `app` gathers the facts. Titles, names and question texts stay da
 from __future__ import annotations
 
 import enum
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Literal
 
 from ..core.units import UnitKind, UnitRef
@@ -212,6 +213,14 @@ class ChangeFacts:
     blocked_reason: str = ""
     conflicts: tuple[str, ...] = ()
     epic_approval: ApprovalFacts | None = None
+    #: the state key `<db>:<key>` the lines of `Changes:` sort by
+    key: str = ""
+    #: the in-flight display name of a unit in a slot (`bugs-<name>`, `replan-<ticket>`)
+    slot_name: str = ""
+    #: a planned change (`integration: true`) whose branch the first ticket will create
+    not_started: bool = False
+    #: the record waits for the change merge (`change_merge: pending`)
+    merge_pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -224,6 +233,9 @@ class RepoFacts:
     order: tuple[str, ...] = ()
     stages: tuple[tuple[str, int, str], ...] = ()
     closed: tuple[ClosedFacts, ...] = ()
+    #: units holding a slot, in `slots.units` order; waiting units, in dispatch-rank order
+    holding: tuple[UnitRef, ...] = ()
+    waiting: tuple[UnitRef, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -232,6 +244,14 @@ class Facts:
     gathered: Need = Need.NONE
     paused: str | None = None
     marks: tuple[tuple[str, int], ...] = ()
+    #: the stage counts over the candidates of every repo, with the oldest age text
+    stages: tuple[tuple[str, int, str], ...] = ()
+    #: the repos with a change or release pipeline, in the loop's repo order
+    pipeline_repos: tuple[str, ...] = ()
+    #: WIP counts of the whole workspace; `held` is true when any repo holds new work
+    wip: WipFacts = WipFacts()
+    #: the open rows each repo gave, for the readers of the blocks that are not unit sections
+    open_rows: Mapping[str, list[dict]] = field(default_factory=dict)
 
 
 def _need(gathered: Need, need: Need, field: str) -> None:
@@ -282,6 +302,10 @@ class ChangeView:
     blocked_reason: str
     conflicts: tuple[str, ...]
     epic_approval: ApprovalView | None
+    key: str = ""
+    slot_name: str = ""
+    not_started: bool = False
+    merge_pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -296,6 +320,8 @@ class RepoView:
     stages: tuple[tuple[str, int, str], ...]
     gathered: Need
     _closed: tuple[ClosedFacts, ...] = ()
+    holding: tuple[UnitRef, ...] = ()
+    waiting: tuple[UnitRef, ...] = ()
 
     @property
     def closed(self) -> tuple[ClosedFacts, ...]:
@@ -309,6 +335,10 @@ class ReadModel:
     gathered: Need
     paused: str | None = None
     marks: tuple[tuple[str, int], ...] = ()
+    stages: tuple[tuple[str, int, str], ...] = ()
+    pipeline_repos: tuple[str, ...] = ()
+    wip: WipFacts = WipFacts()
+    open_rows: Mapping[str, list[dict]] = field(default_factory=dict)
 
     def repo(self, db: str) -> RepoView | None:
         return next((r for r in self.repos if r.db == db), None)
@@ -371,6 +401,10 @@ def _change_view(c: ChangeFacts, repo: RepoFacts) -> ChangeView:
         blocked_reason=c.blocked_reason,
         conflicts=c.conflicts,
         epic_approval=approval_need(c.epic_approval) if c.epic_approval is not None else None,
+        key=c.key,
+        slot_name=c.slot_name,
+        not_started=c.not_started,
+        merge_pending=c.merge_pending,
     )
 
 
@@ -390,6 +424,17 @@ def project(facts: Facts) -> ReadModel:
                 stages=r.stages,
                 gathered=facts.gathered,
                 _closed=r.closed,
+                holding=r.holding,
+                waiting=r.waiting,
             )
         )
-    return ReadModel(tuple(repos), facts.gathered, facts.paused, facts.marks)
+    return ReadModel(
+        tuple(repos),
+        facts.gathered,
+        facts.paused,
+        facts.marks,
+        facts.stages,
+        facts.pipeline_repos,
+        facts.wip,
+        facts.open_rows,
+    )
