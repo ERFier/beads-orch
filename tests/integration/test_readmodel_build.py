@@ -14,12 +14,13 @@ from collections import Counter
 
 import pytest
 
-from beads_orch import beads, kinds
+from beads_orch import approval, beads, kinds
 from beads_orch.app import readmodel as builder
 from beads_orch.beads import label_add
 from beads_orch.config import C
 from beads_orch.services.readmodel import Need
 from beads_orch.state import load_state
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_req_approval_head import (  # noqa: F401
     DB,
     SPEC,
@@ -131,6 +132,30 @@ def test_req615_a_change_record_gives_its_state_epic_and_members(env):  # noqa: 
     (view,) = [c for c in model.repo(DB).changes if c.epic == eid]
     assert (view.state, view.branch, view.slot) == ("merge-pending", name, "none")
     assert view.open_members == ()
+
+
+def test_req618_build_carries_stored_decision(env):  # noqa: F811
+    C.repos[DB]["require_approval"] = "policy"
+    tid, tip = _ticket(env)
+    label_add(DB, tid, "ready-to-merge")
+    entry = {
+        "v": 1,
+        "human": True,
+        "score": 3,
+        "threshold": 2,
+        "rules": [],
+        "contributions": [],
+        "fingerprint": {"tip": tip, "config": "c"},
+    }
+    repo = ticket_repo(env.s)
+    repo.put(repo.ticket(DB, tid).evolve(approval=entry))
+    stored = approval.stored(env.s, DB, tid)
+    assert stored is not None
+
+    model = builder.build(env.s, Need.CLOSED, repo=DB)
+
+    assert _view(model, tid).approval.decision == stored
+    assert _view(model, tid).approval.decision["score"] == 3
 
 
 def test_req614_build_leaves_state_json_byte_identical(env):  # noqa: F811
