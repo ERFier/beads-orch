@@ -655,6 +655,31 @@ def _prune_expedited(s: dict, open_by_db: dict[str, list[dict]]) -> None:
     save_state(s)
 
 
+class _LazyRows(list):
+    """The open rows of one repo, read from Beads only when first looked at."""
+
+    def __init__(self, load: Callable[[], list[dict]]) -> None:
+        super().__init__()
+        self._load: Callable[[], list[dict]] | None = load
+
+    def _fill(self) -> None:
+        if self._load is not None:
+            load, self._load = self._load, None
+            self.extend(load())
+
+    def __iter__(self):
+        self._fill()
+        return super().__iter__()
+
+    def __len__(self) -> int:
+        self._fill()
+        return super().__len__()
+
+    def __getitem__(self, i):
+        self._fill()
+        return super().__getitem__(i)
+
+
 def order_ready(
     db: str,
     cands: list[flow.Candidate],
@@ -745,7 +770,10 @@ def dispatch_order(
             db, rows, paused, paused_until, s, partial(_open, db), quiet=quiet, skipped=skipped
         )
         if cands:
-            yield from ((db, c) for c in order_ready(db, cands, s, _open(db), marks, free))
+            yield from (
+                (db, c)
+                for c in order_ready(db, cands, s, _LazyRows(partial(_open, db)), marks, free)
+            )
 
 
 def pick_ticket(
