@@ -14,6 +14,7 @@ When a repo sets `integration_branches = true`. Each unit merges into the change
 - A change branch per change and one review for it.
 - On a merge conflict with the base, one resolution ticket with orch's own text, worked by the `integration_conflict_role` role with the `merge-resolver.md` prompt.
 - A bug batch is one change with its own merge, so it can wait for a change slot (`max_changes`, see [Change pipeline](change-pipeline.md)); its members start once it is granted. A mini change takes a slot at once, even over the limit.
+- `orch status` lists every change unit under `Changes:`, the same units `Changes in flight:` names. The first column is the change branch: `-` when the unit has none yet, and a change that is `not planned yet` has no plan, so no branch.
 
 ## What you can decide
 

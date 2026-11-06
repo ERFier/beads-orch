@@ -50,6 +50,8 @@ Repositories in `store/` read and write the unit records and the outbox over tod
 >
 > **Note (2026-11-06):** [ADR-0135](0135-unit-records-runs.md) implements this decision for the PipelineRun, ReleaseRun, Ranking and Proposal units (typed, versioned records behind `store/runs.py` and `store/ranking.py`).
 
+> **Note (2026-11-06):** [ADR-0132](0132-read-model.md) implements the read-model part of this decision for `orch status`, `pending` and `queue` (step E1). `orch graph` and `orch flow show` (E2, `beads-orch-elp4`) stay open.
+
 ### Decision 6: Layers with an import check in the gate
 
 The packages `core`, `ports`, `services`, `store`, `adapters` and `app` are layers with fixed import rules. All other modules form the `legacy` layer, which may import anything. `tests/unit/test_import_boundaries.py` checks every import against the layer map in [docs/architecture-target.md](../architecture-target.md) and compares its rules with that table. `core`, `ports` and `services` use the standard library only.

@@ -108,6 +108,8 @@ def test_req571_repo_without_pipeline(pipes):
 
 def test_req571_repo_without_pipeline_members_dispatch_and_no_status_line(pipes, monkeypatch):
     from beads_orch import cli, loop, pipeline
+    from beads_orch.app import readmodel
+    from beads_orch.services.readmodel import Need
 
     monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)
     monkeypatch.setattr(C, "repos", {"lib": {}}, raising=False)
@@ -117,7 +119,11 @@ def test_req571_repo_without_pipeline_members_dispatch_and_no_status_line(pipes,
     monkeypatch.setattr(loop, "held_change", lambda *_: None)
     monkeypatch.setattr(loop, "target_red_held", lambda *_: None)
     monkeypatch.setattr(pipeline, "pipeline_repos", lambda: [])
-    monkeypatch.setattr(cli, "runs", lambda s: {})
+    monkeypatch.setattr(readmodel, "runs", lambda s: {})
+    monkeypatch.setattr(readmodel, "all_dbs", lambda: ["lib"])
+    monkeypatch.setattr(readmodel, "open_issues", lambda db: [])
+    monkeypatch.setattr(loop, "read_ready", lambda: {"lib": []})
+    monkeypatch.setattr(C, "repos", {"lib": {}}, raising=False)
     s = {
         "specs": {"lib:bug-batch/x": {"format": "bugs", "epic": "lib-1", "tickets": {"lib-10": {}}}}
     }
@@ -125,8 +131,9 @@ def test_req571_repo_without_pipeline_members_dispatch_and_no_status_line(pipes,
     got = loop.dispatchable("lib", rows, frozenset(), None, s, lambda: rows, quiet=True)
     assert [c.issue["id"] for c in got] == ["lib-10"]
     assert slots.limit("lib") is None
-    now = datetime(2026, 11, 2, tzinfo=UTC)
-    lines = cli._pipeline_lines(s, now, {"lib": rows}, {"lib": rows})
+    monkeypatch.setattr(readmodel, "open_issues", lambda db: rows)
+    monkeypatch.setattr(loop, "read_ready", lambda: {"lib": rows})
+    lines = cli._pipeline_lines(readmodel.build(s, Need.NONE))
     assert not [x for x in lines if x.startswith("Changes in flight")]
 
 
