@@ -55,6 +55,23 @@ _LISTS = (
     "done_seen",
 )
 _OWN = ("v", "record_version")
+#: The fields a stored ranking sets together; a write that stores a ranking writes all of them.
+_STORED = (
+    "at",
+    "db",
+    "ticket",
+    "batches",
+    "housekeeping",
+    "bug_batches",
+    "triage",
+    "overlaps",
+    "bug_where",
+    "bug_origin",
+    "where",
+    "previous",
+    "applied",
+    "pins",
+)
 
 
 def _is_int(v: object) -> TypeGuard[int]:
@@ -116,8 +133,85 @@ def _flat(r: RankingRecord) -> dict[str, Any]:
     }
 
 
+def _view(s: object) -> dict[str, Any]:
+    """The normalised copy of the entry (ADR-0025 Decision 5); never raises.
+
+    An entry of another schema reads as empty and is logged once; a repo outside the configured
+    databases is dropped from `db`, `where` and `bug_where`. The checks live in `candidates`
+    and are imported here, not at module level."""
+    from .. import candidates as c
+
+    raw = s.get(ENTRY_KEY) if isinstance(s, dict) else None
+    if not isinstance(raw, dict):
+        raw = {}
+    if not _schema_ok(raw):
+        key = repr(raw["v"])
+        if key not in c._warned_versions:
+            c._warned_versions.add(key)
+            c.log(f"state: candidates entry of version {raw['v']} ignored")
+        raw = {}
+    try:
+        dbs = list(c.all_dbs())
+    except AttributeError:  # config not loaded yet: no database is known
+        dbs = []
+    where, bw, bo = raw.get("where"), raw.get("bug_where"), raw.get("bug_origin")
+    applied, seen, asked = raw.get("applied"), raw.get("done_seen"), raw.get("asked")
+    return {
+        "v": 1,
+        "at": c._str_or_none(raw.get("at")),
+        "db": raw.get("db") if raw.get("db") in dbs else None,
+        "ticket": c._id_or_none(raw.get("ticket")),
+        "requested_at": c._str_or_none(raw.get("requested_at")),
+        "batches": c._batches(raw.get("batches")),
+        "housekeeping": c._housekeeping(raw.get("housekeeping")),
+        "bug_batches": c._bug_batches(raw.get("bug_batches")),
+        "triage": c._triage(raw.get("triage")),
+        "overlaps": c._overlaps(raw.get("overlaps")),
+        "bug_where": {
+            k: v
+            for k, v in (bw.items() if isinstance(bw, dict) else [])
+            if c.id_ok(k) and isinstance(v, str) and v in dbs
+        },
+        "bug_origin": {
+            k: v
+            for k, v in (bo.items() if isinstance(bo, dict) else [])
+            if c.id_ok(k) and v in ("agent", "human")
+        },
+        "where": {
+            k: v
+            for k, v in (where.items() if isinstance(where, dict) else [])
+            if c.id_ok(k) and isinstance(v, str) and v in dbs
+        },
+        "previous": c._previous(raw.get("previous")),
+        "asked": [x for x in asked if c.id_ok(x)][-c.ASKED_MAX :]
+        if isinstance(asked, list)
+        else [],
+        "pinned": c._pins(raw),
+        "applied": [x for x in applied if isinstance(x, str) and c.KEY_RE.fullmatch(x)]
+        if isinstance(applied, list)
+        else [],
+        "shown": c._shown(raw.get("shown")),
+        "open": c._open(raw.get("open"), dbs),
+        "done_seen": sorted(x for x in seen if isinstance(x, str))
+        if isinstance(seen, list)
+        else None,
+    }
+
+
+def legacy_pins_dropped(s: object) -> list[str]:
+    """The names of a legacy `pinned` list that no stored batch holds (they cannot convert)."""
+    from .. import candidates as c
+
+    raw = s.get(ENTRY_KEY) if isinstance(s, dict) else None
+    if not isinstance(raw, dict) or not _schema_ok(raw):
+        return []
+    dropped: list[str] = []
+    c._pins(raw, dropped)
+    return dropped
+
+
 def _build(raw: dict, view: Mapping[str, Any]) -> RankingRecord:
-    """The record of a stored entry `raw` of this schema; `view` is `candidates.entry` of it."""
+    """The record of a stored entry `raw` of this schema; `view` is its normalised copy."""
     typed = {k: v for k, v in raw.items() if k not in _OWN}
     f = read_fields(ENTRY_KEY, typed, _KINDS)
     for name in _LISTS:
@@ -176,14 +270,12 @@ class StateRanking:
     def ranking(self) -> RankingRecord:
         """The record; never raises (ADR-0025 Decision 5).
 
-        The rules of `candidates.entry` apply: an entry of another schema reads as empty, and a
-        repo outside the configured databases is dropped from `db`, `where` and `bug_where`.
+        An entry of another schema reads as empty, and a repo outside the configured databases is
+        dropped from `db`, `where` and `bug_where` (see `_view`).
         """
-        from .. import candidates
-
         try:
             raw = self._raw()
-            view = candidates.entry(self._s)  # logs an ignored schema once
+            view = _view(self._s)  # logs an ignored schema once
             if not _schema_ok(raw):
                 raw = {}
             return _build(raw, view)
@@ -202,13 +294,18 @@ class StateRanking:
             raw = self._s["candidates"] = {}
         elif not _schema_ok(raw):
             raw.clear()  # an entry of another schema reads as empty and is replaced
+        pins_before = raw.get("pinned")
         new, old = _flat(record), _flat(self.ranking())
+        stores = new["at"] != old["at"] or new["ticket"] != old["ticket"]
         for name, value in new.items():
-            if value != old[name]:
+            if value != old[name] or (stores and name in _STORED):
                 raw[name] = value
         for name, value in record.extra.items():
             if name not in _KINDS and name not in _OWN and thaw(value) != raw.get(name):
                 raw[name] = thaw(value)
+        if pins_before:  # a legacy `pinned` list is converted once the entry is saved
+            raw["pins"] = list(record.pins)
+            raw["pinned"] = []
         raw["v"] = 1
         raw["record_version"] = record.version
         return self.ranking()

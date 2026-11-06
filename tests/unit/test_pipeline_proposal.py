@@ -14,6 +14,7 @@ from beads_orch.config import C
 from beads_orch.core.units import PipelineRunRecord, ProposalState, RunState
 
 from .entry_ctx import EntryContext
+from .ranking_view import record
 
 pytestmark = pytest.mark.req("REQ-155")
 
@@ -158,7 +159,10 @@ def propose_env(monkeypatch):
     ranking = {"batches": [{"name": "b-1", "candidates": ["x-1", "x-2"]}], "where": {}}
     ranking["where"] = {"x-1": "sys", "x-2": "sys"}
     monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(pipeline.candidates, "entry", lambda s: ranking)
+    out.ranking = ranking  # tests change the stored ranking through this dict
+    monkeypatch.setattr(
+        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: record(ranking))
+    )
     monkeypatch.setattr(
         pipeline, "_proposal_target", lambda ctx, b: ("openspec", "openspec/changes/b-1", "true")
     )
@@ -420,7 +424,7 @@ def test_req417_value_does_not_read_back(propose_env, monkeypatch):
 
 @pytest.mark.req("REQ-507")
 def test_req507_proposer_input(propose_env, monkeypatch):
-    ranking = pipeline.candidates.entry({})
+    ranking = propose_env.ranking
     ranking["batches"][0]["bugs"] = ["x-7"]
     ranking["bug_where"] = {"x-7": "sys"}
     monkeypatch.setattr(

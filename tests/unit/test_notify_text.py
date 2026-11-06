@@ -18,6 +18,8 @@ from beads_orch.core.units import PipelineRunRecord
 from beads_orch.notify import Notification
 from beads_orch.schedule import Active
 
+from .ranking_view import record
+
 SRC = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
 CUT = " [cut by orch]"
 
@@ -235,10 +237,9 @@ def test_req352_batch_chosen(sent, monkeypatch):
     monkeypatch.setattr(pipeline, "log", lambda *a: None)
     monkeypatch.setattr(pipeline, "next_batch", lambda s, db, run, live: ("login", []))
     monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"id": tid, "title": "Add login"})
+    ranking = record({"batches": [{"name": "login", "candidates": ["app-3"]}]})
     monkeypatch.setattr(
-        pipeline.candidates,
-        "entry",
-        lambda s: {"batches": [{"name": "login", "candidates": ["app-3"]}]},
+        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: ranking)
     )
     ctx = SimpleNamespace(s={}, db="app", record=PipelineRunRecord(db="app"), kind=pipeline.CHANGE)
     assert pipeline._chosen_batch(ctx) == ("login", None)

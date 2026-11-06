@@ -1372,7 +1372,13 @@ def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkey
     from beads_orch import pipeline
 
     ranking = {"batches": [{"name": "b-1", "candidates": []}], "where": {}}
-    monkeypatch.setattr(pipeline.candidates, "entry", lambda s: ranking)
+    from types import SimpleNamespace
+
+    from tests.unit.ranking_view import record
+
+    monkeypatch.setattr(
+        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: record(ranking))
+    )
     monkeypatch.setattr(
         pipeline, "_proposal_target", lambda ctx, b: ("openspec", "openspec/changes/b-1", "true")
     )

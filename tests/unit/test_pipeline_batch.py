@@ -13,6 +13,7 @@ from beads_orch.config import C
 from beads_orch.store.runs import runs, stored
 
 from .entry_ctx import EntryContext
+from .ranking_view import record
 
 pytestmark = pytest.mark.req("REQ-156")
 
@@ -372,7 +373,9 @@ def bugs_env(monkeypatch):
         "bug_where": {"x-7": "sys"},
     }
     monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(candidates, "entry", lambda s: ranking)
+    monkeypatch.setattr(
+        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: record(ranking))
+    )
     monkeypatch.setattr(pipeline, "integration_branches", lambda db: out.integration)
     monkeypatch.setattr(candidates, "issue", lambda db, tid: out.rows[tid])
     monkeypatch.setattr(pipeline, "set_parent", lambda db, t, p: out.parents.append((t, p)))

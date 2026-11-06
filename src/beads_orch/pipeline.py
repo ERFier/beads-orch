@@ -101,6 +101,8 @@ from .slots import change_merge_priority
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import _read_state_doc, _rewrite_state, flagged_dbs, run_dbs, save_state
 from .store.changes import changes as change_repo
+from .store.ranking import ranking as ranking_repo
+from .store.ranking import thaw
 from .store.runs import migrate_unreleased
 from .store.runs import runs as run_repo
 from .store.runs import stored as run_stored
@@ -366,8 +368,8 @@ def _ranking_choice(
     ranking_ticket = candidates.open_ticket(copy.deepcopy(s))
     if ranking_ticket is not None:
         return None, [f"waiting for ranking ticket {ranking_ticket[1]}"], None
-    ranking = candidates.entry(s)
-    if not ranking["ticket"]:
+    ranking = ranking_repo(s).ranking()
+    if not ranking.ticket:
         return None, ["no candidate ranking yet"], None
 
     lines: list[str] = []
@@ -375,7 +377,7 @@ def _ranking_choice(
         if not row.key.startswith("batch:"):
             continue
         batch = row.item
-        why = _batch_skip(db, batch, ranking["where"], run.history, live=live)
+        why = _batch_skip(db, batch, dict(ranking.where), run.history, live=live)
         if why is None:
             rank = _mark_rank(s, db, batch["candidates"]) if row.expedited else None
             return batch["name"], lines, rank
@@ -2843,9 +2845,9 @@ def _chosen_batch(ctx: StepContext) -> tuple[str | None, Outcome | None]:
 def _batch_text(ctx: StepContext, batch: str) -> str:
     """Name a chosen batch with the ids and titles of its candidates in the stored ranking."""
     ids: list[str] = []
-    for b in candidates.entry(ctx.s)["batches"]:
+    for b in ranking_repo(ctx.s).ranking().batches:
         if b["name"] == batch:
-            ids = list(b["candidates"])
+            ids = list(b["candidates"])  # type: ignore[call-overload]
     parts = []
     for tid in ids:
         try:
@@ -2910,10 +2912,11 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
     if isinstance(target, Outcome):
         return target
     fmt, folder, cmd = target
-    ranked = next((b for b in candidates.entry(ctx.s)["batches"] if b["name"] == batch), None)
+    ranks = ranking_repo(ctx.s).ranking()
+    ranked = next((b for b in thaw(ranks.batches) if b["name"] == batch), None)
     if ranked is None:
         return Outcome("fail", f"batch {batch} is not in the ranking")
-    where = candidates.entry(ctx.s)["where"]
+    where = ranks.where
     issues = []
     for tid in ranked["candidates"]:
         if where.get(tid) != db:
@@ -2925,7 +2928,7 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
         if isinstance(i, dict) and i:
             issues.append(i)
     bug_rows: list[dict] = []
-    bug_db = candidates.entry(ctx.s).get("bug_where", {})
+    bug_db = ranks.bug_where
     for bid in ranked.get("bugs", []):
         bdb = bug_db.get(bid)
         if bdb not in list(all_dbs()):
@@ -3129,7 +3132,7 @@ def _next_holds_expedited(ctx: StepContext) -> bool:
         return _mark_rank(s, db, parked["proposal"]["candidates"]) is not None
     if name is None:
         return False
-    for b in candidates.entry(s)["batches"]:
+    for b in thaw(ranking_repo(s).ranking().batches):
         if b["name"] == name:
             return _mark_rank(s, db, b["candidates"]) is not None
     return False
@@ -3310,7 +3313,7 @@ def expedited_batch(s: dict, db: str, run: RunRecord) -> str | None:
             best = (rank, x["batch"])
     name = next_batch(s, db, probe, live=True)[0]
     if name is not None:
-        ranking = candidates.entry(s)
+        ranking = ranking_repo(s).ranking()
         for row in candidates.rows(ranking, s.get("expedited", [])):
             if row.key == f"batch:{name}":
                 rank = _mark_rank(s, db, row.item["candidates"]) if row.expedited else None
@@ -3386,14 +3389,15 @@ def _plan_bugs(ctx: StepContext, folder: str, batch: str) -> None:
     """Move the batch's still-eligible bugs below the change ticket (ADR-0097 Decision 9)."""
     db = ctx.db
     try:
-        ranked = next((b for b in candidates.entry(ctx.s)["batches"] if b["name"] == batch), None)
+        rec_rank = ranking_repo(ctx.s).ranking()
+        ranked = next((b for b in thaw(rec_rank.batches) if b["name"] == batch), None)
         ids = [x for x in (ranked or {}).get("bugs", []) if isinstance(x, str)]
         if not ids:
             return
         if not integration_branches(db):
             log(f"pipeline {db}: plan: no integration branches, {batch} bugs stay direct")
             return
-        bug_db = candidates.entry(ctx.s).get("bug_where", {})
+        bug_db = rec_rank.bug_where
         repo = change_repo(ctx.s)
         rec = repo.get(db, folder)
         change_ticket = ctx.record.change_ticket
