@@ -484,6 +484,12 @@ An id with class `security` has its row below; every other id resolves through t
 | REQ-596 | spec | tracker-vcs-ports: Branch refs are written only by the git adapter |
 | REQ-597 | spec | tracker-vcs-ports: Test fakes implement the ports |
 | REQ-598 | spec | tracker-vcs-ports: Contract tests run against the adapter and the fake |
+| REQ-614 | spec | read-model: One read model per command |
+| REQ-615 | spec | read-model: Unit state and change membership |
+| REQ-616 | spec | read-model: One waiting rule |
+| REQ-617 | spec | read-model: One approval decision |
+| REQ-618 | spec | read-model: Views render only from the read model |
+| REQ-619 | spec | status-report: Every change unit has a Changes line |
 
 Requirement ↔ test mapping (followup-at-release, ADR-0073): REQ-356 is the ADDED requirement of the change's `change-pipeline` delta spec; REQ-326, REQ-327 and REQ-341 are MODIFIED there and keep their index lines. Implementation status **planned**. REQ-356 ↔ `tests/unit/test_pipeline_state.py` (`test_req356_entry_unreleased`), `tests/integration/test_pipeline_follow_up.py` (`test_req356_resume_files_no_second_ticket`, `test_req356_two_merges_then_release`, `test_req356_skips_and_keeps`, `test_req356_update_fails`) and `tests/unit/test_beads.py` (the `title_set` argument list); REQ-326 adds `test_req326_unreleased`; REQ-327 adds the "follow-up without release" case of `test_req327_follow_up_after_restart_self_loads`; REQ-341 adds `test_req341_follow_up_without_release` in `tests/unit/test_doctor_config_coverage.py`. The STRIDE row is CP39 in the threat model (Followup-at-release assessment).
 
