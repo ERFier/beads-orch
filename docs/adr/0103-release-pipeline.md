@@ -135,6 +135,8 @@ Rejected:
 
 Steps 3–5 still run under the target claim (ADR-0052). "Nothing to release", the skipped `{tag}` commands and the skipped restart (REQ-286), and the kept tag on skip (REQ-287) are unchanged. They now apply to the release kind as well.
 
+*Amendment 2026-11-06:* amended by [ADR-0140](0140-merge-service-rest.md) Decisions 1 and 2: sub-steps 3 and 5 run through the merge service, and the run records the merge-back commit as `merged_back`.
+
 Rejected: **releasing the base tip at the `release` step instead of the run start.** The merge back already handles a moved base, and moving the commit would change REQ-285's tested behaviour for both kinds.
 
 ### Decision 5: Follow-up versioning by containment (REQ-513, REQ-520)
