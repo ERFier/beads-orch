@@ -1,1 +1,0 @@
-A replan mini change whose replanned ticket was merged into the base branch now ends as merged and deletes its fix/replan branch, instead of logging that the ticket closed without a merge and keeping the branch.
