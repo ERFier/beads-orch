@@ -229,10 +229,6 @@ def test_dispatch_queue_all_command_prints_the_refusal(monkeypatch, tmp_path, ca
     monkeypatch.setattr("beads_orch.beads.ready", lambda db: [])
     monkeypatch.setattr(cli, "dispatch_pause", lambda s, now: None)
     monkeypatch.setattr(cli, "pause_inputs", lambda s, now: (set(), None))
-    monkeypatch.setattr(cli, "runs", lambda s: {})
-    monkeypatch.setattr(cli, "_queue_waiting", lambda *a: [])
-    monkeypatch.setattr(cli.flow, "wip_count", lambda *a: cli.flow.Wip([], [], [], []))
-    monkeypatch.setattr(loop, "dispatch_order", lambda *a, **k: iter(()))
     monkeypatch.setattr(C, "general", {}, raising=False)
     ns = SimpleNamespace(repo="db", all=True, json=False)
     assert cli.cmd_queue(ns) == 0
