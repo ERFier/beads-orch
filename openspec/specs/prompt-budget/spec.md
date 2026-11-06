@@ -113,3 +113,18 @@ On each flaky gate, orch SHALL rewrite the notes of `Flaky tests in the <db> gat
 #### Scenario: Notes as one argument
 - **WHEN** the summary is written
 - **THEN** `bd` is called with `update`, the ticket id, `--notes` and the summary as one argument, and no shell
+
+### Requirement: The budget of an argv tool is clamped to an argv-safe ceiling
+For every tool whose strategy passes `{prompt}` as one argv element (`claude-code`, `codex`, and `generic` with `{prompt}` in `cmd`), the budget SHALL be `min(floor(context_tokens * prompt_share_pct / 100) * 4, 120000)` bytes; the ceiling is not configurable. A strategy that does not use argv for the prompt SHALL NOT be clamped. The clamped budget SHALL be the one used by `fit`, by the tool choice, by the REQ-528 reason (its `M`), by `orch prompts show` and by the journal field `prompt`. No budget SHALL fall below the default 51200 bytes by this rule. (REQ-657)
+
+#### Scenario: Argv tool with a large window
+- **WHEN** a `claude-code` tool sets `context_tokens = 1000000` at the default share
+- **THEN** its budget is 120000 bytes (30000 estimated tokens), not 400000 bytes
+
+#### Scenario: Non-argv strategy
+- **WHEN** a `generic` tool whose `cmd` has no `{prompt}` sets `context_tokens = 1000000`
+- **THEN** its budget is 400000 bytes
+
+#### Scenario: Core over the clamped budget
+- **WHEN** the core of a ticket is 125000 bytes and the only tool is such an argv tool
+- **THEN** the ticket gets the REQ-528 needs-human reason with `M` = 117.2 KiB
