@@ -122,6 +122,7 @@ def _change_facts(
     s: dict,
     rows: list[dict],
     approvals: dict[tuple[str, str], ApprovalFacts],
+    with_approvals: bool = True,
 ) -> tuple[tuple[ChangeFacts, ...], tuple[UnitRef, ...], tuple[UnitRef, ...]]:
     """Slot units and the records `_changes_lines` lists, one entry per unit (Decision 6).
 
@@ -170,7 +171,12 @@ def _change_facts(
         epic_row = by_id.get(epic)
         pending = getattr(rec, "change_merge", None) == "pending"
         epic_approval = None
-        if epic_row is not None and pending and has_label(db, epic_row, "ready-to-merge"):
+        if (
+            with_approvals
+            and epic_row is not None
+            and pending
+            and has_label(db, epic_row, "ready-to-merge")
+        ):
             epic_approval = approvals.get((db, epic))
             if epic_approval is None:
                 epic_approval = approvals[(db, epic)] = _approval_facts(db, epic_row, s)
@@ -217,6 +223,9 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
     ready_by_db: dict[str, list[dict]] = {}
     if flow_needed:
         ready_by_db = {repo: ready(repo)} if repo is not None else read_ready()
+    # `orch queue` (Need.TOOLS) shows no approval markers; the tip lookup of each ready-to-merge
+    # ticket starts a `git rev-parse` it did not start before (beads-orch-hmpvf).
+    with_approvals = Need.TOOLS not in need
     active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
     until = {p: _until_text(e["until"]) for p, e in active.items()}
     raw_marks = s.get("expedited")
@@ -303,7 +312,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
             ):
                 blockers = tuple(open_blockers(db, x if "dependencies" in x else bd_issue(db, tid)))
             approval_facts = None
-            if has_label(db, x, "ready-to-merge"):
+            if with_approvals and has_label(db, x, "ready-to-merge"):
                 approval_facts = approvals.get((db, tid))
                 if approval_facts is None:
                     approval_facts = approvals[(db, tid)] = _approval_facts(db, x, s)
@@ -350,7 +359,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
             if Need.CLOSED in need
             else ()
         )
-        changes, holding, queue = _change_facts(db, s, rows, approvals)
+        changes, holding, queue = _change_facts(db, s, rows, approvals, with_approvals)
         repos.append(
             RepoFacts(
                 db=db,
