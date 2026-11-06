@@ -7,7 +7,8 @@ import subprocess
 
 import pytest
 
-from beads_orch import beads, gitops, specs
+from beads_orch import beads, gitops
+from beads_orch.app import merge as app_merge
 from beads_orch.store.changes import changes as change_repo
 from tests.integration.test_change_merge import commit, env, g, rev  # noqa: F401  (fixture)
 
@@ -465,12 +466,9 @@ def test_req179_a_check_runs_once_before_close_and_not_in_finish(bdlog, monkeypa
     assert [c[1] for c in e.bd][:spy] == ["label", "label"]
     e.close_error = None
     reads = len(e.reads)
-    monkeypatch.setattr(specs, "issue", lambda db, tid: {"status": "open"})
-    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: e.bd.append((db, "close", tid)))
-    monkeypatch.setattr(specs, "base_of", lambda db: "develop")
-    specs._change_merge(e.s, "db", K, "why")
+    app_merge.change_ready(e.s, "db", K)
     assert e.rec["done"] is True and [c[1] for c in e.bd].count("spy") == 1
-    assert len(e.reads) == reads and e.bd[-1] == ("db", "close", "epic")
+    assert len(e.reads) == reads and tuple(e.bd[-1][:3]) == ("db", "close", "epic")
     assert [c[1] for c in e.bd].index("close") > spy
 
 

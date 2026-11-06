@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -29,7 +30,9 @@ class MergeOutcome:
 
 @dataclass(frozen=True)
 class SyncOutcome:
-    state: str  # "ok", "merged" or "conflict" (today's states of gitops.ensure_base)
+    # "ok", "merged" or "conflict" (states of gitops.ensure_base); the integration sync of a
+    # change record (gitops.sync_integration) may also give "retry"
+    state: str
     paths: tuple[str, ...] = ()  # the unmerged or blocking paths on a conflict
 
 
@@ -51,6 +54,10 @@ class Vcs(Protocol):
     def sync(self, checkout: Path, target: str) -> SyncOutcome: ...
     def checkouts(self, branch: str) -> tuple[Path, ...]: ...  # raises VcsError
     def worktree(self, path: Path, branch: str, base: str) -> Path: ...
+    def detached(self, branch: str) -> AbstractContextManager[Path]:
+        """A temporary detached checkout at the tip of `branch`, removed on exit (also on error)."""
+        ...
+
     def update_ref(self, ref: str, new: str, old: str | None, message: str = "") -> bool: ...
     def delete_ref(self, ref: str) -> None: ...
     def move_branch(

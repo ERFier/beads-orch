@@ -493,3 +493,63 @@ def test_req103_checkout_refusal_writes_nothing(gitrepo, checkouts):
     assert (out.ok, out.kind) == (False, "checkout")
     assert not rec.commands("update-ref") and not rec.commands("merge")
     assert g(root, "rev-parse", "target") == old
+
+
+# --- the detached checkout (ADR-0137 Decision 3) -------------------------------------------------
+
+
+@pytest.fixture
+def detach(repo, monkeypatch, tmp_path):
+    """The port and a function that lists the detached checkouts it has open."""
+    port, root, old, head = repo
+    if isinstance(port, GitVcs):
+        monkeypatch.setattr(gitops.C, "wt_root", tmp_path / "wt", raising=False)
+
+        def open_count() -> int:
+            return len(list((tmp_path / "wt").glob("*/_change-*")))
+    else:
+
+        def open_count() -> int:
+            return port.detached_opened - port.detached_closed
+
+    return port, root, old, head, open_count
+
+
+def test_detached_checkout_is_at_the_tip_and_removed(detach):
+    port, root, old, head, open_count = detach
+    with port.detached("source") as path:
+        assert path.is_dir() and open_count() == 1
+        assert port.resolve("HEAD", at=path) == head
+        assert port.checkouts("source") == ()  # detached: no branch is checked out there
+        if isinstance(port, GitVcs):
+            r = subprocess.run(
+                ["git", "symbolic-ref", "-q", "HEAD"], cwd=path, capture_output=True, text=True
+            )
+            assert r.returncode == 1  # a detached HEAD
+    assert not path.exists() and open_count() == 0
+    assert port.resolve("source") == head
+
+
+def test_detached_checkout_is_removed_after_an_exception(detach):
+    port, _, _, head, open_count = detach
+    seen = []
+    with pytest.raises(RuntimeError, match="boom"):
+        with port.detached("source") as path:
+            seen.append(path)
+            raise RuntimeError("boom")
+    assert not seen[0].exists() and open_count() == 0
+    assert port.resolve("source") == head
+
+
+def test_detached_replaces_a_stale_checkout(detach):
+    port, root, _, head, open_count = detach
+    if isinstance(port, MemoryVcs):
+        return  # the fake picks a fresh directory; there is no fixed path to go stale
+    with port.detached("source") as path:
+        pass
+    g(root, "worktree", "add", "--detach", str(path), "target")
+    (path / "stale").write_text("x")
+    with port.detached("source") as again:
+        assert again == path and not (path / "stale").exists()
+        assert port.resolve("HEAD", at=path) == head
+    assert not path.exists()

@@ -94,8 +94,8 @@ def _is_merge_into(node: ast.Call) -> bool:
 
 @pytest.mark.req("REQ-166")
 def test_only_ticket_and_change_merges_pass_trailers():
-    # the ticket merge moved to the merge service (REQ-622); `gitops` keeps the change merge
-    for module, expected in ((gitops, {"_merge_change"}), (merge_service, {"merge"})):
+    # the ticket merge moved to the merge service (REQ-622); the change merge moved to it too
+    for module, expected in ((merge_service, {"merge"}),):
         tree = ast.parse(inspect.getsource(module))
         owners = {}
         for fn in ast.walk(tree):

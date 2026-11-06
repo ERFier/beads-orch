@@ -1,12 +1,12 @@
 """Ticket merge specs, the `MergeEffects` over `gitops`, and the service wiring (REQ-621).
 
 `gitops` functions are called through the module attribute at call time, so the monkeypatches
-of the tests keep working (ADR-0133 Decision 3). `gitops.do_merge`, `finish_merged` and
-`_finish_change_merge` call it.
+of the tests keep working (ADR-0133 Decision 3). `gitops.do_merge` and `finish_merged` call it.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path, PurePosixPath
 
 from .. import decisions, gitops
@@ -21,10 +21,12 @@ from ..core.merge import (
     MergeResult,
     MergeSpec,
 )
-from ..core.units import TicketRecord, UnitKind, UnitRef
+from ..core.units import BugBatchRecord, ChangeRecord, TicketRecord, UnitKind, UnitRef
 from ..ports.tracker import Issue
-from ..ports.units import TicketRepository
+from ..ports.units import ChangeUnit, TicketRepository
+from ..ports.vcs import SyncOutcome
 from ..services.merge import MergeService
+from ..store.changes import changes as change_repo
 from ..store.tickets import tickets
 from ..util import utc_z
 from . import events as app_events
@@ -45,11 +47,15 @@ def _ticket_spec(
     decided: str | None,
     approved: bool,
     what: str = "",
+    mini: bool = False,
 ) -> MergeSpec:
     member = found_key is not None and target != gitops.base_of(db)
     dscope = f"change:{_change_name(found_key)}" if member and found_key else "base"
+    kind = MergeKind.TICKET_INTO_CHANGE_BRANCH if member else MergeKind.TICKET_INTO_BASE
+    if mini and not member:
+        kind = MergeKind.MINI_CHANGE
     return MergeSpec(
-        kind=MergeKind.TICKET_INTO_CHANGE_BRANCH if member else MergeKind.TICKET_INTO_BASE,
+        kind=kind,
         db=db,
         source=branch,
         target=target,
@@ -78,33 +84,51 @@ def ticket_spec(
     found = gitops.change_of(db, tid, s, held=True)
     return _ticket_spec(
         db, s, target, branch, path, found.key if found else None,
-        decided=decided, approved=approved,
+        decided=decided, approved=approved, mini=_is_mini(db, tid, s, target),
     )  # fmt: skip
 
 
+def _is_mini(db: str, tid: str, s: dict, target: str) -> bool:
+    """True when `tid` is the replanned ticket of an open mini change and merges into the base."""
+    return (
+        target == gitops.base_of(db) and gitops.replan_record_of(db, tid, s, held=True) is not None
+    )
+
+
 def change_spec(
-    db: str, tid: str, s: dict, k: str, rec: object, name: str, base: str, *, what: str = ""
+    db: str,
+    tid: str,
+    s: dict,
+    rec: ChangeUnit,
+    *,
+    decided: str | None,
+    approved: bool,
+    what: str = "",
 ) -> MergeSpec:
-    """The spec of a change merge: the integration branch into the base."""
+    """The spec of a change merge: the integration branch into the base (REQ-640)."""
+    base, name = gitops.base_of(db), gitops._stored_branch(rec)
     return MergeSpec(
-        kind=MergeKind.CHANGE_MERGE,
+        kind=MergeKind.BUG_BATCH if isinstance(rec, BugBatchRecord) else MergeKind.CHANGE_MERGE,
         db=db,
         source=name,
         target=base,
         checkout=None,
         gate_scope="full",
-        sync="none",
-        approval=ApprovalPolicy(None, False),
+        sync="integration",
+        approval=ApprovalPolicy(frozenset({decided}) if decided is not None else None, approved),
         conflict=ConflictHandling(),
         after=AfterEffects(
             close_reason=f"Change merged into {base}",
             decision_scope="base",
-            change_key=k,
+            change_key=rec.key,
             change_merge=True,
             what=f"{what}change {name} ",
-            finish_replan=False,
         ),
+        detached=True,
     )
+
+
+_CHANGE_KINDS = (MergeKind.CHANGE_MERGE, MergeKind.BUG_BATCH)
 
 
 class GitMergeEffects:
@@ -134,8 +158,28 @@ class GitMergeEffects:
                     return MergeResult(False, why, "change" if state == "conflict" else "moved")
         return None
 
+    def _check_change(self, spec: MergeSpec) -> MergeResult | None:
+        """The checks of a change merge, in the order `do_merge` made them (ADR-0038 Decision 9)."""
+        s, db, tid = self.s, self.db, self.tid
+        held = gitops._record_at(s, spec.after.change_key)
+        ct = gitops._ticket_of(held) if held is not None else None
+        if ct and (gitops._ticket(db, ct) or {}).get("status") != "closed":
+            why = (
+                f"Change {spec.after.change_key} is resolving a base conflict in {ct}; "
+                "the merge waits."
+            )
+            return MergeResult(False, why, "change")
+        kids = gitops.open_descendants(tid, gitops.open_issues(db))
+        if kids:
+            why = f"Open sub-tickets: {', '.join(kids)}. Close them before merging."
+            return MergeResult(False, why, "children")
+        err = gitops._prepare_decision(s, db, tid, self.issue, "base")
+        return MergeResult(False, err, "env") if err is not None else None
+
     def check(self, spec: MergeSpec) -> MergeResult | None:
         s, db, tid = self.s, self.db, self.tid
+        if spec.kind in _CHANGE_KINDS:
+            return self._check_change(spec)
         if not self.preflown:
             early = self.preflight(spec.target)
             if early is not None:
@@ -155,27 +199,63 @@ class GitMergeEffects:
                 return MergeResult(False, err, "env")
         return None
 
+    def sync(self, spec: MergeSpec) -> SyncOutcome:
+        if spec.sync != "integration":
+            return SyncOutcome("ok")
+        rec = gitops._record_at(self.s, spec.after.change_key)  # the record as it is now
+        if rec is None:
+            return SyncOutcome("ok")
+        state, paths = gitops.sync_integration(self.db, rec, self.s)
+        return SyncOutcome(state, tuple(paths))
+
     def discarded(self, spec: MergeSpec, commit: str, reason: str) -> None:
         gitops._journal_discarded(
             ticket=str(self.tid), repo=self.db, target=spec.target, commit=commit, reason=reason
         )
 
     def before_close(self, spec: MergeSpec) -> None:
+        s, db = self.s, self.db
+        held: ChangeUnit | None = None
+        if spec.kind in _CHANGE_KINDS:
+            key = spec.after.change_key
+            held = gitops._record_at(s, key)
+            if held is not None and getattr(held, "change_merge", None) == "merged":
+                held = None  # a retried close: the budget was measured with the merge
+            elif held is not None:
+                held = gitops._apply(s, held, lambda r: r.merged())
+            decisions.promote_change(s, db, _change_name(key))
+        self._register_decision(spec)
+        if spec.kind in _CHANGE_KINDS and held is not None:
+            gitops._test_budget(db, self.tid, held, s)
+
+    def _register_decision(self, spec: MergeSpec) -> None:
         rec = gitops.ticket_repo(self.s).ticket(self.db, self.tid)
-        if rec.decision:
+        if rec.decision:  # register_merged skips a record that is registered already
             decisions.register_merged(
                 self.s, self.db, self.tid, rec, spec.after.decision_scope, spec.target
             )
-        if spec.kind is MergeKind.CHANGE_MERGE:
-            held = gitops._record_at(self.s, spec.after.change_key)
-            if held is not None:
-                gitops._test_budget(self.db, self.tid, held, self.s)
+
+    def _delete_branch(self, key: str, name: str) -> None:
+        r = gitops.git("branch", "-D", name, cwd=gitops.repo_path(self.db), check=False)
+        if r.returncode:
+            gitops.log(f"{key}: could not delete {name}: {r.stderr[-300:]}")
 
     def after_close(self, spec: MergeSpec) -> None:
-        if spec.after.finish_replan:
-            gitops._finish_replan(self.db, self.tid, self.s, spec.target)
-        if spec.kind is not MergeKind.CHANGE_MERGE:  # its branch is deleted by the caller
-            gitops.remove_worktree(self.db, self.tid, spec.source)
+        s, db = self.s, self.db
+        if spec.kind in _CHANGE_KINDS:
+            key = spec.after.change_key
+            held = gitops._record_at(s, key)
+            if held is not None:
+                gitops._apply(s, held, lambda r: r.finished())
+            self._delete_branch(key, spec.source)
+            return
+        if spec.kind is MergeKind.MINI_CHANGE:
+            found = gitops.replan_record_of(db, self.tid, s, held=True)
+            if found is not None:
+                rec = gitops._apply(s, found, lambda r: r.finished())
+                name = rec.integration_branch or gitops.integration_branch(rec.key, rec)
+                self._delete_branch(rec.key, name)
+        gitops.remove_worktree(db, self.tid, spec.source)
 
     def extra_events(self, spec: MergeSpec, commit: str) -> tuple[Event, ...]:
         key = spec.after.change_key
@@ -275,19 +355,69 @@ def finish_ticket(db: str, tid: str, s: dict, target: str) -> bool:
     found = gitops.change_of(db, tid, s, held=True)
     spec = _ticket_spec(
         db, s, target, branch, None, found.key if found else None,
-        decided=None, approved=False, what="recovered: ",
+        decided=None, approved=False, what="recovered: ", mini=_is_mini(db, tid, s, target),
     )  # fmt: skip
     commit = gitops.vcs(db).head(f"refs/heads/{target}")
     return _service(db, tid, s, i, target).finish(UnitRef(UnitKind.TICKET, db, tid), spec, commit)
 
 
 def finish_change(
-    db: str, tid: str, s: dict, epic_issue: dict, k: str, rec: object, name: str, base: str,
+    db: str, tid: str, s: dict, epic_issue: dict, k: str, rec: ChangeUnit, name: str, base: str,
     *, what: str = "",
 ) -> bool:  # fmt: skip
-    """The epilogue of a change merge (the epic's close, events and effects) via the service."""
-    spec = change_spec(db, tid, s, k, rec, name, base, what=what)
+    """The epilogue of a change merge (records, close, events, branch) via the service."""
+    spec = replace(
+        change_spec(db, tid, s, rec, decided=None, approved=False, what=what),
+        source=name,
+        target=base,
+    )
     commit = gitops.vcs(db).head(f"refs/heads/{base}")
-    return _service(db, tid, s, epic_issue, base).finish(
+    effects = GitMergeEffects(s, db, tid, epic_issue)
+    return _service(db, tid, s, epic_issue, base, effects).finish(
         UnitRef(UnitKind.TICKET, db, tid), spec, commit
     )
+
+
+def merge_change(
+    db: str, tid: str, s: dict, rec: ChangeUnit, *, decided: str | None, approved: bool
+) -> tuple[bool, str, str]:
+    """Merge a change epic through the merge service: (ok, why, kind); `do_merge` calls it."""
+    if approved and decided is None:
+        raise ValueError("an approved merge needs the approved tip (decided).")
+    i = gitops.issue(db, tid)
+    base = gitops.base_of(db)
+    if not gitops.movable(db, base, s):
+        raise ValueError(f"{base} is not a branch orch may move in {db}.")
+    spec = change_spec(db, tid, s, rec, decided=decided, approved=approved)
+    unit = UnitRef(UnitKind.TICKET, db, tid)
+    return _service(db, tid, s, i, base).merge(unit, spec).as_tuple()
+
+
+def change_ready(s: dict, db: str, k: str) -> ChangeUnit:
+    """All tickets of the change `k` (`<db>:<key>`) are merged: start or finish its change merge."""
+    rec = change_repo(s).get(db, k.partition(":")[2])
+    if not isinstance(rec, (ChangeRecord, BugBatchRecord)):
+        raise KeyError(k)
+    state = rec.change_merge
+    if state == "pending":
+        return rec  # waits for approval or a human
+    epic = rec.epic
+    if epic is None:
+        raise KeyError("epic")
+    if state == "merged":
+        base = gitops.base_of(db)
+        spec = change_spec(db, epic, s, rec, decided=None, approved=False)
+        commit = gitops.vcs(db).head(f"refs/heads/{base}")
+        _service(db, epic, s, gitops.issue(db, epic), base).finish(
+            UnitRef(UnitKind.TICKET, db, epic), spec, commit
+        )
+    else:
+        change_repo(s).put(rec.merge_pending())  # written first: merge_or_hold reads it
+        store = tickets(s)
+        store.put(store.ticket(db, epic).evolve(branch=rec.integration_branch))
+        gitops.log(f"{k}: all tickets merged into {rec.integration_branch} → change merge")
+        gitops.merge_or_hold(db, gitops.issue(db, epic), s)
+    after = change_repo(s).get(db, rec.ref.key)
+    if after is None:
+        raise KeyError(k)
+    return after
