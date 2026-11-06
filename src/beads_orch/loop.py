@@ -655,6 +655,31 @@ def _prune_expedited(s: dict, open_by_db: dict[str, list[dict]]) -> None:
     save_state(s)
 
 
+def order_ready(
+    db: str,
+    cands: list[flow.Candidate],
+    s: dict | None,
+    open_rows: list[dict],
+    marks: list[dict],
+    free: Callable[[], int],
+) -> list[flow.Candidate]:
+    """Order the dispatchable candidates of one repo; *free* is the lazy WIP room."""
+    limit = C.general.get("wip_limit", 2)
+    # nothing to order: the lone row only asks for a free place when it is unexpedited stage 4
+    if len(cands) == 1 and (
+        not flow.held_kind(cands[0])
+        or is_epic(cands[0].issue)
+        or limit == 0
+        or flow.expedite_rank(cands[0], marks, s or {}) < len(marks)
+        or flow.stage(cands[0], s or {}, open_rows) != 4
+        or free() > 0
+    ):
+        return [cands[0]]
+    if cands:
+        return list(flow.order(cands, s or {}, open_rows, marks, free))
+    return []
+
+
 def dispatch_order(
     paused: frozenset[str],
     paused_until: dict | None,
@@ -719,19 +744,8 @@ def dispatch_order(
         cands = dispatchable(
             db, rows, paused, paused_until, s, partial(_open, db), quiet=quiet, skipped=skipped
         )
-        # nothing to order: the lone row only asks for a free place when it is unexpedited stage 4
-        if len(cands) == 1 and (
-            not flow.held_kind(cands[0])
-            or is_epic(cands[0].issue)
-            or limit == 0
-            or flow.expedite_rank(cands[0], marks, s or {}) < len(marks)
-            or flow.stage(cands[0], s or {}, _open(db)) != 4
-            or free() > 0
-        ):
-            yield db, cands[0]
-        elif cands:
-            ordered = flow.order(cands, s or {}, _open(db), marks, free)
-            yield from ((db, c) for c in ordered)
+        if cands:
+            yield from ((db, c) for c in order_ready(db, cands, s, _open(db), marks, free))
 
 
 def pick_ticket(
