@@ -11,7 +11,9 @@ from __future__ import annotations
 import pytest
 
 from beads_orch.core.events import EVENT_TYPES, UnitMerged
+from beads_orch.core.merge import MergeKind
 from beads_orch.core.units import UnitKind
+from tests.unit.test_merge_service import UNIT, World, service, spec
 
 #: Every way orch merges a branch today. A new merge kind needs a row here.
 MERGE_KINDS = (
@@ -26,9 +28,18 @@ MERGE_KINDS = (
 )
 
 
+SERVICE_KINDS = ("ticket-into-base", "ticket-into-change-branch")
+
+
 def merge_events(kind: str) -> list[UnitMerged]:
     """Merge one unit of `kind` with fakes and return the UnitMerged events it emitted."""
-    raise NotImplementedError(f"{kind}: no MergeService yet (beads-orch-ycti, -ox4y, -un4i)")
+    if kind not in SERVICE_KINDS:
+        raise NotImplementedError(f"{kind}: not on the MergeService yet (beads-orch-ox4y, -un4i)")
+    world = World()
+    merge_spec = spec(kind=MergeKind(kind))
+    result = service(world).merge(UNIT, merge_spec)
+    assert result.ok
+    return [e for e in world.published if isinstance(e, UnitMerged)]
 
 
 def admission_class(kind: UnitKind) -> str:
@@ -36,9 +47,22 @@ def admission_class(kind: UnitKind) -> str:
     raise NotImplementedError(f"{kind}: no admission manager yet (beads-orch-uyhw)")
 
 
-@pytest.mark.xfail(raises=NotImplementedError, strict=True, reason="merge service")
-@pytest.mark.parametrize("kind", MERGE_KINDS)
-def test_every_merge_kind_emits_unit_merged(kind):
+@pytest.mark.parametrize(
+    "kind",
+    [
+        kind
+        if kind in SERVICE_KINDS
+        else pytest.param(
+            kind,
+            marks=pytest.mark.xfail(
+                raises=NotImplementedError, strict=True, reason="merge service"
+            ),
+        )
+        for kind in MERGE_KINDS
+    ],
+)
+def test_req624_every_merge_kind_emits_unit_merged(kind):
+    """REQ-624: the ticket rows merge through the MergeService; the other rows stay xfail."""
     events = merge_events(kind)
     assert len(events) == 1
     assert isinstance(events[0], UnitMerged)
