@@ -87,6 +87,8 @@ The section depends only on refs and commits, so ADR-0036's equality of the prom
 - (b) Blocking every change beyond the conflicted paths. The common semantic fix, such as a call site of a renamed function, lies in a cleanly merged file. Blocking it would send exactly the targeted cases back to the human.
 - (c) `git show --remerge-diff` (git ≥ 2.36) or `git merge-tree --write-tree` (git ≥ 2.38, already rejected in ADR-0019). Both need newer git than orch requires, and the first is only a reviewer instruction, not data orch can log.
 
+*Amendment 2026-11-06:* amended by [ADR-0140](0140-merge-service-rest.md) Decision 3: the automatic merge is `Vcs.auto_merge`, run by `MergeService.preview` (`gitops.auto_merge` is removed), and the resolution merge has its own kind `resolution`.
+
 ### 5. The review is required, and the role is checked at load (design Decision 5; REQ-220)
 
 `config` checks `integration_conflict_role` at load and on reload. The value must be a string. A non-empty value must name a `[roles.*]` with `kind = "work"`, the repo's `level`, a non-empty `review_role` and `run_tests` not `false`. Otherwise it raises `ConfigError("orch.toml: [repos.<db>] integration_conflict_role <v!r> must name a [roles.*] with kind = \"work\", level <level!r>, a review_role and run_tests not false")`: exit 2 at start, and a reload keeps the previous configuration. A ticket labelled `security-sensitive` still goes to `security_review_role` as today; orch does not add that label itself.
