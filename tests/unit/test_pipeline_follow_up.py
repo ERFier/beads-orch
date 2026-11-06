@@ -241,3 +241,31 @@ def test_req520_lowest_of_two_tags(monkeypatch):
         pipeline, "git", lambda *a, **k: SimpleNamespace(stdout="v0.50.0\nv0.49.0\n")
     )
     assert pipeline._lowest_containing_tag("db", C1) == "v0.49.0"
+
+
+@pytest.mark.req("REQ-606")
+def test_req606_malformed_records_are_skipped_and_logged(monkeypatch):
+    logs = []
+    monkeypatch.setattr(pipeline, "log", logs.append)
+    good = {"ticket": "t-1", "name": "chg", "run": "0123456789ab", "commit": C1}
+    doc = {
+        "pipeline": {
+            "db": {
+                "unreleased": [
+                    "text",
+                    {"ticket": "t-2", "name": "../x", "commit": C1},
+                    {"ticket": "t-3", "name": "chg", "commit": "-x"},
+                    {"name": "chg", "commit": C1},
+                    good,
+                ],
+                "steps": "nonsense",
+            },
+            "other": "not an entry",
+        }
+    }
+    monkeypatch.setattr(pipeline, "_rewrite_state", lambda fn, who: doc.update(fn(doc)))
+    assert pipeline.migrate_follow_ups() == 1
+    assert list(doc["follow_ups"]) == [f"db:chg@{C1}"]
+    assert sum("skipped a malformed record" in x for x in logs) == 4
+    assert logs[-1] == "follow-up: migrated 1 records"
+    assert "follow_ups_migrated" in doc

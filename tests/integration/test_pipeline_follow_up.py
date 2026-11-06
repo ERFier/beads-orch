@@ -744,3 +744,102 @@ def test_req605_release_between_the_tag_lookup_and_the_save_misses_nothing(env, 
     one_pass(env)
     assert _title(raw["id"]) == f"Workflow follow-up of {NAME} (v0.41.0)"
     assert records(env) == {}
+
+
+# ------------------------------------------------------------------ REQ-606: the migration
+
+
+def _old(env, unreleased=(), runs=None):
+    """The state of an older orch: `unreleased` records and a change run, no `follow_ups`."""
+    env.doc.clear()
+    env.doc["pipeline"] = {"sys": {"v": 1, "unreleased": list(unreleased), **(runs or {})}}
+    env.doc["follow_ups"] = {}
+    env.state["follow_ups"] = env.doc["follow_ups"]
+
+
+def _old_record(name, ticket, commit=None):
+    rec = {"ticket": ticket, "name": name, "run": RUN}
+    if commit:
+        rec["commit"] = commit
+    return rec
+
+
+@pytest.mark.req("REQ-606")
+def test_req606_records_moved(env):
+    second = add_change(env, "other-change")
+    _old(env, [_old_record(NAME, "t-1", env.tip), _old_record("other-change", "t-2", second)])
+    assert pipeline.migrate_follow_ups() == 2
+    assert records(env) == {
+        key(env.tip): records(env)[key(env.tip)],
+        key(second, "other-change"): records(env)[key(second, "other-change")],
+    }
+    first = records(env)[key(env.tip)]
+    assert (first["ticket"], first["commit"], first["due"], first["name"]) == (
+        "t-1",
+        env.tip,
+        False,
+        NAME,
+    )
+    assert records(env)[key(second, "other-change")]["ticket"] == "t-2"
+    assert env.doc["pipeline"]["sys"]["unreleased"] == []
+    assert env.doc["follow_ups_migrated"].endswith("Z")
+    assert "follow-up: migrated 2 records" in env.logs
+
+
+@pytest.mark.req("REQ-606")
+def test_req606_run_before_its_step(env):
+    run = {
+        "run": RUN,
+        "steps": ["propose", "follow-up"],
+        "index": 0,
+        "state": "paused",
+        "name": NAME,
+        "commit": env.tip,
+    }
+    _old(env, runs=run)
+    assert pipeline.migrate_follow_ups() == 1
+    assert records(env)[key(env.tip)]["ticket"] is None
+    one_pass(env)
+    [raw] = tickets(env)
+    assert raw["title"] == f"Workflow follow-up of {NAME} (unreleased)"
+
+
+@pytest.mark.req("REQ-606")
+def test_req606_run_past_its_step_is_not_requested(env):
+    run = {
+        "steps": ["follow-up", "plan"],
+        "index": 1,
+        "name": NAME,
+        "commit": env.tip,
+    }
+    _old(env, runs=run)
+    assert pipeline.migrate_follow_ups() == 0
+    assert records(env) == {}
+
+
+@pytest.mark.req("REQ-606")
+def test_req606_second_start(env):
+    _old(env, [_old_record(NAME, "t-1", env.tip)])
+    assert pipeline.migrate_follow_ups() == 1
+    env.doc["pipeline"]["sys"]["unreleased"] = [_old_record("other-change", "t-2", env.tip)]
+    env.logs.clear()
+    assert pipeline.migrate_follow_ups() == 0
+    assert list(records(env)) == [key(env.tip)]
+    assert env.doc["pipeline"]["sys"]["unreleased"] != []
+    assert not any("migrated" in x for x in env.logs)
+
+
+@pytest.mark.req("REQ-606")
+def test_req606_record_without_commit_is_versioned_by_the_next_release(env):
+    request(env)
+    one_pass(env)
+    [raw] = tickets(env)
+    records(env).clear()
+    _old(env, [_old_record(NAME, raw["id"])])
+    assert pipeline.migrate_follow_ups() == 1
+    assert list(records(env)) == [f"sys:{NAME}@ticket:{raw['id']}"]
+    tag(env, "v0.41.0")
+    release("v0.41.0")
+    one_pass(env)
+    assert _title(raw["id"]) == f"Workflow follow-up of {NAME} (v0.41.0)"
+    assert records(env) == {}
