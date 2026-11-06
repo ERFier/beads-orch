@@ -957,7 +957,7 @@ KNOWN_SITES: KnownSites = {
     ),
     ("candidates", "_apply_batch"): (("batch:",), "removes the batch labels of other batches"),
     ("candidates", "_stale"): (("batch:",), "removes the batch labels of candidates left out"),
-    ("cli", "cmd_ask"): (
+    ("questions", "ask"): (
         ("question", "role:", "answer:human", "answer:system"),
         "the answerer picks a role label or an answer label out of a fixed dict",
     ),
@@ -1054,6 +1054,9 @@ def test_req307_label_reference() -> None:
 
 def test_req308_labels_match_code() -> None:
     scan = scan_dir(CODE, KNOWN_SITES)
+    # the question labels are set by the question service, one folder below the scanned modules
+    source = (CODE / "services" / "questions.py").read_text(encoding="utf-8")
+    scan_text(source, "questions", KNOWN_SITES, scan)
     for module, names in NOT_BEADS_LABELS.items():
         for name in names:
             assert scan.labels.pop(name, "").startswith(module + ":"), name

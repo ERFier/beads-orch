@@ -94,7 +94,7 @@ from .gitops import (
     ticket_base,
 )
 from .hooks import KINDS, Feature, emit, load_plugins, register_feature
-from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred, usable_tools
+from .kinds import NO_CHANGE_REASON, choose_tool, usable_tools
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .shared import INSTANCE_RE, adopt, instance_id, migrate
@@ -106,15 +106,16 @@ from .state import (
     dispatch_pause,
     load_state,
     pause_entries,
-    q_all,
     remove_run,
     runs,
     save_state,
     valid_approval,
 )
 from .store.changes import changes as change_repo
+from .store.questions import questions as question_repo
 from .store.ranking import ranking as ranking_repo
 from .store.tickets import tickets as ticket_repo
+from .store.work_packages import StateWorkPackages
 from .strategies import provider_of
 from .util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
 
@@ -290,15 +291,17 @@ def _acquire_lock(path):
 
 def sync_work_packages(s):
     """A system work package is done when no open ticket remains below its repo epic."""
-    for sys_tid, wp in list(s["wps"].items()):
-        prefix = wp["epic"] + "."
-        if any(x["id"].startswith(prefix) for x in open_issues(wp["db"])):
+    repo = StateWorkPackages(s)
+    for wp in list(repo.packages()):
+        sys_tid, target, epic = wp.key, str(wp.target), str(wp.epic)
+        prefix = epic + "."
+        if any(x["id"].startswith(prefix) for x in open_issues(target)):
             continue
-        bd_close(wp["db"], wp["epic"], "All tickets done")
+        bd_close(target, epic, "All tickets done")
         label_rm(C.system, sys_tid, "awaiting-repo")
-        bd_close(C.system, sys_tid, f"Done in {wp['db']} (epic {wp['epic']})")
-        del s["wps"][sys_tid]
-        log(f"{sys_tid}: work package finished in {wp['db']}")
+        bd_close(C.system, sys_tid, f"Done in {target} (epic {epic})")
+        repo.finish(sys_tid)
+        log(f"{sys_tid}: work package finished in {target}")
 
 
 def read_ready() -> dict[str, list[dict]]:
@@ -314,9 +317,12 @@ def _full(db, r):
 
 
 def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
-    questions = q_all()
-    notify_deferred(questions)
-    log_slow_questions(questions)
+    from .app import questions as app_questions
+
+    questions = list(question_repo().questions())
+    if any(q.notify_deferred is True and not q.answer for q in questions):
+        app_questions.router().release(questions)
+    log_slow_questions([q.stored() for q in questions])
     if ready_by_db is None:
         ready_by_db = read_ready()
     for db, rows in ready_by_db.items():

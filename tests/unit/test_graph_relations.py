@@ -114,6 +114,12 @@ def test_req433_delegated_work_package():
     assert full(rows, state=state) == [rel("sys:sys-3", "app:app-9", "delegates")]
 
 
+def test_req635_broken_entry_skipped():
+    rows = {"sys": [row("sys-2"), row("sys-3")], "app": [row("app-9")]}
+    state = {"wps": {"sys-2": "app", "sys-3": {"db": "app", "epic": "app-9"}}}
+    assert full(rows, state=state) == [rel("sys:sys-3", "app:app-9", "delegates")]
+
+
 def test_req433_question_blocks_ticket():
     rows = {"app": [row("app-1"), row("app-2")], "sys": [row("sys-8")]}
     qs = [{"id": "app-2", "db": "app", "blocks": "app-1", "mirror": {"db": "sys", "id": "sys-8"}}]

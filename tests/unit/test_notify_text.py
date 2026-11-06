@@ -17,8 +17,26 @@ from beads_orch.config import C
 from beads_orch.core.units import PipelineRunRecord
 from beads_orch.notify import Notification
 from beads_orch.schedule import Active
+from beads_orch.store.questions import question_from
 
 from .ranking_view import record
+
+
+def _question_repo(rows):
+    """A question repository over stored dicts, filtered like `FileQuestions.questions`."""
+    recs = [question_from(r) for r in rows]
+
+    def questions(db=None, blocks=None):
+        return iter(
+            [
+                r
+                for r in recs
+                if (db is None or r.db == db) and (blocks is None or r.blocks == blocks)
+            ]
+        )
+
+    return SimpleNamespace(questions=questions)
+
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
 CUT = " [cut by orch]"
@@ -147,8 +165,10 @@ def _release_started(monkeypatch):
     ],
 )
 def test_req342_events_of_callers(sent, monkeypatch, call, event, db, subject, named):
-    monkeypatch.setattr(loop, "q_all", lambda: [])
-    monkeypatch.setattr(cli, "q_all", lambda: [_question()])
+    monkeypatch.setattr(
+        loop, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
+    monkeypatch.setattr(cli, "question_repo", lambda: _question_repo([_question()]))
     monkeypatch.setattr(cli, "q_display", lambda q: "Which?")
     call(monkeypatch)
     assert [(n.event, n.db, n.subject) for n in sent] == [(event, db, subject)]
@@ -164,7 +184,7 @@ def test_req342_release_started_names_the_change(sent, monkeypatch):
 
 @pytest.mark.req("REQ-343")
 def test_req343_orch_notify_keeps_the_fixed_title_and_counts(sent, monkeypatch):
-    monkeypatch.setattr(cli, "q_all", lambda: [_question()])
+    monkeypatch.setattr(cli, "question_repo", lambda: _question_repo([_question()]))
     monkeypatch.setattr(cli, "q_display", lambda q: "Which?")
     _cmd_notify()
     (n,) = sent

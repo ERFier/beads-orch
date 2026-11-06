@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 
@@ -302,7 +303,9 @@ def work_run(cfg, monkeypatch, tmp_path):
     }.items():
         monkeypatch.setattr(kinds, name, val, raising=False)
     monkeypatch.setattr(specs, "spec_ref", lambda i, db: None)
-    monkeypatch.setattr(agents, "q_all", lambda: [])
+    monkeypatch.setattr(
+        agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
     monkeypatch.setattr(agents.hooks, "STRATEGIES", {"evil": Cmd()}, raising=False)

@@ -85,7 +85,6 @@ from .config import (
     key,
     own_agent_workspace,
     repo_path,
-    root_of,
     tool_model,
     tool_strategy,
 )
@@ -98,11 +97,10 @@ from .gitops import (
     paths_text,
 )
 from .hooks import load_plugins
-from .kinds import claim_deferred, complete_ask, set_notify_deferred
 from .notify import event as notify_event
+from .services.questions import AlreadyAnswered, AskRequest
 from .services.readmodel import UNPLANNED, ApprovalView, Need, ReadModel, RepoView
 from .state import (
-    QUESTION_ROUTE_AT,
     approval_of,
     clean_reason,
     dispatch_pause,
@@ -110,18 +108,11 @@ from .state import (
     log,
     pause_end,
     pause_entries,
-    q_all,
-    q_by_any_id,
     q_display,
-    q_format,
-    q_open_for,
-    q_save,
-    questions_since_replan,
-    record_answer,
-    reusable_answer,
     run_dbs,
     save_state,
 )
+from .store.questions import questions as question_repo
 from .store.ranking import ranking as ranking_repo
 from .store.ranking import thaw
 from .store.runs import runs as run_repo
@@ -388,122 +379,38 @@ def _plain(value):
     return value
 
 
-def _defer_notification(db, tid, blocked) -> bool:
-    """True for a question that may route its work ticket to a replan; reads state only."""
+def _questions_at_replan(db: str, tid: str, blocked: dict) -> int | None:
+    """The ticket's `questions_at_replan` when its role is a work role, else None."""
     if C.roles.get(role_of(blocked) or "", {}).get("kind") != "work":
-        return False
+        return None
     try:
         rec = ticket_repo(load_state()).get(db, tid)
-        st = {"questions_at_replan": rec.questions_at_replan} if rec is not None else None
     except (OSError, ValueError, RuntimeError):
-        st = None
-    return questions_since_replan(db, tid, st) + 1 >= QUESTION_ROUTE_AT
+        return None
+    return rec.questions_at_replan if rec is not None else None
 
 
-def _reuse_answer(q, earlier, blocked):
-    """Answer a literal repeat from the earlier answer and tell the agent to continue."""
-    q["reused_from"] = earlier["id"]
-    q["id"] = ensure_ticket(
-        q["db"],
-        f"question-reuse:{q['db']}:{q['blocks']}:{earlier['id']}",
-        f"Question: {q['question'][:60]}",
-        q_format({**q, "id": "new"}),
-        ["question"],
-        blocked.get("priority", 2),
-        root_of(q["blocks"]),
-        create=bd_create,
-        closed_ok=False,
-    )
-    q_save(q)
-    record_answer(q, f"same as {earlier['id']}: {earlier['answer']}", by="orch")
-    log(f"{q['id']}: repeats {earlier['id']} on {q['blocks']}, answered from it")
-    text = one_line(" ".join(str(earlier["answer"]).split()), 500)
-    print(
-        f"Question {q['id']} repeats {earlier['id']}, already answered: {text}. "
-        "Continue with this answer; do not ask it again."
-    )
+def _question_dicts() -> list[dict]:
+    """The stored form of every question, for the listings that take dicts."""
+    return [q.stored() for q in question_repo().questions()]
 
 
 def cmd_ask(a):
+    from .app import questions as app_questions
+
     db = agent_db(a)
     blocked = issue(db, a.blocks)
-    options = dict(o.split("=", 1) for o in a.option)
-    q = {
-        "id": None,
-        "db": db,
-        "blocks": a.blocks,
-        "question": a.question,
-        "context": a.context,
-        "options": {k.strip().upper(): v.strip() for k, v in options.items()},
-        "suggest": a.suggest,
-        "answerer": a.answerer,
-        "asked_for": a.answerer,
-        "asked_at": time.strftime("%Y-%m-%d %H:%M"),
-        "answer": None,
-        "mirror": None,
-    }
-    same = ("db", "blocks", "question", "context", "options", "suggest")
-    for old in q_open_for(db, a.blocks):
-        if all(old.get(k) == q[k] for k in same) and (
-            old.get("asked_for", old["answerer"]) == a.answerer
-        ):
-            complete_ask(old, blocked)  # a replay finishes a cut-off ask
-            print(f"Question {old['id']} created. Stop working now.")  # idempotent replay
-            return
-    triage = C.roles.get(role_of(blocked) or "", {}).get("question_triage") or None
-    if triage:
-        earlier = reusable_answer(db, a.blocks, a.question)
-        if earlier:
-            _reuse_answer(q, earlier, blocked)
-            return
-    answerer = "opus" if a.answerer == "system" and db == C.system else a.answerer
-    lbl = {
-        "opus": "role:answer-system" if is_system_level(db) else "role:answer-opus",
-        "human": "answer:human",
-        "system": "answer:system",
-    }[answerer]
-    deferred = answerer == "human" and _defer_notification(db, a.blocks, blocked)
-    if triage and answerer == "human":
-        q["triage_role"] = triage
-        if not deferred:  # triage instead of the human (Decision 3)
-            lbl = f"role:{triage}"
-            q["answerer"] = answerer = "opus"
-    desc = q_format({**q, "id": "new"})
-    canon = json.dumps(
-        {
-            k: (dict(sorted(v.items())) if k == "options" else v)
-            for k, v in {**{k: q[k] for k in same}, "answerer": a.answerer}.items()
-        },
-        sort_keys=True,
-        ensure_ascii=False,
+    request = AskRequest(
+        db=db,
+        blocks=a.blocks,
+        question=a.question,
+        context=a.context,
+        options=dict(o.split("=", 1) for o in a.option),
+        suggest=a.suggest,
+        answerer=a.answerer,
+        questions_at_replan=_questions_at_replan(db, a.blocks, blocked),
     )
-    q["id"] = ensure_ticket(
-        db,
-        f"question:{db}:{a.blocks}:{key_part(canon)}",
-        f"Question: {a.question[:60]}",
-        desc,
-        ["question", lbl],
-        blocked.get("priority", 2),
-        root_of(a.blocks),
-        create=bd_create,
-        closed_ok=False,
-    )
-    if answerer == "human":  # released by the loop if the ask is cut off before the notify
-        set_notify_deferred(q, True)  # saves the question under the state lock
-    else:
-        q_save(q)  # answerable from here on, even if the later steps are cut off
-    complete_ask(q, blocked)
-    if q.get("triage_role") and answerer == "opus":
-        log(f"{q['id']}: question for the human on {a.blocks} triaged to {q['triage_role']}")
-    if answerer == "human" and not deferred:
-        if claim_deferred(q) is not None:  # the loop may have released it already
-            notify_event(
-                "question",
-                q_display(q),
-                db=q["db"],
-                subject=key(q["db"], q["blocks"]),
-            )
-    print(f"Question {q['id']} created. Stop working now.")
+    print(app_questions.router().ask(request, blocked))
 
 
 BACKLOG_AFFECTS = ("adr", "architecture", "setting", "contract")
@@ -693,11 +600,11 @@ def _triaged_text(q: dict) -> str:
 def cmd_questions(a):
     if a.triaged:
         print(
-            "\n\n".join(_triaged_text(q) for q in _triaged_answered(q_all()))
+            "\n\n".join(_triaged_text(q) for q in _triaged_answered(_question_dicts()))
             or "No triaged questions."
         )
         return
-    open_qs = [q for q in q_all() if not q.get("answer")]
+    open_qs = [q for q in _question_dicts() if not q.get("answer")]
     qs = [q for q in open_qs if a.all or q.get("answerer") == "human"]
     text = "\n\n".join(q_display(q) for q in qs)
     agents = 0 if a.all else sum(1 for q in open_qs if q.get("answerer") in AGENT_ANSWERERS)
@@ -708,15 +615,22 @@ def cmd_questions(a):
 
 
 def cmd_answer(a):
-    q = q_by_any_id(a.qid)
-    if not q:
+    from .app import questions as app_questions
+
+    q = question_repo().find(a.qid)
+    if q is None:
         sys.exit(
             f"No question {a.qid}. If it is a question ticket without a question file "
             "(an ask cut off early), answer in the ticket it blocks and close the question ticket."
         )
-    if q.get("answer"):
-        sys.exit(f"{a.qid} is already answered: {q['answer']}")
-    record_answer(q, a.answer, "human", note=a.note, general=a.general)
+    if q.answer:
+        sys.exit(f"{a.qid} is already answered: {q.answer}")
+    try:
+        app_questions.router().answer(
+            q, a.answer, "human", note=a.note, general=a.general, once=True
+        )
+    except AlreadyAnswered as e:  # answered by someone else since the read
+        sys.exit(f"{a.qid} is already answered: {e.answer}")
 
 
 def _approved_text(ap: dict) -> str:
@@ -894,7 +808,7 @@ def cmd_approve(a):
 
 
 def cmd_notify(a):
-    qs = [q for q in q_all() if not q.get("answer") and q.get("answerer") == "human"]
+    qs = [q for q in _question_dicts() if not q.get("answer") and q.get("answerer") == "human"]
     if qs:
         notify_event(
             "question",
@@ -1177,7 +1091,7 @@ def cmd_status(a):
     from .loop import _claimed_in_progress, _orphaned_in_progress
 
     s = load_state()
-    questions = q_all()
+    questions = _question_dicts()
     now = datetime.now(UTC)
     model = _read_model.build(s, Need.CLOSED)
     for repo in model.repos:
@@ -4584,7 +4498,7 @@ def _completer(needs_config: bool = True, with_args: bool = False):
 
 @_completer()
 def _complete_questions() -> dict[str, str]:
-    return {q["id"]: q.get("question") for q in q_all() if not q.get("answer")}
+    return {q.id: q.question for q in question_repo().questions() if not q.answer}
 
 
 @_completer()

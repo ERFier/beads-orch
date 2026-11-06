@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -257,7 +258,9 @@ def _drive(ws, monkeypatch, kind, tid, res):
     monkeypatch.setattr(kinds, "ticket_context_parts", lambda *a, **k: [Part("", "ticket", "")])
     monkeypatch.setattr(kinds, "snapshot_lease", lambda *a, **k: nullcontext(Path("/snap")))
     monkeypatch.setattr(kinds, "ticket_context", lambda *a, **k: "")
-    monkeypatch.setattr(kinds, "q_open_for", lambda *a: False)
+    monkeypatch.setattr(
+        kinds, "_questions", lambda: SimpleNamespace(open_for=lambda *a: [], total=lambda *a: 0)
+    )
     monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
     monkeypatch.setattr(kinds, "save_state", lambda *a: None)
     monkeypatch.setattr(kinds, "remove_worktree", lambda *a, **k: None)

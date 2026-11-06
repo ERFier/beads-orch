@@ -139,7 +139,7 @@ def test_a_raising_create_child_keeps_the_pending_review(monkeypatch):
         "note_run": lambda rec, meta: rec,
         "route_questions": lambda *a, **k: False,
         "handle_unavailable": lambda *a, **k: False,
-        "q_open_for": lambda *a, **k: [],
+        "_questions": lambda: SimpleNamespace(open_for=lambda *a: [], total=lambda *a: 0),
         "commit_all": lambda *a, **k: None,
         "commit_subject": lambda *a, **k: "s",
         "commit_body": lambda *a, **k: "b",
