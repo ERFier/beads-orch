@@ -3702,7 +3702,6 @@ def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> No
     branch is contained in the base was merged (the close can land before `_finish_replan`
     records it): the branch is deleted, as after a merge. Otherwise the epic was closed without
     a merge and the integration branch stays (ADR-0105 Decision 3, REQ-523)."""
-    base = base_of(db)
     for rec in change_repo(s).changes(db):
         epic = rec.epic
         if replan_of(rec.key) is None or not _is_replan(rec) or rec.done:
@@ -3710,6 +3709,7 @@ def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> No
         if not isinstance(epic, str) or not closed(epic):
             continue
         name = rec.integration_branch or integration_branch(rec.key, rec)
+        base = base_of(db)
         ancestor = git(
             "merge-base", "--is-ancestor", f"refs/heads/{name}", f"refs/heads/{base}",
             cwd=ref_dir(db), check=False,
