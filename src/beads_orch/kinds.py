@@ -69,7 +69,13 @@ from .config import (
     root_of,
     tool_tier,
 )
-from .core.units import PendingReview, QuestionRecord, TicketRecord, WorkPackageRecord
+from .core.units import (
+    PendingReview,
+    QuestionRecord,
+    RankOpen,
+    TicketRecord,
+    WorkPackageRecord,
+)
 from .flow import one_line
 from .gitops import (
     KeepError,
@@ -119,6 +125,7 @@ from .state import (
 )
 from .store.changes import changes as change_repo
 from .store.questions import questions as question_repo
+from .store.ranking import ranking as ranking_repo
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
 from .store.work_packages import StateWorkPackages
@@ -1721,15 +1728,10 @@ def _process_rank(db, i, role, rc, s, w):
     if not claimed(db, tid):  # before the candidates record: a held ticket changes nothing
         return
     if other is None:
-        if not isinstance(s.get("candidates"), dict):
-            s["candidates"] = {}
-        s["candidates"]["v"] = 1
-        s["candidates"]["open"] = {
-            "db": db,
-            "id": tid,
-            "since": candidates.iso(now),
-            "trigger": "adopted",
-        }
+        rec = ranking_repo(s).ranking()
+        candidates.put_ranking(
+            s, rec.evolve(open=RankOpen(db, tid, candidates.iso(now), "adopted"))
+        )
     covered = _merged_candidates(s)
     try:
         rows = candidates.gather_rows()
@@ -1853,7 +1855,7 @@ def _process_rank(db, i, role, rc, s, w):
     if C.candidates["autonomy"] >= 2:
         try:
             candidates.apply(
-                s, candidates.auto_keys(candidates.entry(s)), stale=True, path="level 2"
+                s, candidates.auto_keys(ranking_repo(s).ranking()), stale=True, path="level 2"
             )
         except Exception as e:  # noqa: BLE001 - never fails the run
             log(f"candidates: level-2 apply failed: {type(e).__name__}")
@@ -1863,7 +1865,7 @@ def _process_rank(db, i, role, rc, s, w):
         bd_close(db, tid, f"Ranked: {batches} batches, {proposals} housekeeping proposals")
     except (OSError, subprocess.SubprocessError, RuntimeError):
         return needs_human(db, tid, "rank stored, but closing the ranking ticket failed")
-    s["candidates"]["open"] = None
+    candidates.put_ranking(s, ranking_repo(s).ranking().rank_closed())
     save_state(s)
     log(f"{tid}: rank done, {batches} batches, {proposals} proposals")
     first = safe(ranking.batches[0]["name"], 100) if ranking.batches else "none"

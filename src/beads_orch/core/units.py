@@ -9,7 +9,7 @@ repositories that read and write records live in `store` (candidates beads-orch-
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from types import MappingProxyType
@@ -632,3 +632,623 @@ class WorkPackageRecord:
             "db": self.target,
             "epic": self.epic,
         }
+
+
+# ---------------------------------------------------------------- runs, releases and ranking
+
+#: Length caps of the stored lists; they equal the caps of today's readers (pinned by a test).
+PROPOSED_MAX = 20
+PARKED_MAX = 20
+IN_FLIGHT_MAX = 20
+PENDING_MAX = 20
+ASKED_MAX = 200
+
+
+class RunState(StrEnum):
+    """Where a pipeline run stands; the stored `state` of the entry."""
+
+    RUNNING = "running"
+    WAITING = "waiting"
+    HELD = "held"
+    DONE = "done"
+
+
+class ProposalState(StrEnum):
+    """Where a proposal stands: the run's own, parked for an expedited batch, or history."""
+
+    OPEN = "open"
+    PARKED = "parked"
+    PROPOSED = "proposed"
+
+
+class RankingState(StrEnum):
+    """Where the candidate ranking stands."""
+
+    EMPTY = "empty"
+    RANKING = "ranking"
+    RANKED = "ranked"
+
+
+@dataclass(frozen=True)
+class RunHold:
+    """A run held at a step; `ticket` is the hold ticket once it exists."""
+
+    ticket: str | None
+    step: str
+    index: int
+    since: str
+    reason: str
+
+
+@dataclass(frozen=True)
+class CloseCheck:
+    """The check that a hold ticket was closed by a human."""
+
+    ticket: str
+    state: str
+
+
+@dataclass(frozen=True)
+class SlotWait:
+    """A plan waiting for a change slot."""
+
+    priority: int
+    since: str
+
+
+@dataclass(frozen=True)
+class InFlightChange:
+    """A planned change that still occupies a change slot."""
+
+    name: str
+    key: str
+    change_ticket: str | None
+    plan: str
+    run: str
+
+
+@dataclass(frozen=True)
+class RestartMark:
+    """The process that asked for a restart and when."""
+
+    from_pid: int
+    at: str
+
+
+@dataclass(frozen=True)
+class PendingRelease:
+    """Release triggers taken together: the sources and the earliest time."""
+
+    by: tuple[str, ...]
+    at: str
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "by", tuple(self.by))
+
+
+@dataclass(frozen=True)
+class ProposalRecord:
+    """A proposal (kind proposal, key the change name).
+
+    It has no version of its own: it is written with its run. History entries carry `batch` and
+    `at`; their `ticket` and `folder` may be missing.
+    """
+
+    _KIND: ClassVar[UnitKind] = UnitKind.PROPOSAL
+    change: str
+    ticket: str | None = None
+    folder: str | None = None
+    candidates: tuple[str, ...] = ()
+    change_ticket: str | None = None
+    batch: str | None = None
+    at: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "candidates", tuple(self.candidates))
+
+
+@dataclass(frozen=True)
+class ParkedProposal:
+    """A proposal whose plan yielded to an expedited batch, with the run that made it."""
+
+    run: str
+    batch: str
+    proposal: ProposalRecord
+    change_ticket: str | None
+    at: str
+
+
+@dataclass(frozen=True)
+class RunRequest:
+    """A pause, resume, skip, start or batch request of `orch pipeline` or `orch release`."""
+
+    key: str
+    db: str
+    action: str
+    at: str
+    batch: str | None = None
+    step: str | None = None
+
+
+@dataclass(frozen=True)
+class ReleaseTrigger:
+    """A flag that asks for a release, once its `after` record is done."""
+
+    db: str
+    source: str
+    after: str | None
+    at: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class _PipelineRecord:
+    """Every field of the change pipeline entry of one repo, typed.
+
+    The stored `v` is `schema`, the stored `version` is `release_version`, and `run_state` is
+    the stored `state`. A transition returns the next version, sets the fields today's code
+    sets at that point and never checks the state it starts from.
+    """
+
+    _KIND: ClassVar[UnitKind] = UnitKind.PIPELINE_RUN
+    db: str
+    version: int = 1
+    schema: int = RECORD_SCHEMA
+    seen: tuple[str, ...] | None = None
+    queue: tuple[str, ...] = ()
+    run: str | None = None
+    change: str | None = None
+    name: str | None = None
+    commit: str | None = None
+    started: str | None = None
+    steps: tuple[str, ...] = ()
+    index: int = 0
+    run_state: RunState = RunState.DONE
+    since: str | None = None
+    ticked: str | None = None
+    message: str = ""
+    ticket: str | None = None
+    hold: RunHold | None = None
+    close_check: CloseCheck | None = None
+    batch: str | None = None
+    change_ticket: str | None = None
+    proposal: ProposalRecord | None = None
+    plan: str | None = None
+    release_version: str | None = None
+    tag: str | None = None
+    release: Mapping[str, object] | None = None
+    nothing_released: bool = False
+    installed: bool = False
+    restart: RestartMark | None = None
+    is_paused: bool = False
+    history: tuple[ProposalRecord, ...] = ()
+    unreleased: tuple[Mapping[str, object], ...] = ()
+    in_flight: tuple[InFlightChange, ...] = ()
+    parked_proposals: tuple[ParkedProposal, ...] = ()
+    early: bool = False
+    skipped_propose: bool = False
+    slot_wait: SlotWait | None = None
+    data: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
+    extra: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        if self.version < 1:
+            raise ValueError(f"record version must be >= 1: {self.version}")
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if isinstance(value, (Mapping, list, tuple)):
+                object.__setattr__(self, f.name, _freeze(value))
+
+    @property
+    def kind(self) -> UnitKind:
+        return self._KIND
+
+    @property
+    def ref(self) -> UnitRef | None:
+        """`<kind>:<db>:<run>`; None before the first run of the repo."""
+        return None if self.run is None else UnitRef(self._KIND, self.db, self.run)
+
+    @property
+    def state(self) -> RunState:
+        return self.run_state
+
+    def evolve(self, **changes: object) -> Self:
+        """Return the next version; identity and record metadata cannot be replaced."""
+        allowed = {f.name for f in fields(self)} - {"db", "version", "schema"}
+        unknown = changes.keys() - allowed
+        if unknown:
+            raise TypeError(f"fields cannot be evolved: {', '.join(sorted(unknown))}")
+        # Field names are checked above; replace cannot statically type dynamic keyword values.
+        return replace(self, version=self.version + 1, **changes)  # type: ignore[arg-type]
+
+    def to_unit(self) -> UnitRecord | None:
+        """The unit view; None before the first run, which has no reference."""
+        ref = self.ref
+        if ref is None:
+            return None
+        data = dict(self.extra)
+        data.update(
+            (f.name, getattr(self, f.name))
+            for f in fields(self)
+            if f.name not in {"db", "version", "schema", "extra"}
+        )
+        return UnitRecord(
+            ref, self.state.value, version=self.version, schema=self.schema, data=data
+        )
+
+    def proposals(self) -> Iterator[tuple[ProposalRecord, ProposalState]]:
+        """Every proposal of the entry with its state."""
+        if self.proposal is not None:
+            yield self.proposal, ProposalState.OPEN
+        for x in self.parked_proposals:
+            yield x.proposal, ProposalState.PARKED
+        for p in self.history:
+            yield p, ProposalState.PROPOSED
+
+    # -- transitions
+
+    def begun(
+        self,
+        *,
+        run: str,
+        change: str | None,
+        name: str | None,
+        commit: str | None,
+        steps: Sequence[str],
+        index: int,
+        now: str,
+        early: bool = False,
+    ) -> Self:
+        """A run starts (today `_begin`): every field of the current run is reset."""
+        return self.evolve(
+            run=run,
+            change=change,
+            name=name,
+            commit=commit,
+            started=now,
+            steps=tuple(steps),
+            index=index,
+            run_state=RunState.RUNNING,
+            since=now,
+            message="",
+            ticket=None,
+            hold=None,
+            batch=None,
+            change_ticket=None,
+            proposal=None,
+            plan=None,
+            release_version=None,
+            tag=None,
+            release=None,
+            nothing_released=False,
+            installed=False,
+            restart=None,
+            early=early,
+            slot_wait=None,
+            data=MappingProxyType({}),
+        )
+
+    def _advanced(self, now: str) -> dict[str, object]:
+        done = self.index + 1 >= len(self.steps)
+        return {
+            "index": self.index + 1,
+            "ticket": None,
+            "since": now,
+            "run_state": RunState.DONE if done else RunState.RUNNING,
+        }
+
+    def step_done(self, now: str, message: str = "") -> Self:
+        """The step finished: note its message and move to the next step (today `_advance`)."""
+        return self.evolve(message=message, **self._advanced(now))
+
+    def waiting(self, message: str) -> Self:
+        return self.evolve(run_state=RunState.WAITING, message=message)
+
+    def held(self, hold: RunHold) -> Self:
+        """Hold the run (today `_set_hold`)."""
+        return self.evolve(run_state=RunState.HELD, message=hold.reason, hold=hold)
+
+    def hold_cleared(self, now: str) -> Self:
+        """Resume a held run (today's request `resume`)."""
+        return self.evolve(run_state=RunState.RUNNING, hold=None, since=now, close_check=None)
+
+    def finished(self) -> Self:
+        return self.evolve(run_state=RunState.DONE)
+
+    def paused(self) -> Self:
+        return self.evolve(is_paused=True)
+
+    def resumed(self) -> Self:
+        return self.evolve(is_paused=False)
+
+    def skipped(self, now: str) -> Self:
+        """Skip the current step (today's request `skip`)."""
+        return self.evolve(hold=None, close_check=None, **self._advanced(now))
+
+    def proposed(self, proposal: ProposalRecord) -> Self:
+        """The propose step made a proposal ticket (today `_propose`)."""
+        return self.evolve(ticket=proposal.ticket, proposal=proposal)
+
+    def proposal_noted(self, now: str) -> Self:
+        """Append the run's proposal to the history (today `_note_proposed`)."""
+        p = self.proposal
+        if p is None:
+            return self.evolve()
+        note = ProposalRecord(
+            change=p.change,
+            ticket=p.ticket,
+            candidates=p.candidates,
+            change_ticket=p.change_ticket,
+            batch=self.batch or p.change,
+            at=now,
+        )
+        return self.evolve(history=(*self.history, note)[-PROPOSED_MAX:])
+
+    def parked(self, batch: str, now: str) -> Self:
+        """Park the run's proposal for an expedited batch and end the run (today
+        `_park_for_expedited`); the caller begins the next run."""
+        if self.proposal is None or self.run is None:
+            return self.evolve()
+        x = ParkedProposal(self.run, batch, self.proposal, self.change_ticket, now)
+        return self.evolve(
+            parked_proposals=(*self.parked_proposals, x)[-PARKED_MAX:], run_state=RunState.DONE
+        )
+
+    def resumed_parked(self, ticket: str) -> Self:
+        """Take the parked proposal of `ticket` up again as the run's proposal."""
+        x = next((y for y in self.parked_proposals if y.proposal.ticket == ticket), None)
+        if x is None:
+            return self.evolve()
+        return self.evolve(
+            batch=x.batch,
+            proposal=x.proposal,
+            change_ticket=x.change_ticket,
+            parked_proposals=tuple(y for y in self.parked_proposals if y.proposal.ticket != ticket),
+        )
+
+    def in_flight_added(self, item: InFlightChange) -> Self:
+        return self.evolve(in_flight=(*self.in_flight, item)[-IN_FLIGHT_MAX:])
+
+    def in_flight_pruned(self, keep: Iterable[str]) -> Self:
+        """Keep the in-flight changes whose key is in `keep`."""
+        kept = set(keep)
+        return self.evolve(in_flight=tuple(x for x in self.in_flight if x.key in kept))
+
+    def slot_waiting(self, wait: SlotWait) -> Self:
+        return self.evolve(slot_wait=wait)
+
+    def slot_cleared(self) -> Self:
+        return self.evolve(slot_wait=None)
+
+    def restart_requested(self, pid: int, now: str) -> Self:
+        """A restart step asked for a new process (today `_restart`)."""
+        return self.evolve(restart=RestartMark(pid, now), installed=False)
+
+    def restart_cleared(self) -> Self:
+        return self.evolve(restart=None)
+
+
+@dataclass(frozen=True, kw_only=True)
+class PipelineRunRecord(_PipelineRecord):
+    """The change pipeline entry of one repo."""
+
+    _KIND: ClassVar[UnitKind] = UnitKind.PIPELINE_RUN
+
+
+@dataclass(frozen=True, kw_only=True)
+class ReleaseRunRecord(_PipelineRecord):
+    """The release pipeline entry of one repo: it also holds the pending request."""
+
+    _KIND: ClassVar[UnitKind] = UnitKind.RELEASE_RUN
+    pending: PendingRelease | None = None
+    by: tuple[str, ...] = ()
+    last: Mapping[str, object] | None = None
+
+    def begun(
+        self,
+        *,
+        run: str,
+        change: str | None,
+        name: str | None,
+        commit: str | None,
+        steps: Sequence[str],
+        index: int,
+        now: str,
+        early: bool = False,
+    ) -> Self:
+        """A release run takes the sources of the pending request as `by`."""
+        base = super().begun(
+            run=run,
+            change=change,
+            name=name,
+            commit=commit,
+            steps=steps,
+            index=index,
+            now=now,
+            early=early,
+        )
+        by = self.pending.by if self.pending else ()
+        return replace(base, by=by, pending=None)
+
+    def triggers_collected(self, sources: Iterable[str], at: str) -> Self:
+        """Merge ready trigger sources into the pending request (today `_add_pending`)."""
+        pending = self.pending
+        by = sorted(set(sources) | set(pending.by if pending else ()))[:PENDING_MAX]
+        return self.evolve(
+            pending=PendingRelease(tuple(by), min(pending.at, at) if pending else at)
+        )
+
+
+@dataclass(frozen=True)
+class RankOpen:
+    """The open ranking ticket and what asked for it."""
+
+    db: str
+    id: str
+    since: str
+    trigger: str
+
+
+@dataclass(frozen=True)
+class ShownRanking:
+    """The ranking ticket and the row keys a human was shown."""
+
+    ticket: str
+    at: str | None
+    keys: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "keys", tuple(self.keys))
+
+
+@dataclass(frozen=True, kw_only=True)
+class RankingRecord:
+    """The workspace entry of the candidate ranking and its bookkeeping (kind ranking).
+
+    There is one per workspace, so the reference is not needed. Transitions return the next
+    version and never check the state they start from.
+    """
+
+    _KIND: ClassVar[UnitKind] = UnitKind.RANKING
+    version: int = 1
+    schema: int = RECORD_SCHEMA
+    at: str | None = None
+    db: str | None = None
+    ticket: str | None = None
+    requested_at: str | None = None
+    batches: tuple[Mapping[str, object], ...] = ()
+    housekeeping: tuple[Mapping[str, object], ...] = ()
+    bug_batches: tuple[Mapping[str, object], ...] = ()
+    triage: tuple[Mapping[str, object], ...] = ()
+    overlaps: tuple[Mapping[str, object], ...] = ()
+    bug_where: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    bug_origin: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    where: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    previous: Mapping[str, object] | None = None
+    asked: tuple[str, ...] = ()
+    pins: tuple[str, ...] = ()
+    applied: tuple[str, ...] = ()
+    shown: ShownRanking | None = None
+    open: RankOpen | None = None
+    done_seen: tuple[str, ...] | None = None
+    bug_step: Mapping[str, object] | None = None
+    extra: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        if self.version < 1:
+            raise ValueError(f"record version must be >= 1: {self.version}")
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if isinstance(value, (Mapping, list, tuple)):
+                object.__setattr__(self, f.name, _freeze(value))
+
+    @property
+    def state(self) -> RankingState:
+        if self.open is not None:
+            return RankingState.RANKING
+        return RankingState.RANKED if self.at is not None else RankingState.EMPTY
+
+    def evolve(self, **changes: object) -> Self:
+        """Return the next version; record metadata cannot be replaced."""
+        allowed = {f.name for f in fields(self)} - {"version", "schema"}
+        unknown = changes.keys() - allowed
+        if unknown:
+            raise TypeError(f"fields cannot be evolved: {', '.join(sorted(unknown))}")
+        # Field names are checked above; replace cannot statically type dynamic keyword values.
+        return replace(self, version=self.version + 1, **changes)  # type: ignore[arg-type]
+
+    def to_unit(self, db: str) -> UnitRecord:
+        """The unit view of the workspace ranking, named by the system repo `db`."""
+        data = dict(self.extra)
+        data.update(
+            (f.name, getattr(self, f.name))
+            for f in fields(self)
+            if f.name not in {"version", "schema", "extra"}
+        )
+        return UnitRecord(
+            UnitRef(self._KIND, db, "ranking"),
+            self.state.value,
+            version=self.version,
+            schema=self.schema,
+            data=data,
+        )
+
+    def stored(
+        self,
+        *,
+        db: str,
+        ticket: str,
+        now: str,
+        batches: Sequence[Mapping[str, object]],
+        housekeeping: Sequence[Mapping[str, object]],
+        bug_batches: Sequence[Mapping[str, object]],
+        triage: Sequence[Mapping[str, object]],
+        overlaps: Sequence[Mapping[str, object]],
+        bug_where: Mapping[str, str],
+        bug_origin: Mapping[str, str],
+        where: Mapping[str, str],
+        known: Collection[str] | None = None,
+    ) -> Self:
+        """Store a validated ranking (today `candidates.store`); pins stay, applied is cleared."""
+        previous: Mapping[str, object] | None = None
+        if self.at is not None:
+            previous = {
+                "at": self.at,
+                "ticket": self.ticket,
+                "batches": [
+                    {"name": b["name"], "candidates": list(b["candidates"])}  # type: ignore[call-overload]
+                    for b in self.batches
+                ],
+            }
+        kept_where = {k: v for k, v in bug_where.items() if known is None or v in known}
+        return self.evolve(
+            previous=previous,
+            at=now,
+            db=db,
+            ticket=ticket,
+            batches=tuple(batches),
+            housekeeping=tuple(housekeeping),
+            bug_batches=tuple(bug_batches),
+            triage=tuple(triage),
+            overlaps=tuple(overlaps),
+            bug_where=kept_where,
+            bug_origin={k: v for k, v in bug_origin.items() if k in kept_where},
+            where={k: v for k, v in where.items() if known is None or v in known},
+            applied=(),
+        )
+
+    def rank_opened(self, open_: RankOpen, asked: Iterable[str], now: str) -> Self:
+        """A ranking ticket was requested; `asked` ids are noted once (today `request`)."""
+        new = (x for x in dict.fromkeys(asked) if x not in self.asked)
+        return self.evolve(requested_at=now, open=open_, asked=(*self.asked, *new)[-ASKED_MAX:])
+
+    def rank_closed(self) -> Self:
+        return self.evolve(open=None)
+
+    def pins_set(self, pins: Iterable[str]) -> Self:
+        return self.evolve(pins=tuple(pins))
+
+    def pins_dropped(self, spent: Iterable[str]) -> Self:
+        gone = set(spent)
+        return self.evolve(pins=tuple(c for c in self.pins if c not in gone))
+
+    def applied_noted(self, keys: Iterable[str]) -> Self:
+        return self.evolve(applied=tuple(keys))
+
+    def asked_noted(self, ids: Iterable[str]) -> Self:
+        """Note ids a ranking was requested for: new ones only, at most ASKED_MAX kept."""
+        new = (x for x in dict.fromkeys(ids) if x not in self.asked)
+        return self.evolve(asked=(*self.asked, *new)[-ASKED_MAX:])
+
+    def done_seen_noted(self, seen: Iterable[str]) -> Self:
+        return self.evolve(done_seen=tuple(sorted(seen)))
+
+    def shown_set(self, shown: ShownRanking | None) -> Self:
+        return self.evolve(shown=shown)
+
+    def bug_step_kept(
+        self, digest: str, ticket: str, now: str, result: Mapping[str, object]
+    ) -> Self:
+        """Keep a bug step result under the digest of its input (replaces an older one)."""
+        return self.evolve(
+            bug_step={"digest": digest, "at": now, "ticket": ticket, "result": result}
+        )

@@ -16,6 +16,7 @@ from .flow import Candidate, one_line
 from .gitops import _ID_OK
 from .hooks import Feature, register_feature
 from .store.changes import changes as change_repo
+from .store.runs import runs as run_repo
 from .store.tickets import tickets as ticket_repo
 from .store.work_packages import StateWorkPackages
 
@@ -187,15 +188,11 @@ def step_of(
     if kind == "change":
         if status == "closed":
             return "change:done"
-        pipe = state.get("pipeline")
-        entry = pipe.get(db) if isinstance(pipe, dict) else None
-        if isinstance(entry, dict) and entry.get("change_ticket") == tid:
-            steps, index = entry.get("steps"), entry.get("index")
-            if isinstance(steps, list) and type(index) is int and 0 <= index < len(steps):
-                current = steps[index]
-                if isinstance(current, str):
-                    if current in ("propose", "approve-proposal"):
-                        return "change:" + current
+        run = run_repo(state).run("pipeline", db)
+        if run.change_ticket == tid and 0 <= run.index < len(run.steps):
+            current = run.steps[run.index]
+            if current in ("propose", "approve-proposal"):
+                return "change:" + current
         open_kinds = {
             _role_kind(descendant, role_kinds) for descendant in descendants if _is_open(descendant)
         }

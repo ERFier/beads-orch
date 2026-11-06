@@ -93,3 +93,75 @@ def test_req157_f_the_walk_would_catch_a_foreign_label_set():
     call = ast.parse('bd_create(db, t, d, ["role:implementer"], 2, None, "task")').body[0].value
     lbls = _arg(call, 3, "lbls")
     assert not _is_proposal_set(lbls) and [x.value for x in lbls.elts] not in (HOLD, HUMAN)
+
+
+def _builtin_step_kinds() -> set[str]:
+    """The function names registered with `hooks.step_kind(..., builtin=True)(<fn>)`."""
+    names = set()
+    for node in ast.walk(_tree()):
+        if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Call):
+            continue
+        outer = node.func
+        builtin = any(
+            k.arg == "builtin" and isinstance(k.value, ast.Constant) and k.value.value is True
+            for k in outer.keywords
+        )
+        if builtin and isinstance(node.args[0], ast.Name):
+            names.add(node.args[0].id)
+    return names
+
+
+def _writes_entry(node: ast.AST) -> list[str]:
+    """Statements under `node` that assign into, or call a changing method on, `ctx.entry`."""
+
+    def is_entry(x: ast.AST) -> bool:
+        while isinstance(x, (ast.Subscript, ast.Attribute)):
+            if isinstance(x, ast.Attribute) and x.attr == "entry":
+                return True
+            x = x.value
+        return False
+
+    out = []
+    for n in ast.walk(node):
+        targets = []
+        if isinstance(n, ast.Assign):
+            targets = n.targets
+        elif isinstance(n, (ast.AugAssign, ast.AnnAssign)):
+            targets = [n.target]
+        elif isinstance(n, ast.Delete):
+            targets = n.targets
+        if any(is_entry(t) for t in targets):
+            out.append(ast.unparse(n))
+        if (
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr in {"update", "clear", "pop", "setdefault"}
+            and is_entry(n.func.value)
+        ):
+            out.append(ast.unparse(n))
+    return out
+
+
+@pytest.mark.req("REQ-630")
+def test_req630_no_builtin_step_kind_writes_ctx_entry():
+    tree = _tree()
+    kinds = _builtin_step_kinds()
+    assert {"_command", "_release", "_propose", "_plan", "_restart_self"} <= kinds
+    funcs = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    for name in kinds:
+        assert _writes_entry(funcs[name]) == [], name
+    # every helper that takes a step context reads and writes the record only
+    for name, fn in funcs.items():
+        if any(a.arg == "ctx" for a in fn.args.args):
+            assert _writes_entry(fn) == [], name
+
+
+@pytest.mark.req("REQ-630")
+def test_req630_the_walk_would_catch_an_entry_write():
+    bad = ast.parse(
+        "def step(ctx):\n"
+        "    ctx.entry['index'] = 1\n"
+        "    ctx.entry['data'].update(a=1)\n"
+        "    e = ctx.entry\n"
+    )
+    assert _writes_entry(bad) == ["ctx.entry['index'] = 1", "ctx.entry['data'].update(a=1)"]

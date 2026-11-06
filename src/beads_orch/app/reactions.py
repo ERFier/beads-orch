@@ -14,11 +14,12 @@ from .. import journal as journal_log
 from .. import state
 from ..config import C, base_of, key
 from ..core.events import Event
-from ..core.units import UnitKind
+from ..core.units import ReleaseTrigger, UnitKind
 from ..flow import check_change_name
 from ..notify import event as notify_event
 from ..notify import safe, ticket_text
 from ..specs import repo_format
+from ..store.runs import runs
 from ..util import log, parse_time, utc_z
 
 
@@ -26,7 +27,7 @@ def _write(db: str, source: str, after: str | None) -> None:
     """Write the trigger into state.json; the pass's later `save_state` adopts it."""
 
     def apply(doc: dict) -> dict:
-        state.write_release_trigger(doc, db, source, after)
+        runs(doc).add_trigger(ReleaseTrigger(db, source, after, ""), once=True)
         return doc
 
     state._rewrite_state(apply, "release-trigger")
