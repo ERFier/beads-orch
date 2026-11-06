@@ -578,6 +578,9 @@ def _id_set_merges(base, mine, disk, f) -> bool:
 
 _WRITE_ONCE_FIELDS = frozenset({"integration_branch"})
 
+#: Sections whose entries are run records that win whole; only `record_version` is merged.
+_RUN_SECTIONS = ("pipeline", "release_pipeline")
+
 #: Sections whose entries are records merged per field when both sides changed one.
 _FIELD_MERGED_SECTIONS = ("specs", "tickets")
 
@@ -588,6 +591,18 @@ def _merge_version(base, mine, disk):
         v if isinstance(v, int) and not isinstance(v, bool) else 1 for v in (base, mine, disk)
     )
     return d + (m - b)
+
+
+def _merge_record_version(mine, base, disk) -> None:
+    """A whole run entry of the saver wins; its `record_version` is the disk's plus the saver's
+    own advances, so the entry's version never steps back (ADR-0135 Decision 4)."""
+    if not (isinstance(mine, dict) and isinstance(disk, dict)):
+        return
+    base = base if isinstance(base, dict) else {}
+    if any("record_version" in x for x in (base, mine, disk)):
+        mine["record_version"] = _merge_version(
+            base.get("record_version"), mine.get("record_version"), disk.get("record_version")
+        )
 
 
 def _merge_fields(base, mine, disk):
@@ -834,6 +849,12 @@ def save_state(s):
                             else:
                                 s_sec[k] = copy.deepcopy(disk_sec[k])
                             continue
+                    if section == "candidates" and k == "record_version" and in_s and in_disk:
+                        # Both sides advanced the ranking: disk's version plus this copy's own
+                        # advances (ADR-0135 Decision 4).
+                        s_sec[k] = _merge_version(base_sec.get(k), s_sec[k], disk_sec[k])
+                        merged_sec[k] = s_sec[k]
+                        continue
                     if section == "candidates" and k == "pins":
                         base_p, mine_p, disk_p = (
                             base_sec.get(k, []),
@@ -882,6 +903,8 @@ def save_state(s):
                             f"{saver} held an older copy; kept the saver's value, the other "
                             f"change is lost"
                         )
+                        if section in _RUN_SECTIONS and in_s and in_disk:
+                            _merge_record_version(s_sec[k], base_sec.get(k), disk_sec[k])
                 if in_s:
                     merged_sec[k] = s_sec[k]
                 else:
