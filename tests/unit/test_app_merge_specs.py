@@ -1,0 +1,115 @@
+"""Ticket and change merge specs and the checks of GitMergeEffects (REQ-621)."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from beads_orch import gitops
+from beads_orch.app import merge as app_merge
+from beads_orch.core.merge import MergeKind
+from beads_orch.core.units import UnitKind
+
+DB = "repo"
+PATH = Path("/wt/t-2")
+
+
+@pytest.fixture
+def stub(monkeypatch):
+    """gitops lookups for a ticket `t-2`; `found` is the (key, record) of its change."""
+    box = {"found": None, "decision": False}
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
+    monkeypatch.setattr(gitops, "_worktree_of", lambda s, db, i, base: (PATH, "feature/t-2"))
+    monkeypatch.setattr(gitops, "change_of", lambda db, tid, s, held=False: box["found"])
+    monkeypatch.setattr(gitops, "resolution_of", lambda db, tid, s: None)
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "open_descendants", lambda tid, issues: [])
+    monkeypatch.setattr(gitops, "sync_integration", lambda db, k, rec: ("ok", []))
+    monkeypatch.setattr(gitops, "_proposal_outside", lambda *a: None)
+    monkeypatch.setattr(gitops, "_proposal_coverage", lambda *a: None)
+    monkeypatch.setattr(gitops, "_prepare_decision", lambda *a: None)
+    monkeypatch.setattr(gitops, "change_value_ok", lambda name: True)
+
+    class Rec:
+        decision = False
+
+    rec = Rec()
+    box["rec"] = rec
+
+    class Repo:
+        def ticket(self, db, tid):
+            return rec
+
+    monkeypatch.setattr(gitops, "ticket_repo", lambda s: Repo())
+    return box
+
+
+def test_req621_member_of_a_change(stub):
+    stub["found"] = (f"{DB}:openspec/changes/c", {})
+    spec = app_merge.ticket_spec(DB, "t-2", {}, "feature/c", decided=None, approved=False)
+    assert spec.kind is MergeKind.TICKET_INTO_CHANGE_BRANCH
+    assert spec.target == "feature/c"
+    assert spec.gate_scope == "integration"
+    assert spec.after.change_key == f"{DB}:openspec/changes/c"
+    assert spec.after.decision_scope == "change:c"
+    assert (spec.source, spec.checkout, spec.sync) == ("feature/t-2", PATH, "base")
+    assert spec.after.close_reason == "Merged into feature/c"
+
+
+def test_req621_plain_ticket(stub):
+    spec = app_merge.ticket_spec(DB, "t-2", {}, None, decided=None, approved=False)
+    assert spec.kind is MergeKind.TICKET_INTO_BASE
+    assert (spec.target, spec.gate_scope, spec.after.decision_scope) == ("develop", "full", "base")
+    assert spec.after.change_key == ""
+    assert spec.approval.accepted is None
+
+
+@pytest.mark.parametrize("approved", [False, True])
+def test_req621_policy_merge(stub, approved):
+    spec = app_merge.ticket_spec(DB, "t-1", {}, None, decided="a", approved=approved)
+    assert spec.approval.accepted == frozenset({"a"})
+    assert spec.approval.approved is approved
+
+
+def test_req621_check_order(stub, monkeypatch):
+    spec = app_merge.ticket_spec(DB, "t-2", {}, None, decided=None, approved=False)
+    effects = app_merge.GitMergeEffects({}, DB, "t-2", {"id": "t-2"})
+    stub["rec"].decision = True
+    assert effects.check(spec) is None
+    failing = [
+        ("env", "_prepare_decision", lambda *a: "no record"),
+        ("proposal", "_proposal_coverage", lambda *a: "uncovered"),
+        ("proposal", "_proposal_outside", lambda *a: "outside"),
+        ("children", "open_descendants", lambda tid, issues: ["t-3"]),
+    ]
+    for kind, name, fn in failing:  # each stub is added on top: the earlier check must win
+        monkeypatch.setattr(gitops, name, fn)
+        result = effects.check(spec)
+        assert result is not None and not result.ok and result.kind == kind
+
+
+def test_req621_check_change_held_and_moved(stub, monkeypatch):
+    stub["found"] = (f"{DB}:x/c", {"blocked": True})
+    spec = app_merge.ticket_spec(DB, "t-2", {}, "feature/c", decided=None, approved=False)
+    effects = app_merge.GitMergeEffects({}, DB, "t-2", {"id": "t-2"})
+    result = effects.check(spec)
+    assert result is not None and result.kind == "change"
+    stub["found"] = (f"{DB}:x/c", {})
+    monkeypatch.setattr(gitops, "sync_integration", lambda db, k, rec: ("retry", []))
+    result = effects.check(spec)
+    assert result is not None and result.kind == "moved"
+
+
+def test_req621_change_spec():
+    spec = app_merge.change_spec(DB, "e-1", {}, "r:x/c", {}, "feature/c", "develop", what="r: ")
+    assert spec.kind is MergeKind.CHANGE_MERGE
+    assert (spec.source, spec.target) == ("feature/c", "develop")
+    assert spec.after.change_merge is True
+    assert spec.after.close_reason == "Change merged into develop"
+    assert spec.after.what == "r: change feature/c "
+    assert spec.after.decision_scope == "base"
+    assert spec.after.finish_replan is False
+    assert UnitKind.CHANGE.value
