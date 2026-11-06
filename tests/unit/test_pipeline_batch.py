@@ -12,6 +12,8 @@ from beads_orch import candidates, pipeline
 from beads_orch.config import C
 from beads_orch.store.runs import runs, stored
 
+from .entry_ctx import EntryContext
+
 pytestmark = pytest.mark.req("REQ-156")
 
 
@@ -311,7 +313,7 @@ def test_req156_g_live_ignores_display_blockers_and_closed_candidates_dependenci
 @pytest.mark.parametrize("exc", [OSError("x"), subprocess.SubprocessError("x"), ValueError("x")])
 def test_propose_waits_when_next_batch_cannot_check_eligibility(monkeypatch, exc):
     e = {"batch": None, "proposal": None}
-    ctx = pipeline.StepContext(
+    ctx = EntryContext(
         db="sys",
         step="propose",
         arg="",
@@ -404,7 +406,7 @@ def bugs_env(monkeypatch):
             "sys",
         )
         s: dict = {"tickets": getattr(out, "tickets", {})}
-        ctx = pipeline.StepContext(
+        ctx = EntryContext(
             db="sys", step="plan", arg="", index=0, entry=e, data={}, cfg={}, s=s, now=None
         )
         res = pipeline._plan(ctx)

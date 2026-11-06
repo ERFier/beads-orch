@@ -7,6 +7,8 @@ import pytest
 from beads_orch import gitops, pipeline
 from beads_orch.store.runs import runs, stored
 
+from .entry_ctx import EntryContext
+
 
 @pytest.mark.req("REQ-157")
 def test_candidates_line_yields_both_ids():
@@ -71,7 +73,7 @@ def _ctx(key):
     e = stored(runs({}).run("pipeline", "db"))
     e["change"] = key
     e["name"] = key.rsplit("/", 1)[-1]
-    return pipeline.StepContext(
+    return EntryContext(
         db="db",
         step="close-candidates",
         arg="",

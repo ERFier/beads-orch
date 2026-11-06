@@ -48,7 +48,7 @@ def env(monkeypatch):
 
     @hooks.step_kind("inst", builtin=True)
     def inst(ctx):
-        ctx.entry["installed"] = True
+        ctx.record = ctx.record.evolve(installed=True)
         return pipeline.Outcome("done")
 
     @hooks.step_kind("other")
@@ -174,7 +174,7 @@ def test_h_install_in_the_last_step_halts(env):
 def test_h_a_failed_install_step_halts(env):
     @hooks.step_kind("badinst", builtin=True)
     def badinst(ctx):
-        ctx.entry["installed"] = True
+        ctx.record = ctx.record.evolve(installed=True)
         return pipeline.Outcome("fail", "boom")
 
     _, e, r = tick(env, ["badinst", "restart-self"])
@@ -342,7 +342,7 @@ def test_c_a_stop_during_a_command_step_skips_the_same_tick_restart(env):
 
     @hooks.step_kind("slowinst", builtin=True)
     def slowinst(ctx):
-        ctx.entry["installed"] = True
+        ctx.record = ctx.record.evolve(installed=True)
         stop[0] = True
         return pipeline.Outcome("done")
 
