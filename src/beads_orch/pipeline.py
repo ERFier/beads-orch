@@ -939,18 +939,18 @@ def candidate_doc(batch: str, issues: list[dict], bugs: tuple[dict, ...] | list[
     A batch's bug rows (short rows, see `_bug_short`) go in as `bugs`; they are trimmed first."""
     cands = [_candidate(i) for i in issues if isinstance(i, dict)]
     keep = cands[:PROPOSE_MAX]
-    doc: dict = {"v": 1, "batch": batch, "candidates": keep, "omitted": []}
+    rank_doc: dict = {"v": 1, "batch": batch, "candidates": keep, "omitted": []}
     if bugs:
-        doc["bugs"] = [dict(b) for b in bugs if isinstance(b, dict)]
+        rank_doc["bugs"] = [dict(b) for b in bugs if isinstance(b, dict)]
     while True:
-        doc["omitted"] = [c["id"] for c in cands[len(keep) :]]
-        if len(_dumps(doc)) <= PROPOSE_CHARS or (not keep and not doc.get("bugs")):
-            return doc
-        if doc.get("bugs"):
-            doc["bugs"] = doc["bugs"][:-1]
+        rank_doc["omitted"] = [c["id"] for c in cands[len(keep) :]]
+        if len(_dumps(rank_doc)) <= PROPOSE_CHARS or (not keep and not rank_doc.get("bugs")):
+            return rank_doc
+        if rank_doc.get("bugs"):
+            rank_doc["bugs"] = rank_doc["bugs"][:-1]
             continue
         keep = keep[:-1]
-        doc["candidates"] = keep
+        rank_doc["candidates"] = keep
 
 
 def proposal_text(
@@ -2939,8 +2939,8 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
                 bug_rows.append(_bug_short(bdb, row))
         except Exception:  # noqa: BLE001 - a bug that cannot be read is left out
             log(f"pipeline {db}: propose: bug {bid} not read")
-    doc = candidate_doc(batch, issues, bug_rows)
-    kept = [c["id"] for c in doc["candidates"]]
+    rank_doc = candidate_doc(batch, issues, bug_rows)
+    kept = [c["id"] for c in rank_doc["candidates"]]
     in_field = metadata_support(db)
     text = proposal_text(
         db=db,
@@ -2949,7 +2949,7 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
         fmt=fmt,
         folder=folder,
         test_cmd=cmd,
-        doc=doc,
+        doc=rank_doc,
         gate_line=not in_field,
     )
     linkable = [cid for cid in kept if _id_or_none(cid) is not None]
