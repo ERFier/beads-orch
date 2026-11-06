@@ -6,7 +6,6 @@ import json
 
 import pytest
 
-from beads_orch import pipeline
 from beads_orch.config import C
 from beads_orch.core.units import (
     PipelineRunRecord,
@@ -22,6 +21,8 @@ from beads_orch.store import runs as runs_mod
 from beads_orch.store._fields import _LOGGED, thaw
 from beads_orch.store.runs import runs, stored
 
+from . import frozen_pipeline as frozen
+
 DB = "db"
 SHA = "a" * 40
 
@@ -30,7 +31,6 @@ SHA = "a" * 40
 def _fresh_log_sets():
     _LOGGED.clear()
     runs_mod._WARNED_VERSION.clear()
-    pipeline._warned_version.clear()
 
 
 @pytest.fixture
@@ -202,6 +202,25 @@ def test_req627_requests_in_key_order_and_dropped():
 
 
 @pytest.mark.req("REQ-627")
+def test_req627_requests_cover_every_key_as_stored():
+    s = {
+        "pipeline_requests": {
+            f"{DB}:1": "not a dict",
+            f"{DB}:2": {"action": "pause", "at": "t", "batch": 5, "step": ["x"]},
+            f"{DB}:3": {"db": 7, "action": ["pause"], "at": None},
+            "other:1": {"db": DB, "action": "pause", "at": "t"},
+        }
+    }
+    got = list(runs(s).requests("pipeline", DB))
+    assert [x.key for x in got] == [f"{DB}:1", f"{DB}:2", f"{DB}:3"]
+    assert [(x.db, x.action, x.at, x.batch, x.step) for x in got] == [
+        ("", "", "", None, None),  # the repo is not put in place of a missing db
+        ("", "pause", "t", "", ""),  # a wrong type reads as "", which no check accepts
+        ("", "", "", None, None),
+    ]
+
+
+@pytest.mark.req("REQ-627")
 def test_req627_trigger_at_most_once():
     s = {}
     repo = runs(s)
@@ -335,7 +354,7 @@ _ROWS = [
 def test_req629_record_holds_the_values_of_the_entry_today(raw, kind):
     section = "pipeline" if kind == "pipeline" else "release_pipeline"
     s = {section: {DB: {"v": 1, **raw}}}
-    today = pipeline.entry(s, DB, pipeline.CHANGE if kind == "pipeline" else pipeline.RELEASE)
+    today = frozen.entry(s, DB, frozen.CHANGE if kind == "pipeline" else frozen.RELEASE)
     now = stored(runs(s).run(kind, DB))
     if today["state"] == "held" and now["hold"]:  # the time of a malformed hold is "now"
         today["hold"] = {**(today["hold"] or {}), "since": now["hold"]["since"]}

@@ -12,6 +12,7 @@ from beads_orch import gitops, slots
 from beads_orch.config import C
 from beads_orch.core.units import BugBatchRecord, ChangeState, UnitKind, UnitRef
 from beads_orch.store.changes import changes as change_repo
+from beads_orch.store.runs import runs
 
 RUN = "a" * 12
 
@@ -160,6 +161,7 @@ def test_req571_slots_imports():
         "rel:core.units",
         "rel:flow",
         "rel:store.changes",
+        "rel:store.runs",
         "rel:util",
     }
     assert mods - own <= {"__future__", "re", "dataclasses", "datetime", "collections", "typing"}
@@ -175,7 +177,7 @@ def _grant_state(plan_prio, plan_since):
             "app": {
                 "in_flight": [],
                 "batch": "z",
-                "proposal": {"change": "z"},
+                "proposal": {"change": "z", "ticket": "p-1", "folder": "f", "candidates": []},
                 "slot_wait": {"priority": plan_prio, "since": plan_since},
             }
         },
@@ -259,23 +261,26 @@ def test_req572_equal_rank_falls_back_to_key(first_since, second_since):
     assert sorted([second, first], key=slots._rank) == [first, second]
 
 
+PROPOSAL = {"change": "a", "ticket": "p-1", "folder": "f", "candidates": []}
+
+
 def test_req572_plan_unit_named_after_proposed_change():
     entry = {
         "batch": "first",
-        "proposal": {"change": "a"},
+        "proposal": dict(PROPOSAL, change="a"),
         "slot_wait": {"priority": 1, "since": "2026-10-19T11:00:00Z"},
     }
     s = {"pipeline": {"sys": entry}}
     assert [(u.key, u.name) for u in slots.waiting(s, "sys")] == [("sys:a", "a")]
-    assert slots.plan_name(entry) == "a"
+    assert slots.plan_name(runs(s).run("pipeline", "sys")) == "a"
     entry["proposal"]["change"] = "openspec/changes/a"
-    assert slots.plan_name(entry) == "a"
-    for malformed in ({}, {"change": 1}, {"change": "bad name"}):
+    assert slots.plan_name(runs(s).run("pipeline", "sys")) == "a"
+    for malformed in ({}, dict(PROPOSAL, change=1), dict(PROPOSAL, change="bad name")):
         entry["proposal"] = malformed
-        assert slots.plan_name(entry) is None
+        assert slots.plan_name(runs(s).run("pipeline", "sys")) is None
         assert slots.waiting(s, "sys") == []
     entry.pop("proposal")
-    assert slots.plan_name(entry) is None
+    assert slots.plan_name(runs(s).run("pipeline", "sys")) is None
     assert slots.waiting(s, "sys") == []
 
 
@@ -329,7 +334,7 @@ def test_req574_over_the_limit_holds_new_units(pipes):
     s = _waiting_state()
     s["pipeline"]["app"].update(
         {
-            "proposal": {"change": "z"},
+            "proposal": {"change": "z", "ticket": "p-1", "folder": "f", "candidates": []},
             "slot_wait": {"priority": 2, "since": "2026-10-19T13:00:00Z"},
         }
     )

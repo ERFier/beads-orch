@@ -5,6 +5,7 @@ from datetime import UTC
 import pytest
 
 from beads_orch import gitops, pipeline
+from beads_orch.store.runs import runs, stored
 
 
 @pytest.mark.req("REQ-157")
@@ -67,7 +68,7 @@ def test_whitespace_only_value_does_not_capture_prose():
 def _ctx(key):
     from datetime import datetime
 
-    e = pipeline.entry({}, "db")
+    e = stored(runs({}).run("pipeline", "db"))
     e["change"] = key
     e["name"] = key.rsplit("/", 1)[-1]
     return pipeline.StepContext(

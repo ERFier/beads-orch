@@ -766,19 +766,23 @@ def flagged(i: dict) -> bool:
     return v is True or v == "true"
 
 
-def write_release_trigger(s: dict, db: str, source: str, after: str | None) -> bool:
-    """Write the release trigger `<db>:<source>` once per source; True when written.
+def run_dbs(s: dict, kind: str = "pipeline") -> list[str]:
+    """The repos that have a stored run entry of `kind` ("pipeline" or "release"), sorted."""
+    sec = s.get("release_pipeline" if kind == "release" else "pipeline")
+    return sorted(k for k in sec if isinstance(k, str)) if isinstance(sec, dict) else []
 
-    `release_requested` remembers every source that ever wrote a trigger, so a trigger taken
-    into a pending request or a run is not written again (REQ-515 "at most once")."""
-    sec = s.setdefault("release_triggers", {})
-    done = s.setdefault("release_requested", {})
-    k = f"{db}:{source}"
-    if k in sec or k in done:
-        return False
-    done[k] = {"at": util.utc_z()}
-    sec[k] = {"db": db, "source": source, "after": after, "at": util.utc_z()}
-    return True
+
+def flagged_dbs(s: dict) -> set[str]:
+    """The repos named by a key of a release trigger or a release request."""
+    out: set[str] = set()
+    for name in ("release_triggers", "release_requests"):
+        sec = s.get(name)
+        out.update(
+            k.partition(":")[0]
+            for k in (sec if isinstance(sec, dict) else {})
+            if isinstance(k, str)
+        )
+    return out
 
 
 def save_state(s):

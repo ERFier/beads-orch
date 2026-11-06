@@ -282,7 +282,10 @@ def test_req243_rechosen_batch_gets_its_own_change_ticket(propose_env):
     pipeline._propose(env.ctx(env.entry))
     assert env.entry["change_ticket"] == "ct-1"
     env.entry["state"] = "held"
-    assert pipeline._apply_one("sys", {"action": "start", "batch": "b-2"}, env.entry, None) is None
+    rec = pipeline._record_of_entry(pipeline.CHANGE, "sys", env.entry)
+    why, rec = pipeline._apply_one("sys", {"action": "start", "batch": "b-2"}, rec, None)
+    assert why is None
+    pipeline._assign(env.entry, rec)
     assert env.entry["change_ticket"] is None and env.entry["batch"] == "b-2"
 
 

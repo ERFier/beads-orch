@@ -14,6 +14,7 @@ import pytest
 from beads_orch import cli, gitops, kinds, loop, pipeline, schedule
 from beads_orch import notify as notify_module
 from beads_orch.config import C
+from beads_orch.core.units import PipelineRunRecord
 from beads_orch.notify import Notification
 from beads_orch.schedule import Active
 
@@ -93,8 +94,7 @@ def _provider_paused(monkeypatch):
 def _close_check(monkeypatch):
     monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: True)
     monkeypatch.setattr(pipeline, "log", lambda *a: None)
-    e = {"close_check": None}
-    pipeline._close_needs_confirm("app", e, "app-7", datetime.now(UTC))
+    pipeline._close_needs_confirm("app", PipelineRunRecord(db="app"), "app-7", datetime.now(UTC))
 
 
 def _release_started(monkeypatch):
@@ -233,14 +233,16 @@ def _ctx(entry=None):
 @pytest.mark.req("REQ-352")
 def test_req352_batch_chosen(sent, monkeypatch):
     monkeypatch.setattr(pipeline, "log", lambda *a: None)
-    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, live: ("login", []))
+    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, run, live: ("login", []))
     monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"id": tid, "title": "Add login"})
     monkeypatch.setattr(
         pipeline.candidates,
         "entry",
         lambda s: {"batches": [{"name": "login", "candidates": ["app-3"]}]},
     )
-    ctx = SimpleNamespace(s={}, db="app", entry={"batch": None, "change_ticket": None})
+    ctx = SimpleNamespace(
+        s={}, db="app", entry={"batch": None, "change_ticket": None}, kind=pipeline.CHANGE
+    )
     assert pipeline._chosen_batch(ctx) == ("login", None)
     (n,) = sent
     assert (n.event, n.db, n.subject) == ("batch-chosen", "app", "app")

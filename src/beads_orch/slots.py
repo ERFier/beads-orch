@@ -16,9 +16,10 @@ from typing import TypeGuard
 
 from .beads import issue, open_issues
 from .config import C
-from .core.units import BugBatchRecord, MiniChangeRecord
+from .core.units import BugBatchRecord, MiniChangeRecord, PipelineRunRecord, ReleaseRunRecord
 from .flow import check_change_name, one_line, valid_mark
 from .store.changes import changes as change_repo
+from .store.runs import runs as run_repo
 from .util import bug_batch_of, change_name_of, log, parse_time, replan_of
 
 IN_FLIGHT_MAX = 20
@@ -90,6 +91,7 @@ def _closed(db: str, tid: object) -> bool:
 
 
 _Held = BugBatchRecord | MiniChangeRecord
+RunRecord = PipelineRunRecord | ReleaseRunRecord
 
 
 def _records(s: dict, db: str, *, read_tickets: bool) -> list[tuple[str, _Held]]:
@@ -123,18 +125,19 @@ def _merged(s: dict, key: str) -> bool:
     return rec is not None and rec.done
 
 
-def units(s: dict, db: str, *, read_tickets: bool = False) -> list[Unit]:
-    """Planned changes in `in_flight` order, then holding records by key."""
-    pipe = s.get("pipeline") if isinstance(s, dict) else None
-    entry = pipe.get(db) if isinstance(pipe, dict) else None
-    flight = in_flight_of(entry.get("in_flight") if isinstance(entry, dict) else None, db)
+def units(
+    s: dict, db: str, *, read_tickets: bool = False, run: RunRecord | None = None
+) -> list[Unit]:
+    """Planned changes in `in_flight` order, then holding records by key.
+
+    `run` is the repo's change run record when the caller holds one that is not stored yet.
+    """
+    flight = (run if run is not None else _run_of(s, db)).in_flight
     out = [
-        Unit(i["key"], i["name"], "change", i["plan"], False, None)
+        Unit(i.key, i.name, "change", i.plan, False, None)
         for i in flight
-        if not _merged(s, i["key"])
-        and not (
-            read_tickets and i["change_ticket"] is not None and _closed(db, i["change_ticket"])
-        )
+        if not _merged(s, i.key)
+        and not (read_tickets and i.change_ticket is not None and _closed(db, i.change_ticket))
     ]
     for key, rec in _records(s, db, read_tickets=read_tickets):
         if _is_waiting(rec):
@@ -154,32 +157,27 @@ def slot_wait_of(v: object) -> dict | None:
     return {"priority": p, "since": since}
 
 
-def _entry_of(s: dict, db: str) -> dict:
-    pipe = s.get("pipeline") if isinstance(s, dict) else None
-    entry = pipe.get(db) if isinstance(pipe, dict) else None
-    return entry if isinstance(entry, dict) else {}
+def _run_of(s: dict, db: str) -> RunRecord:
+    return run_repo(s if isinstance(s, dict) else {}).run("pipeline", db)
 
 
-def plan_name(entry: dict) -> str | None:
-    """The normalised change name that the entry's `plan` step would plan, if valid."""
-    proposal = entry.get("proposal")
-    raw = proposal.get("change") if isinstance(proposal, dict) else None
-    if not isinstance(raw, str):
-        return None
+def plan_name(run: RunRecord) -> str | None:
+    """The normalised change name that the run's `plan` step would plan, if valid."""
+    raw = run.proposal.change if run.proposal is not None else None
     try:
-        return check_change_name(change_name_of(raw))
+        return check_change_name(change_name_of(raw)) if isinstance(raw, str) else None
     except ValueError:
         return None
 
 
-def _plan_unit(s: dict, db: str) -> Unit | None:
+def _plan_unit(s: dict, db: str, run: RunRecord | None = None) -> Unit | None:
     """The `plan` step of the pipeline entry that waits for a slot."""
-    entry = _entry_of(s, db)
-    sw = slot_wait_of(entry.get("slot_wait"))
-    name = plan_name(entry)
-    if sw is None or name is None:
+    run = run if run is not None else _run_of(s, db)
+    name = plan_name(run)
+    if run.slot_wait is None or name is None:
         return None
-    return Unit(f"{db}:{name}", name, "change", None, True, sw["since"], sw["priority"])
+    sw = run.slot_wait
+    return Unit(f"{db}:{name}", name, "change", None, True, sw.since, sw.priority)
 
 
 def _marked(s: dict, db: str, name: str, epic: str, members: list[str]) -> bool:
@@ -223,7 +221,9 @@ def _bug_priority(s: dict, db: str, key: str, rec: _Held, by_id: dict[str, objec
     return change_merge_priority(by_id.get(epic), prios, _marked(s, db, name, epic, members))
 
 
-def waiting(s: dict, db: str, rows: list[dict] | None = None) -> list[Unit]:
+def waiting(
+    s: dict, db: str, rows: list[dict] | None = None, *, run: RunRecord | None = None
+) -> list[Unit]:
     """The bug batches waiting for a slot, and the `plan` step that waits for one."""
     recs = [(key, rec) for key, rec in _records(s, db, read_tickets=False) if _is_waiting(rec)]
     by_id: dict[str, object] = {}
@@ -246,7 +246,7 @@ def waiting(s: dict, db: str, rows: list[dict] | None = None) -> list[Unit]:
         )
         for key, rec in recs
     ]
-    plan = _plan_unit(s, db)
+    plan = _plan_unit(s, db, run)
     return out + ([plan] if plan else [])
 
 
@@ -261,8 +261,8 @@ def _rank(u: Unit) -> tuple[int, int, datetime, str]:
     return _rank_key(u.priority, u.since, u.key)
 
 
-def count(s: dict, db: str, *, read_tickets: bool = False) -> int:
-    return len(units(s, db, read_tickets=read_tickets))
+def count(s: dict, db: str, *, read_tickets: bool = False, run: RunRecord | None = None) -> int:
+    return len(units(s, db, read_tickets=read_tickets, run=run))
 
 
 def _usable_priority(p: object) -> TypeGuard[int]:
@@ -293,6 +293,7 @@ def may_plan(
     *,
     key: str = "",
     rows: list[dict] | None = None,
+    run: RunRecord | None = None,
 ) -> bool:
     """Whether the waiting `plan` step takes a slot now (REQ-572, REQ-575)."""
     if expedited:
@@ -300,10 +301,10 @@ def may_plan(
     lim = limit(db)
     if lim is None:
         return True
-    if count(s, db) >= lim:
+    if count(s, db, run=run) >= lim:
         return False
     mine = _rank_key(priority, since, key)
-    return not any(_rank(u) < mine for u in waiting(s, db, rows) if u.key != key)
+    return not any(_rank(u) < mine for u in waiting(s, db, rows, run=run) if u.key != key)
 
 
 def grant(s: dict, db: str, now: datetime, rows: list[dict] | None = None) -> None:

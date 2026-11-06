@@ -16,9 +16,9 @@ import sys
 import threading
 import tomllib
 import uuid
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TypeGuard
@@ -56,6 +56,17 @@ from .config import (
     integration_branches,
     repo_path,
 )
+from .core.units import (
+    CloseCheck,
+    PipelineRunRecord,
+    ProposalRecord,
+    ReleaseRunRecord,
+    RunHold,
+    RunRequest,
+    RunState,
+    SlotWait,
+    StaleRecord,
+)
 from .flow import check_change_name, one_line, valid_mark
 from .gitops import (
     _ID_OK,
@@ -83,10 +94,14 @@ from .gitops import (
 from .journal import iso
 from .notify import event as notify_event
 from .notify import safe
-from .slots import IN_FLIGHT_MAX, change_merge_priority, in_flight_of, slot_wait_of
+from .ports.units import RunKind, RunRecord
+from .slots import IN_FLIGHT_MAX, change_merge_priority
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
-from .state import _read_state_doc, _rewrite_state, save_state
+from .state import _read_state_doc, _rewrite_state, flagged_dbs, run_dbs, save_state
 from .store.changes import changes as change_repo
+from .store.runs import migrate_unreleased
+from .store.runs import runs as run_repo
+from .store.runs import stored as run_stored
 from .store.tickets import tickets
 from .util import bug_batch_of, change_name_of, git, log, replan_of, utc_z
 
@@ -108,20 +123,6 @@ VERSION_RE = re.compile(r"\d+\.\d+\.\d+")
 REPO_PATH_RE = re.compile(r"[A-Za-z0-9_./:\\~+-]+")
 _ARCHIVE = "openspec/changes/archive/"
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
-_STR_FIELDS = (
-    "run",
-    "change",
-    "name",
-    "commit",
-    "started",
-    "since",
-    "batch",
-    "plan",
-    "version",
-    "tag",
-    "ticked",
-)
-_warned_version: set[tuple[str, str]] = set()
 _batch_skips: set[tuple[str, str | None, str]] = set()
 
 
@@ -150,8 +151,7 @@ class Kind:
     """One pipeline kind (ADR-0103 Decision 1): the names its state, requests and logs use."""
 
     name: str
-    section: str  # state section of the entries
-    requests: str  # state section of the requests
+    unit: RunKind  # the run records of this kind ("pipeline" or "release")
     prefix: str  # log prefix: "<prefix> <db>"
     hold_title: str  # "{db}" and "{step}" are filled in
     journal_type: str
@@ -166,15 +166,13 @@ class Kind:
 CHANGE = Kind(
     "change",
     "pipeline",
-    "pipeline_requests",
     "pipeline",
     "Pipeline of {db} held at {step}",
     "pipeline",
 )
 RELEASE = Kind(
     "release",
-    "release_pipeline",
-    "release_requests",
+    "release",
     "release",
     "Release pipeline of {db} held at {step}",
     "release-pipeline",
@@ -197,7 +195,7 @@ class StepContext:
     step: str  # the full step name, "command:install"
     arg: str  # "install" for a prefix kind, "" otherwise
     index: int
-    entry: dict  # the live state entry; built-in kinds write their fields
+    entry: dict  # a fresh dict of the stored form of the run record; built-in kinds write it
     data: dict  # entry["data"][step], the only part a plugin may write
     cfg: dict  # the repo's validated pipeline table
     s: dict  # the dispatcher state
@@ -205,6 +203,7 @@ class StepContext:
     started_at: datetime | None = None  # when this orch process started
     stopping: Callable[[], bool] = lambda: False  # a stop was requested (REQ-154 (c))
     kind: Kind = CHANGE
+    record: RunRecord | None = None  # the run record this step starts from (read-only)
 
 
 # ---------------------------------------------------------------- command values
@@ -267,54 +266,6 @@ def render(template: str, vals: dict[str, str | None]) -> str:
 # ---------------------------------------------------------------- the state entry
 
 
-def _defaults(kind: Kind = CHANGE) -> dict:
-    out = _change_defaults()
-    if kind is RELEASE:
-        out.update(pending=None, by=[], last=None)
-    return out
-
-
-def _change_defaults() -> dict:
-    return {
-        "v": 1,
-        "seen": None,
-        "queue": [],
-        "run": None,
-        "change": None,
-        "name": None,
-        "commit": None,
-        "started": None,
-        "steps": [],
-        "index": 0,
-        "state": "done",
-        "since": None,
-        "ticked": None,
-        "message": "",
-        "ticket": None,
-        "hold": None,
-        "close_check": None,
-        "batch": None,
-        "change_ticket": None,
-        "proposal": None,
-        "plan": None,
-        "version": None,
-        "tag": None,
-        "release": None,
-        "nothing_released": False,
-        "installed": False,
-        "restart": None,
-        "paused": False,
-        "proposed": [],
-        "unreleased": [],
-        "in_flight": [],
-        "parked": [],
-        "early": False,
-        "skipped_propose": False,
-        "slot_wait": None,
-        "data": {},
-    }
-
-
 def _is_str_list(v: object) -> TypeGuard[list[str]]:
     return isinstance(v, list) and all(isinstance(x, str) for x in v)
 
@@ -337,238 +288,71 @@ def _json_ok(v: object) -> bool:
     return True
 
 
-def _hold_of(v: object) -> dict | None:
-    if not isinstance(v, dict):
-        return None
-    ticket = v.get("ticket")
-    if ticket is not None and _id_or_none(ticket) is None:
-        ticket = None
-    if not (isinstance(v.get("step"), str) and _is_int(v.get("index"))):
-        return None
-    if not (isinstance(v.get("since"), str) and isinstance(v.get("reason"), str)):
-        return None
-    return {
-        "ticket": ticket,
-        "step": v["step"],
-        "index": v["index"],
-        "since": v["since"],
-        "reason": v["reason"],
-    }
+# ---------------------------------------------------------------- the run record
 
 
-def _close_check_of(v: object) -> dict | None:
-    if not isinstance(v, dict):
-        return None
-    ticket = v.get("ticket")
-    if not isinstance(ticket, str) or _id_or_none(ticket) is None:
-        return None
-    if v.get("state") not in ("unconfirmed", "confirmed"):
-        return None
-    return {"ticket": ticket, "state": v["state"]}
+def _blank(kind: Kind, db: str) -> RunRecord:
+    return ReleaseRunRecord(db=db) if kind is RELEASE else PipelineRunRecord(db=db)
 
 
-def _proposal_of(v: object) -> dict | None:
-    if not isinstance(v, dict):
-        return None
-    ticket = _id_or_none(v.get("ticket"))
-    if ticket is None or not (
-        isinstance(v.get("change"), str) and isinstance(v.get("folder"), str)
-    ):
-        return None
-    if not _is_str_list(v.get("candidates")):
-        return None
-    return {
-        "ticket": ticket,
-        "change": v["change"],
-        "folder": v["folder"],
-        "candidates": list(v["candidates"]),
-        "change_ticket": _id_or_none(v.get("change_ticket")),
-    }
+def _run(s, db: str, kind: Kind = CHANGE) -> RunRecord:
+    """The run record of `db`; never raises (REQ-160 (a), (b))."""
+    return run_repo(s).run(kind.unit, db)
 
 
-def _restart_of(v: object) -> dict | None:
-    if isinstance(v, dict) and _is_int(v.get("from_pid")) and isinstance(v.get("at"), str):
-        return {"from_pid": v["from_pid"], "at": v["at"]}
-    return None
+def _kind_of(rec: RunRecord) -> Kind:
+    return RELEASE if isinstance(rec, ReleaseRunRecord) else CHANGE
 
 
-def _proposed_of(v: object) -> list[dict]:
-    out = []
-    for x in v if isinstance(v, list) else []:
-        if (
-            isinstance(x, dict)
-            and isinstance(x.get("change"), str)
-            and _is_str_list(x.get("candidates"))
-            and _json_ok(x)
-        ):
-            proposed = copy.deepcopy(x)
-            proposed["ticket"] = _id_or_none(x.get("ticket"))
-            proposed["change_ticket"] = _id_or_none(x.get("change_ticket"))
-            proposed["candidates"] = [tid for tid in x["candidates"] if _id_or_none(tid)]
-            out.append(proposed)
-    return out[-PROPOSED_MAX:]
+def _differs(a: RunRecord, b: RunRecord) -> bool:
+    """Whether `b` holds other values than `a`; the record version is not a value."""
+    return replace(a, version=b.version) != b
 
 
-def _parked_of(v: object) -> list[dict]:
-    out = []
-    for x in v if isinstance(v, list) else []:
-        if not isinstance(x, dict) or not isinstance(x.get("run"), str):
-            continue
-        batch, proposal = x.get("batch"), _proposal_of(x.get("proposal"))
-        if not isinstance(batch, str) or not NAME_RE.fullmatch(batch) or proposal is None:
-            continue
-        if not isinstance(x.get("at"), str):
-            continue
-        out.append(
-            {
-                "run": x["run"],
-                "batch": batch,
-                "proposal": proposal,
-                "change_ticket": _id_or_none(x.get("change_ticket")),
-                "at": x["at"],
-            }
-        )
-    return out[-PARKED_MAX:]
+def _save(s, rec: RunRecord) -> RunRecord:
+    """Store `rec` as the repo's next version and return it as stored.
 
-
-def _unreleased_of(v: object, db: str) -> list[dict]:
-    out = []
-    for x in v if isinstance(v, list) else []:
-        if not isinstance(x, dict):
-            continue
-        ticket, name, run = _id_or_none(x.get("ticket")), x.get("name"), x.get("run")
-        if ticket is None or not isinstance(name, str) or not isinstance(run, str):
-            continue
-        if not re.fullmatch(r"[0-9a-f]{12}", run):
-            continue
-        try:
-            check_change_name(name)
-        except ValueError:
-            continue
-        rec = {"ticket": ticket, "name": name, "run": run}
-        commit = x.get("commit")
-        if isinstance(commit, str) and _COMMIT_RE.fullmatch(commit):
-            rec["commit"] = commit
-        out.append(rec)
-    for gone in out[:-UNRELEASED_MAX]:
-        log(f"pipeline {db}: follow-up: {gone['ticket']} no longer tracked")
-    return out[-UNRELEASED_MAX:]
-
-
-def _pending_of(v: object) -> dict | None:
-    if not isinstance(v, dict) or not _is_str_list(v.get("by")) or not isinstance(v.get("at"), str):
-        return None
-    return {"by": sorted(set(v["by"]))[:PENDING_MAX], "at": v["at"]}
-
-
-def _last_of(v: object) -> dict | None:
-    if not isinstance(v, dict) or not _json_ok(v):
-        return None
-    return copy.deepcopy(v)
-
-
-def entry(s, db: str, kind: Kind = CHANGE) -> dict:
-    """A normalised copy of `s[kind.section][db]`; never raises (REQ-160 (a), (b))."""
+    A record evolved from the default of an absent entry is the first version, not the second.
+    """
+    repo = run_repo(s)
+    held = repo.run(_kind_of(rec).unit, rec.db).version
     try:
-        return _entry(s, db, kind)
-    except Exception as ex:  # noqa: BLE001 - reading must never raise
-        log(f"{kind.prefix} {db}: entry unreadable: {type(ex).__name__}")
-        return _defaults(kind)
+        return repo.put(replace(rec, version=held + 1))
+    except StaleRecord:
+        return repo.put(replace(rec, version=1))
 
 
-def _entry(s, db: str, kind: Kind = CHANGE) -> dict:
-    out = _defaults(kind)
-    sec = s.get(kind.section) if isinstance(s, dict) else None
-    raw = sec.get(db) if isinstance(sec, dict) else None
-    if not isinstance(raw, dict):
-        return out
-    if "v" in raw and raw["v"] != 1:
-        tag = (db, repr(raw["v"]))
-        if tag not in _warned_version:
-            _warned_version.add(tag)
-            shown = one_line(clean(repr(raw["v"])), 40)
-            log(f"{kind.prefix}: entry of {db} of version {shown} ignored")
-        return out
-    if _is_str_list(raw.get("seen")):
-        out["seen"] = sorted(set(raw["seen"]))
-    if _is_str_list(raw.get("queue")):
-        out["queue"] = list(raw["queue"])
-    for k in _STR_FIELDS:
-        if isinstance(raw.get(k), str):
-            out[k] = raw[k]
-    if isinstance(raw.get("message"), str):
-        out["message"] = one_line(clean(raw["message"]), MESSAGE_MAX)
-    out["ticket"] = _id_or_none(raw.get("ticket"))
-    out["hold"] = _hold_of(raw.get("hold"))
-    out["close_check"] = _close_check_of(raw.get("close_check"))
-    out["change_ticket"] = _id_or_none(raw.get("change_ticket"))
-    out["proposal"] = _proposal_of(raw.get("proposal"))
-    if isinstance(raw.get("release"), dict) and _json_ok(raw["release"]):
-        out["release"] = copy.deepcopy(raw["release"])
-    out["nothing_released"] = raw.get("nothing_released") is True
-    out["restart"] = _restart_of(raw.get("restart"))
-    out["installed"] = raw.get("installed") is True
-    out["paused"] = raw.get("paused") is True
-    out["proposed"] = _proposed_of(raw.get("proposed"))
-    out["unreleased"] = _unreleased_of(raw.get("unreleased"), db)
-    out["in_flight"] = in_flight_of(raw.get("in_flight"), db)
-    out["parked"] = _parked_of(raw.get("parked"))
-    out["early"] = raw.get("early") is True
-    out["skipped_propose"] = raw.get("skipped_propose") is True
-    out["slot_wait"] = slot_wait_of(raw.get("slot_wait"))
-    if kind is RELEASE:
-        out["pending"] = _pending_of(raw.get("pending"))
-        if _is_str_list(raw.get("by")):
-            out["by"] = list(raw["by"])[:PENDING_MAX]
-        out["last"] = _last_of(raw.get("last"))
-    data = raw.get("data")
-    if isinstance(data, dict) and all(isinstance(v, dict) for v in data.values()):
-        if _json_ok(data):
-            out["data"] = copy.deepcopy(data)
-    malformed = None
-    state = raw.get("state", "done")
-    if state not in STATES:
-        malformed = "state"
-    else:
-        out["state"] = state
-        if state != "done":
-            steps = raw.get("steps")
-            if not _is_str_list(steps):
-                malformed = "steps"
-            elif not (_is_int(index := raw.get("index")) and 0 <= index <= len(steps)):
-                malformed = "index"
-            else:
-                out["steps"], out["index"] = list(steps), index
-        else:
-            if _is_str_list(raw.get("steps")):
-                out["steps"] = list(raw["steps"])
-            if _is_int(raw.get("index")) and 0 <= raw["index"] <= len(out["steps"]):
-                out["index"] = raw["index"]
-    if malformed:
-        out["state"] = "held"
-        if out["hold"] is None or not out["hold"]["reason"].startswith("state entry malformed"):
-            out["hold"] = {
-                "ticket": out["hold"]["ticket"] if out["hold"] else None,
-                "step": "",
-                "index": 0,
-                "since": out["since"] or iso(datetime.now(UTC)),
-                "reason": f"state entry malformed: {malformed}",
-            }
-    return out
+def _record_of_entry(kind: Kind, db: str, entry: dict) -> RunRecord:
+    """The record of a stored-form `entry` (the bridge of design Decision 6, until 3.2)."""
+    scratch: dict = {}
+    repo = run_repo(scratch)
+    repo.put(_blank(kind, db))  # makes the section of the scratch document
+    (section,) = scratch.values()
+    section[db] = dict(entry)
+    return repo.run(kind.unit, db)
 
 
-def next_batch(s: dict, db: str, *, live: bool) -> tuple[str | None, list[str]]:
+def _assign(entry: dict, rec: RunRecord, *fields: str) -> None:
+    """Copy the stored form of `rec` into a step's `entry`: the named fields, else all of it."""
+    stored = run_stored(rec)
+    if not fields:
+        entry.clear()
+        entry.update(stored)
+    for name in fields:
+        entry[name] = stored[name]
+
+
+def next_batch(s: dict, db: str, run: RunRecord, *, live: bool) -> tuple[str | None, list[str]]:
     """Choose from the shown ranking without writing state (ADR-0026 Decision 11)."""
-    e = entry(s, db)
-    if e["batch"]:
-        return e["batch"], []
+    if run.batch:
+        return run.batch, []
     if C.candidates["autonomy"] != 3:
         return None, []
-    return _ranking_choice(s, db, e, live=live)[:2]
+    return _ranking_choice(s, db, run, live=live)[:2]
 
 
 def _ranking_choice(
-    s: dict, db: str, e: dict, *, live: bool
+    s: dict, db: str, run: RunRecord, *, live: bool
 ) -> tuple[str | None, list[str], int | None]:
     """The first eligible ranking batch, its mark rank (None when not expedited), skip lines."""
     # open_ticket clears a stale reference; selection itself must not change state.
@@ -584,32 +368,33 @@ def _ranking_choice(
         if not row.key.startswith("batch:"):
             continue
         batch = row.item
-        why = _batch_skip(db, batch, ranking["where"], e["proposed"], live=live)
+        why = _batch_skip(db, batch, ranking["where"], run.history, live=live)
         if why is None:
             rank = _mark_rank(s, db, batch["candidates"]) if row.expedited else None
             return batch["name"], lines, rank
         line = f"pipeline {db}: batch {batch['name']} skipped: {why}"
         lines.append(line)
-        key = (db, e["run"], batch["name"])
+        key = (db, run.run, batch["name"])
         if key not in _batch_skips:
             _batch_skips.add(key)
             log(line)
     return None, [*lines, "no batch left in the ranking"], None
 
 
-def next_choice(s: dict, db: str, *, live: bool) -> tuple[str | None, dict | None, list[str]]:
+def next_choice(
+    s: dict, db: str, run: RunRecord, *, live: bool
+) -> tuple[str | None, dict | None, list[str]]:
     """The next batch name, or the parked entry to resume, without writing state.
 
     Order (REQ-555): an expedited batch or parked proposal in mark order, the oldest parked
     proposal, the rest of the ranking.
     """
-    e = entry(s, db)
-    if e["batch"]:
-        return e["batch"], None, []
+    if run.batch:
+        return run.batch, None, []
     if C.candidates["autonomy"] != 3:
         return None, None, []
-    parked = e["parked"]
-    name, lines, rank = _ranking_choice(s, db, e, live=live)
+    parked = run_stored(run)["parked"]
+    name, lines, rank = _ranking_choice(s, db, run, live=live)
     best: tuple[int, dict] | None = None
     for x in parked:
         r = _mark_rank(s, db, x["proposal"]["candidates"])
@@ -635,14 +420,16 @@ def parked_drop_reason(db: str, x: dict) -> str | None:
     return None
 
 
-def _batch_skip(db: str, batch: dict, where: dict, proposed: list, *, live: bool) -> str | None:
+def _batch_skip(
+    db: str, batch: dict, where: dict, proposed: Iterable[ProposalRecord], *, live: bool
+) -> str | None:
     if any(where.get(tid) != db for tid in batch["candidates"]):
         return "candidates in other repos"
     for p in proposed:
-        if p.get("batch") == batch["name"] and any(
-            (i := issue(db, tid)) and i.get("status") != "closed" for tid in p["candidates"]
+        if p.batch == batch["name"] and any(
+            (i := issue(db, tid)) and i.get("status") != "closed" for tid in p.candidates
         ):
-            return f"already proposed in {p.get('ticket') or '?'}"
+            return f"already proposed in {p.ticket or '?'}"
     if not live:
         return None
     opened = []
@@ -687,9 +474,9 @@ def is_cheap(s, db: str) -> bool:
         table = kind.tables()
         if db not in table:
             continue
-        e = entry(s, db, kind)
-        if e["state"] != "done" and e["index"] < len(e["steps"]):
-            step = e["steps"][e["index"]]
+        run = _run(s, db, kind)
+        if run.run_state is not RunState.DONE and run.index < len(run.steps):
+            step = run.steps[run.index]
         else:
             configured = table.get(db, {}).get("steps")
             if not _is_str_list(configured) or not configured:
@@ -702,43 +489,27 @@ def is_cheap(s, db: str) -> bool:
 
 def note_tick(s, db: str, at: datetime) -> None:
     """Record when the loop last ran a tick for db (shown by `orch pipeline`)."""
-    e = entry(s, db)
-    e["ticked"] = iso(at)
-    _put(s, db, e)
-
-
-def _put(s, db: str, e: dict, kind: Kind = CHANGE) -> None:
-    if not isinstance(s.get(kind.section), dict):
-        s[kind.section] = {}
-    s[kind.section][db] = e
+    _save(s, _run(s, db).evolve(ticked=iso(at)))
 
 
 def _msg(text: object) -> str:
     return clean(str(text)).replace("\n", " ")[:MESSAGE_MAX]
 
 
-def _set_hold(e: dict, step: str, reason: str, now: datetime) -> None:
-    """Hold the run at `step` in the state entry; the ticket is made by `_hold_ticket`."""
-    e["state"] = "held"
-    e["message"] = _msg(reason)
-    e["hold"] = {
-        "ticket": None,
-        "step": step,
-        "index": e["index"],
-        "since": iso(now),
-        "reason": _msg(reason),
-    }
+def _hold_run(rec: RunRecord, step: str, reason: str, now: datetime) -> RunRecord:
+    """Hold the run at `step`; the ticket is made by `_hold_ticket`."""
+    return rec.held(RunHold(None, step, rec.index, iso(now), _msg(reason)))
 
 
 def _hold_ticket(
-    db: str, e: dict, step: str, message: str, output: str, kind: Kind = CHANGE
+    db: str, rec: RunRecord, step: str, message: str, output: str, kind: Kind = CHANGE
 ) -> str | None:
     """Create the hold ticket (once per hold); None, logged, when `bd` fails."""
-    text = hold_text(db, step, e["run"], e["name"], message, output)
+    text = hold_text(db, step, rec.run, rec.name, message, output)
     try:
         tid = ensure_ticket(
             db,
-            f"hold:{e['run']}:{step}:{e['index']}",
+            f"hold:{rec.run}:{step}:{rec.index}",
             kind.hold_title.format(db=db, step=step),
             text,
             ["needs-human", "human-task"],
@@ -758,13 +529,11 @@ def _hold_ticket(
     return tid
 
 
-def _hold(ctx: StepContext, outcome: Outcome) -> None:
+def _hold(ctx: StepContext, rec: RunRecord, outcome: Outcome) -> RunRecord:
     """Hold the run at the failed step and open its hold ticket; counts no attempt."""
-    e = ctx.entry
-    _set_hold(e, ctx.step, outcome.message, ctx.now)
-    e["hold"]["ticket"] = _hold_ticket(
-        ctx.db, e, ctx.step, outcome.message, outcome.output, ctx.kind
-    )
+    rec = _hold_run(rec, ctx.step, outcome.message, ctx.now)
+    ticket = _hold_ticket(ctx.db, rec, ctx.step, outcome.message, outcome.output, ctx.kind)
+    return rec if rec.hold is None else rec.evolve(hold=replace(rec.hold, ticket=ticket))
 
 
 def _close_quietly(db: str, tid: str | None, reason: str, *, only_open: bool = False) -> None:
@@ -792,22 +561,22 @@ def _closed_at(row: object) -> datetime | None:
         return None
 
 
-def _close_needs_confirm(db: str, e: dict, tid: str, closed_at: datetime | None) -> bool:
+def _close_needs_confirm(
+    db: str, rec: RunRecord, tid: str, closed_at: datetime | None
+) -> tuple[bool, RunRecord]:
     """Whether a close of `tid` must wait for `orch pipeline resume` (REQ-277, REQ-278)."""
-    cc = e["close_check"]
-    named = cc is not None and cc["ticket"] == tid
-    if named and cc["state"] == "confirmed":
-        e["close_check"] = None
-        return False
+    cc = rec.close_check
+    named = cc is not None and cc.ticket == tid
+    if cc is not None and named and cc.state == "confirmed":
+        return False, rec.evolve(close_check=None)
     if not agents.ran_during(closed_at):
-        return False
+        return False, rec
     text = (
         f"{tid} was closed while an agent run was running; "
         f"run orch pipeline resume {db} to accept it"
     )
-    first = not (named and cc["state"] == "unconfirmed")
-    e["close_check"] = {"ticket": tid, "state": "unconfirmed"}
-    e["message"] = _msg(text)
+    first = not (cc is not None and named and cc.state == "unconfirmed")
+    rec = rec.evolve(close_check=CloseCheck(tid, "unconfirmed"), message=_msg(text))
     if first:
         log(f"pipeline {db}: {text}")
         try:
@@ -819,33 +588,31 @@ def _close_needs_confirm(db: str, e: dict, tid: str, closed_at: datetime | None)
             )
         except Exception as ex:  # noqa: BLE001 - a failed notification never stops the pipeline
             log(f"pipeline {db}: notification failed: {type(ex).__name__}")
-    return True
+    return True, rec
 
 
-def _check_hold(db: str, e: dict, now: datetime, kind: Kind = CHANGE) -> None:
+def _check_hold(db: str, rec: RunRecord, now: datetime, kind: Kind = CHANGE) -> RunRecord:
     """A held repo: make a missing hold ticket, or resume when the ticket is closed or gone."""
-    h = e["hold"]
-    if e["state"] != "held" or h is None:
-        return
-    if h["ticket"] is None:
-        h["ticket"] = _hold_ticket(db, e, h["step"], h["reason"], "", kind)
-        return
+    h = rec.hold
+    if rec.run_state is not RunState.HELD or h is None:
+        return rec
+    if h.ticket is None:
+        ticket = _hold_ticket(db, rec, h.step, h.reason, "", kind)
+        return rec.evolve(hold=replace(h, ticket=ticket))
     try:
-        i = issue(db, h["ticket"])
+        i = issue(db, h.ticket)
     except Exception:  # noqa: BLE001 - a bd failure keeps the hold
-        return
+        return rec
     if not isinstance(i, dict):
-        return
+        return rec
     if i and i.get("status") != "closed":
-        e["close_check"] = None
-        return
-    if _close_needs_confirm(db, e, h["ticket"], _closed_at(i)):
-        return
-    e["close_check"] = None
-    log(f"{kind.prefix} {db}: hold ticket {h['ticket']} closed; resuming at {h['step']}")
-    _step_event_now(db, e, h["step"], "resume", now, kind)
-    e["state"], e["hold"] = "running", None
-    e["since"] = iso(now)
+        return rec.evolve(close_check=None)
+    waiting, rec = _close_needs_confirm(db, rec, h.ticket, _closed_at(i))
+    if waiting:
+        return rec
+    log(f"{kind.prefix} {db}: hold ticket {h.ticket} closed; resuming at {h.step}")
+    _step_event_now(db, rec, h.step, "resume", now, kind)
+    return rec.hold_cleared(iso(now))
 
 
 # ---------------------------------------------------------------- starting a run
@@ -857,10 +624,10 @@ def _stamp(t: datetime) -> str:
 
 
 def _run_event(
-    db: str, e: dict, kind: Kind, before: str, after: str, **data: str | int | None
+    db: str, rec: RunRecord, kind: Kind, before: str, after: str, **data: str | int | None
 ) -> None:
     """Publish a `UnitTransitioned` of the run unit (REQ-600); a failure never changes a run."""
-    if not e["run"]:
+    if not rec.run:
         return
     try:
         from .app import events
@@ -870,21 +637,21 @@ def _run_event(
         unit = UnitKind.RELEASE_RUN if kind is RELEASE else UnitKind.PIPELINE_RUN
         events.publish(
             UnitTransitioned(
-                UnitRef(unit, db, e["run"]),
+                UnitRef(unit, db, rec.run),
                 0,
                 utc_z(),
                 before=before,
                 after=after,
-                data={"change": e["change"], "name": e.get("name") or e.get("change"), **data},
+                data={"change": rec.change, "name": rec.name or rec.change, **data},
             )
         )
     except Exception as ex:  # noqa: BLE001 - a failed publish never stops the pipeline
         log(f"{kind.prefix} {db}: run event not published: {type(ex).__name__}")
 
 
-def _run_closed(db: str, e: dict, kind: Kind) -> None:
+def _run_closed(db: str, rec: RunRecord, kind: Kind) -> None:
     """Publish the `UnitClosed` (outcome `finished`) at the end of a run (REQ-600)."""
-    if not e["run"]:
+    if not rec.run:
         return
     try:
         from .app import events
@@ -894,11 +661,11 @@ def _run_closed(db: str, e: dict, kind: Kind) -> None:
         unit = UnitKind.RELEASE_RUN if kind is RELEASE else UnitKind.PIPELINE_RUN
         events.publish(
             UnitClosed(
-                UnitRef(unit, db, e["run"]),
+                UnitRef(unit, db, rec.run),
                 0,
                 utc_z(),
                 outcome="finished",
-                data={"change": e["change"], "name": e.get("name") or e.get("change")},
+                data={"change": rec.change, "name": rec.name or rec.change},
             )
         )
     except Exception as ex:  # noqa: BLE001 - a failed publish never stops the pipeline
@@ -907,7 +674,7 @@ def _run_closed(db: str, e: dict, kind: Kind) -> None:
 
 def _step_event(
     db: str,
-    e: dict,
+    rec: RunRecord,
     step: str,
     outcome: str,
     start: datetime,
@@ -924,7 +691,7 @@ def _step_event(
     extra: dict[str, str | int | None] = {} if label is None else {"label": label}
     _run_event(
         db,
-        e,
+        rec,
         kind,
         step,
         outcome,
@@ -938,16 +705,16 @@ def _step_event(
 
 
 def _step_event_now(
-    db: str, e: dict, step: str, outcome: str, now: datetime, kind: Kind = CHANGE
+    db: str, rec: RunRecord, step: str, outcome: str, now: datetime, kind: Kind = CHANGE
 ) -> None:
-    _step_event(db, e, step, outcome, now, now, None, kind)
+    _step_event(db, rec, step, outcome, now, now, None, kind)
 
 
 def _command_event(ctx: StepContext, label: str, cmd: str, rc: int | None, start: datetime) -> None:
     """One event for a sub-command of a step; the journal writes its own line for it."""
     _step_event(
         ctx.db,
-        ctx.entry,
+        _record_of_entry(ctx.kind, ctx.db, ctx.entry),
         ctx.step,
         "done" if rc == 0 else "fail",
         start,
@@ -996,7 +763,7 @@ def _released_changes(s, db: str, e: dict) -> str:
 
 
 def _begin(
-    e: dict,
+    rec: RunRecord,
     db: str,
     change: str | None,
     at_index: int,
@@ -1004,7 +771,7 @@ def _begin(
     *,
     early: bool = False,
     kind: Kind = CHANGE,
-) -> None:
+) -> RunRecord:
     steps = list(kind.tables()[db]["steps"])
     name = None
     if change:
@@ -1021,83 +788,71 @@ def _begin(
             commit = out
     except OSError:
         pass
-    e.update(
+    rec = rec.begun(
         run=uuid.uuid4().hex[:12],
         change=change,
         name=name,
         commit=commit,
-        started=iso(now),
         steps=steps,
         index=at_index,
-        state="running",
-        since=iso(now),
-        message="",
-        ticket=None,
-        hold=None,
-        batch=None,
-        change_ticket=None,
-        proposal=None,
-        plan=None,
-        version=None,
-        tag=None,
-        release=None,
-        nothing_released=False,
-        installed=False,
-        restart=None,
+        now=iso(now),
         early=early,
-        slot_wait=None,
-        data={},
     )
-    if kind is RELEASE:
-        _release_begun(e, db, steps, at_index, commit, base, now)
-        return
+    if isinstance(rec, ReleaseRunRecord):
+        return _release_begun(rec, db, steps, at_index, commit, base, now)
     if early:
         text = (
-            f"run {e['run']} started for a free change slot: {len(e['in_flight'])} of "
+            f"run {rec.run} started for a free change slot: {len(rec.in_flight)} of "
             f"{C.pipelines[db].get('max_changes', 1)} changes in flight"
         )
         log(f"pipeline {db}: {text}")
-        _run_event(db, e, kind, "", "started", message=text)
+        _run_event(db, rec, kind, "", "started", message=text)
     elif change:
-        log(f"pipeline {db}: run {e['run']} started for change {name or '?'}")
-        text = f"run {e['run']} started for change {safe(name or '?', 100)}"
-        _run_event(db, e, kind, "", "started", message=text)
+        log(f"pipeline {db}: run {rec.run} started for change {name or '?'}")
+        text = f"run {rec.run} started for change {safe(name or '?', 100)}"
+        _run_event(db, rec, kind, "", "started", message=text)
     else:
         step = steps[at_index] if at_index < len(steps) else "the end"
-        log(f"pipeline {db}: run {e['run']} started at {step} by orch pipeline start")
-        text = f"run {e['run']} started by orch pipeline start"
-        _run_event(db, e, kind, "", "started", message=text)
+        log(f"pipeline {db}: run {rec.run} started at {step} by orch pipeline start")
+        text = f"run {rec.run} started by orch pipeline start"
+        _run_event(db, rec, kind, "", "started", message=text)
     if commit is None:
-        _set_hold(
-            e,
+        rec = _hold_run(
+            rec,
             steps[at_index] if at_index < len(steps) else "",
             f"base branch {base} not found",
             now,
         )
-        log(f"pipeline {db}: held at {e['hold']['step']}: {e['hold']['reason']}")
+        if rec.hold is not None:
+            log(f"pipeline {db}: held at {rec.hold.step}: {rec.hold.reason}")
+    return rec
 
 
 def _release_begun(
-    e: dict, db: str, steps: list[str], at_index: int, commit: str | None, base: str, now: datetime
-) -> None:
-    pending = e.get("pending")
-    e["by"] = list(pending["by"]) if pending else []
-    e["pending"] = None
-    shown = ", ".join(safe(x, 100) for x in e["by"]) or RELEASE_START_SOURCE
-    log(f"release {db}: run {e['run']} started by {shown}")
-    text = f"run {e['run']} started by {shown}"
-    _run_event(db, e, RELEASE, "", "started", message=text)
+    rec: ReleaseRunRecord,
+    db: str,
+    steps: list[str],
+    at_index: int,
+    commit: str | None,
+    base: str,
+    now: datetime,
+) -> RunRecord:
+    shown = ", ".join(safe(x, 100) for x in rec.by) or RELEASE_START_SOURCE
+    log(f"release {db}: run {rec.run} started by {shown}")
+    text = f"run {rec.run} started by {shown}"
+    _run_event(db, rec, RELEASE, "", "started", message=text)
     if commit is None:
         step = steps[at_index] if at_index < len(steps) else ""
-        _set_hold(e, step, f"base branch {base} not found", now)
-        log(f"release {db}: held at {e['hold']['step']}: {e['hold']['reason']}")
+        held = _hold_run(rec, step, f"base branch {base} not found", now)
+        if held.hold is not None:
+            log(f"release {db}: held at {held.hold.step}: {held.hold.reason}")
+        return held
+    return rec
 
 
 def start(s, db: str, change: str | None, at_index: int = 0) -> None:
     """Start a run for `change` (None: by `orch pipeline start`) at step `at_index`."""
-    e = entry(s, db)
-    _begin(e, db, change, at_index, datetime.now(UTC))
-    _put(s, db, e)
+    _save(s, _begin(_run(s, db), db, change, at_index, datetime.now(UTC)))
 
 
 # ---------------------------------------------------------------- the proposal ticket
@@ -1249,234 +1004,250 @@ def run_step(ctx: StepContext) -> Outcome:
     return res
 
 
+def _advance_run(rec: RunRecord, db: str, now: datetime, kind: Kind = CHANGE) -> RunRecord:
+    rec = rec.step_done(iso(now), rec.message)
+    if rec.run_state is RunState.DONE:
+        log(f"{kind.prefix} {db}: run {rec.run} finished")
+        _run_closed(db, rec, kind)
+    return rec
+
+
 def _advance(e: dict, db: str, now: datetime, kind: Kind = CHANGE) -> None:
-    e["index"] += 1
-    e["ticket"] = None
-    e["since"] = iso(now)
-    e["state"] = "done" if e["index"] >= len(e["steps"]) else "running"
-    if e["state"] == "done":
-        log(f"{kind.prefix} {db}: run {e['run']} finished")
-        _run_closed(db, e, kind)
+    """Move a step's `entry` to the next step (bridge until 3.2; the core uses `_advance_run`)."""
+    rec = _advance_run(_record_of_entry(kind, db, e), db, now, kind)
+    _assign(e, rec, "index", "ticket", "since", "state", "message")
 
 
 def _step_once(
     s,
     db: str,
-    e: dict,
+    rec: RunRecord,
     now: datetime,
     started_at: datetime | None = None,
     stopping: Callable[[], bool] = lambda: False,
     kind: Kind = CHANGE,
-) -> Outcome:
-    step = e["steps"][e["index"]]
+) -> tuple[Outcome, RunRecord]:
+    step = rec.steps[rec.index]
     key = _kind_key(step)
     arg = step[len(key) :] if key and key.endswith(":") else ""
-    data = e["data"].setdefault(step, {})
+    entry = run_stored(rec)  # a fresh dict: a plugin's write to it is not stored (Decision 6)
+    before = copy.deepcopy(entry)
+    data = entry["data"].setdefault(step, {})
     ctx = StepContext(
-        db, step, arg, e["index"], e, data, kind.tables()[db], s, now, started_at, stopping, kind
+        db,
+        step,
+        arg,
+        rec.index,
+        entry,
+        data,
+        kind.tables()[db],
+        s,
+        now,
+        started_at,
+        stopping,
+        kind,
+        rec,
     )
     with progress.phase(
         f"{kind.prefix} {db}",
         step,
         expect=progress.estimate("pipeline", db, {"step": step, "outcome": "done"}),
-        announce=e["state"] == "running",
+        announce=rec.run_state is RunState.RUNNING,
     ):
         out = run_step(ctx)
-    if not data and e["data"].get(step) is data:
-        del e["data"][step]
+    if not data and entry["data"].get(step) is data:
+        del entry["data"][step]
+    if key in hooks.BUILTIN_STEP_KINDS:
+        # Bridge until 3.2: a built-in step's changed `entry` becomes the next record.
+        if entry != before:
+            rec = _record_of_entry(kind, db, entry)
+    elif entry["data"] != before["data"]:
+        rec = rec.evolve(data=entry["data"])  # the plugin's data is stored, nothing else
     if isinstance(out, (_Restart, _Parked)):
-        return out
+        return out, rec
     end = datetime.now(UTC)
     msg = _msg(out.message)
     if out.state == "done":
-        e["message"] = msg
+        rec = rec.evolve(message=msg)
         log(f"{kind.prefix} {db}: {step} done" + (f": {msg}" if msg else ""))
-        _step_event(db, e, step, "done", now, end, out, kind)
-        _advance(e, db, now, kind)
+        _step_event(db, rec, step, "done", now, end, out, kind)
+        rec = _advance_run(rec, db, now, kind)
     elif out.state == "wait":
-        if msg != e["message"]:
+        if msg != rec.message:
             log(f"{kind.prefix} {db}: {step} waiting: {msg}")
-        e["state"] = "waiting"
-        e["message"] = msg
+        rec = rec.waiting(msg)
     else:
-        _hold(ctx, out)
+        rec = _hold(ctx, rec, out)
         log(f"{kind.prefix} {db}: held at {step}: {msg}")
-        _step_event(db, e, step, "fail", now, end, out, kind)
-    return out
+        _step_event(db, rec, step, "fail", now, end, out, kind)
+    return out, rec
 
 
 # ---------------------------------------------------------------- requests (Decision 9)
 
 
-def _request_ok(db: str, key: str, r: object, e: dict) -> str | None:
+def _request_ok(db: str, r: RunRequest, rec: RunRecord) -> str | None:
     """None when the request is acceptable, else the reason it is refused."""
-    if not re.fullmatch(rf"{re.escape(db)}:\d{{8}}T\d{{12}}Z:[0-9a-f]{{8}}", key):
+    if not re.fullmatch(rf"{re.escape(db)}:\d{{8}}T\d{{12}}Z:[0-9a-f]{{8}}", r.key):
         return "malformed key"
-    if not isinstance(r, dict) or r.get("db") != db:
+    if r.db != db:
         return "not a request of this repo"
-    if r.get("action") not in ACTIONS:
+    if r.action not in ACTIONS:
         return "unknown action"
-    batch = r.get("batch")
-    if batch is not None and not (isinstance(batch, str) and NAME_RE.fullmatch(batch)):
+    if r.batch is not None and not NAME_RE.fullmatch(r.batch):
         return "bad batch name"
-    step = r.get("step")
-    if step is not None and step not in e["steps"]:
+    if r.step is not None and r.step not in rec.steps:
         return "step not in the run"
     return None
 
 
-def _add_pending(e: dict, sources: list[str], at: str) -> None:
+def _add_pending(rec: ReleaseRunRecord, sources: list[str], at: str) -> ReleaseRunRecord:
     """Merge `sources` into the pending release request: sorted, unique, at most 20."""
-    pending = e["pending"]
-    by = sorted(set(sources) | set(pending["by"] if pending else []))[:PENDING_MAX]
-    e["pending"] = {"by": by, "at": min(pending["at"], at) if pending else at}
+    return rec.triggers_collected(sources, at)
 
 
-def _apply_one(db: str, r: dict, e: dict, now: datetime, kind: Kind = CHANGE) -> str | None:
-    """Apply one valid request to `e`; the reason it is refused, else None."""
+def _via_entry(rec: RunRecord, fn: Callable[[dict], object]) -> RunRecord:
+    """Run a helper that still writes a stored-form entry on `rec` (bridge until 3.2)."""
+    entry = run_stored(rec)
+    fn(entry)
+    return _record_of_entry(_kind_of(rec), rec.db, entry)
+
+
+def _apply_one(
+    db: str, r: Mapping[str, object], rec: RunRecord, now: datetime, kind: Kind = CHANGE
+) -> tuple[str | None, RunRecord]:
+    """Apply one valid request to `rec`; the reason it is refused, else None, and the record."""
     action = r["action"]
-    steps = e["steps"]
-    active = e["state"] != "done"
-    if kind is RELEASE and action == "start":
-        _add_pending(e, [RELEASE_START_SOURCE], iso(now))
+    steps = rec.steps
+    active = rec.run_state is not RunState.DONE
+    if isinstance(rec, ReleaseRunRecord) and action == "start":
+        rec = _add_pending(rec, [RELEASE_START_SOURCE], iso(now))
     elif action == "pause":
-        e["paused"] = True
+        rec = rec.paused()
     elif action == "resume":
-        e["paused"] = False
-        step = e["hold"]["step"] if e["hold"] else ""
-        if e["state"] == "held":
-            if e["hold"]:
-                _close_quietly(db, e["hold"]["ticket"], "Resumed with orch pipeline resume")
-            e["state"], e["hold"] = "running", None
-            e["since"] = iso(now)
-            e["close_check"] = None
-        elif e["close_check"] and e["close_check"]["state"] == "unconfirmed":
-            e["close_check"]["state"] = "confirmed"
-        _step_event_now(db, e, step, "resume", now, kind)
+        rec = rec.resumed()
+        step = rec.hold.step if rec.hold else ""
+        if rec.run_state is RunState.HELD:
+            if rec.hold:
+                _close_quietly(db, rec.hold.ticket, "Resumed with orch pipeline resume")
+            rec = rec.hold_cleared(iso(now))
+        elif rec.close_check and rec.close_check.state == "unconfirmed":
+            rec = rec.evolve(close_check=replace(rec.close_check, state="confirmed"))
+        _step_event_now(db, rec, step, "resume", now, kind)
     elif action == "skip":
-        step = r.get("step")
-        cur = steps[e["index"]] if active and e["index"] < len(steps) else None
-        if step is None or step != cur:
-            return f"the pipeline is at {cur or 'no step'}, not {step}"
-        if step in ("propose", "approve-proposal") and e["proposal"]:
+        step = str(r.get("step"))
+        cur = steps[rec.index] if active and rec.index < len(steps) else None
+        if r.get("step") is None or step != cur:
+            return f"the pipeline is at {cur or 'no step'}, not {r.get('step')}", rec
+        if step in ("propose", "approve-proposal") and rec.proposal:
             # A closed, unmerged proposal of `propose` may be skipped (beads-orch-bi35j).
-            if step == "approve-proposal" or not proposal_closed(db, e["proposal"]):
-                return f"close proposal {e['proposal']['ticket']} first"
+            if step == "approve-proposal" or not proposal_closed(db, run_stored(rec)["proposal"]):
+                return f"close proposal {rec.proposal.ticket} first", rec
         reason = "Skipped with orch pipeline skip"
-        if e["hold"]:
-            _close_quietly(db, e["hold"]["ticket"], reason)
+        if rec.hold:
+            _close_quietly(db, rec.hold.ticket, reason)
         if step.startswith("human:"):
-            _close_quietly(db, e["ticket"], reason, only_open=True)
-        e["hold"] = None
-        e["close_check"] = None
-        if step == "propose" and e["proposal"]:
-            _drop_proposal(db, e)
+            _close_quietly(db, rec.ticket, reason, only_open=True)
+        rec = rec.evolve(hold=None, close_check=None)
+        if step == "propose" and rec.proposal:
+            rec = _via_entry(rec, lambda e: _drop_proposal(db, e))
         if step == "release":
-            _kept_release_values(db, e)
-        _advance(e, db, now, kind)
-        _step_event_now(db, e, step, "skip", now, kind)
+            rec = _via_entry(rec, lambda e: _kept_release_values(db, e))
+        rec = _advance_run(rec, db, now, kind)
+        _step_event_now(db, rec, step, "skip", now, kind)
     else:
         ref = steps if active else kind.tables()[db]["steps"]
         if "propose" not in ref:
-            return "the pipeline has no propose step"
-        if active and e["proposal"]:
-            return f"already proposed {e['batch']} in {e['proposal']['ticket']}"
+            return "the pipeline has no propose step", rec
+        if active and rec.proposal:
+            return f"already proposed {rec.batch} in {rec.proposal.ticket}", rec
         pidx = ref.index("propose")
-        if active and e["index"] > pidx:
-            return "the run is past propose"
+        if active and rec.index > pidx:
+            return "the run is past propose", rec
         if not active:
-            _begin(e, db, None, pidx, now, kind=kind)
-        if e["batch"] != r.get("batch"):
-            e["change_ticket"] = None  # the change ticket belongs to its batch
-        e["batch"] = r.get("batch")
-        if e["batch"]:
-            log(f"{kind.prefix} {db}: batch {e['batch']} chosen")
-    return None
+            rec = _begin(rec, db, None, pidx, now, kind=kind)
+        batch = r.get("batch")
+        if rec.batch != batch:
+            rec = rec.evolve(change_ticket=None)  # the change ticket belongs to its batch
+        rec = rec.evolve(batch=batch)
+        if rec.batch:
+            log(f"{kind.prefix} {db}: batch {rec.batch} chosen")
+    return None, rec
 
 
-def _apply_requests(s, db: str, e: dict, now: datetime, kind: Kind = CHANGE) -> bool:
+def _apply_requests(
+    s, db: str, rec: RunRecord, now: datetime, kind: Kind = CHANGE
+) -> tuple[bool, RunRecord]:
     """Apply and remove the repo's requests in key order; True when any key was handled."""
-    sec = s.get(kind.requests)
-    if not isinstance(sec, dict):
-        return False
+    repo = run_repo(s)
     handled = False
-    for k in sorted(k for k in sec if isinstance(k, str) and k.startswith(f"{db}:")):
-        r = sec[k]
-        why = _request_ok(db, k, r, e)
-        shown = r if isinstance(r, dict) else {}
-        action = one_line(clean(str(shown.get("action"))), 20)
-        at = one_line(clean(str(shown.get("at"))), 40)
+    for r in list(repo.requests(kind.unit, db)):
+        why = _request_ok(db, r, rec)
+        action = one_line(clean(r.action or "None"), 20)
+        at = one_line(clean(r.at or "None"), 40)
         if why is None:
-            why = _apply_one(db, r, e, now, kind)
+            fields = {"action": r.action, "batch": r.batch, "step": r.step}
+            why, rec = _apply_one(db, fields, rec, now, kind)
         if why is None:
             log(f"{kind.prefix} {db}: request {action} applied (at {at})")
         else:
             log(f"{kind.prefix} {db}: request {action} refused: {why} (at {at})")
-        del sec[k]
+        repo.drop_request(kind.unit, r.key)
         handled = True
-    return handled
+    return handled, rec
 
 
 # ---------------------------------------------------------------- the loop step
 
 
-def _collect_triggers(s, db: str, e: dict, now: datetime) -> bool:
-    """Move the ready release triggers of db into `e["pending"]` (ADR-0103 Decision 3).
+def _collect_triggers(
+    s, db: str, rec: ReleaseRunRecord, now: datetime
+) -> tuple[bool, ReleaseRunRecord]:
+    """Move the ready release triggers of db into the pending request (ADR-0103 Decision 3).
 
     A trigger is ready when it has no `after` record or that record is done; one whose record
-    no longer exists is dropped. True when `release_triggers` changed.
+    no longer exists is dropped. True when the triggers changed.
     """
-    sec = s.get("release_triggers")
-    if not isinstance(sec, dict):
-        return False
+    repo = run_repo(s)
     ready: list[tuple[str, str]] = []
     changed = False
-    for k in sorted(k for k in sec if isinstance(k, str) and k.startswith(f"{db}:")):
-        r = sec[k]
-        r = r if isinstance(r, dict) else {}
-        source = r.get("source")
-        if not isinstance(source, str) or not source:
-            source = k[len(db) + 1 :]
-        shown = one_line(clean(source), 100)
-        after = r.get("after")
-        if after is not None:
-            rec = _record(s, after) if isinstance(after, str) else None
-            if rec is None:
-                log(f"release {db}: trigger of {shown} dropped: record {safe(after, 100)} is gone")
-                del sec[k]
+    for trigger in list(repo.triggers(db)):
+        key = f"{db}:{trigger.source}"
+        shown = one_line(clean(trigger.source), 100)
+        if trigger.after is not None:
+            found = _record(s, trigger.after)
+            if found is None:
+                log(
+                    f"release {db}: trigger of {shown} dropped: "
+                    f"record {safe(trigger.after, 100)} is gone"
+                )
+                repo.drop_trigger(key)
                 changed = True
                 continue
-            if not rec.done:
+            if not found.done:
                 continue
-        at = r.get("at")
-        ready.append((shown, at if isinstance(at, str) else iso(now)))
-        del sec[k]
+        ready.append((shown, trigger.at or iso(now)))
+        repo.drop_trigger(key)
         changed = True
     if ready:
-        _add_pending(e, [x for x, _ in ready], min(a for _, a in ready))
-    return changed
+        rec = _add_pending(rec, [x for x, _ in ready], min(a for _, a in ready))
+    return changed, rec
 
 
 def _drop_triggers(s, db: str) -> bool:
     """Drop triggers and requests of a repo without a release table, one log line each."""
+    repo = run_repo(s)
     changed = False
-    sec = s.get("release_triggers")
-    if isinstance(sec, dict):
-        for k in sorted(k for k in sec if isinstance(k, str) and k.startswith(f"{db}:")):
-            r = sec[k]
-            source = r.get("source") if isinstance(r, dict) else None
-            shown = one_line(clean(source if isinstance(source, str) else k[len(db) + 1 :]), 100)
-            log(f"release {db}: flag of {shown} ignored: no release pipeline")
-            del sec[k]
-            changed = True
-    reqs = s.get(RELEASE.requests)
-    if isinstance(reqs, dict):
-        for k in sorted(k for k in reqs if isinstance(k, str) and k.startswith(f"{db}:")):
-            r = reqs[k]
-            action = one_line(clean(str(r.get("action") if isinstance(r, dict) else None)), 20)
-            log(f"release {db}: request {action} refused: no release pipeline")
-            del reqs[k]
-            changed = True
+    for trigger in list(repo.triggers(db)):
+        shown = one_line(clean(trigger.source), 100)
+        log(f"release {db}: flag of {shown} ignored: no release pipeline")
+        repo.drop_trigger(f"{db}:{trigger.source}")
+        changed = True
+    for r in list(repo.requests(RELEASE.unit, db)):
+        action = one_line(clean(r.action or "None"), 20)
+        log(f"release {db}: request {action} refused: no release pipeline")
+        repo.drop_request(RELEASE.unit, r.key)
+        changed = True
     return changed
 
 
@@ -1486,14 +1257,8 @@ def drop_orphans(s) -> None:
     Covers repos that have no pipeline table at all, which no tick visits. Never raises.
     """
     try:
-        dbs = {
-            k.partition(":")[0]
-            for name in ("release_triggers", RELEASE.requests)
-            for k in (s.get(name) if isinstance(s.get(name), dict) else {})
-            if isinstance(k, str)
-        }
         changed = False
-        for db in sorted(dbs):
+        for db in sorted(flagged_dbs(s)):
             if db not in RELEASE.tables():
                 changed = _drop_triggers(s, db) or changed
         if changed:
@@ -1508,77 +1273,80 @@ def _record(s, key: str):
     return change_repo(s).get(db, path)
 
 
-def _start_condition(s, db: str, e: dict, now: datetime) -> None:
+def _start_condition(s, db: str, rec: RunRecord, now: datetime) -> RunRecord:
     done_keys = sorted(
         r.key for r in change_repo(s).changes(db) if r.done and replan_of(r.key) is None
     )
-    if e["seen"] is None:
-        e["seen"] = done_keys
-        return
-    new = [k for k in done_keys if k not in e["seen"]]
-    e["queue"] += new
-    e["seen"] = sorted(set(e["seen"]) | set(new))
-    if e["early"] and e["proposal"] is None and e["state"] in ("running", "waiting") and e["queue"]:
+    if rec.seen is None:
+        return rec.evolve(seen=tuple(done_keys))
+    new = [k for k in done_keys if k not in rec.seen]
+    rec = rec.evolve(queue=(*rec.queue, *new), seen=tuple(sorted(set(rec.seen) | set(new))))
+    if (
+        rec.early
+        and rec.proposal is None
+        and rec.run_state in (RunState.RUNNING, RunState.WAITING)
+        and rec.queue
+    ):
         try:
-            name = check_change_name(change_name_of(e["queue"][0]))
+            name = check_change_name(change_name_of(rec.queue[0]))
         except ValueError:
             name = "?"
-        log(f"pipeline {db}: run {e['run']} for a free slot ended: change {name} finished first")
-        e["state"] = "done"
-        _run_closed(db, e, CHANGE)
-    if e["state"] == "done" and e["queue"]:
-        _begin(e, db, e["queue"].pop(0), 0, now)
+        log(f"pipeline {db}: run {rec.run} for a free slot ended: change {name} finished first")
+        rec = rec.finished()
+        _run_closed(db, rec, CHANGE)
+    if rec.run_state is RunState.DONE and rec.queue:
+        first, rest = rec.queue[0], rec.queue[1:]
+        rec = _begin(rec.evolve(queue=rest), db, first, 0, now)
+    return rec
 
 
-def _prune_in_flight(s, db: str, e: dict, *, read_tickets: bool) -> None:
+def _prune_in_flight(s, db: str, rec: RunRecord, *, read_tickets: bool) -> RunRecord:
     kept = []
-    for item in e["in_flight"]:
-        record = _record(s, item["key"])
+    for item in rec.in_flight:
+        record = _record(s, item.key)
         drop = record is None or record.done
-        if not drop and read_tickets and item["change_ticket"] is not None:
+        if not drop and read_tickets and item.change_ticket is not None:
             try:
-                drop = (issue(db, item["change_ticket"]) or {}).get("status") == "closed"
+                drop = (issue(db, item.change_ticket) or {}).get("status") == "closed"
             except Exception:  # noqa: BLE001 - a bd failure keeps the entry
                 drop = False
         if drop:
-            log(f"pipeline {db}: change {item['name']} no longer in flight")
+            log(f"pipeline {db}: change {item.name} no longer in flight")
         else:
             kept.append(item)
-    e["in_flight"] = kept
+    return rec.evolve(in_flight=tuple(kept))
 
 
-def _early_start(s, db: str, e: dict, now: datetime) -> None:
+def _early_start(s, db: str, rec: RunRecord, now: datetime) -> RunRecord:
     """Start a run at propose for a free change slot (ADR-0118 Decision 3)."""
     cfg = C.pipelines[db]
     steps = cfg["steps"]
     if (
-        e["state"] != "done"
-        or e["queue"]
-        or e["paused"]
+        rec.run_state is not RunState.DONE
+        or rec.queue
+        or rec.is_paused
         or "propose" not in steps
         or "plan" not in steps
         or C.candidates["autonomy"] != 3
     ):
-        return
+        return rec
 
-    def slot() -> bool:
-        n, limit = slots.count(_view(s, db, e), db), cfg.get("max_changes", 1)
-        return n < limit and (n >= 1 or e["skipped_propose"])
+    def slot(run: RunRecord) -> bool:
+        n, limit = slots.count(s, db, run=run), cfg.get("max_changes", 1)
+        return n < limit and (n >= 1 or run.skipped_propose)
 
-    if not slot():
-        return
-    _prune_in_flight(s, db, e, read_tickets=True)
-    if not slot():
-        return
+    if not slot(rec):
+        return rec
+    rec = _prune_in_flight(s, db, rec, read_tickets=True)
+    if not slot(rec):
+        return rec
     # The finished run's batch stays on the done entry; only a fresh ranking counts.
-    fresh = copy.deepcopy(s)
-    fresh["pipeline"] = {**(fresh.get("pipeline") or {}), db: {**entry(s, db), "batch": None}}
-    if next_batch(fresh, db, live=False)[0] is None and not any(
-        parked_drop_reason(db, x) is None for x in e["parked"]
+    if next_batch(s, db, rec.evolve(batch=None), live=False)[0] is None and not any(
+        parked_drop_reason(db, x) is None for x in run_stored(rec)["parked"]
     ):
-        return
-    _begin(e, db, None, steps.index("propose"), now, early=True)
-    _put(s, db, e)  # the first step of this tick must not see the finished run's batch
+        return rec
+    rec = _begin(rec, db, None, steps.index("propose"), now, early=True)
+    return _save(s, rec)  # the first step of this tick must not see the finished run's batch
 
 
 def _restart_argv() -> list[str]:
@@ -1588,27 +1356,30 @@ def _restart_argv() -> list[str]:
 
 def _after_install(
     db: str,
-    e: dict,
+    rec: RunRecord,
     out: Outcome,
     now: datetime,
     halt: Callable[[], None],
     kind: Kind = CHANGE,
-) -> bool:
+) -> tuple[bool, RunRecord]:
     """A step changed orch's installation: True when `restart-self` is next and runs at once."""
-    if out.state != "done" or e["state"] != "running":
+    if out.state != "done" or rec.run_state is not RunState.RUNNING:
         log(f"{kind.prefix} {db}: installation changed; stopping the loop")
         halt()
-        return False
-    nxt = e["steps"][e["index"]]
+        return False, rec
+    nxt = rec.steps[rec.index]
     if nxt == "restart-self":
-        return True
+        return True, rec
     reason = f"{nxt} changed orch's installation; the next step must be restart-self"
-    _set_hold(e, nxt, reason, now)
-    e["hold"]["ticket"] = _hold_ticket(db, e, nxt, reason, "", kind)
+    rec = _hold_run(rec, nxt, reason, now)
+    if rec.hold is not None:
+        rec = rec.evolve(
+            hold=replace(rec.hold, ticket=_hold_ticket(db, rec, nxt, reason, "", kind))
+        )
     log(f"{kind.prefix} {db}: held at {nxt}: {_msg(reason)}")
-    _step_event_now(db, e, nxt, "fail", now, kind)
+    _step_event_now(db, rec, nxt, "fail", now, kind)
     halt()
-    return False
+    return False, rec
 
 
 # REQ-154 (i): no agent run overlaps a `command:` step (in-process state only).
@@ -1650,9 +1421,13 @@ def sweep_agent_holds(s, owned: set[str]) -> list[str]:
     with _agent_lock:
         for key in sorted(_agent_hold, key=lambda x: (x[0], x[1].prefix)):
             db, kind = key
-            e = entry(s, db, kind)
-            at = e["steps"][e["index"]] if e["index"] < len(e["steps"]) else ""
-            if _kind_key(at) != "command:" or e["paused"] or e["state"] in ("done", "held"):
+            run = _run(s, db, kind)
+            at = run.steps[run.index] if run.index < len(run.steps) else ""
+            if (
+                _kind_key(at) != "command:"
+                or run.is_paused
+                or run.run_state in (RunState.DONE, RunState.HELD)
+            ):
                 _agent_hold.discard(key)
                 dropped.append(f"hold of {db} {kind.prefix}")
         for key in sorted(_agent_step, key=lambda x: (x[0], x[1].prefix)):
@@ -1699,10 +1474,10 @@ def _agent_hold_wait(db: str, e: dict, stopping: Callable[[], bool], kind: Kind 
     return True
 
 
-def _after_command_hold(db: str, e: dict, kind: Kind = CHANGE) -> None:
+def _after_command_hold(db: str, installed: bool, kind: Kind = CHANGE) -> None:
     global _install_changed
     with _agent_lock:
-        if e["installed"]:
+        if installed:
             _install_changed = True
         _agent_hold.discard((db, kind))
         _agent_step.discard((db, kind))
@@ -1722,61 +1497,61 @@ def _tick_repo(
         if kind is RELEASE and _drop_triggers(s, db):
             save_state(s)
         return None
-    before = entry(s, db) if kind is CHANGE else entry(s, db, kind)
-    e = copy.deepcopy(before)
+    before = _run(s, db, kind)
+    rec = before
     handled = False
     try:
-        handled = _apply_requests(s, db, e, now, kind)
-        if kind is RELEASE:
-            handled = _collect_triggers(s, db, e, now) or handled
+        handled, rec = _apply_requests(s, db, rec, now, kind)
+        if isinstance(rec, ReleaseRunRecord):
+            collected, rec = _collect_triggers(s, db, rec, now)
+            handled = collected or handled
         else:
-            _start_condition(s, db, e, now)
-            _prune_in_flight(s, db, e, read_tickets=False)
-        _check_hold(db, e, now, kind)
-        if kind is RELEASE:
-            if e["state"] == "done" and e["pending"] and not e["paused"]:
-                _begin(e, db, None, 0, now, kind=kind)
+            rec = _start_condition(s, db, rec, now)
+            rec = _prune_in_flight(s, db, rec, read_tickets=False)
+        rec = _check_hold(db, rec, now, kind)
+        if isinstance(rec, ReleaseRunRecord):
+            if rec.run_state is RunState.DONE and rec.pending and not rec.is_paused:
+                rec = _begin(rec, db, None, 0, now, kind=kind)
         else:
-            _early_start(s, db, e, now)
-        if e["paused"] or e["state"] in ("done", "held"):
-            e["slot_wait"] = None
+            rec = _early_start(s, db, rec, now)
+        if rec.is_paused or rec.run_state in (RunState.DONE, RunState.HELD):
+            rec = rec.slot_cleared()
             release_agent_hold(db, kind)
             return None
-        if e["index"] >= len(e["steps"]):
-            e["state"] = "done"
-            e["slot_wait"] = None
+        if rec.index >= len(rec.steps):
+            rec = rec.finished().slot_cleared()
             release_agent_hold(db, kind)
             return None
-        if cheap_only and _kind_key(e["steps"][e["index"]]) not in CHEAP_STEPS:
+        if cheap_only and _kind_key(rec.steps[rec.index]) not in CHEAP_STEPS:
             return None
-        is_command = _kind_key(e["steps"][e["index"]]) == "command:"
+        is_command = _kind_key(rec.steps[rec.index]) == "command:"
         if is_command:
             # the change kind keeps the three-argument call (tests replace this function)
-            wait = _agent_hold_wait(db, e, stopping, *(() if kind is CHANGE else (kind,)))
+            entry = run_stored(rec)
+            wait = _agent_hold_wait(db, entry, stopping, *(() if kind is CHANGE else (kind,)))
+            if entry != run_stored(rec):  # bridge: the wait notes itself in the entry
+                rec = _record_of_entry(kind, db, entry)
             if wait:
                 return None
         else:
             release_agent_hold(db, kind)
         try:
-            out = _step_once(s, db, e, now, started_at, stopping, kind)
+            out, rec = _step_once(s, db, rec, now, started_at, stopping, kind)
         finally:
             if is_command:
-                _after_command_hold(db, e, kind)
-        if (
-            not isinstance(out, _Restart)
-            and e["installed"]
-            and _after_install(db, e, out, now, halt, kind)
-            and not stopping()
-        ):
-            out = _step_once(s, db, e, now, started_at, stopping, kind)
+                _after_command_hold(db, rec.installed, kind)
+        if not isinstance(out, _Restart) and rec.installed:
+            again, rec = _after_install(db, rec, out, now, halt, kind)
+            if again and not stopping():
+                out, rec = _step_once(s, db, rec, now, started_at, stopping, kind)
         if isinstance(out, _Parked) and not stopping():
-            out = _step_once(s, db, e, now, started_at, stopping, kind)
+            out, rec = _step_once(s, db, rec, now, started_at, stopping, kind)
         if isinstance(out, _Restart) and not stopping():
             return Restart(_restart_argv(), db, kind)
         return None
     finally:
-        if e != before or handled:
-            _put(s, db, e, kind)
+        if _differs(before, rec) or handled:
+            _save(s, rec)
             save_state(s)
 
 
@@ -1873,21 +1648,19 @@ def note_start(s) -> None:
     """At process start: log and clear a finished restart, clear `installed` (Decision 7)."""
     changed = False
     for kind in KINDS:
-        pipes = s.get(kind.section)
         for db in list(kind.tables()):
-            if not isinstance(pipes, dict) or db not in pipes:
+            if db not in run_dbs(s, kind.unit):
                 continue
-            e = entry(s, db, kind)
-            if e["restart"] is None and not e["installed"]:
+            rec = _run(s, db, kind)
+            if rec.restart is None and not rec.installed:
                 continue
-            if e["restart"] is not None:
-                step = e["steps"][e["index"]] if e["index"] < len(e["steps"]) else "the end"
+            if rec.restart is not None:
+                step = rec.steps[rec.index] if rec.index < len(rec.steps) else "the end"
                 log(
-                    f"{kind.prefix} {db}: restarted (pid {e['restart']['from_pid']} → "
+                    f"{kind.prefix} {db}: restarted (pid {rec.restart.from_pid} → "
                     f"{os.getpid()}), continuing at {step}"
                 )
-            e["restart"], e["installed"] = None, False
-            _put(s, db, e, kind)
+            _save(s, rec.restart_cleared().evolve(installed=False))
             changed = True
     if changed:
         save_state(s)
@@ -1895,27 +1668,33 @@ def note_start(s) -> None:
 
 def restart_cancelled(s, db: str, kind: Kind = CHANGE) -> None:
     """A stop arrived before the exec: `restart-self` stays current, no hold (REQ-154 (c))."""
-    e = entry(s, db, kind)
-    e["index"] = max(e["index"] - 1, 0)
-    e["restart"], e["state"], e["since"] = None, "running", iso(datetime.now(UTC))
+    rec = _run(s, db, kind)
+    rec = rec.evolve(
+        index=max(rec.index - 1, 0),
+        restart=None,
+        run_state=RunState.RUNNING,
+        since=iso(datetime.now(UTC)),
+    )
     log(f"{kind.prefix} {db}: stop requested; restart cancelled")
-    _put(s, db, e, kind)
+    _save(s, rec)
     save_state(s)
 
 
 def restart_failed(s, db: str, ex: BaseException, kind: Kind = CHANGE) -> None:
     """The exec failed: go back to `restart-self` and hold there (Decision 7)."""
     now = datetime.now(UTC)
-    e = entry(s, db, kind)
-    e["index"] = max(e["index"] - 1, 0)
-    e["restart"], e["installed"] = None, False
-    step = e["steps"][e["index"]] if e["index"] < len(e["steps"]) else "restart-self"
+    rec = _run(s, db, kind)
+    rec = rec.evolve(index=max(rec.index - 1, 0), restart=None, installed=False)
+    step = rec.steps[rec.index] if rec.index < len(rec.steps) else "restart-self"
     reason = f"restart failed: {type(ex).__name__}"
-    _set_hold(e, step, reason, now)
-    e["hold"]["ticket"] = _hold_ticket(db, e, step, reason, "", kind)
+    rec = _hold_run(rec, step, reason, now)
+    if rec.hold is not None:
+        rec = rec.evolve(
+            hold=replace(rec.hold, ticket=_hold_ticket(db, rec, step, reason, "", kind))
+        )
     log(f"{kind.prefix} {db}: held at {step}: {reason}")
-    _step_event_now(db, e, step, "fail", now, kind)
-    _put(s, db, e, kind)
+    _step_event_now(db, rec, step, "fail", now, kind)
+    _save(s, rec)
     save_state(s)
 
 
@@ -2014,7 +1793,9 @@ def _human(ctx: StepContext) -> Outcome:
     if isinstance(i, dict) and i and i.get("status") != "closed":
         e["close_check"] = None
         return Outcome("wait", f"waiting for {tid}")
-    if _close_needs_confirm(db, e, tid, _closed_at(i)):
+    waiting, rec = _close_needs_confirm(db, _record_of_entry(ctx.kind, db, e), tid, _closed_at(i))
+    _assign(e, rec, "close_check", "message")
+    if waiting:
         return Outcome("wait", e["message"])
     e["close_check"] = None
     return Outcome("done", f"{tid} closed")
@@ -2709,7 +2490,7 @@ def _release_steps(ctx: StepContext) -> Outcome:
         branch = base if base_key in busy else rb
         waited.append(branch)
         # persist the recorded release before a long wait, so a hard kill resumes from it
-        _put(ctx.s, db, e, ctx.kind)
+        _save(ctx.s, _record_of_entry(ctx.kind, db, e))
         save_state(ctx.s)
         log(f"pipeline {db}: release waits for the merge queue of {one_line(clean(branch), 200)}")
 
@@ -2746,7 +2527,7 @@ def _release_steps(ctx: StepContext) -> Outcome:
     change = _released_changes(ctx.s, ctx.db, e)
     _run_event(
         ctx.db,
-        e,
+        _record_of_entry(ctx.kind, ctx.db, e),
         ctx.kind,
         ctx.step,
         "released",
@@ -2976,103 +2757,23 @@ def follow_ups(s) -> None:
             log(f"pipeline: follow-up: record failed: {type(ex).__name__}; retried next pass")
 
 
-def _migrated_record(db: str, x: object) -> tuple[str, dict] | None:
-    """The `follow_ups` record of one old `unreleased` record, or None when it is malformed."""
-    if not isinstance(x, dict):
-        return None
-    ticket, name = _id_or_none(x.get("ticket")), x.get("name")
-    if ticket is None or not isinstance(name, str):
-        return None
-    try:
-        check_change_name(name)
-    except ValueError:
-        return None
-    commit = x.get("commit")
-    if commit is not None and not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
-        return None
-    k = f"{db}:{name}@{commit}" if commit else f"{db}:{name}@ticket:{ticket}"
-    return k, {
-        "db": db,
-        "name": name,
-        "change": f"{db}:openspec/changes/{name}",
-        "commit": commit or None,
-        "ticket": ticket,
-        "due": False,
-        "at": utc_z(),
-    }
-
-
-def _migrated_request(db: str, e: object) -> tuple[str, dict] | None:
-    """The request of a change run that has not passed its `follow-up` step, or None."""
-    if not isinstance(e, dict):
-        return None
-    steps, index = e.get("steps"), e.get("index")
-    if not (_is_str_list(steps) and "follow-up" in steps):
-        return None
-    if not isinstance(index, int) or isinstance(index, bool) or index > steps.index("follow-up"):
-        return None
-    name, commit = e.get("name"), e.get("commit")
-    if not (isinstance(name, str) and isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
-        return None
-    try:
-        check_change_name(name)
-    except ValueError:
-        return None
-    return f"{db}:{name}@{commit}", {
-        "db": db,
-        "name": name,
-        "change": f"{db}:openspec/changes/{name}",
-        "commit": commit,
-        "ticket": None,
-        "due": False,
-        "at": utc_z(),
-    }
-
-
 def migrate_follow_ups() -> int:
     """Once: move the entries' `unreleased` records into `follow_ups` (REQ-606, ADR-0129).
 
     Runs not yet past `follow-up` get a request at their commit. A malformed record or run is
     skipped and logged. Returns the number of records written; 0 when already migrated.
     """
-    n = [0]
-    ran = [False]
+    written: list[int | None] = [None]
 
     def apply(doc: dict) -> dict:
-        if "follow_ups_migrated" in doc:
-            return doc
-        ran[0] = True
-        section = doc.get("follow_ups")
-        if not isinstance(section, dict):
-            section = doc["follow_ups"] = {}
-        for sec_name in ("pipeline", "release_pipeline"):
-            sec = doc.get(sec_name)
-            for db, raw in list(sec.items()) if isinstance(sec, dict) else ():
-                if not isinstance(raw, dict):
-                    continue
-                shown = one_line(clean(str(db)), 80)
-                old = raw.get("unreleased")
-                for x in old if isinstance(old, list) else ():
-                    got = _migrated_record(str(db), x)
-                    if got is None:
-                        log(f"follow-up: migration skipped a malformed record of {shown}")
-                    elif got[0] not in section:
-                        section[got[0]] = got[1]
-                        n[0] += 1
-                raw["unreleased"] = []
-        runs = doc.get("pipeline")
-        for db, raw in list(runs.items()) if isinstance(runs, dict) else ():
-            got = _migrated_request(str(db), raw)
-            if got is not None and got[0] not in section:
-                section[got[0]] = got[1]
-                n[0] += 1
-        doc["follow_ups_migrated"] = utc_z()
+        doc, written[0] = migrate_unreleased(doc)
         return doc
 
     _rewrite_state(apply, "follow-up")
-    if ran[0]:
-        log(f"follow-up: migrated {n[0]} records")
-    return n[0]
+    n = written[0] or 0
+    if written[0] is not None:
+        log(f"follow-up: migrated {n} records")
+    return n
 
 
 hooks.step_kind("command:", builtin=True)(_command)
@@ -3091,8 +2792,7 @@ def _chosen_batch(ctx: StepContext) -> tuple[str | None, Outcome | None]:
     lines: list[str] = []
     if not batch:  # the entry of this tick may not be in the state yet
         try:
-            fresh = {**ctx.s, "pipeline": {**(ctx.s.get("pipeline") or {}), db: e}}
-            batch, lines = next_batch(fresh, db, live=True)
+            batch, lines = next_batch(ctx.s, db, _record_of_entry(ctx.kind, db, e), live=True)
         except (OSError, subprocess.SubprocessError, ValueError) as ex:
             msg = f"waiting for batch eligibility check ({type(ex).__name__})"
             return None, Outcome("wait", msg)
@@ -3383,8 +3083,7 @@ def _resume_parked(ctx: StepContext) -> Outcome | None:
     try:
         if not _drop_dead_parked(ctx):
             return None
-        fresh = {**ctx.s, "pipeline": {**(ctx.s.get("pipeline") or {}), db: e}}
-        x = next_choice(fresh, db, live=True)[1]
+        x = next_choice(ctx.s, db, _record_of_entry(ctx.kind, db, e), live=True)[1]
     except (OSError, subprocess.SubprocessError, ValueError) as ex:
         return Outcome("wait", f"waiting for batch eligibility check ({type(ex).__name__})")
     if x is None:
@@ -3403,8 +3102,7 @@ def _next_holds_expedited(ctx: StepContext) -> bool:
     e, db, s = ctx.entry, ctx.db, ctx.s
     if not e["batch"] and e.get("parked"):
         _drop_dead_parked(ctx)  # the live set `_resume_parked` will use
-    view = _view(s, db, e)
-    name, parked, _lines = next_choice(view, db, live=True)
+    name, parked, _lines = next_choice(s, db, _record_of_entry(ctx.kind, db, e), live=True)
     if parked is not None:
         return _mark_rank(s, db, parked["proposal"]["candidates"]) is not None
     if name is None:
@@ -3421,14 +3119,14 @@ def _propose_gate(ctx: StepContext) -> Outcome | None:
     plans = [i for i, step in enumerate(e["steps"]) if step == "plan" and i > ctx.index]
     last = plans[-1] if plans else ctx.index  # no later `plan`: skip `propose` alone
     try:
-        _prune_in_flight(s, db, e, read_tickets=True)
+        rec = _prune_in_flight(s, db, _record_of_entry(ctx.kind, db, e), read_tickets=True)
+        _assign(e, rec, "in_flight")
         limit = C.pipelines[db].get("max_changes", 1)
-        view = _view(s, db, e)
-        n = slots.count(view, db, read_tickets=True)
+        n = slots.count(s, db, read_tickets=True, run=rec)
         if n < limit or _next_holds_expedited(ctx):
             e["skipped_propose"] = False
             return None
-        names = ", ".join(u.name[:100] for u in slots.units(view, db, read_tickets=True))
+        names = ", ".join(u.name[:100] for u in slots.units(s, db, read_tickets=True, run=rec))
     except (OSError, subprocess.SubprocessError, ValueError) as ex:
         return Outcome("wait", f"waiting for batch eligibility check ({type(ex).__name__})")
     log(f"pipeline {db}: run {e['run']} skips propose: {n} of {limit} changes in flight ({names})")
@@ -3484,11 +3182,6 @@ def _approve_proposal(ctx: StepContext) -> Outcome:
     return Outcome("wait", f"waiting for orch approve {tid}")
 
 
-def _view(s: dict, db: str, e: dict) -> dict:
-    """A shallow copy of the state that holds `e` as the entry of `db` (no write to `s`)."""
-    return {**s, "pipeline": {**(s.get("pipeline") or {}), db: e}}
-
-
 def _open_priorities(db: str, ids: list[str]) -> list[object]:
     out: list[object] = []
     for tid in ids:
@@ -3505,32 +3198,35 @@ def _open_priorities(db: str, ids: list[str]) -> list[object]:
 def _slot_wait(ctx: StepContext) -> Outcome | None:
     """A wait outcome while the change slots are taken or a unit ranks first, else None."""
     e, db, s = ctx.entry, ctx.db, ctx.s
-    _prune_in_flight(s, db, e, read_tickets=True)
-    p = e["proposal"] or {}
-    cands = [c for c in p.get("candidates", []) if isinstance(c, str)]
-    name = slots.plan_name(e)
+    rec = _prune_in_flight(s, db, _record_of_entry(ctx.kind, db, e), read_tickets=True)
+    _assign(e, rec, "in_flight")
+    cands = [c for c in (rec.proposal.candidates if rec.proposal else ()) if isinstance(c, str)]
+    name = slots.plan_name(rec)
     if _expedited_ids(s, db, cands) or change_expedited(
-        s.get("expedited"), db, name or "", e["change_ticket"]
+        s.get("expedited"), db, name or "", rec.change_ticket
     ):
         e["slot_wait"] = None
         return None
     limit = C.pipelines[db].get("max_changes", 1)
-    view = _view(s, db, e)
-    n = slots.count(view, db, read_tickets=True)
-    if n < limit and not slots.waiting(view, db):
+    n = slots.count(s, db, read_tickets=True, run=rec)
+    if n < limit and not slots.waiting(s, db, run=rec):
         e["slot_wait"] = None
         return None
-    if e["slot_wait"] is None:
+    if rec.slot_wait is None:
         prio = change_merge_priority(None, _open_priorities(db, cands), False)
+        rec = rec.slot_waiting(SlotWait(prio, utc_z(ctx.now)))
         e["slot_wait"] = {"priority": prio, "since": utc_z(ctx.now)}
-        view = _view(s, db, e)
-    sw = e["slot_wait"]
-    if n < limit and slots.may_plan(
-        view, db, sw["priority"], sw["since"], False, key=f"{db}:{name}" if name else ""
+    sw = rec.slot_wait
+    if (
+        sw is not None
+        and n < limit
+        and slots.may_plan(
+            s, db, sw.priority, sw.since, False, key=f"{db}:{name}" if name else "", run=rec
+        )
     ):
         e["slot_wait"] = None
         return None
-    names = ", ".join(u.name[:100] for u in slots.units(view, db, read_tickets=True))
+    names = ", ".join(u.name[:100] for u in slots.units(s, db, read_tickets=True, run=rec))
     return Outcome("wait", f"waiting for a change slot: {n} of {limit} in flight ({names})")
 
 
@@ -3560,31 +3256,30 @@ def _mark_rank(s: dict, db: str, ids: list[str]) -> int | None:
     return None
 
 
-def expedited_batch(s: dict, db: str, e: dict) -> str | None:
+def expedited_batch(s: dict, db: str, run: RunRecord) -> str | None:
     """The batch `propose` would take first when it holds an expedited candidate, else None.
 
     The run's own batch counts as proposed and its `batch` is cleared; no state is written.
     """
-    p = e["proposal"]
-    own = e["batch"] or (p or {}).get("change")
-    probe = copy.deepcopy(e)
-    probe["batch"] = None
+    p = run.proposal
+    own = run.batch or (p.change if p else None)
+    probe = run.evolve(batch=None)
     if p is not None and isinstance(own, str):
-        probe["proposed"] = [
-            *probe["proposed"],
-            {
-                "change": p["change"],
-                "batch": own,
-                "candidates": list(p["candidates"]),
-                "ticket": p["ticket"],
-                "change_ticket": p.get("change_ticket"),
-                "at": "",
-            },
-        ]
-    fresh = copy.deepcopy(s)
-    fresh["pipeline"] = {**(fresh.get("pipeline") or {}), db: probe}
+        probe = probe.evolve(
+            history=(
+                *probe.history,
+                ProposalRecord(
+                    change=p.change,
+                    ticket=p.ticket,
+                    candidates=p.candidates,
+                    change_ticket=p.change_ticket,
+                    batch=own,
+                    at="",
+                ),
+            )
+        )
     best: tuple[int, str] | None = None
-    for x in probe["parked"]:
+    for x in run_stored(probe)["parked"]:
         ids = x["proposal"]["candidates"]
         rank = _mark_rank(s, db, ids)
         if (
@@ -3593,10 +3288,10 @@ def expedited_batch(s: dict, db: str, e: dict) -> str | None:
             and (best is None or rank < best[0])
         ):
             best = (rank, x["batch"])
-    name = next_batch(fresh, db, live=True)[0]
+    name = next_batch(s, db, probe, live=True)[0]
     if name is not None:
-        ranking = candidates.entry(fresh)
-        for row in candidates.rows(ranking, fresh.get("expedited", [])):
+        ranking = candidates.entry(s)
+        for row in candidates.rows(ranking, s.get("expedited", [])):
             if row.key == f"batch:{name}":
                 rank = _mark_rank(s, db, row.item["candidates"]) if row.expedited else None
                 if rank is not None and (best is None or rank < best[0]):
@@ -3611,24 +3306,15 @@ def _park_for_expedited(ctx: StepContext, waiting: Outcome, batch: str) -> Outco
     steps = C.pipelines[db]["steps"]
     if "propose" not in steps or _expedited_ids(ctx.s, db, p["candidates"]):
         return None
-    x = expedited_batch(ctx.s, db, e)
+    rec = _record_of_entry(ctx.kind, db, e)
+    x = expedited_batch(ctx.s, db, rec)
     if x is None:
         return None
-    e["parked"] = [
-        *e["parked"],
-        {
-            "run": e["run"],
-            "batch": batch,
-            "proposal": copy.deepcopy(p),
-            "change_ticket": e["change_ticket"],
-            "at": iso(ctx.now),
-        },
-    ][-PARKED_MAX:]
-    log(f"pipeline {db}: run {e['run']} parked: batch {batch} yields to expedited batch {x}")
-    e["state"] = "done"
-    log(f"pipeline {db}: run {e['run']} finished")
-    _run_closed(db, e, ctx.kind)
-    _begin(e, db, None, steps.index("propose"), ctx.now, early=True)
+    rec = rec.parked(batch, iso(ctx.now))
+    log(f"pipeline {db}: run {rec.run} parked: batch {batch} yields to expedited batch {x}")
+    log(f"pipeline {db}: run {rec.run} finished")
+    _run_closed(db, rec, ctx.kind)
+    _assign(e, _begin(rec, db, None, steps.index("propose"), ctx.now, early=True))
     return _Parked("wait", waiting.message)
 
 
@@ -3747,10 +3433,10 @@ def _restart_self(ctx: StepContext) -> Outcome:
             except Exception as ex:  # noqa: BLE001 - a failed notification never stops the run
                 log(f"pipeline {db}: notification failed: {type(ex).__name__}")
             return Outcome("done", "already running the new process")
-    _step_event(db, e, ctx.step, "restart", ctx.now, datetime.now(UTC), None, ctx.kind)
-    _advance(e, db, ctx.now, ctx.kind)
-    e["restart"] = {"from_pid": os.getpid(), "at": iso(ctx.now)}
-    e["installed"] = False
+    rec = _record_of_entry(ctx.kind, db, e)
+    _step_event(db, rec, ctx.step, "restart", ctx.now, datetime.now(UTC), None, ctx.kind)
+    rec = _advance_run(rec, db, ctx.now, ctx.kind).restart_requested(os.getpid(), iso(ctx.now))
+    _assign(e, rec, "index", "ticket", "since", "state", "message", "restart", "installed")
     return RESTART
 
 

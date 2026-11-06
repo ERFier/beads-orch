@@ -41,6 +41,8 @@ from beads_orch.core.units import (
     UnitRef,
 )
 
+from . import frozen_pipeline as frozen
+
 
 def test_unit_ref_round_trip_keeps_colons_in_the_key():
     ref = UnitRef(UnitKind.CHANGE, "beads-orch", "openspec/changes/x:y")
@@ -672,8 +674,8 @@ def legacy(monkeypatch):
 
 @pytest.mark.parametrize("change", [None, "db:openspec/changes/one"])
 def test_begun_sets_what_begin_sets(legacy, change):
-    e = {**legacy._defaults(), "run": "old", "state": "held", "data": {"x": {"k": 1}}}
-    legacy._begin(e, "db", change, 1, NOW)
+    e = {**frozen._defaults(), "run": "old", "state": "held", "data": {"x": {"k": 1}}}
+    frozen.begin_fields(e, change, 1, ["propose", "plan"], "a" * 40, NOW, False, frozen.CHANGE)
     base = PipelineRunRecord(db="db", run="old", run_state=RunState.HELD)
     rec = base.begun(
         run=e["run"],
@@ -688,8 +690,8 @@ def test_begun_sets_what_begin_sets(legacy, change):
 
 
 def test_release_begun_takes_the_pending_request(legacy):
-    e = {**legacy._defaults(legacy.RELEASE), "pending": {"by": ["a", "b"], "at": NOW_S}}
-    legacy._begin(e, "db", None, 0, NOW, kind=legacy.RELEASE)
+    e = {**frozen._defaults(frozen.RELEASE), "pending": {"by": ["a", "b"], "at": NOW_S}}
+    frozen.begin_fields(e, None, 0, ["release"], "a" * 40, NOW, False, frozen.RELEASE)
     base = ReleaseRunRecord(db="db", pending=PendingRelease(("a", "b"), NOW_S))
     rec = base.begun(
         run=e["run"],
@@ -705,7 +707,7 @@ def test_release_begun_takes_the_pending_request(legacy):
 
 def test_proposal_noted_equals_note_proposed(legacy):
     e = {
-        **legacy._defaults(),
+        **frozen._defaults(),
         "batch": None,
         "proposal": _proposal_dict(_prop("a", "t-a", change_ticket="c-9")),
     }
@@ -727,10 +729,10 @@ def test_parked_equals_park_for_expedited(legacy, monkeypatch):
     monkeypatch.setattr(legacy, "expedited_batch", lambda s, db, e: "fast")
     monkeypatch.setattr(legacy, "_expedited_ids", lambda s, db, c: [])
     monkeypatch.setattr(legacy, "_run_closed", lambda *a, **k: None)
-    monkeypatch.setattr(legacy, "_begin", lambda *a, **k: None)
+    monkeypatch.setattr(legacy, "_begin", lambda rec, *a, **k: rec)
     p = _prop("a", "t-a")
     e = {
-        **legacy._defaults(),
+        **frozen._defaults(),
         "run": "r1",
         "state": "waiting",
         "change_ticket": "c-9",
@@ -770,10 +772,10 @@ def test_resumed_parked_equals_resume_parked(legacy, monkeypatch):
             "at": NOW_S,
         },
     ]
-    e = {**legacy._defaults(), "parked": [dict(x) for x in entries]}
+    e = {**frozen._defaults(), "parked": [dict(x) for x in entries]}
     monkeypatch.setattr(legacy, "parked_drop_reason", lambda db, x: None)
-    monkeypatch.setattr(legacy, "next_choice", lambda s, db, live: (None, entries[0], []))
-    legacy._resume_parked(SimpleNamespace(entry=e, db="db", s={}))
+    monkeypatch.setattr(legacy, "next_choice", lambda s, db, rec, live: (None, entries[0], []))
+    legacy._resume_parked(SimpleNamespace(entry=e, db="db", s={}, kind=legacy.CHANGE))
     rec = PipelineRunRecord(
         db="db",
         parked_proposals=tuple(

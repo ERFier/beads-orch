@@ -32,6 +32,10 @@ def env(monkeypatch):
         reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
     )
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
+    # the stand-ins for `command:` that note an installation write the entry, as built-in steps do
+    monkeypatch.setattr(
+        hooks, "BUILTIN_STEP_KINDS", hooks.BUILTIN_STEP_KINDS | {"inst", "badinst", "slowinst"}
+    )
     hooks.step_kind("restart-self", builtin=True)(pipeline._restart_self)
 
     def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
@@ -42,7 +46,7 @@ def env(monkeypatch):
         monkeypatch.setattr(beads, lookup, lambda db: [])
     monkeypatch.setattr(pipeline, "bd_create", bd_create)
 
-    @hooks.step_kind("inst")
+    @hooks.step_kind("inst", builtin=True)
     def inst(ctx):
         ctx.entry["installed"] = True
         return pipeline.Outcome("done")
@@ -168,7 +172,7 @@ def test_h_install_in_the_last_step_halts(env):
 
 @pytest.mark.req("REQ-154")
 def test_h_a_failed_install_step_halts(env):
-    @hooks.step_kind("badinst")
+    @hooks.step_kind("badinst", builtin=True)
     def badinst(ctx):
         ctx.entry["installed"] = True
         return pipeline.Outcome("fail", "boom")
@@ -336,7 +340,7 @@ def test_c_a_stop_before_the_tick_leaves_restart_self_current(env):
 def test_c_a_stop_during_a_command_step_skips_the_same_tick_restart(env):
     stop = [False]
 
-    @hooks.step_kind("slowinst")
+    @hooks.step_kind("slowinst", builtin=True)
     def slowinst(ctx):
         ctx.entry["installed"] = True
         stop[0] = True

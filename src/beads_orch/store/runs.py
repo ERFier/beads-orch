@@ -181,6 +181,15 @@ def _str_or_none(v: object) -> str | None:
     return v if isinstance(v, str) else None
 
 
+def _str_or_empty(v: object) -> str:
+    return v if isinstance(v, str) else ""
+
+
+def _opt_str(v: object) -> str | None:
+    """None stays None; a value of another type than str reads as "", which no check accepts."""
+    return None if v is None else _str_or_empty(v)
+
+
 def _proposed_of(v: object) -> tuple[ProposalRecord, ...]:
     out = []
     for x in v if isinstance(v, list) else []:
@@ -526,6 +535,40 @@ class StateRuns:
     def __init__(self, s: dict) -> None:
         self._s = s
 
+    def stored_proposal(self, db: str) -> dict | None:
+        """The `proposal` as stored on a run of `db` that is not done, else None.
+
+        Read as stored (a copy, not shape-checked beyond being a dict): the caller checks the
+        ticket id (flow.active_proposal, ADR-0135 Decision 3).
+        """
+        raw = self._section("pipeline").get(db)
+        if not isinstance(raw, dict) or raw.get("state") == "done":
+            return None
+        p = raw.get("proposal")
+        return dict(p) if isinstance(p, dict) else None
+
+    def proposed_candidates(self, db: str) -> list[dict]:
+        """The history of proposals of `db` as stored: `change` and `candidates` of each entry.
+
+        Items of `candidates` that are not strings are left out; the caller validates the ids
+        (gitops.change_candidates). Unlike `PipelineRunRecord.history` an entry with such an item
+        is kept.
+        """
+        raw = self._section("pipeline").get(db)
+        history = raw.get("proposed") if isinstance(raw, dict) else None
+        out: list[dict] = []
+        for x in history if isinstance(history, list) else []:
+            if not isinstance(x, dict):
+                continue
+            row: dict = {"change": x.get("change")}
+            if "candidates" in x:
+                c = x["candidates"]
+                row["candidates"] = (
+                    [i for i in c if isinstance(i, str)] if isinstance(c, list) else c
+                )
+            out.append(row)
+        return out
+
     def _section(self, name: str) -> dict:
         sec = self._s.get(name)
         return sec if isinstance(sec, dict) else {}
@@ -568,18 +611,22 @@ class StateRuns:
         return self._build(kind, db, entry)
 
     def requests(self, kind: RunKind, db: str) -> Iterator[RunRequest]:
+        """Every request of the repo, in key order, as stored.
+
+        A value that is not a request (a non-dict, a field of another type) reads with empty
+        fields and `batch` or `step` "" when present with a wrong type, so that the caller refuses
+        and drops it as it always did; nothing is substituted by the repo.
+        """
         sec = self._section(_REQUESTS[kind])
         for k in sorted(k for k in sec if isinstance(k, str) and k.startswith(f"{db}:")):
-            r = sec[k]
-            if not isinstance(r, dict):
-                continue
+            r = sec[k] if isinstance(sec[k], dict) else {}
             yield RunRequest(
                 key=k,
-                db=r["db"] if isinstance(r.get("db"), str) else db,
-                action=r["action"] if isinstance(r.get("action"), str) else "",
-                at=r["at"] if isinstance(r.get("at"), str) else "",
-                batch=_str_or_none(r.get("batch")),
-                step=_str_or_none(r.get("step")),
+                db=_str_or_empty(r.get("db")),
+                action=_str_or_empty(r.get("action")),
+                at=_str_or_empty(r.get("at")),
+                batch=_opt_str(r.get("batch")),
+                step=_opt_str(r.get("step")),
             )
 
     def add_request(self, kind: RunKind, request: RunRequest) -> str:
@@ -609,7 +656,8 @@ class StateRuns:
             yield ReleaseTrigger(
                 db=db,
                 source=source,
-                after=_str_or_none(r.get("after")),
+                # a stored `after` that is not a string stays a record that is gone (REQ-511)
+                after=r.get("after") if isinstance(r.get("after"), str | None) else "",
                 at=r["at"] if isinstance(r.get("at"), str) else "",
             )
 
