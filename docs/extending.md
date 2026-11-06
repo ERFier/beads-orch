@@ -2162,6 +2162,8 @@ Hooks run in the dispatcher process with the operator's rights. An exception in 
 - `events: delivering <n> pending events` (at start)
 - `events: skipped stored entry <key>: <why>` (a stored entry that cannot be read is never delivered)
 
+**Event versions.** The version in an event's key is, for a ticket event, the version its transition saved in the ticket record, so the versions of one ticket can skip numbers. Change and run events keep the outbox numbering (one more than the highest stored version of the unit).
+
 ### Plugin notification channels
 
 A channel delivers one notification. Register it with `hooks.channel`, then name it in `[notify] channels` or in the `channels` of an event:

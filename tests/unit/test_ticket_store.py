@@ -244,3 +244,26 @@ def test_req589_put_keeps_entry_identity_and_held_records():
     repo.put(rec.evolve(attempts=2))
     assert s["tickets"]["db:t"] is entry and entry["attempts"] == 2
     assert rec.attempts == 1 and rec.version == 4
+
+
+def test_req623_commit_returns_saved_version_alone(st):
+    (st / "state.json").write_text(
+        json.dumps({"tickets": {"db:t": {"attempts": 0, "version": 7}}}), encoding="utf-8"
+    )
+    s = load_state()
+    repo = tickets(s)
+    saved = repo.commit(repo.get(DB, "t").evolve(attempts=1))
+    assert saved.version == 8 and saved.attempts == 1
+    assert _disk(st)["tickets"]["db:t"]["version"] == 8
+
+
+def test_req623_two_jobs_advance_the_same_ticket(st):
+    (st / "state.json").write_text(
+        json.dumps({"tickets": {"db:t-1": {"attempts": 0, "version": 7}}}), encoding="utf-8"
+    )
+    a, b = load_state(), load_state()
+    ra, rb = tickets(a), tickets(b)
+    ra.commit(ra.get(DB, "t-1").evolve(review_tool="codex"))
+    merged = rb.commit(rb.get(DB, "t-1").evolve(sendbacks=1))
+    assert merged.version == 9
+    assert _disk(st)["tickets"]["db:t-1"]["version"] == 9

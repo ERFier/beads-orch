@@ -75,7 +75,7 @@ In the target architecture:
 5. **The parity matrix.** `tests/unit/test_architecture_parity.py` holds the promises as strict xfails. The candidate that keeps a promise replaces the probe with a real check and removes the marker.
 6. **Compatibility.** `orch.toml`, the result file, the `orch-agent` commands (the agent channel) and the stored state stay compatible. A unit record carries `schema`, and a store migrates older records when it reads them. A breaking change still needs its own ADR and a `changed`/`removed` fragment.
 7. **Non-negotiables stay.** No required runtime dependency, agent output is untrusted, no `shell=True`, the dispatcher never pushes (ADR-0090 aside), a plugin hook never stops the loop, and tests stay offline.
-8. **Provisional version rule until C1.** Until unit records exist (C1), an event's version is one more than the highest stored version of its unit among the outbox entries, or 1 when none is stored; the events of one publish call for one unit share it. C1 replaces it with the record version ([ADR-0122](adr/0122-events-outbox.md) Decision 4, which amends ADR-0119 Decision 2).
+8. **Provisional version rule for units without records.** The rule applies only to units that have no record yet (changes, runs); a ticket event carries the saved record version (ADR-0133). For those units, an event's version is one more than the highest stored version of its unit among the outbox entries, or 1 when none is stored; the events of one publish call for one unit share it. C1 replaces it with the record version ([ADR-0122](adr/0122-events-outbox.md) Decision 4, which amends ADR-0119 Decision 2).
 
 ## Candidates
 
@@ -87,7 +87,7 @@ In the target architecture:
 | A2 (done) | `beads-orch-s7a3` event-reactions | release trigger, merge and run notifications, pipeline journal lines and the Workflow follow-up as subscribers ([ADR-0129](adr/0129-event-reactions.md)) |
 | C2 (done) | `beads-orch-xnby` unit-records-changes | Change, MiniChange, BugBatch, Archive and Resolution records ([ADR-0131](adr/0131-unit-records-changes.md)) |
 | E1 | `beads-orch-gdpg` read-model | one projection for `orch status`, `pending` and `queue` |
-| B1 | `beads-orch-ycti` merge-service | `MergeService` and `MergeSpec`; the ticket merges move onto it |
+| B1 (done) | `beads-orch-ycti` merge-service | `MergeService` and `MergeSpec`; the ticket merges move onto it ([ADR-0133](adr/0133-merge-service.md)) |
 | B2 | `beads-orch-ox4y` merge-service-changes | change merge and mini change through the merge service |
 | C3 | `beads-orch-yb73` unit-records-runs | pipeline runs, release runs, rankings and proposals as records |
 | Q1 | `beads-orch-491p` unit-records-questions | Question and WorkPackage records; one question-routing service; the agent channel unchanged |

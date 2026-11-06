@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch import config, gitops
 from beads_orch.adapters import git as adapters_git
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets
@@ -246,6 +246,8 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=wt_root, general={}, repos={}))
+    monkeypatch.setattr(config.C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(config.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     notes: list[tuple] = []
     labels: list[tuple] = []
     monkeypatch.setattr(gitops, "needs_human", lambda *a: notes.append(a))
