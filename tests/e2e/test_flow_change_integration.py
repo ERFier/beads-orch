@@ -440,8 +440,15 @@ def test_req229_a_live_merge_job_does_not_starve_the_resolution_ticket(
     monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(settings))
     slow = tmp_path / "slow"
     monkeypatch.setenv("FAKE_RESOLVER", "union")
-    # once `slow` exists every gate takes a moment, so the merge job of the queue stays alive
-    _configure(ws, resolver=True, gate=f"[ -f {slow} ] && sleep 2; true")
+    # once `slow` exists every gate waits until the resolution ticket's agent has started (its
+    # prompt, which names the ticket, appears in prompts/), so the merge job of the queue stays
+    # alive until the resolution ticket starts; bounded, so a starved ticket fails the assertion
+    prompts = ws.root / "prompts"
+    wait_for_resolver = (
+        f"i=0; while [ $i -lt 300 ] && ! grep -qs 'merge resolver' {prompts}/*.txt; "
+        "do sleep 0.2; i=$((i+1)); done"
+    )
+    _configure(ws, resolver=True, gate=f"[ -f {slow} ] && {{ {wait_for_resolver}; }}; true")
     plain = ws.bd(
         REPO,
         "create",
@@ -473,6 +480,8 @@ def test_req229_a_live_merge_job_does_not_starve_the_resolution_ticket(
     # the develop queue now holds the plain ticket and the epic, whose change merge waits
     ws.orch("approve", plain)
     ws.bd(REPO, "label", "add", _epic(ws), "ready-to-merge")
+    for old in prompts.glob("*.txt"):  # only a resolver prompt written from now on counts
+        old.unlink()
     slow.write_text("", encoding="utf-8")
     out = ws.orch("run", "--once")
     lines = out.splitlines()
