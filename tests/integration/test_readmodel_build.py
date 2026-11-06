@@ -16,9 +16,10 @@ import pytest
 
 from beads_orch import approval, beads, kinds
 from beads_orch.app import readmodel as builder
+from beads_orch.app.admission import set_drain
 from beads_orch.beads import label_add
 from beads_orch.config import C
-from beads_orch.services.readmodel import Need
+from beads_orch.services.readmodel import Need, WaitReason
 from beads_orch.state import load_state
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_req_approval_head import (  # noqa: F401
@@ -101,7 +102,10 @@ def test_req614_reads_each_repo_once_and_gathers_extras_only_when_asked(
     assert model.repo(DB) is not None
 
 
-def test_req615_a_slot_unit_without_a_record_is_an_unplanned_change_holding_its_slot(env):  # noqa: F811
+def test_req615_a_slot_unit_without_a_record_is_an_unplanned_change_holding_its_slot(  # noqa: F811
+    env, monkeypatch
+):
+    monkeypatch.setattr(C, "pipelines", {DB: {"max_changes": 2}}, raising=False)
     name = "y"
     env.s["pipeline"] = {
         DB: {
@@ -206,3 +210,33 @@ def test_req615_build_names_slot_units_and_keeps_the_slot_order(env, monkeypatch
     queue = [u.name for u in sorted(slots.waiting(env.s, DB), key=slots._rank)]
     assert [name_of[r] for r in repo.holding] == held == ["replan-app-7"]
     assert [name_of[r] for r in repo.waiting] == queue == ["bugs-late", "bugs-gate-output"]
+
+
+def _waiting(model, tid):
+    return _view(model, tid).waiting
+
+
+def test_req616_drain_refusal_is_the_skip_reason_before_wip(env):  # noqa: F811
+    """With a drain set, a new ticket reports the drain refusal, not the WIP wait."""
+    tid, _ = _ticket(env, branch="feature/d")
+    set_drain(env.s, "me", "going down")
+
+    model = builder.build(env.s, Need.WAITING, repo=DB)
+
+    assert _waiting(model, tid) == WaitReason("drain", "drain")
+
+
+def test_req616_wip_detail_counts_review_and_running_new(env):  # noqa: F811
+    """The WIP wait names the counted work: 1 in review, 1 new running, wip_limit 2."""
+    reviewed, _ = _ticket(env, branch="feature/r")
+    running, _ = _ticket(env, branch="feature/n")
+    waiting, _ = _ticket(env, branch="feature/w")
+    label_add(DB, reviewed, "awaiting-review")
+    env.s["runs"] = {"j": {"kind": "ticket", "db": DB, "tid": running, "new": True}}
+    C.general["wip_limit"] = 2
+
+    model = builder.build(env.s, Need.WAITING, repo=DB)
+
+    assert _waiting(model, waiting) == WaitReason(
+        "wip", "1 in review, 0 queued for merge, 1 new running, wip_limit 2"
+    )

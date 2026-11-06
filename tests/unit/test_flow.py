@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from copy import deepcopy
 from itertools import permutations
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import pytest
 
 from beads_orch import flow, state
-from beads_orch.flow import STAGES, Candidate, order, stage, trees, waiting, wip_count
+from beads_orch.app.admission import count_wip
+from beads_orch.flow import STAGES, Candidate, order, stage, trees, waiting
 from beads_orch.store.changes import changes as change_repo
 
 NO_HOLD = Mock(return_value=99)
@@ -430,6 +431,13 @@ def test_expedite_functions_preserve_populated_state_and_marks():
 
 def test_valid_mark_keeps_its_old_name():
     assert flow.valid_mark is flow._valid_mark
+
+
+def wip_count(rows, runs, has):
+    """`app.admission.count_wip` with `has` as the label reader, as `(review, queued, merging, new)`."""
+    with patch("beads_orch.app.admission.has_label", has):
+        got = count_wip(rows, runs)
+    return (list(got.review), list(got.queued), list(got.merging), list(got.running_new))
 
 
 def test_req548_wip_count_counts_a_waiting_new_ticket_once():

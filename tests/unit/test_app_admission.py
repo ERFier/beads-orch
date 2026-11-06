@@ -6,7 +6,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import flow, slots
+from beads_orch import slots
 from beads_orch.app import admission
 from beads_orch.config import C
 
@@ -73,15 +73,12 @@ def test_req571_facts_equal_slots_and_wip_count(world):
     assert list(repo.held) == [u.key for u in slots.units(s, "app")]
     assert len(repo.held) == slots.count(s, "app") == 3
     assert [u.key for u in repo.waiting] == [u.key for u in slots.waiting(s, "app")]
-    want = flow.wip_count(
-        {"app": [{"id": t} for t in world.labels]}, s["runs"], admission.has_label
-    )
     got = f.wip()
     assert (list(got.review), list(got.queued), list(got.merging), list(got.running_new)) == (
-        want.review,
-        want.queued,
-        want.merging,
-        want.running_new,
+        ["app:app-5"],
+        ["app:app-6"],
+        [],
+        ["app:app-9"],
     )
     assert f.wip_limit == 2
 
