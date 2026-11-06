@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import tomllib
 from pathlib import Path
 
@@ -19,7 +20,9 @@ def repo() -> dict:
 
 
 def _pytest_runs(cmd: str) -> list[str]:
-    return [p.strip() for p in cmd.split("&&") if "python -m pytest" in p]
+    # skip the gate-phase marker calls (`p pytest`, `p pytest-serial`), keep the real runs
+    parts = [p.strip() for p in cmd.split("&&")]
+    return [p for p in parts if "pytest" in p and not re.fullmatch(r"p \S+", p)]
 
 
 def test_test_command_runs_parallel_then_serial_without_tier_filter(repo):
@@ -53,6 +56,8 @@ def test_integration_test_command_takes_the_gate_workers(repo):
     runs = _pytest_runs(repo["integration_test_command"])
     assert WORKERS in runs[0] and '-m "not serial"' in runs[0]
     assert "-n" not in runs[1].split()
+    parts = [p.strip() for p in repo["integration_test_command"].split("&&")]
+    assert "p pytest" in parts and "p pytest-serial" in parts
 
 
 def test_attempt_check_command_runs_the_static_checks(repo):
