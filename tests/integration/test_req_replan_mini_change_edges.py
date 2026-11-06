@@ -69,6 +69,8 @@ def env(tmp_path, monkeypatch):
     e = Env(repo)
     monkeypatch.setattr(C, "root", tmp_path, raising=False)
     monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
     monkeypatch.setattr(C, "general", {"branch_prefixes": {"bug": "fix"}}, raising=False)
     monkeypatch.setattr(
         C,

@@ -6,7 +6,7 @@ import threading
 from collections.abc import Callable
 from pathlib import Path
 
-from beads_orch.ports.vcs import MergeOutcome, MoveOutcome
+from beads_orch.ports.vcs import MergeOutcome, MoveOutcome, SyncOutcome
 
 
 class MemoryVcs:
@@ -19,6 +19,7 @@ class MemoryVcs:
         self.refs: dict[str, str] = {}
         self.checkout_map: dict[Path, tuple[str, bool]] = {}
         self._locks: dict[str, threading.Lock] = {}
+        self.conflicting: set[str] = set()  # target tips whose merge into a checkout conflicts
 
     def commit(self, *parents: str) -> str:
         commit = f"{len(self.commits) + 1:040x}"
@@ -32,6 +33,21 @@ class MemoryVcs:
         return self.refs.get(
             rev, self.refs.get(f"refs/heads/{rev}", rev if rev in self.commits else None)
         )
+
+    def head(self, rev: str = "HEAD", *, at: Path | None = None) -> str:
+        return self.resolve(rev, at=at) or ""
+
+    def sync(self, checkout: Path, target: str) -> SyncOutcome:
+        """Make the checkout's branch contain `target` (as `gitops.ensure_base`)."""
+        name, dirty = self.checkout_map[checkout]
+        tip, cur = self.resolve(target), self.resolve(name)
+        assert tip is not None and cur is not None
+        if self.is_ancestor(tip, cur):
+            return SyncOutcome("ok")
+        if dirty or tip in self.conflicting:
+            return SyncOutcome("conflict", ("tracked",))
+        self.refs[f"refs/heads/{name}"] = self.commit(cur, tip)
+        return SyncOutcome("merged")
 
     def is_ancestor(self, old: str, new: str) -> bool:
         old_id, new_id = self.resolve(old), self.resolve(new)
@@ -47,6 +63,19 @@ class MemoryVcs:
                 seen.add(commit)
                 pending.extend(self.commits[commit])
         return False
+
+    def base_merge_on(self, head: str, accepted: frozenset[str] | set[str], target: str) -> bool:
+        head_id, tip = self.resolve(head), self.resolve(f"refs/heads/{target}")
+        if head_id is None or tip is None or head_id not in self.commits:
+            return False
+        parents = self.commits[head_id]
+        if any(self.is_ancestor(a, head_id) for a in accepted) and self.is_ancestor(head_id, tip):
+            return True
+        return (
+            len(parents) == 2
+            and parents[0] in accepted
+            and self.is_ancestor(parents[1], tip)
+        )
 
     def checkouts(self, branch: str) -> tuple[Path, ...]:
         return tuple(path for path, (name, _) in self.checkout_map.items() if name == branch)

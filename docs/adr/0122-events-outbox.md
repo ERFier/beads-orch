@@ -47,6 +47,8 @@ Rejected:
 
 ### Decision 4: The version, until unit records exist (provisional amendment of ADR-0119 Decision 2)
 
+**Amendment (2026-11-06, `beads-orch-s624l.3`):** [ADR-0133](0133-merge-service.md) Decision 5 gives ticket events the version their transition's state save stored; this outbox rule stays only for units without records (changes, runs), and the bus keeps a version above 0 that the caller sets.
+
 The idempotency key needs the unit record version, and records come with C1 (`beads-orch-td2a`). Until then, `publish` gives each unit's events one version: **one more than the highest stored version of that unit among the outbox entries, or 1 when none is stored. Events of one publish call for one unit share it**, so `UnitMerged` and `UnitClosed` of one merge carry the same version. C1 replaces this rule with the record version and removes it in the same change.
 
 This amends ADR-0119 Decision 2, which says the key is built from the unit's version; the amendment note at the top of that decision links here.

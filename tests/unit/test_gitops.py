@@ -5,7 +5,8 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import gitops
-from beads_orch.ports.vcs import MergeOutcome
+from beads_orch.app import merge as app_merge
+from beads_orch.ports.vcs import MergeOutcome, SyncOutcome
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gitops import TW_KEY, _s
@@ -28,8 +29,10 @@ def test_kinds_still_exports_needs_human():
 
 
 @pytest.fixture
-def dm(monkeypatch):
+def dm(monkeypatch, tmp_path):
     """do_merge with the git and Beads steps replaced by recorders."""
+    monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(gitops.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     calls = {"ensure": 0, "gate": 0, "merge_into": [], "close": [], "update-ref": 0}
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
@@ -59,6 +62,13 @@ def dm(monkeypatch):
         def merge_into(self, branch, target, **kw):
             calls["merge_into"].append((branch, target))
             return MergeOutcome(*results.pop(0))
+
+        def sync(self, checkout, target):
+            state, paths = gitops.ensure_base("db", checkout, base=target)
+            return SyncOutcome(state, tuple(paths))
+
+        def head(self, rev="HEAD", *, at=None):
+            return gitops._head(at or "/repo", rev)
 
     monkeypatch.setattr(gitops, "vcs", lambda db: Vcs())
     monkeypatch.setattr(gitops.journal, "append_gate_discarded", lambda **e: True)
@@ -99,7 +109,7 @@ def mc(monkeypatch, tmp_path, discards):
     monkeypatch.setattr(gitops, "vcs", lambda db: Vcs())
     monkeypatch.setattr(gitops.decisions, "promote_change", lambda *a: None)
     monkeypatch.setattr(gitops, "ticket_text", lambda *a: "text")
-    monkeypatch.setattr(gitops, "_after_merge", lambda *a, **k: None)
+    monkeypatch.setattr(app_merge, "finish_change", lambda *a, **k: True)
     return {"gate": gate, "results": results}
 
 

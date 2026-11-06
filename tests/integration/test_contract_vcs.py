@@ -9,9 +9,10 @@ import threading
 
 import pytest
 
+from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.git import GitVcs
-from beads_orch.ports.vcs import Vcs, VcsError
+from beads_orch.ports.vcs import SyncOutcome, Vcs, VcsError
 from tests.fakes.vcs import MemoryVcs
 
 
@@ -45,7 +46,10 @@ def repo(request, tmp_path, monkeypatch):
         port = MemoryVcs(root)
         old = port.commit()
         head = port.commit(old)
-        port.refs.update({"refs/heads/target": old, "refs/heads/source": head})
+        port.refs.update(
+            {"refs/heads/target": old, "refs/heads/source": head, "refs/heads/human": head}
+        )
+        port.checkout_map[root] = ("human", False)
     return port, root, old, head
 
 
@@ -191,8 +195,82 @@ def test_req597_fake_starts_no_process(tmp_path, monkeypatch):
     assert port.resolve("source") is None
 
 
+def test_head_of_a_branch_and_of_head(repo):
+    port, root, old, head = repo
+    assert port.head("target", at=root) == old
+    assert port.head("source", at=root) == head
+    assert port.head("HEAD", at=root) == head
+
+
+def _advance_target(port, root, conflicting):
+    """Move `target` to a new commit that merges cleanly into the checkout, or does not."""
+    if isinstance(port, GitVcs):
+        g(root, "checkout", "-q", "-B", "tmp", "target")
+        name, text = ("tracked", "other") if conflicting else ("extra", "x")
+        (root / name).write_text(text)
+        g(root, "add", ".")
+        g(root, "commit", "-qm", "advance")
+        g(root, "update-ref", "refs/heads/target", g(root, "rev-parse", "HEAD"))
+        g(root, "checkout", "-q", "human")
+    else:
+        new = port.commit(port.refs["refs/heads/target"])
+        port.refs["refs/heads/target"] = new
+        if conflicting:
+            port.conflicting.add(new)
+
+
+def test_sync_ok_merged_and_conflict(repo):
+    port, root, _, _ = repo
+    assert port.sync(root, "target") == SyncOutcome("ok")
+    _advance_target(port, root, conflicting=False)
+    assert port.sync(root, "target") == SyncOutcome("merged")
+    assert port.sync(root, "target") == SyncOutcome("ok")
+    _advance_target(port, root, conflicting=True)
+    out = port.sync(root, "target")
+    assert out.state == "conflict" and out.paths
+
+
+def test_sync_refuses_a_dirty_checkout(repo):
+    port, root, _, _ = repo
+    _advance_target(port, root, conflicting=False)
+    if isinstance(port, GitVcs):
+        (root / "tracked").write_text("dirty")
+    else:
+        port.checkout_map[root] = ("human", True)
+    assert port.sync(root, "target").state == "conflict"
+
+
 def test_req598_same_case_both_implementations(repo):
     test_req595_create_only_ref(repo)
+
+
+def test_req130_base_merge_on_accepts_only_orchs_own_base_merge(repo, monkeypatch):
+    port, root, old, head = repo
+    if isinstance(port, GitVcs):
+        monkeypatch.setattr(gitops, "ref_dir", lambda db: root)
+        g(root, "checkout", "-q", "-b", "work", "source")
+        g(root, "checkout", "-q", "-b", "other", "target")
+        (root / "other").write_text("o")
+        g(root, "add", "other")
+        g(root, "commit", "-qm", "other")
+        g(root, "checkout", "-q", "work")
+        g(root, "merge", "-q", "--no-edit", "--no-ff", "other")
+        merged = g(root, "rev-parse", "HEAD")
+        g(root, "branch", "-f", "target", "other")
+        g(root, "checkout", "-q", "-b", "undecided", "source")
+        (root / "u").write_text("u")
+        g(root, "add", "u")
+        g(root, "commit", "-qm", "undecided")
+        g(root, "merge", "-q", "--no-edit", "--no-ff", "other")
+        undecided_merge = g(root, "rev-parse", "HEAD")
+    else:
+        other = port.commit(old)
+        port.refs["refs/heads/target"] = other
+        merged = port.commit(head, other)
+        undecided_merge = port.commit(port.commit(head), other)
+    assert port.base_merge_on(merged, {head}, "target")
+    assert not port.base_merge_on(undecided_merge, {head}, "target")
+    assert port.base_merge_on(head, {head}, "source")  # no own commit: a fast-forward
 
 
 # --- security and edge cases (REQ-101, REQ-103, REQ-130, REQ-595, REQ-596) ---------------------

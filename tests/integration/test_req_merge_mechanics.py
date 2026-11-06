@@ -90,6 +90,8 @@ def env(tmp_path, monkeypatch):
     log = SimpleNamespace(closes=[], labels_added=[], labels_removed=[], notes=[], status=[])
     monkeypatch.setattr(gitops, "git", rec)
     monkeypatch.setattr(adapters_git, "git", rec)
+    monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(gitops.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)

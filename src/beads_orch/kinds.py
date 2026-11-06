@@ -1095,8 +1095,10 @@ def _process_work(db, i, role, rc, s, w):
                 reason += f" — {summary}"
             bd_close(db, tid, reason)
             remove_worktree(db, tid, st.get("branch") or branch)
-            st["history"].append(f"No change over {base}: closed without review")
             st.update(branch=None, findings=None)
+            w.flush()
+            saved = w.repo.commit(w.rec.noted(f"No change over {base}: closed without review"))
+            w.reload()
             log(f"{tid}: no change over {base}, closed without review")
             from .app import events as app_events
             from .core.events import UnitClosed
@@ -1105,7 +1107,7 @@ def _process_work(db, i, role, rc, s, w):
             try:
                 app_events.publish(
                     UnitClosed(
-                        UnitRef(UnitKind.TICKET, db, tid), 0, _util.utc_z(),
+                        UnitRef(UnitKind.TICKET, db, tid), saved.version, _util.utc_z(),
                         reason=reason, outcome="unchanged", target=base, row=i,
                     )
                 )  # fmt: skip

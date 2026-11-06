@@ -89,6 +89,8 @@ Rejected: moving the pending request into the ticket entry. An older orch would 
 
 ### Decision 6: Events keep the outbox's version rule
 
+**Amendment (2026-11-06, `beads-orch-s624l.3`):** [ADR-0133](0133-merge-service.md) Decision 5 does the switch this decision left to the merge service: ticket events now carry the version saved by their transition, so this decision no longer applies to ticket events.
+
 The outbox of A1 (`events-outbox`, its design Decision 4) numbers a unit's events itself until records exist. A record version is unique only within one copy of the state: two jobs that advance the same ticket from version 7 each hold version 8 until `save_state` merges them (Decision 4). An event keyed `#8` from each would collide, and the outbox would drop the second. This decision therefore leaves the outbox's rule in place. The merge service (B1, `beads-orch-ycti`) runs the merge transition in one place and can take the record version there; the backlog ticket `beads-orch-qxuxn` records that.
 
 Rejected:

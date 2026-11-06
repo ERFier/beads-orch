@@ -186,7 +186,7 @@ def test_req583_exception_subclasses_caught_base_exceptions_propagate(st):
         reg2.register("x", fn, ["UnitMerged"])
         bus2 = EventBus(StateOutbox(logs.append), reg2, logs.append, utc_z)
         with pytest.raises(exc):
-            bus2.publish(merged(version=1), merged(row={"i": i}))
+            bus2.publish(merged(version=0), merged(version=0, row={"i": i}))
         assert calls == [1]
         assert bus2.drain() == 0
         assert calls == [1]
