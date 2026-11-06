@@ -27,10 +27,18 @@ class MergeOutcome:
     commit: str | None = None  # the merge commit when ok, else None
 
 
+@dataclass(frozen=True)
+class SyncOutcome:
+    state: str  # "ok", "merged" or "conflict" (today's states of gitops.ensure_base)
+    paths: tuple[str, ...] = ()  # the unmerged or blocking paths on a conflict
+
+
 @runtime_checkable
 class Vcs(Protocol):
     def resolve(self, rev: str, *, at: Path | None = None) -> str | None: ...
     def is_ancestor(self, old: str, new: str) -> bool: ...
+    def head(self, rev: str = "HEAD", *, at: Path | None = None) -> str: ...  # "" on failure
+    def sync(self, checkout: Path, target: str) -> SyncOutcome: ...
     def checkouts(self, branch: str) -> tuple[Path, ...]: ...  # raises VcsError
     def worktree(self, path: Path, branch: str, base: str) -> Path: ...
     def update_ref(self, ref: str, new: str, old: str | None, message: str = "") -> bool: ...
