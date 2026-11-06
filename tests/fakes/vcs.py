@@ -64,6 +64,19 @@ class MemoryVcs:
                 pending.extend(self.commits[commit])
         return False
 
+    def base_merge_on(self, head: str, accepted: frozenset[str] | set[str], target: str) -> bool:
+        head_id, tip = self.resolve(head), self.resolve(f"refs/heads/{target}")
+        if head_id is None or tip is None or head_id not in self.commits:
+            return False
+        parents = self.commits[head_id]
+        if any(self.is_ancestor(a, head_id) for a in accepted) and self.is_ancestor(head_id, tip):
+            return True
+        return (
+            len(parents) == 2
+            and parents[0] in accepted
+            and self.is_ancestor(parents[1], tip)
+        )
+
     def checkouts(self, branch: str) -> tuple[Path, ...]:
         return tuple(path for path, (name, _) in self.checkout_map.items() if name == branch)
 

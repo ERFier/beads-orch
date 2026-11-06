@@ -9,6 +9,7 @@ import threading
 
 import pytest
 
+from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.git import GitVcs
 from beads_orch.ports.vcs import SyncOutcome, Vcs, VcsError
@@ -241,6 +242,35 @@ def test_sync_refuses_a_dirty_checkout(repo):
 
 def test_req598_same_case_both_implementations(repo):
     test_req595_create_only_ref(repo)
+
+
+def test_req130_base_merge_on_accepts_only_orchs_own_base_merge(repo, monkeypatch):
+    port, root, old, head = repo
+    if isinstance(port, GitVcs):
+        monkeypatch.setattr(gitops, "ref_dir", lambda db: root)
+        g(root, "checkout", "-q", "-b", "work", "source")
+        g(root, "checkout", "-q", "-b", "other", "target")
+        (root / "other").write_text("o")
+        g(root, "add", "other")
+        g(root, "commit", "-qm", "other")
+        g(root, "checkout", "-q", "work")
+        g(root, "merge", "-q", "--no-edit", "--no-ff", "other")
+        merged = g(root, "rev-parse", "HEAD")
+        g(root, "branch", "-f", "target", "other")
+        g(root, "checkout", "-q", "-b", "undecided", "source")
+        (root / "u").write_text("u")
+        g(root, "add", "u")
+        g(root, "commit", "-qm", "undecided")
+        g(root, "merge", "-q", "--no-edit", "--no-ff", "other")
+        undecided_merge = g(root, "rev-parse", "HEAD")
+    else:
+        other = port.commit(old)
+        port.refs["refs/heads/target"] = other
+        merged = port.commit(head, other)
+        undecided_merge = port.commit(port.commit(head), other)
+    assert port.base_merge_on(merged, {head}, "target")
+    assert not port.base_merge_on(undecided_merge, {head}, "target")
+    assert port.base_merge_on(head, {head}, "source")  # no own commit: a fast-forward
 
 
 # --- security and edge cases (REQ-101, REQ-103, REQ-130, REQ-595, REQ-596) ---------------------

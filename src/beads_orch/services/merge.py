@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..core.events import UnitClosed, UnitMerged
@@ -73,6 +73,7 @@ class MergeService:
         source, target, db = spec.source, spec.target, spec.db
         tid = unit.key
         approval = spec.approval
+        accepted = approval.accepted  # grows over the attempts, as orch's own base merges land
         for attempt in range(1 + spec.conflict.retries):
             state = "ok"
             if spec.sync == "base" and spec.checkout is not None:
@@ -85,9 +86,8 @@ class MergeService:
                     )
                     return MergeResult(False, why, "conflict")
             pinned = self._vcs.head(at=spec.checkout)
-            accepted = approval.accepted
             if accepted is not None:
-                if state == "merged" and self._base_merge_on(pinned, accepted, target):
+                if state == "merged" and self._vcs.base_merge_on(pinned, accepted, target):
                     accepted = accepted | {pinned}
                 if pinned not in accepted:
                     if approval.approved:
@@ -151,7 +151,8 @@ class MergeService:
         at = self._now()
         event_unit = unit
         if after.change_merge:
-            event_unit = UnitRef(UnitKind.CHANGE, db, unit.key)
+            name = PurePosixPath(after.change_key.split(":", 1)[-1]).name or unit.key
+            event_unit = UnitRef(UnitKind.CHANGE, db, name)
         events: tuple[Any, ...] = (
             UnitMerged(
                 event_unit, version, at, source=spec.source, target=target, commit=commit,
@@ -169,13 +170,3 @@ class MergeService:
             self._log(f"{tid}: could not publish the merge events: {e}")
         self._effects.after_close(spec)
         return True
-
-    def _base_merge_on(self, head: str, accepted: frozenset[str], target: str) -> bool:
-        """True when `head` holds an accepted tip and the target's tip (orch's own base merge)."""
-        tip = self._vcs.resolve(f"refs/heads/{target}")
-        return bool(
-            head
-            and tip
-            and self._vcs.is_ancestor(tip, head)
-            and any(self._vcs.is_ancestor(a, head) for a in accepted)
-        )

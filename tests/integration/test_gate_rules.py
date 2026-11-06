@@ -48,6 +48,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
     monkeypatch.setattr(C, "general", {"journal": False}, raising=False)
     monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
     monkeypatch.setenv("MARK", str(marker))
     lines: list[str] = []
     monkeypatch.setattr(gitops, "log", lambda msg, *a, **k: lines.append(str(msg)))

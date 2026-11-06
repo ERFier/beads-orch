@@ -454,8 +454,10 @@ def test_req224_the_merge_subject_needs_the_merge_to_be_in_progress(run):
 
 
 @pytest.fixture
-def merge(run, monkeypatch):
+def merge(run, monkeypatch, tmp_path):
     """A concluded resolution on its ticket branch, ready for `gitops.do_merge`."""
+    monkeypatch.setattr(config.C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(config.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     run.go()  # leaves the committed merge; the stub gate stopped the attempt after it
     run.gates = []
 
