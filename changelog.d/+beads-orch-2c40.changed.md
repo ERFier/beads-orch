@@ -1,0 +1,1 @@
+Plugin hooks `merged` and `closed_unchanged` are delivered through a persisted outbox (the new `outbox` section of `state.json`), at most once, and a hook that was pending when orch stopped runs at the next start.

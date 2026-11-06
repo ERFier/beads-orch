@@ -43,6 +43,7 @@ from . import (  # noqa: F401 - register the built-in kinds
 )
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
+from .app import events as app_events
 from .beads import (
     HOLD_LABELS,
     bd_close,
@@ -1728,6 +1729,10 @@ def run(once=False, max_tickets=None):
             print(f"orch run: {e}")
             raise SystemExit(2) from None
         load_plugins()
+        try:
+            app_events.drain()
+        except Exception as e:  # noqa: BLE001 - delivery never stops the start
+            log(f"events: drain failed: {e!r}")
         try:
             pipeline.check_steps(C)
         except ConfigError as e:
