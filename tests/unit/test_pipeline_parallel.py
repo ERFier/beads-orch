@@ -9,6 +9,7 @@ import pytest
 from beads_orch import pipeline, slots
 from beads_orch.app import events, reactions
 from beads_orch.config import C
+from beads_orch.core.events import UnitClosed
 
 RUN = "a" * 12
 FOLDER = "openspec/changes/z"
@@ -310,6 +311,18 @@ def test_req368_change_merge_first(early_env):
     assert e["run"] != RUN and e["queue"] == []
 
 
+@pytest.mark.req("REQ-600")
+def test_req600_early_run_end_publishes_finished(early_env, monkeypatch):
+    published = []
+    monkeypatch.setattr(events, "publish", published.append)
+    e = running_early()
+    e["queue"] = ["sys:openspec/changes/y"]
+    pipeline._start_condition({"specs": {}}, "sys", e, NOW)
+    closed = [x for x in published if isinstance(x, UnitClosed)]
+    assert [(str(x.unit), x.outcome) for x in closed] == [(f"pipeline-run:sys:{RUN}", "finished")]
+    assert e["run"] != RUN
+
+
 @pytest.mark.req("REQ-368")
 def test_req368_early_run_with_a_proposal_is_not_ended(early_env):
     e = running_early(proposal={"ticket": "t-1", "change": "z", "folder": FOLDER})
@@ -509,6 +522,21 @@ def test_req554_waiting_plan_yields(env, monkeypatch):
     assert f"pipeline sys: run {old} parked: batch p yields to expedited batch x" in env.logs
     assert (e["state"], e["early"], e["index"], e["run"] != old) == ("running", True, 1, True)
     assert e["in_flight"] == [y_entry()] and e["proposal"] is None
+
+
+@pytest.mark.req("REQ-600")
+def test_req600_parked_run_publishes_finished(env, monkeypatch):
+    published = []
+    monkeypatch.setattr(events, "publish", published.append)
+    c = _park_ctx(
+        monkeypatch, ranking=_ranking(("x", ["x-1"], []), ("p", ["p-1"], [])), marks=["x-1"]
+    )
+    old = c.entry["run"]
+    out = pipeline._plan(c)
+    assert isinstance(out, pipeline._Parked)
+    closed = [x for x in published if isinstance(x, UnitClosed)]
+    assert [(str(x.unit), x.outcome) for x in closed] == [(f"pipeline-run:sys:{old}", "finished")]
+    assert c.entry["run"] != old
 
 
 @pytest.mark.req("REQ-554")

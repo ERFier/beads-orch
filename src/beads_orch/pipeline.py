@@ -1531,6 +1531,7 @@ def _start_condition(s, db: str, e: dict, now: datetime) -> None:
             name = "?"
         log(f"pipeline {db}: run {e['run']} for a free slot ended: change {name} finished first")
         e["state"] = "done"
+        _run_closed(db, e, CHANGE)
     if e["state"] == "done" and e["queue"]:
         _begin(e, db, e["queue"].pop(0), 0, now)
 
@@ -3465,6 +3466,7 @@ def _park_for_expedited(ctx: StepContext, waiting: Outcome, batch: str) -> Outco
     log(f"pipeline {db}: run {e['run']} parked: batch {batch} yields to expedited batch {x}")
     e["state"] = "done"
     log(f"pipeline {db}: run {e['run']} finished")
+    _run_closed(db, e, ctx.kind)
     _begin(e, db, None, steps.index("propose"), ctx.now, early=True)
     return _Parked("wait", waiting.message)
 
