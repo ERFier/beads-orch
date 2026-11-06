@@ -173,7 +173,8 @@ class GitMergeEffects:
     def after_close(self, spec: MergeSpec) -> None:
         if spec.after.finish_replan:
             gitops._finish_replan(self.db, self.tid, self.s, spec.target)
-        gitops.remove_worktree(self.db, self.tid, spec.source)
+        if spec.kind is not MergeKind.CHANGE_MERGE:  # its branch is deleted by the caller
+            gitops.remove_worktree(self.db, self.tid, spec.source)
 
     def extra_events(self, spec: MergeSpec, commit: str) -> tuple[Event, ...]:
         key = spec.after.change_key
