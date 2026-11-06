@@ -17,7 +17,7 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, TypeGuard
@@ -64,7 +64,7 @@ from .config import (
     repo_path,
     root_of,
 )
-from .core.units import TicketRecord
+from .core.units import MiniChangeRecord, ResolutionRecord, TicketRecord, UnitKind, UnitRef
 from .failures import classify_gate
 from .gatebackends import (
     _ID_OK,
@@ -80,18 +80,18 @@ from .gatebackends import (
 from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
+from .ports.units import ChangeUnit
 from .slots import change_merge_priority
 from .slots import count as slot_count
 from .slots import limit as slot_limit
 from .state import (
     OID_RE,
     IdNumber,
-    flagged,
     load_state,
     q_all,
     save_state,
-    write_release_trigger,
 )
+from .store.changes import changes as change_repo
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
 from .util import (
@@ -1059,15 +1059,15 @@ def parse_candidates_line(text: str) -> tuple[list[str], list[str]]:
     return ids, dropped
 
 
-def _hand_written(db: str, e: dict, rec: dict) -> list[str]:
+def _hand_written(db: str, e: dict, rec: ChangeUnit) -> list[str]:
     """Ids of the `Candidates:` line of the proposal at the record's base commit."""
-    commit, key = rec.get("commit"), e["change"]
+    commit, key = getattr(rec, "commit", None), e["change"]
     if not (isinstance(commit, str) and OID_RE.fullmatch(commit) and isinstance(key, str)):
         return []
     folder = key.split(":", 1)[-1]
     if folder.startswith(("/", "-")) or ".." in folder.split("/"):
         return []
-    names = ("spec.md",) if rec.get("format") == "speckit" else ("proposal.md",)
+    names = ("spec.md",) if getattr(rec, "format", None) == "speckit" else ("proposal.md",)
     for name in names:
         try:
             r = git("show", f"{commit}:{folder}/{name}", cwd=repo_path(db), check=False)
@@ -1254,6 +1254,60 @@ def change_proposal_text(db: str, entry: dict) -> str | None:
     return read(f"openspec/changes/archive/{found[-1]}") if found else None
 
 
+def _record_at(s: dict, state_key: object) -> ChangeUnit | None:
+    """The change record stored under the state key `<db>:<key>`, else None."""
+    db, sep, key = state_key.partition(":") if isinstance(state_key, str) else ("", "", "")
+    return change_repo(s).get(db, key) if sep and db and key else None
+
+
+def _current(s: dict, rec: ChangeUnit) -> ChangeUnit:
+    """The record as the repository holds it now; `rec` itself when it is not stored."""
+    return change_repo(s).get(rec.ref.db, rec.ref.key) or rec
+
+
+def _put(s: dict, rec: ChangeUnit, **fields: object) -> ChangeUnit:
+    """Write the next version of the held record with `fields` changed and return it."""
+    return change_repo(s).put(_current(s, rec).evolve(**fields))
+
+
+def _apply(s: dict, rec: ChangeUnit, step: Callable[[Any], ChangeUnit]) -> ChangeUnit:
+    """Write the record `step` makes from the held record (a transition of `core/units`)."""
+    return change_repo(s).put(step(_current(s, rec)))
+
+
+def _conflict_of(rec: ChangeUnit) -> list[str] | None:
+    """The paths in conflict, None when there are none."""
+    res = rec.resolution
+    return list(res.paths) if res is not None and res.paths else None
+
+
+def _ticket_of(rec: ChangeUnit) -> str | None:
+    """The resolution ticket: "" once handed back to the human, None when never created."""
+    return rec.resolution.ticket if rec.resolution is not None else None
+
+
+def _resolution_with(rec: ChangeUnit, **fields: object) -> ResolutionRecord:
+    base = rec.resolution or ResolutionRecord(UnitRef(UnitKind.RESOLUTION, rec.ref.db, rec.ref.key))
+    return replace(base, **fields)  # type: ignore[arg-type]
+
+
+def _clear_paths(s: dict, rec: ChangeUnit) -> ChangeUnit:
+    """Drop the paths in conflict and keep the resolution ticket."""
+    return _put(s, rec, resolution=_resolution_with(_current(s, rec), paths=()))
+
+
+def _drop_ticket(s: dict, rec: ChangeUnit) -> ChangeUnit:
+    """Forget the resolution ticket (absent, not "") and keep the paths in conflict."""
+    return _put(s, rec, resolution=_resolution_with(_current(s, rec), ticket=None))
+
+
+def _stored_branch(rec: ChangeUnit) -> str:
+    """The integration branch the record names; a record without one is a caller's error."""
+    if not rec.integration_branch:
+        raise KeyError("integration_branch")
+    return rec.integration_branch
+
+
 def change_candidates(s, db: str, entry: dict) -> list[str]:
     """The candidate ids a finished change covers (ADR-0026 Decision 10); never free text."""
     name = entry.get("name")
@@ -1268,9 +1322,8 @@ def change_candidates(s, db: str, entry: dict) -> list[str]:
                     for x in cands
                     if isinstance(x, str) and _ID_OK.fullmatch(x) and not x.startswith("-")
                 ]
-    specs = s.get("specs") if isinstance(s, dict) else None
-    rec = specs.get(entry.get("change")) if isinstance(specs, dict) else None
-    return _hand_written(db, entry, rec) if isinstance(rec, dict) else []
+    rec = _record_at(s, entry.get("change")) if isinstance(s, dict) else None
+    return _hand_written(db, entry, rec) if rec is not None else []
 
 
 def change_candidate_ids(s: dict, db: str, k: str) -> list[str]:
@@ -2381,10 +2434,10 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     if not movable(db, target, s):
         raise ValueError(f"{target} is not a branch orch may move in {db}.")
     if ce is not None:
-        ct = ce[1].get("conflict_ticket")
+        ct = _ticket_of(ce)
         # before the children check (ADR-0038 Decision 9); an unknown status keeps the wait
         if ct and (_ticket(db, ct) or {}).get("status") != "closed":
-            why = f"Change {ce[0]} is resolving a base conflict in {ct}; the merge waits."
+            why = f"Change {ce.key} is resolving a base conflict in {ct}; the merge waits."
             return False, why, "change"
     kids = open_descendants(tid, open_issues(db))
     if kids:
@@ -2393,17 +2446,17 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         err = _prepare_decision(s, db, tid, i, "base")
         if err is not None:
             return False, err, "env"
-        return _merge_change(db, tid, s, i, *ce, decided=decided, approved=approved)
+        return _merge_change(db, tid, s, i, ce, decided=decided, approved=approved)
     found = change_of(db, tid, s, held=True)
+    k = found.key if found is not None else ""
     # the resolution ticket's own merge ends the conflict, so the hold and the base sync, which
     # would only report that conflict again, do not apply to it (ADR-0038 Decision 3)
     resolving = found is not None and resolution_of(db, tid, s) is not None
     if found is not None:
-        k, rec = found
-        if rec.get("blocked") or (rec.get("conflict") and not resolving):
+        if found.blocked or (_conflict_of(found) and not resolving):
             return False, f"Change {k} is held; the merge waits.", "change"
     if found is not None and not resolving:
-        state_ = sync_integration(db, k, rec)[0]
+        state_ = sync_integration(db, found, s)[0]
         if state_ in ("conflict", "retry"):
             return (
                 False,
@@ -2513,11 +2566,10 @@ def finish_merged(db: str, tid: str, s: dict) -> bool:
     rp = ref_dir(db)
     ce = change_epic(db, tid, s)
     if ce is not None:
-        k, rec = ce
-        name = rec.get("integration_branch") or integration_branch(k, rec)
+        name = ce.integration_branch or integration_branch(ce.key, ce)
         if not _merged_into(rp, name, base_of(db)):
             return False
-        return _finish_change_merge(db, tid, s, i, k, rec, name, base_of(db), what="recovered: ")
+        return _finish_change_merge(db, tid, s, i, ce, name, base_of(db), what="recovered: ")
     branch = ticket_repo(s).ticket(db, tid).branch or branch_name(i)
     target = ticket_base(db, i, s)
     if not _merged_into(rp, branch, target):
@@ -2525,10 +2577,10 @@ def finish_merged(db: str, tid: str, s: dict) -> bool:
     dscope = "base"
     found = change_of(db, tid, s, held=True)
     if found is not None and target != base_of(db):
-        dscope = f"change:{PurePosixPath(found[0].split(':', 1)[1]).name}"
+        dscope = f"change:{PurePosixPath(found.ref.key).name}"
     if not _after_merge(
         db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}",
-        change_key=found[0] if found is not None else None, what="recovered: ",
+        change_key=found.key if found is not None else None, what="recovered: ",
     ):  # fmt: skip
         return False
     _finish_replan(db, tid, s, target)
@@ -2562,7 +2614,6 @@ def _after_merge(
     s: dict,
     dscope: str,
     close_reason: str,
-    notify: tuple[str, str] | None = None,
     before_close: Callable[[], None] | None = None,
     change_key: str | None = None,
     change_merge: bool = False,
@@ -2571,13 +2622,13 @@ def _after_merge(
     """The epilogue both merge paths share once `merge_into` moved the target.
 
     Registers the ticket's decision, drops the merge labels, runs `before_close`, writes the
-    release trigger of a flagged ticket (REQ-515: the only place it is written; `change_key` is
-    the change of a merge into an integration branch, None for a merge into the base), then
     closes the ticket (a failure is logged, never raised: the branch has moved already), then
     logs, publishes `UnitMerged`, `UnitClosed` (outcome `merged`) and, when the ticket is the
-    archive ticket of its change, `ChangeArchived` (REQ-585), and, with `notify` = (event,
-    message), notifies. `change_merge` (a change merge) makes the unit the change, not the
-    ticket. Returns False when the close failed; nothing is published or notified then.
+    archive ticket of its change, `ChangeArchived` (REQ-585). The `release-trigger` subscriber
+    writes the release trigger of a flagged ticket from `UnitMerged` after the close (REQ-599;
+    `change_key` is the change of a merge into an integration branch) and `notifications` sends
+    `change-merged` (REQ-601). `change_merge` (a change merge) makes the unit the change, not the
+    ticket. Returns False when the close failed; nothing is published then.
     """
     rec = ticket_repo(s).ticket(db, tid)
     if rec.decision:
@@ -2586,11 +2637,6 @@ def _after_merge(
     label_rm(db, tid, "needs-human")
     if before_close is not None:
         before_close()
-    if flagged(issue):
-        if target == base_of(db):
-            write_release_trigger(s, db, str(tid), None)
-        elif change_key is not None:
-            write_release_trigger(s, db, str(tid), change_key)
     try:
         bd_close(db, tid, close_reason)
     except (OSError, subprocess.SubprocessError) as e:
@@ -2598,8 +2644,6 @@ def _after_merge(
         return False
     log(f"{tid}: {what}merged into {db}/{target}")
     _publish_merged(db, tid, issue, branch, target, s, close_reason, change_key, change_merge)
-    if notify is not None:
-        notify_event(notify[0], notify[1], db=db, subject=key(db, tid))
     return True
 
 
@@ -2617,7 +2661,6 @@ def _publish_merged(
     """Publish the events of a merge that closed its ticket (REQ-585)."""
     from .app import events as app_events  # inside: app.events imports hooks and the stores
     from .core.events import ChangeArchived, UnitClosed, UnitMerged
-    from .core.units import UnitKind, UnitRef
 
     at = utc_z()
     cname = PurePosixPath(change_key.split(":", 1)[1]).name if change_key else ""
@@ -2626,18 +2669,18 @@ def _publish_merged(
         if change_merge and cname
         else UnitRef(UnitKind.TICKET, db, str(tid))
     )
+    tip = _head(ref_dir(db), f"refs/heads/{target}")
     archived: tuple[ChangeArchived, ...] = ()
-    if (
-        change_key
-        and cname
-        and (s.get("specs", {}).get(change_key) or {}).get("archive_ticket") == tid
-    ):
-        archived = (ChangeArchived(UnitRef(UnitKind.CHANGE, db, cname), 0, at),)
+    archive = getattr(_record_at(s, change_key), "archive", None) if change_key else None
+    if change_key and cname and archive is not None and archive.ticket == tid:
+        archived = (
+            ChangeArchived(UnitRef(UnitKind.CHANGE, db, cname), 0, at, target=target, commit=tip),
+        )
     try:
         app_events.publish(
             UnitMerged(
-                unit, 0, at, source=branch, target=target,
-                commit=_head(ref_dir(db), f"refs/heads/{target}"), row=issue,
+                unit, 0, at, source=branch, target=target, commit=tip,
+                change=change_key or "", row=issue,
             ),
             UnitClosed(
                 unit, 0, at, reason=close_reason, outcome="merged", target=target, row=issue
@@ -2694,14 +2737,15 @@ def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
 
 
 def _merge_change(
-    db, tid, s, epic_issue, k, rec, decided: str | None = None, approved: bool = False
+    db, tid, s, epic_issue, rec: ChangeUnit, decided: str | None = None, approved: bool = False
 ) -> tuple[bool, str, str]:
     """Merge a change's integration branch into the base after the full merge gate (ADR-0019)."""
-    base, name, rp = base_of(db), rec["integration_branch"], repo_path(db)
+    base, name, rp = base_of(db), _stored_branch(rec), repo_path(db)
+    k = rec.key
     ref = f"refs/heads/{name}"
     accepted = {decided} if decided is not None else None
     for attempt in range(2):
-        state_ = sync_integration(db, k, rec)[0]
+        state_ = sync_integration(db, rec, s)[0]
         if state_ in ("conflict", "retry"):
             return (
                 False,
@@ -2767,20 +2811,17 @@ def _merge_change(
                 continue
             log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
         return False, why, "moved" if kind == "conflict" else kind
-    _finish_change_merge(db, tid, s, epic_issue, k, rec, name, base)
+    _finish_change_merge(db, tid, s, epic_issue, rec, name, base)
     return True, "", ""
 
 
 def _finish_change_merge(
-    db, tid, s, epic_issue, k, rec, name: str, base: str, *, what: str = ""
+    db, tid, s, epic_issue, rec: ChangeUnit, name: str, base: str, *, what: str = ""
 ) -> bool:
     """The bookkeeping after a change merge; the integration branch stays until it is done."""
-    rec["change_merge"] = "merged"
-    decisions.promote_change(s, db, PurePosixPath(k.split(":", 1)[1]).name)
-    msg = (
-        f"change {safe(name, 100)} merged into {safe(base, 100)}: "
-        f"{ticket_text(db, tid, epic_issue.get('title'))}"
-    )
+    k = rec.key
+    rec = _apply(s, rec, lambda r: r.merged())
+    decisions.promote_change(s, db, PurePosixPath(rec.ref.key).name)
     if not _after_merge(
         db,
         tid,
@@ -2790,14 +2831,13 @@ def _finish_change_merge(
         s=s,
         dscope="base",
         close_reason=f"Change merged into {base}",
-        notify=("change-merged", msg),
-        before_close=lambda: _test_budget(db, tid, k, rec, s=s),
+        before_close=lambda: _test_budget(db, tid, rec, s),
         change_key=k,
         change_merge=True,
         what=f"{what}change {name} ",
     ):
         return False
-    rec["done"] = True
+    _apply(s, rec, lambda r: r.finished())
     r = git("branch", "-D", name, cwd=repo_path(db), check=False)
     if r.returncode:
         log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
@@ -2901,17 +2941,18 @@ def _measured_text(
     )
 
 
-def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) -> None:
+def _test_budget(db: str, tid: str, rec: ChangeUnit, s: dict) -> None:
     """The budget check after a change merge (ADR-0029 Decision 6); never raises."""
+    k = rec.key
     try:
-        if not journal.enabled() or "test_budget" in rec:
+        if not journal.enabled() or getattr(_current(s, rec), "test_budget", None) is not None:
             return
         lines = journal.read()
         group = C.repos[db].get("test_budget_e2e_group", "tests/e2e")
         pair = journal.budget_gates(lines, db, {tid})
         earlier = (journal._budget_pick(lines, db, {tid}) or ({}, []))[1]
         res = journal.test_budget(lines, db, {tid}, group)
-        rec["test_budget"] = res if res is not None else {}
+        rec = _put(s, rec, test_budget=res if res is not None else {})
         if res is None:
             return
         est_s = _fmt_budget(res["est_s"], "+.1f")
@@ -2939,7 +2980,7 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
         tests = tests if isinstance(tests, dict) else {}
         groups = tests.get("groups")
         slowest = tests.get("slowest")
-        name = re.sub(r"[^A-Za-z0-9._-]", "", PurePosixPath(k.split(":", 1)[1]).name)[:60] or tid
+        name = re.sub(r"[^A-Za-z0-9._-]", "", PurePosixPath(rec.ref.key).name)[:60] or tid
         data = {
             "change": name,
             "epic": tid,
@@ -2957,15 +2998,14 @@ def _test_budget(db: str, tid: str, k: str, rec: dict, s: dict | None = None) ->
         _budget_failed(tid, e)
         return
     own: set[str] = set()
-    if s is not None:
-        try:
-            own = set(change_candidate_ids(s, db, k))
-        except Exception as e:  # noqa: BLE001 - the lookup never changes the merge
-            log(
-                f"{tid}: test budget: candidate ids unreadable, none skipped: "
-                f"{type(e).__name__}: {flow.one_line(str(e), 200)}"
-            )
-            own = set()
+    try:
+        own = set(change_candidate_ids(s, db, k))
+    except Exception as e:  # noqa: BLE001 - the lookup never changes the merge
+        log(
+            f"{tid}: test budget: candidate ids unreadable, none skipped: "
+            f"{type(e).__name__}: {flow.one_line(str(e), 200)}"
+        )
+        own = set()
     if own:
         try:
             paid = [
@@ -3047,13 +3087,13 @@ def merge_unit(db: str, i: dict, s: dict) -> approval.Unit:
         held = ticket_repo(s).get(db, tid)
         branch = (held.branch if held is not None else None) or branch_name(i)
         return approval.Unit(db, tid, "ticket", branch, (tid,))
-    rec = ce[1]
-    ids = set(rec.get("tickets") or {})
+    ids = set(ce.tickets)
     ids.update(x["id"] for x in all_issues(db) if str(x.get("id", "")).startswith(f"{tid}."))
-    if rec.get("archive_ticket"):
-        ids.add(rec["archive_ticket"])
+    archive = getattr(ce, "archive", None)
+    if archive is not None and archive.ticket:
+        ids.add(archive.ticket)
     ids.discard(tid)
-    return approval.Unit(db, tid, "change", rec["integration_branch"], (tid, *sorted(ids)))
+    return approval.Unit(db, tid, "change", _stored_branch(ce), (tid, *sorted(ids)))
 
 
 def _fail_closed(db: str, s: dict, tid: str, reason: str) -> tuple[approval.Decision, bool]:
@@ -3098,7 +3138,7 @@ def hold_for_approval(
         return False, None
     label_add(db, tid, "ready-to-merge")
     ce = change_epic(db, tid, s)
-    name = PurePosixPath(ce[0].split(":", 1)[1]).name if ce is not None else ""
+    name = PurePosixPath(ce.ref.key).name if ce is not None else ""
     if decision is None:
         if ce is not None:
             text = f"{ticket_text(db, tid, i.get('title'))}: change {safe(name, 100)} ready"
@@ -3163,7 +3203,7 @@ def notify_ready(db: str, i: dict, s: dict) -> None:
     """The ready-to-merge notification of a "human" decision with the stored summary's lines."""
     tid = i["id"]
     ce = change_epic(db, tid, s)
-    name = PurePosixPath(ce[0].split(":", 1)[1]).name if ce is not None else ""
+    name = PurePosixPath(ce.ref.key).name if ce is not None else ""
     entry = approval.stored(s, db, tid)
     if ce is not None:
         lines = [f"{ticket_text(db, tid, i.get('title'))}: change {safe(name, 100)} ready"]
@@ -3243,7 +3283,7 @@ def merge_keys(db: str, tid: str, target: str, s: dict) -> set[str]:
     if ce is not None:
         # A member merge into its integration branch only reads the base when it syncs; it must
         # not hold the base key, or the base's own merge queue job starves (beads-orch-0gvgo).
-        name = ce[1].get("integration_branch") or integration_branch(ce[0], ce[1])
+        name = ce.integration_branch or integration_branch(ce.key, ce)
         keys.add(pool.target_key(db, name))
     return keys
 
@@ -3528,7 +3568,7 @@ def reopen_after_merge_failure(db, i, s, why):
     log(f"{tid}: sent back — {why.splitlines()[0]}")
 
 
-def integration_branch(k: str, rec: dict | None = None) -> str:
+def integration_branch(k: str, rec: ChangeUnit | None = None) -> str:
     """Name of the integration branch for the record key `k` = "<db>:<path>" (ADR-0019).
 
     A `replan/<ticket>` record builds on `<prefix>/replan-<ticket>` with the prefix stored in
@@ -3537,7 +3577,10 @@ def integration_branch(k: str, rec: dict | None = None) -> str:
     prefixes = C.general.get("branch_prefixes", {})
     replanned = replan_of(k)
     if replanned:
-        stored = rec.get("branch_prefix") if isinstance(rec, dict) else None
+        # an entry without the replan format keeps its prefix among the unknown fields
+        stored = getattr(rec, "branch_prefix", None) or (
+            rec.extra.get("branch_prefix") if rec else None
+        )
         prefix = stored if isinstance(stored, str) and stored else None
         prefix = prefix or prefixes.get("feature", "feature")
         return f"{prefix}/replan-{replanned}"
@@ -3547,19 +3590,22 @@ def integration_branch(k: str, rec: dict | None = None) -> str:
     return f"{prefixes.get('feature', 'feature')}/{path.name}"
 
 
-def ensure_integration(db: str, k: str, rec: dict) -> bool:
-    """Check the integration branch name and create the branch from the base once (ADR-0019)."""
+def ensure_integration(db: str, rec: ChangeUnit, s: dict) -> bool:
+    """Check the integration branch name and create the branch from the base once (ADR-0019).
+
+    The branch name or the reason the change is blocked is written to the record."""
+    k = rec.key
     cwd = repo_path(db)
 
     def exists(name: str) -> bool:
         ref = f"refs/heads/{name}"
         return git("rev-parse", "--verify", "--quiet", ref, cwd=cwd, check=False).returncode == 0
 
-    named = rec.get("integration_branch")
+    named = rec.integration_branch
     if isinstance(named, str) and named and exists(named):
         return True
     name = integration_branch(k, rec)
-    folder = PurePosixPath(k.split(":", 1)[1]).name
+    folder = PurePosixPath(rec.ref.key).name
     why = None
     if (
         folder.startswith("-")
@@ -3583,59 +3629,56 @@ def ensure_integration(db: str, k: str, rec: dict) -> bool:
     ):
         why = f"branch {name} exists and was not created by orch; delete or rename it"
     if why:
-        why += f". Remove needs-human from {rec['epic']} to continue."
-        rec["blocked"] = why
-        needs_human(db, rec["epic"], why)
+        why += f". Remove needs-human from {rec.epic} to continue."
+        _put(s, rec, blocked=why)
+        needs_human(db, rec.epic, why)
         return False
-    rec["integration_branch"] = name
+    if named != name:
+        rec = _put(s, rec, integration_branch=name)
     if exists(name):
         return True
     r = git("branch", name, f"refs/heads/{base_of(db)}", cwd=cwd, check=False)
     if r.returncode != 0:
-        rec.pop("integration_branch", None)
+        _put(s, rec, integration_branch=None)
         log(f"{k}: git branch {name} failed: {(r.stderr or '').strip()}")
         return False
     return True
 
 
-def change_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict] | None:
-    """The open integration record (key, rec) that `tid` belongs to, else None.
+def _is_replan(rec: ChangeUnit) -> bool:
+    return isinstance(rec, MiniChangeRecord) or getattr(rec, "format", None) == "replan"
+
+
+def change_of(db: str, tid: str, s: dict, held: bool = False) -> ChangeUnit | None:
+    """The open integration record that `tid` belongs to, else None.
 
     A `blocked` record is skipped unless `held` is true (the hold checks need it)."""
-    specs = s.get("specs") or {}
-    for k in sorted(specs):
-        rec = specs[k]
-        if not k.startswith(f"{db}:") or rec.get("integration") is not True:
+    for rec in change_repo(s).changes(db):
+        if not rec.integration:
             continue
-        if rec.get("done") or (rec.get("blocked") and not held):
+        if rec.done or (rec.blocked and not held):
             continue
-        epic = rec.get("epic")
-        members = rec.get("tickets")
-        if not isinstance(members, dict | list | tuple):
-            members = {}
+        epic = rec.epic
+        members = rec.tickets
         if tid in members or (epic and (root_of(tid) == epic or tid.startswith(epic + "."))):
-            return k, rec
+            return rec
         # a sub-ticket of a member (a replanned bug-batch member keeps its id, ADR-0097 D7)
         parts = tid.split(".")
         if any(".".join(parts[:i]) in members for i in range(1, len(parts))):
-            return k, rec
+            return rec
     return None
 
 
-def replan_record_of(db: str, tid: str, s: dict, held: bool = False) -> tuple[str, dict] | None:
+def replan_record_of(db: str, tid: str, s: dict, held: bool = False) -> ChangeUnit | None:
     """The open `replan` record whose epic is `tid`, else None (ADR-0105, REQ-522).
 
     A `blocked` record is skipped unless `held` is true."""
-    specs = s.get("specs") or {}
-    for k in sorted(specs):
-        rec = specs[k]
-        if not k.startswith(f"{db}:") or not isinstance(rec, dict):
+    for rec in change_repo(s).changes(db):
+        if not _is_replan(rec) or not rec.integration:
             continue
-        if rec.get("format") != "replan" or rec.get("integration") is not True:
+        if rec.done or (rec.blocked and not held) or rec.epic != tid:
             continue
-        if rec.get("done") or (rec.get("blocked") and not held) or rec.get("epic") != tid:
-            continue
-        return k, rec
+        return rec
     return None
 
 
@@ -3647,30 +3690,25 @@ def _finish_replan(db: str, tid: str, s: dict, target: str) -> None:
     found = replan_record_of(db, tid, s, held=True)
     if found is None:
         return
-    k, rec = found
-    rec["done"] = True
-    name = rec.get("integration_branch") or integration_branch(k, rec)
+    rec = _apply(s, found, lambda r: r.finished())
+    name = rec.integration_branch or integration_branch(rec.key, rec)
     r = git("branch", "-D", name, cwd=repo_path(db), check=False)
     if r.returncode:
-        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
+        log(f"{rec.key}: could not delete {name}: {r.stderr[-300:]}")
 
 
 def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> None:
     """Mark an open `replan` record done whose epic was closed without a merge; the integration
     branch stays (ADR-0105 Decision 3, REQ-523)."""
-    specs = s.get("specs") or {}
-    for k in sorted(specs):
-        rec = specs[k]
-        if not k.startswith(f"{db}:") or not isinstance(rec, dict):
-            continue
-        epic = rec.get("epic")
-        if replan_of(k) is None or rec.get("format") != "replan" or rec.get("done"):
+    for rec in change_repo(s).changes(db):
+        epic = rec.epic
+        if replan_of(rec.key) is None or not _is_replan(rec) or rec.done:
             continue
         if not isinstance(epic, str) or not closed(epic):
             continue
-        name = rec.get("integration_branch") or integration_branch(k, rec)
-        rec["done"] = True
-        log(f"{k}: {epic} closed without a merge; {name} kept")
+        name = rec.integration_branch or integration_branch(rec.key, rec)
+        _apply(s, rec, lambda r: r.finished())
+        log(f"{rec.key}: {epic} closed without a merge; {name} kept")
 
 
 def open_replan_change(db: str, i: dict, s: dict) -> str | None:
@@ -3681,17 +3719,9 @@ def open_replan_change(db: str, i: dict, s: dict) -> str | None:
     tid = i["id"]
     own = f"{db}:replan/{tid}"
     found = change_of(db, tid, s, held=True)
-    if found is not None and found[0] != own:
+    if found is not None and found.key != own:
         return None
-    specs = s.get("specs") or {}
-    if any(
-        isinstance(rec, dict)
-        and k != own
-        and k.startswith(f"{db}:")
-        and rec.get("epic") == tid
-        and not rec.get("done")
-        for k, rec in specs.items()
-    ):
+    if any(r.key != own and r.epic == tid and not r.done for r in change_repo(s).changes(db)):
         return None
     base = base_of(db)
 
@@ -3723,32 +3753,56 @@ def open_replan_change(db: str, i: dict, s: dict) -> str | None:
         if started is not None and started.branch:
             why_not(f"{sid} already started")
             return None
-    k = f"{db}:replan/{tid}"
-    rec = specs.setdefault(k, {})
-    members = rec.get("tickets")
-    members = dict(members) if isinstance(members, dict) else {}
+    k = own
+    crepo = change_repo(s)
+    existing = crepo.get(db, f"replan/{tid}")
+    members = dict(existing.tickets) if existing is not None else {}
     for sid in subs:
-        members.setdefault(sid, [])
-    rec.update(
-        format="replan",
-        tickets=members,
-        epic=tid,
-        integration=True,
-        branch_prefix=branch_prefix(i),
-    )
-    s["specs"] = specs
+        members.setdefault(sid, ())
+    if isinstance(existing, MiniChangeRecord):
+        bp = branch_prefix(i)
+        if (
+            dict(existing.tickets) != members
+            or existing.epic != tid
+            or not existing.integration
+            or existing.branch_prefix != bp
+        ):  # a replayed pass writes nothing new
+            crepo.put(
+                existing.evolve(tickets=members, epic=tid, integration=True, branch_prefix=bp)
+            )
+    else:
+        # no record yet, or an entry that did not carry the replan format: write it as one
+        kept = (
+            {
+                f: getattr(existing, f)
+                for f in ("integration_branch", "blocked", "resolution", "done", "extra")
+            }
+            if existing is not None
+            else {}
+        )
+        crepo.put(
+            MiniChangeRecord(
+                UnitRef(UnitKind.MINI_CHANGE, db, f"replan/{tid}"),
+                version=existing.version + 1 if existing is not None else 1,
+                tickets=members,
+                epic=tid,
+                integration=True,
+                branch_prefix=branch_prefix(i),
+                **kept,
+            )
+        )
     lim = slot_limit(db)
     slot = "" if lim is None else f", change slot {slot_count(s, db)} of {lim}"
     log(f"{tid}: sub-tickets build on {branch_prefix(i)}/replan-{tid} (mini change{slot})")
     return k
 
 
-def held_change(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
-    """The record (key, rec) when `tid` is a member of a change in conflict or blocked."""
+def held_change(db: str, tid: str, s: dict) -> ChangeUnit | None:
+    """The record when `tid` is a member of a change in conflict or blocked."""
     found = change_of(db, tid, s, held=True)
-    if found is None or not (found[1].get("conflict") or found[1].get("blocked")):
+    if found is None or not (_conflict_of(found) or found.blocked):
         return None
-    ct = found[1].get("conflict_ticket")
+    ct = _ticket_of(found)
     rv = ticket_repo(s).review(db, tid) if ct and tid != ct else None
     if ct and (tid == ct or (rv is not None and rv.review_of == ct)):
         return None  # the resolution ticket and its review pass the hold (ADR-0038)
@@ -3759,10 +3813,10 @@ def held_change(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
     return found
 
 
-def resolution_of(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
-    """The record (key, rec) whose resolution ticket is `tid`, else None."""
+def resolution_of(db: str, tid: str, s: dict) -> ChangeUnit | None:
+    """The record whose resolution ticket is `tid`, else None."""
     found = change_of(db, tid, s, held=True)
-    if found is not None and tid and found[1].get("conflict_ticket") == tid:
+    if found is not None and tid and _ticket_of(found) == tid:
         return found
     return None
 
@@ -3772,8 +3826,7 @@ def ticket_base(db: str, i: dict, s: dict) -> str:
     found = change_of(db, i["id"], s)
     if found is None:
         return base_of(db)
-    k, rec = found
-    return rec.get("integration_branch") or integration_branch(k, rec)
+    return found.integration_branch or integration_branch(found.key, found)
 
 
 def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
@@ -3790,41 +3843,39 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
     if found is None:
         own = replan_record_of(db, tid, s, held=True)
         if own is not None:
-            rec = own[1]
-            if rec.get("conflict") or rec.get("blocked"):
+            if _conflict_of(own) or own.blocked:
                 return None
             if not wt_path(db, tid).exists():
-                if not ensure_integration(db, own[0], rec):
+                if not ensure_integration(db, own, s):
                     return None
-                branch = rec["integration_branch"]
+                own = _current(s, own)
+                branch = _stored_branch(own)
                 with pool.claim({pool.target_key(db, branch)}, wait=False) as ok:
-                    if ok and sync_integration(db, own[0], rec)[0] in ("conflict", "retry"):
+                    if ok and sync_integration(db, own, s)[0] in ("conflict", "retry"):
                         return None
                 if not ok:
                     log(f"{tid}: {branch} is merging; base merge left to its merges")
                 return _worktree_of(s, db, i, branch)
     if found is not None and not wt_path(db, tid).exists() and resolution_of(db, tid, s) is None:
-        k, rec = found
-        if not ensure_integration(db, k, rec):
+        if not ensure_integration(db, found, s):
             return None
+        found = _current(s, found)
         branch = ticket_base(db, i, s)
         with pool.claim({pool.target_key(db, branch)}, wait=False) as ok:
-            if ok and sync_integration(db, k, rec)[0] in ("conflict", "retry"):
+            if ok and sync_integration(db, found, s)[0] in ("conflict", "retry"):
                 return None
         if not ok:
             log(f"{tid}: {branch} is merging; base merge left to its merges")
     return _worktree_of(s, db, i, ticket_base(db, i, s))
 
 
-def change_epic(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
+def change_epic(db: str, tid: str, s: dict) -> ChangeUnit | None:
     """The open record whose epic is `tid` and whose change merge is pending."""
-    specs = s.get("specs") or {}
-    for k in sorted(specs):
-        rec = specs[k]
-        if not k.startswith(f"{db}:") or rec.get("done"):
+    for rec in change_repo(s).changes(db):
+        if rec.done:
             continue
-        if rec.get("epic") == tid and rec.get("change_merge") == "pending":
-            return k, rec
+        if rec.epic == tid and getattr(rec, "change_merge", None) == "pending":
+            return rec
     return None
 
 
@@ -3832,7 +3883,7 @@ def approval_branch(db: str, tid: str, i: dict, s: dict) -> str:
     """The integration branch of a change epic, else the ticket's branch; read-only."""
     ce = change_epic(db, tid, s)
     if ce:
-        return ce[1].get("integration_branch") or integration_branch(ce[0], ce[1])
+        return ce.integration_branch or integration_branch(ce.key, ce)
     held = ticket_repo(s).get(db, tid)
     branch = held.branch if held is not None else None
     return branch if isinstance(branch, str) and branch else branch_name(i)
@@ -3866,8 +3917,7 @@ def movable(db: str, target: str, s: dict) -> bool:
     if target == base_of(db):
         return True
     return any(
-        k.startswith(f"{db}:") and not rec.get("done") and rec.get("integration_branch") == target
-        for k, rec in (s.get("specs") or {}).items()
+        not rec.done and rec.integration_branch == target for rec in change_repo(s).changes(db)
     )
 
 
@@ -4116,7 +4166,7 @@ def _base_moved_since(db: str, ticket: dict, base: str) -> bool:
     return bool(current) and current != m.group(1)
 
 
-def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
+def _end_episode(db: str, rec: ChangeUnit, s: dict, contained: bool) -> None:
     """End of a conflict episode in `check_changes` (ADR-0038 Decision 8).
 
     `contained`: the integration branch contains the base again. The ticket then is not needed;
@@ -4128,10 +4178,11 @@ def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
     merges the newer base. The same close reason with an unchanged base goes to the human, since
     a retry would only create the same ticket again. A bd failure keeps the state for the next pass.
     """
-    ct, epic, name = rec.get("conflict_ticket"), rec["epic"], rec["integration_branch"]
+    k = rec.key
+    ct, epic, name = _ticket_of(rec), rec.epic, _stored_branch(rec)
     if not ct:
-        if contained:
-            rec.pop("conflict_ticket", None)  # "" (fallen back) or absent: the episode is over
+        if contained and ct is not None:
+            _drop_ticket(s, rec)  # "" (fallen back) or absent: the episode is over
         return
     i = _ticket(db, ct)
     if i is None:
@@ -4157,17 +4208,16 @@ def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
                 return
             known = ticket_repo(s).get(db, ct)
             remove_worktree(db, ct, (known.branch if known is not None else None) or branch_name(i))
-        rec.pop("conflict_ticket", None)
+        _drop_ticket(s, rec)
     elif closed:
         merged = str(i.get("close_reason") or "") == f"Merged into {name}"
         if merged and _base_moved_since(db, i, base):
             # orch merged the resolution itself while the base moved on: merge the newer base next
-            rec.pop("conflict", None)
-            rec.pop("conflict_ticket", None)
+            _apply(s, rec, lambda r: r.conflict_cleared())
             log(f"{k}: resolution {ct} merged; the base moved, merging it again")
             return
         # "" = fallen back to the human: no second ticket for this episode
-        rec["conflict_ticket"] = ""
+        _apply(s, rec, lambda r: r.handed_back())
         if merged:  # a merge that left the base out, with the base unchanged, would loop
             outcome = f"was merged, but {name} still does not contain {base}"
         else:
@@ -4175,7 +4225,7 @@ def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
         needs_human(
             db,
             epic,
-            f"{_hand_merge_text(base, name, rec.get('conflict') or [])} "
+            f"{_hand_merge_text(base, name, _conflict_of(rec) or [])} "
             f"Resolution ticket {ct} {outcome}.",
         )
 
@@ -4207,11 +4257,10 @@ def change_expedited(marks: object, db: str, name: str | None, epic: str | None)
     return False
 
 
-def merge_priority(db: str, rec: dict, name: str | None, s: dict | None) -> int:
+def merge_priority(db: str, rec: ChangeUnit, name: str | None, s: dict | None) -> int:
     """`change_merge_priority` for the change of spec record `rec` (beads-orch-hfyu)."""
-    epic = rec.get("epic") or None
-    tickets = rec.get("tickets")
-    ids = [str(t) for t in tickets if t != epic] if isinstance(tickets, dict | list | tuple) else []
+    epic = rec.epic or None
+    ids = [str(t) for t in rec.tickets if t != epic]
     epic_prio = _priority_or_none(db, epic) if epic else None
     ticket_prios = [_priority_or_none(db, t) for t in ids]
     marks = s.get("expedited") if s is not None else None
@@ -4230,18 +4279,19 @@ def raise_priority(db: str, tid: str, prio: int) -> None:
 
 
 def _create_resolution(
-    db: str, k: str, rec: dict, role: str, base: str, name: str, paths: list[str]
+    db: str, rec: ChangeUnit, s: dict, role: str, base: str, name: str, paths: list[str]
 ) -> bool:
     """Create the one resolution ticket of a conflict episode; False when bd_create fails.
 
     The description is orch's text only: paths are cleaned and stay inline (ADR-0038)."""
+    k = rec.key
     rp = repo_path(db)
     shown = paths_text([flow.one_line(p, 200) for p in paths])
     try:
         heads = [
             git("rev-parse", f"refs/heads/{ref}", cwd=rp).stdout.strip() for ref in (base, name)
         ]
-        epic = issue(db, rec["epic"])
+        epic = issue(db, rec.epic)
         lbls = [f"role:{role}"]
         change = label_value(epic, "change:")
         if change is not None:
@@ -4258,12 +4308,12 @@ def _create_resolution(
         )
         tid = ensure_ticket(
             db,
-            f"conflict:{rec['epic']}:{base}:{name}",
+            f"conflict:{rec.epic}:{base}:{name}",
             f"Merge {base} into {name}",
             desc,
             lbls,
             prio,
-            rec["epic"],
+            rec.epic,
             "task",
             create=bd_create,
             closed_ok=False,
@@ -4272,20 +4322,29 @@ def _create_resolution(
     except Exception as e:  # noqa: BLE001
         log(f"{k}: resolution ticket not created: {type(e).__name__}: {flow.one_line(str(e), 200)}")
         return False
-    rec["conflict_ticket"] = tid
+    _apply(s, rec, lambda r: r.resolving(tid))
     log(f"{k}: base conflict in {shown} \u2192 {tid} ({role})")
     return True
 
 
-def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
+def _branch_allowed(s: dict, rec: ChangeUnit, branch: str) -> bool:
+    """True when `branch` is the integration branch of the record as the repository holds it
+    now and that record is not done (REQ-612)."""
+    cur = change_repo(s).get(rec.ref.db, rec.ref.key)
+    return cur is not None and cur.integration_branch == branch and not cur.done
+
+
+def sync_integration(db: str, rec: ChangeUnit, s: dict) -> tuple[str, list[str]]:
     """Merge the base in a detached worktree, publishing only to this open record's branch."""
-    base, name = base_of(db), rec["integration_branch"]
+    rec = _current(s, rec)
+    k = rec.key
+    base, name = base_of(db), _stored_branch(rec)
     rp = repo_path(db)
     base_ref, name_ref = f"refs/heads/{base}", f"refs/heads/{name}"
     if git("merge-base", "--is-ancestor", base_ref, name_ref, cwd=rp, check=False).returncode == 0:
-        if rec.get("conflict"):
-            del rec["conflict"]
-            label_rm(db, rec["epic"], "needs-human")
+        if _conflict_of(rec):
+            _clear_paths(s, rec)
+            label_rm(db, rec.epic, "needs-human")
             log(f"{k}: base conflict resolved")
         return "ok", []
     with vcs(db)._branch_lock(name):
@@ -4299,31 +4358,31 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
         git("worktree", "add", "--detach", str(path), name_ref, cwd=rp)
         state, paths = merge_base_into(path, base_ref, msg=f"Merge branch '{base}' into {name}")
         if state != "merged":
-            if rec.get("conflict") != paths:
-                rec["conflict"] = paths
+            if _conflict_of(rec) != paths:
+                rec = _apply(s, rec, lambda r: r.in_conflict(paths))
                 role = _conflict_role(db)
-                if rec.get("conflict_ticket"):
+                if _ticket_of(rec):
                     return "conflict", paths  # the open resolution ticket owns the conflict
                 if (
                     role
-                    and "conflict_ticket" not in rec
-                    and _create_resolution(db, k, rec, role, base, name, paths)
+                    and _ticket_of(rec) is None
+                    and _create_resolution(db, rec, s, role, base, name, paths)
                 ):
                     return "conflict", paths
                 # A failed bd_create leaves conflict_ticket absent on purpose (this fallback
                 # stands): a later pass with changed paths retries the ticket, and the episode
                 # end clears the hold and the label (ADR-0038).
-                needs_human(db, rec["epic"], _hand_merge_text(base, name, paths))
+                needs_human(db, rec.epic, _hand_merge_text(base, name, paths))
             return "conflict", paths
         new = git("rev-parse", "HEAD", cwd=path).stdout.strip()
-        if rec.get("integration_branch") != name or rec.get("done") or not k.startswith(f"{db}:"):
+        if rec.ref.db != db or not _branch_allowed(s, rec, name):
             raise ValueError(f"Integration branch is not movable: {name}")
         with vcs(db)._branch_lock(name):
             moved = vcs(db).move_branch(
                 name,
                 new,
                 old,
-                allowed=lambda b: b == rec["integration_branch"] and not rec.get("done"),
+                allowed=lambda b: _branch_allowed(s, rec, b),
                 message=f"orch: merge {base} into {name}",
             )
             ok, kind, why = moved.ok, moved.kind, moved.why
@@ -4342,14 +4401,16 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
 def check_changes(s: dict) -> None:
     """Clear the holds of integration records: a conflict once the base is merged by hand,
     `blocked` once the epic lost `needs-human` (ADR-0019 Decision 4)."""
-    for k, rec in sorted((s.get("specs") or {}).items()):
-        if rec.get("integration") is not True or rec.get("done"):
+    repo = change_repo(s)
+    for rec in list(repo.changes()):
+        if not rec.integration or rec.done:
             continue
-        db, epic = k.split(":", 1)[0], rec.get("epic")
+        db, epic = rec.ref.db, rec.epic
         if db not in all_dbs() or not epic:
             continue
-        if rec.get("conflict") or rec.get("conflict_ticket") is not None:
-            name = rec.get("integration_branch")
+        k = rec.key
+        if _conflict_of(rec) or _ticket_of(rec) is not None:
+            name = rec.integration_branch
             if not name:
                 continue
             r = git(
@@ -4361,22 +4422,23 @@ def check_changes(s: dict) -> None:
                 check=False,
             )
             contained = r.returncode == 0
-            _end_episode(db, k, rec, s, contained)
-            if contained and rec.get("conflict"):
-                del rec["conflict"]
+            _end_episode(db, rec, s, contained)
+            now = _current(s, rec)
+            if contained and _conflict_of(now):
+                _clear_paths(s, now)
                 label_rm(db, epic, "needs-human")
                 log(f"{k}: base conflict resolved")
-        elif rec.get("blocked"):
+        elif rec.blocked:
             if "needs-human" in labels(issue(db, epic)):
                 continue
-            del rec["blocked"]
-            if ensure_integration(db, k, rec):
+            rec = _apply(s, rec, lambda r: r.unblocked())
+            if ensure_integration(db, rec, s):
                 continue
-            if rec.get("blocked"):
-                del rec["blocked"]
+            now = _current(s, rec)
+            if now.blocked:
+                _put(s, now, blocked=None, integration=False)
                 label_rm(db, epic, "needs-human")
-                del rec["integration"]
-                decisions.drop_change(s, db, PurePosixPath(k.split(":", 1)[1]).name)
+                decisions.drop_change(s, db, PurePosixPath(rec.ref.key).name)
                 log(f"{k}: no integration branch; the change uses {base_of(db)}")
     _prune_replanned_refs()
 

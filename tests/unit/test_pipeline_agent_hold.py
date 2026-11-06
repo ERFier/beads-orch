@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import hooks, pipeline, pool
+from beads_orch.app import events, reactions
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 WAIT = "waits for running agent runs"
@@ -30,7 +31,8 @@ def env(monkeypatch):
     monkeypatch.setattr(pipeline, "log", out.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
-    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: None)
+    monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
+    monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
     monkeypatch.setattr(pipeline, "bd_create", lambda *a, **k: "h-1")
     monkeypatch.setattr(pipeline, "_install_changed", False)
     monkeypatch.setattr(pipeline, "_agent_hold", set())

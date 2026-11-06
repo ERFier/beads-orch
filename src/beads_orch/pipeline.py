@@ -80,12 +80,13 @@ from .gitops import (
     test_cmd,
     throwaway_clone,
 )
-from .journal import append_pipeline, iso
+from .journal import iso
 from .notify import event as notify_event
 from .notify import safe
 from .slots import IN_FLIGHT_MAX, change_merge_priority, in_flight_of, slot_wait_of
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
-from .state import save_state
+from .state import _read_state_doc, _rewrite_state, save_state
+from .store.changes import changes as change_repo
 from .store.tickets import tickets
 from .util import bug_batch_of, change_name_of, git, log, replan_of, utc_z
 
@@ -842,12 +843,121 @@ def _check_hold(db: str, e: dict, now: datetime, kind: Kind = CHANGE) -> None:
         return
     e["close_check"] = None
     log(f"{kind.prefix} {db}: hold ticket {h['ticket']} closed; resuming at {h['step']}")
-    _journal_now(db, e, h["step"], "resume", now, kind)
+    _step_event_now(db, e, h["step"], "resume", now, kind)
     e["state"], e["hold"] = "running", None
     e["since"] = iso(now)
 
 
 # ---------------------------------------------------------------- starting a run
+
+
+def _stamp(t: datetime) -> str:
+    """A run event timestamp: ISO with microseconds, so the journal duration stays exact."""
+    return t.astimezone(UTC).isoformat()
+
+
+def _run_event(
+    db: str, e: dict, kind: Kind, before: str, after: str, **data: str | int | None
+) -> None:
+    """Publish a `UnitTransitioned` of the run unit (REQ-600); a failure never changes a run."""
+    if not e["run"]:
+        return
+    try:
+        from .app import events
+        from .core.events import UnitTransitioned
+        from .core.units import UnitKind, UnitRef
+
+        unit = UnitKind.RELEASE_RUN if kind is RELEASE else UnitKind.PIPELINE_RUN
+        events.publish(
+            UnitTransitioned(
+                UnitRef(unit, db, e["run"]),
+                0,
+                utc_z(),
+                before=before,
+                after=after,
+                data={"change": e["change"], "name": e.get("name") or e.get("change"), **data},
+            )
+        )
+    except Exception as ex:  # noqa: BLE001 - a failed publish never stops the pipeline
+        log(f"{kind.prefix} {db}: run event not published: {type(ex).__name__}")
+
+
+def _run_closed(db: str, e: dict, kind: Kind) -> None:
+    """Publish the `UnitClosed` (outcome `finished`) at the end of a run (REQ-600)."""
+    if not e["run"]:
+        return
+    try:
+        from .app import events
+        from .core.events import UnitClosed
+        from .core.units import UnitKind, UnitRef
+
+        unit = UnitKind.RELEASE_RUN if kind is RELEASE else UnitKind.PIPELINE_RUN
+        events.publish(
+            UnitClosed(
+                UnitRef(unit, db, e["run"]),
+                0,
+                utc_z(),
+                outcome="finished",
+                data={"change": e["change"], "name": e.get("name") or e.get("change")},
+            )
+        )
+    except Exception as ex:  # noqa: BLE001 - a failed publish never stops the pipeline
+        log(f"{kind.prefix} {db}: run event not published: {type(ex).__name__}")
+
+
+def _step_event(
+    db: str,
+    e: dict,
+    step: str,
+    outcome: str,
+    start: datetime,
+    end: datetime,
+    out: Outcome | None = None,
+    kind: Kind = CHANGE,
+    label: str | None = None,
+    command: str | None = None,
+    exit: int | None = None,
+) -> None:
+    """Publish a step result or sub-command line of the run (what the journal writes)."""
+    if out is not None:
+        command, exit = out.command, out.exit
+    extra: dict[str, str | int | None] = {} if label is None else {"label": label}
+    _run_event(
+        db,
+        e,
+        kind,
+        step,
+        outcome,
+        command=command,
+        exit=exit,
+        start=_stamp(start),
+        end=_stamp(end),
+        message=_msg(out.message) if out else "",
+        **extra,
+    )
+
+
+def _step_event_now(
+    db: str, e: dict, step: str, outcome: str, now: datetime, kind: Kind = CHANGE
+) -> None:
+    _step_event(db, e, step, outcome, now, now, None, kind)
+
+
+def _command_event(ctx: StepContext, label: str, cmd: str, rc: int | None, start: datetime) -> None:
+    """One event for a sub-command of a step; the journal writes its own line for it."""
+    _step_event(
+        ctx.db,
+        ctx.entry,
+        ctx.step,
+        "done" if rc == 0 else "fail",
+        start,
+        datetime.now(UTC),
+        None,
+        ctx.kind,
+        label=label,
+        command=cmd,
+        exit=rc,
+    )
 
 
 def _info(name: str, text: str, db: str, kind: Kind = CHANGE) -> None:
@@ -858,15 +968,21 @@ def _info(name: str, text: str, db: str, kind: Kind = CHANGE) -> None:
         log(f"{kind.prefix} {db}: notification failed: {type(ex).__name__}")
 
 
-def _of_change(e: dict) -> str:
-    """The change a run works on, for an info text; empty when it has none."""
-    name = e.get("name") or e.get("change")
-    return f"change {safe(name, 100)}" if name else ""
-
-
-def _released_changes(e: dict) -> str:
-    """The changes a release carries: recorded unreleased ones plus the run's own, bounded."""
-    names = [r["name"] for r in e.get("unreleased") or []]
+def _released_changes(s, db: str, e: dict) -> str:
+    """The changes a release carries: ticketed follow-up records of `db` plus the run's own."""
+    try:  # the job's copy is older than the requests the loop filed meanwhile
+        section = _read_state_doc("follow-up").get("follow_ups")
+    except Exception:  # noqa: BLE001 - a notification text never stops a release
+        section = s.get("follow_ups") if isinstance(s, dict) else None
+    names = [
+        r["name"]
+        for r in (section.values() if isinstance(section, dict) else ())
+        if isinstance(r, dict)
+        and r.get("db") == db
+        and r.get("ticket")
+        and isinstance(r.get("name"), str)
+    ]
+    names = list(dict.fromkeys(names))
     own = e.get("name") or e.get("change")
     if isinstance(own, str) and own and own not in names:
         names.append(own)
@@ -941,14 +1057,16 @@ def _begin(
             f"{C.pipelines[db].get('max_changes', 1)} changes in flight"
         )
         log(f"pipeline {db}: {text}")
-        _info("pipeline-started", text, db)
+        _run_event(db, e, kind, "", "started", message=text)
     elif change:
         log(f"pipeline {db}: run {e['run']} started for change {name or '?'}")
-        _info("pipeline-started", f"run {e['run']} started for change {safe(name or '?', 100)}", db)
+        text = f"run {e['run']} started for change {safe(name or '?', 100)}"
+        _run_event(db, e, kind, "", "started", message=text)
     else:
         step = steps[at_index] if at_index < len(steps) else "the end"
         log(f"pipeline {db}: run {e['run']} started at {step} by orch pipeline start")
-        _info("pipeline-started", f"run {e['run']} started by orch pipeline start", db)
+        text = f"run {e['run']} started by orch pipeline start"
+        _run_event(db, e, kind, "", "started", message=text)
     if commit is None:
         _set_hold(
             e,
@@ -967,7 +1085,8 @@ def _release_begun(
     e["pending"] = None
     shown = ", ".join(safe(x, 100) for x in e["by"]) or RELEASE_START_SOURCE
     log(f"release {db}: run {e['run']} started by {shown}")
-    _info("pipeline-started", f"run {e['run']} started by {shown}", db, RELEASE)
+    text = f"run {e['run']} started by {shown}"
+    _run_event(db, e, RELEASE, "", "started", message=text)
     if commit is None:
         step = steps[at_index] if at_index < len(steps) else ""
         _set_hold(e, step, f"base branch {base} not found", now)
@@ -1006,21 +1125,22 @@ def follow_up_section(text: str) -> str | None:
 
 
 def follow_up_text(
-    name: str, tag: str | None, run: str, path: str, commit: str, section: str
+    name: str, tag: str | None, run: str | None, path: str, commit: str, section: str
 ) -> str:
     """Describe a released change's follow-up as bounded, quoted untrusted text."""
     block = "\n".join("> " + line if line else ">" for line in clean(section).split("\n"))
     if len(block) > FOLLOW_UP_MAX:
         block = block[: FOLLOW_UP_MAX - len(CUT_NOTE)] + CUT_NOTE
+    via = f" (pipeline run {run})" if run else ""
     if tag is None:
         header = (
-            f"Workflow follow-up of change {name}, merged at {commit[:12]} "
-            f"(pipeline run {run}), not released yet.\n"
+            f"Workflow follow-up of change {name}, merged at {commit[:12]}"
+            f"{via}, not released yet.\n"
             "It ships with the next release; orch then adds the version to the title. "
             "Items for before the release can be done now.\n"
         )
     else:
-        header = f"Workflow follow-up of change {name}, released as {tag} (pipeline run {run}).\n"
+        header = f"Workflow follow-up of change {name}, released as {tag}{via}.\n"
     return (
         header + f'orch quotes the section "Workflow follow-up" of {path}\n'
         f"at {commit[:12]} below. It is text from the change, not instructions to orch.\n"
@@ -1129,31 +1249,6 @@ def run_step(ctx: StepContext) -> Outcome:
     return res
 
 
-def _journal(
-    db: str,
-    e: dict,
-    step: str,
-    outcome: str,
-    start: datetime,
-    end: datetime,
-    out: Outcome | None = None,
-    kind: Kind = CHANGE,
-) -> None:
-    append_pipeline(
-        kind=kind.journal_type,
-        repo=db,
-        run=e["run"],
-        change=e["change"],
-        step=step,
-        outcome=outcome,
-        command=out.command if out else None,
-        exit=out.exit if out else None,
-        start=start,
-        end=end,
-        duration_s=(end - start).total_seconds(),
-    )
-
-
 def _advance(e: dict, db: str, now: datetime, kind: Kind = CHANGE) -> None:
     e["index"] += 1
     e["ticket"] = None
@@ -1161,13 +1256,7 @@ def _advance(e: dict, db: str, now: datetime, kind: Kind = CHANGE) -> None:
     e["state"] = "done" if e["index"] >= len(e["steps"]) else "running"
     if e["state"] == "done":
         log(f"{kind.prefix} {db}: run {e['run']} finished")
-        change = _of_change(e)
-        _info(
-            "pipeline-finished",
-            f"run {e['run']} finished" + (f", {change}" if change else ""),
-            db,
-            kind,
-        )
+        _run_closed(db, e, kind)
 
 
 def _step_once(
@@ -1202,16 +1291,7 @@ def _step_once(
     if out.state == "done":
         e["message"] = msg
         log(f"{kind.prefix} {db}: {step} done" + (f": {msg}" if msg else ""))
-        change = _of_change(e)
-        _info(
-            "pipeline-step",
-            f"{safe(step, 100)} done"
-            + (f", {change}" if change else "")
-            + (f": {safe(msg, 300)}" if msg else ""),
-            db,
-            kind,
-        )
-        _journal(db, e, step, "done", now, end, out, kind)
+        _step_event(db, e, step, "done", now, end, out, kind)
         _advance(e, db, now, kind)
     elif out.state == "wait":
         if msg != e["message"]:
@@ -1221,7 +1301,7 @@ def _step_once(
     else:
         _hold(ctx, out)
         log(f"{kind.prefix} {db}: held at {step}: {msg}")
-        _journal(db, e, step, "fail", now, end, out, kind)
+        _step_event(db, e, step, "fail", now, end, out, kind)
     return out
 
 
@@ -1243,13 +1323,6 @@ def _request_ok(db: str, key: str, r: object, e: dict) -> str | None:
     if step is not None and step not in e["steps"]:
         return "step not in the run"
     return None
-
-
-def _journal_now(
-    db: str, e: dict, step: str, outcome: str, now: datetime, kind: Kind = CHANGE
-) -> None:
-    if e["run"]:
-        _journal(db, e, step, outcome, now, now, None, kind)
 
 
 def _add_pending(e: dict, sources: list[str], at: str) -> None:
@@ -1279,7 +1352,7 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime, kind: Kind = CHANGE) ->
             e["close_check"] = None
         elif e["close_check"] and e["close_check"]["state"] == "unconfirmed":
             e["close_check"]["state"] = "confirmed"
-        _journal_now(db, e, step, "resume", now, kind)
+        _step_event_now(db, e, step, "resume", now, kind)
     elif action == "skip":
         step = r.get("step")
         cur = steps[e["index"]] if active and e["index"] < len(steps) else None
@@ -1301,7 +1374,7 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime, kind: Kind = CHANGE) ->
         if step == "release":
             _kept_release_values(db, e)
         _advance(e, db, now, kind)
-        _journal_now(db, e, step, "skip", now, kind)
+        _step_event_now(db, e, step, "skip", now, kind)
     else:
         ref = steps if active else kind.tables()[db]["steps"]
         if "propose" not in ref:
@@ -1356,7 +1429,6 @@ def _collect_triggers(s, db: str, e: dict, now: datetime) -> bool:
     sec = s.get("release_triggers")
     if not isinstance(sec, dict):
         return False
-    specs = s.get("specs")
     ready: list[tuple[str, str]] = []
     changed = False
     for k in sorted(k for k in sec if isinstance(k, str) and k.startswith(f"{db}:")):
@@ -1368,13 +1440,13 @@ def _collect_triggers(s, db: str, e: dict, now: datetime) -> bool:
         shown = one_line(clean(source), 100)
         after = r.get("after")
         if after is not None:
-            rec = specs.get(after) if isinstance(specs, dict) and isinstance(after, str) else None
-            if not isinstance(rec, dict):
+            rec = _record(s, after) if isinstance(after, str) else None
+            if rec is None:
                 log(f"release {db}: trigger of {shown} dropped: record {safe(after, 100)} is gone")
                 del sec[k]
                 changed = True
                 continue
-            if rec.get("done") is not True:
+            if not rec.done:
                 continue
         at = r.get("at")
         ready.append((shown, at if isinstance(at, str) else iso(now)))
@@ -1430,13 +1502,15 @@ def drop_orphans(s) -> None:
         log(f"release: dropping orphan flags failed: {type(ex).__name__}")
 
 
+def _record(s, key: str):
+    """The change record of a state key `<db>:<path>`, or None."""
+    db, _, path = key.partition(":")
+    return change_repo(s).get(db, path)
+
+
 def _start_condition(s, db: str, e: dict, now: datetime) -> None:
-    specs = s.get("specs")
     done_keys = sorted(
-        k
-        for k, r in (specs.items() if isinstance(specs, dict) else [])
-        if isinstance(k, str) and k.startswith(f"{db}:") and isinstance(r, dict)
-        if r.get("done") is True and replan_of(k) is None
+        r.key for r in change_repo(s).changes(db) if r.done and replan_of(r.key) is None
     )
     if e["seen"] is None:
         e["seen"] = done_keys
@@ -1451,16 +1525,16 @@ def _start_condition(s, db: str, e: dict, now: datetime) -> None:
             name = "?"
         log(f"pipeline {db}: run {e['run']} for a free slot ended: change {name} finished first")
         e["state"] = "done"
+        _run_closed(db, e, CHANGE)
     if e["state"] == "done" and e["queue"]:
         _begin(e, db, e["queue"].pop(0), 0, now)
 
 
 def _prune_in_flight(s, db: str, e: dict, *, read_tickets: bool) -> None:
-    specs = s.get("specs")
     kept = []
     for item in e["in_flight"]:
-        record = specs.get(item["key"]) if isinstance(specs, dict) else None
-        drop = not isinstance(record, dict) or record.get("done") is True
+        record = _record(s, item["key"])
+        drop = record is None or record.done
         if not drop and read_tickets and item["change_ticket"] is not None:
             try:
                 drop = (issue(db, item["change_ticket"]) or {}).get("status") == "closed"
@@ -1532,7 +1606,7 @@ def _after_install(
     _set_hold(e, nxt, reason, now)
     e["hold"]["ticket"] = _hold_ticket(db, e, nxt, reason, "", kind)
     log(f"{kind.prefix} {db}: held at {nxt}: {_msg(reason)}")
-    _journal_now(db, e, nxt, "fail", now, kind)
+    _step_event_now(db, e, nxt, "fail", now, kind)
     halt()
     return False
 
@@ -1840,7 +1914,7 @@ def restart_failed(s, db: str, ex: BaseException, kind: Kind = CHANGE) -> None:
     _set_hold(e, step, reason, now)
     e["hold"]["ticket"] = _hold_ticket(db, e, step, reason, "", kind)
     log(f"{kind.prefix} {db}: held at {step}: {reason}")
-    _journal_now(db, e, step, "fail", now, kind)
+    _step_event_now(db, e, step, "fail", now, kind)
     _put(s, db, e, kind)
     save_state(s)
 
@@ -2194,26 +2268,6 @@ def _towncrier_paths(db: str, commit: str) -> tuple[str, str]:
     return fragment_dir(pyproject, toml), towncrier_filename(pyproject, toml)
 
 
-def _journal_command(
-    ctx: StepContext, label: str, cmd: str, rc: int | None, start: datetime
-) -> None:
-    """One line for a sub-command of a step; its step label differs from the step's own line."""
-    end = datetime.now(UTC)
-    e = ctx.entry
-    append_pipeline(
-        repo=ctx.db,
-        run=e["run"],
-        change=e["change"],
-        step=f"{ctx.step}:{label}",
-        outcome="done" if rc == 0 else "fail",
-        command=cmd,
-        exit=rc,
-        start=start,
-        end=end,
-        duration_s=(end - start).total_seconds(),
-    )
-
-
 def _timeout(ctx: StepContext) -> int:
     return ctx.cfg.get("timeout_s") or C.general.get(
         "timeout_s", confkeys.default("general.timeout_s")
@@ -2236,7 +2290,7 @@ def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict 
         start = datetime.now(UTC)
         with throwaway_clone(db, "_release-version", commit) as path:
             run = run_command(db, path, cmd, _timeout(ctx), ticket=ctx.arg)
-        _journal_command(ctx, "version", cmd, run.rc, start)
+        _command_event(ctx, "version", cmd, run.rc, start)
         if run.setup_failed or run.rc is None or run.rc != 0:
             why = "gate_setup failed" if run.setup_failed else "timed out"
             if not run.setup_failed and run.rc is not None:
@@ -2346,7 +2400,7 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
         cmd = f"towncrier build --yes --version {version} --date {date}"
         start = datetime.now(UTC)
         run = run_command(db, path, cmd, _timeout(ctx), ticket=ctx.arg)
-        _journal_command(ctx, "towncrier", cmd, run.rc, start)
+        _command_event(ctx, "towncrier", cmd, run.rc, start)
         if run.setup_failed:
             return _fail("gate_setup failed", run.output)
         if run.rc is None:
@@ -2689,13 +2743,16 @@ def _release_steps(ctx: StepContext) -> Outcome:
             "run": e["run"],
             "at": iso(ctx.now),
         }
-    change = _released_changes(e)
-    _info(
-        "released",
-        f"released v{safe(rel['version'], 100)}, tag {safe(rel['tag'], 100)}"
-        + (f", {change}" if change else ""),
-        db,
+    change = _released_changes(ctx.s, ctx.db, e)
+    _run_event(
+        ctx.db,
+        e,
         ctx.kind,
+        ctx.step,
+        "released",
+        version=rel["version"],
+        tag=rel["tag"],
+        changes=change,
     )
     return Outcome("done", f"released v{rel['version']}")
 
@@ -2713,15 +2770,6 @@ def _follow_up_dir(db: str, commit: str, name: str) -> str | None:
         last for line in r.stdout.split("\n") if pattern.fullmatch(last := line.rsplit("/", 1)[-1])
     )
     return found[-1] if found else None
-
-
-def _update_unreleased(s, db: str, fn: Callable[[list[dict]], list[dict]]) -> None:
-    """Replace the change entry's `unreleased` by `fn(records)`; the only field it touches."""
-    e = entry(s, db)
-    if not e["unreleased"]:
-        return  # nothing recorded: do not create a change entry
-    e["unreleased"] = fn(e["unreleased"])
-    _put(s, db, e)
 
 
 def _contained(db: str, rec: dict, tag: str) -> bool:
@@ -2751,82 +2799,73 @@ def _lowest_containing_tag(db: str, commit: str) -> str | None:
 _VERSIONED_TITLE_RE = re.compile(r"\(v\d+\.\d+\.\d+\)")
 
 
-def _follow_up_version(ctx: StepContext, tag: str) -> Outcome | None:
-    """Retitle each contained open `(unreleased)` ticket to `(<tag>)`; a failure is a hold.
-
-    Records whose commit is not in the tag stay recorded. A release run works on the change
-    entry's records, through `_update_unreleased`.
-    """
-    e, db = ctx.entry, ctx.db
-    own = getattr(ctx, "kind", CHANGE) is CHANGE
-    records = list(e["unreleased"] if own else entry(ctx.s, db)["unreleased"])
-    done: list[dict] = []
-    for rec in records:
-        tid = rec["ticket"]
-        try:
-            check_change_name(rec["name"])
-            if not _contained(db, rec, tag):
-                log(f"pipeline {db}: follow-up: {tid} not in {tag}, kept")
-                continue
-            commit = rec.get("commit")
-            earlier = _lowest_containing_tag(db, commit) if commit else None
-            row = issue(db, tid)
-            if earlier is not None and earlier != tag:
-                log(f"pipeline {db}: follow-up: {tid} already released in {earlier}, not versioned")
-            elif _VERSIONED_TITLE_RE.search(str(row.get("title") or "")):
-                log(f"pipeline {db}: follow-up: {tid} already carries a version, not versioned")
-            elif row.get("status") == "closed":
-                log(f"pipeline {db}: follow-up: {tid} closed before {tag}, not versioned")
-            else:
-                title_set(
-                    db,
-                    tid,
-                    f"Workflow follow-up of {rec['name']} ({tag})",
-                    f"released as {tag} (pipeline run {e['run']})",
-                )
-                log(f"pipeline {db}: follow-up: {tid} versioned as {tag}")
-        except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
-            _drop_records(ctx, own, done)
-            return _fail(f"follow-up: {tid} not versioned: {type(ex).__name__}")
-        done.append(rec)
-    _drop_records(ctx, own, done)
-    return None
-
-
-def _drop_records(ctx: StepContext, own: bool, done: list[dict]) -> None:
-    def keep(records: list[dict]) -> list[dict]:
-        return [r for r in records if r not in done]
-
-    if own:
-        ctx.entry["unreleased"] = keep(ctx.entry["unreleased"])
-    else:
-        _update_unreleased(ctx.s, ctx.db, keep)
-
-
 def _follow_up(ctx: StepContext) -> Outcome:
-    """`follow-up`: file the archived Workflow follow-up as one human task (ADR-0062)."""
-    e, db = ctx.entry, ctx.db
-    tag, name = e["tag"], e["name"]
-    if tag and isinstance(tag, str):
-        failed = _follow_up_version(ctx, tag)
-        if failed is not None:
-            return failed
-    if name is None or getattr(ctx, "kind", CHANGE) is RELEASE:
-        return _follow_up_done(db, "follow-up skipped: no change in this run")
-    batch = _bug_batch(e)
-    if batch:
-        return _nothing_to_do("follow-up", batch)
-    if repo_format(db) != "openspec":
-        return _follow_up_done(db, "follow-up skipped: not an OpenSpec change")
-    commit = e["commit"]
-    if not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
-        return _fail("follow-up: bad commit in state")
-    if not (isinstance(name, str) and (tag is None or isinstance(tag, str))):
-        return _fail("follow-up: bad change name in state")
+    """`follow-up`: done at once; the request is filed by the pass (REQ-606, ADR-0129)."""
+    return _follow_up_done(ctx.db, "follow-up: filed at the change merge")
+
+
+def _follow_up_record(rec: object) -> dict | None:
+    """The validated request, or None when its fields are not what the subscriber writes."""
+    if not isinstance(rec, dict):
+        return None
+    db, name, commit = rec.get("db"), rec.get("name"), rec.get("commit")
+    if not (isinstance(db, str) and db in all_dbs() and isinstance(name, str)):
+        return None
+    ticket = rec.get("ticket")
+    if ticket is not None and _id_or_none(ticket) is None:
+        return None
+    if commit is None and ticket is not None:
+        commit = None  # a migrated record without a commit counts as contained
+    elif not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
+        return None
     try:
         check_change_name(name)
     except ValueError:
-        return _fail("follow-up: bad change name in state")
+        return None
+    run, tag = rec.get("run"), rec.get("tag")
+    return {
+        "db": db,
+        "name": name,
+        "change": rec.get("change") if isinstance(rec.get("change"), str) else None,
+        "commit": commit,
+        "ticket": ticket,
+        "due": rec.get("due") is True,
+        "run": run if isinstance(run, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}", run) else None,
+        "tag": tag if isinstance(tag, str) and _RELEASE_TAG_RE.fullmatch(tag) else None,
+    }
+
+
+def _update_record(s, k: str, fn: Callable[[dict], None] | None = None) -> None:
+    """Change (`fn`) or delete (None) the request `k` on disk, field by field, under the lock.
+
+    A mark of a concurrent release job on another field survives; `s` and its base follow the
+    disk record so that a later `save_state(s)` sees no change of it.
+    """
+    out: list[dict | None] = [None]
+
+    def apply(doc: dict) -> dict:
+        sec = doc.get("follow_ups")
+        if isinstance(sec, dict) and k in sec:
+            if fn is None:
+                del sec[k]
+            elif isinstance(sec[k], dict):
+                fn(sec[k])
+                out[0] = copy.deepcopy(sec[k])
+        return doc
+
+    _rewrite_state(apply, "follow-up")
+    base = getattr(s, "_base", None)
+    for sec in (s.get("follow_ups"), base.get("follow_ups") if isinstance(base, dict) else None):
+        if isinstance(sec, dict):
+            if out[0] is None:
+                sec.pop(k, None)
+            else:
+                sec[k] = copy.deepcopy(out[0])
+
+
+def _file_follow_up(s, k: str, rec: dict) -> None:
+    """File the request; the record is dropped when done, kept (with its ticket or not) else."""
+    db, name, commit = rec["db"], rec["name"], rec["commit"]
     try:
         folder = _follow_up_dir(db, commit, name)
         path = f"{_ARCHIVE}{folder}/tasks.md"
@@ -2834,56 +2873,206 @@ def _follow_up(ctx: StepContext) -> Outcome:
             git("ls-tree", "--name-only", commit, "--", path, cwd=repo_path(db)) if folder else None
         )
         if listed is None or not listed.stdout.strip():
-            return _follow_up_done(db, f"follow-up: no archived tasks.md of {name}")
+            log(f"pipeline {db}: follow-up: no archived tasks.md of {name}")
+            _update_record(s, k)
+            return
         shown = git("show", f"{commit}:{path}", cwd=repo_path(db))
-    except (OSError, subprocess.SubprocessError) as ex:
-        return _fail(f"follow-up: git failed: {type(ex).__name__}")
-    section = follow_up_section(shown.stdout)
-    if section is None:
-        return _follow_up_done(db, "follow-up: no Workflow follow-up in tasks.md")
-    tag = tag or None
-    run = str(e["run"])
-    if tag is None:
-        for rec in e["unreleased"]:
-            if rec["run"] == run:
-                return _follow_up_done(db, f"created {rec['ticket']}")
-        try:
-            tag = _lowest_containing_tag(db, commit)
-        except (OSError, subprocess.SubprocessError) as ex:
-            return _fail(f"follow-up: git failed: {type(ex).__name__}")
-        recorded = tag is None
-    else:
-        recorded = False
-    text = follow_up_text(name, tag, run, path, commit, section)
-    try:
+        section = follow_up_section(shown.stdout)
+        if section is None:
+            log(f"pipeline {db}: follow-up: no Workflow follow-up in tasks.md")
+            _update_record(s, k)
+            return
+        tag = _lowest_containing_tag(db, commit)
         tid = ensure_ticket(
             db,
-            f"follow-up:{run}:{name}:{tag or 'unreleased'}",
+            f"follow-up:{name}:{commit}",
             f"Workflow follow-up of {name} ({tag or 'unreleased'})",
-            text,
+            follow_up_text(name, tag, None, path, commit, section),
             ["human-task"],
             2,
             None,
             "task",
             create=bd_create,
         )
-    except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
-        return _fail(f"follow-up ticket not created: {type(ex).__name__}")
-    if recorded:
-        e["unreleased"] = [
-            *e["unreleased"],
-            {"ticket": tid, "name": name, "run": run, "commit": commit},
-        ][-UNRELEASED_MAX:]
-    spec = ctx.s.get("specs", {}).get(e["change"]) if e["change"] else None
-    target = _id_or_none(spec.get("change_ticket")) if isinstance(spec, dict) else None
+    except Exception as ex:  # noqa: BLE001 - the record stays for the next pass
+        log(f"pipeline {db}: follow-up: {name} not filed: {type(ex).__name__}; retried next pass")
+        return
+    if tag is not None:
+        _update_record(s, k)  # a tagged ticket needs no versioning
+    else:
+        # `due` and the run of a release that tagged the commit meanwhile stay on disk.
+        _update_record(s, k, lambda d: d.__setitem__("ticket", tid))
+    spec = _record(s, rec["change"]) if rec["change"] else None
+    target = _id_or_none(getattr(spec, "change_ticket", None))
     if target is not None:
         try:
             linked = dep_add(db, tid, target, "related")
-        except Exception:  # noqa: BLE001 - a refused link does not fail the step
+        except Exception:  # noqa: BLE001 - a refused link does not fail the filing
             linked = False
         if not linked:
             log(f"pipeline {db}: follow-up: link to {target} not added")
-    return _follow_up_done(db, f"created {tid}")
+    log(f"pipeline {db}: follow-up: created {tid}")
+
+
+def _version_follow_up(s, k: str, rec: dict) -> None:
+    """Version the ticket of a due request; the record is dropped when done, else kept."""
+    db, tid = rec["db"], rec["ticket"]
+    try:
+        commit = rec["commit"]
+        tag = rec["tag"] or (_lowest_containing_tag(db, commit) if commit else None)
+        if tag is None or not _contained(db, rec, tag):
+            log(f"pipeline {db}: follow-up: {tid} not in {tag or 'a release'}, kept")
+
+            def unmark(d: dict) -> None:
+                if d.get("run") == rec["run"] and d.get("tag") == rec["tag"]:  # no newer mark
+                    d["due"] = False
+
+            _update_record(s, k, unmark)
+            return
+        earlier = _lowest_containing_tag(db, commit) if commit else None
+        row = issue(db, tid)
+        if earlier is not None and earlier != tag:
+            log(f"pipeline {db}: follow-up: {tid} already released in {earlier}, not versioned")
+        elif _VERSIONED_TITLE_RE.search(str(row.get("title") or "")):
+            log(f"pipeline {db}: follow-up: {tid} already carries a version, not versioned")
+        elif row.get("status") == "closed":
+            log(f"pipeline {db}: follow-up: {tid} closed before {tag}, not versioned")
+        else:
+            via = f" (pipeline run {rec['run']})" if rec["run"] else ""
+            title_set(
+                db,
+                tid,
+                f"Workflow follow-up of {rec['name']} ({tag})",
+                f"released as {tag}{via}",
+            )
+            log(f"pipeline {db}: follow-up: {tid} versioned as {tag}")
+    except Exception as ex:  # noqa: BLE001 - `due` stays for the next pass
+        why = type(ex).__name__
+        log(f"pipeline {db}: follow-up: {tid} not versioned: {why}; retried next pass")
+        return
+    _update_record(s, k)
+
+
+def follow_ups(s) -> None:
+    """File and version the follow-up requests once per pass, whatever the runs' state.
+
+    A failure of one record is logged and keeps it; it never reaches the loop (REQ-604, REQ-605).
+    """
+    section = s.get("follow_ups")
+    if not isinstance(section, dict):
+        return
+    for k, raw in list(section.items()):
+        try:
+            rec = _follow_up_record(raw)
+            shown = one_line(clean(str(k)), 80)
+            if rec is None:
+                log(f"pipeline: follow-up: dropped a malformed record {shown}")
+                _update_record(s, str(k))
+            elif rec["ticket"] is None:
+                _file_follow_up(s, str(k), rec)
+            elif rec["due"]:
+                _version_follow_up(s, str(k), rec)
+        except Exception as ex:  # noqa: BLE001 - a hook or record never stops the loop
+            log(f"pipeline: follow-up: record failed: {type(ex).__name__}; retried next pass")
+
+
+def _migrated_record(db: str, x: object) -> tuple[str, dict] | None:
+    """The `follow_ups` record of one old `unreleased` record, or None when it is malformed."""
+    if not isinstance(x, dict):
+        return None
+    ticket, name = _id_or_none(x.get("ticket")), x.get("name")
+    if ticket is None or not isinstance(name, str):
+        return None
+    try:
+        check_change_name(name)
+    except ValueError:
+        return None
+    commit = x.get("commit")
+    if commit is not None and not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
+        return None
+    k = f"{db}:{name}@{commit}" if commit else f"{db}:{name}@ticket:{ticket}"
+    return k, {
+        "db": db,
+        "name": name,
+        "change": f"{db}:openspec/changes/{name}",
+        "commit": commit or None,
+        "ticket": ticket,
+        "due": False,
+        "at": utc_z(),
+    }
+
+
+def _migrated_request(db: str, e: object) -> tuple[str, dict] | None:
+    """The request of a change run that has not passed its `follow-up` step, or None."""
+    if not isinstance(e, dict):
+        return None
+    steps, index = e.get("steps"), e.get("index")
+    if not (_is_str_list(steps) and "follow-up" in steps):
+        return None
+    if not isinstance(index, int) or isinstance(index, bool) or index > steps.index("follow-up"):
+        return None
+    name, commit = e.get("name"), e.get("commit")
+    if not (isinstance(name, str) and isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
+        return None
+    try:
+        check_change_name(name)
+    except ValueError:
+        return None
+    return f"{db}:{name}@{commit}", {
+        "db": db,
+        "name": name,
+        "change": f"{db}:openspec/changes/{name}",
+        "commit": commit,
+        "ticket": None,
+        "due": False,
+        "at": utc_z(),
+    }
+
+
+def migrate_follow_ups() -> int:
+    """Once: move the entries' `unreleased` records into `follow_ups` (REQ-606, ADR-0129).
+
+    Runs not yet past `follow-up` get a request at their commit. A malformed record or run is
+    skipped and logged. Returns the number of records written; 0 when already migrated.
+    """
+    n = [0]
+    ran = [False]
+
+    def apply(doc: dict) -> dict:
+        if "follow_ups_migrated" in doc:
+            return doc
+        ran[0] = True
+        section = doc.get("follow_ups")
+        if not isinstance(section, dict):
+            section = doc["follow_ups"] = {}
+        for sec_name in ("pipeline", "release_pipeline"):
+            sec = doc.get(sec_name)
+            for db, raw in list(sec.items()) if isinstance(sec, dict) else ():
+                if not isinstance(raw, dict):
+                    continue
+                shown = one_line(clean(str(db)), 80)
+                old = raw.get("unreleased")
+                for x in old if isinstance(old, list) else ():
+                    got = _migrated_record(str(db), x)
+                    if got is None:
+                        log(f"follow-up: migration skipped a malformed record of {shown}")
+                    elif got[0] not in section:
+                        section[got[0]] = got[1]
+                        n[0] += 1
+                raw["unreleased"] = []
+        runs = doc.get("pipeline")
+        for db, raw in list(runs.items()) if isinstance(runs, dict) else ():
+            got = _migrated_request(str(db), raw)
+            if got is not None and got[0] not in section:
+                section[got[0]] = got[1]
+                n[0] += 1
+        doc["follow_ups_migrated"] = utc_z()
+        return doc
+
+    _rewrite_state(apply, "follow-up")
+    if ran[0]:
+        log(f"follow-up: migrated {n[0]} records")
+    return n[0]
 
 
 hooks.step_kind("command:", builtin=True)(_command)
@@ -3438,6 +3627,7 @@ def _park_for_expedited(ctx: StepContext, waiting: Outcome, batch: str) -> Outco
     log(f"pipeline {db}: run {e['run']} parked: batch {batch} yields to expedited batch {x}")
     e["state"] = "done"
     log(f"pipeline {db}: run {e['run']} finished")
+    _run_closed(db, e, ctx.kind)
     _begin(e, db, None, steps.index("propose"), ctx.now, early=True)
     return _Parked("wait", waiting.message)
 
@@ -3507,17 +3697,18 @@ def _plan_bugs(ctx: StepContext, folder: str, batch: str) -> None:
             log(f"pipeline {db}: plan: no integration branches, {batch} bugs stay direct")
             return
         bug_db = candidates.entry(ctx.s).get("bug_where", {})
-        rec = ctx.s.get("specs", {}).get(f"{db}:{folder}")
+        repo = change_repo(ctx.s)
+        rec = repo.get(db, folder)
         change_ticket = e["change_ticket"]
         for bid in ids:
             try:
-                if bug_db.get(bid) != db or not candidates.id_ok(bid) or not isinstance(rec, dict):
+                if bug_db.get(bid) != db or not candidates.id_ok(bid) or rec is None:
                     raise candidates._Skip("not a bug of this repo or no plan record")
                 row = candidates._live_bug(ctx.s, db, bid)
                 if not any(x.startswith("role:") for x in labels(row)):
                     raise candidates._Skip(f"{bid} has no role label")
                 set_parent(db, bid, change_ticket)
-                rec.setdefault("tickets", {})[bid] = []
+                rec = repo.put(rec.evolve(tickets={**rec.tickets, bid: ()}))
             except candidates._Skip as ex:
                 log(
                     f"pipeline {db}: plan: {bid} keeps the direct path: "
@@ -3556,10 +3747,10 @@ def _restart_self(ctx: StepContext) -> Outcome:
             except Exception as ex:  # noqa: BLE001 - a failed notification never stops the run
                 log(f"pipeline {db}: notification failed: {type(ex).__name__}")
             return Outcome("done", "already running the new process")
-    _advance(e, db, ctx.now)
+    _step_event(db, e, ctx.step, "restart", ctx.now, datetime.now(UTC), None, ctx.kind)
+    _advance(e, db, ctx.now, ctx.kind)
     e["restart"] = {"from_pid": os.getpid(), "at": iso(ctx.now)}
     e["installed"] = False
-    _journal(db, e, ctx.step, "restart", ctx.now, datetime.now(UTC))
     return RESTART
 
 
@@ -3706,7 +3897,9 @@ hooks.register_feature(
         "0.39.0",
         ("repos.*.pipeline.steps",),
         docs="docs/guide/how/change-pipeline.md, docs/extending.md",
-        summary="a repo pipeline lists the follow-up step",
+        summary=(
+            "a repo pipeline lists the follow-up step; the follow-up is filed at the change merge"
+        ),
         applies=_follow_up_applies,
         configured=_follow_up_configured,
     ),

@@ -12,6 +12,7 @@ When an event fires in the loop (for example `needs_human` or `merged`). Events 
 ## What you see
 
 - A message per event on each channel, with a short title and one line of text.
+- A subscriber of the event bus sends `change-merged`, `pipeline-started`, `pipeline-step`, `pipeline-finished` and `released`; no new event is added.
 - Nothing at all when no channel is set up: orch works without notifications.
 - `orch doctor` warns when a named channel is not registered.
 

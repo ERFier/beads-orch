@@ -143,6 +143,7 @@ class StateOutbox:
                 raw["delivered"].append(subscriber)
             if all(s in raw["delivered"] for s in entry.subscribers):
                 raw["event"]["row"] = {}
+                raw["event"]["data"] = {}
             return doc
 
         state._rewrite_state(update, _WHO)
@@ -166,6 +167,7 @@ class StateOutbox:
                 if not _done(entry):
                     continue
                 raw["event"]["row"] = {}
+                raw["event"]["data"] = {}
                 at = parse_time(entry.event.at)
                 if at is not None and moment - at > KEEP:
                     del sec[key]

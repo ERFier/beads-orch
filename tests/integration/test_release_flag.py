@@ -10,9 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, hooks, pipeline, specs
+from beads_orch import gitops, hooks, pipeline, specs, state
 from beads_orch.adapters import git as adapters_git
+from beads_orch.app import events as app_events
+from beads_orch.app import reactions
 from beads_orch.config import C
+from beads_orch.services.events import EventBus
 from beads_orch.store.tickets import tickets
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
@@ -49,6 +52,10 @@ def env(tmp_path, monkeypatch):
     commit(repo, "README.md")
     g(repo, "branch", "feature/x")
     e = SimpleNamespace(repo=repo, meta={}, events=[], logs=[], calls=[])
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
+    monkeypatch.setattr(C, "repos", {"app": {"base_branch": "develop"}}, raising=False)
+    app_events.reset()
     e.s = {"specs": {}, "index": {}, "tickets": {}}
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
@@ -68,7 +75,7 @@ def env(tmp_path, monkeypatch):
     # the release tick
     monkeypatch.setattr(pipeline, "log", e.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: None)
+    monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["app"])
     monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
     monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
@@ -84,7 +91,32 @@ def env(tmp_path, monkeypatch):
         return pipeline.Outcome("done", "ok")
 
     hooks.step_kind("rel-a")(step)
-    return e
+    yield e
+    app_events.reset()
+
+
+SECTIONS = ("release_triggers", "release_requested", "release_pipeline", "release_requests")
+
+
+def pull(e):
+    """What the pass's `save_state` does: adopt the sections the subscriber wrote to disk."""
+    disk = state._read_state_doc("test")
+    for sec in SECTIONS:
+        e.s[sec] = dict(disk.get(sec) or {})
+
+
+def push(e):
+    """What the pass's `save_state` does: write the sections of the pass to disk."""
+    state._rewrite_state(lambda d: {**d, **{k: e.s.get(k, {}) for k in SECTIONS}}, "test")
+
+
+def seed(e, **sections):
+    state._rewrite_state(lambda d: {**d, **sections}, "test")
+
+
+def triggers(e):
+    pull(e)
+    return e.s["release_triggers"]
 
 
 def ticket_branch(e, tid: str, base: str) -> None:
@@ -99,7 +131,9 @@ def ticket_branch(e, tid: str, base: str) -> None:
 
 
 def release_tick(e):
+    pull(e)
     pipeline.tick(e.s, NOW, **NEVER)
+    push(e)
     return (e.s.get("release_pipeline") or {}).get("app", {})
 
 
@@ -118,7 +152,7 @@ def test_req515_direct_ticket(env):
     env.meta.update(FLAG)
     ticket_branch(env, "app-7", "develop")
     assert gitops.do_merge("app", "app-7", env.s) == (True, "", "")
-    ((key, trig),) = env.s["release_triggers"].items()
+    ((key, trig),) = triggers(env).items()
     assert key == "app:app-7" and trig["after"] is None
     assert (trig["db"], trig["source"]) == ("app", "app-7")
     e = release_tick(env)
@@ -132,7 +166,7 @@ def test_req515_work_ticket_of_a_change(env):
     add_change(env)
     ticket_branch(env, "app-9.2", "feature/x")
     assert gitops.do_merge("app", "app-9.2", env.s, "feature/x")[0] is True
-    assert env.s["release_triggers"]["app:app-9.2"]["after"] == CHANGE_KEY
+    assert triggers(env)["app:app-9.2"]["after"] == CHANGE_KEY
     assert release_tick(env).get("run") is None and env.calls == []
     env.s["specs"][CHANGE_KEY]["done"] = True
     e = release_tick(env)
@@ -152,12 +186,12 @@ def test_req515_flagged_change_epic_merged_through_its_integration_branch(env, m
     closed = []
 
     def close(db, tid, why):
-        closed.append((tid, "app:app-9" in env.s["release_triggers"]))
+        closed.append((tid, "app:app-9" in triggers(env)))
 
     monkeypatch.setattr(gitops, "bd_close", close)
     assert gitops.do_merge("app", "app-9", env.s) == (True, "", "")
-    assert closed == [("app-9", True)]  # the trigger exists before the close
-    assert env.s["release_triggers"]["app:app-9"]["after"] is None
+    assert closed == [("app-9", False)]  # the subscriber writes it after the close
+    assert triggers(env)["app:app-9"]["after"] is None
     assert rec["done"] is True
     e = release_tick(env)
     assert e["by"] == ["app-9"] and env.calls == ["release"]
@@ -170,14 +204,14 @@ def test_req515_change_ticket(env, monkeypatch):
     monkeypatch.setattr(specs, "log", env.logs.append)
 
     def close(db, tid, why):
-        env.events.append(("close", tid, "app:app-9" in env.s["release_triggers"]))
+        env.events.append(("close", tid, "app:app-9" in triggers(env)))
 
     monkeypatch.setattr(specs, "bd_close", close)
     rec = {"epic": "app-9"}
     env.s["specs"][CHANGE_KEY] = rec
-    specs._finish(env.s, "app", CHANGE_KEY, rec, "done")
-    assert env.events == [("close", "app-9", True)]  # the trigger exists before the close
-    assert env.s["release_triggers"]["app:app-9"]["after"] is None and rec["done"] is True
+    specs._finish(env.s, "app", CHANGE_KEY, "done")
+    assert env.events == [("close", "app-9", False)]  # the subscriber writes it after the close
+    assert triggers(env)["app:app-9"]["after"] is None and rec["done"] is True
 
 
 @pytest.mark.req("REQ-515")
@@ -189,17 +223,17 @@ def test_req515_merge_without_flag(env, meta):
     env.meta.update(meta)
     ticket_branch(env, "app-7", "develop")
     assert gitops.do_merge("app", "app-7", env.s)[0] is True
-    assert not env.s.get("release_triggers")
+    assert triggers(env) == {}
 
 
 @pytest.mark.req("REQ-515")
 def test_req515_a_ticket_requests_at_most_once(env):
     env.meta.update(FLAG)
     old = {"db": "app", "source": "app-7", "after": None, "at": "2026-11-01T00:00:00Z"}
-    env.s["release_triggers"] = {"app:app-7": dict(old)}
+    seed(env, release_triggers={"app:app-7": dict(old)})
     ticket_branch(env, "app-7", "develop")
     assert gitops.do_merge("app", "app-7", env.s)[0] is True
-    assert env.s["release_triggers"] == {"app:app-7": old}
+    assert triggers(env) == {"app:app-7": old}
 
 
 @pytest.mark.req("REQ-515")
@@ -208,7 +242,7 @@ def test_req515_repo_without_release_table_drops_the_trigger(env, monkeypatch):
     env.meta.update(FLAG)
     ticket_branch(env, "app-7", "develop")
     assert gitops.do_merge("app", "app-7", env.s)[0] is True
-    assert "app:app-7" in env.s["release_triggers"]
+    assert "app:app-7" in triggers(env)
     monkeypatch.setattr(C, "pipelines", {"app": {"steps": ["rel-a"]}})
     release_tick(env)
     assert env.s["release_triggers"] == {}
@@ -258,7 +292,7 @@ def test_req515_odd_flag_values_write_no_trigger(env, monkeypatch, meta):
     calls = _recorded_argv(monkeypatch)
     ticket_branch(env, "app-7", "develop")
     assert gitops.do_merge("app", "app-7", env.s)[0] is True
-    assert not env.s.get("release_triggers")
+    assert triggers(env) == {}
     assert not any("release_after_merge" in x or "true" == x for c in calls for x in c)
 
 
@@ -270,7 +304,7 @@ def test_req515_exact_true_triggers_also_as_a_json_string(env, monkeypatch, wrap
     calls = _recorded_argv(monkeypatch)
     ticket_branch(env, "app-7", "develop")
     assert gitops.do_merge("app", "app-7", env.s)[0] is True
-    assert list(env.s["release_triggers"]) == ["app:app-7"]
+    assert list(triggers(env)) == ["app:app-7"]
     assert not any("release_after_merge" in x for c in calls for x in c)
 
 
@@ -302,11 +336,11 @@ def test_req515_reopened_and_merged_again_keeps_one_trigger(env):
     env.meta.update(FLAG)
     ticket_branch(env, "app-7", "develop")
     assert gitops.do_merge("app", "app-7", env.s)[0] is True
-    (first,) = env.s["release_triggers"].items()
+    (first,) = triggers(env).items()
     # reopened (the branch is recreated with a new commit) and merged again before any tick
     reopen_branch(env, "app-7")
     assert gitops.do_merge("app", "app-7", env.s)[0] is True
-    assert list(env.s["release_triggers"].items()) == [first]
+    assert list(triggers(env).items()) == [first]
     e = release_tick(env)
     assert e["by"] == ["app-7"] and env.calls == ["release"]
 
@@ -314,7 +348,7 @@ def test_req515_reopened_and_merged_again_keeps_one_trigger(env):
 @pytest.mark.req("REQ-515")
 def test_req515_merged_while_the_release_is_held_leaves_one_pending_request(env):
     env.meta.update(FLAG)
-    env.s["release_pipeline"] = {
+    seed(env, release_pipeline={
         "app": {
             "v": 1, "run": "3f2a9c0d1e4b", "by": ["orch release start"],
             "started": "2026-11-03T10:00:00+00:00", "since": "2026-11-03T10:05:00+00:00",
@@ -322,7 +356,7 @@ def test_req515_merged_while_the_release_is_held_leaves_one_pending_request(env)
             "hold": {"ticket": None, "step": "rel-a", "index": 0,
                      "since": "2026-11-03T10:05:00+00:00", "reason": "install failed"},
         }
-    }  # fmt: skip
+    })  # fmt: skip
     ticket_branch(env, "app-7", "develop")
     assert gitops.do_merge("app", "app-7", env.s)[0] is True
     e = release_tick(env)
@@ -341,4 +375,116 @@ def test_req515_reopened_after_the_request_was_taken_writes_no_second_trigger(en
     release_tick(env)  # the first request is taken into a run
     reopen_branch(env, "app-7")
     assert gitops.do_merge("app", "app-7", env.s)[0] is True
-    assert env.s["release_triggers"] == {}
+    assert triggers(env) == {}
+
+
+def _merge_kind(env, kind: str) -> tuple[str, str | None]:
+    """Merge a flagged unit of the given kind; the trigger key and `after` it must get."""
+    if kind == "change-branch":
+        add_change(env)
+        ticket_branch(env, "app-9.2", "feature/x")
+        assert gitops.do_merge("app", "app-9.2", env.s, "feature/x")[0] is True
+        return "app:app-9.2", CHANGE_KEY
+    if kind == "change-merge":
+        add_change(env)
+        env.s["specs"][CHANGE_KEY]["change_merge"] = "pending"
+        wt = env.repo.parent / "change-wt"
+        g(env.repo, "worktree", "add", "-q", str(wt), "feature/x")
+        commit(wt, "app-9.2.py")
+        g(env.repo, "worktree", "remove", "--force", str(wt))
+        assert gitops.do_merge("app", "app-9", env.s) == (True, "", "")
+        return "app:app-9", None
+    tid = {"ticket": "app-7", "mini-change": "app-9.2", "resolution": "app-7.r1"}[kind]
+    if kind == "mini-change":  # a change without an integration branch merges into the base
+        env.s["specs"][CHANGE_KEY] = {"epic": "app-9", "tickets": {tid: {}}, "done": False}
+    ticket_branch(env, tid, "develop")
+    assert gitops.do_merge("app", tid, env.s)[0] is True
+    return f"app:{tid}", None
+
+
+@pytest.mark.req("REQ-599")
+@pytest.mark.parametrize(
+    "kind", ["ticket", "change-branch", "change-merge", "mini-change", "resolution"]
+)
+def test_req599_every_merge_kind_writes_one_trigger(env, kind):
+    env.meta.update(FLAG)
+    key, after = _merge_kind(env, kind)
+    ((got, trig),) = triggers(env).items()
+    assert got == key and trig["after"] == after
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_change_closed_without_a_change_merge(env, monkeypatch):
+    env.meta.update(FLAG)
+    monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "metadata": env.meta})
+    monkeypatch.setattr(specs, "log", env.logs.append)
+    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: env.events.append(("close", tid)))
+    rec = {"epic": "app-9"}
+    env.s["specs"][CHANGE_KEY] = rec
+    specs._finish(env.s, "app", CHANGE_KEY, "done")
+    assert env.events == [("close", "app-9")]
+    ((key, trig),) = triggers(env).items()
+    assert key == "app:app-9" and trig["after"] is None
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_close_fails(env, monkeypatch):
+    env.meta.update(FLAG)
+    ok = gitops.bd_close
+
+    def broken(db, tid, why):
+        raise OSError("bd is down")
+
+    monkeypatch.setattr(gitops, "bd_close", broken)
+    monkeypatch.setattr(gitops, "remove_worktree", lambda *a: None)  # the branch stays
+    ticket_branch(env, "app-7", "develop")
+    assert gitops.do_merge("app", "app-7", env.s)[0] is True
+    assert triggers(env) == {}  # a merge whose ticket stays open writes no trigger
+    monkeypatch.setattr(gitops, "bd_close", ok)
+    assert gitops.finish_merged("app", "app-7", env.s) is True
+    assert list(triggers(env)) == ["app:app-7"]
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_delivered_after_a_restart(env, monkeypatch):
+    env.meta.update(FLAG)
+
+    ticket_branch(env, "app-7", "develop")
+    with monkeypatch.context() as m:  # the process stops after the events are stored
+        m.setattr(EventBus, "drain", lambda self: 0)
+        assert gitops.do_merge("app", "app-7", env.s)[0] is True
+    assert triggers(env) == {}  # the events are stored, the subscriber did not write
+    app_events.reset()  # a new process
+    assert app_events.drain() >= 1
+    assert list(triggers(env)) == ["app:app-7"]
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_a_failed_state_rewrite_is_caught_by_the_bus_and_the_merge_stays(env, monkeypatch):
+    env.meta.update(FLAG)
+    ticket_branch(env, "app-7", "develop")
+    monkeypatch.setattr(app_events, "log", env.logs.append)
+
+    def broken(fn, who):
+        raise RuntimeError("state: cannot read state.json")
+
+    with monkeypatch.context() as m:
+        m.setattr(state, "_rewrite_state", broken)
+        assert gitops.do_merge("app", "app-7", env.s)[0] is True  # no exception out of the merge
+    assert ("close", "app-7") in env.events
+    assert any("release-trigger failed" in x for x in env.logs)
+    assert "app-7.py" in g(env.repo, "ls-tree", "--name-only", "develop")
+    assert state._read_state_doc("test").get("release_triggers", {}) == {}
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_the_passes_save_state_keeps_the_trigger_the_subscriber_wrote(env):
+    env.meta.update(FLAG)
+    ticket_branch(env, "app-7", "develop")
+    s = env.s
+    assert gitops.do_merge("app", "app-7", s)[0] is True
+    assert list(state._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
+    state.save_state(s)  # the pass's in-memory state never saw the trigger
+    assert list(state._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
+    assert list(s["release_triggers"]) == ["app:app-7"]
+    assert release_tick(env)["by"] == ["app-7"] and env.calls == ["release"]

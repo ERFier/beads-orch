@@ -16,7 +16,9 @@ from typing import TypeGuard
 
 from .beads import issue, open_issues
 from .config import C
+from .core.units import BugBatchRecord, MiniChangeRecord
 from .flow import check_change_name, one_line, valid_mark
+from .store.changes import changes as change_repo
 from .util import bug_batch_of, change_name_of, log, parse_time, replan_of
 
 IN_FLIGHT_MAX = 20
@@ -87,39 +89,38 @@ def _closed(db: str, tid: object) -> bool:
         return False
 
 
-def _records(s: dict, db: str, *, read_tickets: bool) -> list[tuple[str, dict]]:
-    """Open `bugs` and `replan` records of `db`, by key."""
-    specs = s.get("specs") if isinstance(s, dict) else None
-    out: list[tuple[str, dict]] = []
-    if not isinstance(specs, dict):
+_Held = BugBatchRecord | MiniChangeRecord
+
+
+def _records(s: dict, db: str, *, read_tickets: bool) -> list[tuple[str, _Held]]:
+    """Open bug-batch and mini-change records of `db`, by key."""
+    out: list[tuple[str, _Held]] = []
+    if not isinstance(s, dict):
         return out
-    for key in sorted(k for k in specs if isinstance(k, str)):
-        rec = specs[key]
-        if not key.startswith(f"{db}:") or not isinstance(rec, dict):
+    for rec in change_repo(s).changes(db):
+        if not isinstance(rec, _Held) or rec.done:
             continue
-        fmt = rec.get("format")
-        if fmt not in ("bugs", "replan") or rec.get("done") is True:
+        key = rec.key
+        ok = bug_batch_of(key) if isinstance(rec, BugBatchRecord) else replan_of(key)
+        if ok is None or _id_or_none(rec.epic) is None:
             continue
-        if (bug_batch_of(key) if fmt == "bugs" else replan_of(key)) is None:
-            continue
-        if _id_or_none(rec.get("epic")) is None:
-            continue
-        if read_tickets and _closed(db, rec.get("epic")):
+        if read_tickets and _closed(db, rec.epic):
             continue
         out.append((key, rec))
     return out
 
 
-def _since(rec: dict) -> str | None:
-    v = rec.get("slot_since")
-    return v if isinstance(v, str) else None
+def _is_waiting(rec: _Held) -> bool:
+    return isinstance(rec, BugBatchRecord) and rec.slot_waiting_since is not None
 
 
 def _merged(s: dict, key: str) -> bool:
     """The change's spec record is done: its merge freed the slot, the entry is pruned later."""
-    specs = s.get("specs") if isinstance(s, dict) else None
-    rec = specs.get(key) if isinstance(specs, dict) else None
-    return isinstance(rec, dict) and rec.get("done") is True
+    if not isinstance(s, dict):
+        return False
+    db, _, name = key.partition(":")
+    rec = change_repo(s).get(db, name)
+    return rec is not None and rec.done
 
 
 def units(s: dict, db: str, *, read_tickets: bool = False) -> list[Unit]:
@@ -136,9 +137,9 @@ def units(s: dict, db: str, *, read_tickets: bool = False) -> list[Unit]:
         )
     ]
     for key, rec in _records(s, db, read_tickets=read_tickets):
-        if rec["format"] == "bugs" and rec.get("slot") == "waiting":
+        if _is_waiting(rec):
             continue
-        kind = "bugs" if rec["format"] == "bugs" else "replan"
+        kind = "bugs" if isinstance(rec, BugBatchRecord) else "replan"
         out.append(Unit(key, change_name_of(key), kind, None, False, None))
     return out
 
@@ -209,20 +210,14 @@ def ticket_marked(s: dict, db: str, ids: Iterable[str]) -> bool:
     )
 
 
-def _record_ids(rec: dict) -> list[str]:
-    epic = _id_or_none(rec.get("epic"))
-    tickets = rec.get("tickets")
-    ids = [t for t in (tickets if isinstance(tickets, dict | list) else []) if isinstance(t, str)]
-    return ([epic] if epic else []) + ids
+def _record_ids(rec: _Held) -> list[str]:
+    epic = _id_or_none(rec.epic)
+    return ([epic] if epic else []) + list(rec.tickets)
 
 
-def _bug_priority(s: dict, db: str, key: str, rec: dict, by_id: dict[str, object]) -> int:
-    epic = _id_or_none(rec.get("epic")) or ""
-    tickets = rec.get("tickets")
-    members = [
-        t for t in (tickets if isinstance(tickets, dict | list) else []) if isinstance(t, str)
-    ]
-    members = [t for t in members if t != epic]
+def _bug_priority(s: dict, db: str, key: str, rec: _Held, by_id: dict[str, object]) -> int:
+    epic = _id_or_none(rec.epic) or ""
+    members = [t for t in rec.tickets if t != epic]
     prios = [by_id.get(t) for t in members]
     name = change_name_of(key)
     return change_merge_priority(by_id.get(epic), prios, _marked(s, db, name, epic, members))
@@ -230,11 +225,7 @@ def _bug_priority(s: dict, db: str, key: str, rec: dict, by_id: dict[str, object
 
 def waiting(s: dict, db: str, rows: list[dict] | None = None) -> list[Unit]:
     """The bug batches waiting for a slot, and the `plan` step that waits for one."""
-    recs = [
-        (key, rec)
-        for key, rec in _records(s, db, read_tickets=False)
-        if rec["format"] == "bugs" and rec.get("slot") == "waiting"
-    ]
+    recs = [(key, rec) for key, rec in _records(s, db, read_tickets=False) if _is_waiting(rec)]
     by_id: dict[str, object] = {}
     if recs:
         try:
@@ -250,7 +241,7 @@ def waiting(s: dict, db: str, rows: list[dict] | None = None) -> list[Unit]:
             "bugs",
             None,
             True,
-            _since(rec),
+            rec.slot_waiting_since if isinstance(rec, BugBatchRecord) else None,
             _bug_priority(s, db, key, rec, by_id),
         )
         for key, rec in recs
@@ -321,15 +312,15 @@ def grant(s: dict, db: str, now: datetime, rows: list[dict] | None = None) -> No
     if lim is None:
         return
     try:
+        repo = change_repo(s)
         n = count(s, db)
         for key, rec in _records(s, db, read_tickets=False):
             if (
-                rec["format"] == "bugs"
-                and rec.get("slot") == "waiting"
+                isinstance(rec, BugBatchRecord)
+                and _is_waiting(rec)
                 and ticket_marked(s, db, _record_ids(rec))
             ):
-                rec.pop("slot", None)
-                rec.pop("slot_since", None)
+                repo.put(rec.slot_granted())
                 n += 1
                 log(f"{key.split(':', 1)[1]}: change slot granted ({n} of {lim})")
         while n < lim:
@@ -337,9 +328,10 @@ def grant(s: dict, db: str, now: datetime, rows: list[dict] | None = None) -> No
             if not queue or queue[0].kind != "bugs":
                 return
             first = queue[0]
-            rec = s["specs"][first.key]
-            rec.pop("slot", None)
-            rec.pop("slot_since", None)
+            held = repo.get(db, first.key.split(":", 1)[1])
+            if not isinstance(held, BugBatchRecord):
+                return
+            repo.put(held.slot_granted())
             n += 1
             log(f"{first.key.split(':', 1)[1]}: change slot granted ({n} of {lim})")
     except Exception as e:  # noqa: BLE001 - a grant must never stop the pass
