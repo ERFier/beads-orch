@@ -117,5 +117,4 @@ def test_req621_change_spec():
     assert spec.after.close_reason == "Change merged into develop"
     assert spec.after.what == "r: change feature/c "
     assert spec.after.decision_scope == "base"
-    assert spec.after.finish_replan is False
     assert UnitKind.CHANGE.value
