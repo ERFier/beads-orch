@@ -2712,6 +2712,12 @@ def _version_follow_up(s, k: str, rec: dict) -> None:
             return
         earlier = _lowest_containing_tag(db, commit) if commit else None
         row = issue(db, tid)
+        if (
+            earlier is not None
+            and earlier != tag
+            and not _VERSIONED_TITLE_RE.search(str(row.get("title") or ""))
+        ):
+            tag = earlier  # released in an earlier tag and still unversioned: that is its version
         if earlier is not None and earlier != tag:
             log(f"pipeline {db}: follow-up: {tid} already released in {earlier}, not versioned")
         elif _VERSIONED_TITLE_RE.search(str(row.get("title") or "")):

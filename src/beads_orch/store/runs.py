@@ -716,7 +716,9 @@ def _migrated_record(db: str, x: object) -> tuple[str, dict] | None:
         "change": f"{db}:openspec/changes/{name}",
         "commit": commit or None,
         "ticket": ticket,
-        "due": False,
+        # due: the next pass versions it with the lowest tag containing its commit, if any
+        # (a release made before this upgrade ran the old code and never marked it)
+        "due": commit is not None,
         "at": utc_z(),
     }
 
