@@ -1,0 +1,181 @@
+"""The merge service: the one fixed sequence of every merge and its epilogue (REQ-620, REQ-623).
+
+Order: pre-merge checks, sync of the source with its target, head pinned and checked against
+the approval, gate in the spec's scope, `merge_into`, then `finish`. A target that moved
+during the gate is retried `spec.conflict.retries` times. Imports only core, ports and
+services (ADR-0119); nothing calls it yet.
+
+Two things the ports do not carry are constructor keywords with safe defaults: `allowed`
+(which branches `merge_into` may move; default none) and `trailers` (the commit trailers of
+a ticket; default none). The base-merge-on-accepted case of the approval check is expressed
+with `Vcs.is_ancestor`/`resolve`: after a sync that merged, the pinned head counts as the
+accepted one when an accepted tip and the target tip are both its ancestors.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from ..core.events import UnitClosed, UnitMerged
+from ..core.merge import MergeResult, MergeSpec
+from ..core.units import UnitKind, UnitRef
+from ..ports.gate_runner import GateRequest, GateRunner
+from ..ports.merge import MergeEffects
+from ..ports.tracker import Tracker
+from ..ports.units import TicketRepository
+from ..ports.vcs import Vcs
+
+_NOWHERE = Path(".")
+
+
+def _paths_text(paths: tuple[str, ...]) -> str:
+    return ", ".join(paths) if paths else "(unknown paths)"
+
+
+class MergeService:
+    """Run one merge through the fixed sequence."""
+
+    def __init__(
+        self,
+        vcs: Vcs,
+        gate: GateRunner,
+        tracker: Tracker,
+        tickets: TicketRepository,
+        effects: MergeEffects,
+        publish: Callable[..., None],
+        log: Callable[[str], None],
+        now: Callable[[], str],
+        *,
+        allowed: Callable[[str], bool] = lambda branch: False,
+        trailers: Callable[[str], tuple[str, ...]] = lambda tid: (),
+        command: Callable[[UnitRef], str] = lambda unit: "",
+    ) -> None:
+        self._vcs = vcs
+        self._gate = gate
+        self._tracker = tracker
+        self._tickets = tickets
+        self._effects = effects
+        self._publish = publish
+        self._log = log
+        self._now = now
+        self._allowed = allowed
+        self._trailers = trailers
+        self._command = command
+
+    def merge(self, unit: UnitRef, spec: MergeSpec) -> MergeResult:
+        """Merge `spec.source` into `spec.target`; the result is the callers' (ok, why, kind)."""
+        refused = self._effects.check(spec)
+        if refused is not None:
+            return refused
+        source, target, db = spec.source, spec.target, spec.db
+        tid = unit.key
+        approval = spec.approval
+        for attempt in range(1 + spec.conflict.retries):
+            state = "ok"
+            if spec.sync == "base" and spec.checkout is not None:
+                synced = self._vcs.sync(spec.checkout, target)
+                state = synced.state
+                if state == "conflict":
+                    why = (
+                        f"Merging {target} into {source} conflicts in: "
+                        f"{_paths_text(synced.paths)}. Merge it and resolve the conflicts."
+                    )
+                    return MergeResult(False, why, "conflict")
+            pinned = self._vcs.head(at=spec.checkout)
+            accepted = approval.accepted
+            if accepted is not None:
+                if state == "merged" and self._base_merge_on(pinned, accepted, target):
+                    accepted = accepted | {pinned}
+                if pinned not in accepted:
+                    if approval.approved:
+                        why = f"{source} moved after the approval; run orch approve again."
+                        return MergeResult(False, why, "approval-moved")
+                    why = f"{source} moved after the approval decision; it is decided again."
+                    return MergeResult(False, why, "moved")
+            gate = self._gate.run(
+                GateRequest(unit, spec.gate_scope, self._command(unit), spec.checkout or _NOWHERE)
+            )
+            if not gate.passed:
+                kind = "env" if gate.failure == "env" else "gate"
+                return MergeResult(False, f"After merging {target}: {gate.why}", kind)
+            if not pinned or self._vcs.head(f"refs/heads/{source}") != pinned:
+                return MergeResult(False, f"{source} changed while the merge gate ran.", "moved")
+            merged = self._vcs.merge_into(
+                source, target, allowed=self._allowed, trailers=self._trailers(tid)
+            )
+            if merged.ok:
+                self.finish(unit, spec, merged.commit or self._vcs.head(f"refs/heads/{target}"))
+                return MergeResult(True)
+            if merged.kind == "conflict":
+                moved_to = self._vcs.head(f"refs/heads/{target}")
+                reason = f"{target} moved to {moved_to[:12]}"
+                self._effects.discarded(spec, moved_to, reason)
+                if attempt < spec.conflict.retries:
+                    self._log(
+                        f"{tid}: merge gate passed, but {reason}; "
+                        "updating the branch and gating again"
+                    )
+                    continue
+                self._log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
+            kind = spec.conflict.moved_kind if merged.kind == "conflict" else merged.kind
+            return MergeResult(False, merged.why, kind)
+        return MergeResult(False, f"{source} was not merged into {db}/{target}.", "moved")
+
+    def finish(self, unit: UnitRef, spec: MergeSpec, commit: str) -> bool:
+        """The epilogue once the target moved. False when the ticket could not be closed."""
+        tid, target, db = unit.key, spec.target, spec.db
+        after = spec.after
+        row: dict[str, object] = {}
+        try:
+            row = dict(self._tracker.get(tid, check=False) or {})
+        except (OSError, subprocess.SubprocessError):
+            row = {}
+        self._tracker.remove_label(tid, "ready-to-merge")
+        self._tracker.remove_label(tid, "needs-human")
+        self._effects.before_close(spec)
+        try:
+            self._tracker.close(tid, after.close_reason)
+        except (OSError, subprocess.SubprocessError) as e:
+            self._log(f"{tid}: could not close the ticket after the merge: {e}")
+            return False
+        self._log(f"{tid}: {after.what}merged into {db}/{target}")
+        version = 0
+        if not after.change_merge:
+            record = self._tickets.ticket(db, tid)
+            version = self._tickets.commit(
+                record.noted(f"Merged into {target} at {commit[:12]}")
+            ).version
+        at = self._now()
+        event_unit = unit
+        if after.change_merge:
+            event_unit = UnitRef(UnitKind.CHANGE, db, unit.key)
+        events: tuple[Any, ...] = (
+            UnitMerged(
+                event_unit, version, at, source=spec.source, target=target, commit=commit,
+                change=after.change_key, row=row,
+            ),
+            UnitClosed(
+                event_unit, version, at, reason=after.close_reason, outcome="merged",
+                target=target, row=row,
+            ),
+            *self._effects.extra_events(spec, commit),
+        )  # fmt: skip
+        try:
+            self._publish(*events)
+        except Exception as e:  # noqa: BLE001 - merge and close are done; never stop the loop
+            self._log(f"{tid}: could not publish the merge events: {e}")
+        self._effects.after_close(spec)
+        return True
+
+    def _base_merge_on(self, head: str, accepted: frozenset[str], target: str) -> bool:
+        """True when `head` holds an accepted tip and the target's tip (orch's own base merge)."""
+        tip = self._vcs.resolve(f"refs/heads/{target}")
+        return bool(
+            head
+            and tip
+            and self._vcs.is_ancestor(tip, head)
+            and any(self._vcs.is_ancestor(a, head) for a in accepted)
+        )
