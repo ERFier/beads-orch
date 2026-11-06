@@ -1093,7 +1093,7 @@ def cmd_status(a):
     s = load_state()
     questions = _question_dicts()
     now = datetime.now(UTC)
-    model = _read_model.build(s, Need.CLOSED)
+    model = _read_model.build(s, Need.CLOSED | Need.FLOW)
     for repo in model.repos:
         db = repo.db
 
