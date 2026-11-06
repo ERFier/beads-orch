@@ -2626,18 +2626,21 @@ def _publish_merged(
         if change_merge and cname
         else UnitRef(UnitKind.TICKET, db, str(tid))
     )
+    tip = _head(ref_dir(db), f"refs/heads/{target}")
     archived: tuple[ChangeArchived, ...] = ()
     if (
         change_key
         and cname
         and (s.get("specs", {}).get(change_key) or {}).get("archive_ticket") == tid
     ):
-        archived = (ChangeArchived(UnitRef(UnitKind.CHANGE, db, cname), 0, at),)
+        archived = (
+            ChangeArchived(UnitRef(UnitKind.CHANGE, db, cname), 0, at, target=target, commit=tip),
+        )
     try:
         app_events.publish(
             UnitMerged(
-                unit, 0, at, source=branch, target=target,
-                commit=_head(ref_dir(db), f"refs/heads/{target}"), row=issue,
+                unit, 0, at, source=branch, target=target, commit=tip,
+                change=change_key or "", row=issue,
             ),
             UnitClosed(
                 unit, 0, at, reason=close_reason, outcome="merged", target=target, row=issue

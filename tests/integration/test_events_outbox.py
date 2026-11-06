@@ -88,8 +88,19 @@ def test_req585_ticket_merge_stores_merged_and_closed(env):
 def test_req585_archive_ticket_merge_stores_change_archived(env):
     s = {"specs": {"r:openspec/changes/c": {"archive_ticket": "t-1"}}, "tickets": {}, "index": {}}
     assert after_merge(s, "r:openspec/changes/c")
-    assert "ChangeArchived@change:r:c#1" in stored()
-    assert "UnitMerged@ticket:r:t-1#1" in stored()
+    events = stored()
+    assert "UnitMerged@ticket:r:t-1#1" in events
+    archived = events["ChangeArchived@change:r:c#1"]
+    assert (archived.target, archived.commit) == (
+        "main",
+        g(env.repo, "rev-parse", "refs/heads/main"),
+    )
+
+
+def test_req585_ticket_of_a_change_branch(env):
+    s = {"specs": {"r:openspec/changes/c": {}}, "tickets": {}, "index": {}}
+    assert after_merge(s, "r:openspec/changes/c")
+    assert stored()["UnitMerged@ticket:r:t-1#1"].change == "r:openspec/changes/c"
 
 
 def test_req585_change_merge_stores_change_unit(env):
