@@ -8,7 +8,7 @@ import pytest
 
 from beads_orch.app import reactions
 from beads_orch.config import C
-from beads_orch.core.events import UnitClosed, UnitMerged
+from beads_orch.core.events import UnitClosed, UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
 
 FLAGGED = {"id": "t-1", "metadata": {"release_after_merge": "true"}}
@@ -120,3 +120,66 @@ def test_req599_an_unreadable_state_raises_for_the_bus_and_changes_nothing(st):
     with pytest.raises(RuntimeError):
         reactions.release_trigger(merged("develop"))
     assert (st / "state.json").read_text(encoding="utf-8") == "{not json"
+
+
+# ---------------------------------------------------------------- journal subscriber (REQ-602)
+
+T0, T1 = "2026-11-06T10:00:00+00:00", "2026-11-06T10:00:02.500000+00:00"
+
+
+def run_event(after, unit_kind=UnitKind.PIPELINE_RUN, before="release", **data):
+    d = {"change": "c", "command": "make", "exit": 0, "start": T0, "end": T1, **data}
+    return UnitTransitioned(
+        UnitRef(unit_kind, "db", "r1"), 0, AT, before=before, after=after, data=d
+    )
+
+
+@pytest.fixture
+def lines(monkeypatch):
+    out = []
+    monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: out.append(kw))
+    return out
+
+
+@pytest.mark.req("REQ-602")
+def test_req602_step_line(lines):
+    reactions.journal(run_event("done", UnitKind.RELEASE_RUN))
+    (line,) = lines
+    assert line["kind"] == "release-pipeline" and (line["repo"], line["run"]) == ("db", "r1")
+    assert (line["step"], line["outcome"], line["exit"], line["command"]) == (
+        "release",
+        "done",
+        0,
+        "make",
+    )
+    assert line["duration_s"] == 2.5 and line["change"] == "c"
+
+
+@pytest.mark.req("REQ-602")
+def test_req602_sub_command_keeps_default_type(lines):
+    reactions.journal(run_event("done", UnitKind.RELEASE_RUN, label="version"))
+    (line,) = lines
+    assert line["kind"] == "pipeline" and line["step"] == "release:version"
+
+
+@pytest.mark.req("REQ-602")
+@pytest.mark.parametrize(
+    "event",
+    [
+        run_event("started"),
+        run_event("released"),
+        run_event("done", start="nope"),
+        run_event("done", exit="x"),
+        UnitClosed(UnitRef(UnitKind.PIPELINE_RUN, "db", "r1"), 0, AT, outcome="finished"),
+    ],
+)
+def test_req602_no_line(lines, event):
+    reactions.journal(event)
+    assert lines == []
+
+
+@pytest.mark.req("REQ-602")
+def test_req602_journal_off_writes_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(reactions.journal_log, "enabled", lambda: False)
+    monkeypatch.setattr(reactions.journal_log, "append", lambda e: pytest.fail("written"))
+    reactions.journal(run_event("done"))

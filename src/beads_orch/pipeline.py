@@ -79,7 +79,7 @@ from .gitops import (
     test_cmd,
     throwaway_clone,
 )
-from .journal import append_pipeline, iso
+from .journal import iso
 from .notify import event as notify_event
 from .notify import safe
 from .slots import IN_FLIGHT_MAX, change_merge_priority, in_flight_of, slot_wait_of
@@ -841,12 +841,121 @@ def _check_hold(db: str, e: dict, now: datetime, kind: Kind = CHANGE) -> None:
         return
     e["close_check"] = None
     log(f"{kind.prefix} {db}: hold ticket {h['ticket']} closed; resuming at {h['step']}")
-    _journal_now(db, e, h["step"], "resume", now, kind)
+    _step_event_now(db, e, h["step"], "resume", now, kind)
     e["state"], e["hold"] = "running", None
     e["since"] = iso(now)
 
 
 # ---------------------------------------------------------------- starting a run
+
+
+def _stamp(t: datetime) -> str:
+    """A run event timestamp: ISO with microseconds, so the journal duration stays exact."""
+    return t.astimezone(UTC).isoformat()
+
+
+def _run_event(
+    db: str, e: dict, kind: Kind, before: str, after: str, **data: str | int | None
+) -> None:
+    """Publish a `UnitTransitioned` of the run unit (REQ-600); a failure never changes a run."""
+    if not e["run"]:
+        return
+    try:
+        from .app import events
+        from .core.events import UnitTransitioned
+        from .core.units import UnitKind, UnitRef
+
+        unit = UnitKind.RELEASE_RUN if kind is RELEASE else UnitKind.PIPELINE_RUN
+        events.publish(
+            UnitTransitioned(
+                UnitRef(unit, db, e["run"]),
+                0,
+                utc_z(),
+                before=before,
+                after=after,
+                data={"change": e["change"], **data},
+            )
+        )
+    except Exception as ex:  # noqa: BLE001 - a failed publish never stops the pipeline
+        log(f"{kind.prefix} {db}: run event not published: {type(ex).__name__}")
+
+
+def _run_closed(db: str, e: dict, kind: Kind) -> None:
+    """Publish the `UnitClosed` (outcome `finished`) at the end of a run (REQ-600)."""
+    if not e["run"]:
+        return
+    try:
+        from .app import events
+        from .core.events import UnitClosed
+        from .core.units import UnitKind, UnitRef
+
+        unit = UnitKind.RELEASE_RUN if kind is RELEASE else UnitKind.PIPELINE_RUN
+        events.publish(
+            UnitClosed(
+                UnitRef(unit, db, e["run"]),
+                0,
+                utc_z(),
+                outcome="finished",
+                data={"change": e["change"], "name": _of_change(e)},
+            )
+        )
+    except Exception as ex:  # noqa: BLE001 - a failed publish never stops the pipeline
+        log(f"{kind.prefix} {db}: run event not published: {type(ex).__name__}")
+
+
+def _step_event(
+    db: str,
+    e: dict,
+    step: str,
+    outcome: str,
+    start: datetime,
+    end: datetime,
+    out: Outcome | None = None,
+    kind: Kind = CHANGE,
+    label: str | None = None,
+    command: str | None = None,
+    exit: int | None = None,
+) -> None:
+    """Publish a step result or sub-command line of the run (what the journal writes)."""
+    if out is not None:
+        command, exit = out.command, out.exit
+    extra: dict[str, str | int | None] = {} if label is None else {"label": label}
+    _run_event(
+        db,
+        e,
+        kind,
+        step,
+        outcome,
+        command=command,
+        exit=exit,
+        start=_stamp(start),
+        end=_stamp(end),
+        message=_msg(out.message) if out else "",
+        **extra,
+    )
+
+
+def _step_event_now(
+    db: str, e: dict, step: str, outcome: str, now: datetime, kind: Kind = CHANGE
+) -> None:
+    _step_event(db, e, step, outcome, now, now, None, kind)
+
+
+def _command_event(ctx: StepContext, label: str, cmd: str, rc: int | None, start: datetime) -> None:
+    """One event for a sub-command of a step; the journal writes its own line for it."""
+    _step_event(
+        ctx.db,
+        ctx.entry,
+        ctx.step,
+        "done" if rc == 0 else "fail",
+        start,
+        datetime.now(UTC),
+        None,
+        ctx.kind,
+        label=label,
+        command=cmd,
+        exit=rc,
+    )
 
 
 def _info(name: str, text: str, db: str, kind: Kind = CHANGE) -> None:
@@ -940,14 +1049,19 @@ def _begin(
             f"{C.pipelines[db].get('max_changes', 1)} changes in flight"
         )
         log(f"pipeline {db}: {text}")
+        _run_event(db, e, kind, "", "started", message=text)
         _info("pipeline-started", text, db)
     elif change:
         log(f"pipeline {db}: run {e['run']} started for change {name or '?'}")
-        _info("pipeline-started", f"run {e['run']} started for change {safe(name or '?', 100)}", db)
+        text = f"run {e['run']} started for change {safe(name or '?', 100)}"
+        _run_event(db, e, kind, "", "started", message=text)
+        _info("pipeline-started", text, db)
     else:
         step = steps[at_index] if at_index < len(steps) else "the end"
         log(f"pipeline {db}: run {e['run']} started at {step} by orch pipeline start")
-        _info("pipeline-started", f"run {e['run']} started by orch pipeline start", db)
+        text = f"run {e['run']} started by orch pipeline start"
+        _run_event(db, e, kind, "", "started", message=text)
+        _info("pipeline-started", text, db)
     if commit is None:
         _set_hold(
             e,
@@ -966,7 +1080,9 @@ def _release_begun(
     e["pending"] = None
     shown = ", ".join(safe(x, 100) for x in e["by"]) or RELEASE_START_SOURCE
     log(f"release {db}: run {e['run']} started by {shown}")
-    _info("pipeline-started", f"run {e['run']} started by {shown}", db, RELEASE)
+    text = f"run {e['run']} started by {shown}"
+    _run_event(db, e, RELEASE, "", "started", message=text)
+    _info("pipeline-started", text, db, RELEASE)
     if commit is None:
         step = steps[at_index] if at_index < len(steps) else ""
         _set_hold(e, step, f"base branch {base} not found", now)
@@ -1128,31 +1244,6 @@ def run_step(ctx: StepContext) -> Outcome:
     return res
 
 
-def _journal(
-    db: str,
-    e: dict,
-    step: str,
-    outcome: str,
-    start: datetime,
-    end: datetime,
-    out: Outcome | None = None,
-    kind: Kind = CHANGE,
-) -> None:
-    append_pipeline(
-        kind=kind.journal_type,
-        repo=db,
-        run=e["run"],
-        change=e["change"],
-        step=step,
-        outcome=outcome,
-        command=out.command if out else None,
-        exit=out.exit if out else None,
-        start=start,
-        end=end,
-        duration_s=(end - start).total_seconds(),
-    )
-
-
 def _advance(e: dict, db: str, now: datetime, kind: Kind = CHANGE) -> None:
     e["index"] += 1
     e["ticket"] = None
@@ -1160,6 +1251,7 @@ def _advance(e: dict, db: str, now: datetime, kind: Kind = CHANGE) -> None:
     e["state"] = "done" if e["index"] >= len(e["steps"]) else "running"
     if e["state"] == "done":
         log(f"{kind.prefix} {db}: run {e['run']} finished")
+        _run_closed(db, e, kind)
         change = _of_change(e)
         _info(
             "pipeline-finished",
@@ -1210,7 +1302,7 @@ def _step_once(
             db,
             kind,
         )
-        _journal(db, e, step, "done", now, end, out, kind)
+        _step_event(db, e, step, "done", now, end, out, kind)
         _advance(e, db, now, kind)
     elif out.state == "wait":
         if msg != e["message"]:
@@ -1220,7 +1312,7 @@ def _step_once(
     else:
         _hold(ctx, out)
         log(f"{kind.prefix} {db}: held at {step}: {msg}")
-        _journal(db, e, step, "fail", now, end, out, kind)
+        _step_event(db, e, step, "fail", now, end, out, kind)
     return out
 
 
@@ -1242,13 +1334,6 @@ def _request_ok(db: str, key: str, r: object, e: dict) -> str | None:
     if step is not None and step not in e["steps"]:
         return "step not in the run"
     return None
-
-
-def _journal_now(
-    db: str, e: dict, step: str, outcome: str, now: datetime, kind: Kind = CHANGE
-) -> None:
-    if e["run"]:
-        _journal(db, e, step, outcome, now, now, None, kind)
 
 
 def _add_pending(e: dict, sources: list[str], at: str) -> None:
@@ -1278,7 +1363,7 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime, kind: Kind = CHANGE) ->
             e["close_check"] = None
         elif e["close_check"] and e["close_check"]["state"] == "unconfirmed":
             e["close_check"]["state"] = "confirmed"
-        _journal_now(db, e, step, "resume", now, kind)
+        _step_event_now(db, e, step, "resume", now, kind)
     elif action == "skip":
         step = r.get("step")
         cur = steps[e["index"]] if active and e["index"] < len(steps) else None
@@ -1296,7 +1381,7 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime, kind: Kind = CHANGE) ->
         if step == "release":
             _kept_release_values(db, e)
         _advance(e, db, now, kind)
-        _journal_now(db, e, step, "skip", now, kind)
+        _step_event_now(db, e, step, "skip", now, kind)
     else:
         ref = steps if active else kind.tables()[db]["steps"]
         if "propose" not in ref:
@@ -1527,7 +1612,7 @@ def _after_install(
     _set_hold(e, nxt, reason, now)
     e["hold"]["ticket"] = _hold_ticket(db, e, nxt, reason, "", kind)
     log(f"{kind.prefix} {db}: held at {nxt}: {_msg(reason)}")
-    _journal_now(db, e, nxt, "fail", now, kind)
+    _step_event_now(db, e, nxt, "fail", now, kind)
     halt()
     return False
 
@@ -1835,7 +1920,7 @@ def restart_failed(s, db: str, ex: BaseException, kind: Kind = CHANGE) -> None:
     _set_hold(e, step, reason, now)
     e["hold"]["ticket"] = _hold_ticket(db, e, step, reason, "", kind)
     log(f"{kind.prefix} {db}: held at {step}: {reason}")
-    _journal_now(db, e, step, "fail", now, kind)
+    _step_event_now(db, e, step, "fail", now, kind)
     _put(s, db, e, kind)
     save_state(s)
 
@@ -2189,26 +2274,6 @@ def _towncrier_paths(db: str, commit: str) -> tuple[str, str]:
     return fragment_dir(pyproject, toml), towncrier_filename(pyproject, toml)
 
 
-def _journal_command(
-    ctx: StepContext, label: str, cmd: str, rc: int | None, start: datetime
-) -> None:
-    """One line for a sub-command of a step; its step label differs from the step's own line."""
-    end = datetime.now(UTC)
-    e = ctx.entry
-    append_pipeline(
-        repo=ctx.db,
-        run=e["run"],
-        change=e["change"],
-        step=f"{ctx.step}:{label}",
-        outcome="done" if rc == 0 else "fail",
-        command=cmd,
-        exit=rc,
-        start=start,
-        end=end,
-        duration_s=(end - start).total_seconds(),
-    )
-
-
 def _timeout(ctx: StepContext) -> int:
     return ctx.cfg.get("timeout_s") or C.general.get(
         "timeout_s", confkeys.default("general.timeout_s")
@@ -2231,7 +2296,7 @@ def _release_version(ctx: StepContext, commit: str, base: str, rb: str) -> dict 
         start = datetime.now(UTC)
         with throwaway_clone(db, "_release-version", commit) as path:
             run = run_command(db, path, cmd, _timeout(ctx), ticket=ctx.arg)
-        _journal_command(ctx, "version", cmd, run.rc, start)
+        _command_event(ctx, "version", cmd, run.rc, start)
         if run.setup_failed or run.rc is None or run.rc != 0:
             why = "gate_setup failed" if run.setup_failed else "timed out"
             if not run.setup_failed and run.rc is not None:
@@ -2341,7 +2406,7 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
         cmd = f"towncrier build --yes --version {version} --date {date}"
         start = datetime.now(UTC)
         run = run_command(db, path, cmd, _timeout(ctx), ticket=ctx.arg)
-        _journal_command(ctx, "towncrier", cmd, run.rc, start)
+        _command_event(ctx, "towncrier", cmd, run.rc, start)
         if run.setup_failed:
             return _fail("gate_setup failed", run.output)
         if run.rc is None:
@@ -2685,6 +2750,16 @@ def _release_steps(ctx: StepContext) -> Outcome:
             "at": iso(ctx.now),
         }
     change = _released_changes(e)
+    _run_event(
+        ctx.db,
+        e,
+        ctx.kind,
+        ctx.step,
+        "released",
+        version=rel["version"],
+        tag=rel["tag"],
+        changes=change,
+    )
     _info(
         "released",
         f"released v{safe(rel['version'], 100)}, tag {safe(rel['tag'], 100)}"
@@ -3511,7 +3586,7 @@ def _restart_self(ctx: StepContext) -> Outcome:
     _advance(e, db, ctx.now)
     e["restart"] = {"from_pid": os.getpid(), "at": iso(ctx.now)}
     e["installed"] = False
-    _journal(db, e, ctx.step, "restart", ctx.now, datetime.now(UTC))
+    _step_event(db, e, ctx.step, "restart", ctx.now, datetime.now(UTC))
     return RESTART
 
 

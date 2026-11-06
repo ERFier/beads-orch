@@ -13,6 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline
+from beads_orch.app import events, reactions
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
@@ -63,7 +64,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
     monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: out.journal.append(kw))
+    monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
+    monkeypatch.setattr(
+        reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
+    )
     monkeypatch.setattr(pipeline, "install_fingerprint", lambda: tuple(out.fingerprint))
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     monkeypatch.setattr(pipeline, "_install_changed", False)  # in-process, restored afterwards
