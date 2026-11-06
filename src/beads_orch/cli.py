@@ -2845,8 +2845,11 @@ def _pipeline_refusal(a, s, db: str) -> str | None:
                 f"orch pipeline skip: the pipeline of {_pl_text(db, 80)} is at "
                 f"{_pl_text(cur or 'no step', 60)}, not {_pl_text(a.step, 60)}"
             )
-        if a.step in ("propose", "approve-proposal") and e["proposal"]:
-            return f"orch pipeline skip: close proposal {e['proposal']['ticket']} first"
+        p = e["proposal"]
+        if a.step in ("propose", "approve-proposal") and p:
+            # A closed, unmerged proposal of `propose` may be skipped (beads-orch-bi35j).
+            if a.step == "approve-proposal" or not pipeline.proposal_closed(db, p):
+                return f"orch pipeline skip: close proposal {p['ticket']} first"
     return None
 
 

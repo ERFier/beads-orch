@@ -28,6 +28,7 @@ from .adapters.git import vcs
 from .agents import install_fingerprint
 from .approval import clean
 from .beads import (
+    all_issues,
     bd_close,
     bd_create,
     change_value_ok,
@@ -1285,7 +1286,9 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime, kind: Kind = CHANGE) ->
         if step is None or step != cur:
             return f"the pipeline is at {cur or 'no step'}, not {step}"
         if step in ("propose", "approve-proposal") and e["proposal"]:
-            return f"close proposal {e['proposal']['ticket']} first"
+            # A closed, unmerged proposal of `propose` may be skipped (beads-orch-bi35j).
+            if step == "approve-proposal" or not proposal_closed(db, e["proposal"]):
+                return f"close proposal {e['proposal']['ticket']} first"
         reason = "Skipped with orch pipeline skip"
         if e["hold"]:
             _close_quietly(db, e["hold"]["ticket"], reason)
@@ -1293,6 +1296,8 @@ def _apply_one(db: str, r: dict, e: dict, now: datetime, kind: Kind = CHANGE) ->
             _close_quietly(db, e["ticket"], reason, only_open=True)
         e["hold"] = None
         e["close_check"] = None
+        if step == "propose" and e["proposal"]:
+            _drop_proposal(db, e)
         if step == "release":
             _kept_release_values(db, e)
         _advance(e, db, now, kind)
@@ -3083,6 +3088,49 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
         "change_ticket": change_ticket,
     }
     return None
+
+
+def proposal_closed(db: str, p: dict) -> bool:
+    """True when the proposal ticket of `p` is closed or gone; False when bd cannot say."""
+    try:
+        i = issue(db, p["ticket"])
+    except Exception:  # noqa: BLE001 - an unknown status keeps the skip refused
+        return False
+    return not isinstance(i, dict) or not i or i.get("status") == "closed"
+
+
+def _close_change_if_empty(db: str, change: str | None, proposal: str) -> None:
+    """Close the change ticket when the proposal was its only child (best effort)."""
+    if change is None:
+        return
+    try:
+        rows = all_issues(db)
+    except Exception as ex:  # noqa: BLE001 - the epic is left open, the skip goes on
+        log(f"pipeline {db}: change {change} left open: {type(ex).__name__}")
+        return
+    prefix = change + "."
+    kids = [r for r in rows if str(r.get("id", "")).startswith(prefix) and r.get("id") != proposal]
+    if kids:
+        log(f"pipeline {db}: change {change} keeps {len(kids)} other children; left open")
+        return
+    _close_quietly(db, change, "Skipped with orch pipeline skip", only_open=True)
+
+
+def _drop_proposal(db: str, e: dict) -> None:
+    """Forget the closed, unmerged proposal of a skipped `propose` step (beads-orch-bi35j).
+
+    The steps that need the proposal (`approve-proposal`, `plan`) are passed with it, so the
+    run goes on past them; the batch and its change ticket are dropped, so the next run can
+    choose another batch.
+    """
+    p = e["proposal"]
+    later = [i for i, st in enumerate(e["steps"]) if st in ("approve-proposal", "plan")]
+    later = [i for i in later if i > e["index"]]
+    if later:
+        e["index"] = later[-1]  # `_advance` moves past it
+    _close_change_if_empty(db, p.get("change_ticket") or e["change_ticket"], p["ticket"])
+    log(f"pipeline {db}: proposal {p['ticket']} closed without a merge; {p['change']} dropped")
+    e["proposal"], e["batch"], e["change_ticket"] = None, None, None
 
 
 def _proposal_state(ctx: StepContext) -> str | Outcome:
