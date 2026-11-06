@@ -682,6 +682,23 @@ def _isolate_pipeline_agent_hold(monkeypatch):
     yield
 
 
+@pytest.fixture(autouse=True)
+def _isolate_beads_claims():
+    """Reset the claims `beads` keeps per process around every test (beads-orch-lu55a).
+
+    `beads._held` is keyed by (db, ticket id) and the fake `bd` numbers tickets the same in
+    every test, so a claim left by an earlier test in the same xdist worker made `set_status`
+    add `--assignee ""` to a later test's write.
+    """
+    from beads_orch import beads
+
+    beads._held.clear()
+    beads._no_claim_flag.clear()
+    yield
+    beads._held.clear()
+    beads._no_claim_flag.clear()
+
+
 TEMPLATE_BUILDS: collections.Counter = collections.Counter()
 
 
