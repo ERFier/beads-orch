@@ -131,37 +131,88 @@ def test_req634_stale_put_raises_and_leaves_the_file_untouched(qdir):
     assert json.loads(p.read_text(encoding="utf-8"))["question"] == "changed"
 
 
-def _imports_name(tree: ast.AST, names: set[str]) -> bool:
-    return any(
-        isinstance(n, ast.ImportFrom) and any(a.name in names for a in n.names)
-        for n in ast.walk(tree)
-    )
+def _store_names(tree: ast.AST) -> set[str]:
+    """Names a module binds to the question store (`FileQuestions`, `questions as question_repo`)."""
+    names: set[str] = set()
+    for n in ast.walk(tree):
+        if not isinstance(n, ast.ImportFrom):
+            continue
+        mod = n.module or ""
+        for a in n.names:
+            bound = a.asname or a.name
+            if mod.endswith("store.questions") or mod == "questions":
+                names.add(bound)
+            elif mod == "store" or mod.endswith(".store"):
+                if a.name == "questions":
+                    names.add(bound)  # module object: `questions.questions().put(...)`
+    return names
+
+
+def _question_store_offenders(source: str, rel: str) -> list[str]:
+    """`.put(` on a question store and `except StaleRecord` in a module that uses the store."""
+    tree = ast.parse(source)
+    names = _store_names(tree)
+    if not names:
+        return []
+
+    def mentions(expr: ast.AST, bound: set[str]) -> bool:
+        return any(isinstance(x, ast.Name) and x.id in bound for x in ast.walk(expr))
+
+    bound = set(names)
+    for _ in range(3):  # names assigned from the store: `repo = question_repo()`
+        for n in ast.walk(tree):
+            if isinstance(n, ast.Assign) and mentions(n.value, bound):
+                bound |= {t.id for t in n.targets if isinstance(t, ast.Name)}
+    out: list[str] = []
+    for n in ast.walk(tree):
+        if (
+            isinstance(n, ast.Call)
+            and isinstance(n.func, ast.Attribute)
+            and n.func.attr == "put"
+            and mentions(n.func.value, bound)
+        ):
+            out.append(f"{rel}:{n.lineno} put")
+        if isinstance(n, ast.ExceptHandler) and n.type is not None:
+            if "StaleRecord" in ast.unparse(n.type):
+                out.append(f"{rel}:{n.lineno} except StaleRecord")
+    return out
 
 
 def test_req634_no_production_caller_puts_or_catches_stale_record():
     """Production writes use `update`; nothing calls `FileQuestions.put` or hides a stale write."""
     offenders: list[str] = []
+    checked: set[str] = set()
     for path in sorted(SRC.rglob("*.py")):
         rel = path.relative_to(SRC).as_posix()
         if rel == "store/questions.py":
             continue
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        uses_store = _imports_name(tree, {"FileQuestions", "question_repo"}) or (
-            rel.endswith("questions.py") and rel != "ports/questions.py"
-        )
-        if not uses_store and not _imports_name(tree, {"FileQuestions"}):
-            continue
-        for n in ast.walk(tree):
-            if (
-                isinstance(n, ast.Call)
-                and isinstance(n.func, ast.Attribute)
-                and n.func.attr == "put"
-            ):
-                offenders.append(f"{rel}:{n.lineno} put")
-            if isinstance(n, ast.ExceptHandler) and n.type is not None:
-                if "StaleRecord" in ast.unparse(n.type):
-                    offenders.append(f"{rel}:{n.lineno} except StaleRecord")
+        source = path.read_text(encoding="utf-8")
+        if _store_names(ast.parse(source)):
+            checked.add(rel)
+        offenders += _question_store_offenders(source, rel)
+    # the scan really reaches the modules that use the store, whatever alias they import it by
+    assert {"kinds.py", "cli.py", "agents.py", "loop.py", "gitops.py", "graph.py"} <= checked
     assert offenders == []
+
+
+@pytest.mark.parametrize(
+    "snippet",
+    [
+        "from .store.questions import questions as question_repo\nquestion_repo().put(x)\n",
+        "from .store.questions import FileQuestions\nFileQuestions().put(x)\n",
+        "from .store.questions import questions as qr\nrepo = qr()\nrepo.put(x)\n",
+        "from .store import questions\nquestions.questions().put(x)\n",
+        "from .store.questions import questions as qr\nfrom .core.units import StaleRecord\n"
+        "try:\n    qr().update('a', 'b', f)\nexcept StaleRecord:\n    pass\n",
+    ],
+)
+def test_req634_stale_guard_reports_aliased_store_misuse(snippet):
+    assert _question_store_offenders(snippet, "m.py") != []
+
+
+def test_req634_stale_guard_ignores_other_stores():
+    ok = "from .store.questions import questions as qr\nqr().update('a', 'b', f)\nother.put(x)\n"
+    assert _question_store_offenders(ok, "m.py") == []
 
 
 def test_req634_store_module_has_no_internal_put_caller():
