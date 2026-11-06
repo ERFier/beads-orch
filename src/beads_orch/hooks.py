@@ -30,6 +30,7 @@ from .feature_registry import (  # noqa: F401
 from .util import log
 
 if TYPE_CHECKING:
+    from .core.events import Event
     from .strategies import Strategy
 
 KINDS: dict[str, Callable] = {}
@@ -283,6 +284,25 @@ def emit(event: str, **kw) -> list:
             except Exception as e:  # noqa: BLE001 - plugins must not break the loop
                 log(f"hook {fn.__name__} for {event} failed: {e!r}")
     return results
+
+
+def plugin_hooks(event: Event) -> None:
+    """Event-bus subscriber `plugin-hooks`: map domain events to the plugin hooks (REQ-584)."""
+    name = getattr(event, "NAME", "")
+    if name == "UnitMerged":
+        emit(
+            "merged",
+            db=event.unit.db,
+            ticket=dict(event.row),
+            branch=getattr(event, "source", ""),
+        )
+    elif name == "UnitClosed" and getattr(event, "outcome", "") == "unchanged":
+        emit(
+            "closed_unchanged",
+            db=event.unit.db,
+            ticket=dict(event.row),
+            target=getattr(event, "target", ""),
+        )
 
 
 def load_plugins() -> None:
