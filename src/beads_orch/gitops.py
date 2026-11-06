@@ -3698,8 +3698,10 @@ def _finish_replan(db: str, tid: str, s: dict, target: str) -> None:
 
 
 def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> None:
-    """Mark an open `replan` record done whose epic was closed without a merge; the integration
-    branch stays (ADR-0105 Decision 3, REQ-523)."""
+    """Finish an open `replan` record whose epic is closed. A closed epic whose integration
+    branch is contained in the base was merged (the close can land before `_finish_replan`
+    records it): the branch is deleted, as after a merge. Otherwise the epic was closed without
+    a merge and the integration branch stays (ADR-0105 Decision 3, REQ-523)."""
     for rec in change_repo(s).changes(db):
         epic = rec.epic
         if replan_of(rec.key) is None or not _is_replan(rec) or rec.done:
@@ -3707,6 +3709,19 @@ def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> No
         if not isinstance(epic, str) or not closed(epic):
             continue
         name = rec.integration_branch or integration_branch(rec.key, rec)
+        base = base_of(db)
+        ancestor = git(
+            "merge-base", "--is-ancestor", f"refs/heads/{name}", f"refs/heads/{base}",
+            cwd=ref_dir(db), check=False,
+        )  # fmt: skip
+        if ancestor.returncode == 0:
+            _apply(s, rec, lambda r: r.finished())
+            res = git("branch", "-D", name, cwd=repo_path(db), check=False)
+            if res.returncode:
+                log(f"{rec.key}: could not delete {name}: {res.stderr[-300:]}")
+            else:
+                log(f"{rec.key}: {epic} merged into {base}; {name} deleted")
+            continue
         _apply(s, rec, lambda r: r.finished())
         log(f"{rec.key}: {epic} closed without a merge; {name} kept")
 
