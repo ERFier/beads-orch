@@ -129,6 +129,7 @@ from .state import (
     state_lock,
     triage_question,
 )
+from .store.changes import changes as change_repo
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
 from .strategies import effective_family, provider_of
@@ -1762,14 +1763,11 @@ def _merged_candidates(s) -> set[tuple[str, str]]:
     A ranking triggered by a change merge can run before that step, so its input leaves them out.
     """
     out: set[tuple[str, str]] = set()
-    recs = s.get("specs")
-    for k, r in recs.items() if isinstance(recs, dict) else []:
-        if (
-            not (isinstance(k, str) and ":" in k and isinstance(r, dict))
-            or r.get("done") is not True
-        ):
+    for rec in change_repo(s).changes():
+        if not rec.done:
             continue
-        db = k.split(":", 1)[0]
+        db = rec.ref.db
+        k = key(db, rec.ref.key)
         try:
             out.update((db, x) for x in change_candidate_ids(s, db, k))
         except Exception as e:  # noqa: BLE001 - a lookup failure only keeps the row in the input
