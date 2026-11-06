@@ -11,13 +11,15 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import UTC, datetime
-from typing import TypeGuard
+from datetime import datetime
 
 from .beads import issue, open_issues
 from .config import C
 from .core.units import BugBatchRecord, MiniChangeRecord, PipelineRunRecord, ReleaseRunRecord
 from .flow import check_change_name, one_line, valid_mark
+from .services.admission import change_merge_priority
+from .services.admission import rank_key as _rank_key
+from .services.admission import usable_priority as _usable_priority
 from .store.changes import changes as change_repo
 from .store.runs import runs as run_repo
 from .util import bug_batch_of, change_name_of, log, parse_time, replan_of
@@ -250,38 +252,12 @@ def waiting(
     return out + ([plan] if plan else [])
 
 
-def _rank_key(priority: int, since: str | None, key: str) -> tuple[int, int, datetime, str]:
-    t = parse_time(since)
-    if t is None:
-        return (priority, 1, datetime.max.replace(tzinfo=UTC), key)
-    return (priority, 0, t, key)
-
-
 def _rank(u: Unit) -> tuple[int, int, datetime, str]:
     return _rank_key(u.priority, u.since, u.key)
 
 
 def count(s: dict, db: str, *, read_tickets: bool = False, run: RunRecord | None = None) -> int:
     return len(units(s, db, read_tickets=read_tickets, run=run))
-
-
-def _usable_priority(p: object) -> TypeGuard[int]:
-    return isinstance(p, int) and not isinstance(p, bool) and 0 <= p <= 4
-
-
-def change_merge_priority(
-    epic_prio: object, ticket_prios: Iterable[object], expedited: bool
-) -> int:
-    """Priority of a ticket that holds up a change merge (beads-orch-hfyu).
-
-    The epic's priority, or the highest one (lowest number) among the change's tickets when that
-    is higher; 0 while the change is expedited. Values that are not ints 0-4 are ignored; 2 when
-    none is usable.
-    """
-    known = [p for p in [epic_prio, *ticket_prios] if _usable_priority(p)]
-    if expedited:
-        return 0
-    return min(known) if known else 2
 
 
 def may_plan(
