@@ -294,7 +294,9 @@ def test_req589_merge_disk_entry_removed_keeps_my_write(st):
     assert got["version"] == 5 and got["review_tool"] == "m"
 
 
-def test_req589_merge_with_malformed_versions_counts_them_as_one(st):
-    # The merge must not raise; a bad value on either side reads as 1.
+def test_req589_merge_with_malformed_disk_version_counts_it_as_one(st):
+    # The merge must not raise; a malformed disk version reads as 1, so the
+    # result is 1 + (mine - base) = 1 + (5 - 4).
     got = _merge(st, 4, "x", 5, mine_field="review_tool")
-    assert isinstance(got["version"], int) and not isinstance(got["version"], bool)
+    assert got["version"] == 2
+    assert got["review_tool"] == "m"
