@@ -2333,3 +2333,16 @@ beads-orch is developed with its own workflow. Add it to your workspace like any
 4. After `orch approve`, release a new tag and update the installed dispatcher (`pipx install --force …@vX.Y.Z`), by hand or with the [release pipeline](#release-pipeline-reposdbrelease) (`release`, `command:install`, `restart-self`).
 
 **Keep the running dispatcher separate from the checkout it works on.** It must be installed from a tag, not editable. Otherwise a merge would replace the code of the dispatcher while it runs.
+
+### The Tracker and Vcs ports (ADR-0125)
+
+Code inside orch reaches Beads and git through two ports in `src/beads_orch/ports/` ([Target architecture](architecture-target.md), ADR-0119). They are `typing.Protocol` classes marked `runtime_checkable`, so any object with the right methods satisfies them:
+
+- **`Tracker`** (`ports/tracker.py`) covers one Beads database. The adapter is `adapters.beads.BeadsTracker`, obtained with `tracker(db)`. Every method makes one call to a named function in `beads.py`, so the pass cache, the call counting and the per-database lock apply to it. No module other than `beads.py` calls `beads.bd`.
+- **`Vcs`** (`ports/vcs.py`) covers one repo. The adapter is `adapters.git.GitVcs`, obtained with `vcs(db)`. It contains the single branch mover of ADR-0019: `merge_into(source, target, *, allowed, trailers=()) -> MergeOutcome` and `move_branch(target, new, old, *, allowed, message="") -> MoveOutcome`. The `allowed` predicate is required and stays policy in `gitops` (`movable`, `release_movable`). A target it rejects gets kind `refused` before anything is read or written. `adapters/git.py` is the only module that passes `update-ref` or `commit-tree` to git.
+
+`tests/unit/test_port_boundaries.py` checks both rules in the gate.
+
+**Fakes for tests.** `tests/fakes/tracker.py` has `MemoryTracker`, an in-memory issue database with no process or filesystem access. `tests/fakes/vcs.py` has `MemoryVcs`, with commits, refs and checkouts in memory under a given root. Use them in unit tests instead of patching `beads.bd` or `gitops.git` one attribute at a time. The fake `bd` binary in `tests/fakes/bd` stays: `BeadsTracker` runs against it.
+
+**Contract suites.** `tests/integration/test_contract_tracker.py` runs each case against `BeadsTracker` over the fake `bd` and against `MemoryTracker`. `tests/integration/test_contract_vcs.py` runs each case against `GitVcs` over a temporary git repo and against `MemoryVcs`. Each suite also checks that both implementations are instances of the Protocol and that each public method has the Protocol's signature. A new adapter or fake for either port is added as one more parameter of its suite and must pass every case. A change to a port changes its Protocol, both implementations and the suite together.
