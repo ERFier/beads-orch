@@ -24,6 +24,7 @@ from ..core.merge import (
 from ..core.units import TicketRecord, UnitKind, UnitRef
 from ..ports.tracker import Issue
 from ..ports.units import TicketRepository
+from ..ports.vcs import SyncOutcome
 from ..services.merge import MergeService
 from ..store.tickets import tickets
 from ..util import utc_z
@@ -102,7 +103,6 @@ def change_spec(
             change_key=k,
             change_merge=True,
             what=f"{what}change {name} ",
-            finish_replan=False,
         ),
     )
 
@@ -155,6 +155,9 @@ class GitMergeEffects:
                 return MergeResult(False, err, "env")
         return None
 
+    def sync(self, spec: MergeSpec) -> SyncOutcome:
+        return SyncOutcome("ok")
+
     def discarded(self, spec: MergeSpec, commit: str, reason: str) -> None:
         gitops._journal_discarded(
             ticket=str(self.tid), repo=self.db, target=spec.target, commit=commit, reason=reason
@@ -172,9 +175,8 @@ class GitMergeEffects:
                 gitops._test_budget(self.db, self.tid, held, self.s)
 
     def after_close(self, spec: MergeSpec) -> None:
-        if spec.after.finish_replan:
-            gitops._finish_replan(self.db, self.tid, self.s, spec.target)
         if spec.kind is not MergeKind.CHANGE_MERGE:  # its branch is deleted by the caller
+            gitops._finish_replan(self.db, self.tid, self.s, spec.target)
             gitops.remove_worktree(self.db, self.tid, spec.source)
 
     def extra_events(self, spec: MergeSpec, commit: str) -> tuple[Event, ...]:

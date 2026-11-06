@@ -7,7 +7,7 @@ from enum import StrEnum
 from pathlib import Path
 
 GATE_SCOPES = ("full", "integration")
-SYNC_RULES = ("base", "none")
+SYNC_RULES = ("base", "integration", "none")
 
 
 class MergeKind(StrEnum):
@@ -48,12 +48,15 @@ class AfterEffects:
     change_key: str = ""
     change_merge: bool = False
     what: str = ""
-    finish_replan: bool = True
 
 
 @dataclass(frozen=True)
 class MergeSpec:
-    """One merge. `gate_scope` is "full" or "integration"; `sync` is "base" or "none"."""
+    """One merge. `gate_scope` is "full" or "integration".
+
+    `sync` is "base", "integration" (the integration sync of a change record) or "none".
+    `detached` asks for the merge to run in a temporary detached checkout of the source.
+    """
 
     kind: MergeKind
     db: str
@@ -65,6 +68,7 @@ class MergeSpec:
     approval: ApprovalPolicy
     conflict: ConflictHandling = field(default_factory=ConflictHandling)
     after: AfterEffects = field(default_factory=lambda: AfterEffects("", ""))
+    detached: bool = False
 
     def __post_init__(self) -> None:
         if self.gate_scope not in GATE_SCOPES:
