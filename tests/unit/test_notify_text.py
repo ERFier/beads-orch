@@ -111,7 +111,7 @@ def _release_started(monkeypatch):
     monkeypatch.setattr(pipeline, "test_cmd", lambda *a, **k: "true")
     monkeypatch.setattr(pipeline, "release_worktree", worktree)
     monkeypatch.setattr(pipeline, "release_gate", stop)
-    ctx = SimpleNamespace(entry={"commit": "c", "change": "add-x"}, db="app")
+    ctx = SimpleNamespace(record=PipelineRunRecord(db="app", commit="c", change="add-x"), db="app")
     with pytest.raises(Stop):
         pipeline._release_commit(ctx, {"version": "1.2.3", "branch": "release/1.2.3"}, ".", "f")
 
@@ -240,9 +240,7 @@ def test_req352_batch_chosen(sent, monkeypatch):
         "entry",
         lambda s: {"batches": [{"name": "login", "candidates": ["app-3"]}]},
     )
-    ctx = SimpleNamespace(
-        s={}, db="app", entry={"batch": None, "change_ticket": None}, kind=pipeline.CHANGE
-    )
+    ctx = SimpleNamespace(s={}, db="app", record=PipelineRunRecord(db="app"), kind=pipeline.CHANGE)
     assert pipeline._chosen_batch(ctx) == ("login", None)
     (n,) = sent
     assert (n.event, n.db, n.subject) == ("batch-chosen", "app", "app")
@@ -302,7 +300,7 @@ def test_req352_restarted_sent_once(sent, monkeypatch):
     monkeypatch.setattr(pipeline, "log", lambda *a: None)
     ctx = SimpleNamespace(
         stopping=lambda: False,
-        entry={"since": "2026-10-19T12:00:00+00:00"},
+        record=PipelineRunRecord(db="app", since="2026-10-19T12:00:00+00:00"),
         db="app",
         started_at=datetime(2026, 10, 19, 13, 0, tzinfo=UTC),
     )

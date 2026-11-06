@@ -13,6 +13,8 @@ from beads_orch.core.events import UnitClosed
 from beads_orch.core.units import PipelineRunRecord
 from beads_orch.store.runs import runs, stored
 
+from .entry_ctx import EntryContext
+
 RUN = "a" * 12
 FOLDER = "openspec/changes/z"
 WAIT_Y = "waiting for a change slot: 1 of 1 in flight (y)"
@@ -70,7 +72,7 @@ def ctx(*, in_flight, specs, change="sys:x", early=False):
         in_flight=in_flight,
         proposal={"ticket": "t-1", "change": "z", "folder": FOLDER, "candidates": []},
     )
-    return pipeline.StepContext(
+    return EntryContext(
         "sys",
         "plan",
         "",
@@ -596,7 +598,13 @@ def test_req554_expedited_batch_takes_the_slot(env, monkeypatch, y_merged):
     parked = {
         "run": "c" * 12,
         "batch": "p",
-        "proposal": {"ticket": "t-0", "change": "p", "folder": "f", "candidates": ["p-1"]},
+        "proposal": {
+            "ticket": "t-0",
+            "change": "p",
+            "folder": "f",
+            "candidates": ["p-1"],
+            "change_ticket": None,
+        },
         "change_ticket": None,
         "at": "t",
     }
@@ -883,13 +891,13 @@ def test_req555_early_run_for_a_parked_proposal(early_env, monkeypatch):
     monkeypatch.setattr(pipeline.candidates, "all_dbs", lambda: ["sys"])
     created = []
     monkeypatch.setattr(pipeline, "_create_proposal", lambda *a, **k: created.append(a))
-    c = pipeline.StepContext("sys", "propose", "", 1, e, {}, {}, s, None)  # type: ignore[arg-type]
+    c = EntryContext("sys", "propose", "", 1, e, {}, {}, s, None)  # type: ignore[arg-type]
     c.now = NOW
     out = pipeline._propose(c)
     assert (out.state, out.message) == ("done", "resumed parked proposal t-0")
     assert e["parked"] == [] and created == []
     assert (e["batch"], e["proposal"]["ticket"], e["change_ticket"]) == ("p", "t-0", "c-5")
-    c = pipeline.StepContext("sys", "plan", "", 3, e, {}, {}, s, None)  # type: ignore[arg-type]
+    c = EntryContext("sys", "plan", "", 3, e, {}, {}, s, None)  # type: ignore[arg-type]
     c.now = NOW
     out = pipeline._plan(c)
     assert out.state == "done" and early_env.plans == ["openspec/changes/p"]
@@ -1128,7 +1136,7 @@ def _release_ctx(*, change, early):
     e = blank()
     e.update(run=RUN, change=change, early=early, index=3)
     e["steps"] = ["close-candidates", "propose", "plan", "release"]
-    return pipeline.StepContext("sys", "release", "", 3, e, {}, {}, {}, None)  # type: ignore[arg-type]
+    return EntryContext("sys", "release", "", 3, e, {}, {}, {}, None)  # type: ignore[arg-type]
 
 
 def _no_git(monkeypatch):

@@ -705,13 +705,20 @@ def test_release_begun_takes_the_pending_request(legacy):
     assert (list(rec.by), rec.pending) == (e["by"], e["pending"]) == (["a", "b"], None)
 
 
+def _ctx(e):
+    """A step context over the stored-form entry `e`; the step's next record is written to `e`."""
+    from .entry_ctx import EntryContext
+
+    return EntryContext("db", "propose", "", 0, e, {}, {}, {}, NOW)
+
+
 def test_proposal_noted_equals_note_proposed(legacy):
     e = {
         **frozen._defaults(),
         "batch": None,
         "proposal": _proposal_dict(_prop("a", "t-a", change_ticket="c-9")),
     }
-    legacy._note_proposed(SimpleNamespace(entry=e, s={}, now=NOW))
+    legacy._note_proposed(_ctx(e))
     rec = PipelineRunRecord(db="db", proposal=_prop("a", "t-a", change_ticket="c-9"))
     (note,) = rec.proposal_noted(e["proposed"][0]["at"]).history
     got = {
@@ -738,8 +745,7 @@ def test_parked_equals_park_for_expedited(legacy, monkeypatch):
         "change_ticket": "c-9",
         "proposal": _proposal_dict(p),
     }
-    ctx = SimpleNamespace(entry=e, db="db", s={}, now=NOW, kind=legacy.CHANGE)
-    legacy._park_for_expedited(ctx, legacy.Outcome("wait", "w"), "a")
+    legacy._park_for_expedited(_ctx(e), legacy.Outcome("wait", "w"), "a")
     rec = PipelineRunRecord(
         db="db", run="r1", run_state=RunState.WAITING, change_ticket="c-9", proposal=p
     ).parked("a", e["parked"][0]["at"])
@@ -775,7 +781,7 @@ def test_resumed_parked_equals_resume_parked(legacy, monkeypatch):
     e = {**frozen._defaults(), "parked": [dict(x) for x in entries]}
     monkeypatch.setattr(legacy, "parked_drop_reason", lambda db, x: None)
     monkeypatch.setattr(legacy, "next_choice", lambda s, db, rec, live: (None, entries[0], []))
-    legacy._resume_parked(SimpleNamespace(entry=e, db="db", s={}, kind=legacy.CHANGE))
+    legacy._resume_parked(_ctx(e))
     rec = PipelineRunRecord(
         db="db",
         parked_proposals=tuple(

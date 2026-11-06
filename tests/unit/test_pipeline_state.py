@@ -15,6 +15,8 @@ from beads_orch.core.units import PipelineRunRecord, ReleaseRunRecord
 from beads_orch.store import runs as run_store
 from beads_orch.store.runs import runs, stored
 
+from .entry_ctx import EntryContext
+
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 SHA = "a" * 40
 NEVER = {"started_at": NOW, "halt": lambda: None}
@@ -665,8 +667,8 @@ def test_req158_f_step_failures_become_holds(env):
 
 
 def test_builtin_may_return_restart_and_plain_kinds_resolve(env):
-    def restart(ctx):  # like the real step: it advances the entry itself
-        pipeline._advance(ctx.entry, ctx.db, ctx.now)
+    def restart(ctx):  # like the real step: it advances the record itself
+        ctx.record = pipeline._advance_run(ctx.record, ctx.db, ctx.now)
         return pipeline.RESTART
 
     hooks.step_kind("restart-self", builtin=True)(restart)
@@ -1353,7 +1355,7 @@ def test_req250_b_an_entry_without_change_ticket_plans_with_none(env, monkeypatc
     }
     e = entry_of({"pipeline": {"sys": raw}}, "sys")
     assert e["change_ticket"] is None
-    ctx = pipeline.StepContext(
+    ctx = EntryContext(
         db="sys", step="plan", arg="", index=0, entry=e, data={}, cfg={}, s={}, now=NOW
     )
     out = pipeline._plan(ctx)

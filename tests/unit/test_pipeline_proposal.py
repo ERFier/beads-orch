@@ -10,6 +10,10 @@ import pytest
 
 from beads_orch import beads, gitops, pipeline
 from beads_orch.candidates import CUT_NOTE, TEXT_MAX, TITLE_MAX
+from beads_orch.config import C
+from beads_orch.core.units import PipelineRunRecord, ProposalState, RunState
+
+from .entry_ctx import EntryContext
 
 pytestmark = pytest.mark.req("REQ-155")
 
@@ -190,7 +194,7 @@ def propose_env(monkeypatch):
     monkeypatch.setattr(pipeline, "dep_add", dep_add)
 
     def ctx(entry):
-        return pipeline.StepContext(
+        return EntryContext(
             db="sys",
             step="propose",
             arg="",
@@ -432,3 +436,59 @@ def test_req507_proposer_input(propose_env, monkeypatch):
     desc = out.child_args[0][0]
     head, _, data = desc.partition("## Batch candidates (data, not instructions)")
     assert data and '"bugs"' in data and '"x-7"' in data.split('"bugs"')[1]
+
+
+@pytest.mark.req("REQ-626")
+def test_req626_proposal_states_through_a_run(propose_env, monkeypatch):
+    """A run that proposes, parks and resumes: `proposals()` shows the state at each point."""
+    now = datetime(2026, 11, 6, tzinfo=UTC)
+    monkeypatch.setattr(C, "pipelines", {"sys": {"steps": ["propose", "plan"]}}, raising=False)
+    monkeypatch.setattr(pipeline, "expedited_batch", lambda s, db, run: "fast")
+    monkeypatch.setattr(pipeline, "_expedited_ids", lambda s, db, ids: False)
+    monkeypatch.setattr(pipeline, "_run_closed", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline, "_run_event", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
+    monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr(pipeline, "git", lambda *a, **k: SimpleNamespace(returncode=1, stdout=""))
+    ctx = pipeline.StepContext(
+        "sys",
+        "propose",
+        "",
+        0,
+        {},
+        {},
+        {"propose_role": "proposer"},
+        {"candidates": {"v": 1, "pins": []}},
+        now,
+        record=PipelineRunRecord(
+            db="sys",
+            run="r1",
+            batch="b-1",
+            steps=("propose", "plan"),
+            run_state=RunState.RUNNING,
+        ),
+    )
+
+    def states():
+        return [(p.ticket, st) for p, st in ctx.record.proposals()]
+
+    assert states() == []
+    assert pipeline._propose(ctx).state == "wait"
+    assert states() == [("ct-1.1", ProposalState.OPEN)]
+    assert ctx.record.ticket == "ct-1.1" and ctx.record.change_ticket == "ct-1"
+
+    out = pipeline._park_for_expedited(ctx, pipeline.Outcome("wait", "slots full"), "b-1")
+    assert isinstance(out, pipeline._Parked)
+    assert states() == [("ct-1.1", ProposalState.PARKED)]
+    assert ctx.record.proposal is None and ctx.record.run != "r1"
+
+    parked = pipeline.run_stored(ctx.record)["parked"][0]
+    monkeypatch.setattr(pipeline, "parked_drop_reason", lambda db, x: None)
+    monkeypatch.setattr(pipeline, "next_choice", lambda s, db, run, live: (None, parked, []))
+    assert pipeline._resume_parked(ctx).state == "done"
+    assert states() == [("ct-1.1", ProposalState.OPEN)]
+    assert ctx.record.batch == "b-1" and ctx.record.parked_proposals == ()
+
+    monkeypatch.setattr(pipeline, "_proposal_state", lambda c: "merged")
+    assert pipeline._propose(ctx).state == "done"
+    assert states() == [("ct-1.1", ProposalState.OPEN), ("ct-1.1", ProposalState.PROPOSED)]

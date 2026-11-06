@@ -9,6 +9,8 @@ from beads_orch.candidates import CUT_NOTE
 from beads_orch.store import runs as run_store
 from beads_orch.store.runs import runs, stored
 
+from .entry_ctx import EntryContext
+
 
 @pytest.mark.req("REQ-326")
 @pytest.mark.parametrize(
@@ -162,7 +164,7 @@ def test_req606_follow_up_step_is_done_at_once_also_for_a_bug_batch(monkeypatch)
     e = stored(runs({}).run("pipeline", "db"))
     e["change"] = "db:bug-batch/gate-bugs"
     e["name"] = "bugs-gate-bugs"
-    ctx = pipeline.StepContext(
+    ctx = EntryContext(
         db="db",
         step="follow-up",
         arg="",
