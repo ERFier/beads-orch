@@ -12,6 +12,7 @@ import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline, pool
 from beads_orch.adapters import git as adapters_git
+from beads_orch.app import events, reactions
 from beads_orch.ports.vcs import MergeOutcome
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -97,7 +98,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "log", out.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
-    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: out.journal.append(kw))
+    monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
+    monkeypatch.setattr(
+        reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
+    )
     monkeypatch.setattr(gitops, "_journal_gate", lambda **kw: out.gates.append(kw))
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     hooks.step_kind("release", builtin=True)(pipeline._release)
@@ -1288,3 +1292,125 @@ def test_req299_failing_activity_writer_and_estimate_leave_the_release_done(
     assert lines.count("progress: activity file not written: OSError") == 1
     assert not any(x.startswith("progress: heartbeat failed") for x in lines)
     assert not (tmp_path / "activity.json").exists()
+
+
+# ---------------------------------------------------------------- run events (REQ-600, REQ-602)
+
+
+def published(env, monkeypatch):
+    seen = []
+    monkeypatch.setattr(events, "publish", lambda *evs: seen.extend(evs))
+    return seen
+
+
+@pytest.mark.req("REQ-600")
+def test_req600_step_done(env, monkeypatch):
+    seen = published(env, monkeypatch)
+    env.cfg["steps"] = ["close-candidates"]
+    hooks.step_kind("close-candidates", builtin=True)(
+        lambda ctx: pipeline.Outcome("done", "closed 0")
+    )
+    run(env, steps=["close-candidates"])
+    (ev,) = [x for x in seen if x.NAME == "UnitTransitioned"]
+    assert str(ev.unit) == "pipeline-run:sys:r1"
+    assert (ev.before, ev.after) == ("close-candidates", "done")
+    assert ev.data["change"] is None and ev.data["message"] == "closed 0"
+    assert ev.data["start"] and ev.data["end"]
+    assert [x.outcome for x in seen if x.NAME == "UnitClosed"] == ["finished"]
+
+
+@pytest.mark.req("REQ-600")
+def test_req600_release(env, monkeypatch):
+    seen = published(env, monkeypatch)
+    env.cfg["version_command"] = "printf '0.60.0'"
+    run(env)
+    (ev,) = [x for x in seen if x.NAME == "UnitTransitioned" and x.after == "released"]
+    assert str(ev.unit) == "pipeline-run:sys:r1" and ev.before == "release"
+    assert (ev.data["version"], ev.data["tag"]) == ("0.60.0", "v0.60.0")
+    assert ev.data["changes"] == "change my-change"
+
+
+@pytest.mark.req("REQ-600")
+def test_req600_release_run(env, monkeypatch):
+    seen = published(env, monkeypatch)
+    env.cfg["version_command"] = "printf '0.60.0'"
+    monkeypatch.setattr(pipeline.C, "releases", {"sys": env.cfg}, raising=False)
+    monkeypatch.setattr(pipeline.C, "pipelines", {})
+    s = start(env)
+    s["release_pipeline"] = s.pop("pipeline")
+    pipeline.tick(s, NOW, **NEVER)
+    (ev,) = [x for x in seen if x.NAME == "UnitTransitioned" and x.after == "released"]
+    assert str(ev.unit) == "release-run:sys:r1" and ev.before == "release"
+    assert (ev.data["version"], ev.data["tag"]) == ("0.60.0", "v0.60.0")
+
+
+@pytest.mark.req("REQ-600")
+def test_req600_publish_fails(env, monkeypatch):
+    def boom(*evs):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(events, "publish", boom)
+    e = run(env)
+    # the run ends as a run without the error does (test_release_after_a_change)
+    assert e["state"] == "done" and e["message"] == "released v0.17.0"
+    assert e["version"] == "0.17.0" and e["tag"] == "v0.17.0"
+    assert git(env.repo, "tag", "-l") == "v0.16.0\nv0.17.0"
+    assert "pipeline sys: run event not published: RuntimeError" in env.logs
+
+
+@pytest.mark.req("REQ-602")
+def test_req602_same_line_as_before(env):
+    env.cfg.update({"steps": ["command:install"], "commands": {"install": "exit 1"}})
+    hooks.step_kind("command:", builtin=True)(pipeline._command)
+    e = run(env, steps=["command:install"])
+    assert e["state"] == "held"
+    (line,) = env.journal
+    start, end = line.pop("start"), line.pop("end")
+    assert line.pop("duration_s") == (end - start).total_seconds()
+    assert line == {
+        "kind": "pipeline",
+        "repo": "sys",
+        "run": "r1",
+        "change": None,
+        "step": "command:install",
+        "outcome": "fail",
+        "command": "exit 1",
+        "exit": 1,
+    }
+
+
+@pytest.mark.req("REQ-602")
+def test_req602_release_run_command_install_line(env, monkeypatch):
+    table = {
+        "steps": ["command:install"],
+        "release_branch": "main",
+        "commands": {"install": "exit 1"},
+    }
+    monkeypatch.setattr(pipeline.C, "releases", {"sys": table}, raising=False)
+    hooks.step_kind("command:", builtin=True)(pipeline._command)
+    e = start(env, steps=["command:install"])["pipeline"]["sys"]
+    s = {"release_pipeline": {"sys": e}}
+    pipeline.tick(s, NOW, **NEVER)
+    assert s["release_pipeline"]["sys"]["state"] == "held"
+    (line,) = env.journal
+    start_t, end_t = line.pop("start"), line.pop("end")
+    assert line.pop("duration_s") == (end_t - start_t).total_seconds()
+    assert line == {
+        "kind": "release-pipeline",
+        "repo": "sys",
+        "run": "r1",
+        "change": None,
+        "step": "command:install",
+        "outcome": "fail",
+        "command": "exit 1",
+        "exit": 1,
+    }
+
+
+@pytest.mark.req("REQ-602")
+def test_req602_sub_command_line(env):
+    env.cfg["version_command"] = "printf '0.60.0'"
+    run(env)
+    (line,) = [j for j in env.journal if j["step"] == "release:version"]
+    assert line["outcome"] == "done" and line["exit"] == 0
+    assert line["command"] == "printf '0.60.0'" and "kind" in line and line["kind"] == "pipeline"

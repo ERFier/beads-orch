@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import pipeline, slots
+from beads_orch.app import events, reactions
 from beads_orch.config import C
 
 RUN = "a" * 12
@@ -136,7 +137,8 @@ def test_slot_wait_message_is_cut_and_names_are_listed(env):
 
 def test_slot_wait_is_logged_once_over_three_ticks(env, monkeypatch):
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: None)
+    monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
+    monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
     e = pipeline._defaults()
     e.update(run=RUN, state="running", steps=["plan"], index=0, change="sys:x")
     e.update(in_flight=[y_entry()], proposal={"ticket": "t", "change": "z", "folder": FOLDER})
@@ -333,7 +335,8 @@ def tick_env(early_env, monkeypatch):
     early_env.saved, early_env.ran, early_env.real = [], [], set()
     real_run_step = pipeline.run_step
     monkeypatch.setattr(pipeline, "save_state", lambda s: early_env.saved.append(1))
-    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: None)
+    monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
+    monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
 
     def run_step(ctx):
         early_env.ran.append(ctx.step)
@@ -522,7 +525,8 @@ def test_req554_early_run_starts_propose_in_the_same_tick(env, monkeypatch):
 
     monkeypatch.setattr(pipeline, "run_step", run_step)
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: None)
+    monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
+    monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
     c.entry.update(state="running")
     s = {**c.s, "pipeline": {"sys": c.entry}}
     pipeline.tick_repo(

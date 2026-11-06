@@ -13,6 +13,7 @@ import pytest
 from beads_orch import gitops, hooks, pipeline, specs, state
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
+from beads_orch.app import reactions
 from beads_orch.config import C
 from beads_orch.services.events import EventBus
 from beads_orch.store.tickets import tickets
@@ -74,7 +75,7 @@ def env(tmp_path, monkeypatch):
     # the release tick
     monkeypatch.setattr(pipeline, "log", e.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: None)
+    monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["app"])
     monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
     monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
