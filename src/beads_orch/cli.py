@@ -1197,6 +1197,17 @@ def _refusal_line() -> str | None:
     return f"Not starting: {who} is dispatchable but refused: {one_line(row.get('reason'), 160)}"
 
 
+def _merge_refusal_line() -> str | None:
+    """The loop's reason for not starting a queued merge job (merge-refusal.json)."""
+    from . import pool
+
+    row = pool.read_refusal(C.data / "merge-refusal.json")
+    if row is None:
+        return None
+    where = f"{one_line(row.get('db') or '?', 160)} -> {one_line(row.get('target') or '?', 160)}"
+    return f"Merge waiting: {where}: {one_line(row.get('reason'), 160)}"
+
+
 _ACTIVITY_MAX_DEPTH = 5000  # deeper rows are skipped: a forged depth must not size the indent
 
 
@@ -1387,9 +1398,9 @@ def _status(a):
         print("Jobs: none")
     if job_lines:
         print("\n".join(job_lines))
-    refusal = _refusal_line()
-    if refusal:
-        print(refusal)
+    for refusal in (_refusal_line(), _merge_refusal_line()):
+        if refusal:
+            print(refusal)
     activity_lines = _activity_lines(now)
     if activity_lines:
         print("\n".join(activity_lines))
@@ -1710,9 +1721,9 @@ def cmd_queue(a):
         if not nexts:
             print("nothing to start")
         if a.all:
-            refusal = _refusal_line()
-            if refusal:
-                print(refusal)
+            for refusal in (_refusal_line(), _merge_refusal_line()):
+                if refusal:
+                    print(refusal)
             print("Waiting:")
             for t, r, why, d in waiting:
                 print(f"  {one_line(t, 80)} {one_line(r, 64)}: {_queue_reason_text(why, d)}")
