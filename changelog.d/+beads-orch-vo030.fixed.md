@@ -1,0 +1,1 @@
+A codex run whose output ends with the workspace out-of-credits message now pauses the openai provider as a quota stop, also when codex writes its transcript to stderr or prints exec output and a token count before the message.

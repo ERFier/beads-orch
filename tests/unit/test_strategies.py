@@ -147,13 +147,56 @@ def test_codex_classify_out_of_credits_after_hook_lines_is_quota(repeat):
     assert c.classify(text, "") == Failure("quota", CODEX_CREDITS)
 
 
+_CODEX_STDERR_BANNER = (
+    "OpenAI Codex v0.0.0 (research preview)\n"
+    "workdir: /work/tree\n"
+    "model: gpt-5\n"
+    "--------\n"
+    "user\n"
+    "You are the implementer for ticket beads-orch-x1.\n"
+    "hook: SessionStart\n"
+    "hook: SessionStart Completed\n"
+    "hook: UserPromptSubmit\n"
+    "hook: UserPromptSubmit Completed\n"
+)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # codex writes its banner, prompt echo and hook traces to stderr, then the literal twice
+        _CODEX_STDERR_BANNER + CODEX_CREDITS + "\n" + CODEX_CREDITS + "\n",
+        # exec output (a git diff) precedes the literal twice, then the footer
+        "exec\ngit diff\n+ x = 1\n- y = 2\n"
+        + CODEX_CREDITS
+        + "\n"
+        + CODEX_CREDITS
+        + "\n\ntokens used\n55,319\n",
+        "build started\n" + CODEX_CREDITS,
+        CODEX_CREDITS + "\n\ntokens used\n55,319\nhook: Stop Completed\n",
+    ],
+)
+def test_codex_classify_last_line_rule_is_quota(text):
+    """ADR-0100: the last meaningful line of a stream is the literal (footer and hooks skipped)."""
+    c = hooks.STRATEGIES["codex"]
+    assert c.classify("", text) == Failure("quota", CODEX_CREDITS)
+    assert c.classify(text, "") == Failure("quota", CODEX_CREDITS)
+
+
 @pytest.mark.parametrize(
     "text",
     [
         "hook: SessionStart\n" + CODEX_CREDITS + "\nthanks",
         "hook: x y\n" + CODEX_CREDITS + "\nbuild started",
-        "build started\n" + CODEX_CREDITS,
         CODEX_CREDITS + "\nthanks",
+        CODEX_CREDITS + "\n\ntokens used\nabc",
+        CODEX_CREDITS + "\ntokens used\n1,2a",
+        CODEX_CREDITS + "\n55,319",
+        CODEX_CREDITS + "\ntokens used\n\n\nthanks\n55,319",
+        CODEX_CREDITS + "\nERROR: You've hit your usage limit",
+        "ERROR: You've hit your usage limit\n"
+        + CODEX_CREDITS
+        + "\nERROR: You've hit your usage limit",
         "note: " + CODEX_CREDITS,
         CODEX_CREDITS + " (retry later)",
         CODEX_CREDITS.lower(),
@@ -162,7 +205,11 @@ def test_codex_classify_out_of_credits_after_hook_lines_is_quota(repeat):
     ],
 )
 def test_codex_classify_other_codex_output_is_none(text):
-    """ADR-0100: extra lines, leading or trailing text, another case and a Claude literal → None."""
+    """ADR-0100: a non-literal last line, trailing text, another case, a Claude literal → None.
+
+    Also: a footer whose count is not numeric, a count line without `tokens used`, and a usage
+    limit line after the literal.
+    """
     c = hooks.STRATEGIES["codex"]
     assert c.classify(text, "") is None
     assert c.classify("", text) is None

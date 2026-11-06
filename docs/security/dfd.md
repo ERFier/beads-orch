@@ -500,7 +500,7 @@ flowchart LR
 
 Trust-boundary crossings that matter:
 
-- **F110 (agent output → quota or nothing).** Codex output crosses into P20. Only the one distinct non-empty line (repeats allowed; hook-trace lines `hook: <Event>[ Completed]` ignored) of stdout or stderr equal to the observed out-of-credits literal becomes `quota` (ADR-0100); everything else is dropped: no other pattern, no id (REQ-90). Generic rules (REQ-6) still apply.
+- **F110 (agent output → quota or nothing).** Codex output crosses into P20. Only the last meaningful line of stdout or of stderr (hook-trace lines `hook: <Event>[ Completed]` and the exact `tokens used` + count footer skipped; nothing before it read) equal to the observed out-of-credits literal becomes `quota` (ADR-0100, amended by beads-orch-vo030); everything else is dropped: no other pattern, no id (REQ-90). Generic rules (REQ-6) still apply.
 - **F83 → F93 → F102 → F104 (agent output → tool choice).** The only agent lever on the tool choice is the existing forged pause (AS1). With a list, it no longer makes the ticket wait but moves it to the next listed provider (R-49).
 - **F103 (agent-influenceable state → tool choice).** Only a name that is in the role's list can be returned (REQ-85).
 - **F107/F108/F109 (shared session store ↔ run).** orch never reads D16 and never asks codex to resume, so neither a human's session nor another ticket's crosses into a run through orch (REQ-90, REQ-91). An agent's own shell can still read D16 (R-48).
