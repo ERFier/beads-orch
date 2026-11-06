@@ -12,6 +12,8 @@ import pytest
 
 from beads_orch import beads, candidates, kinds
 from beads_orch.candidates import RankInput
+from beads_orch.core.units import RankingState
+from beads_orch.store.ranking import ranking as ranking_repo
 from tests.unit.test_prompts import _render_in_process
 
 
@@ -104,3 +106,46 @@ def test_merged_candidates_come_from_done_changes_only(monkeypatch):
     monkeypatch.setattr(kinds, "change_candidate_ids", lambda s, db, k: [f"{k[-1]}-1"])
     s = {"specs": {"sys:a": {"done": True}, "sys:b": {"done": False}, "bad": {"done": True}}}
     assert kinds._merged_candidates(s) == {("sys", "a-1")}
+
+
+@pytest.mark.req("REQ-626")
+def test_req626_ranking_states_through_the_rank_kind(monkeypatch):
+    """A rank ticket opened over a stored ranking: `ranking`; once it closes: `ranked`."""
+    seen = SimpleNamespace(states=[], closed=[])
+    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "tool")
+    monkeypatch.setattr(kinds, "set_status", lambda *a: None)
+    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
+    monkeypatch.setattr(kinds, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(
+        kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext(Path("/nowhere/snap"))
+    )
+    monkeypatch.setattr(kinds, "log", lambda m: None)
+    monkeypatch.setattr(kinds.C, "candidates", {"autonomy": 0}, raising=False)
+    monkeypatch.setattr(kinds, "save_state", lambda s: None)
+    monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "bd_close", lambda db, tid, why: seen.closed.append(tid))
+    monkeypatch.setattr(kinds.candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(kinds.candidates, "iso", lambda now: "t1")
+    monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
+    monkeypatch.setattr(kinds.candidates, "build_final_input", lambda *a, **k: RankInput({}))
+    monkeypatch.setattr(kinds.candidates, "build_bug_input", lambda *a, **k: RankInput({}))
+    batch = {"name": "b1", "candidates": ["x-1"], "size": "S", "blocked_by": [], "reason": ""}
+    monkeypatch.setattr(
+        kinds.candidates,
+        "combine",
+        lambda *a: (candidates.Ranking([batch], [], {"x-1": "sys"}), []),
+    )
+    real_store = candidates.store
+
+    def store(s, *a, **k):
+        seen.states.append(ranking_repo(s).ranking().state)  # the ticket is open while it stores
+        return real_store(s, *a, **k)
+
+    monkeypatch.setattr(kinds.candidates, "store", store)
+    s = {"index": {}, "tickets": {}, "candidates": {"v": 1, "at": "t0", "ticket": "sys-1"}}
+    assert ranking_repo(s).ranking().state is RankingState.RANKED
+    kinds.process_rank("sys", {"id": "sys-9"}, "ranker", {}, s)
+    rec = ranking_repo(s).ranking()
+    assert seen.states == [RankingState.RANKING]
+    assert seen.closed == ["sys-9"]
+    assert rec.state is RankingState.RANKED and rec.open is None and rec.ticket == "sys-9"

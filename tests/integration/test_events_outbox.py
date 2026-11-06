@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import subprocess
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,7 +13,7 @@ from beads_orch import gitops, hooks, specs, state
 from beads_orch.app import events as app_events
 from beads_orch.app import merge as app_merge
 from beads_orch.config import C
-from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
 from beads_orch.services.events import EventBus
 from beads_orch.store.outbox import StateOutbox
 
@@ -53,6 +54,7 @@ def env(tmp_path, monkeypatch):
         e.order.append("close")
 
     monkeypatch.setattr(gitops, "ref_dir", lambda db: str(repo))
+    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "base_of", lambda db: "main")
     monkeypatch.setattr(gitops, "bd_close", bd_close)
     monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
@@ -83,7 +85,11 @@ def after_merge(s=None, change_key=None, change_merge=False):
     unit = UnitRef(UnitKind.TICKET, "r", "t-1")
     tip = gitops._head(gitops.ref_dir("r"), "refs/heads/main")
     if change_merge:
-        spec = app_merge.change_spec("r", "t-1", s, change_key, {}, "c", "main")
+        rec = ChangeRecord(UnitRef(UnitKind.CHANGE, "r", "c"), integration_branch="feature/c")
+        spec = replace(
+            app_merge.change_spec("r", "t-1", s, rec, decided=None, approved=False),
+            sync="none",
+        )
     else:
         spec = app_merge._ticket_spec(
             "r", s, "main", "feature/x", None, change_key, decided=None, approved=False

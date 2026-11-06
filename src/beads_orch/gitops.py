@@ -92,6 +92,7 @@ from .state import (
     save_state,
 )
 from .store.changes import changes as change_repo
+from .store.runs import runs as run_repo
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
 from .util import (
@@ -1331,8 +1332,7 @@ def change_candidate_ids(s: dict, db: str, k: str) -> list[str]:
 
     Reads plain state, never free text.
     """
-    level = s.get("pipeline", {}).get(db) if isinstance(s.get("pipeline"), dict) else None
-    proposed = level.get("proposed") if isinstance(level, dict) else None
+    proposed = run_repo(s).proposed_candidates(db)
     try:
         name = flow.check_change_name(k.rsplit("/", 1)[-1])
     except ValueError:
@@ -1340,7 +1340,7 @@ def change_candidate_ids(s: dict, db: str, k: str) -> list[str]:
     return change_candidates(
         s,
         db,
-        {"change": k, "name": name, "proposed": proposed if isinstance(proposed, list) else []},
+        {"change": k, "name": name, "proposed": proposed},
     )
 
 
@@ -2434,19 +2434,12 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     if not movable(db, target, s):
         raise ValueError(f"{target} is not a branch orch may move in {db}.")
     if ce is not None:
-        ct = _ticket_of(ce)
-        # before the children check (ADR-0038 Decision 9); an unknown status keeps the wait
-        if ct and (_ticket(db, ct) or {}).get("status") != "closed":
-            why = f"Change {ce.key} is resolving a base conflict in {ct}; the merge waits."
-            return False, why, "change"
+        from .app import merge as app_merge  # inside: app.merge imports gitops
+
+        return app_merge.merge_change(db, tid, s, ce, decided=decided, approved=approved)
     kids = open_descendants(tid, open_issues(db))
     if kids:
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
-    if ce is not None:
-        err = _prepare_decision(s, db, tid, i, "base")
-        if err is not None:
-            return False, err, "env"
-        return _merge_change(db, tid, s, i, ce, decided=decided, approved=approved)
     from .app import merge as app_merge  # inside: app.merge imports gitops
 
     return app_merge.merge_ticket(db, tid, s, target, decided=decided, approved=approved)
@@ -2482,7 +2475,11 @@ def finish_merged(db: str, tid: str, s: dict) -> bool:
         name = ce.integration_branch or integration_branch(ce.key, ce)
         if not _merged_into(rp, name, base_of(db)):
             return False
-        return _finish_change_merge(db, tid, s, i, ce, name, base_of(db), what="recovered: ")
+        from .app import merge as app_merge  # inside: app.merge imports gitops
+
+        return app_merge.finish_change(
+            db, tid, s, i, ce.key, ce, name, base_of(db), what="recovered: "
+        )
     branch = ticket_repo(s).ticket(db, tid).branch or branch_name(i)
     target = ticket_base(db, i, s)
     if not _merged_into(rp, branch, target):
@@ -2551,103 +2548,6 @@ def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
                 return None if why is None else f"proposal {approval.clean(why)}"
     # no readable proposal/spec (or a malformed folder): fail closed, like missing lines
     return "proposal " + approval.clean("coverage not declared for " + ", ".join(ids[:5]))
-
-
-def _merge_change(
-    db, tid, s, epic_issue, rec: ChangeUnit, decided: str | None = None, approved: bool = False
-) -> tuple[bool, str, str]:
-    """Merge a change's integration branch into the base after the full merge gate (ADR-0019)."""
-    base, name, rp = base_of(db), _stored_branch(rec), repo_path(db)
-    k = rec.key
-    ref = f"refs/heads/{name}"
-    accepted = {decided} if decided is not None else None
-    for attempt in range(2):
-        state_ = sync_integration(db, rec, s)[0]
-        if state_ in ("conflict", "retry"):
-            return (
-                False,
-                f"Merging {base} into {name} did not finish ({state_}).",
-                "change" if state_ == "conflict" else "moved",
-            )
-        if accepted is not None and state_ == "merged":
-            tip = _head(str(rp), ref)
-            if _base_merge_on(str(rp), tip, accepted, base):
-                accepted.add(tip)
-        p = _change_worktree(db, name)
-        try:
-            if p.exists():
-                git("worktree", "remove", "--force", str(p), cwd=rp, check=False)
-                git("worktree", "prune", cwd=rp)
-                shutil.rmtree(p, ignore_errors=True)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            git("worktree", "add", "--detach", str(p), ref, cwd=rp)
-            head = _head(str(p))
-            if accepted is not None and head not in accepted:
-                if approved:
-                    why = f"{name} moved after the approval; run orch approve again."
-                    return False, why, "approval-moved"
-                why = f"{name} moved after the approval decision; it is decided again."
-                return False, why, "moved"
-            ok, why, gate_kind = _gate_of(
-                s,
-                db,
-                tid,
-                epic_issue,
-                p,
-                merge=True,
-                scope="full",
-                changed_base=f"refs/heads/{base}",
-            )
-            if not ok:
-                kind = "env" if gate_kind == "env" else "gate"
-                return False, f"After merging {base}: {why}", kind
-            if not head or _head(str(rp), ref) != head:
-                return False, f"{name} changed while the merge gate ran.", "moved"
-            merged = vcs(db).merge_into(
-                name,
-                base,
-                trailers=review_trailers(ticket_repo(s).ticket(db, tid)),
-                allowed=lambda b: movable(db, b, s),
-            )
-            ok, kind, why = merged.ok, merged.kind, merged.why
-        finally:
-            try:
-                git("worktree", "remove", "--force", str(p), cwd=rp)
-            except (OSError, subprocess.SubprocessError) as e:
-                log(f"{k}: temporary worktree {p} not removed: {e}")
-        if ok:
-            break
-        if kind == "conflict":
-            moved_to = _head(str(rp), f"refs/heads/{base}")
-            reason = f"{base} moved to {moved_to[:12]}"
-            _journal_discarded(
-                ticket=str(tid), repo=db, target=base, commit=moved_to, reason=reason
-            )
-            if attempt == 0:
-                log(f"{tid}: merge gate passed, but {reason}; updating the branch and gating again")
-                continue
-            log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
-        return False, why, "moved" if kind == "conflict" else kind
-    _finish_change_merge(db, tid, s, epic_issue, rec, name, base)
-    return True, "", ""
-
-
-def _finish_change_merge(
-    db, tid, s, epic_issue, rec: ChangeUnit, name: str, base: str, *, what: str = ""
-) -> bool:
-    """The bookkeeping after a change merge; the integration branch stays until it is done."""
-    k = rec.key
-    rec = _apply(s, rec, lambda r: r.merged())
-    decisions.promote_change(s, db, PurePosixPath(rec.ref.key).name)
-    from .app import merge as app_merge  # inside: app.merge imports gitops
-
-    if not app_merge.finish_change(db, tid, s, epic_issue, k, rec, name, base, what=what):
-        return False
-    _apply(s, rec, lambda r: r.finished())
-    r = git("branch", "-D", name, cwd=repo_path(db), check=False)
-    if r.returncode:
-        log(f"{k}: could not delete {name}: {r.stderr[-300:]}")
-    return True
 
 
 TEST_DEBT_LABEL = "test-debt"
@@ -3488,24 +3388,9 @@ def replan_record_of(db: str, tid: str, s: dict, held: bool = False) -> ChangeUn
     return None
 
 
-def _finish_replan(db: str, tid: str, s: dict, target: str) -> None:
-    """After the replanned ticket's merge into the base branch: the mini change is done and its
-    integration branch is deleted (ADR-0105 Decision 3, REQ-523)."""
-    if target != base_of(db):
-        return
-    found = replan_record_of(db, tid, s, held=True)
-    if found is None:
-        return
-    rec = _apply(s, found, lambda r: r.finished())
-    name = rec.integration_branch or integration_branch(rec.key, rec)
-    r = git("branch", "-D", name, cwd=repo_path(db), check=False)
-    if r.returncode:
-        log(f"{rec.key}: could not delete {name}: {r.stderr[-300:]}")
-
-
 def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> None:
     """Finish an open `replan` record whose epic is closed. A closed epic whose integration
-    branch is contained in the base was merged (the close can land before `_finish_replan`
+    branch is contained in the base was merged (the close can land before the mini-change effect
     records it): the branch is deleted, as after a merge. Otherwise the epic was closed without
     a merge and the integration branch stays (ADR-0105 Decision 3, REQ-523)."""
     for rec in change_repo(s).changes(db):

@@ -113,6 +113,7 @@ from .state import (
     valid_approval,
 )
 from .store.changes import changes as change_repo
+from .store.ranking import ranking as ranking_repo
 from .store.tickets import tickets as ticket_repo
 from .strategies import provider_of
 from .util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
@@ -861,10 +862,7 @@ def _unranked(s, e) -> tuple[str | None, list[str], bool]:
             dead.append(ident)
     changed = bool(dead)
     if dead:
-        if not isinstance(s.get("candidates"), dict):
-            s["candidates"] = {}
-        s["candidates"]["v"] = 1
-        s["candidates"]["asked"] = [*e["asked"], *dead][-candidates.ASKED_MAX :]
+        candidates.put_ranking(s, ranking_repo(s).ranking().asked_noted(dead))
     if not live:
         return None, [], changed
     first, kind = live[0]
@@ -876,15 +874,12 @@ def _unranked(s, e) -> tuple[str | None, list[str], bool]:
 def _rank_triggers(s, now):
     """Create one ranking ticket when a trigger is due; never stops the loop (ADR-0025 D9)."""
     try:
-        e = candidates.entry(s)
+        e = ranking_repo(s).ranking()
         done_keys = sorted(f"{r.ref.db}:{r.ref.key}" for r in change_repo(s).changes() if r.done)
         reason, seen = candidates.due(e, C.candidates, done_keys, now)
-        changed = seen != e["done_seen"]
+        changed = e.done_seen is None or tuple(seen) != e.done_seen
         if changed:
-            if not isinstance(s.get("candidates"), dict):
-                s["candidates"] = {}
-            s["candidates"]["v"] = 1
-            s["candidates"]["done_seen"] = seen
+            candidates.put_ranking(s, e.done_seen_noted(seen))
         try:
             asked: list[str] = []
             if (

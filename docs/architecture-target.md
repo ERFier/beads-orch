@@ -88,8 +88,8 @@ In the target architecture:
 | C2 (done) | `beads-orch-xnby` unit-records-changes | Change, MiniChange, BugBatch, Archive and Resolution records ([ADR-0131](adr/0131-unit-records-changes.md)) |
 | E1 (done) | `beads-orch-gdpg` read-model | one projection for `orch status`, `pending` and `queue` ([ADR-0132](adr/0132-read-model.md)) |
 | B1 (done) | `beads-orch-ycti` merge-service | `MergeService` and `MergeSpec`; the ticket merges move onto it ([ADR-0133](adr/0133-merge-service.md)) |
-| B2 | `beads-orch-ox4y` merge-service-changes | change merge and mini change through the merge service |
-| C3 | `beads-orch-yb73` unit-records-runs | pipeline runs, release runs, rankings and proposals as records |
+| B2 (done) | `beads-orch-ox4y` merge-service-changes | change merge, bug batch merge and mini change through the merge service ([ADR-0137](adr/0137-merge-service-changes.md)) |
+| C3 (done) | `beads-orch-yb73` unit-records-runs | pipeline runs, release runs, rankings and proposals as records ([ADR-0135](adr/0135-unit-records-runs.md)) |
 | Q1 | `beads-orch-491p` unit-records-questions | Question and WorkPackage records; one question-routing service; the agent channel unchanged |
 | D1 | `beads-orch-uyhw` admission-manager | all work limits in one place, plus a drain mode |
 | F1 | `beads-orch-26ha` flow-engine-shadow | the flowdef state machines run beside the ticket flow and report drift |

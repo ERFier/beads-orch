@@ -6,6 +6,7 @@ from typing import Protocol
 
 from ..core.events import Event
 from ..core.merge import MergeResult, MergeSpec
+from .vcs import SyncOutcome
 
 
 class MergeEffects(Protocol):
@@ -13,6 +14,10 @@ class MergeEffects(Protocol):
 
     def check(self, spec: MergeSpec) -> MergeResult | None:
         """Return a refusal before anything moves, or None to go on."""
+        ...
+
+    def sync(self, spec: MergeSpec) -> SyncOutcome:
+        """The integration sync of a change record: state ok, merged, conflict or retry."""
         ...
 
     def discarded(self, spec: MergeSpec, commit: str, reason: str) -> None:

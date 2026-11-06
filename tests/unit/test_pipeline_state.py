@@ -11,6 +11,11 @@ import pytest
 from beads_orch import beads, config, gitops, hooks, pipeline
 from beads_orch.app import events, reactions
 from beads_orch.config import C, ConfigError
+from beads_orch.core.units import PipelineRunRecord, ReleaseRunRecord
+from beads_orch.store import runs as run_store
+from beads_orch.store.runs import runs, stored
+
+from .entry_ctx import EntryContext
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 SHA = "a" * 40
@@ -32,7 +37,8 @@ def env(monkeypatch):
     monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
     monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
     monkeypatch.setattr(pipeline, "change_proposal_text", lambda db, e: "")
-    monkeypatch.setattr(pipeline, "_warned_version", set())
+    monkeypatch.setattr(run_store, "_WARNED_VERSION", set())
+    monkeypatch.setattr(run_store, "log", out.logs.append)
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: False)
     monkeypatch.setattr(pipeline, "notify_event", lambda n, text, **k: out.notes.append(text))
@@ -55,6 +61,22 @@ def env(monkeypatch):
     monkeypatch.setattr(pipeline, "git", git)
     monkeypatch.setattr(C, "pipelines", {"sys": {"steps": ["a", "b"]}}, raising=False)
     return out
+
+
+def entry_of(s, db="sys", kind="pipeline"):
+    """The run record of `db` in its stored form (what `pipeline.entry` gave)."""
+    return stored(runs(s).run(kind, db))
+
+
+def blank(kind="pipeline", **kw):
+    rec = ReleaseRunRecord(db="sys") if kind == "release" else PipelineRunRecord(db="sys")
+    return {**stored(rec), **kw}
+
+
+def record_of(e, kind="pipeline", db="sys"):
+    """The run record of a stored-form entry."""
+    section = "release_pipeline" if kind == "release" else "pipeline"
+    return runs({section: {db: e}}).run(kind, db)
 
 
 def register(name, fn):
@@ -82,24 +104,24 @@ def tick(s):
 @pytest.mark.parametrize("raw", [None, "x", {"v": 2}, {"queue": "a"}])
 def test_req160_a_entry_gives_defaults(env, raw):
     s = {"pipeline": {} if raw is None else {"sys": raw}}
-    e = pipeline.entry(s, "sys")
-    assert e == pipeline._defaults()
+    e = entry_of(s, "sys")
+    assert e == blank()
     assert e["state"] == "done" and e["queue"] == [] and e["seen"] is None
 
 
 @pytest.mark.req("REQ-160")
 def test_req160_a_foreign_version_is_logged_once_per_process(env):
     s = {"pipeline": {"sys": {"v": 2}}}
-    pipeline.entry(s, "sys")
-    pipeline.entry(s, "sys")
+    entry_of(s, "sys")
+    entry_of(s, "sys")
     assert env.logs == ["pipeline: entry of sys of version 2 ignored"]
 
 
 @pytest.mark.req("REQ-160")
 def test_req160_a_entry_without_section_and_never_raises(env):
-    assert pipeline.entry({}, "sys")["state"] == "done"
-    assert pipeline.entry({"pipeline": 3}, "sys")["state"] == "done"
-    assert pipeline.entry(None, "sys")["state"] == "done"
+    assert entry_of({}, "sys")["state"] == "done"
+    assert entry_of({"pipeline": 3}, "sys")["state"] == "done"
+    assert entry_of(None, "sys")["state"] == "done"
 
 
 def test_entry_keeps_valid_fields_and_drops_wrong_types(env):
@@ -123,7 +145,7 @@ def test_entry_keeps_valid_fields_and_drops_wrong_types(env):
         "steps": ["a", "b"],
         "index": 2,
     }
-    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    e = entry_of({"pipeline": {"sys": raw}}, "sys")
     assert e["seen"] == ["a", "b"] and e["queue"] == ["q"] and e["change"] is None
     assert e["message"] == "x" and e["ticket"] == "t-1" and e["hold"]["ticket"] is None
     assert e["proposal"]["ticket"] == "p-1" and e["release"] == {"version": "1"}
@@ -140,13 +162,12 @@ def test_nothing_released_loads_only_true_boolean(env, raw_value, expected):
     raw = {"v": 1}
     if raw_value is not None:
         raw["nothing_released"] = raw_value
-    assert pipeline.entry({"pipeline": {"sys": raw}}, "sys")["nothing_released"] is expected
+    assert entry_of({"pipeline": {"sys": raw}}, "sys")["nothing_released"] is expected
 
 
 def test_begin_resets_nothing_released(env):
-    e = {**pipeline._defaults(), "nothing_released": True}
-    pipeline._begin(e, "sys", None, 0, NOW)
-    assert e["nothing_released"] is False
+    rec = pipeline._begin(record_of({**blank(), "nothing_released": True}), "sys", None, 0, NOW)
+    assert stored(rec)["nothing_released"] is False
 
 
 def test_entry_bad_hold_proposal_restart_data_read_as_empty(env):
@@ -157,21 +178,21 @@ def test_entry_bad_hold_proposal_restart_data_read_as_empty(env):
         "data": {"a": {"k": {1, 2}}},
         "release": {"k": {1}},
     }
-    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    e = entry_of({"pipeline": {"sys": raw}}, "sys")
     assert e["hold"] is None and e["proposal"] is None and e["restart"] is None
     assert e["data"] == {} and e["release"] is None
     raw2 = {"hold": {"ticket": None, "step": "a", "index": 0, "since": 1, "reason": "r"}}
-    assert pipeline.entry({"pipeline": {"sys": raw2}}, "sys")["hold"] is None
+    assert entry_of({"pipeline": {"sys": raw2}}, "sys")["hold"] is None
     raw3 = {"proposal": {"ticket": "p-1", "change": "c", "folder": "f", "candidates": "x"}}
-    assert pipeline.entry({"pipeline": {"sys": raw3}}, "sys")["proposal"] is None
+    assert entry_of({"pipeline": {"sys": raw3}}, "sys")["proposal"] is None
 
 
 def test_entry_done_state_keeps_valid_steps_and_index(env):
     raw = {"state": "done", "steps": ["a", "b"], "index": 2}
-    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    e = entry_of({"pipeline": {"sys": raw}}, "sys")
     assert e["steps"] == ["a", "b"] and e["index"] == 2
     raw = {"state": "done", "steps": ["a"], "index": 9}
-    assert pipeline.entry({"pipeline": {"sys": raw}}, "sys")["index"] == 0
+    assert entry_of({"pipeline": {"sys": raw}}, "sys")["index"] == 0
 
 
 @pytest.mark.req("REQ-160")
@@ -188,7 +209,7 @@ def test_req160_b_malformed_run_is_held_and_no_step_runs(env, raw, field):
     calls = []
     register("a", lambda ctx: calls.append(1))
     s = {"pipeline": {"sys": raw}}
-    e = pipeline.entry(s, "sys")
+    e = entry_of(s, "sys")
     assert e["state"] == "held"
     assert e["hold"]["reason"] == f"state entry malformed: {field}"
     tick(s)
@@ -203,11 +224,11 @@ def test_malformed_hold_keeps_its_ticket(env):
         "index": 7,
         "hold": {"ticket": "h-1", "step": "a", "index": 0, "since": "t", "reason": "boom"},
     }
-    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    e = entry_of({"pipeline": {"sys": raw}}, "sys")
     assert e["hold"]["ticket"] == "h-1"
     assert e["hold"]["reason"] == "state entry malformed: index"
     # an existing malformed hold is kept as it is
-    again = pipeline.entry({"pipeline": {"sys": {**raw, "hold": e["hold"]}}}, "sys")
+    again = entry_of({"pipeline": {"sys": {**raw, "hold": e["hold"]}}}, "sys")
     assert again["hold"] == e["hold"]
 
 
@@ -220,14 +241,14 @@ def test_req160_d_ticket_ids_must_be_plain(env):
         "ticket": "--all",
         "proposal": {"ticket": "--all", "change": "c", "folder": "f", "candidates": []},
     }
-    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    e = entry_of({"pipeline": {"sys": raw}}, "sys")
     assert e["ticket"] is None and e["proposal"] is None
 
 
 @pytest.mark.req("REQ-160")
 def test_req160_d_proposed_keeps_the_newest_twenty(env):
     items = [{"change": f"c{i}", "candidates": []} for i in range(25)]
-    e = pipeline.entry({"pipeline": {"sys": {"proposed": items}}}, "sys")
+    e = entry_of({"pipeline": {"sys": {"proposed": items}}}, "sys")
     assert [p["change"] for p in e["proposed"]] == [f"c{i}" for i in range(5, 25)]
 
 
@@ -262,17 +283,17 @@ GOOD = {"ticket": "t-1", "name": "x", "run": RUN}
     ],
 )
 def test_req356_entry_unreleased(env, raw, kept):
-    e = pipeline.entry({"pipeline": {"sys": {"unreleased": raw}}}, "sys")
+    e = entry_of({"pipeline": {"sys": {"unreleased": raw}}}, "sys")
     assert e["unreleased"] == kept
 
 
 @pytest.mark.req("REQ-356")
 def test_req356_entry_unreleased_cap_and_begin(env):
     items = [{**GOOD, "ticket": f"t-{i}"} for i in range(51)]
-    e = pipeline.entry({"pipeline": {"sys": {"unreleased": items}}}, "sys")
+    e = entry_of({"pipeline": {"sys": {"unreleased": items}}}, "sys")
     assert [r["ticket"] for r in e["unreleased"]] == [f"t-{i}" for i in range(1, 51)]
     assert env.logs.count("pipeline sys: follow-up: t-0 no longer tracked") == 1
-    pipeline._begin(e, "sys", None, 0, NOW)
+    e = stored(pipeline._begin(record_of(e), "sys", None, 0, NOW))
     assert len(e["unreleased"]) == 50
 
 
@@ -323,10 +344,10 @@ def test_req367_entry_in_flight(env, raw, kept, early, expected_early):
     raw = dict(raw)
     if early is not None:
         raw["early"] = early
-    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    e = entry_of({"pipeline": {"sys": raw}}, "sys")
     assert e["in_flight"] == kept
     assert e["early"] is expected_early
-    pipeline._begin(e, "sys", None, 0, NOW)
+    e = stored(pipeline._begin(record_of(e), "sys", None, 0, NOW))
     assert e["in_flight"] == kept
     assert e["early"] is False
 
@@ -352,7 +373,7 @@ def test_req367_entry_in_flight(env, raw, kept, early, expected_early):
 )
 def test_req367_hostile_in_flight_item_is_dropped(env, field, value):
     raw = {"in_flight": [{**IN_FLIGHT, field: value}, IN_FLIGHT]}
-    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    e = entry_of({"pipeline": {"sys": raw}}, "sys")
     assert e["in_flight"] == [IN_FLIGHT]
 
 
@@ -360,7 +381,7 @@ def test_req367_hostile_in_flight_item_is_dropped(env, field, value):
 def test_req367_ten_thousand_in_flight_items_are_capped(env):
     items = [{**IN_FLIGHT, "name": f"x{i}"} for i in range(10_000)]
     items.insert(5, "junk")
-    e = pipeline.entry({"pipeline": {"sys": {"in_flight": items}}}, "sys")
+    e = entry_of({"pipeline": {"sys": {"in_flight": items}}}, "sys")
     assert [i["name"] for i in e["in_flight"]] == [f"x{i}" for i in range(9_980, 10_000)]
 
 
@@ -378,27 +399,27 @@ def test_req367_ten_thousand_in_flight_items_are_capped(env):
     ],
 )
 def test_req572_malformed_slot_wait_loads_as_none(env, raw):
-    e = pipeline.entry({"pipeline": {"sys": {"slot_wait": raw}}}, "sys")
+    e = entry_of({"pipeline": {"sys": {"slot_wait": raw}}}, "sys")
     assert e["slot_wait"] is None
 
 
 @pytest.mark.req("REQ-572")
 def test_req572_slot_wait_round_trips(env):
     sw = {"priority": 1, "since": "2026-11-05T10:00:00Z"}
-    e = pipeline.entry({"pipeline": {"sys": {"slot_wait": dict(sw)}}}, "sys")
+    e = entry_of({"pipeline": {"sys": {"slot_wait": dict(sw)}}}, "sys")
     assert e["slot_wait"] == sw
 
 
 @pytest.mark.parametrize("early", ["true", 1, {}, [], None, "True"])
 def test_req368_early_loads_only_the_boolean_true(env, early):
-    e = pipeline.entry({"pipeline": {"sys": {"early": early}}}, "sys")
+    e = entry_of({"pipeline": {"sys": {"early": early}}}, "sys")
     assert e["early"] is False
 
 
 @pytest.mark.req("REQ-367")
 @pytest.mark.parametrize("in_flight", ["x", 5, {"name": "x"}, [None, 3, "x", []]])
 def test_req367_non_list_in_flight_loads_empty(env, in_flight):
-    e = pipeline.entry({"pipeline": {"sys": {"in_flight": in_flight}}}, "sys")
+    e = entry_of({"pipeline": {"sys": {"in_flight": in_flight}}}, "sys")
     assert e["in_flight"] == []
 
 
@@ -408,10 +429,10 @@ def test_req367_forged_change_ticket_never_reaches_issue(env, monkeypatch):
     monkeypatch.setattr(pipeline, "issue", lambda db, tid: calls.append(tid) or {})
     forged = {**IN_FLIGHT, "change_ticket": "--help"}
     s = {"specs": {IN_FLIGHT["key"]: {"done": False}}}
-    e = pipeline.entry({"pipeline": {"sys": {"in_flight": [forged, IN_FLIGHT]}}}, "sys")
-    pipeline._prune_in_flight(s, "sys", e, read_tickets=True)
+    rec = runs({"pipeline": {"sys": {"in_flight": [forged, IN_FLIGHT]}}}).run("pipeline", "sys")
+    rec = pipeline._prune_in_flight(s, "sys", rec, read_tickets=True)
     assert calls == ["ct-1"]
-    assert e["in_flight"] == [IN_FLIGHT]
+    assert stored(rec)["in_flight"] == [IN_FLIGHT]
 
 
 @pytest.mark.req("REQ-367")
@@ -436,9 +457,9 @@ def test_req367_prune(env, monkeypatch, record, read_tickets, raises, dropped):
 
     monkeypatch.setattr(pipeline, "issue", show)
     s = {"specs": {} if record is None else {IN_FLIGHT["key"]: record}}
-    e = {**pipeline._defaults(), "in_flight": [dict(IN_FLIGHT)]}
-    pipeline._prune_in_flight(s, "sys", e, read_tickets=read_tickets)
-    assert e["in_flight"] == ([] if dropped else [IN_FLIGHT])
+    rec = record_of({**blank(), "in_flight": [dict(IN_FLIGHT)]})
+    rec = pipeline._prune_in_flight(s, "sys", rec, read_tickets=read_tickets)
+    assert stored(rec)["in_flight"] == ([] if dropped else [IN_FLIGHT])
     assert env.logs == (["pipeline sys: change x no longer in flight"] if dropped else [])
     assert calls == ([("sys", "ct-1")] if read_tickets else [])
 
@@ -450,7 +471,7 @@ def test_req367_tick_prunes_without_ticket_reads(env, monkeypatch, items):
         pytest.fail("tick pruning must not read tickets")
 
     monkeypatch.setattr(pipeline, "issue", no_tickets)
-    e = {**pipeline._defaults(), "seen": [], "in_flight": items}
+    e = {**blank(), "seen": [], "in_flight": items}
     s = {"pipeline": {"sys": e}}
     before = json.dumps(s, sort_keys=True)
     tick(s)
@@ -646,8 +667,8 @@ def test_req158_f_step_failures_become_holds(env):
 
 
 def test_builtin_may_return_restart_and_plain_kinds_resolve(env):
-    def restart(ctx):  # like the real step: it advances the entry itself
-        pipeline._advance(ctx.entry, ctx.db, ctx.now)
+    def restart(ctx):  # like the real step: it advances the record itself
+        ctx.record = pipeline._advance_run(ctx.record, ctx.db, ctx.now)
         return pipeline.RESTART
 
     hooks.step_kind("restart-self", builtin=True)(restart)
@@ -691,16 +712,16 @@ def test_prefix_kind_gets_its_argument(env):
 @pytest.mark.req("REQ-158")
 def test_req158_g_a_failing_repo_is_logged_and_the_next_one_runs(env, monkeypatch):
     C.pipelines["app"] = {"steps": ["a"]}
-    real = pipeline.entry
+    real = pipeline._run
     ran = []
 
-    def entry(s, db):
+    def run_of(s, db, kind=pipeline.CHANGE):
         if db == "sys":
             raise KeyError("x")
         ran.append(db)
-        return real(s, db)
+        return real(s, db, kind)
 
-    monkeypatch.setattr(pipeline, "entry", entry)
+    monkeypatch.setattr(pipeline, "_run", run_of)
     assert tick({}) is None
     assert env.logs[0] == "pipeline sys: tick failed: KeyError"
     assert ran == ["app"]
@@ -753,14 +774,15 @@ def test_req160_c_bad_requests_are_removed_logged_and_change_nothing(env):
 def test_req160_c_a_refused_request_leaves_the_entry_unchanged(env):
     s = running(index=1, state="waiting")
     s["pipeline"]["sys"]["steps"] = ["a", "b"]
-    snap = pipeline.entry(s, "sys")
+    snap = entry_of(s, "sys")
     s["pipeline_requests"] = {rkey(): req("merge")}
     tick(s)  # waiting step "b" has no kind and holds; compare before that via _apply_requests
     s2 = running(index=1, state="held")
     s2["pipeline_requests"] = {rkey(): req("merge")}
-    e = pipeline.entry(s2, "sys")
-    assert pipeline._apply_requests(s2, "sys", e, NOW) is True
-    assert e == pipeline.entry(s2, "sys") and snap["index"] == 1
+    e = runs(s2).run("pipeline", "sys")
+    handled, after = pipeline._apply_requests(s2, "sys", e, NOW)
+    assert handled is True
+    assert after == e and stored(after) == entry_of(s2, "sys") and snap["index"] == 1
 
 
 def test_pause_resume_skip_apply_in_key_order(env):
@@ -914,17 +936,17 @@ def test_req158_f_a_plugin_step_raising_an_interrupt_is_not_swallowed(env, exc):
     s = running(steps=["boom"])
     with pytest.raises(exc):
         tick(s)
-    e = s["pipeline"]["sys"]
+    e = entry_of(s)
     assert e["state"] == "running" and e["hold"] is None
     assert env.journal == []
 
 
 @pytest.mark.req("REQ-158")
 def test_req158_g_an_interrupt_in_entry_is_not_swallowed_by_tick(env, monkeypatch):
-    def entry(s, db):
+    def run_of(s, db, kind=pipeline.CHANGE):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(pipeline, "entry", entry)
+    monkeypatch.setattr(pipeline, "_run", run_of)
     with pytest.raises(KeyboardInterrupt):
         tick({})
 
@@ -1266,13 +1288,11 @@ def test_req243_change_ticket_loads_only_a_plain_id(env, bad):
         "proposal": prop,
         "proposed": [{"change": "c", "candidates": [], "change_ticket": bad}],
     }
-    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    e = entry_of({"pipeline": {"sys": raw}}, "sys")
     assert e["change_ticket"] is None and e["proposal"]["change_ticket"] is None
     assert e["proposed"][0]["change_ticket"] is None
     no_field = {"proposal": {k: v for k, v in prop.items() if k != "change_ticket"}}
-    assert (
-        pipeline.entry({"pipeline": {"sys": no_field}}, "sys")["proposal"]["change_ticket"] is None
-    )
+    assert entry_of({"pipeline": {"sys": no_field}}, "sys")["proposal"]["change_ticket"] is None
 
 
 @pytest.mark.req("REQ-243")
@@ -1289,7 +1309,7 @@ def test_req243_a_valid_change_ticket_is_kept_everywhere(env):
         "proposal": prop,
         "proposed": [{"change": "c", "candidates": [], "change_ticket": "ct-1"}],
     }
-    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    e = entry_of({"pipeline": {"sys": raw}}, "sys")
     assert e["change_ticket"] == "ct-1" and e["proposal"]["change_ticket"] == "ct-1"
     assert e["proposed"][0]["change_ticket"] == "ct-1"
 
@@ -1304,9 +1324,9 @@ def test_req243_c_a_new_run_resets_change_ticket_with_batch_and_proposal(env):
         "change_ticket": "ct-1",
     }
     old = {"batch": "old", "change_ticket": "ct-1", "proposal": prop, "index": 3}
-    fresh = pipeline.entry({"pipeline": {"sys": old}}, "sys")
+    fresh = entry_of({"pipeline": {"sys": old}}, "sys")
     assert fresh["change_ticket"] == "ct-1" and fresh["proposal"]["change_ticket"] == "ct-1"
-    pipeline._begin(fresh, "sys", "sys:openspec/changes/one", 0, NOW)
+    fresh = stored(pipeline._begin(record_of(fresh), "sys", "sys:openspec/changes/one", 0, NOW))
     assert fresh["batch"] is None and fresh["proposal"] is None
     assert fresh["change_ticket"] is None
     # `start` on an idle entry begins a new run with the requested batch and no old ticket
@@ -1333,9 +1353,9 @@ def test_req250_b_an_entry_without_change_ticket_plans_with_none(env, monkeypatc
         },
         "batch": "c",
     }
-    e = pipeline.entry({"pipeline": {"sys": raw}}, "sys")
+    e = entry_of({"pipeline": {"sys": raw}}, "sys")
     assert e["change_ticket"] is None
-    ctx = pipeline.StepContext(
+    ctx = EntryContext(
         db="sys", step="plan", arg="", index=0, entry=e, data={}, cfg={}, s={}, now=NOW
     )
     out = pipeline._plan(ctx)
@@ -1346,11 +1366,11 @@ def test_req250_b_an_entry_without_change_ticket_plans_with_none(env, monkeypatc
 def test_req278_close_check_round_trip(env):
     good = {"ticket": "a-1", "state": "confirmed"}
     s = running(close_check=good)
-    assert pipeline.entry(s, "sys")["close_check"] == good
+    assert entry_of(s, "sys")["close_check"] == good
     for bad in ("x", {"ticket": 1, "state": "confirmed"}, {"ticket": "a-1", "state": "ok"}):
-        assert pipeline.entry(running(close_check=bad), "sys")["close_check"] is None
-    assert pipeline.entry(running(), "sys")["close_check"] is None
-    assert pipeline.entry({}, "sys") == pipeline._defaults()
+        assert entry_of(running(close_check=bad), "sys")["close_check"] is None
+    assert entry_of(running(), "sys")["close_check"] is None
+    assert entry_of({}, "sys") == blank()
 
 
 @pytest.mark.req("REQ-293")
@@ -1441,13 +1461,13 @@ GOOD_PARKED = {
 )
 def test_req554_parked_reader(env, raw, kept):
     state = {} if raw == "absent" else {"parked": raw}
-    assert pipeline.entry({"pipeline": {"sys": state}}, "sys")["parked"] == kept
+    assert entry_of({"pipeline": {"sys": state}}, "sys")["parked"] == kept
 
 
 @pytest.mark.req("REQ-554")
 def test_req554_parked_keeps_the_newest_twenty(env):
     items = [{**GOOD_PARKED, "run": f"r{i}"} for i in range(25)]
-    e = pipeline.entry({"pipeline": {"sys": {"parked": items}}}, "sys")
+    e = entry_of({"pipeline": {"sys": {"parked": items}}}, "sys")
     assert [x["run"] for x in e["parked"]] == [f"r{i}" for i in range(5, 25)]
 
 
@@ -1455,11 +1475,10 @@ def test_req554_parked_keeps_the_newest_twenty(env):
 @pytest.mark.parametrize("value", ["true", 1, {}, [], None, "True"])
 def test_req577_skipped_propose_loads_only_true(env, value):
     assert (
-        pipeline.entry({"pipeline": {"sys": {"skipped_propose": value}}}, "sys")["skipped_propose"]
+        entry_of({"pipeline": {"sys": {"skipped_propose": value}}}, "sys")["skipped_propose"]
         is False
     )
     assert (
-        pipeline.entry({"pipeline": {"sys": {"skipped_propose": True}}}, "sys")["skipped_propose"]
-        is True
+        entry_of({"pipeline": {"sys": {"skipped_propose": True}}}, "sys")["skipped_propose"] is True
     )
-    assert pipeline.entry({"pipeline": {"sys": {}}}, "sys")["skipped_propose"] is False
+    assert entry_of({"pipeline": {"sys": {}}}, "sys")["skipped_propose"] is False

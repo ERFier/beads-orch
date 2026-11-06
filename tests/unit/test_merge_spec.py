@@ -58,6 +58,12 @@ def test_req621_bad_scope_or_sync_raises(over):
         _spec(**over)
 
 
+def test_integration_sync_and_detached_are_valid():
+    spec = _spec(sync="integration", detached=True)
+    assert spec.sync == "integration" and spec.detached is True
+    assert _spec().detached is False
+
+
 def test_req621_merge_kinds_match_the_parity_table():
     assert {k.value for k in MergeKind} == set(MERGE_KINDS)
 

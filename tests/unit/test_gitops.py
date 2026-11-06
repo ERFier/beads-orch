@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
+
 import pytest
 
 from beads_orch import gitops
-from beads_orch.app import merge as app_merge
 from beads_orch.ports.vcs import MergeOutcome, SyncOutcome
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -90,9 +91,18 @@ def discards(monkeypatch):
 
 @pytest.fixture
 def mc(monkeypatch, tmp_path, discards):
-    """_merge_change with git, the gate and the merge stubbed; merge_into is set per test."""
+    """app.merge.merge_change with git, the gate and the merge stubbed; merge_into is set per test."""
+    monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(gitops.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: str(tmp_path))
+    monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
+    monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "bd_close", lambda *a: None)
+    monkeypatch.setattr(gitops, "_test_budget", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "sync_integration", lambda *a: ("merged", ""))
     monkeypatch.setattr(gitops, "_change_worktree", lambda db, name: tmp_path / "worktree")
     monkeypatch.setattr(
@@ -106,18 +116,28 @@ def mc(monkeypatch, tmp_path, discards):
         def merge_into(self, *a, **k):
             return MergeOutcome(*(results.pop(0) if results else (True, "", "")))
 
+        def detached(self, branch):
+            return nullcontext(tmp_path / "worktree")
+
+        def head(self, rev="HEAD", *, at=None):
+            return gitops._head(str(at or tmp_path), rev)
+
     monkeypatch.setattr(gitops, "vcs", lambda db: Vcs())
     monkeypatch.setattr(gitops.decisions, "promote_change", lambda *a: None)
     monkeypatch.setattr(gitops, "ticket_text", lambda *a: "text")
-    monkeypatch.setattr(app_merge, "finish_change", lambda *a, **k: True)
     return {"gate": gate, "results": results}
 
 
 def _merge_change(tid="t-1"):
     s = _s()
-    s["specs"] = {"db:change/demo": {"integration_branch": "change/demo"}}
-    rec = change_repo(s).get("db", "change/demo")
-    return gitops._merge_change("db", tid, s, {"id": "epic"}, rec)
+    s["specs"] = {
+        "db:change/demo": {
+            "integration_branch": "change/demo",
+            "epic": tid,
+            "change_merge": "pending",
+        }
+    }
+    return gitops.do_merge("db", tid, s)
 
 
 def test_do_merge_target_moved_once_merges_after_second_base_check(dm, discards):

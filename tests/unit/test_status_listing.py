@@ -119,7 +119,7 @@ def test_pipeline_shows_every_kind_and_the_waiting_unit(monkeypatch):
     )
     monkeypatch.setattr(pipeline, "pipeline_repos", lambda: ["app"])
     monkeypatch.setattr(slots, "open_issues", lambda db: [])
-    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, live: (None, ["none"]))
+    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, run, live: (None, ["none"]))
     state = {
         "pipeline": {"app": {"v": 1, "in_flight": [CHANGE_X]}},
         "specs": {
