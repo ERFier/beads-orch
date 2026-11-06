@@ -168,7 +168,9 @@ def test_req386_shell_only_repo_is_unchanged(repo, cfg, fake, monkeypatch, tmp_p
         "type", "ticket", "repo", "stage", "rerun_of", "command", "start", "end", "duration_s",
         "outcome", "flaky", "scope", "gate_workers", "nice", "host", "cpus", "cpu_model",
         "mem_mb", "peak_rss_mb", "cpu_s", "v",
-    } | (set(gate) & {"tests"})  # fmt: skip
+    } | (set(gate) & {"tests", "idle_max_s"})  # fmt: skip
+    # idle_max_s exists only if the hang watch could scan the finished group (REQ-540); a
+    # near-instant `true` under load races that scan, so it is optional here
 
 
 @pytest.mark.req("REQ-393")
