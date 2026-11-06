@@ -17,6 +17,7 @@ from .gitops import _ID_OK
 from .hooks import Feature, register_feature
 from .store.changes import changes as change_repo
 from .store.tickets import tickets as ticket_repo
+from .store.work_packages import StateWorkPackages
 
 _BD_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
 HOLD_ORDER = ("needs-human", "awaiting-review", "ready-to-merge", "awaiting-repo")
@@ -104,8 +105,7 @@ def kind_of(
         return "ticket"
     if _questions_for(db, tid, questions):
         return "question"
-    wps = state.get("wps")
-    if db == system and isinstance(wps, dict) and tid in wps:
+    if db == system and StateWorkPackages(state).has(tid):
         return "work-package"
     parent = row.get("parent")
     if (
@@ -458,12 +458,9 @@ def _all_relations(
         for t in rec.tickets:
             if _id_ok(t):
                 add(instance_id(sdb, change), "plans", instance_id(sdb, t))
-    wps = state.get("wps")
-    for wtid, wp in (wps if isinstance(wps, dict) else {}).items():
-        if isinstance(wp, dict) and _id_ok(wtid) and _id_ok(wp.get("epic")):
-            target = wp.get("db")
-            if isinstance(target, str):
-                add(instance_id(system, wtid), "delegates", instance_id(target, wp["epic"]))
+    for wp in StateWorkPackages(state).packages():
+        if _id_ok(wp.key) and _id_ok(wp.epic) and isinstance(wp.target, str):
+            add(instance_id(system, wp.key), "delegates", instance_id(wp.target, str(wp.epic)))
     for q in questions if isinstance(questions, (list, tuple)) else []:
         if not isinstance(q, dict):
             continue

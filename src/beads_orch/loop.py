@@ -114,6 +114,7 @@ from .state import (
 from .store.changes import changes as change_repo
 from .store.questions import questions as question_repo
 from .store.tickets import tickets as ticket_repo
+from .store.work_packages import StateWorkPackages
 from .strategies import provider_of
 from .util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
 
@@ -289,15 +290,17 @@ def _acquire_lock(path):
 
 def sync_work_packages(s):
     """A system work package is done when no open ticket remains below its repo epic."""
-    for sys_tid, wp in list(s["wps"].items()):
-        prefix = wp["epic"] + "."
-        if any(x["id"].startswith(prefix) for x in open_issues(wp["db"])):
+    repo = StateWorkPackages(s)
+    for wp in list(repo.packages()):
+        sys_tid, target, epic = wp.key, str(wp.target), str(wp.epic)
+        prefix = epic + "."
+        if any(x["id"].startswith(prefix) for x in open_issues(target)):
             continue
-        bd_close(wp["db"], wp["epic"], "All tickets done")
+        bd_close(target, epic, "All tickets done")
         label_rm(C.system, sys_tid, "awaiting-repo")
-        bd_close(C.system, sys_tid, f"Done in {wp['db']} (epic {wp['epic']})")
-        del s["wps"][sys_tid]
-        log(f"{sys_tid}: work package finished in {wp['db']}")
+        bd_close(C.system, sys_tid, f"Done in {target} (epic {epic})")
+        repo.finish(sys_tid)
+        log(f"{sys_tid}: work package finished in {target}")
 
 
 def read_ready() -> dict[str, list[dict]]:

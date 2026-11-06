@@ -44,6 +44,7 @@ from ..state import approval_of, dispatch_pause, pause_entries, runs
 from ..store.changes import changes as change_repo
 from ..store.questions import questions as question_repo
 from ..store.tickets import tickets as ticket_repo
+from ..store.work_packages import StateWorkPackages
 
 _READ_ERRORS = (ConfigError, OSError, subprocess.SubprocessError)
 
@@ -234,8 +235,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
         else []
     )
     approvals: dict[tuple[str, str], ApprovalFacts] = {}
-    raw_wps = s.get("wps")
-    wps: dict = raw_wps if isinstance(raw_wps, dict) else {}
+    wp_repo = StateWorkPackages(s)
     repos: list[RepoFacts] = []
     all_cands: list[flow.Candidate] = []
     for db in dbs:
@@ -302,7 +302,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
             rids: tuple[str, ...] = ()
             if "awaiting-review" in lbls:
                 rids = tuple(rid for rid in ticket_repo(s).reviews_of(db, tid) if rid in open_ids)
-            wp = wps.get(tid) if "awaiting-repo" in lbls else None
+            wp = wp_repo.get(tid) if "awaiting-repo" in lbls else None
             tickets.append(
                 TicketFacts(
                     db=db,
@@ -321,7 +321,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
                     blockers=blockers,
                     approval=approval_facts,
                     review=rids,
-                    wp_repo=str(wp.get("db", "?")) if isinstance(wp, dict) else "",
+                    wp_repo=str(wp.target) if wp is not None else "",
                     tool=tool,
                 )
             )

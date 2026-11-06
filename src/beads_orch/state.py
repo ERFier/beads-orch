@@ -324,7 +324,7 @@ def load_state() -> _State:
     # No lock: writers replace the file atomically, so a read sees a whole document.
     raw = _read_state_doc("state")
     s = _State(raw)
-    for k in ("tickets", "reviews", "wps", "index"):
+    for k in ("tickets", "reviews", "index"):
         s.setdefault(k, {})
     s.setdefault("notified", [])
     if not isinstance(s.get("bd_gc"), dict):
