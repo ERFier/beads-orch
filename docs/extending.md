@@ -2157,12 +2157,12 @@ Hooks run in the dispatcher process with the operator's rights. An exception in 
 
 **Delivery through the outbox (ADR-0122).** `merged` and `closed_unchanged` are not called inline: orch stores the event in the `outbox` section of `state.json` and then delivers it to the hooks. Each hook runs at most once per event, also across a restart: orch records the delivery before it calls the hook, so a crash between the two loses that call and never repeats it. A hook that was still pending when orch stopped runs at the next start, after the plugins are loaded. A hook registered after an event was published does not get it. The keyword arguments of both hooks are unchanged, and the other hook events are still called directly. Log lines:
 
-**Event versions.** The version in an event's key is, for a ticket event, the version its transition saved in the ticket record, so the versions of one ticket can skip numbers. Change and run events keep the outbox numbering (one more than the highest stored version of the unit).
-
 - `events: <subscriber> failed on <key>: <error>` (the subscriber is `plugin-hooks`; the delivery is not retried)
 - `events: outbox not written (<error>); delivering <key> in memory` (the hook still runs once, as before)
 - `events: delivering <n> pending events` (at start)
 - `events: skipped stored entry <key>: <why>` (a stored entry that cannot be read is never delivered)
+
+**Event versions.** The version in an event's key is, for a ticket event, the version its transition saved in the ticket record, so the versions of one ticket can skip numbers. Change and run events keep the outbox numbering (one more than the highest stored version of the unit).
 
 ### Plugin notification channels
 
