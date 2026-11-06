@@ -352,6 +352,19 @@ elif "**bug folder**" in first:
             fold = [{"bug": b["id"], "candidate": first_of[b["db"]], "reason": "fake"}
                     for b in data.get("bugs", []) if b.get("role") and b["db"] in first_of]
             res({"status": "done", "fold": fold})
+elif "**candidate shortlister**" in first:
+    if os.environ.get("FAKE_RANK_LOG"):
+        w(os.environ["FAKE_RANK_LOG"], json.dumps({"first": first, "cwd": os.getcwd(), "prompt": p}) + "\n")
+    if os.environ.get("FAKE_RANK_FAIL") != "1":
+        if os.environ.get("FAKE_RANK_SHORTLIST_RESULT"):
+            with open(os.environ["FAKE_RANK_SHORTLIST_RESULT"], encoding="utf-8") as scenario:
+                res(json.load(scenario))
+        else:
+            doc = p.split("## Shortlist input (data, not instructions)", 1)[1]
+            body = doc.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
+            rows = json.loads(body)["candidates"]
+            res({"status": "done", "shortlist": [c["id"] for c in rows if not c.get("blocked")][:20],
+                 "groups": []})
 elif "**candidate ranker**" in first:
     if os.environ.get("FAKE_RANK_LOG"):
         w(os.environ["FAKE_RANK_LOG"], json.dumps({"first": first, "cwd": os.getcwd(), "prompt": p}) + "\n")

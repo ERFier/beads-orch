@@ -104,7 +104,9 @@ def test_req269_answer_and_rank_at_once_use_their_own_slot(two_slots, monkeypatc
     )
     monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "")
     monkeypatch.setattr(
-        kinds.candidates, "validate_final", lambda res, inp: (ranked.append(res), (None, []))[1]
+        kinds.candidates,
+        "validate_final",
+        lambda res, inp, **_kw: (ranked.append(res), (None, []))[1],
     )
     monkeypatch.setattr(kinds, "needs_human", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "is_system_level", lambda db: False)

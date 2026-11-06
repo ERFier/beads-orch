@@ -52,6 +52,9 @@ FIRST_LINES = {
     "ranker-bugs.md": "You are the **bug folder** of this workspace (ticket $TICKET). You fold "
     "open bugs into the OpenSpec candidates they belong to, group the rest and flag "
     "design-sized bugs. You change NOTHING.",
+    "ranker-shortlist.md": "You are the **candidate shortlister** of this workspace (ticket "
+    "$TICKET). You pick the open OpenSpec candidates that deserve a full ranking now and note "
+    "how they group. You change NOTHING.",
     "merge-resolver.md": "You are the **merge resolver** for ticket $TICKET in repo `$REPO`. You "
     "work in your own worktree on branch `$BRANCH`, where a merge of the base branch into `$BASE` "
     "is in progress; you finish that merge and nothing else.",

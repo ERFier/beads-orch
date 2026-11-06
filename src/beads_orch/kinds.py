@@ -1653,7 +1653,7 @@ class _RankEnd(Exception):
 
 def _rank_prompt(db, tid, rc, snap, step, inp, trim, fields) -> str:
     """The rendered prompt of one rank step, its input trimmed to what the template leaves."""
-    name = "ranker-bugs.md" if step == "bugs" else "ranker.md"
+    name = {"bugs": "ranker-bugs.md", "shortlist": "ranker-shortlist.md"}.get(step, "ranker.md")
     limit = candidates.RANK_STEP_MAX
     template = len(render(rc, db, snap=snap, RANK_INPUT="", **fields).encode("utf-8"))
     if limit - template < candidates.RANK_INPUT_MIN:  # a huge custom template: no agent starts
@@ -1738,7 +1738,7 @@ def process_rank(db, i, role, rc, s):
     covered = _merged_candidates(s)
     try:
         rows = candidates.gather_rows()
-        pre = candidates.build_final_input(s, now, covered, {}, rows=rows)
+        pre = candidates.build_final_input(s, now, covered, {}, rows=rows, wide=True)
         bug_inp = candidates.build_bug_input(
             s, [(str(d["db"]), str(d["id"])) for d in pre.details], rows=rows, covered=covered
         )
@@ -1750,7 +1750,7 @@ def process_rank(db, i, role, rc, s):
     if spent_lines:
         save_state(s)
     attempt = st.get("attempts", 0) + 1
-    bug_part = final_part = None
+    bug_part = final_part = short_part = None
     final_error = None
     try:
         with snapshot_lease(all_dbs()) as snap:
@@ -1789,24 +1789,64 @@ def process_rank(db, i, role, rc, s):
                     if bug_part is not None:
                         candidates.keep_bug_step(s, digest, tid, now, bug_part)
                         save_state(s)
+            if pre.doc.get("candidates") and candidates.needs_shortlist(pre):
+                short_inp = candidates.build_shortlist_input(pre)
+                rc_short = {**rc, "prompt": "ranker-shortlist.md"}
+                prompt = _rank_prompt(
+                    db,
+                    tid,
+                    rc_short,
+                    snap,
+                    "shortlist",
+                    short_inp,
+                    candidates.trim_shortlist,
+                    fields,
+                )
+                ok, res, meta = step_run("shortlist", prompt, [])
+                if ok:
+                    short_part, msgs = candidates.validate_shortlist(res, short_inp)
+                else:
+                    short_part, msgs = None, [f"shortlist step failed: {meta['kind']}"]
+                for m in msgs:
+                    log(f"{tid}: ranking {m}")
+                if short_part is None:
+                    short_part, msgs = candidates.fallback_shortlist(short_inp)
+                    for m in msgs:
+                        log(f"{tid}: ranking {m}")
             if pre.doc.get("candidates"):
                 folds: dict[str, list[str]] = {}
                 for f in bug_part.fold if bug_part is not None else []:
                     folds.setdefault(f["candidate"], []).append(f["bug"])
-                final_inp = candidates.build_final_input(s, now, covered, folds, rows=rows)
+                final_inp = candidates.build_final_input(
+                    s,
+                    now,
+                    covered,
+                    folds,
+                    rows=rows,
+                    shortlist=short_part,
+                    base=pre if short_part is not None else None,
+                )
                 prompt = _rank_prompt(
                     db, tid, rc, snap, "final", final_inp, candidates.trim_final, fields
                 )
                 ok, res, meta = step_run("final", prompt, final_inp.details)
                 if ok:
-                    final_part, msgs = candidates.validate_final(res, final_inp)
+                    final_part, msgs = candidates.validate_final(
+                        res,
+                        final_inp,
+                        reserved=(
+                            frozenset({candidates.SHORTLIST_REST})
+                            if short_part is not None
+                            else frozenset()
+                        ),
+                    )
                     for m in msgs:
                         log(f"{tid}: ranking {m}")
                 else:
                     final_error = f"rank failed: {meta.get('result_error') or meta['kind']}"
     except _RankEnd:
         return
-    ranking, msgs = candidates.combine(bug_part, final_part)
+    ranking, msgs = candidates.combine(bug_part, final_part, short_part)
     for m in msgs:
         log(f"{tid}: ranking {m}")
     if ranking is None:

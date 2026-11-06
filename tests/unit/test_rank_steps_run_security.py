@@ -214,7 +214,7 @@ def test_req542_every_prompt_stays_within_the_byte_budget_with_multibyte_text(ru
             "labels": ["openspec-candidate"],
         }
     run.go()
-    assert run.steps == ["bugs", "final"]
+    assert run.steps == ["bugs", "shortlist", "final"]
     for c in run.calls:
         assert len(c.prompt.encode("utf-8")) <= candidates.RANK_STEP_MAX
 

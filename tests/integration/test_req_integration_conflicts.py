@@ -24,6 +24,7 @@ from tests.integration.test_req_change_integration_sync import (  # noqa: F401
     g,
     world,
 )
+from tests.unit.test_loop_merge_queues import world as loop_world  # noqa: F401
 
 KEY = "db:openspec/changes/x"
 
@@ -589,3 +590,43 @@ def test_req226_a_conflicted_non_ascii_path_is_listed_as_conflicted(merge):
     g(merge.repo, "checkout", "-q", "human")
     tree, conflicted = gitops.auto_merge("db", "refs/heads/feature/x", "develop")
     assert conflicted == ["a.py", "\u00e4.py"]  # raw, not core.quotePath's "\\303\\244.py"
+
+
+def test_req229_a_running_merge_job_does_not_starve_the_resolution_ticket(
+    loop_world,  # noqa: F811
+    monkeypatch,
+):
+    """A change merge held by a base conflict sits in the merge queue; its job claims the epic's
+    key. The ready resolution ticket below the epic is still offered to dispatch in that pass."""
+    import threading
+
+    from beads_orch import loop, schedule
+
+    st, _saved, _logs = loop_world
+    epic = {"id": "a-1", "status": "open", "labels": ["ready-to-merge"], "issue_type": "epic"}
+    resolution = {"id": "a-1.1", "status": "open", "labels": ["role:merge-resolve"]}
+    entered, release = threading.Event(), threading.Event()
+    seen: list[list[str]] = []
+
+    def merge_job(db, target, rows, job):
+        entered.set()
+        release.wait(10)
+
+    def pick(active, paused, s, ready, **kw):
+        assert entered.wait(10)  # the merge job runs while dispatch reads
+        seen.append([r["id"] for r in ready["a"]])
+        release.set()
+        return (None,) * 4
+
+    from beads_orch.config import C
+
+    monkeypatch.setattr(C, "general", {"poll_s": 0.01}, raising=False)
+    monkeypatch.setattr(C, "system", {}, raising=False)
+    monkeypatch.setattr(schedule, "_CURRENT", schedule.Active(max_parallel=3))
+    monkeypatch.setattr(schedule, "update", lambda now: schedule.current())
+    monkeypatch.setattr(loop, "_merge_queues", lambda s: [("a", "main", [epic])])
+    monkeypatch.setattr(loop, "_run_merge_job", merge_job)
+    monkeypatch.setattr(loop, "read_ready", lambda: {"a": [resolution]})
+    monkeypatch.setattr(loop, "pick_ticket", pick)
+    loop.run(once=True)
+    assert seen and seen[0] == ["a-1.1"]

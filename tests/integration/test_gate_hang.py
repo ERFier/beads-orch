@@ -102,3 +102,58 @@ def test_req539_process_in_another_session_is_not_ended(tmp_path):
                 os.kill(int(mark.read_text()), 9)
             except ProcessLookupError:
                 pass
+
+
+@pytest.mark.req("REQ-539")
+def test_req539_hung_rerun_fails_the_gate_and_frees_a_pending_install(tmp_path, monkeypatch):
+    """A flaky gate whose rerun sleeps is stopped at its bound, reported as such (not as an idle
+    hang), counted as a failed gate; the install step waiting for it then proceeds (210c)."""
+    import threading
+
+    from beads_orch import gitops, pipeline, pool, progress
+    from beads_orch.config import C
+
+    def git(*a):
+        subprocess.run(
+            ["git", "-c", "user.name=t", "-c", "user.email=t@e", *a],
+            cwd=tmp_path,
+            check=True,
+            capture_output=True,
+        )
+
+    git("init", "-q")
+    (tmp_path / "a.txt").write_text("a\n")
+    git("add", "a.txt")
+    git("commit", "-qm", "init")
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "tools", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"db": {"gate_rerun": "sleep 30"}}, raising=False)
+    monkeypatch.setattr(C, "gate_hang_idle_s", 600, raising=False)  # the CPU rule stays far off
+    monkeypatch.setattr(C, "gate_hang_factor", 1.0, raising=False)
+    monkeypatch.setattr(gatephases, "RERUN_BOUND_FLOOR_S", 1)
+    monkeypatch.setattr(progress, "estimate", lambda *a, **k: 0.5)
+    running = threading.Event()
+    running.set()
+    monkeypatch.setattr(pool, "agent_jobs_running", lambda: 1 if running.is_set() else 0)
+    result: list = []
+
+    def gate() -> None:
+        try:
+            result.append(
+                gitops.run_gate("db", {"id": "t-1", "description": "TEST: exit 1"}, str(tmp_path))
+            )
+        finally:
+            running.clear()
+
+    worker = threading.Thread(target=gate)
+    worker.start()
+    entry: dict = {"installed": False, "steps": ["command:install"], "index": 0}
+    assert pipeline._agent_hold_wait("db", entry, lambda: False) is True  # waits for the gate
+    worker.join(30)
+    assert not worker.is_alive()
+    ok, why, kind = result[0]
+    assert (ok, kind) == (False, "code")
+    assert "rerun still running after" in why and "past its bound" in why
+    assert "no CPU for" not in why
+    assert pipeline._agent_hold_wait("db", entry, lambda: False) is False  # install proceeds

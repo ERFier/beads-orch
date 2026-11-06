@@ -1493,12 +1493,13 @@ QUEUE_REASONS = {
     "sub-tickets": "open sub-tickets",
     "change-held": "change held",
     "change-slot": "waiting for a change slot",
+    "ancestor-running": "waiting for the running job of",
 }
 
 
 def _queue_detail(reason: str, detail: str) -> str:
     """One detail text; lists are cleaned id by id so a long list is not cut (RV8)."""
-    if reason in ("sub-tickets", "label", "blocked"):
+    if reason in ("sub-tickets", "label", "blocked", "ancestor-running"):
         return ", ".join(one_line(x, 200) for x in detail.split(", "))
     return one_line(detail, 400)
 
@@ -1600,6 +1601,20 @@ def cmd_queue(a):
         skipped=skipped,
     ):
         order[db].append(c)
+    # The loop starts no ticket below a ticket whose job runs (its claim covers the subtree).
+    running = {
+        (e["db"], e["tid"]) for e in runs(s).values() if e.get("tid") and e.get("kind") != "merge"
+    }
+    for db, cands in order.items():
+        kept = []
+        for c in cands:
+            tid = str(c.issue["id"])
+            parents = sorted(t for d, t in running if d == db and tid.startswith(t + "."))
+            if parents:
+                skipped.append((tid, "ancestor-running", ", ".join(parents)))
+            else:
+                kept.append(c)
+        order[db] = kept
     marks: list[dict] = s["expedited"] if isinstance(s.get("expedited"), list) else []
     questions = q_all() if a.all else []
     out_repos = []
