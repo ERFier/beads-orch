@@ -483,6 +483,22 @@ def test_req605_already_released_earlier(env):
 
 
 @pytest.mark.req("REQ-605")
+def test_req605_versioned_title_released_earlier(env):
+    request(env)
+    one_pass(env)
+    [x] = [t["id"] for t in tickets(env)]
+    tag(env, "v0.48.0")  # contains the commit of x: the earlier release
+    pipeline.title_set("sys", x, f"Workflow follow-up of {NAME} (v0.47.0)", "n")
+    tag(env, "v0.49.0")
+    release("v0.49.0")
+    one_pass(env)
+    # a title that already carries a version stays as it is; the earlier tag is only logged
+    assert _title(x) == f"Workflow follow-up of {NAME} (v0.47.0)"
+    assert f"pipeline sys: follow-up: {x} already released in v0.48.0, not versioned" in env.logs
+    assert records(env) == {}
+
+
+@pytest.mark.req("REQ-605")
 def test_req605_update_fails(env, monkeypatch):
     request(env)
     second = add_change(env, "other-change")
