@@ -171,7 +171,7 @@ def _lines(ws, ready, opened, s=None, limit=None):
         mp.setattr(readmodel, "open_issues", lambda db: opened if db == REPO else [])
         mp.setattr(readmodel, "datetime", _Now)
         mp.setattr(loop, "read_ready", lambda: {REPO: ready})
-        return cli._pipeline_lines(readmodel.build(s or {}, Need.NONE))
+        return cli._pipeline_lines(readmodel.build(s or {}, Need.FLOW))
 
 
 def _flow_rows():
