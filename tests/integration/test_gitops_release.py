@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import gitops
+from beads_orch.adapters import git as adapters_git
 from beads_orch.config import C
 
 DB = "app"
@@ -30,6 +31,7 @@ def repo(tmp_path, monkeypatch):
     g(r, "add", ".")
     assert g(r, "commit", "-q", "-m", "init").returncode == 0
     monkeypatch.setattr(gitops, "repo_path", lambda db: r)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: r)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(
         C, "pipelines", {DB: {"steps": ["a", "release"], "release_branch": "main"}}, raising=False
@@ -51,6 +53,7 @@ def calls(monkeypatch):
         return real(*args, **kw)
 
     monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr(adapters_git, "git", spy)
     return log
 
 

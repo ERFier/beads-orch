@@ -19,6 +19,7 @@ from beads_orch.config import C
 from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow_change_integration import REPO, _state
 from tests.e2e.test_openspec import TASKS, add_change
+from tests.fakes.vcs import merge_into as _vcs_merge_into
 
 DB = "db"
 EPIC = "db-1"
@@ -417,7 +418,7 @@ def test_req522_sub_ticket_merges_into_the_integration_branch_without_approval(e
     assert verdicts == []  # no approval check, no hold: the target is the integration branch
     assert labels == [("x-7.1", "ready-to-merge")]
     assert gitops.ticket_base(DB, {"id": "x-7.1"}, s) == "fix/replan-x-7"
-    ok, kind, why = gitops.merge_into(
+    ok, kind, why = _vcs_merge_into(
         DB, "feature/x-7.1-t", "fix/replan-x-7", allowed=lambda b: b == "fix/replan-x-7"
     )
     assert ok, why

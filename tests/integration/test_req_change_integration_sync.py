@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops
+from beads_orch.adapters import git as adapters_git
 from tests.e2e.test_flow_change_integration import (
     BRANCH,
     KEY,
@@ -32,6 +33,7 @@ from tests.e2e.test_flow_change_integration import (
     _states,
     _titled,
 )
+from tests.fakes.vcs import merge_into as _vcs_merge_into
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 NOTE = "NOTIFY Ticket needs you"
@@ -232,6 +234,7 @@ def world(tmp_path, monkeypatch):
     g(repo, "checkout", "-q", "-b", "human", "develop")
     wt_root = tmp_path / "worktrees"
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=wt_root, general={}, repos={}))
     notes: list[tuple] = []
@@ -243,6 +246,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
     rec = Recorder(gitops.git)
     monkeypatch.setattr(gitops, "git", rec)
+    monkeypatch.setattr(adapters_git, "git", rec)
     rec_state = {
         "integration": True,
         "epic": "e-1",
@@ -327,7 +331,7 @@ def test_req101_sync_integration_calls_are_confined(world):
 
 
 def test_req101_member_merge_calls_are_confined(world):
-    assert gitops.merge_into("db", "feature/m", "feature/x", allowed=lambda _b: True)[0] is True
+    assert _vcs_merge_into("db", "feature/m", "feature/x", allowed=lambda _b: True)[0] is True
     assert_only_feature_x_moved(world)
     assert not [a for a, _ in world.rec.calls if "merge" in a]
     assert_confined(world)

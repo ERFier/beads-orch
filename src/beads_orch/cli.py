@@ -52,9 +52,9 @@ from . import (
     strategies,
     util,
 )
+from .adapters.beads import tracker
 from .beads import (
     RELEASE_AFTER_KEY,
-    bd,
     bd_create,
     change_value_ok,
     closed_with_labels,
@@ -68,7 +68,6 @@ from .beads import (
     label_rm,
     labels,
     metadata_support,
-    one,
     open_descendants,
     open_issues,
     read_back_metadata,
@@ -2306,7 +2305,7 @@ def _change_dir_ok(db: str, name: str) -> bool:
 def _expedite_db(a, kind: str, ident: str, s: dict) -> str:
     if kind == "ticket":
         db = a.repo if a.repo is not None else find_db(ident, s)
-        row = one(bd(db, "show", ident, js=True, check=False)) if db else {}
+        row = (tracker(db).get(ident, check=False) or {}) if db else {}
         if row.get("id") != ident:
             print(f"Unknown ticket {ident}.")
             raise SystemExit(1)
@@ -4801,9 +4800,7 @@ def _complete_run_tickets(parsed_args) -> dict[str, str]:
         }
         for db in repos_with_ids & repos:
             try:
-                rows = bd(db, "list", "--all", "--limit", "0", js=True)
-                if isinstance(rows, dict):
-                    rows = rows.get("issues", [])
+                rows = tracker(db).all()
                 if not isinstance(rows, list):
                     continue
                 titles.update(

@@ -31,11 +31,11 @@ from . import (
     strategies,
     util,
 )
+from .adapters.beads import tracker
 from .beads import (
     GATE_KEY,
     HOLD_LABELS,
     all_issues,
-    bd,
     bd_env,
     change_members,
     change_value_ok,
@@ -604,26 +604,26 @@ def restore_ticket(db: str, tid: str, before: tuple, keep_role_labels: bool) -> 
         changes.append(f"status from {_cut(old_status)} to {_cut(status)}")
         steps = [lambda: set_status(db, tid, old_status)]
         if status == "closed":
-            steps.insert(0, lambda: bd(db, "reopen", tid))
+            steps.insert(0, lambda: tracker(db).reopen(tid))
         attempt("status", *steps)
     if assignee != old_assignee:
         changes.append(f"assignee from {_cut(old_assignee)} to {_cut(assignee)}")
-        attempt("assignee", lambda: bd(db, "update", tid, f"--assignee={old_assignee}"))
+        attempt("assignee", lambda: tracker(db).set_assignee(tid, old_assignee))
     if cur_orch != old_orch:
         changes.append("orch metadata changed")
         if old_orch:
             attempt(
                 "orch metadata",
-                lambda: bd(db, "update", tid, "--set-metadata", f"orch={old_orch}"),
+                lambda: tracker(db).set_metadata(tid, "orch", old_orch),
             )
         else:
-            attempt("orch metadata", lambda: bd(db, "update", tid, "--unset-metadata", "orch"))
+            attempt("orch metadata", lambda: tracker(db).unset_metadata(tid, "orch"))
     for lb in sorted(old_labels - cur_labels):
         changes.append(f"removed label {_cut(lb)}")
         attempt("label", lambda lb=lb: label_add(db, tid, lb))
     for lb in sorted(cur_labels - old_labels):
         changes.append(f"added label {_cut(lb)}")
-        attempt("label", lambda lb=lb: bd(db, "label", "remove", tid, lb))
+        attempt("label", lambda lb=lb: tracker(db).remove_label(tid, lb, check=True))
     if test != old_test:
         changes.append("test field changed")
         if old_test is None:
