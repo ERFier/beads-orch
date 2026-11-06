@@ -77,13 +77,13 @@ def ticket_spec(
     path, branch = gitops._worktree_of(s, db, i, target)
     found = gitops.change_of(db, tid, s, held=True)
     return _ticket_spec(
-        db, s, target, branch, path, found[0] if found else None,
+        db, s, target, branch, path, found.key if found else None,
         decided=decided, approved=approved,
     )  # fmt: skip
 
 
 def change_spec(
-    db: str, tid: str, s: dict, k: str, rec: dict, name: str, base: str, *, what: str = ""
+    db: str, tid: str, s: dict, k: str, rec: object, name: str, base: str, *, what: str = ""
 ) -> MergeSpec:
     """The spec of a change merge: the integration branch into the base."""
     return MergeSpec(
@@ -124,11 +124,11 @@ class GitMergeEffects:
         found = gitops.change_of(db, tid, s, held=True)
         resolving = found is not None and gitops.resolution_of(db, tid, s) is not None
         if found is not None:
-            k, rec = found
-            if rec.get("blocked") or (rec.get("conflict") and not resolving):
+            k = found.key
+            if found.blocked or (gitops._conflict_of(found) and not resolving):
                 return MergeResult(False, f"Change {k} is held; the merge waits.", "change")
             if not resolving:
-                state = gitops.sync_integration(db, k, rec)[0]
+                state = gitops.sync_integration(db, found, s)[0]
                 if state in ("conflict", "retry"):
                     why = f"Merging {gitops.base_of(db)} into {target} did not finish ({state})."
                     return MergeResult(False, why, "change" if state == "conflict" else "moved")
@@ -167,8 +167,9 @@ class GitMergeEffects:
                 self.s, self.db, self.tid, rec, spec.after.decision_scope, spec.target
             )
         if spec.kind is MergeKind.CHANGE_MERGE:
-            k = spec.after.change_key
-            gitops._test_budget(self.db, self.tid, k, self.s["specs"][k], s=self.s)
+            held = gitops._record_at(self.s, spec.after.change_key)
+            if held is not None:
+                gitops._test_budget(self.db, self.tid, held, self.s)
 
     def after_close(self, spec: MergeSpec) -> None:
         if spec.after.finish_replan:
@@ -178,7 +179,8 @@ class GitMergeEffects:
 
     def extra_events(self, spec: MergeSpec, commit: str) -> tuple[Event, ...]:
         key = spec.after.change_key
-        if key and (self.s.get("specs", {}).get(key) or {}).get("archive_ticket") == self.tid:
+        archive = getattr(gitops._record_at(self.s, key), "archive", None) if key else None
+        if key and archive is not None and archive.ticket == self.tid:
             unit = UnitRef(UnitKind.CHANGE, self.db, _change_name(key))
             return (ChangeArchived(unit, 0, utc_z(), target=spec.target, commit=commit),)
         return ()
@@ -272,7 +274,7 @@ def finish_ticket(db: str, tid: str, s: dict, target: str) -> bool:
     branch = gitops.ticket_repo(s).ticket(db, tid).branch or gitops.branch_name(i)
     found = gitops.change_of(db, tid, s, held=True)
     spec = _ticket_spec(
-        db, s, target, branch, None, found[0] if found else None,
+        db, s, target, branch, None, found.key if found else None,
         decided=None, approved=False, what="recovered: ",
     )  # fmt: skip
     commit = gitops.vcs(db).head(f"refs/heads/{target}")
@@ -280,7 +282,7 @@ def finish_ticket(db: str, tid: str, s: dict, target: str) -> bool:
 
 
 def finish_change(
-    db: str, tid: str, s: dict, epic_issue: dict, k: str, rec: dict, name: str, base: str,
+    db: str, tid: str, s: dict, epic_issue: dict, k: str, rec: object, name: str, base: str,
     *, what: str = "",
 ) -> bool:  # fmt: skip
     """The epilogue of a change merge (the epic's close, events and effects) via the service."""

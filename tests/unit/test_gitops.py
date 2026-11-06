@@ -7,6 +7,7 @@ import pytest
 from beads_orch import gitops
 from beads_orch.app import merge as app_merge
 from beads_orch.ports.vcs import MergeOutcome, SyncOutcome
+from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gitops import TW_KEY, _s
 
@@ -113,9 +114,10 @@ def mc(monkeypatch, tmp_path, discards):
 
 
 def _merge_change(tid="t-1"):
-    return gitops._merge_change(
-        "db", tid, _s(), {"id": "epic"}, "change:demo", {"integration_branch": "change/demo"}
-    )
+    s = _s()
+    s["specs"] = {"db:change/demo": {"integration_branch": "change/demo"}}
+    rec = change_repo(s).get("db", "change/demo")
+    return gitops._merge_change("db", tid, s, {"id": "epic"}, rec)
 
 
 def test_do_merge_target_moved_once_merges_after_second_base_check(dm, discards):
@@ -247,12 +249,12 @@ def tw(tmp_path, monkeypatch):
         lambda db, i, st, base=None: out["worktrees"].append(base) or (tmp_path, "b"),
     )
 
-    def ensure(db, k, rec):
-        out["ensured"].append(k)
+    def ensure(db, rec, s):
+        out["ensured"].append(rec.key)
         return out["ensure_result"]
 
-    def sync(db, k, rec):
-        out["synced"].append(k)
+    def sync(db, rec, s):
+        out["synced"].append(rec.key)
         return out["sync_result"], []
 
     monkeypatch.setattr(gitops, "ensure_integration", ensure)
@@ -304,7 +306,7 @@ def test_ticket_worktree_none_for_blocked_record(tw):
 
 
 def test_ticket_worktree_none_for_conflicting_change(tw):
-    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"](conflict="x")) is None
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"](conflict=["x"])) is None
     assert tw["worktrees"] == []
 
 
@@ -327,9 +329,10 @@ def test_member_merge_keys_leave_the_base_key_free(monkeypatch):
     from beads_orch import pool
 
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(
-        gitops, "change_epic", lambda db, tid, s: ("db:specs/x", {"integration_branch": "change/x"})
+    epic = change_repo({"specs": {"db:specs/x": {"integration_branch": "change/x"}}}).get(
+        "db", "specs/x"
     )
+    monkeypatch.setattr(gitops, "change_epic", lambda db, tid, s: epic)
     member = gitops.merge_keys("db", "m-1", "change/x", {})
     assert member == {pool.target_key("db", "change/x")}
     p = pool.Pool(max_parallel=lambda: 2)

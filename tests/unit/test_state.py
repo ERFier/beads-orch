@@ -1185,8 +1185,12 @@ def test_conflict_resolution_replay_reuses_an_open_ticket_only(replay, monkeypat
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"labels": [], "priority": 2})
 
     def site():
+        from beads_orch.store.changes import changes as change_repo
+
         rec = {"epic": "e1"}
-        assert gitops._create_resolution("db", "db:e1", rec, "impl", "develop", "feat", ["a.py"])
+        s = {"specs": {"db:e1": rec}}
+        unit = change_repo(s).get("db", "e1")
+        assert gitops._create_resolution("db", unit, s, "impl", "develop", "feat", ["a.py"])
         return rec["conflict_ticket"]
 
     assert replay([gitops], site, False) == "orch-key: conflict:e1:develop:feat"

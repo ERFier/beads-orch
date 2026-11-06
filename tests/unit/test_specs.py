@@ -6,6 +6,7 @@ import time
 import pytest
 
 from beads_orch import beads, gitops, specs
+from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
 from beads_orch.specs import (
     TasksLineError,
     parse_tasks_line,
@@ -16,6 +17,11 @@ from beads_orch.specs import (
 from tests.linearity import assert_linear
 
 OS = {"1.1", "1.2", "2.3"}
+
+
+def _rec(**fields):
+    """A change record of the folder `db:openspec/changes/x`."""
+    return ChangeRecord(UnitRef(UnitKind.CHANGE, "db", "openspec/changes/x"), **fields)
 
 
 @pytest.mark.parametrize(
@@ -70,9 +76,9 @@ def test_tasks_line():
 
 
 def test_recorded_tasks():
-    rec = {"tickets": {"x.1": ["1.1", "(follow-up", "IGNORE-PREVIOUS"]}}
+    rec = _rec(tickets={"x.1": ["1.1", "(follow-up", "IGNORE-PREVIOUS"]})
     assert recorded_tasks(rec, {"1.1"}) == {"x.1": ["1.1"]}
-    assert recorded_tasks({}, {"1.1"}) == {}
+    assert recorded_tasks(_rec(), {"1.1"}) == {}
 
 
 def test_ticket_tasks(monkeypatch):
@@ -291,19 +297,19 @@ def test_req328_long_adversarial_reason_is_linear(folder):
 
 
 def test_unchanged_delta_with_recorded_ticket_has_no_gap(folder, monkeypatch):
-    rec = {"tasks": TASKS, "tickets": {"x.1": ["1.1", "2.1"]}, "commit": "c"}
+    rec = _rec(tasks=TASKS, tickets={"x.1": ["1.1", "2.1"]}, commit="c")
     monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
     assert not specs.coverage(folder, "db", {}, {}, {})
 
 
 def test_changed_task_needs_a_new_ticket_in_a_delta(folder, monkeypatch):
-    rec = {"tasks": {"1.1": "A", "2.1": "old"}, "tickets": {"x.1": ["1.1", "2.1"]}, "commit": "c"}
+    rec = _rec(tasks={"1.1": "A", "2.1": "old"}, tickets={"x.1": ["1.1", "2.1"]}, commit="c")
     monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
     assert specs.coverage(folder, "db", {}, {}, {}).missing == ["2.1"]
 
 
 def test_removed_task_needs_withdrawal(folder, monkeypatch):
-    rec = {"tasks": {**TASKS, "3.1": "C"}, "tickets": {}, "commit": "c"}
+    rec = _rec(tasks={**TASKS, "3.1": "C"}, commit="c")
     monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
     assert specs.coverage(folder, "db", {}, {}, {}).missing == ["3.1"]
     assert not specs.coverage(folder, "db", {"spec_tasks_withdrawn": ["3.1"]}, {}, {})
@@ -432,6 +438,24 @@ def test_record_plan_finished_record_reset_when_key_off(monkeypatch):
     out = _plan(monkeypatch, {"specs": {"db:openspec/changes/x": rec}}, key_on=False)
     for k in ("integration", "integration_branch", "conflict", "blocked", "change_merge", "done"):
         assert k not in out
+
+
+def test_revised_plan_of_a_done_record_reopens_it(monkeypatch):
+    rec = {
+        "tickets": {},
+        "done": True,
+        "integration_branch": "feature/x",
+        "conflict": ["a.py"],
+        "conflict_ticket": "db-9",
+        "blocked": "b",
+        "change_merge": "pending",
+        "version": 4,
+    }
+    out = _plan(monkeypatch, {"specs": {"db:openspec/changes/x": rec}}, key_on=False)
+    for k in ("done", "integration_branch", "conflict", "conflict_ticket", "blocked"):
+        assert k not in out
+    assert "change_merge" not in out
+    assert out["version"] == 5
 
 
 def test_record_plan_finished_record_marked_when_key_on(monkeypatch):
@@ -708,7 +732,7 @@ def test_bug_batch_never_opens_a_folder(monkeypatch):
     ref = specs.Ref("db", "bug-batch/x")
     s = {"specs": {}}
     assert specs.format_on_base(ref) is None
-    assert specs.delta(ref, {"format": "bugs"}) == ([], [], [])
+    assert specs.delta(ref, _rec(format="bugs")) == ([], [], [])
     assert specs.prompt_section(ref, s, "db") == ""
     specs.record_plan(s, ref, "db", "p1", {})
     assert s["specs"] == {}
@@ -826,7 +850,8 @@ def test_req523_sync_specs_leaves_an_open_replan_record_open(monkeypatch):
     ],
 )
 def test_req523_has_no_folder(path, rec, expected):
-    assert specs.has_no_folder(specs.Ref("db", path), rec) is expected
+    unit = _rec(**rec) if rec is not None else None
+    assert specs.has_no_folder(specs.Ref("db", path), unit) is expected
 
 
 @pytest.mark.parametrize(

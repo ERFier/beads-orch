@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -13,6 +14,11 @@ from beads_orch.core.units import UnitKind
 
 DB = "repo"
 PATH = Path("/wt/t-2")
+
+
+def _found(key, blocked=False):
+    """A stand-in for the ChangeUnit of a change: key, blocked flag, no resolution."""
+    return SimpleNamespace(key=key, blocked=blocked, resolution=None)
 
 
 @pytest.fixture
@@ -48,7 +54,7 @@ def stub(monkeypatch):
 
 
 def test_req621_member_of_a_change(stub):
-    stub["found"] = (f"{DB}:openspec/changes/c", {})
+    stub["found"] = _found(f"{DB}:openspec/changes/c")
     spec = app_merge.ticket_spec(DB, "t-2", {}, "feature/c", decided=None, approved=False)
     assert spec.kind is MergeKind.TICKET_INTO_CHANGE_BRANCH
     assert spec.target == "feature/c"
@@ -92,12 +98,12 @@ def test_req621_check_order(stub, monkeypatch):
 
 
 def test_req621_check_change_held_and_moved(stub, monkeypatch):
-    stub["found"] = (f"{DB}:x/c", {"blocked": True})
+    stub["found"] = _found(f"{DB}:x/c", blocked=True)
     spec = app_merge.ticket_spec(DB, "t-2", {}, "feature/c", decided=None, approved=False)
     effects = app_merge.GitMergeEffects({}, DB, "t-2", {"id": "t-2"})
     result = effects.check(spec)
     assert result is not None and result.kind == "change"
-    stub["found"] = (f"{DB}:x/c", {})
+    stub["found"] = _found(f"{DB}:x/c")
     monkeypatch.setattr(gitops, "sync_integration", lambda db, k, rec: ("retry", []))
     result = effects.check(spec)
     assert result is not None and result.kind == "moved"

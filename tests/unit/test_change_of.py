@@ -6,6 +6,7 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.config import C
+from beads_orch.store.changes import changes as change_repo
 
 KEY = "db:openspec/changes/x"
 
@@ -21,6 +22,12 @@ def state(**rec) -> dict:
     return {"specs": {KEY: {**base, **rec}}}
 
 
+def record(s: dict, key: str = KEY):
+    """The typed record stored under `key` in the state `s`."""
+    db, _, name = key.partition(":")
+    return change_repo(s).get(db, name)
+
+
 def test_integration_branch(monkeypatch):
     assert gitops.integration_branch(KEY) == "feature/x"
     monkeypatch.setattr(C, "general", {"branch_prefixes": {"feature": "feat"}}, raising=False)
@@ -29,7 +36,7 @@ def test_integration_branch(monkeypatch):
 
 def test_member_ticket():
     s = state()
-    assert gitops.change_of("db", "db-1.1", s) == (KEY, s["specs"][KEY])
+    assert gitops.change_of("db", "db-1.1", s) == record(s)
     assert gitops.ticket_base("db", {"id": "db-1.1"}, s) == "feature/x"
 
 
@@ -43,7 +50,7 @@ def test_bug_batch_member_sub_tickets_belong_to_the_batch():
     k = "db:bug-batch/gate"
     s = {"specs": {k: {"integration": True, "epic": "db-9", "tickets": {"db-30": []}}}}
     for tid in ("db-30.1", "db-30.2.1"):
-        assert gitops.change_of("db", tid, s) == (k, s["specs"][k])
+        assert gitops.change_of("db", tid, s) == record(s, k)
         assert gitops.ticket_base("db", {"id": tid}, s) == "fix/bugs-gate"
     assert gitops.change_of("db", "db-31.1", s) is None
 
@@ -60,7 +67,7 @@ def test_epic_itself_is_not_member():
         {},
         {"specs": None},
         state(done=True),
-        state(blocked=True),
+        state(blocked="why"),
         state(integration=False),
         {"specs": {"other:p/x": {"integration": True, "tickets": {"db-1.1": []}}}},
     ],
@@ -94,7 +101,7 @@ def test_recorded_branch_returned_as_is():
 def test_first_sorted_record_wins():
     s = state()
     s["specs"]["db:a/first"] = dict(s["specs"][KEY])
-    assert gitops.change_of("db", "db-1.1", s)[0] == "db:a/first"
+    assert gitops.change_of("db", "db-1.1", s).key == "db:a/first"
 
 
 def test_change_epic():
@@ -121,17 +128,18 @@ def test_movable():
 
 def test_req522_replan_record_names_and_membership(monkeypatch):
     rk = "db:replan/x-7"
-    assert gitops.integration_branch(rk, {"branch_prefix": "fix"}) == "fix/replan-x-7"
+    prefixed = {"specs": {rk: {"format": "replan", "branch_prefix": "fix"}}}
+    assert gitops.integration_branch(rk, record(prefixed, rk)) == "fix/replan-x-7"
     monkeypatch.setattr(C, "general", {"branch_prefixes": {"feature": "feature"}}, raising=False)
     assert gitops.integration_branch("db:replan/x-8") == "feature/replan-x-8"
     assert gitops.integration_branch("db:bug-batch/b") == "fix/bugs-b"
     assert gitops.integration_branch(KEY) == "feature/x"
     rec = {"integration": True, "format": "replan", "epic": "x-7", "tickets": {"x-7.1": []}}
     s = {"specs": {rk: rec}}
-    assert gitops.change_of("db", "x-7.1", s) == (rk, rec)
-    assert gitops.change_of("db", "x-7.2.1", s) == (rk, rec)
+    assert gitops.change_of("db", "x-7.1", s) == record(s, rk)
+    assert gitops.change_of("db", "x-7.2.1", s) == record(s, rk)
     assert gitops.change_of("db", "x-7", s) is None
     assert gitops.change_of("db", "x-70.1", s) is None
-    assert gitops.replan_record_of("db", "x-7", s) == (rk, rec)
+    assert gitops.replan_record_of("db", "x-7", s) == record(s, rk)
     assert gitops.replan_record_of("db", "x-7.1", s) is None
     assert gitops.ticket_base("db", {"id": "x-7"}, s) == "develop"
