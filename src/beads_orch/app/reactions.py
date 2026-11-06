@@ -1,17 +1,23 @@
 """The reactions of ADR-0129: subscribers of the app event bus that act on domain events.
 
 `release-trigger` is the only writer of release triggers (REQ-599); `journal` is the only
-caller of `journal.append_pipeline` (REQ-602).
+caller of `journal.append_pipeline` (REQ-602); `notifications` is the only sender of
+`change-merged`, `pipeline-started`, `pipeline-step`, `pipeline-finished` and `released`
+(REQ-601).
 """
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 from .. import journal as journal_log
 from .. import state
-from ..config import base_of
+from ..config import base_of, key
 from ..core.events import Event
 from ..core.units import UnitKind
-from ..util import parse_time
+from ..notify import event as notify_event
+from ..notify import safe, ticket_text
+from ..util import log, parse_time
 
 
 def _write(db: str, source: str, after: str | None) -> None:
@@ -88,3 +94,70 @@ def journal(event: Event) -> None:
         end=end,
         duration_s=(end - start).total_seconds(),
     )
+
+
+def _change_text(data: Mapping[str, object]) -> str:
+    """The change a run works on, for a notification text; empty when it has none."""
+    name = data.get("name")
+    return f"change {safe(name, 100)}" if name else ""
+
+
+def _notification(event: Event) -> tuple[str, str, str, str] | None:
+    """(event name, prefix-less text, prefix, subject key) of today's texts, or None."""
+    data = event.data
+    unit = event.unit
+    prefix = "release" if unit.kind is UnitKind.RELEASE_RUN else "pipeline"
+    if unit.kind is UnitKind.CHANGE and event.NAME == "UnitMerged":
+        tid = event.row.get("id")
+        if not isinstance(tid, str) or not tid:
+            return None
+        title = event.row.get("title")
+        text = (
+            f"change {safe(getattr(event, 'source', ''), 100)} merged into "
+            f"{safe(getattr(event, 'target', ''), 100)}: "
+            f"{ticket_text(unit.db, tid, title if isinstance(title, str) else None)}"
+        )
+        return "change-merged", text, "change", key(unit.db, tid)
+    if unit.kind not in (UnitKind.PIPELINE_RUN, UnitKind.RELEASE_RUN):
+        return None
+    change = _change_text(data)
+    suffix = f", {change}" if change else ""
+    if event.NAME == "UnitClosed":
+        if getattr(event, "outcome", "") != "finished":
+            return None
+        return "pipeline-finished", f"run {unit.key} finished{suffix}", prefix, unit.db
+    if event.NAME != "UnitTransitioned":
+        return None
+    after = getattr(event, "after", "")
+    if after == "started":
+        return "pipeline-started", str(data.get("message") or ""), prefix, unit.db
+    if after == "released":
+        text = f"released v{safe(data.get('version'), 100)}, tag {safe(data.get('tag'), 100)}" + (
+            f", {data.get('changes')}" if data.get("changes") else ""
+        )
+        return "released", text, prefix, unit.db
+    if after == "done" and data.get("label") is None:
+        msg = data.get("message")
+        text = (
+            f"{safe(getattr(event, 'before', ''), 100)} done"
+            + suffix
+            + (f": {safe(msg, 300)}" if msg else "")
+        )
+        return "pipeline-step", text, prefix, unit.db
+    return None
+
+
+def notifications(event: Event) -> None:
+    """Event-bus subscriber `notifications`: merge and run notifications (REQ-601)."""
+    found = _notification(event)
+    if found is None:
+        return
+    name, text, prefix, subject = found
+    db = event.unit.db
+    try:
+        if name == "change-merged":
+            notify_event(name, text, db=db, subject=subject)
+        else:
+            notify_event(name, f"{prefix} {safe(db, 100)}: {text}", db=db, subject=subject)
+    except Exception as ex:  # noqa: BLE001 - a failed notification never stops the loop
+        log(f"{prefix} {db}: notification failed: {type(ex).__name__}")

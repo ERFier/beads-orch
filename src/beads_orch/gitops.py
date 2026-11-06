@@ -2560,7 +2560,6 @@ def _after_merge(
     s: dict,
     dscope: str,
     close_reason: str,
-    notify: tuple[str, str] | None = None,
     before_close: Callable[[], None] | None = None,
     change_key: str | None = None,
     change_merge: bool = False,
@@ -2571,11 +2570,11 @@ def _after_merge(
     Registers the ticket's decision, drops the merge labels, runs `before_close`, writes the
     closes the ticket (a failure is logged, never raised: the branch has moved already), then
     logs, publishes `UnitMerged`, `UnitClosed` (outcome `merged`) and, when the ticket is the
-    archive ticket of its change, `ChangeArchived` (REQ-585), and, with `notify` = (event,
-    message), notifies. The `release-trigger` subscriber writes the release trigger of a flagged
-    ticket from `UnitMerged` after the close (REQ-599; `change_key` is the change of a merge
-    into an integration branch). `change_merge` (a change merge) makes the unit the change, not the
-    ticket. Returns False when the close failed; nothing is published or notified then.
+    archive ticket of its change, `ChangeArchived` (REQ-585). The `release-trigger` subscriber
+    writes the release trigger of a flagged ticket from `UnitMerged` after the close (REQ-599;
+    `change_key` is the change of a merge into an integration branch) and `notifications` sends
+    `change-merged` (REQ-601). `change_merge` (a change merge) makes the unit the change, not the
+    ticket. Returns False when the close failed; nothing is published then.
     """
     rec = ticket_repo(s).ticket(db, tid)
     if rec.decision:
@@ -2591,8 +2590,6 @@ def _after_merge(
         return False
     log(f"{tid}: {what}merged into {db}/{target}")
     _publish_merged(db, tid, issue, branch, target, s, close_reason, change_key, change_merge)
-    if notify is not None:
-        notify_event(notify[0], notify[1], db=db, subject=key(db, tid))
     return True
 
 
@@ -2773,10 +2770,6 @@ def _finish_change_merge(
     """The bookkeeping after a change merge; the integration branch stays until it is done."""
     rec["change_merge"] = "merged"
     decisions.promote_change(s, db, PurePosixPath(k.split(":", 1)[1]).name)
-    msg = (
-        f"change {safe(name, 100)} merged into {safe(base, 100)}: "
-        f"{ticket_text(db, tid, epic_issue.get('title'))}"
-    )
     if not _after_merge(
         db,
         tid,
@@ -2786,7 +2779,6 @@ def _finish_change_merge(
         s=s,
         dscope="base",
         close_reason=f"Change merged into {base}",
-        notify=("change-merged", msg),
         before_close=lambda: _test_budget(db, tid, k, rec, s=s),
         change_key=k,
         change_merge=True,

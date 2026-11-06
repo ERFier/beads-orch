@@ -138,7 +138,11 @@ def test_slot_wait_message_is_cut_and_names_are_listed(env):
 
 def test_slot_wait_is_logged_once_over_three_ticks(env, monkeypatch):
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
+    monkeypatch.setattr(
+        events,
+        "publish",
+        lambda *evs: [f(x) for x in evs for f in (reactions.notifications, reactions.journal)],
+    )
     monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
     e = pipeline._defaults()
     e.update(run=RUN, state="running", steps=["plan"], index=0, change="sys:x")
@@ -167,6 +171,8 @@ STEPS = ["close-candidates", "propose", "approve-proposal", "plan"]
 def early_env(env, monkeypatch):
     env.notes, env.shown, env.batch = [], [], ("b1", [])
     monkeypatch.setattr(pipeline, "notify_event", lambda n, text, **k: env.notes.append((n, text)))
+    monkeypatch.setattr(reactions, "notify_event", lambda n, text, **k: env.notes.append((n, text)))
+    monkeypatch.setattr(events, "publish", lambda *evs: [reactions.notifications(x) for x in evs])
     monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
     monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
     monkeypatch.setattr(
