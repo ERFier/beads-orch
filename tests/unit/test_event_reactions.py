@@ -363,7 +363,7 @@ def test_req603_existing_request_is_not_overwritten(fu):
 
 
 @pytest.mark.req("REQ-605")
-def test_req605_released_sets_due_on_ticketed_requests_only(fu):
+def test_req605_released_sets_due_on_the_requests_of_its_repo(fu):
     reactions.follow_up(change_merged("develop"))
     reactions.follow_up(change_merged("develop", "y"))
     f = fu / "state.json"
@@ -376,5 +376,5 @@ def test_req605_released_sets_due_on_ticketed_requests_only(fu):
     assert got[f"db:x@{COMMIT}"]["due"] is True
     assert got[f"db:x@{COMMIT}"]["run"] == "0123456789ab"
     assert got[f"db:x@{COMMIT}"]["tag"] == "v1.0.0"
-    assert got[f"db:y@{COMMIT}"]["due"] is False
+    assert got[f"db:y@{COMMIT}"]["due"] is True  # a request being filed misses no mark
     assert got["other:z@" + COMMIT]["due"] is False

@@ -1170,7 +1170,8 @@ def test_follow_up_replay_reuses_the_ticket_even_when_closed(replay, monkeypatch
         from beads_orch import beads
 
         rec = {"db": "db", "name": "x", "commit": "a" * 40, "change": None}
-        pipeline._file_follow_up({}, rec, {})
+        monkeypatch.setattr(pipeline, "_update_record", lambda *a: None)
+        pipeline._file_follow_up({}, "k", rec)
         return beads.all_issues("db")[-1]["id"]  # the ticket the pass filed or reused
 
     assert replay([pipeline], site, True) == f"orch-key: follow-up:x:{'a' * 40}"

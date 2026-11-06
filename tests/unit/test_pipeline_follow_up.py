@@ -203,10 +203,15 @@ def test_req605_versions_only_contained_records(monkeypatch, commit, contained, 
         "run": "0123456789ab",
         "tag": "v1.0.0",
     }
-    stored = {"due": True}
-    assert pipeline._version_follow_up(rec, stored) is done
+    doc = {"follow_ups": {"k": {**rec, "due": True}}}
+    monkeypatch.setattr(pipeline, "_rewrite_state", lambda fn, who: doc.update(fn(doc)))
+    s = {"follow_ups": doc["follow_ups"]}
+    pipeline._version_follow_up(s, "k", rec)
     assert titled == (["Workflow follow-up of chg (v1.0.0)"] if versioned else [])
-    assert stored["due"] is done  # a kept record loses `due`; a done one is dropped
+    # a kept record loses `due`; a done one is dropped
+    assert ("k" not in doc["follow_ups"]) is done
+    if not done:
+        assert doc["follow_ups"]["k"]["due"] is False
 
 
 @pytest.mark.req("REQ-520")

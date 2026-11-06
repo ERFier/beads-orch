@@ -15,6 +15,7 @@ from .. import state
 from ..config import C, base_of, key
 from ..core.events import Event
 from ..core.units import UnitKind
+from ..flow import check_change_name
 from ..notify import event as notify_event
 from ..notify import safe, ticket_text
 from ..specs import repo_format
@@ -202,12 +203,15 @@ def _request(db: str, name: str, commit: str) -> None:
 
 
 def _mark_due(db: str, run: str, tag: str | None) -> None:
-    """Mark every ticketed request of `db` as due for the version of a release run."""
+    """Mark every request of `db`, ticketed or not yet, as due for a release run's version.
+
+    A request the pass is filing right now has no ticket on disk yet; it must not miss the mark.
+    """
 
     def apply(doc: dict) -> dict:
         section = doc.get("follow_ups")
         for rec in section.values() if isinstance(section, dict) else ():
-            if isinstance(rec, dict) and rec.get("db") == db and rec.get("ticket"):
+            if isinstance(rec, dict) and rec.get("db") == db:
                 rec["due"] = True
                 rec["run"] = run
                 if tag:
@@ -250,4 +254,8 @@ def follow_up(event: Event) -> None:
             return
     except Exception as ex:  # noqa: BLE001 - not knowing the format never loses the request
         log(f"follow-up: {name} format unknown: {type(ex).__name__}")
+    try:
+        check_change_name(event.unit.key)
+    except ValueError:
+        return  # not a change name: nothing to file, nothing to log
     _request(db, event.unit.key, commit)

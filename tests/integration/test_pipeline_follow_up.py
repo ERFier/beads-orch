@@ -87,6 +87,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(
         reactions.state, "_rewrite_state", lambda fn, who: out.doc.update(fn(out.doc))
     )
+    monkeypatch.setattr(pipeline, "_rewrite_state", lambda fn, who: out.doc.update(fn(out.doc)))
+    monkeypatch.setattr(pipeline, "_read_state_doc", lambda who: out.doc)
     monkeypatch.setattr(reactions, "log", out.logs.append)
     out.state = {"specs": {}, "follow_ups": out.doc["follow_ups"]}
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
@@ -719,3 +721,26 @@ def test_req520_not_yet_released(env):
     [raw] = tickets(env)
     assert raw["title"] == f"Workflow follow-up of {NAME} (unreleased)"
     assert records(env)[key(later)]["ticket"] == raw["id"]
+
+
+@pytest.mark.req("REQ-605")
+def test_req605_release_between_the_tag_lookup_and_the_save_misses_nothing(env, monkeypatch):
+    request(env)
+    real = pipeline.ensure_ticket
+
+    def release_meanwhile(*a, **kw):
+        tid = real(*a, **kw)
+        tag(env, "v0.41.0")  # a release job tags the commit while the pass files the request
+        release("v0.41.0")  # ... and marks the requests; this one has no ticket yet
+        return tid
+
+    monkeypatch.setattr(pipeline, "ensure_ticket", release_meanwhile)
+    one_pass(env)
+    [raw] = tickets(env)
+    assert _title(raw["id"]).endswith("(unreleased)")
+    assert records(env)[key(env.tip)]["ticket"] == raw["id"]
+    assert records(env)[key(env.tip)]["due"] is True  # the mark survived the ticket write
+    monkeypatch.setattr(pipeline, "ensure_ticket", real)
+    one_pass(env)
+    assert _title(raw["id"]) == f"Workflow follow-up of {NAME} (v0.41.0)"
+    assert records(env) == {}

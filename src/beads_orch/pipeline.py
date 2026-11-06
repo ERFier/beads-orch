@@ -85,7 +85,7 @@ from .notify import event as notify_event
 from .notify import safe
 from .slots import IN_FLIGHT_MAX, change_merge_priority, in_flight_of, slot_wait_of
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
-from .state import save_state
+from .state import _read_state_doc, _rewrite_state, save_state
 from .store.tickets import tickets
 from .util import bug_batch_of, change_name_of, git, log, replan_of, utc_z
 
@@ -969,7 +969,10 @@ def _info(name: str, text: str, db: str, kind: Kind = CHANGE) -> None:
 
 def _released_changes(s, db: str, e: dict) -> str:
     """The changes a release carries: ticketed follow-up records of `db` plus the run's own."""
-    section = s.get("follow_ups") if isinstance(s, dict) else None
+    try:  # the job's copy is older than the requests the loop filed meanwhile
+        section = _read_state_doc("follow-up").get("follow_ups")
+    except Exception:  # noqa: BLE001 - a notification text never stops a release
+        section = s.get("follow_ups") if isinstance(s, dict) else None
     names = [
         r["name"]
         for r in (section.values() if isinstance(section, dict) else ())
@@ -2831,8 +2834,36 @@ def _follow_up_record(rec: object) -> dict | None:
     }
 
 
-def _file_follow_up(s, rec: dict, stored: dict) -> bool:
-    """File the request; True when the record is done, False when it stays (failure, unreleased)."""
+def _update_record(s, k: str, fn: Callable[[dict], None] | None = None) -> None:
+    """Change (`fn`) or delete (None) the request `k` on disk, field by field, under the lock.
+
+    A mark of a concurrent release job on another field survives; `s` and its base follow the
+    disk record so that a later `save_state(s)` sees no change of it.
+    """
+    out: list[dict | None] = [None]
+
+    def apply(doc: dict) -> dict:
+        sec = doc.get("follow_ups")
+        if isinstance(sec, dict) and k in sec:
+            if fn is None:
+                del sec[k]
+            elif isinstance(sec[k], dict):
+                fn(sec[k])
+                out[0] = copy.deepcopy(sec[k])
+        return doc
+
+    _rewrite_state(apply, "follow-up")
+    base = getattr(s, "_base", None)
+    for sec in (s.get("follow_ups"), base.get("follow_ups") if isinstance(base, dict) else None):
+        if isinstance(sec, dict):
+            if out[0] is None:
+                sec.pop(k, None)
+            else:
+                sec[k] = copy.deepcopy(out[0])
+
+
+def _file_follow_up(s, k: str, rec: dict) -> None:
+    """File the request; the record is dropped when done, kept (with its ticket or not) else."""
     db, name, commit = rec["db"], rec["name"], rec["commit"]
     try:
         folder = _follow_up_dir(db, commit, name)
@@ -2842,12 +2873,14 @@ def _file_follow_up(s, rec: dict, stored: dict) -> bool:
         )
         if listed is None or not listed.stdout.strip():
             log(f"pipeline {db}: follow-up: no archived tasks.md of {name}")
-            return True
+            _update_record(s, k)
+            return
         shown = git("show", f"{commit}:{path}", cwd=repo_path(db))
         section = follow_up_section(shown.stdout)
         if section is None:
             log(f"pipeline {db}: follow-up: no Workflow follow-up in tasks.md")
-            return True
+            _update_record(s, k)
+            return
         tag = _lowest_containing_tag(db, commit)
         tid = ensure_ticket(
             db,
@@ -2862,8 +2895,12 @@ def _file_follow_up(s, rec: dict, stored: dict) -> bool:
         )
     except Exception as ex:  # noqa: BLE001 - the record stays for the next pass
         log(f"pipeline {db}: follow-up: {name} not filed: {type(ex).__name__}; retried next pass")
-        return False
-    stored["ticket"] = tid
+        return
+    if tag is not None:
+        _update_record(s, k)  # a tagged ticket needs no versioning
+    else:
+        # `due` and the run of a release that tagged the commit meanwhile stay on disk.
+        _update_record(s, k, lambda d: d.__setitem__("ticket", tid))
     specs = s.get("specs")
     spec = specs.get(rec["change"]) if isinstance(specs, dict) and rec["change"] else None
     target = _id_or_none(spec.get("change_ticket")) if isinstance(spec, dict) else None
@@ -2875,19 +2912,23 @@ def _file_follow_up(s, rec: dict, stored: dict) -> bool:
         if not linked:
             log(f"pipeline {db}: follow-up: link to {target} not added")
     log(f"pipeline {db}: follow-up: created {tid}")
-    return tag is not None
 
 
-def _version_follow_up(rec: dict, stored: dict) -> bool:
-    """Version the ticket of a due request; True when the record is done (False: retry)."""
+def _version_follow_up(s, k: str, rec: dict) -> None:
+    """Version the ticket of a due request; the record is dropped when done, else kept."""
     db, tid = rec["db"], rec["ticket"]
     try:
         commit = rec["commit"]
         tag = rec["tag"] or (_lowest_containing_tag(db, commit) if commit else None)
         if tag is None or not _contained(db, rec, tag):
             log(f"pipeline {db}: follow-up: {tid} not in {tag or 'a release'}, kept")
-            stored["due"] = False
-            return False
+
+            def unmark(d: dict) -> None:
+                if d.get("run") == rec["run"] and d.get("tag") == rec["tag"]:  # no newer mark
+                    d["due"] = False
+
+            _update_record(s, k, unmark)
+            return
         earlier = _lowest_containing_tag(db, commit) if commit else None
         row = issue(db, tid)
         if earlier is not None and earlier != tag:
@@ -2908,8 +2949,8 @@ def _version_follow_up(rec: dict, stored: dict) -> bool:
     except Exception as ex:  # noqa: BLE001 - `due` stays for the next pass
         why = type(ex).__name__
         log(f"pipeline {db}: follow-up: {tid} not versioned: {why}; retried next pass")
-        return False
-    return True
+        return
+    _update_record(s, k)
 
 
 def follow_ups(s) -> None:
@@ -2926,13 +2967,11 @@ def follow_ups(s) -> None:
             shown = one_line(clean(str(k)), 80)
             if rec is None:
                 log(f"pipeline: follow-up: dropped a malformed record {shown}")
-                del section[k]
+                _update_record(s, str(k))
             elif rec["ticket"] is None:
-                if _file_follow_up(s, rec, raw):
-                    del section[k]
+                _file_follow_up(s, str(k), rec)
             elif rec["due"]:
-                if _version_follow_up(rec, raw):
-                    del section[k]
+                _version_follow_up(s, str(k), rec)
         except Exception as ex:  # noqa: BLE001 - a hook or record never stops the loop
             log(f"pipeline: follow-up: record failed: {type(ex).__name__}; retried next pass")
 
