@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import subprocess
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -85,41 +86,53 @@ class MergeService:
                         f"{_paths_text(synced.paths)}. Merge it and resolve the conflicts."
                     )
                     return MergeResult(False, why, "conflict")
-            pinned = self._vcs.head(at=spec.checkout)
-            if accepted is not None:
-                if state == "merged" and self._vcs.base_merge_on(pinned, accepted, target):
-                    accepted = accepted | {pinned}
-                if pinned not in accepted:
-                    if approval.approved:
-                        why = f"{source} moved after the approval; run orch approve again."
-                        return MergeResult(False, why, "approval-moved")
-                    why = f"{source} moved after the approval decision; it is decided again."
+            if spec.sync == "integration":
+                synced = self._effects.sync(spec)
+                state = synced.state
+                if state in ("conflict", "retry"):
+                    why = f"Merging {target} into {source} did not finish ({state})."
+                    return MergeResult(False, why, "change" if state == "conflict" else "moved")
+            commit: str | None = None
+            checkouts = self._vcs.detached(source) if spec.detached else nullcontext(spec.checkout)
+            with checkouts as path:
+                pinned = self._vcs.head(at=path)
+                if accepted is not None:
+                    if state == "merged" and self._vcs.base_merge_on(pinned, accepted, target):
+                        accepted = accepted | {pinned}
+                    if pinned not in accepted:
+                        if approval.approved:
+                            why = f"{source} moved after the approval; run orch approve again."
+                            return MergeResult(False, why, "approval-moved")
+                        why = f"{source} moved after the approval decision; it is decided again."
+                        return MergeResult(False, why, "moved")
+                gate = self._gate.run(
+                    GateRequest(unit, spec.gate_scope, self._command(unit), path or _NOWHERE)
+                )
+                if not gate.passed:
+                    kind = "env" if gate.failure == "env" else "gate"
+                    return MergeResult(False, f"After merging {target}: {gate.why}", kind)
+                if not pinned or self._vcs.head(f"refs/heads/{source}") != pinned:
+                    why = f"{source} changed while the merge gate ran."
                     return MergeResult(False, why, "moved")
-            gate = self._gate.run(
-                GateRequest(unit, spec.gate_scope, self._command(unit), spec.checkout or _NOWHERE)
-            )
-            if not gate.passed:
-                kind = "env" if gate.failure == "env" else "gate"
-                return MergeResult(False, f"After merging {target}: {gate.why}", kind)
-            if not pinned or self._vcs.head(f"refs/heads/{source}") != pinned:
-                return MergeResult(False, f"{source} changed while the merge gate ran.", "moved")
-            merged = self._vcs.merge_into(
-                source, target, allowed=self._allowed, trailers=self._trailers(tid)
-            )
-            if merged.ok:
-                self.finish(unit, spec, merged.commit or self._vcs.head(f"refs/heads/{target}"))
+                merged = self._vcs.merge_into(
+                    source, target, allowed=self._allowed, trailers=self._trailers(tid)
+                )
+                if merged.ok:
+                    commit = merged.commit or self._vcs.head(f"refs/heads/{target}")
+                elif merged.kind == "conflict":
+                    moved_to = self._vcs.head(f"refs/heads/{target}")
+                    reason = f"{target} moved to {moved_to[:12]}"
+                    self._effects.discarded(spec, moved_to, reason)
+                    if attempt < spec.conflict.retries:
+                        self._log(
+                            f"{tid}: merge gate passed, but {reason}; "
+                            "updating the branch and gating again"
+                        )
+                        continue
+                    self._log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
+            if commit is not None:
+                self.finish(unit, spec, commit)
                 return MergeResult(True)
-            if merged.kind == "conflict":
-                moved_to = self._vcs.head(f"refs/heads/{target}")
-                reason = f"{target} moved to {moved_to[:12]}"
-                self._effects.discarded(spec, moved_to, reason)
-                if attempt < spec.conflict.retries:
-                    self._log(
-                        f"{tid}: merge gate passed, but {reason}; "
-                        "updating the branch and gating again"
-                    )
-                    continue
-                self._log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
             kind = spec.conflict.moved_kind if merged.kind == "conflict" else merged.kind
             return MergeResult(False, merged.why, kind)
         return MergeResult(False, f"{source} was not merged into {db}/{target}.", "moved")
@@ -133,6 +146,10 @@ class MergeService:
             row = dict(self._tracker.get(tid, check=False) or {})
         except (OSError, subprocess.SubprocessError):
             row = {}
+        if row.get("status") == "closed":  # closed by hand: only the hooks around the close run
+            self._effects.before_close(spec)
+            self._effects.after_close(spec)
+            return True
         self._tracker.remove_label(tid, "ready-to-merge")
         self._tracker.remove_label(tid, "needs-human")
         self._effects.before_close(spec)
