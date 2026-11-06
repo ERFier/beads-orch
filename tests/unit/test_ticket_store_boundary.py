@@ -10,6 +10,11 @@ record's member map (`rec.get("tickets")`) has another receiver and is not flagg
 The `specs` section (REQ-613, ADR-0131) is a second group: only `state.py` and
 `store/changes.py` may touch it. `"specs"` as a folder name is not a state access.
 
+The questions group (REQ-638, ADR-0136) adds three checks: the section `wps` only in `state.py`
+and `store/work_packages.py`, the attribute `.qdir` only in `config.py` and
+`store/questions.py`, no definition or call of a removed question helper, and no call of `put`,
+`update` or `claim` of the question store inside a `with state_lock():` body.
+
 The seven run sections (REQ-631) are a third group: only `state.py`, `store/runs.py` and
 `store/ranking.py` may touch them, and the old readers `pipeline.entry`, `candidates.entry`,
 `pipeline._put`, `pipeline._view`, `write_release_trigger`, `Kind.section` and `Kind.requests`
@@ -30,6 +35,20 @@ TICKETS_GROUP = (
     frozenset({"state.py", "shared.py", "store/tickets.py"}),
 )
 SPECS_GROUP = (frozenset({"specs"}), frozenset({"state.py", "store/changes.py"}))
+QUESTIONS_GROUP = (
+    frozenset({"wps"}),
+    frozenset({"state.py", "store/work_packages.py"}),
+)
+QDIR_EXEMPT = frozenset({"config.py", "store/questions.py"})
+REMOVED_HELPERS = frozenset(
+    {
+        "q_save", "q_all", "q_file", "q_open_for", "q_by_ticket", "q_by_any_id",
+        "question_total", "questions_since_replan", "reusable_answer", "triage_question",
+        "record_answer", "set_notify_deferred", "claim_deferred", "notify_deferred",
+    }
+)  # fmt: skip
+STORE_WRITES = {"put", "update", "claim"}
+STORE_NAMES = {"questions", "question_store", "qstore"}
 RUNS_GROUP = (
     frozenset(
         {
@@ -191,6 +210,109 @@ def test_req613_folder_names_allowed():
         '_SPEC_GLOB_DIR = "specs"',
     ):
         assert violations(snippet + "\n", "mod.py", SPECS_GROUP) == [], snippet
+
+
+def _is_question_store(node: ast.expr) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in STORE_NAMES
+    if isinstance(node, ast.Attribute):
+        return node.attr in STORE_NAMES
+    if isinstance(node, ast.Call):
+        f = node.func
+        name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+        return name in {"FileQuestions", "questions"}
+    return False
+
+
+def _holds_state_lock(node: ast.With) -> bool:
+    for item in node.items:
+        f = item.context_expr
+        if isinstance(f, ast.Call):
+            fn = f.func
+            name = fn.id if isinstance(fn, ast.Name) else getattr(fn, "attr", "")
+            if name == "state_lock":
+                return True
+    return False
+
+
+def question_violations(source: str, module: str = "<snippet>", qdir_ok: bool = False) -> list[str]:
+    """`.qdir` uses, removed helpers and question store writes under the state lock."""
+    found: list[str] = []
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        where = f"{module}:{getattr(node, 'lineno', 0)}"
+        if isinstance(node, ast.Attribute) and node.attr == "qdir" and not qdir_ok:
+            found.append(f"{where}: raw use of .qdir")
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            if node.name in REMOVED_HELPERS:
+                found.append(f"{where}: removed helper {node.name} is defined")
+        elif isinstance(node, ast.Call):
+            f = node.func
+            name = (
+                f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+            )
+            if name in REMOVED_HELPERS:
+                found.append(f"{where}: removed helper {name} is called")
+        elif isinstance(node, ast.With) and _holds_state_lock(node):
+            for stmt in node.body:
+                for sub in ast.walk(stmt):
+                    if (
+                        isinstance(sub, ast.Call)
+                        and isinstance(sub.func, ast.Attribute)
+                        and sub.func.attr in STORE_WRITES
+                        and _is_question_store(sub.func.value)
+                    ):
+                        found.append(
+                            f"{module}:{sub.lineno}: question store {sub.func.attr}() "
+                            "under the state lock"
+                        )
+    return found
+
+
+def _tree_violations() -> list[str]:
+    found: list[str] = []
+    for path in sorted(SRC.rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        text = path.read_text(encoding="utf-8")
+        if rel not in QUESTIONS_GROUP[1]:
+            found += [v for v in violations(text, rel, QUESTIONS_GROUP) if "tstate" not in v]
+        found += question_violations(text, rel, qdir_ok=rel in QDIR_EXEMPT)
+    return found
+
+
+def test_req638_tree_has_no_raw_access():
+    found = _tree_violations()
+    assert not found, "raw question or work package access:\n" + "\n".join(found)
+
+
+def test_req638_raw_access_found():
+    for snippet, check in (
+        ('s["wps"][tid] = {}', lambda t: violations(t, "mod.py", QUESTIONS_GROUP)),
+        ('C.qdir.glob("*.json")', lambda t: question_violations(t, "mod.py")),
+        ("def q_save(q): ...", lambda t: question_violations(t, "mod.py")),
+        ("q_all(db)", lambda t: question_violations(t, "mod.py")),
+    ):
+        found = check("x = 1\n" + snippet + "\n")
+        assert found and found[0].startswith("mod.py:2:"), snippet
+
+
+def test_req638_store_write_under_the_state_lock():
+    src = "x = 1\nwith state_lock():\n    questions().update(db, qid, fn)\n"
+    found = question_violations(src, "mod.py")
+    assert found and found[0].startswith("mod.py:3:")
+
+
+def test_req638_other_uses_of_the_names_allowed():
+    for snippet in (
+        'sub = "questions"',
+        'hooks.emit("x", question=q)',
+        'label = "question"',
+        'notify("question", q)',
+        "with state_lock():\n    journal.write(x)",
+        "questions().put(rec)",
+    ):
+        assert question_violations(snippet + "\n", "mod.py") == [], snippet
+        assert violations(snippet + "\n", "mod.py", QUESTIONS_GROUP) == [], snippet
 
 
 OLD_READER_ATTRS = {

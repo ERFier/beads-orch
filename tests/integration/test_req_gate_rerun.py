@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 from contextlib import nullcontext
+from types import SimpleNamespace
 
 import pytest
 
@@ -320,7 +321,9 @@ def test_req237_e_check_failure_counts_exactly_one_attempt(repo, cfg, monkeypatc
     )
     monkeypatch.setattr(kinds, "route_questions", lambda *a: False)
     monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
-    monkeypatch.setattr(kinds, "q_open_for", lambda *a: False)
+    monkeypatch.setattr(
+        kinds, "_questions", lambda: SimpleNamespace(open_for=lambda *a: [], total=lambda *a: 0)
+    )
     monkeypatch.setattr(kinds, "unresolved_merge", lambda *a: [])
     monkeypatch.setattr(kinds, "unmerged_paths", lambda *a: [])
     monkeypatch.setattr(kinds, "commit_all", lambda *a: None)

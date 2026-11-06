@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from beads_orch import agents, config, kinds, specs
 from beads_orch.config import Config
+from beads_orch.core.units import QuestionRecord
 
 TOML = """
 [workspace]
@@ -33,7 +35,9 @@ def cfg(tmp_path, monkeypatch):
     c = Config().load(tmp_path / "orch.toml")
     for mod in (agents, config, kinds):
         monkeypatch.setattr(mod, "C", c, raising=False)
-    monkeypatch.setattr(agents, "q_all", lambda: [])
+    monkeypatch.setattr(
+        agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "a decision")
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
     monkeypatch.setattr(specs, "prompt_section", lambda ref, s, db, root=None: "## Spec input\nX\n")
@@ -236,8 +240,10 @@ def run(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(kinds, "merge_resolution_section", lambda *a, **k: "")
     monkeypatch.setattr(
         kinds,
-        "q_by_ticket",
-        lambda db, tid: {"id": "q-1", "db": "r", "blocks": "r-9", "question": "?"},
+        "question_repo",
+        lambda: SimpleNamespace(
+            of_ticket=lambda db, tid: QuestionRecord(db="r", id="q-1", blocks="r-9", question="?")
+        ),
     )
     h.ticket = {}
     h.state = {"index": {}, "tickets": {}, "reviews": {}}

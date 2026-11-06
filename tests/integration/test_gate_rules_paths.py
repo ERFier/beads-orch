@@ -217,7 +217,7 @@ def test_req31_f_attempt_diff_uses_full_ref(env):
         "note_run": lambda rec, meta: rec,
         "route_questions": lambda *a, **k: False,
         "handle_unavailable": lambda *a, **k: False,
-        "q_open_for": lambda *a, **k: [],
+        "_questions": lambda: SimpleNamespace(open_for=lambda *a: [], total=lambda *a: 0),
         "ensure_base": lambda *a, **k: ("ok", []),
         "note_gate_commit": lambda *a, **k: None,
         "_plan_mitigations": lambda *a, **k: None,

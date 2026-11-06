@@ -192,7 +192,9 @@ def _stub_status(monkeypatch, tmp_path):
         readmodel, "build", lambda s, need, **kw: project(Facts((RepoFacts("db"),), need))
     )
     monkeypatch.setattr(cli, "load_state", lambda: {"reviews": {}})
-    monkeypatch.setattr(cli, "q_all", lambda: [])
+    monkeypatch.setattr(
+        cli, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     monkeypatch.setattr(cli, "_inflight_lines", lambda *a: [])
     monkeypatch.setattr(cli, "_pipeline_lines", lambda *a: [])
     monkeypatch.setattr(cli, "_job_lines", lambda s: ([], set()))

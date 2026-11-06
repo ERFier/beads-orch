@@ -40,9 +40,11 @@ from ..services.readmodel import (
     WipFacts,
     project,
 )
-from ..state import approval_of, dispatch_pause, pause_entries, q_all, runs
+from ..state import approval_of, dispatch_pause, pause_entries, runs
 from ..store.changes import changes as change_repo
+from ..store.questions import questions as question_repo
 from ..store.tickets import tickets as ticket_repo
+from ..store.work_packages import StateWorkPackages
 
 _READ_ERRORS = (ConfigError, OSError, subprocess.SubprocessError)
 
@@ -227,10 +229,13 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
     job_of = {
         (e.get("db"), e["tid"]): job for job, e in all_runs.items() if e.get("tid") and e.get("db")
     }
-    questions = [q for q in q_all() if not q.get("answer")] if Need.WAITING in need else []
+    questions = (
+        [q.stored() for q in question_repo().questions() if not q.answer]
+        if Need.WAITING in need
+        else []
+    )
     approvals: dict[tuple[str, str], ApprovalFacts] = {}
-    raw_wps = s.get("wps")
-    wps: dict = raw_wps if isinstance(raw_wps, dict) else {}
+    wp_repo = StateWorkPackages(s)
     repos: list[RepoFacts] = []
     all_cands: list[flow.Candidate] = []
     for db in dbs:
@@ -297,7 +302,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
             rids: tuple[str, ...] = ()
             if "awaiting-review" in lbls:
                 rids = tuple(rid for rid in ticket_repo(s).reviews_of(db, tid) if rid in open_ids)
-            wp = wps.get(tid) if "awaiting-repo" in lbls else None
+            wp = wp_repo.get(tid) if "awaiting-repo" in lbls else None
             tickets.append(
                 TicketFacts(
                     db=db,
@@ -316,7 +321,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
                     blockers=blockers,
                     approval=approval_facts,
                     review=rids,
-                    wp_repo=str(wp.get("db", "?")) if isinstance(wp, dict) else "",
+                    wp_repo=str(wp.target) if wp is not None else "",
                     tool=tool,
                 )
             )

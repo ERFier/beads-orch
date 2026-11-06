@@ -14,6 +14,24 @@ from beads_orch.config import (
     propose_roles,
     role_description,
 )
+from beads_orch.store.questions import question_from
+
+
+def _question_repo(rows):
+    """A question repository over stored dicts, filtered like `FileQuestions.questions`."""
+    recs = [question_from(r) for r in rows]
+
+    def questions(db=None, blocks=None):
+        return iter(
+            [
+                r
+                for r in recs
+                if (db is None or r.db == db) and (blocks is None or r.blocks == blocks)
+            ]
+        )
+
+    return SimpleNamespace(questions=questions)
+
 
 RESERVED = ("## Spec Kit input", "## OpenSpec input", "## Changes since the last plan", "## Roles")
 
@@ -315,7 +333,9 @@ def test_req162_b_placeholders_in_values_stay_literal(cfg, monkeypatch, tmp_path
     assert "Branch: $ROLES" in out
     assert out.count("$ROLES") == 2  # the description and the keyword value, never expanded
     ticket = {"id": "r-1", "title": "t", "description": "see $ROLES and ${RESULT_FILE}"}
-    monkeypatch.setattr(agents, "q_all", list)
+    monkeypatch.setattr(
+        agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
     ctx = agents.ticket_context("r", ticket, {})
@@ -350,7 +370,7 @@ def test_ticket_context_lists_answered_questions_in_answer_order(cfg, monkeypatc
             "answered_at": "2026-10-22 09:30",
         },
     ]
-    monkeypatch.setattr(agents, "q_all", lambda: questions)
+    monkeypatch.setattr(agents, "question_repo", lambda: _question_repo(questions))
     monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
 

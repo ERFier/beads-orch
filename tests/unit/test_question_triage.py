@@ -2,23 +2,48 @@
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
 
+from beads_orch import beads, util
 from beads_orch import state as S
+from beads_orch.app import questions as app_questions
 from beads_orch.config import C
+from beads_orch.store.questions import FileQuestions, question_from
 
 
 @pytest.fixture
 def qs(tmp_path, monkeypatch):
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
     monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
+    monkeypatch.setattr(C, "roles", {}, raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"r": {}}, raising=False)
+    monkeypatch.setattr(C, "system", "r", raising=False)
     calls = []
-    monkeypatch.setattr(S, "label_add", lambda db, t, lb: calls.append(("add", db, t, lb)))
-    monkeypatch.setattr(S, "label_rm", lambda db, t, lb: calls.append(("rm", db, t, lb)))
+    monkeypatch.setattr(beads, "label_add", lambda db, t, lb, **k: calls.append(("add", db, t, lb)))
+    monkeypatch.setattr(beads, "label_rm", lambda db, t, lb, **k: calls.append(("rm", db, t, lb)))
     logs = []
-    monkeypatch.setattr(S, "log", logs.append)
+    monkeypatch.setattr(util, "log", logs.append)
     return calls, logs
+
+
+def _save(q):
+    """Write a question file in the layout of an older orch (REQ-636)."""
+    C.qdir.mkdir(parents=True, exist_ok=True)
+    (C.qdir / f"{q['db']}__{q['id']}.json").write_text(json.dumps(q), encoding="utf-8")
+
+
+def _all():
+    return [q.stored() for q in FileQuestions().questions()]
+
+
+def _record(q):
+    rec = question_from(q)
+    assert rec is not None
+    return rec
 
 
 def _q(qid, text, answer=None, by="human", at="2026-10-25 10:00", **kw):
@@ -26,7 +51,7 @@ def _q(qid, text, answer=None, by="human", at="2026-10-25 10:00", **kw):
     if answer:
         q.update(answered_by=by, answered_at=at)
     q.update(kw)
-    S.q_save(q)
+    _save(q)
     return q
 
 
@@ -69,8 +94,8 @@ def test_req215_reusable_answer(qs, scenario, earlier, asked, expect):
     _q("q1", earlier["question"], answer="A) yes", by=earlier["by"])
     if earlier.get("reused"):
         _q("q2", earlier["question"], answer="same as q1", by="orch", reused_from="q1")
-    found = S.reusable_answer("r", "t-1", asked)
-    assert (found["id"] if found else None) == expect, scenario
+    found = app_questions.router().reusable("r", "t-1", asked)
+    assert (found.id if found else None) == expect, scenario
 
 
 def test_req215_reusable_answer_newest_and_scoped(qs):
@@ -78,16 +103,17 @@ def test_req215_reusable_answer_newest_and_scoped(qs):
     _q("q2", "Same?", answer="new", at="2026-10-25 11:00")
     _q("q3", "Same?", answer="other ticket", at="2026-10-25 12:00", blocks="t-2")
     _q("q4", "Same?")
-    assert S.reusable_answer("r", "t-1", "Same?")["id"] == "q2"
-    assert S.reusable_answer("other", "t-1", "Same?") is None
+    router = app_questions.router()
+    assert router.reusable("r", "t-1", "Same?").id == "q2"
+    assert router.reusable("other", "t-1", "Same?") is None
 
 
 def test_req213_triage_question(qs):
     calls, logs = qs
-    q = _q("q9", "No pip?", answerer="human", notify_deferred=True)
-    S.triage_question(q, "answer-opus")
+    q = _q("q9", "No pip?", answerer="human", notify_deferred=True, triage_role="answer-opus")
+    app_questions.router().release([_record(q)])
     assert calls == [("rm", "r", "q9", "answer:human"), ("add", "r", "q9", "role:answer-opus")]
-    saved = S.q_by_any_id("q9")
+    saved = FileQuestions().find("q9").stored()
     assert saved["answerer"] == "opus"
     assert saved["triage_role"] == "answer-opus"
     assert saved["notify_deferred"] is False
@@ -183,33 +209,37 @@ def test_req215_reuse_counts_toward_questions_since_replan(qs):
     _q("q1", "May I?", "A) yes")
     _q("q2", "May I?", "same as q1: A) yes", by="orch", reused_from="q1")
     _q("q3", "Other", None)
-    assert S.question_total("r", "t-1") == 3
-    assert S.questions_since_replan("r", "t-1", None) == 3
-    assert S.questions_since_replan("r", "t-1", {"questions_at_replan": 1}) == 2
+    router = app_questions.router()
+    assert router.total("r", "t-1") == 3
+    assert router.since_replan("r", "t-1", None) == 3
+    assert router.since_replan("r", "t-1", 1) == 2
 
 
 def test_req280_stop_question_and_replan_routing(qs):
     _q("q1", "Stopped", stop="attempts")
     _q("q2", "Asked one")
     _q("q3", "Asked two")
-    assert S.question_total("r", "t-1") == 2
-    assert S.questions_since_replan("r", "t-1", None) == 2
+    router = app_questions.router()
+    assert router.total("r", "t-1") == 2
+    assert router.since_replan("r", "t-1", None) == 2
     _q("q4", "Unknown stop", stop="other")
-    assert S.question_total("r", "t-1") == 3
-    assert S.questions_since_replan("r", "t-1", None) == 3
+    assert router.total("r", "t-1") == 3
+    assert router.since_replan("r", "t-1", None) == 3
 
 
 def test_req280_record_answer_logs_cleaned_text(qs, monkeypatch):
     _, logs = qs
-    monkeypatch.setattr(S, "bd_close", lambda *args: None)
-    monkeypatch.setattr(S, "emit", lambda *args, **kwargs: None)
+    from beads_orch import kinds
+
+    monkeypatch.setattr(beads, "bd_close", lambda *args: None)
+    monkeypatch.setattr(kinds, "emit", lambda *args, **kwargs: None)
     answer = "yes\x1b[2J\nand more"
     q = _q("q1", "Why?")
-    S.record_answer(q, answer, "human")
+    app_questions.router().answer(_record(q), answer, "human")
     assert len(logs) == 1
     assert "\x1b" not in logs[0]
     assert "\n" not in logs[0]
-    assert S.q_by_any_id("q1")["answer"] == answer
+    assert FileQuestions().find("q1").answer == answer
 
 
 def test_req217_routed_to_replan_answer_is_listed_as_triaged(qs):
@@ -226,9 +256,10 @@ def test_req217_routed_to_replan_answer_is_listed_as_triaged(qs):
 @pytest.mark.req("REQ-281")
 def test_req281_answer_resets_only_the_counter_of_the_stopped_ticket(qs, monkeypatch):
     from beads_orch import kinds
+    from beads_orch.services.questions import QuestionRouter
     from beads_orch.store.tickets import tickets
 
-    monkeypatch.setattr(kinds, "record_answer", lambda *a, **kw: None)
+    monkeypatch.setattr(QuestionRouter, "answer", lambda self, q, *a, **kw: q)
     monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
     monkeypatch.setattr(kinds, "log", lambda *a: None)
 
@@ -239,7 +270,9 @@ def test_req281_answer_resets_only_the_counter_of_the_stopped_ticket(qs, monkeyp
 
     s = {"tickets": {"r:t-1": entry(), "r:t-2": entry()}, "index": {}}
     q = _q("q1", "Stopped", stop="attempts")
-    kinds._answer_stop(q, {"status": "done", "option": "", "answer": "hint", "general": True}, s)
+    kinds._answer_stop(
+        _record(q), {"status": "done", "option": "", "answer": "hint", "general": True}, s
+    )
     first = tickets(s).get("r", "t-1")  # through the repository, which adds version and schema
     assert (first.attempts, first.review_rounds, first.replans) == (0, 2, 1)
     assert (first.findings, first.history) == ("f", ("h",))
@@ -252,13 +285,13 @@ def test_req280_earlier_stop_file_uses_up_the_triage_at_the_limit(qs, monkeypatc
 
     held, created = [], []
     monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: held.append((tid, why)))
-    monkeypatch.setattr(kinds, "bd_create", lambda *a, **kw: created.append(a))
+    monkeypatch.setattr(beads, "bd_create", lambda *a, **kw: created.append(a))
     monkeypatch.setattr(kinds, "log", lambda *a: None)
     _q("csaf-earlier", "Stopped", answer=None, stop="attempts")
     rc = {"question_triage": "answer-opus", "needs_human_triage": True}
     kinds.escalate("r", "t-1", "test", rc, {"attempts": 2}, "too many failed attempts", "attempts")
     assert held == [("t-1", "too many failed attempts (after triage csaf-earlier)")]
-    assert created == [] and [q["id"] for q in S.q_all()] == ["csaf-earlier"]
+    assert created == [] and [q["id"] for q in _all()] == ["csaf-earlier"]
 
 
 def test_orch_questions_counts_agent_answered_questions(qs, capsys):
@@ -274,7 +307,7 @@ def test_orch_questions_counts_agent_answered_questions(qs, capsys):
     assert "[qa]" in out and "waiting for an answer agent" not in out
     # a question file without a supported answerer is not counted as an agent question
     _q("qb", "malformed")
-    S.q_save({**S.q_all()[0], "id": "qc", "answerer": None})
+    _save({**_all()[0], "id": "qc", "answerer": None})
     cli.cmd_questions(Namespace(triaged=False, all=False))
     assert "1 waiting for an answer agent" in capsys.readouterr().out
 
@@ -296,11 +329,11 @@ def test_slow_agent_question_is_logged_once(qs, monkeypatch):
     young = time.mktime(time.strptime("2026-10-25 10:30", "%Y-%m-%d %H:%M"))
     old = time.mktime(time.strptime("2026-10-25 11:30", "%Y-%m-%d %H:%M"))
     exact = time.mktime(time.strptime("2026-10-25 11:00", "%Y-%m-%d %H:%M"))
-    loop.log_slow_questions(S.q_all(), young)
-    loop.log_slow_questions(S.q_all(), exact)
+    loop.log_slow_questions(_all(), young)
+    loop.log_slow_questions(_all(), exact)
     assert logs == []
-    loop.log_slow_questions(S.q_all(), old)
-    loop.log_slow_questions(S.q_all(), old)
+    loop.log_slow_questions(_all(), old)
+    loop.log_slow_questions(_all(), old)
     assert len(logs) == 1 and "question qa for opus has waited 90 min for t-1" in logs[0]
 
 
@@ -309,7 +342,7 @@ def test_slow_question_same_id_in_two_dbs_logs_each_once(qs, monkeypatch):
     _q("qa", "slow", answerer="opus", db="r")
     _q("qa", "slow", answerer="opus", db="s")
     old = time.mktime(time.strptime("2026-10-25 11:30", "%Y-%m-%d %H:%M"))
-    questions = [q for q in S.q_all() if q["id"] == "qa"]
+    questions = [q for q in _all() if q["id"] == "qa"]
     assert sorted(q["db"] for q in questions) == ["r", "s"]
     loop.log_slow_questions(questions, old)
     loop.log_slow_questions(questions, old)
@@ -319,16 +352,19 @@ def test_slow_question_same_id_in_two_dbs_logs_each_once(qs, monkeypatch):
 def _triage_context(monkeypatch, description, findings, history=()):
     from beads_orch import kinds
 
-    saved = []
-    monkeypatch.setattr(kinds, "issue", lambda db, tid: {"priority": 2, "description": description})
-    monkeypatch.setattr(kinds, "ensure_ticket", lambda *a, **kw: "q-new")
-    monkeypatch.setattr(kinds, "complete_ask", lambda q, blocked: None)
-    monkeypatch.setattr(kinds, "q_save", saved.append)
+    row = {"id": "t-1", "priority": 2, "description": description, "dependencies": []}
+    monkeypatch.setattr(
+        C, "roles", {"": {"question_triage": "answer-opus", "needs_human_triage": True}}
+    )
+    monkeypatch.setattr(kinds, "issue", lambda db, tid: row)
+    monkeypatch.setattr(beads, "show_many", lambda db, ids, check=True: [row])
+    monkeypatch.setattr(beads, "ensure_ticket", lambda *a, **kw: "q-new")
+    monkeypatch.setattr(beads, "dep_add", lambda *a: True)
     monkeypatch.setattr(kinds, "log", lambda *a: None)
     st = {"history": list(history), "findings": findings}
     rc = {"question_triage": "answer-opus", "needs_human_triage": True}
     assert kinds.triage_stop("r", "t-1", "test", rc, st, "attempts", "too many failed attempts")
-    return saved[0]["context"]
+    return _all()[0]["context"]
 
 
 def _findings(test_id):
@@ -422,3 +458,103 @@ def test_triage_stop_returns_false_when_issue_raises(qs, monkeypatch):
     monkeypatch.setattr(kinds, "log", lambda *a: None)
     rc = {"question_triage": "answer-opus", "needs_human_triage": True}
     assert not kinds.triage_stop("r", "t-1", "test", rc, {}, "attempts", "why")
+
+
+@pytest.mark.req("REQ-637")
+def test_req637_rules_unchanged(qs, monkeypatch, capsys):
+    """Triage, repeated answers, replan routing, deferred notifications and needs-human triage.
+
+    The callers (`cmd_ask`, `cmd_answer`, `route_questions`, `notify_human_tasks`,
+    `triage_stop`) run against the question service with Beads, the store and the log as
+    before: same labels, answers, log lines and notifications.
+    """
+    from argparse import Namespace
+
+    from beads_orch import cli, kinds, loop
+
+    calls, logs = qs
+    rc = {"kind": "work", "question_triage": "answer-opus", "needs_human_triage": True}
+    rc["escalate_to"] = "replan"
+    roles = {"impl": rc, "replan": {"kind": "replan"}, "plain": {"kind": "work"}}
+    monkeypatch.setattr(C, "roles", roles, raising=False)
+    issues = {
+        "t-1": {"id": "t-1", "priority": 2, "labels": ["role:impl"], "dependencies": []},
+        "t-2": {"id": "t-2", "priority": 2, "labels": ["role:plain"], "dependencies": []},
+    }
+    made: list[tuple[str, list[str]]] = []
+    closed: list[tuple[str, str]] = []
+    notified: list[str] = []
+
+    def ensure(db, key, title, body, labels, priority, parent=None, **kw):
+        made.append((key, labels))
+        return f"q{len(made)}"
+
+    monkeypatch.setattr(beads, "ensure_ticket", ensure)
+    monkeypatch.setattr(beads, "show_many", lambda db, ids, check=True: [issues[i] for i in ids])
+    monkeypatch.setattr(beads, "dep_add", lambda *a: True)
+    monkeypatch.setattr(beads, "bd_close", lambda db, i, why: closed.append((i, why)))
+    monkeypatch.setattr(beads, "set_status", lambda *a, **k: None)
+    monkeypatch.setattr(
+        beads, "set_role", lambda db, t, old, new: calls.append(("role", t, old, new))
+    )
+    monkeypatch.setattr(cli, "agent_db", lambda a: "r")
+    monkeypatch.setattr(cli, "issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr(cli, "load_state", lambda: {"tickets": {}, "index": {}})
+    monkeypatch.setattr(kinds, "issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: notified.append(text))
+    monkeypatch.setattr(kinds, "emit", lambda *a, **k: None)
+
+    def ask(text, blocks="t-1"):
+        args = Namespace(
+            blocks=blocks, question=text, context=None, option=[], suggest=None, answerer="human"
+        )
+        cli.cmd_ask(args)
+        return capsys.readouterr().out.strip()
+
+    # a human question of a triage role goes to the triage role, not to the human
+    assert ask("May I?") == "Question q1 created. Stop working now."
+    assert made[0][0].startswith("question:r:t-1:")
+    assert made[0][1] == ["question", "role:answer-opus"]
+    assert "q1: question for the human on t-1 triaged to answer-opus" in logs
+    assert notified == []
+    cli.cmd_answer(Namespace(qid="q1", answer="yes", note=None, general=False))
+    assert logs[-1] == "q1 answered (human): yes" and closed == [("q1", "Answered (human): yes")]
+
+    # a literal repeat is answered from the earlier answer
+    assert ask("may i") == (
+        "Question q2 repeats q1, already answered: yes. Continue with this answer; "
+        "do not ask it again."
+    )
+    assert made[1][1] == ["question"] and "q2: repeats q1 on t-1, answered from it" in logs
+    q2 = FileQuestions().get("r", "q2").stored()
+    assert (q2["answer"], q2["answered_by"], q2["reused_from"]) == ("same as q1: yes", "orch", "q1")
+
+    # the third question is deferred, then routes the ticket to a replan
+    assert ask("Other?") == "Question q3 created. Stop working now."
+    assert made[2][1] == ["question", "answer:human"] and notified == []
+    assert FileQuestions().get("r", "q3").notify_deferred is True
+    s = {"tickets": {}, "index": {}, "reviews": {}}
+    assert kinds.route_questions("r", issues["t-1"], "impl", rc, s) is True
+    assert ("role", "t-1", "impl", "replan") in calls
+    q3 = FileQuestions().get("r", "q3")
+    assert (q3.answer, q3.answered_by) == ("routed to replan: question 3 on this ticket", "orch")
+    assert "t-1: question 3 on this ticket, routed to replan (impl → replan)" in logs
+    entry = s["tickets"]["r:t-1"]
+    assert entry["questions_at_replan"] == 3
+    assert entry["history"][-1] == "Routed to replan: question 3 on this ticket"
+
+    # a human question of another role notifies once; a deferred one is released once
+    ask("Plain?", "t-2")
+    assert len(notified) == 1 and "Plain?" in notified[0]
+    _save({"id": "qd", "db": "r", "blocks": "t-2", "question": "Late?", "answerer": "human",
+           "notify_deferred": True})  # fmt: skip
+    for _ in range(2):
+        loop.notify_human_tasks({"notified": []}, {})
+    assert len(notified) == 2 and "Late?" in notified[1]
+
+    # a limit stop of a needs-human-triage role asks the triage role once per cause
+    stop = ("r", "t-1", "impl", rc, {"findings": "f", "history": []}, "review-rounds", "too many")
+    assert kinds.triage_stop(*stop) is True
+    assert made[-1][1] == ["question", "role:answer-opus"]
+    assert f"t-1: too many, triaged to answer-opus as q{len(made)}" in logs
+    assert kinds.triage_stop(*stop) is False
