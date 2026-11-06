@@ -184,3 +184,96 @@ def test_req602_journal_off_writes_nothing(tmp_path, monkeypatch):
     monkeypatch.setattr(reactions.journal_log, "enabled", lambda: False)
     monkeypatch.setattr(reactions.journal_log, "append", lambda e: pytest.fail("written"))
     reactions.journal(run_event("done"))
+
+
+def _run(kind, after, *, before="", **data):
+    return UnitTransitioned(UnitRef(kind, "db", "r1"), 0, AT, before=before, after=after, data=data)
+
+
+@pytest.fixture
+def sent(monkeypatch):
+    out = []
+    monkeypatch.setattr(
+        reactions, "notify_event", lambda name, text, **k: out.append((name, text, k))
+    )
+    return out
+
+
+@pytest.mark.req("REQ-601")
+@pytest.mark.parametrize(
+    ("event", "expected"),
+    [
+        (
+            _run(UnitKind.PIPELINE_RUN, "started", message="run r1 started for change login"),
+            ("pipeline-started", "pipeline db: run r1 started for change login", "db"),
+        ),
+        (
+            _run(UnitKind.RELEASE_RUN, "started", message="run r1 started by x"),
+            ("pipeline-started", "release db: run r1 started by x", "db"),
+        ),
+        (
+            _run(UnitKind.PIPELINE_RUN, "done", before="plan", name="login", message="ok"),
+            ("pipeline-step", "pipeline db: plan done, change login: ok", "db"),
+        ),
+        (
+            _run(UnitKind.PIPELINE_RUN, "done", before="plan"),
+            ("pipeline-step", "pipeline db: plan done", "db"),
+        ),
+        (
+            _run(
+                UnitKind.RELEASE_RUN,
+                "released",
+                version="0.5.0",
+                tag="v0.5.0",
+                changes="change login",
+            ),
+            ("released", "release db: released v0.5.0, tag v0.5.0, change login", "db"),
+        ),
+        (
+            UnitClosed(
+                UnitRef(UnitKind.PIPELINE_RUN, "db", "r1"),
+                0,
+                AT,
+                outcome="finished",
+                data={"name": "login"},
+            ),
+            ("pipeline-finished", "pipeline db: run r1 finished, change login", "db"),
+        ),
+        (
+            UnitMerged(
+                UnitRef(UnitKind.CHANGE, "db", "x"),
+                0,
+                AT,
+                source="feature/x",
+                target="develop",
+                row={"id": "t-9", "title": "Add login"},
+            ),
+            ("change-merged", "change feature/x merged into develop: ", "db:t-9"),
+        ),
+    ],
+)
+def test_req601_texts_and_subjects(sent, event, expected):
+    reactions.notifications(event)
+    [(name, text, kw)] = sent
+    assert (name, kw["subject"], kw["db"]) == (expected[0], expected[2], "db")
+    assert text.startswith(expected[1])
+
+
+@pytest.mark.req("REQ-601")
+def test_req601_sub_command_sends_no_step(sent):
+    reactions.notifications(_run(UnitKind.PIPELINE_RUN, "done", before="plan", label="towncrier"))
+    reactions.notifications(_run(UnitKind.PIPELINE_RUN, "fail", before="plan"))
+    assert sent == []
+
+
+@pytest.mark.req("REQ-601")
+def test_req601_failing_notification_is_logged(monkeypatch):
+    logs = []
+
+    def boom(*a, **k):
+        raise OSError("no bus")
+
+    monkeypatch.setattr(reactions, "notify_event", boom)
+    monkeypatch.setattr(reactions, "log", logs.append)
+    reactions.notifications(_run(UnitKind.RELEASE_RUN, "started", message="m"))
+    assert logs == ["release db: notification failed: OSError"]

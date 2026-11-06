@@ -874,7 +874,7 @@ def _run_event(
                 utc_z(),
                 before=before,
                 after=after,
-                data={"change": e["change"], **data},
+                data={"change": e["change"], "name": e.get("name") or e.get("change"), **data},
             )
         )
     except Exception as ex:  # noqa: BLE001 - a failed publish never stops the pipeline
@@ -897,7 +897,7 @@ def _run_closed(db: str, e: dict, kind: Kind) -> None:
                 0,
                 utc_z(),
                 outcome="finished",
-                data={"change": e["change"], "name": _of_change(e)},
+                data={"change": e["change"], "name": e.get("name") or e.get("change")},
             )
         )
     except Exception as ex:  # noqa: BLE001 - a failed publish never stops the pipeline
@@ -965,12 +965,6 @@ def _info(name: str, text: str, db: str, kind: Kind = CHANGE) -> None:
         notify_event(name, f"{kind.prefix} {safe(db, 100)}: {text}", db=db, subject=db)
     except Exception as ex:  # noqa: BLE001 - a failed notification never stops the pipeline
         log(f"{kind.prefix} {db}: notification failed: {type(ex).__name__}")
-
-
-def _of_change(e: dict) -> str:
-    """The change a run works on, for an info text; empty when it has none."""
-    name = e.get("name") or e.get("change")
-    return f"change {safe(name, 100)}" if name else ""
 
 
 def _released_changes(e: dict) -> str:
@@ -1051,18 +1045,15 @@ def _begin(
         )
         log(f"pipeline {db}: {text}")
         _run_event(db, e, kind, "", "started", message=text)
-        _info("pipeline-started", text, db)
     elif change:
         log(f"pipeline {db}: run {e['run']} started for change {name or '?'}")
         text = f"run {e['run']} started for change {safe(name or '?', 100)}"
         _run_event(db, e, kind, "", "started", message=text)
-        _info("pipeline-started", text, db)
     else:
         step = steps[at_index] if at_index < len(steps) else "the end"
         log(f"pipeline {db}: run {e['run']} started at {step} by orch pipeline start")
         text = f"run {e['run']} started by orch pipeline start"
         _run_event(db, e, kind, "", "started", message=text)
-        _info("pipeline-started", text, db)
     if commit is None:
         _set_hold(
             e,
@@ -1083,7 +1074,6 @@ def _release_begun(
     log(f"release {db}: run {e['run']} started by {shown}")
     text = f"run {e['run']} started by {shown}"
     _run_event(db, e, RELEASE, "", "started", message=text)
-    _info("pipeline-started", text, db, RELEASE)
     if commit is None:
         step = steps[at_index] if at_index < len(steps) else ""
         _set_hold(e, step, f"base branch {base} not found", now)
@@ -1253,13 +1243,6 @@ def _advance(e: dict, db: str, now: datetime, kind: Kind = CHANGE) -> None:
     if e["state"] == "done":
         log(f"{kind.prefix} {db}: run {e['run']} finished")
         _run_closed(db, e, kind)
-        change = _of_change(e)
-        _info(
-            "pipeline-finished",
-            f"run {e['run']} finished" + (f", {change}" if change else ""),
-            db,
-            kind,
-        )
 
 
 def _step_once(
@@ -1294,15 +1277,6 @@ def _step_once(
     if out.state == "done":
         e["message"] = msg
         log(f"{kind.prefix} {db}: {step} done" + (f": {msg}" if msg else ""))
-        change = _of_change(e)
-        _info(
-            "pipeline-step",
-            f"{safe(step, 100)} done"
-            + (f", {change}" if change else "")
-            + (f": {safe(msg, 300)}" if msg else ""),
-            db,
-            kind,
-        )
         _step_event(db, e, step, "done", now, end, out, kind)
         _advance(e, db, now, kind)
     elif out.state == "wait":
@@ -2765,13 +2739,6 @@ def _release_steps(ctx: StepContext) -> Outcome:
         version=rel["version"],
         tag=rel["tag"],
         changes=change,
-    )
-    _info(
-        "released",
-        f"released v{safe(rel['version'], 100)}, tag {safe(rel['tag'], 100)}"
-        + (f", {change}" if change else ""),
-        db,
-        ctx.kind,
     )
     return Outcome("done", f"released v{rel['version']}")
 

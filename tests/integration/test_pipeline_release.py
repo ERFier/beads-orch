@@ -98,7 +98,11 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "log", out.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
-    monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
+    monkeypatch.setattr(
+        events,
+        "publish",
+        lambda *evs: [f(x) for x in evs for f in (reactions.notifications, reactions.journal)],
+    )
     monkeypatch.setattr(
         reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
     )
@@ -1215,6 +1219,7 @@ def test_req297_release_resume_start_lines(env, monkeypatch):
 def test_req298_release_notification(env, monkeypatch):
     sent: list[tuple] = []
     monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(reactions, "notify_event", lambda *a, **k: sent.append(a))
     assert run(env)["state"] == "done"
     assert sent == [
         (
@@ -1248,6 +1253,7 @@ def test_req298_release_notification_names_every_unreleased_change(
 ):
     sent: list[tuple] = []
     monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(reactions, "notify_event", lambda *a, **k: sent.append(a))
     recs = [{"ticket": f"beads-orch-a{i}", "name": x, "run": "a" * 12} for i, x in enumerate(names)]
     assert run(env, unreleased=recs, **own)["state"] == "done"
     released = [a[1] for a in sent if a[0] == "released"]
@@ -1260,6 +1266,7 @@ def test_req298_failing_notification_leaves_the_release_done(env, monkeypatch):
         raise OSError("no bus")
 
     monkeypatch.setattr(pipeline, "notify_event", boom)
+    monkeypatch.setattr(reactions, "notify_event", boom)
     e = run(env)
     assert e["state"] == "done" and e["message"] == "released v0.17.0"
     assert "pipeline sys: notification failed: OSError" in env.logs

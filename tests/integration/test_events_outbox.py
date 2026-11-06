@@ -118,9 +118,9 @@ def test_req585_failed_close_publishes_nothing(env):
 
 
 def test_req584_merged_hook_after_ticket_merge(env):
-    assert after_merge(notify=("e", "m"))
+    assert after_merge()
     assert env.hooks == [{"db": "r", "ticket": {"id": "t-1"}, "branch": "feature/x"}]
-    assert env.order == ["close", "hook", "notify"]
+    assert env.order == ["close", "hook"]
 
 
 def test_req585_change_closed_without_a_change_merge(env, monkeypatch):

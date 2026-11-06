@@ -62,7 +62,6 @@ def test_req352_pipeline_step_when_enabled(release_env, recorded, monkeypatch): 
 
 @pytest.mark.req("REQ-352")
 def test_req352_change_merged(merge_env, recorded, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(gitops, "notify_event", notify_module.event)
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "title": "Add login"})
     merge_env.s["specs"]["db:x"]["integration_branch"] = "feature/x"
     assert gitops.do_merge("db", "epic", merge_env.s) == (True, "", "")
@@ -70,6 +69,30 @@ def test_req352_change_merged(merge_env, recorded, monkeypatch):  # noqa: F811
     assert len(merged) == 1
     assert "feature/x" in merged[0].text and "Add login" in merged[0].text
     assert merged[0].subject == "db:epic"
+
+
+@pytest.mark.req("REQ-601")
+def test_req601_released_change(release_env, recorded):  # noqa: F811
+    _run_change(release_env)
+    [released] = [n for n in recorded if n.event == "released"]
+    assert "0.17.0" in released.text and "login" in released.text
+
+
+@pytest.mark.req("REQ-601")
+def test_req601_step_done_is_off_by_default(release_env, recorded):  # noqa: F811
+    _run_change(release_env)
+    assert not [n for n in recorded if n.event == "pipeline-step"]
+
+
+@pytest.mark.req("REQ-601")
+def test_req601_sub_command(release_env, recorded, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(
+        C, "notify", {"channels": ["record"], "events": {"pipeline-step": {"enabled": True}}}
+    )
+    _run_change(release_env)
+    steps = [n.text for n in recorded if n.event == "pipeline-step"]
+    assert len(steps) == 1 and "towncrier" not in steps[0]
+    assert steps[0].startswith("pipeline sys: release done")
 
 
 BOOM_PLUGIN = """
