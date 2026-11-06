@@ -58,17 +58,6 @@ A release run SHALL take the base tip at its start as its commit, so the `releas
 - **WHEN** the release run of `app` runs its release gate and the change pipeline of `app` reaches `propose`
 - **THEN** the change pipeline proposes as usual
 
-### Requirement: A release run versions the unreleased follow-ups
-A release run's `follow-up` step SHALL version each recorded `(unreleased)` follow-up ticket of the repo whose change merge is contained in the run's tag, as the change pipeline does, and keep every other record. It SHALL file no ticket. A record written before this change, without a commit, SHALL count as contained (REQ-513).
-
-#### Scenario: Earlier merges
-- **WHEN** the follow-ups of changes `x` and `y` are recorded `(unreleased)` and a release run makes `v0.49.0` from a commit that contains both change merges
-- **THEN** both tickets are titled with `(v0.49.0)` and the step is done with `follow-up skipped: no change in this run`
-
-#### Scenario: Change merged after the run started
-- **WHEN** change `z` merges after the release run started and its follow-up is recorded before the run's `follow-up` step
-- **THEN** the ticket of `z` keeps `(unreleased)` and stays recorded
-
 ### Requirement: The release-after-merge flag
 `orch release after <id>` SHALL set the issue metadata `release_after_merge` to `true` on an open ticket, and `--off` SHALL remove it. It SHALL be refused inside an agent run, for a closed ticket, for a repo without a release pipeline, and when bd has no issue metadata, with a message naming the reason (REQ-514).
 
@@ -85,7 +74,7 @@ A release run's `follow-up` step SHALL version each recorded `(unreleased)` foll
 - **THEN** `app-7` has no metadata `release_after_merge`
 
 ### Requirement: A flagged merge requests a release once
-A ticket with the flag merged into the base branch SHALL request a release run when its merge is done. A flagged ticket merged into an integration branch SHALL request one when its change merge is done. A flagged change ticket SHALL request one right before orch closes it after the change merge. Each ticket SHALL request at most once. A repo without a release pipeline SHALL log that the flag is ignored (REQ-515).
+A ticket with the flag merged into the base branch SHALL request a release run when its merge is done. A flagged ticket merged into an integration branch SHALL request one when its change merge is done. A flagged change ticket SHALL request one once orch has closed it after the change merge, or closed it without one. Each ticket SHALL request at most once, through the subscriber `release-trigger` (REQ-599). A repo without a release pipeline SHALL log that the flag is ignored (REQ-515).
 
 #### Scenario: Direct ticket
 - **WHEN** bug `app-7` with the flag merges into `develop`
@@ -97,7 +86,7 @@ A ticket with the flag merged into the base branch SHALL request a release run w
 
 #### Scenario: Change ticket
 - **WHEN** the change ticket `app-9` of change `x` has the flag and the change merge of `x` is done
-- **THEN** a release run is requested before `app-9` is closed
+- **THEN** a release run is requested after `app-9` is closed, and one starts at the next pass and names `app-9`
 
 #### Scenario: Merge without flag
 - **WHEN** a ticket without the flag merges into `develop`
