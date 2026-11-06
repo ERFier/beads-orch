@@ -819,7 +819,7 @@ def cmd_pending(a):
             rows.append("   " + _marker_text(t.id, view))
             rows.append(f"   tip {view.tip[:12]}" if view.tip else "   tip unreadable")
             rows += _request_lines(s, db, t.id)
-            entry = approval.stored(s, db, t.id)
+            entry = dict(view.decision) if view.decision is not None else None
             ap = approval_of(s, db, t.id)
             if ap:
                 rows.append("   " + _approved_text(ap))
@@ -962,7 +962,7 @@ def _inflight_lines(repo: RepoView, s: dict, questions: list[dict]) -> list[str]
             if t.approval is not None:
                 lines.append(f"     {one_line(t.id, 80)}: {_marker_text(t.id, t.approval)}")
         for t in ready:
-            entry = approval.stored(s, db, t.id)
+            entry = t.approval.decision if t.approval is not None else None
             if entry and entry["human"] is True:
                 lines.append(f"     {one_line(t.id, 80)}: {approval.decision_text(entry)}")
         for t in ready:
