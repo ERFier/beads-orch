@@ -9,6 +9,11 @@ record's member map (`rec.get("tickets")`) has another receiver and is not flagg
 
 The `specs` section (REQ-613, ADR-0131) is a second group: only `state.py` and
 `store/changes.py` may touch it. `"specs"` as a folder name is not a state access.
+
+The seven run sections (REQ-631) are a third group: only `state.py`, `store/runs.py` and
+`store/ranking.py` may touch them, and the old readers `pipeline.entry`, `candidates.entry`,
+`pipeline._put`, `pipeline._view`, `write_release_trigger`, `Kind.section` and `Kind.requests`
+are gone. `"pipeline"` as a job kind or CLI command and `b["candidates"]` are not state accesses.
 """
 
 from __future__ import annotations
@@ -25,6 +30,20 @@ TICKETS_GROUP = (
     frozenset({"state.py", "shared.py", "store/tickets.py"}),
 )
 SPECS_GROUP = (frozenset({"specs"}), frozenset({"state.py", "store/changes.py"}))
+RUNS_GROUP = (
+    frozenset(
+        {
+            "pipeline",
+            "release_pipeline",
+            "pipeline_requests",
+            "release_requests",
+            "release_triggers",
+            "release_requested",
+            "candidates",
+        }
+    ),
+    frozenset({"state.py", "store/runs.py", "store/ranking.py"}),
+)
 SECTIONS, EXEMPT = TICKETS_GROUP
 
 
@@ -172,3 +191,93 @@ def test_req613_folder_names_allowed():
         '_SPEC_GLOB_DIR = "specs"',
     ):
         assert violations(snippet + "\n", "mod.py", SPECS_GROUP) == [], snippet
+
+
+OLD_READER_ATTRS = {
+    "pipeline": {"entry", "_put", "_view"},
+    "candidates": {"entry"},
+    "Kind": {"section", "requests"},
+}
+
+
+def old_readers(source: str, module: str = "<snippet>") -> list[str]:
+    """Definitions or uses of the removed run readers, as `module:line: what` lines."""
+    found: list[str] = []
+    for node in ast.walk(ast.parse(source)):
+        where = f"{module}:{getattr(node, 'lineno', 0)}"
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.attr in OLD_READER_ATTRS.get(node.value.id, ())
+        ):
+            found.append(f"{where}: {node.value.id}.{node.attr} is removed")
+        elif isinstance(node, ast.ClassDef) and node.name == "Kind":
+            for item in node.body:
+                names = (
+                    [item.name]
+                    if isinstance(item, ast.FunctionDef)
+                    else [item.target.id]
+                    if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name)
+                    else [t.id for t in item.targets if isinstance(t, ast.Name)]
+                    if isinstance(item, ast.Assign)
+                    else []
+                )
+                found += [
+                    f"{where}: Kind.{n} is removed" for n in names if n in {"section", "requests"}
+                ]
+        elif (
+            isinstance(node, ast.FunctionDef)
+            and module in {"pipeline.py", "candidates.py"}
+            and node.name in {"entry", "_put", "_view"}
+        ):
+            found.append(f"{where}: {module} defines {node.name}")
+        if "write_release_trigger" in _bound_names(node):
+            found.append(f"{where}: write_release_trigger is removed")
+    return found
+
+
+def test_req631_tree_has_no_raw_run_access():
+    found: list[str] = []
+    for path in sorted(SRC.rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        if rel in RUNS_GROUP[1]:
+            continue
+        text = path.read_text(encoding="utf-8")
+        found += [v for v in violations(text, rel, RUNS_GROUP) if "tstate" not in v]
+        found += old_readers(text, rel)
+    assert not found, "raw run store access outside the stores:\n" + "\n".join(found)
+
+
+def test_req631_raw_access_found():
+    for snippet in ('s["pipeline"][db]["paused"] = True', 'ctx.s.get("release_triggers")'):
+        found = violations("x = 1\n" + snippet + "\n", "mod.py", RUNS_GROUP)
+        assert found and found[0].startswith("mod.py:2:"), snippet
+
+
+def test_req631_other_uses_of_the_names_allowed():
+    for snippet in (
+        'job = {"kind": "pipeline"}',
+        'sub.add_parser("pipeline")',
+        'rows = b["candidates"]',
+        'cfg.get("candidates")',
+    ):
+        assert violations(snippet + "\n", "mod.py", RUNS_GROUP) == [], snippet
+
+
+def test_req631_old_readers_removed():
+    for snippet, module in (
+        ("e = pipeline.entry(s, db)", "mod.py"),
+        ("candidates.entry(s, db)", "mod.py"),
+        ("pipeline._put(s, db, e)", "mod.py"),
+        ("pipeline._view(s)", "mod.py"),
+        ("def entry(s, db): ...", "pipeline.py"),
+        ("def entry(s, db): ...", "candidates.py"),
+        ("def write_release_trigger(s, db): ...", "mod.py"),
+        ("write_release_trigger(s, db, t)", "mod.py"),
+        ("from beads_orch.state import write_release_trigger", "mod.py"),
+        ("class Kind:\n    section: str\n", "mod.py"),
+        ("class Kind:\n    def requests(self): ...\n", "mod.py"),
+        ("x = Kind.section", "mod.py"),
+    ):
+        found = old_readers("x = 1\n" + snippet + "\n", module)
+        assert found and found[0].startswith(f"{module}:"), snippet

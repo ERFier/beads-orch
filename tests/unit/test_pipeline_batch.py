@@ -10,8 +10,25 @@ import pytest
 
 from beads_orch import candidates, pipeline
 from beads_orch.config import C
+from beads_orch.store.runs import runs, stored
+
+from .entry_ctx import EntryContext
+from .ranking_view import record
 
 pytestmark = pytest.mark.req("REQ-156")
+
+
+def entry(s, db):
+    """The run record of `db` in its stored form (what `pipeline.entry` gave)."""
+    return stored(runs(s).run("pipeline", db))
+
+
+def next_batch(s, db, *, live):
+    return pipeline.next_batch(s, db, runs(s).run("pipeline", db), live=live)
+
+
+def next_choice(s, db, *, live):
+    return pipeline.next_choice(s, db, runs(s).run("pipeline", db), live=live)
 
 
 def batch(name, *ids):
@@ -55,14 +72,14 @@ def test_req156_g_requested_batch_bypasses_every_check(env, level, live):
     s["pipeline"]["sys"]["batch"] = "requested"
     s["candidates"]["open"] = {"db": "sys", "id": "rank-2", "since": "now", "trigger": "manual"}
     before = copy.deepcopy(s)
-    assert pipeline.next_batch(s, "sys", live=live) == ("requested", [])
+    assert next_batch(s, "sys", live=live) == ("requested", [])
     assert s == before and not env.calls and not env.logs
 
 
 @pytest.mark.parametrize("level", range(3))
 def test_req156_g_lower_levels_wait_for_a_request(env, level):
     C.candidates["autonomy"] = level
-    assert pipeline.next_batch(state(batch("first", "c-1")), "sys", live=True) == (None, [])
+    assert next_batch(state(batch("first", "c-1")), "sys", live=True) == (None, [])
     assert not env.calls
 
 
@@ -72,12 +89,12 @@ def test_req156_g_order_is_expedited_then_pinned_then_agent(env, live):
     s["candidates"]["pins"] = ["c-2"]
     s["expedited"] = [{"db": "sys", "id": "c-3", "kind": "ticket", "since": "now"}]
     before = copy.deepcopy(s)
-    assert pipeline.next_batch(s, "sys", live=live) == ("urgent", [])
+    assert next_batch(s, "sys", live=live) == ("urgent", [])
     assert s == before
     s["expedited"] = []
-    assert pipeline.next_batch(s, "sys", live=live) == ("pin", [])
+    assert next_batch(s, "sys", live=live) == ("pin", [])
     s["candidates"]["pins"] = []
-    assert pipeline.next_batch(s, "sys", live=live) == ("agent", [])
+    assert next_batch(s, "sys", live=live) == ("agent", [])
     assert not env.logs
 
 
@@ -86,17 +103,17 @@ def test_req156_g_open_ranking_waits_and_closed_reference_does_not_write_state(e
     s = state(batch("first", "c-1"))
     s["candidates"]["open"] = {"db": "sys", "id": "rank-2", "since": "now", "trigger": "manual"}
     before = copy.deepcopy(s)
-    assert pipeline.next_batch(s, "sys", live=live) == (None, ["waiting for ranking ticket rank-2"])
+    assert next_batch(s, "sys", live=live) == (None, ["waiting for ranking ticket rank-2"])
     env.issues["rank-2"] = {"status": "closed"}
-    assert pipeline.next_batch(s, "sys", live=live) == ("first", [])
+    assert next_batch(s, "sys", live=live) == ("first", [])
     assert s == before
 
 
 def test_req156_g_no_ranking_and_empty_ranking(env):
-    assert pipeline.next_batch({}, "sys", live=True) == (None, ["no candidate ranking yet"])
+    assert next_batch({}, "sys", live=True) == (None, ["no candidate ranking yet"])
     s = state()
     s["candidates"]["housekeeping"] = [{"type": "link", "ids": ["c-1", "c-2"]}]
-    assert pipeline.next_batch(s, "sys", live=True) == (None, ["no batch left in the ranking"])
+    assert next_batch(s, "sys", live=True) == (None, ["no batch left in the ranking"])
 
 
 @pytest.mark.parametrize("live", [False, True])
@@ -112,12 +129,12 @@ def test_req156_g_other_repo_and_already_proposed_skips_precede_live_checks(env,
         "pipeline sys: batch foreign skipped: candidates in other repos",
         "pipeline sys: batch used skipped: already proposed in p-2",
     ]
-    assert pipeline.next_batch(s, "sys", live=live) == ("ok", expected)
+    assert next_batch(s, "sys", live=live) == ("ok", expected)
     assert env.logs == expected
-    assert pipeline.next_batch(s, "sys", live=live) == ("ok", expected)
+    assert next_batch(s, "sys", live=live) == ("ok", expected)
     assert env.logs == expected
     s["pipeline"]["sys"]["run"] = "run-2"
-    pipeline.next_batch(s, "sys", live=live)
+    next_batch(s, "sys", live=live)
     assert env.logs == expected * 2
 
 
@@ -130,7 +147,7 @@ def test_req156_g_proposed_batch_can_be_reused_when_all_previous_candidates_clos
         {"batch": "first", "change": "a", "ticket": "p-1", "candidates": ["c-2", "c-3"]}
     ]
     env.issues.update({"c-2": {}, "c-3": {"status": "closed"}})
-    assert pipeline.next_batch(s, "sys", live=live) == ("first", [])
+    assert next_batch(s, "sys", live=live) == ("first", [])
 
 
 @pytest.mark.req("REQ-160")
@@ -144,9 +161,9 @@ def test_req156_g_malformed_proposed_ticket_is_normalised_and_logged_safely(env,
     s["pipeline"]["sys"]["proposed"] = [proposed]
     before = copy.deepcopy(s)
 
-    assert pipeline.entry(s, "sys")["proposed"][0]["ticket"] is None
+    assert entry(s, "sys")["proposed"][0]["ticket"] is None
     line = "pipeline sys: batch used skipped: already proposed in ?"
-    assert pipeline.next_batch(s, "sys", live=live) == ("next", [line])
+    assert next_batch(s, "sys", live=live) == ("next", [line])
     assert env.logs == [line]
     assert s == before
 
@@ -160,16 +177,16 @@ def test_req156_g_proposed_candidates_are_validated_before_issue_reads(env, ids,
     ]
     before = copy.deepcopy(s)
     valid = [tid for tid in ids if tid == "c-1"]
-    assert pipeline.entry(s, "sys")["proposed"][0]["candidates"] == valid
+    assert entry(s, "sys")["proposed"][0]["candidates"] == valid
     if valid:
         line = "pipeline sys: batch first skipped: already proposed in p-1"
-        assert pipeline.next_batch(s, "sys", live=live) == (
+        assert next_batch(s, "sys", live=live) == (
             None,
             [line, "no batch left in the ranking"],
         )
         assert env.calls == [("sys", "c-1")]
     else:
-        assert pipeline.next_batch(s, "sys", live=live) == ("first", [])
+        assert next_batch(s, "sys", live=live) == ("first", [])
         assert env.calls == ([("sys", "c-2")] if live else [])
     assert s == before
 
@@ -195,19 +212,19 @@ def test_req156_g_live_skips_all_closed_and_blocked_and_reports_exhaustion(env):
             "b-2": {"status": "closed"},
         }
     )
-    assert pipeline.next_batch(s, "sys", live=False) == ("closed", [])
+    assert next_batch(s, "sys", live=False) == ("closed", [])
     expected = [
         "pipeline sys: batch closed skipped: all candidates closed",
         "pipeline sys: batch blocked skipped: c-4 is blocked by b-3",
     ]
-    assert pipeline.next_batch(s, "sys", live=True) == (
+    assert next_batch(s, "sys", live=True) == (
         None,
         [*expected, "no batch left in the ranking"],
     )
     assert env.logs == expected
     assert ("sys", "b-1") not in env.calls and ("sys", "agent-1") not in env.calls
     env.issues["b-3"] = {"status": "closed"}
-    assert pipeline.next_batch(s, "sys", live=True) == ("blocked", expected[:1])
+    assert next_batch(s, "sys", live=True) == ("blocked", expected[:1])
 
 
 @pytest.mark.parametrize(
@@ -228,7 +245,7 @@ def test_req156_g_blocked_by_open_closed_or_missing(
     else:
         env.issues["x-9"] = {"status": blocked_status}
 
-    result = pipeline.next_batch(s, "sys", live=True)
+    result = next_batch(s, "sys", live=True)
 
     assert result == (expected_batch, expected_log)
     assert env.logs == expected_log
@@ -238,7 +255,7 @@ def test_req156_g_blocked_by_invalid_id_is_not_read(env):
     s = state(batch("b", "c-1"), batch("c", "c-2"))
     s["candidates"]["batches"][0]["blocked_by"] = ["--all"]
 
-    assert pipeline.next_batch(s, "sys", live=True) == ("b", [])
+    assert next_batch(s, "sys", live=True) == ("b", [])
     assert ("sys", "--all") not in env.calls
 
 
@@ -247,7 +264,7 @@ def test_req156_g_blocked_by_bad_entries_are_not_read_and_do_not_skip(env, bad):
     s = state(batch("b", "c-1"), batch("c", "c-2"))
     s["candidates"]["batches"][0]["blocked_by"] = [bad]
 
-    assert pipeline.next_batch(s, "sys", live=True) == ("b", [])
+    assert next_batch(s, "sys", live=True) == ("b", [])
     assert {tid for _, tid in env.calls} <= {"c-1", "agent-1"}
 
 
@@ -257,7 +274,7 @@ def test_req156_g_blocked_by_non_list_is_ignored(env, junk):
     s = state(batch("b", "c-1"))
     s["candidates"]["batches"][0]["blocked_by"] = junk
 
-    assert pipeline.next_batch(s, "sys", live=True) == ("b", [])
+    assert next_batch(s, "sys", live=True) == ("b", [])
     assert ("sys", "x-9") not in env.calls
 
 
@@ -266,7 +283,7 @@ def test_req156_g_blocked_by_bad_entries_do_not_hide_an_open_blocker(env):
     s = state(batch("b", "c-1"), batch("c", "c-2"))
     s["candidates"]["batches"][0]["blocked_by"] = ["--all", "", None, "x-9"]
 
-    assert pipeline.next_batch(s, "sys", live=True) == (
+    assert next_batch(s, "sys", live=True) == (
         "c",
         ["pipeline sys: batch b skipped: x-9 named in blocked_by is open"],
     )
@@ -277,7 +294,7 @@ def test_req156_g_blocked_by_is_not_read_when_not_live(env):
     s = state(batch("b", "c-1"))
     s["candidates"]["batches"][0]["blocked_by"] = ["x-9"]
 
-    assert pipeline.next_batch(s, "sys", live=False) == ("b", [])
+    assert next_batch(s, "sys", live=False) == ("b", [])
     assert ("sys", "x-9") not in env.calls
 
 
@@ -290,14 +307,14 @@ def test_req156_g_live_ignores_display_blockers_and_closed_candidates_dependenci
     }
     env.issues["c-2"] = {"status": "open", "dependencies": deps}
     env.issues["b-1"] = {"status": "closed"}
-    assert pipeline.next_batch(s, "sys", live=True) == ("first", [])
+    assert next_batch(s, "sys", live=True) == ("first", [])
     assert ("sys", "b-2") not in env.calls and ("sys", "agent-1") not in env.calls
 
 
 @pytest.mark.parametrize("exc", [OSError("x"), subprocess.SubprocessError("x"), ValueError("x")])
 def test_propose_waits_when_next_batch_cannot_check_eligibility(monkeypatch, exc):
     e = {"batch": None, "proposal": None}
-    ctx = pipeline.StepContext(
+    ctx = EntryContext(
         db="sys",
         step="propose",
         arg="",
@@ -356,7 +373,9 @@ def bugs_env(monkeypatch):
         "bug_where": {"x-7": "sys"},
     }
     monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(candidates, "entry", lambda s: ranking)
+    monkeypatch.setattr(
+        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: record(ranking))
+    )
     monkeypatch.setattr(pipeline, "integration_branches", lambda db: out.integration)
     monkeypatch.setattr(candidates, "issue", lambda db, tid: out.rows[tid])
     monkeypatch.setattr(pipeline, "set_parent", lambda db, t, p: out.parents.append((t, p)))
@@ -372,7 +391,7 @@ def bugs_env(monkeypatch):
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys"])
 
     def run():
-        e = pipeline.entry(
+        e = entry(
             {
                 "pipeline": {
                     "sys": {
@@ -390,7 +409,7 @@ def bugs_env(monkeypatch):
             "sys",
         )
         s: dict = {"tickets": getattr(out, "tickets", {})}
-        ctx = pipeline.StepContext(
+        ctx = EntryContext(
             db="sys", step="plan", arg="", index=0, entry=e, data={}, cfg={}, s=s, now=None
         )
         res = pipeline._plan(ctx)
@@ -470,7 +489,7 @@ def mark(tid):
 def test_req555_parked_proposal_before_the_rest(env, live):
     s = with_parked(state(batch("first", "c-1")), parked("p", "p-1"), parked("q", "q-1"))
     before = copy.deepcopy(s)
-    out = pipeline.next_choice(s, "sys", live=live)
+    out = next_choice(s, "sys", live=live)
     assert (out[0], out[1]["batch"], out[2]) == (None, "p", [])
     assert s == before
 
@@ -479,15 +498,15 @@ def test_req555_parked_proposal_before_the_rest(env, live):
 def test_req555_expedited_batch_before_a_parked_proposal(env):
     s = with_parked(state(batch("first", "c-1"), batch("urgent", "u-1")), parked("p", "p-1"))
     s["expedited"] = [mark("u-1")]
-    assert pipeline.next_choice(s, "sys", live=True) == ("urgent", None, [])
+    assert next_choice(s, "sys", live=True) == ("urgent", None, [])
     s["expedited"] = [mark("p-1"), mark("u-1")]  # the parked proposal is marked first
-    assert pipeline.next_choice(s, "sys", live=True)[1]["batch"] == "p"
+    assert next_choice(s, "sys", live=True)[1]["batch"] == "p"
     s["expedited"] = [mark("u-1"), mark("p-1")]
-    assert pipeline.next_choice(s, "sys", live=True)[0] == "urgent"
+    assert next_choice(s, "sys", live=True)[0] == "urgent"
 
 
 @pytest.mark.req("REQ-555")
 def test_req555_expedited_parked_proposal_before_the_oldest_one(env):
     s = with_parked(state(batch("first", "c-1")), parked("o", "o-1"), parked("p", "p-1"))
     s["expedited"] = [mark("p-1")]
-    assert pipeline.next_choice(s, "sys", live=True)[1]["batch"] == "p"
+    assert next_choice(s, "sys", live=True)[1]["batch"] == "p"

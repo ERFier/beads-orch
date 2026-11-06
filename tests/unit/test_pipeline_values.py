@@ -4,6 +4,8 @@ import pytest
 
 from beads_orch import pipeline
 
+from .entry_ctx import EntryContext
+
 pytestmark = pytest.mark.req("REQ-150")
 
 GOOD = {"version": "0.17.0", "tag": "v0.17.0", "change": "change-pipeline", "repo": "/work/repo"}
@@ -60,7 +62,7 @@ def test_render_unknown_placeholder():
 
 def test_values_exact_keys(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "repo_path", lambda db: tmp_path)
-    ctx = pipeline.StepContext(
+    ctx = EntryContext(
         "db", "command:x", "x", 0,
         {"version": "0.17.0", "tag": "v0.17.0", "name": "c", "title": "$(x)"},
         {}, {}, {}, None,

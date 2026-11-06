@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from beads_orch import candidates as cand
+from beads_orch.store.ranking import ranking as ranking_repo
+
+from .ranking_view import record
 
 
 def _b(name, *ids):
@@ -31,7 +34,7 @@ def test_req144_a_order_expedited_pinned_rest():
         pinned=["x-5"],
         where={"x-1": "x", "x-2": "x", "x-5": "x", "x-3.1": "x"},
     )
-    rs = cand.rows(e, [_t("x-3")])
+    rs = cand.rows(record(e), [_t("x-3")])
     assert _names(rs) == ["e", "doctor", "a", "b"]
     assert [r.n for r in rs] == [1, 2, 3, 4]
     assert [r.expedited for r in rs] == [True, False, False, False]
@@ -41,7 +44,7 @@ def test_req144_a_order_expedited_pinned_rest():
 
 def test_req144_a_two_expedited_by_mark_index():
     e = _e([_b("a", "x-1"), _b("b", "x-2")], where={"x-1": "x", "x-2": "x"})
-    assert _names(cand.rows(e, [_t("x-2"), _t("x-1")])) == ["b", "a"]
+    assert _names(cand.rows(record(e), [_t("x-2"), _t("x-1")])) == ["b", "a"]
 
 
 def test_req144_a_pinned_in_pin_order_and_both_once():
@@ -50,8 +53,8 @@ def test_req144_a_pinned_in_pin_order_and_both_once():
         pinned=["x-3", "x-2"],
         where={"x-1": "x", "x-2": "x", "x-3": "x"},
     )
-    assert _names(cand.rows(e, [])) == ["c", "b", "a"]
-    rs = cand.rows(e, [_t("x-2")])
+    assert _names(cand.rows(record(e), [])) == ["c", "b", "a"]
+    rs = cand.rows(record(e), [_t("x-2")])
     assert _names(rs) == ["b", "c", "a"]
     assert rs[0].pinned and rs[0].expedited
 
@@ -65,15 +68,15 @@ def test_req144_d_change_invalid_and_other_db_marks_cover_nothing():
         _t("x-22"),
         "junk",
     ]
-    rs = cand.rows(e, marks)
+    rs = cand.rows(record(e), marks)
     assert _names(rs) == ["a", "b"]
     assert not any(r.expedited for r in rs)
-    assert _names(cand.rows(e, "nope")) == ["a", "b"]
+    assert _names(cand.rows(record(e), "nope")) == ["a", "b"]
 
 
 def test_req144_c_housekeeping_rows_and_applied():
     e = _e([_b("a", "x-1")], hk=2, applied=["hk:1", "batch:a"])
-    rs = cand.rows(e, [])
+    rs = cand.rows(record(e), [])
     assert [(r.n, r.key, r.applied) for r in rs] == [
         (1, "batch:a", True),
         (2, "hk:0", False),
@@ -83,22 +86,22 @@ def test_req144_c_housekeeping_rows_and_applied():
 
 def test_req144_c_missing_pinned():
     e = _e([_b("a", "x-1")], pinned=["x-9", "x-1", "x-8"])
-    assert cand.missing_pinned(e) == ["x-9", "x-8"]
+    assert cand.missing_pinned(record(e)) == ["x-9", "x-8"]
 
 
 def test_pin_follows_the_candidate_when_a_new_ranking_regroups_it():
     pins = ["x-3", "x-1"]
     before = _e([_b("a", "x-1", "x-2"), _b("b", "x-3"), _b("c", "x-4")], pinned=pins)
-    assert _names(cand.rows(before, [])) == ["b", "a", "c"]
+    assert _names(cand.rows(record(before), [])) == ["b", "a", "c"]
     after = _e([_b("new", "x-4", "x-3"), _b("other", "x-2"), _b("third", "x-1")], pinned=pins)
-    rs = cand.rows(after, [])
+    rs = cand.rows(record(after), [])
     assert _names(rs) == ["new", "third", "other"]
     assert [r.pinned for r in rs] == [True, True, False]
 
 
 def test_batch_with_two_pins_goes_by_its_earliest_pin():
     e = _e([_b("a", "x-1"), _b("b", "x-2", "x-3")], pinned=["x-3", "x-1", "x-2"])
-    assert _names(cand.rows(e, [])) == ["b", "a"]
+    assert _names(cand.rows(record(e), [])) == ["b", "a"]
 
 
 def test_old_batch_name_pins_convert_to_the_candidates_of_that_batch():
@@ -106,9 +109,9 @@ def test_old_batch_name_pins_convert_to_the_candidates_of_that_batch():
         "batches": [_b("doctor", "x-3", "x-5"), _b("ui", "x-6")],
         "pinned": ["ui", "doctor", "gone", "Bad Name", 7],
     }
-    assert cand.entry({"candidates": raw})["pinned"] == ["x-6", "x-3", "x-5"]
+    assert ranking_repo({"candidates": raw}).ranking().pins == ("x-6", "x-3", "x-5")
     raw["pins"] = ["x-5"]  # once converted, the new list wins
-    assert cand.entry({"candidates": raw})["pinned"] == ["x-5"]
+    assert ranking_repo({"candidates": raw}).ranking().pins == ("x-5",)
 
 
 def test_store_persists_converted_pins_and_logs_dropped_names(monkeypatch):
@@ -166,7 +169,7 @@ def test_req144_b_result_naming_new_pins_does_not_add_any(monkeypatch):
     ranking, _ = _validated(pinned=["a"])
     s: dict = {}
     cand.store(s, "x", "x-9", ranking, datetime(2026, 1, 1, tzinfo=UTC))
-    assert cand.entry(s)["pinned"] == []
+    assert ranking_repo(s).ranking().pins == ()
 
 
 def test_req147_c_dropped_batch_name_with_escape_is_cleaned_and_cut_in_the_log_text():
@@ -223,52 +226,52 @@ def test_req502_level_0(monkeypatch):
     monkeypatch.setattr(cand, "label_add", lambda *a: calls.append(a))
     e = _bug_e({}, bug_batches=[_bb("fix", "x-8", "x-9")], triage=[_tr("x-8")])
     e["shown"] = {"ticket": "x-1", "at": "t", "keys": ["batch:a", "bugs:fix", "tr:0"]}
-    keys, msg = cand.accept_keys(e, 0, ["all"])
+    keys, msg = cand.accept_keys(record(e), 0, ["all"])
     assert keys == [] and msg is not None and "autonomy 0" in msg
     assert calls == []
 
 
 def test_req502_agent_filed_tickets_at_level_2():
     e = _bug_e({"x-8": "agent"}, triage=[_tr("x-8")])
-    assert "tr:0" in cand.auto_keys(e)
+    assert "tr:0" in cand.auto_keys(record(e))
 
 
 def test_req502_human_filed_ticket_at_level_3():
     e = _bug_e({"x-9": "human", "x-8": "agent"}, bug_batches=[_bb("fix", "x-8", "x-9")])
-    assert "bugs:fix" not in cand.auto_keys(e)
-    rs = cand.rows(e, [])
+    assert "bugs:fix" not in cand.auto_keys(record(e))
+    rs = cand.rows(record(e), [])
     assert [r.key for r in rs] == ["batch:a", "bugs:fix"]
     e["shown"] = {"ticket": "x-1", "at": "t", "keys": [r.key for r in rs]}
-    assert cand.accept_keys(e, 3, ["2"]) == (["bugs:fix"], None)
+    assert cand.accept_keys(record(e), 3, ["2"]) == (["bugs:fix"], None)
 
 
 def test_req502_overlap_shown_only(monkeypatch):
     calls = []
     monkeypatch.setattr(cand, "label_add", lambda *a: calls.append(a))
     e = _bug_e({}, overlaps=[{"id": "x-7", "with": "x-3", "reason": "same file"}])
-    rs = cand.rows(e, [])
+    rs = cand.rows(record(e), [])
     assert [r.key for r in rs] == ["batch:a"]
-    text = "\n".join(cand.render_table(e, rs, autonomy=1, expedited=[]))
+    text = "\n".join(cand.render_table(record(e), rs, autonomy=1, expedited=[]))
     assert "x-7 overlaps x-3: same file" in text
-    js = cand.render_json(e, rs, autonomy=1, expedited=[])
+    js = cand.render_json(record(e), rs, autonomy=1, expedited=[])
     assert js["overlaps"] == [{"id": "x-7", "with": "x-3", "reason": "same file"}]
-    assert cand.auto_keys(e) == ["batch:a"] and calls == []
+    assert cand.auto_keys(record(e)) == ["batch:a"] and calls == []
 
 
 def test_req502_accept_after_new_ranking_is_refused_as_changed():
     e = _bug_e({"x-8": "agent"}, triage=[_tr("x-8")])
     e["shown"] = {"ticket": "x-1", "at": "t", "keys": ["batch:a", "tr:0"]}
-    assert cand.accept_keys(e, 2, ["all"]) == (["batch:a", "tr:0"], None)
+    assert cand.accept_keys(record(e), 2, ["all"]) == (["batch:a", "tr:0"], None)
     e["at"] = "t2"  # a new ranking replaced the shown one
-    assert cand.accept_keys(e, 2, ["all"]) == ([], cand.CHANGED_MSG)
+    assert cand.accept_keys(record(e), 2, ["all"]) == ([], cand.CHANGED_MSG)
     e["at"], e["ticket"] = "t", "x-2"
-    assert cand.accept_keys(e, 2, ["1"]) == ([], cand.CHANGED_MSG)
+    assert cand.accept_keys(record(e), 2, ["1"]) == ([], cand.CHANGED_MSG)
 
 
 def test_req502_shown_key_missing_from_ranking_is_refused_as_changed():
     e = _bug_e({"x-8": "agent"}, triage=[_tr("x-8")])
     e["shown"] = {"ticket": "x-1", "at": "t", "keys": ["batch:a", "tr:1", "bugs:gone"]}
-    assert cand.accept_keys(e, 2, ["all"]) == ([], cand.CHANGED_MSG)
+    assert cand.accept_keys(record(e), 2, ["all"]) == ([], cand.CHANGED_MSG)
 
 
 def test_req502_mixed_origin_batch_not_auto_but_accept_all_applies_it():
@@ -277,15 +280,15 @@ def test_req502_mixed_origin_batch_not_auto_but_accept_all_applies_it():
         bug_batches=[_bb("fix", "x-8", "x-9"), _bb("own", "x-8")],
         triage=[_tr("x-9")],
     )
-    assert cand.auto_keys(e) == ["batch:a", "bugs:own"]
-    e["shown"] = {"ticket": "x-1", "at": "t", "keys": [r.key for r in cand.rows(e, [])]}
-    keys, msg = cand.accept_keys(e, 3, ["all"])
+    assert cand.auto_keys(record(e)) == ["batch:a", "bugs:own"]
+    e["shown"] = {"ticket": "x-1", "at": "t", "keys": [r.key for r in cand.rows(record(e), [])]}
+    keys, msg = cand.accept_keys(record(e), 3, ["all"])
     assert msg is None and "bugs:fix" in keys and "tr:0" in keys
 
 
 def test_req502_unknown_origin_counts_as_not_agent_filed():
     e = _bug_e({}, bug_batches=[_bb("fix", "x-8")], triage=[_tr("x-8")])
-    assert cand.auto_keys(e) == ["batch:a"]
+    assert cand.auto_keys(record(e)) == ["batch:a"]
 
 
 # --- row states: applied, applied automatically at autonomy N, or needs accept ---
@@ -303,8 +306,8 @@ def _state_e(applied=()):
 
 
 def _states(e, autonomy):
-    rs = cand.rows(e, [])
-    js = cand.render_json(e, rs, autonomy=autonomy, expedited=[])
+    rs = cand.rows(record(e), [])
+    js = cand.render_json(record(e), rs, autonomy=autonomy, expedited=[])
     return {r["key"]: r["state"] for r in js["rows"]}, js
 
 
@@ -345,7 +348,7 @@ def test_json_row_flags_keep_the_existing_fields():
 
 def test_table_names_each_state_and_counts_the_rows_that_need_accept():
     e = _state_e()
-    lines = cand.render_table(e, cand.rows(e, []), autonomy=2, expedited=[])
+    lines = cand.render_table(record(e), cand.rows(record(e), []), autonomy=2, expedited=[])
     assert "        applied automatically at autonomy 2 (pending until the next pass)" in lines
     assert lines.count("        needs accept") == 1
     assert lines[-2] == "Needs accept: rows 4 (1 of 4 rows)."
@@ -355,14 +358,14 @@ def test_table_names_each_state_and_counts_the_rows_that_need_accept():
 def test_table_says_no_row_needs_accept_when_all_are_automatic_or_applied():
     e = _state_e(applied=["hk:1"])
     e["housekeeping"] = [_hk("link", "x-2", "x-3")]
-    lines = cand.render_table(e, cand.rows(e, []), autonomy=2, expedited=[])
+    lines = cand.render_table(record(e), cand.rows(record(e), []), autonomy=2, expedited=[])
     assert lines[-2] == "No row needs accept."
     assert lines[-1] == "Accept with: orch candidates accept <n> ... | all"
 
 
 def test_table_at_level_0_says_accept_is_refused_and_counts_all_rows():
     e = _state_e()
-    lines = cand.render_table(e, cand.rows(e, []), autonomy=0, expedited=[])
+    lines = cand.render_table(record(e), cand.rows(record(e), []), autonomy=0, expedited=[])
     assert lines[-2] == "Needs accept: rows 1, 2, 3, 4 (4 of 4 rows)."
     assert lines[-1] == (
         "Autonomy 0: orch writes nothing to candidates, and orch candidates accept is "

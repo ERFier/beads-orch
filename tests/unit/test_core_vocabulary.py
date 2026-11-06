@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 import json
-from types import MappingProxyType
+from datetime import UTC, datetime
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 
@@ -16,16 +17,31 @@ from beads_orch.core.units import (
     BugBatchRecord,
     ChangeRecord,
     ChangeState,
+    InFlightChange,
     MiniChangeRecord,
+    ParkedProposal,
+    PendingRelease,
     PendingReview,
+    PipelineRunRecord,
+    ProposalRecord,
+    ProposalState,
+    RankingRecord,
+    RankingState,
+    RankOpen,
+    ReleaseRunRecord,
     ResolutionRecord,
     ResolutionState,
     ReviewRecord,
+    RunHold,
+    RunState,
+    SlotWait,
     TicketRecord,
     UnitKind,
     UnitRecord,
     UnitRef,
 )
+
+from . import frozen_pipeline as frozen
 
 
 def test_unit_ref_round_trip_keeps_colons_in_the_key():
@@ -495,3 +511,420 @@ def test_change_record_to_unit_and_key():
     assert unit.data["archive"].ticket == "t-2"
     assert unit.data["resolution"].state is ResolutionState.RESOLVING
     assert rec.key == "db:openspec/changes/x"
+
+
+# ---------------------------------------------------------------- runs and ranking (ADR-0135)
+
+NOW = datetime(2026, 11, 6, 9, 0, tzinfo=UTC)
+NOW_S = "2026-11-06T09:00:00Z"
+
+
+def _prop(change, ticket=None, **kw):
+    return ProposalRecord(change, ticket, f"openspec/changes/{change}", ("c-1", "c-2"), **kw)
+
+
+def _stored(rec):
+    """The stored form of a run record's fields that the legacy functions write."""
+    return {
+        "run": rec.run,
+        "change": rec.change,
+        "name": rec.name,
+        "commit": rec.commit,
+        "started": rec.started,
+        "steps": list(rec.steps),
+        "index": rec.index,
+        "state": rec.state.value,
+        "since": rec.since,
+        "message": rec.message,
+        "ticket": rec.ticket,
+        "batch": rec.batch,
+        "change_ticket": rec.change_ticket,
+        "proposal": None if rec.proposal is None else _proposal_dict(rec.proposal),
+        "version": rec.release_version,
+        "tag": rec.tag,
+        "release": rec.release,
+        "nothing_released": rec.nothing_released,
+        "installed": rec.installed,
+        "restart": rec.restart,
+        "early": rec.early,
+        "slot_wait": rec.slot_wait,
+        "data": dict(rec.data),
+    }
+
+
+def _proposal_dict(p):
+    return {
+        "ticket": p.ticket,
+        "change": p.change,
+        "folder": p.folder,
+        "candidates": list(p.candidates),
+        "change_ticket": p.change_ticket,
+    }
+
+
+def test_req626_proposal_states():
+    rec = PipelineRunRecord(
+        db="db",
+        run="a1",
+        proposal=_prop("a", "t-a"),
+        parked_proposals=(ParkedProposal("r0", "b", _prop("b", "t-b"), None, NOW_S),),
+        history=(_prop("c", "t-c", batch="c", at=NOW_S),),
+    )
+    assert [(p.change, st) for p, st in rec.proposals()] == [
+        ("a", ProposalState.OPEN),
+        ("b", ProposalState.PARKED),
+        ("c", ProposalState.PROPOSED),
+    ]
+
+
+def test_req626_ranking_states():
+    open_ = RankOpen("sys", "s-1", NOW_S, "manual")
+    ranked = RankingRecord(at=NOW_S, open=open_)
+    assert ranked.state is RankingState.RANKING
+    assert ranked.rank_closed().state is RankingState.RANKED
+    assert RankingRecord().state is RankingState.EMPTY
+    assert RankingRecord().rank_opened(open_, [], NOW_S).state is RankingState.RANKING
+
+
+def test_run_state_follows_the_transitions():
+    rec = PipelineRunRecord(db="db", run="a1", steps=("a", "b"), run_state=RunState.RUNNING)
+    hold = RunHold(None, "a", 0, NOW_S, "boom")
+    assert rec.waiting("w").state is RunState.WAITING
+    held = rec.held(hold)
+    assert (held.state, held.message, held.hold) == (RunState.HELD, "boom", hold)
+    assert held.hold_cleared(NOW_S).state is RunState.RUNNING
+    assert rec.step_done(NOW_S, "ok").state is RunState.RUNNING
+    assert rec.step_done(NOW_S).step_done(NOW_S).state is RunState.DONE
+    assert rec.finished().state is RunState.DONE
+
+
+@pytest.mark.parametrize("start", list(RunState))
+def test_run_transitions_refuse_no_start_state(start):
+    rec = PipelineRunRecord(db="db", run="a1", steps=("a",), proposal=_prop("a", "t-a"))
+    rec = dataclasses.replace(rec, run_state=start)
+    hold = RunHold(None, "a", 0, NOW_S, "r")
+    calls = [
+        lambda r: r.step_done(NOW_S),
+        lambda r: r.waiting("m"),
+        lambda r: r.held(hold),
+        lambda r: r.hold_cleared(NOW_S),
+        lambda r: r.finished(),
+        lambda r: r.paused(),
+        lambda r: r.resumed(),
+        lambda r: r.skipped(NOW_S),
+        lambda r: r.proposed(_prop("a", "t-a")),
+        lambda r: r.proposal_noted(NOW_S),
+        lambda r: r.parked("a", NOW_S),
+        lambda r: r.resumed_parked("none"),
+        lambda r: r.in_flight_pruned([]),
+        lambda r: r.slot_waiting(SlotWait(1, NOW_S)),
+        lambda r: r.slot_cleared(),
+        lambda r: r.restart_requested(7, NOW_S),
+        lambda r: r.restart_cleared(),
+    ]
+    for call in calls:
+        assert call(rec).version == rec.version + 1
+
+
+def test_simple_transitions_set_their_fields():
+    rec = PipelineRunRecord(db="db", run="a1", steps=("a", "b"))
+    assert rec.paused().is_paused and not rec.paused().resumed().is_paused
+    item = InFlightChange("n", "db:n", None, "p-1", "a" * 12)
+    added = rec.in_flight_added(item)
+    assert added.in_flight == (item,)
+    assert added.in_flight_pruned(["other"]).in_flight == ()
+    assert added.in_flight_pruned(["db:n"]).in_flight == (item,)
+    wait = SlotWait(2, NOW_S)
+    assert (
+        rec.slot_waiting(wait).slot_wait == wait
+        and rec.slot_waiting(wait).slot_cleared().slot_wait is None
+    )
+    r = rec.restart_requested(42, NOW_S)
+    assert (r.restart.from_pid, r.restart.at, r.installed) == (42, NOW_S, False)  # type: ignore[union-attr]
+    assert r.restart_cleared().restart is None
+    p = _prop("a", "t-a")
+    assert rec.proposed(p).proposal == p and rec.proposed(p).ticket == "t-a"
+
+
+def test_triggers_collected_merges_sources_for_a_release_run():
+    rec = ReleaseRunRecord(db="db")
+    one = rec.triggers_collected(["b", "a"], "2026-11-06T10:00:00Z")
+    assert one.pending == PendingRelease(("a", "b"), "2026-11-06T10:00:00Z")
+    two = one.triggers_collected(["c", "a"], NOW_S)
+    assert two.pending == PendingRelease(("a", "b", "c"), NOW_S)
+    assert not hasattr(PipelineRunRecord(db="db"), "triggers_collected")
+
+
+@pytest.fixture
+def legacy(monkeypatch):
+    from beads_orch import pipeline
+    from beads_orch.config import C
+
+    monkeypatch.setattr(pipeline, "log", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline, "_run_event", lambda *a, **k: None)
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
+    monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr(
+        pipeline, "git", lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n")
+    )
+    monkeypatch.setattr(C, "pipelines", {"db": {"steps": ["propose", "plan"]}}, raising=False)
+    monkeypatch.setattr(C, "releases", {"db": {"steps": ["release"]}}, raising=False)
+    return pipeline
+
+
+@pytest.mark.parametrize("change", [None, "db:openspec/changes/one"])
+def test_begun_sets_what_begin_sets(legacy, change):
+    e = {**frozen._defaults(), "run": "old", "state": "held", "data": {"x": {"k": 1}}}
+    frozen.begin_fields(e, change, 1, ["propose", "plan"], "a" * 40, NOW, False, frozen.CHANGE)
+    base = PipelineRunRecord(db="db", run="old", run_state=RunState.HELD)
+    rec = base.begun(
+        run=e["run"],
+        change=change,
+        name=e["name"],
+        commit=e["commit"],
+        steps=("propose", "plan"),
+        index=1,
+        now=e["started"],
+    )
+    assert {k: v for k, v in _stored(rec).items()} == {k: e[k] for k in _stored(rec)}
+
+
+def test_release_begun_takes_the_pending_request(legacy):
+    e = {**frozen._defaults(frozen.RELEASE), "pending": {"by": ["a", "b"], "at": NOW_S}}
+    frozen.begin_fields(e, None, 0, ["release"], "a" * 40, NOW, False, frozen.RELEASE)
+    base = ReleaseRunRecord(db="db", pending=PendingRelease(("a", "b"), NOW_S))
+    rec = base.begun(
+        run=e["run"],
+        change=None,
+        name=None,
+        commit=e["commit"],
+        steps=("release",),
+        index=0,
+        now=e["started"],
+    )
+    assert (list(rec.by), rec.pending) == (e["by"], e["pending"]) == (["a", "b"], None)
+
+
+def _ctx(e):
+    """A step context over the stored-form entry `e`; the step's next record is written to `e`."""
+    from .entry_ctx import EntryContext
+
+    return EntryContext("db", "propose", "", 0, e, {}, {}, {}, NOW)
+
+
+def test_proposal_noted_equals_note_proposed(legacy):
+    e = {
+        **frozen._defaults(),
+        "batch": None,
+        "proposal": _proposal_dict(_prop("a", "t-a", change_ticket="c-9")),
+    }
+    legacy._note_proposed(_ctx(e))
+    rec = PipelineRunRecord(db="db", proposal=_prop("a", "t-a", change_ticket="c-9"))
+    (note,) = rec.proposal_noted(e["proposed"][0]["at"]).history
+    got = {
+        "change": note.change,
+        "batch": note.batch,
+        "candidates": list(note.candidates),
+        "ticket": note.ticket,
+        "change_ticket": note.change_ticket,
+        "at": note.at,
+    }
+    assert got == e["proposed"][0]
+
+
+def test_parked_equals_park_for_expedited(legacy, monkeypatch):
+    monkeypatch.setattr(legacy, "expedited_batch", lambda s, db, e: "fast")
+    monkeypatch.setattr(legacy, "_expedited_ids", lambda s, db, c: [])
+    monkeypatch.setattr(legacy, "_run_closed", lambda *a, **k: None)
+    monkeypatch.setattr(legacy, "_begin", lambda rec, *a, **k: rec)
+    p = _prop("a", "t-a")
+    e = {
+        **frozen._defaults(),
+        "run": "r1",
+        "state": "waiting",
+        "change_ticket": "c-9",
+        "proposal": _proposal_dict(p),
+    }
+    legacy._park_for_expedited(_ctx(e), legacy.Outcome("wait", "w"), "a")
+    rec = PipelineRunRecord(
+        db="db", run="r1", run_state=RunState.WAITING, change_ticket="c-9", proposal=p
+    ).parked("a", e["parked"][0]["at"])
+    (x,) = rec.parked_proposals
+    assert {
+        "run": x.run,
+        "batch": x.batch,
+        "proposal": _proposal_dict(x.proposal),
+        "change_ticket": x.change_ticket,
+        "at": x.at,
+    } == e["parked"][0]
+    assert rec.state.value == e["state"] == "done"
+
+
+def test_resumed_parked_equals_resume_parked(legacy, monkeypatch):
+    p, q = _prop("a", "t-a"), _prop("b", "t-b")
+    entries = [
+        {
+            "run": "r1",
+            "batch": "a",
+            "proposal": _proposal_dict(p),
+            "change_ticket": "c-1",
+            "at": NOW_S,
+        },
+        {
+            "run": "r2",
+            "batch": "b",
+            "proposal": _proposal_dict(q),
+            "change_ticket": None,
+            "at": NOW_S,
+        },
+    ]
+    e = {**frozen._defaults(), "parked": [dict(x) for x in entries]}
+    monkeypatch.setattr(legacy, "parked_drop_reason", lambda db, x: None)
+    monkeypatch.setattr(legacy, "next_choice", lambda s, db, rec, live: (None, entries[0], []))
+    legacy._resume_parked(_ctx(e))
+    rec = PipelineRunRecord(
+        db="db",
+        parked_proposals=tuple(
+            ParkedProposal(
+                x["run"],
+                x["batch"],
+                _prop(x["batch"], "t-" + x["batch"]),
+                x["change_ticket"],
+                x["at"],
+            )
+            for x in entries
+        ),
+    ).resumed_parked("t-a")
+    assert (rec.batch, _proposal_dict(rec.proposal), rec.change_ticket) == (  # type: ignore[arg-type]
+        e["batch"],
+        e["proposal"],
+        e["change_ticket"],
+    )
+    assert [x.run for x in rec.parked_proposals] == [x["run"] for x in e["parked"]] == ["r2"]
+
+
+def test_stored_sets_what_candidates_store_sets(monkeypatch):
+    from beads_orch import candidates
+
+    monkeypatch.setattr(candidates, "_known_dbs", lambda: {"sys"})
+    first = candidates.Ranking(
+        [{"name": "n1", "candidates": ["c-1"], "size": "S", "blocked_by": [], "reason": ""}],
+        [],
+        {"c-1": "sys"},
+    )
+    second = candidates.Ranking(
+        [{"name": "n2", "candidates": ["c-2"], "size": "S", "blocked_by": [], "reason": ""}],
+        [{"type": "t", "ids": ["c-2"]}],
+        {"c-2": "sys", "c-3": "other"},
+        bug_where={"b-1": "sys", "b-2": "other"},
+    )
+    s: dict = {"candidates": {"pins": ["c-1"], "applied": ["x"]}}
+    candidates.store(s, "sys", "r-1", first, NOW)
+    rec = RankingRecord(pins=("c-1",), applied=("x",)).stored(
+        db="sys",
+        ticket="r-1",
+        now=NOW_S,
+        batches=first.batches,
+        housekeeping=first.housekeeping,
+        bug_batches=first.bug_batches,
+        triage=first.triage,
+        overlaps=first.overlaps,
+        bug_where=first.bug_where,
+        bug_origin={},
+        where=first.where,
+        known={"sys"},
+    )
+    candidates.store(s, "sys", "r-2", second, NOW, {"b-1": "agent", "b-2": "human"})
+    rec = rec.stored(
+        db="sys",
+        ticket="r-2",
+        now=NOW_S,
+        batches=second.batches,
+        housekeeping=second.housekeeping,
+        bug_batches=second.bug_batches,
+        triage=second.triage,
+        overlaps=second.overlaps,
+        bug_where=second.bug_where,
+        bug_origin={"b-1": "agent", "b-2": "human"},
+        where=second.where,
+        known={"sys"},
+    )
+    raw = s["candidates"]
+    got = {
+        f: json.loads(json.dumps(getattr(rec, f), default=dict))
+        for f in (
+            "previous",
+            "at",
+            "db",
+            "ticket",
+            "batches",
+            "housekeeping",
+            "bug_batches",
+            "triage",
+            "overlaps",
+            "bug_where",
+            "bug_origin",
+            "where",
+            "applied",
+            "pins",
+        )
+    }
+    assert got == {f: raw[f] for f in got}
+    assert rec.version == 3
+
+
+def test_ranking_bookkeeping_transitions():
+    rec = RankingRecord(pins=("a", "b", "c"))
+    assert rec.pins_dropped(["b"]).pins == ("a", "c")
+    assert rec.pins_set(["z"]).pins == ("z",)
+    assert rec.applied_noted(["k1"]).applied == ("k1",)
+    assert rec.asked_noted(["a", "a", "b"]).asked_noted(["b", "c"]).asked == ("a", "b", "c")
+    assert rec.done_seen_noted({"b", "a"}).done_seen == ("a", "b")
+    assert rec.bug_step_kept("d", "t-1", NOW_S, {"status": "done"}).bug_step["digest"] == "d"  # type: ignore[index]
+    open_ = RankOpen("sys", "s-1", NOW_S, "manual")
+    opened = rec.rank_opened(open_, ["a"], NOW_S)
+    assert (opened.open, opened.requested_at, opened.asked) == (open_, NOW_S, ("a",))
+    assert opened.version == rec.version + 1
+
+
+@pytest.mark.parametrize(
+    "rec", [PipelineRunRecord(db="db", run="a1"), ReleaseRunRecord(db="db"), RankingRecord()]
+)
+def test_run_level_records_are_frozen_and_refuse_unknown_fields(rec):
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        rec.version = 9  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        rec.evolve(nope=1)
+    with pytest.raises(TypeError):
+        rec.evolve(version=3)
+    assert rec.evolve().version == rec.version + 1
+
+
+def test_run_ref_and_to_unit():
+    assert PipelineRunRecord(db="db").ref is None
+    assert PipelineRunRecord(db="db").to_unit() is None
+    rec = ReleaseRunRecord(db="db", run="abc", release_version="1.2.0", extra={"x": 1})
+    assert str(rec.ref) == "release-run:db:abc" and rec.kind is UnitKind.RELEASE_RUN
+    unit = PipelineRunRecord(db="db", run="abc", version=3, run_state=RunState.HELD).to_unit()
+    assert unit is not None
+    assert (unit.ref.kind, str(unit.ref), unit.version, unit.state) == (
+        UnitKind.PIPELINE_RUN,
+        "pipeline-run:db:abc",
+        3,
+        "held",
+    )
+    assert rec.to_unit().data["x"] == 1  # type: ignore[union-attr]
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        rec.run = "z"  # type: ignore[misc]
+
+
+def test_run_record_caps_equal_the_readers_caps():
+    from beads_orch import candidates, pipeline, slots
+    from beads_orch.core import units
+
+    assert (units.PROPOSED_MAX, units.PARKED_MAX, units.PENDING_MAX) == (
+        pipeline.PROPOSED_MAX,
+        pipeline.PARKED_MAX,
+        pipeline.PENDING_MAX,
+    )
+    assert (units.IN_FLIGHT_MAX, units.ASKED_MAX) == (slots.IN_FLIGHT_MAX, candidates.ASKED_MAX)
