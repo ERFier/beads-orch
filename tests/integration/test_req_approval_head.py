@@ -14,7 +14,9 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import approval, gitops, loop
+from beads_orch.adapters import git as adapters_git
 from beads_orch.config import C
+from tests.integration.test_gitops import patch_vcs
 from tests.integration.test_req_merge_mechanics import Recorder, commit, g, human_commit
 
 DB = "csaf-toolkit"
@@ -50,20 +52,21 @@ def env(workspace, tmp_path, monkeypatch):
     g(repo, "checkout", "-qb", "docs/human")  # develop has no checkout: update-ref path
     rec = Recorder(gitops.git)
     monkeypatch.setattr(gitops, "git", rec)
+    monkeypatch.setattr(adapters_git, "git", rec)
     monkeypatch.setattr(approval, "git", rec)
     merges, outcomes = [], []
-    real_merge_into, real_do_merge = gitops.merge_into, gitops.do_merge
+    real_do_merge = gitops.do_merge
 
-    def merge_into(db, branch, target, **kw):
+    def merge_into(real, branch, target, **kw):
         merges.append((branch, target))
-        return real_merge_into(db, branch, target, **kw)
+        return real.merge_into(branch, target, **kw)
 
     def do_merge(*a, **k):
         r = real_do_merge(*a, **k)
         outcomes.append((k, r))
         return r
 
-    monkeypatch.setattr(gitops, "merge_into", merge_into)
+    patch_vcs(monkeypatch, merge_into=merge_into)
     monkeypatch.setattr(gitops, "do_merge", do_merge)
     monkeypatch.setattr(loop, "do_merge", do_merge)  # the merge queue calls its own import
     gates = []

@@ -12,9 +12,12 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import config, gitops, kinds, pipeline
+from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import Part
 from beads_orch.config import C
+from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
+from tests.integration.test_gitops import patch_vcs
 from tests.integration.test_pipeline_release import env as release_env  # noqa: F401
 from tests.integration.test_pipeline_release import run as release_run
 from tests.integration.test_req_merge_mechanics import env, g  # noqa: F401
@@ -64,14 +67,20 @@ def test_send_back_removes_review_tool(monkeypatch):
     assert "review_tool" not in st
 
 
+def _is_merge_into(node: ast.Call) -> bool:
+    """A call of `merge_into(...)` or of the method `<vcs>.merge_into(...)`."""
+    func = node.func
+    return getattr(func, "id", "") == "merge_into" or getattr(func, "attr", "") == "merge_into"
+
+
 @pytest.mark.req("REQ-166")
 def test_only_ticket_and_change_merges_pass_trailers():
     tree = ast.parse(inspect.getsource(gitops))
     owners = {}
     for fn in ast.walk(tree):
-        if isinstance(fn, ast.FunctionDef):
+        if isinstance(fn, ast.FunctionDef) and fn.name != "merge_into":  # not the thin delegate
             for node in ast.walk(fn):
-                if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "merge_into":
+                if isinstance(node, ast.Call) and _is_merge_into(node):
                     owners[(fn.name, node.lineno)] = [k.arg for k in node.keywords]
     passing = {name for (name, _), kws in owners.items() if "trailers" in kws}
     assert passing == {"do_merge", "_merge_change"}
@@ -468,7 +477,7 @@ def test_req166_d_message_ends_with_one_blank_line_and_the_trailer(env, rtools):
 
 @pytest.mark.req("REQ-166")
 def test_req166_d_trailers_are_one_per_line_after_one_blank_line(env):  # noqa: F811
-    assert gitops.merge_into(
+    assert _vcs_merge_into(
         "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("A: 1", "B: 2")
     ) == (
         True,
@@ -484,8 +493,8 @@ def test_req166_d_trailers_are_one_per_line_after_one_blank_line(env):  # noqa: 
 @pytest.mark.parametrize("bad", ["a\nb", "x y", "x\x85y", "", 5])
 def test_req166_d_malformed_trailer_is_dropped_logged_and_the_merge_done(env, monkeypatch, bad):  # noqa: F811
     logs = []
-    monkeypatch.setattr(gitops, "log", logs.append)
-    assert gitops.merge_into(
+    monkeypatch.setattr(adapters_git, "log", logs.append)
+    assert _vcs_merge_into(
         "db", "feature/x", "develop", allowed=lambda _b: True, trailers=(bad,)
     ) == (True, "", "")
     assert logs == ["feature/x: dropped a malformed merge trailer"]
@@ -497,8 +506,8 @@ def test_req166_d_malformed_trailer_is_dropped_logged_and_the_merge_done(env, mo
 @pytest.mark.req("REQ-166")
 def test_req166_d_a_good_trailer_survives_next_to_a_bad_one(env, monkeypatch):  # noqa: F811
     logs = []
-    monkeypatch.setattr(gitops, "log", logs.append)
-    gitops.merge_into(
+    monkeypatch.setattr(adapters_git, "log", logs.append)
+    _vcs_merge_into(
         "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("a\nb", "Ok: 1")
     )
     assert g(env.repo, "log", "-1", "--format=%B", "develop").endswith("\n\nOk: 1")
@@ -508,7 +517,7 @@ def test_req166_d_a_good_trailer_survives_next_to_a_bad_one(env, monkeypatch):  
 def _merge_into_calls(src):
     out = []
     for node in ast.walk(ast.parse(src)):
-        if isinstance(node, ast.Call) and getattr(node.func, "id", "") == "merge_into":
+        if isinstance(node, ast.Call) and _is_merge_into(node):
             out.append([k.arg for k in node.keywords])
     return out
 
@@ -519,13 +528,12 @@ def test_req166_e_change_merge_carries_the_trailer(change_env, rtools, monkeypat
     monkeypatch.setattr(gitops.C, "tools", rtools, raising=False)
     gitops.tstate(e.s, "db", "epic")["review_tool"] = "rev"
     seen = []
-    real = gitops.merge_into
 
-    def spy(db, branch, target, **kw):
+    def spy(real, branch, target, **kw):
         seen.append(set(kw) - {"allowed"})
-        return real(db, branch, target, **kw)
+        return real.merge_into(branch, target, **kw)
 
-    monkeypatch.setattr(gitops, "merge_into", spy)
+    patch_vcs(monkeypatch, merge_into=spy)
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
     assert seen == [{"trailers"}]
     msg = g(e.repo, "log", "-1", "--format=%B", "develop")
@@ -535,13 +543,20 @@ def test_req166_e_change_merge_carries_the_trailer(change_env, rtools, monkeypat
 @pytest.mark.req("REQ-166")
 def test_req166_e_release_merges_carry_no_trailer(release_env, monkeypatch):  # noqa: F811
     seen = []
-    real = pipeline.merge_into
+    real_vcs = pipeline.vcs
 
-    def spy(db, branch, target, **kw):
-        seen.append((target, set(kw) - {"allowed"}))
-        return real(db, branch, target, **kw)
+    class Spy:
+        def __init__(self, db):
+            self._real = real_vcs(db)
 
-    monkeypatch.setattr(pipeline, "merge_into", spy)
+        def __getattr__(self, name):
+            return getattr(self._real, name)
+
+        def merge_into(self, source, target, **kw):
+            seen.append((target, set(kw) - {"allowed"}))
+            return self._real.merge_into(source, target, **kw)
+
+    monkeypatch.setattr(pipeline, "vcs", Spy)
     e = release_run(release_env)
     assert e["state"] == "done"
     assert seen == [("main", set()), ("develop", set())]
@@ -554,14 +569,14 @@ def test_req166_e_release_merges_carry_no_trailer(release_env, monkeypatch):  # 
 def test_req166_f_move_branch_called_once_with_the_old_tip(env, monkeypatch):  # noqa: F811
     old = g(env.repo, "rev-parse", "develop")
     moves = []
-    real = gitops._move_branch
+    real = adapters_git.GitVcs.move_branch
 
-    def spy(db, target, new, old_, **kw):
-        moves.append((db, target, old_, {k: v for k, v in kw.items() if k != "allowed"}))
-        return real(db, target, new, old_, **kw)
+    def spy(self, target, new, old_, *, allowed, message=""):
+        moves.append((self.db, target, old_, {"msg": message}))
+        return real(self, target, new, old_, allowed=allowed, message=message)
 
-    monkeypatch.setattr(gitops, "_move_branch", spy)
-    assert gitops.merge_into(
+    monkeypatch.setattr(adapters_git.GitVcs, "move_branch", spy)
+    assert _vcs_merge_into(
         "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("Reviewed-by: R",)
     ) == (
         True,
@@ -575,14 +590,14 @@ def test_req166_f_move_branch_called_once_with_the_old_tip(env, monkeypatch):  #
 @pytest.mark.req("REQ-166")
 def test_req166_f_return_values_unchanged_for_a_moved_target(env, monkeypatch):  # noqa: F811
     old = g(env.repo, "rev-parse", "develop")
-    real = gitops._move_branch
+    real = adapters_git.GitVcs.move_branch
 
-    def race(db, target, new, old_, **kw):
+    def race(self, target, new, old_, *, allowed, message=""):
         g(env.repo, "update-ref", "refs/heads/develop", env.head, old)  # someone else moves it
-        return real(db, target, new, old_, **kw)
+        return real(self, target, new, old_, allowed=allowed, message=message)
 
-    monkeypatch.setattr(gitops, "_move_branch", race)
-    ok, kind, why = gitops.merge_into(
+    monkeypatch.setattr(adapters_git.GitVcs, "move_branch", race)
+    ok, kind, why = _vcs_merge_into(
         "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("Reviewed-by: R",)
     )
     assert (ok, kind) == (False, "conflict") and why.startswith("target moved: develop changed")

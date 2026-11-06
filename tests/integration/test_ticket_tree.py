@@ -283,7 +283,10 @@ def _repo(tmp_path, monkeypatch):
     g("commit", "-q", "--allow-empty", "-m", "base")
     g("checkout", "-q", "-b", "feature/x")
     g("commit", "-q", "--allow-empty", "-m", "work")
+    from beads_orch.adapters import git as adapters_git
+
     monkeypatch.setattr(gitops, "ref_dir", lambda db: tmp_path)
+    monkeypatch.setattr(adapters_git, "ref_dir", lambda db: tmp_path)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     return gitops, g
 
@@ -297,10 +300,20 @@ def test_replan_failed_ref_write_raises_and_keeps_branch(tmp_path, monkeypatch):
             return subprocess.CompletedProcess(a, 1, "", "cannot lock ref")
         return real(*a, **k)
 
+    from beads_orch.adapters import git as adapters_git
+
     monkeypatch.setattr(gitops, "git", failing)
+    monkeypatch.setattr(adapters_git, "git", failing)
     with pytest.raises(gitops.KeepError):
         gitops.keep_replanned("r", "t-1", "feature/x")
     assert gitops.git("rev-parse", "--verify", "refs/heads/feature/x", cwd=tmp_path).stdout
+
+
+def test_prune_replanned_deletes_the_kept_refs(tmp_path, monkeypatch):
+    gitops, _ = _repo(tmp_path, monkeypatch)
+    assert gitops.keep_replanned("r", "t-1", "feature/x") == "refs/orch/replanned/t-1/1"
+    gitops.prune_replanned("r", "t-1")
+    assert gitops.replanned_refs("r", "t-1") == []
 
 
 def test_replan_failed_enumeration_raises_and_keeps_earlier_tips(tmp_path, monkeypatch):

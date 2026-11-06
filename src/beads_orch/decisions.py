@@ -17,6 +17,7 @@ from datetime import date as _date
 from pathlib import Path
 
 from . import beads
+from .adapters.beads import tracker
 from .approval import clean
 from .beads import change_value_ok
 from .hooks import Feature, register_feature
@@ -205,7 +206,7 @@ def registry(s: dict, db: str) -> dict[str, dict]:
 
 def records(db: str) -> dict[str, dict]:
     """All decision-labelled issues of the database by id; raises when `bd` fails."""
-    rows = beads.bd(db, "list", "--all", "--label", "decision", "--limit", "0", js=True)
+    rows = tracker(db).all(label="decision")
     return {r["id"]: r for r in rows or [] if isinstance(r, dict) and isinstance(r.get("id"), str)}
 
 

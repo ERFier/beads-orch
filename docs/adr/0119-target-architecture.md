@@ -34,6 +34,8 @@ Every transition that others react to emits a typed **domain event** (`core.even
 
 Each part of the outside world gets a `typing.Protocol` in `ports/`: the tracker, the VCS, agent runs, gate runs, notifications, review hosts and spec formats. Adapters in `adapters/` implement them. The test fakes implement the same Protocols, and contract tests run against both.
 
+*Note (2026-11-05):* [ADR-0125](0125-ports-tracker-vcs.md) implements this decision for the Tracker and Vcs ports.
+
 ### Decision 5: Typed unit store, one admission manager, one read model
 
 Repositories in `store/` read and write the unit records and the outbox over today's storage (`state.json` and the Beads orch record). One admission manager decides whether a unit may start. One read model per pass feeds every status view.

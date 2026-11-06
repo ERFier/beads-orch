@@ -15,7 +15,9 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import approval, gitops, loop
+from beads_orch.adapters import git as adapters_git
 from tests.e2e.test_flow import _state_ticket
+from tests.fakes.vcs import merge_into as _vcs_merge_into
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 ISSUE = {"id": "t-1", "title": "x", "labels": ["role:impl-simple"]}
@@ -86,8 +88,10 @@ def env(tmp_path, monkeypatch):
     rec = Recorder(gitops.git)
     log = SimpleNamespace(closes=[], labels_added=[], labels_removed=[], notes=[], status=[])
     monkeypatch.setattr(gitops, "git", rec)
+    monkeypatch.setattr(adapters_git, "git", rec)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "wt_path", lambda db, tid: wt_root / db / tid)
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
@@ -259,7 +263,7 @@ def test_req101d_target_moves_after_base_check_no_commit_tree_then_retried(env, 
 
 def test_req101e_branch_missing_is_env(env):
     """REQ-101 (e): a missing branch is env through do_merge's merge step."""
-    ok, kind, why = gitops.merge_into("db", "feature/gone", "develop", allowed=lambda _b: True)
+    ok, kind, why = _vcs_merge_into("db", "feature/gone", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "env") and "feature/gone" in why
     assert not env.rec.commands("commit-tree") and not env.rec.commands("update-ref")
 
@@ -315,7 +319,7 @@ def test_req103a_other_branch_checkout_never_a_cwd(env):
     """REQ-103 (a): no git call uses a checkout of another branch except `worktree list`."""
     dirty_main(env.repo)
     before = snapshot(env.repo)
-    assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
+    assert _vcs_merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
         True,
         "",
         "",
@@ -330,7 +334,7 @@ def test_req103_target_in_two_worktrees_is_checkout_and_nothing_written(env):
     second = env.tmp / "second"
     g(env.repo, "worktree", "add", "--force", str(second), "develop")
     before_main, before_second, before_refs = snapshot(env.repo), snapshot(second), refs(env.repo)
-    ok, kind, why = gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
+    ok, kind, why = _vcs_merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "checkout")
     assert "more than one working copy" in why and str(second) in why
     assert (snapshot(env.repo), snapshot(second), refs(env.repo)) == (
@@ -589,3 +593,23 @@ def test_req10d_flow_gate_that_cannot_start_holds(workspace):
     assert g(tk, "rev-parse", "develop") == develop
     st = _state_ticket(ws, "csaf-toolkit", tid) or {}
     assert st.get("sendbacks", 0) == st_before.get("sendbacks", 0)
+
+
+def test_req596_ticket_merge_through_adapter(env, monkeypatch):
+    """REQ-596: an approved ticket merge is built by GitVcs.merge_into, a two-parent commit."""
+    calls = []
+    real = adapters_git.GitVcs.merge_into
+
+    def spy(self, branch, target, **kw):
+        calls.append((branch, target))
+        return real(self, branch, target, **kw)
+
+    monkeypatch.setattr(adapters_git.GitVcs, "merge_into", spy)
+    assert run_merge(env) == (True, "", "")
+    assert calls == [("feature/x", "develop")]
+    parents = g(env.repo, "rev-list", "--parents", "-n", "1", "develop").split()[1:]
+    assert parents == [env.old, env.head]
+    assert (
+        g(env.repo, "log", "-1", "--format=%s", "develop")
+        == "Merge branch 'feature/x' into develop"
+    )
