@@ -24,6 +24,7 @@ from pathlib import PurePosixPath
 from typing import TypeGuard
 
 from . import __version__, agents, candidates, config, confkeys, hooks, pool, progress, slots
+from .adapters.git import vcs
 from .agents import install_fingerprint
 from .approval import clean
 from .beads import (
@@ -59,8 +60,6 @@ from .gitops import (
     _ID_OK,
     CANDIDATES_LINE_RE,  # noqa: F401 - re-exported
     CANDIDATES_MAX,  # noqa: F401 - re-exported
-    _branch_lock,
-    _move_branch,
     candidate_coverage,
     change_candidates,
     change_expedited,
@@ -68,7 +67,6 @@ from .gitops import (
     create_tag,
     hold_human,
     merge_base_into,
-    merge_into,
     movable,
     parse_candidates_line,  # noqa: F401 - re-exported
     ref_dir,
@@ -2389,17 +2387,18 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
             if bad.startswith("!"):
                 return _fail(bad[1:])
             return _fail(f"release commit changes {bad} outside the changelog")
-        with _branch_lock(db, branch):
-            ok, kind, why = _move_branch(
-                db,
+        with vcs(db)._branch_lock(branch):
+            res = vcs(db).move_branch(
                 branch,
                 head,
                 before,
                 allowed=lambda b: b == branch,
-                msg=f"orch: release {version} commit",
+                message=f"orch: release {version} commit",
             )
-        if not ok:
-            return _fail(f"publishing the release commit to {branch} failed ({kind}): {why}")
+        if not res.ok:
+            return _fail(
+                f"publishing the release commit to {branch} failed ({res.kind}): {res.why}"
+            )
         rel["commit"] = head
     return None
 
@@ -2442,9 +2441,9 @@ def _release_merge(
         )
     if not _rb_movable(ctx, rb):
         return _fail(f"{rb} is not a branch orch may move")
-    ok, kind, why = merge_into(db, branch, rb, allowed=lambda b: _rb_movable(ctx, b))
-    if not ok:
-        return _fail(f"merge into {rb} failed ({kind}): {why}")
+    res = vcs(db).merge_into(branch, rb, allowed=lambda b: _rb_movable(ctx, b))
+    if not res.ok:
+        return _fail(f"merge into {rb} failed ({res.kind}): {res.why}")
     new = _rev(db, f"refs/heads/{rb}")
     if new is None:
         return _fail(f"branch {rb} not found")
@@ -2479,17 +2478,16 @@ def _merge_base_into_release(
             return _moved(ref, rel["back"], tip)
     elif tip == rel["commit"]:
         # a fast-forward: the release commit is a parent of the release merge
-        with _branch_lock(db, branch):
-            ok, kind, why = _move_branch(
-                db,
+        with vcs(db)._branch_lock(branch):
+            res = vcs(db).move_branch(
                 branch,
                 main_merge,
                 rel["commit"],
                 allowed=lambda b: b == branch,
-                msg=f"orch: release {rel['version']}",
+                message=f"orch: release {rel['version']}",
             )
-        if not ok:
-            return _fail(f"moving {branch} to the release merge failed ({kind}): {why}")
+        if not res.ok:
+            return _fail(f"moving {branch} to the release merge failed ({res.kind}): {res.why}")
         tip = main_merge
     elif tip != main_merge:
         return _moved(ref, rel["commit"], tip)
@@ -2516,17 +2514,16 @@ def _merge_base_into_release(
             return _fail(f"merge back changes {bad} outside the changelog")
         if tip is None:
             return _fail(f"branch {branch} not found")
-        with _branch_lock(db, branch):
-            ok, kind, why = _move_branch(
-                db,
+        with vcs(db)._branch_lock(branch):
+            res = vcs(db).move_branch(
                 branch,
                 head,
                 tip,
                 allowed=lambda b: b == branch,
-                msg=f"orch: release {rel['version']} merge back",
+                message=f"orch: release {rel['version']} merge back",
             )
-        if not ok:
-            return _fail(f"publishing the merge back to {branch} failed ({kind}): {why}")
+        if not res.ok:
+            return _fail(f"publishing the merge back to {branch} failed ({res.kind}): {res.why}")
         rel["back"] = head
     return None
 
@@ -2544,15 +2541,15 @@ def _release_back(
     base_ref = f"refs/heads/{base}"
     back = rel.get("back")
     if back is None and _is_ancestor(db, base_ref, f"refs/heads/{rb}"):
-        ok, kind, why = merge_into(db, rb, base, allowed=lambda b: movable(db, b, ctx.s))
-        if ok:
+        res = vcs(db).merge_into(rb, base, allowed=lambda b: movable(db, b, ctx.s))
+        if res.ok:
             return None
-        if kind == "conflict":
+        if res.kind == "conflict":
             return _fail(
                 f"{base} moved since the release; merge {rb} into {base} by hand, "
                 "then orch pipeline skip release"
             )
-        return _fail(f"merge into {base} failed ({kind}): {why}")
+        return _fail(f"merge into {base} failed ({res.kind}): {res.why}")
     if back is None or not _is_ancestor(db, base_ref, back):
         if (out := _merge_base_into_release(ctx, rel, base, directory, filename)) is not None:
             return out
@@ -2560,12 +2557,12 @@ def _release_back(
     tip = _rev(db, f"refs/heads/{branch}")
     if tip != rel["back"]:
         return _moved(f"refs/heads/{branch}", rel["back"], tip)
-    ok, kind, why = merge_into(db, branch, base, allowed=lambda b: movable(db, b, ctx.s))
-    if ok:
+    res = vcs(db).merge_into(branch, base, allowed=lambda b: movable(db, b, ctx.s))
+    if res.ok:
         return None
-    if kind == "conflict" and not _is_ancestor(db, base_ref, rel["back"]):
+    if res.kind == "conflict" and not _is_ancestor(db, base_ref, rel["back"]):
         return Outcome("wait", f"{base} moved during the merge back; merging again")
-    return _fail(f"merge into {base} failed ({kind}): {why}")
+    return _fail(f"merge into {base} failed ({res.kind}): {res.why}")
 
 
 def _release_state_ok(e: dict, rel: dict) -> bool:

@@ -4,7 +4,7 @@ import subprocess
 
 import pytest
 
-from beads_orch import approval, config
+from beads_orch import approval, beads, config
 from beads_orch.config import Config
 from beads_orch.store.tickets import tickets as ticket_repo
 
@@ -113,7 +113,7 @@ def test_note_seen_runs_no_subprocess(policy_cfg, monkeypatch):
         raise AssertionError("process started")
 
     monkeypatch.setattr(subprocess, "run", boom)
-    monkeypatch.setattr(approval, "bd", boom)
+    monkeypatch.setattr(beads, "bd", boom)
     assert approval.note_seen(_state(), "r", "t1", ["security-sensitive"]) is True
 
 

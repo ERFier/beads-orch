@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops, journal
+from beads_orch.adapters import git as adapters_git
 from beads_orch.gitops import C
 from beads_orch.store.tickets import tickets as ticket_repo
 
@@ -52,6 +53,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "log", lambda msg, *a, **k: lines.append(str(msg)))
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(

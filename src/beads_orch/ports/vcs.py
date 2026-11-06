@@ -1,35 +1,48 @@
-"""The Vcs port: branches, worktrees and merges (git today)."""
+"""The Vcs port: branches, worktrees and merges."""
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, runtime_checkable
+
+
+class VcsError(RuntimeError):
+    """The VCS could not answer (for example, the worktree registry is unreadable)."""
+
+
+@dataclass(frozen=True)
+class MoveOutcome:
+    ok: bool
+    kind: str  # "" when ok; else "refused", "env", "conflict" or "checkout"
+    why: str  # "" when ok; else today's message of gitops._move_branch
 
 
 @dataclass(frozen=True)
 class MergeOutcome:
-    """The result of `Vcs.merge_into`: the new commit, or the conflicting paths."""
+    ok: bool
+    kind: str  # as MoveOutcome
+    why: str  # today's message of gitops.merge_into
+    commit: str | None = None  # the merge commit when ok, else None
 
-    commit: str | None
-    conflicts: tuple[str, ...] = ()
 
-
+@runtime_checkable
 class Vcs(Protocol):
-    """Version control of one repo. orch never pushes through this port (ADR-0090 aside)."""
-
-    def head(self, ref: str) -> str | None:
-        """Return the commit a ref points to, or None when it does not exist."""
-        ...
-
-    def worktree(self, branch: str, base: str) -> Path:
-        """Return a worktree of `branch`, creating the branch from `base` when it is missing."""
-        ...
-
-    def update_ref(self, ref: str, new: str, old: str) -> bool:
-        """Move `ref` from `old` to `new` (compare-and-swap); False when `ref` moved meanwhile."""
-        ...
-
-    def merge_into(self, source: str, target: str, message: str) -> MergeOutcome:
-        """Merge `source` into `target` without a checkout orch does not own (ADR-0019)."""
-        ...
+    def resolve(self, rev: str, *, at: Path | None = None) -> str | None: ...
+    def is_ancestor(self, old: str, new: str) -> bool: ...
+    def checkouts(self, branch: str) -> tuple[Path, ...]: ...  # raises VcsError
+    def worktree(self, path: Path, branch: str, base: str) -> Path: ...
+    def update_ref(self, ref: str, new: str, old: str | None, message: str = "") -> bool: ...
+    def delete_ref(self, ref: str) -> None: ...
+    def move_branch(
+        self, target: str, new: str, old: str, *, allowed: Callable[[str], bool], message: str = ""
+    ) -> MoveOutcome: ...
+    def merge_into(
+        self,
+        source: str,
+        target: str,
+        *,
+        allowed: Callable[[str], bool],
+        trailers: tuple[str, ...] = (),
+    ) -> MergeOutcome: ...

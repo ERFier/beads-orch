@@ -15,7 +15,8 @@ from dataclasses import asdict, dataclass
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
-from .beads import all_issues, bd, labels
+from .adapters.beads import tracker
+from .beads import all_issues, labels
 from .config import APPROVAL_DEFAULTS, GATE_STAGES, C, Config, base_of, repo_path
 from .hooks import Feature, register_feature
 from .store.tickets import tickets
@@ -364,9 +365,7 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
     per: dict[str, set[str]] = {}
     try:
         if unit.kind == "ticket":
-            d = bd(db, "show", unit.id, js=True)
-            if isinstance(d, list):
-                d = d[0] if d else None
+            d = tracker(db).get(unit.id)
             if not isinstance(d, dict):
                 raise RuntimeError("bd show returned no issue")
             per[unit.id] = {n for n in labels(d) if isinstance(n, str)}

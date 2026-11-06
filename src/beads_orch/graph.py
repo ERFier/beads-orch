@@ -10,6 +10,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from typing import NamedTuple, TypeGuard
 
 from . import beads, flowdef, journal, shared
+from .adapters.beads import tracker
 from .config import C, all_dbs, key, root_of
 from .flow import Candidate, one_line
 from .gitops import _ID_OK
@@ -557,8 +558,7 @@ def _with_dependencies(
         if not ids:
             continue
         try:
-            shown = beads.bd(db, "show", *ids, js=True)
-            shown_rows = shown if isinstance(shown, list) else [shown]
+            shown_rows = tracker(db).get_many(ids)
             found = {_id(x): x.get("dependencies") for x in shown_rows if isinstance(x, dict)}
             for tid in ids:
                 deps = found.get(tid)
