@@ -125,6 +125,7 @@ from .state import (
     runs,
     save_state,
 )
+from .store.changes import changes as change_repo
 from .store.tickets import tickets as ticket_repo
 from .util import git, parse_time, utc_z
 
@@ -982,7 +983,9 @@ def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> 
             elif human:
                 parts.append("held — needs human")
         name = PurePosixPath(k.split(":", 1)[1]).name
-        branch = rec.get("integration_branch") or integration_branch(k, rec)
+        branch = rec.get("integration_branch") or integration_branch(
+            k, change_repo(s).get(db, k.split(":", 1)[1])
+        )
         text = "; ".join(parts)
         lines.append(
             f"  {branch}  change {name} (epic {one_line(epic, 80)})" + (f": {text}" if text else "")

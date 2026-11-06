@@ -576,15 +576,15 @@ def dispatchable(
             held = held_change(db, i["id"], s) if s is not None else None
             if held is not None:
                 if skipped is not None:
-                    rec = held[1]
-                    if rec.get("conflict"):
-                        why = f"base conflict in {paths_text(rec['conflict'])}"
+                    paths = held.resolution.paths if held.resolution is not None else ()
+                    if paths:
+                        why = f"base conflict in {paths_text(list(paths))}"
                     else:
-                        why = one_line(str(rec.get("blocked")), 200)
-                    skipped.append((i["id"], "change-held", f"{held[0]}: {why}"))
-                if not quiet and _CHANGE_HELD.get((db, i["id"])) != held[0]:
-                    _CHANGE_HELD[(db, i["id"])] = held[0]
-                    log(f"{i['id']}: held by change {held[0]}")
+                        why = one_line(str(held.blocked), 200)
+                    skipped.append((i["id"], "change-held", f"{held.key}: {why}"))
+                if not quiet and _CHANGE_HELD.get((db, i["id"])) != held.key:
+                    _CHANGE_HELD[(db, i["id"])] = held.key
+                    log(f"{i['id']}: held by change {held.key}")
                 continue
             if not quiet:
                 _CHANGE_HELD.pop((db, i["id"]), None)
@@ -592,7 +592,7 @@ def dispatchable(
             if (
                 s is not None
                 and waiting_rec is not None
-                and waiting_rec[1].get("slot") == "waiting"
+                and getattr(waiting_rec, "slot_waiting_since", None) is not None
             ):
                 lim = slots.limit(db)
                 why = (
@@ -602,8 +602,8 @@ def dispatchable(
                 )
                 if skipped is not None:
                     skipped.append((i["id"], "change-slot", why))
-                if not quiet and (db, waiting_rec[0]) not in _SLOT_WAIT:
-                    _SLOT_WAIT.add((db, waiting_rec[0]))
+                if not quiet and (db, waiting_rec.key) not in _SLOT_WAIT:
+                    _SLOT_WAIT.add((db, waiting_rec.key))
                     log(f"{i['id']}: {why}")
                 continue
             red = target_red_held(db, i, s) if s is not None else None

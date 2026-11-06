@@ -11,6 +11,7 @@ import pytest
 from beads_orch import approval, loop, pipeline
 from beads_orch import preflight as pf
 from beads_orch.config import C
+from beads_orch.store.changes import changes as change_repo
 
 TIP = "a" * 40
 
@@ -126,6 +127,12 @@ def test_tick_repo_never_raises(monkeypatch):
     assert logs == ["pipeline sys: tick failed: RuntimeError"]
 
 
+def _unit(state_key: str, **stored):
+    """The typed record of a change entry stored under `state_key`."""
+    db, _, key = state_key.partition(":")
+    return change_repo({"specs": {state_key: stored}}).get(db, key)
+
+
 def test_req264_change_merge_is_queued_and_holds_the_integration_key(monkeypatch):
     """merge_or_hold never merges; the change merge's job keys name base and integration."""
     from beads_orch import gitops, pool
@@ -140,7 +147,7 @@ def test_req264_change_merge_is_queued_and_holds_the_integration_key(monkeypatch
     monkeypatch.setattr(
         gitops,
         "change_epic",
-        lambda db, tid, s: ("db:specs/x", {"integration_branch": "change/x"}),
+        lambda db, tid, s: _unit("db:specs/x", integration_branch="change/x"),
     )
     gitops.merge_or_hold("db", {"id": "epic"}, {})
     assert labels == ["ready-to-merge"]
@@ -159,19 +166,19 @@ def test_req264_integration_sync_waits_while_the_change_merge_holds_the_key(monk
 
     synced: list[str] = []
     monkeypatch.setattr(gitops, "held_change", lambda db, tid, s: None)
-    monkeypatch.setattr(gitops, "change_of", lambda db, tid, s: ("db:specs/x", {}))
+    monkeypatch.setattr(gitops, "change_of", lambda db, tid, s: _unit("db:specs/x"))
     monkeypatch.setattr(gitops, "wt_path", lambda db, tid: Path("/nonexistent/wt"))
     monkeypatch.setattr(gitops, "resolution_of", lambda db, tid, s: None)
-    monkeypatch.setattr(gitops, "ensure_integration", lambda db, k, rec: True)
+    monkeypatch.setattr(gitops, "ensure_integration", lambda db, rec, s: True)
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "change/x")
     monkeypatch.setattr(
-        gitops, "sync_integration", lambda db, k, rec: synced.append(k) or ("ok", "")
+        gitops, "sync_integration", lambda db, rec, s: synced.append(rec.key) or ("ok", "")
     )
     monkeypatch.setattr(gitops, "worktree", lambda *a, **k: (Path("/wt"), "feature/m"))
     monkeypatch.setattr(
         gitops,
         "change_epic",
-        lambda db, tid, s: ("db:specs/x", {"integration_branch": "change/x"}),
+        lambda db, tid, s: _unit("db:specs/x", integration_branch="change/x"),
     )
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     s: dict = {"tickets": {}}
@@ -265,7 +272,7 @@ def _two_target_world(monkeypatch, world):
         gitops,
         "change_epic",
         lambda db, tid, s: (
-            ("a:specs/x", {"integration_branch": "change/x"}) if tid == "a-m" else None
+            _unit("a:specs/x", integration_branch="change/x") if tid == "a-m" else None
         ),
     )
     return st

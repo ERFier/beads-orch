@@ -6,6 +6,7 @@ import pytest
 
 from beads_orch import decisions, gitops
 from beads_orch.config import C
+from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
 from tests.integration.test_req_merge_mechanics import (  # noqa: F401
@@ -98,7 +99,7 @@ def test_req360_change_scope(env, fake, monkeypatch):  # noqa: F811
     env.s["specs"] = {
         "db:chg": {"integration": True, "integration_branch": "feature/chg", "epic": "e"}
     }
-    monkeypatch.setattr(gitops, "change_of", lambda *a, **k: ("db:chg", env.s["specs"]["db:chg"]))
+    monkeypatch.setattr(gitops, "change_of", lambda *a, **k: change_repo(env.s).get("db", "chg"))
     monkeypatch.setattr(gitops, "sync_integration", lambda *a: ("ok", []))
     assert gitops.do_merge("db", "t-1", env.s, target="feature/chg") == (True, "", "")
     assert decisions.registry(env.s, "db")["rec-1"]["scope"] == "change:chg"
@@ -111,7 +112,7 @@ def test_req360_change_scope_invalid_name_holds(env, fake, monkeypatch):  # noqa
     env.s["specs"] = {
         "db:a,b": {"integration": True, "integration_branch": "feature/a,b", "epic": "e"}
     }
-    monkeypatch.setattr(gitops, "change_of", lambda *a, **k: ("db:a,b", env.s["specs"]["db:a,b"]))
+    monkeypatch.setattr(gitops, "change_of", lambda *a, **k: change_repo(env.s).get("db", "a,b"))
     monkeypatch.setattr(gitops, "sync_integration", lambda *a: ("ok", []))
     before = g(env.repo, "rev-parse", "feature/a,b")
     res = gitops.do_merge("db", "t-1", env.s, target="feature/a,b")
@@ -134,7 +135,7 @@ def test_req360_change_merge_moves_entries(change_env, fake):  # noqa: F811
 
 def test_req360_dropped_integration_removes_entries(change_env, fake, monkeypatch):  # noqa: F811
     e = change_env
-    e.rec.update(blocked=True, done=False)
+    e.rec.update(blocked="bad name", done=False)
     for rid in ("r1", "r2"):
         decisions.register(
             e.s, "db", rid, sha=SHA, date="2020-01-01", adr=None, areas=[], change=None,
@@ -142,7 +143,12 @@ def test_req360_dropped_integration_removes_entries(change_env, fake, monkeypatc
         )  # fmt: skip
     monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
     monkeypatch.setattr(gitops, "labels", lambda i: [])
-    monkeypatch.setattr(gitops, "ensure_integration", lambda db, k, rec: rec.update(blocked=True))
+
+    def blocked(db, rec, s):
+        change_repo(s).put(rec.blocked_by("bad name"))
+        return False
+
+    monkeypatch.setattr(gitops, "ensure_integration", blocked)
     gitops.check_changes(e.s)
     assert list(decisions.registry(e.s, "db")) == ["r2"]
     assert any("removed r1" in x for x in fake.logs)

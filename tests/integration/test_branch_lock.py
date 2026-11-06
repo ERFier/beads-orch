@@ -16,6 +16,7 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
+from beads_orch.store.changes import changes as change_repo
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.integration.test_gitops import patch_vcs
 
@@ -137,7 +138,11 @@ def _advance_integration(repo):
 
 
 def _sync(rec):
-    return lambda: gitops.sync_integration("db", "db:change", rec)
+    def sync():
+        s = {"specs": {"db:change": rec}}
+        return gitops.sync_integration("db", change_repo(s).get("db", "change"), s)
+
+    return sync
 
 
 def _hold_move_branch(monkeypatch, hold: Hold):
