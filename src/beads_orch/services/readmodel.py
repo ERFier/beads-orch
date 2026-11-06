@@ -23,7 +23,6 @@ class Need(enum.Flag):
     TOOLS = enum.auto()
     CLOSED = enum.auto()
     FLOW = enum.auto()
-    APPROVALS = enum.auto()
 
 
 ApprovalKind = Literal[

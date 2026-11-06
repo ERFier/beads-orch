@@ -726,7 +726,7 @@ def cmd_pending(a):
     s = load_state()
     rows = []
     human = False  # an open entry that needs a human, or a closed one to approve again
-    model = _read_model.build(s, Need.CLOSED | Need.APPROVALS)
+    model = _read_model.build(s, Need.CLOSED)
     for repo in model.repos:
         db = repo.db
         for t in repo.tickets:
@@ -1093,7 +1093,7 @@ def cmd_status(a):
     s = load_state()
     questions = _question_dicts()
     now = datetime.now(UTC)
-    model = _read_model.build(s, Need.CLOSED | Need.FLOW | Need.APPROVALS)
+    model = _read_model.build(s, Need.CLOSED | Need.FLOW)
     for repo in model.repos:
         db = repo.db
 

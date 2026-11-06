@@ -49,25 +49,3 @@ def test_build_reads_bd_ready_only_for_the_needs_that_use_the_ready_set(
     readmodel.build({}, need)
 
     assert sum(1 for args in bd_calls if args[:1] == ("ready",)) == ready_calls
-
-
-@pytest.mark.parametrize(
-    ("need", "approval_reads"),
-    [
-        (Need.TOOLS | Need.WAITING, 0),  # `orch queue --all` shows no approval
-        (Need.CLOSED, 0),  # `orch pending` without the approval need reads none either
-        (Need.CLOSED | Need.APPROVALS, 1),  # `orch pending` shows the approval of the row
-    ],
-)
-def test_build_reads_approval_tips_only_with_the_approval_need(
-    tmp_path, monkeypatch, need, approval_reads
-):
-    _load_config(tmp_path, monkeypatch)
-    row = {"id": "app-1", "status": "open", "title": "t", "labels": ["ready-to-merge"]}
-    tips: list[str] = []
-    monkeypatch.setattr(readmodel, "open_issues", lambda db: [row] if db == "app" else [])
-    monkeypatch.setattr(readmodel, "approval_tip", lambda *a: tips.append(a[1]) or None)
-
-    readmodel.build({}, need)
-
-    assert len(tips) == approval_reads

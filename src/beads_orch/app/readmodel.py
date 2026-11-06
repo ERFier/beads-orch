@@ -4,9 +4,8 @@
 pure `services.readmodel.project`. It is read-only: no state write, no lock, no push, no branch
 move, no hook event. Blockers and questions are gathered only with `Need.WAITING`, tool choices
 only with `Need.TOOLS`, closed rows only with `Need.CLOSED`, the dispatch order, stages and WIP
-hold only with `Need.FLOW` and the approval facts only with `Need.APPROVALS`. The ready set is
-read only for the needs that use it, so `orch pending` starts no `bd ready`, and approval facts
-(git reads) only for the needs that show them. Titles, change names and question texts stay
+hold only with `Need.FLOW`. The ready set is read only for those needs, so `orch pending`
+starts no `bd ready`. Titles, change names and question texts stay
 data; `cli` cleans and cuts them when it renders.
 """
 
@@ -123,7 +122,6 @@ def _change_facts(
     s: dict,
     rows: list[dict],
     approvals: dict[tuple[str, str], ApprovalFacts],
-    approval_needed: bool,
 ) -> tuple[tuple[ChangeFacts, ...], tuple[UnitRef, ...], tuple[UnitRef, ...]]:
     """Slot units and the records `_changes_lines` lists, one entry per unit (Decision 6).
 
@@ -172,12 +170,7 @@ def _change_facts(
         epic_row = by_id.get(epic)
         pending = getattr(rec, "change_merge", None) == "pending"
         epic_approval = None
-        if (
-            approval_needed
-            and epic_row is not None
-            and pending
-            and has_label(db, epic_row, "ready-to-merge")
-        ):
+        if epic_row is not None and pending and has_label(db, epic_row, "ready-to-merge"):
             epic_approval = approvals.get((db, epic))
             if epic_approval is None:
                 epic_approval = approvals[(db, epic)] = _approval_facts(db, epic_row, s)
@@ -310,7 +303,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
             ):
                 blockers = tuple(open_blockers(db, x if "dependencies" in x else bd_issue(db, tid)))
             approval_facts = None
-            if Need.APPROVALS in need and has_label(db, x, "ready-to-merge"):
+            if has_label(db, x, "ready-to-merge"):
                 approval_facts = approvals.get((db, tid))
                 if approval_facts is None:
                     approval_facts = approvals[(db, tid)] = _approval_facts(db, x, s)
@@ -357,7 +350,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
             if Need.CLOSED in need
             else ()
         )
-        changes, holding, queue = _change_facts(db, s, rows, approvals, Need.APPROVALS in need)
+        changes, holding, queue = _change_facts(db, s, rows, approvals)
         repos.append(
             RepoFacts(
                 db=db,
