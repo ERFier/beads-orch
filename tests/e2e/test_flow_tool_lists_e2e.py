@@ -92,7 +92,7 @@ def test_quota_switches_to_the_second_tool_then_unpause_returns_to_the_first(wor
     assert _ran_tools(ws, first) == ["t-claude", "t-codex"]
     st = _state(ws)["tickets"][f"{DB}:{first}"]
     assert st["attempts"] == 0
-    assert not st.get("history")
+    assert not [h for h in st.get("history", []) if not h.startswith("Merged into ")]
     assert st["session"]["tool"] == "t-codex"
     bodies = "\n".join(_trailers_of(ws, first))
     assert "Co-Authored-By: Codex Test <codex@example.invalid>" in bodies

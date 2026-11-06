@@ -450,6 +450,7 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
     assert g(repo, "worktree", "add", "-q", str(wt), "feature/x").returncode == 0
     before = g(repo, "rev-parse", "develop").stdout
     monkeypatch.setattr(gitops, "repo_path", lambda db: str(repo))
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: str(repo))
     monkeypatch.setattr(gitops, "movable", lambda db, t, s: True)
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])

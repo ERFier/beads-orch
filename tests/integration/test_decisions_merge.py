@@ -89,7 +89,8 @@ def test_req360_merge(env, fake, monkeypatch, case):  # noqa: F811
 
 def test_no_decision_makes_no_decision_call(env, fake):  # noqa: F811
     assert gitops.do_merge("db", "t-1", env.s) == (True, "", "")
-    assert fake.created == [] and fake.closed == [] and "decisions" not in env.s
+    # the merge transition's save adds an empty `decisions` section; no record is registered
+    assert fake.created == [] and fake.closed == [] and decisions.registry(env.s, "db") == {}
 
 
 def test_req360_change_scope(env, fake, monkeypatch):  # noqa: F811

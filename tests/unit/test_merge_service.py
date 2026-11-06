@@ -59,6 +59,15 @@ class World:
     def is_ancestor(self, old, new):
         return (old, new) in self.ancestors
 
+    def base_merge_on(self, head, accepted, target):
+        tip = self.resolve(f"refs/heads/{target}")
+        return bool(
+            head
+            and tip
+            and self.is_ancestor(tip, head)
+            and any(self.is_ancestor(a, head) for a in accepted)
+        )
+
     def merge_into(self, source, target, *, allowed, trailers=()):
         self.calls.append("merge_into")
         return self.merges.pop(0)

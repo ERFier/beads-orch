@@ -58,6 +58,11 @@ class GitVcs:
             == 0
         )
 
+    def base_merge_on(self, head: str, accepted: frozenset[str] | set[str], target: str) -> bool:
+        from .. import gitops  # module attribute at call time
+
+        return gitops._base_merge_on(ref_dir(self.db), head, set(accepted), target)
+
     def checkouts(self, branch: str) -> tuple[Path, ...]:
         """Find target checkouts from Git's worktree registry, never from directory guesses."""
         db, target = self.db, branch
