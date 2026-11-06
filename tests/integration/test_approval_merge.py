@@ -3,6 +3,8 @@
 In-process on real temporary repositories with the fake `bd`, driving `_merge_pending_ready`.
 """
 
+# ruff: noqa: F811  (the `env` fixture is imported, then requested by name)
+
 from __future__ import annotations
 
 import subprocess
@@ -17,6 +19,7 @@ from tests.integration.test_approval_merge_head import side_commit
 from tests.integration.test_gitops import patch_vcs
 from tests.integration.test_req_approval_head import (  # noqa: F401
     DB,
+    SPEC,
     _change,
     _commit_on_branch,
     _ticket,
@@ -204,3 +207,127 @@ def test_req190_b_by_never_reaches_a_subprocess_argument(run, monkeypatch, tmp_p
     assert argvs and not [
         x for av in argvs for x in map(str, av) if by in x or "--upload-pack" in x
     ]
+
+
+# ---------------------------------------------------------------- REQ-617: the view agrees
+
+
+def _held_by_merge(env, tid, epic):
+    """Whether the merge decision holds `tid` for a human: merge_or_hold, or for a change epic
+    the hold the merge queue takes (hold_for_approval), as the real paths call them."""
+    row = gitops.issue(DB, tid)
+    if epic:
+        return gitops.hold_for_approval(DB, row, env.s)[0]
+    held = []
+    real = gitops.hold_for_approval
+    gitops.hold_for_approval = lambda *a, **k: held.append(real(*a, **k)[0]) or (held[-1], None)
+    try:
+        gitops.merge_or_hold(DB, row, env.s)
+    finally:
+        gitops.hold_for_approval = real
+    return bool(held and held[0])
+
+
+def _forced(env, tid):
+    from beads_orch.store.tickets import tickets as ticket_repo
+
+    repo = ticket_repo(env.s)
+    repo.put(repo.ticket(DB, tid).evolve(human_approval="approve-proposal"))
+
+
+def _adr(env, branch, name):
+    _commit_on_branch(env.repo, branch, env.tmp / f"adr-{name}", "docs/adr/0099-x.md", "adr\n")
+
+
+def _member(env):
+    """A ticket of an integration change: it merges into the change branch, never into base."""
+    tid, _ = _ticket(env)
+    eid, name, _ = _change(env)
+    env.s["specs"][SPEC]["tickets"] = {tid: []}
+    return tid
+
+
+def _base(env, adr=False, forced=False):
+    tid, _ = _ticket(env)
+    if adr:
+        _adr(env, "feature/t", "t")
+    if forced:
+        _forced(env, tid)
+    return tid
+
+
+def _epic(env, adr=False, forced=False):
+    eid, name, _ = _change(env)
+    if adr:
+        _adr(env, name, "c")
+    if forced:
+        _forced(env, eid)
+    return eid
+
+
+@pytest.mark.parametrize(
+    ("mode", "setup", "epic", "human"),
+    [
+        (True, _base, False, True),
+        (False, _base, False, False),
+        ("policy", _base, False, False),
+        ("policy", lambda env: _base(env, adr=True), False, True),
+        ("policy", lambda env: _base(env, forced=True), False, True),
+        (True, _member, False, False),
+        (False, _member, False, False),
+        ("policy", _member, False, False),
+        (True, _epic, True, True),
+        (False, _epic, True, False),
+        ("policy", _epic, True, False),
+        ("policy", lambda env: _epic(env, adr=True), True, True),
+        ("policy", lambda env: _epic(env, forced=True), True, True),
+    ],
+    ids=lambda v: v.__name__ if callable(v) else str(v),
+)
+def test_req617_build_and_the_merge_agree_whether_a_human_must_approve(
+    env,
+    monkeypatch,
+    mode,
+    setup,
+    epic,
+    human,  # noqa: F811
+):
+    """Every marker case of tests/unit/test_approval_ready_marker.py with real git and the fake
+    bd: the read model and the merge decision say the same about a human approval."""
+    from beads_orch.app.readmodel import build
+    from beads_orch.services.readmodel import Need
+
+    C.repos[DB]["require_approval"] = mode
+    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
+    tid = setup(env)
+    label_add(DB, tid, "ready-to-merge")
+
+    held = _held_by_merge(env, tid, epic)
+    view = next(t for t in build(env.s, Need.NONE, repo=DB).repo(DB).tickets if t.id == tid)
+
+    assert held is human
+    assert view.approval is not None and view.approval.needs_human is held
+
+
+def test_req617_a_needs_human_hold_and_a_stored_approval_are_read_from_their_own_facts(
+    env,
+    monkeypatch,  # noqa: F811
+):
+    """`merge_or_hold` never reads the `needs-human` label or the approval entry: the merge queue
+    does, so these two cases are checked against that rule, not against `merge_or_hold`."""
+    from beads_orch.app.readmodel import build
+    from beads_orch.services.readmodel import Need
+
+    C.repos[DB]["require_approval"] = True
+    held, tip = _ticket(env)
+    approved, atip = _ticket(env, branch="feature/u")
+    for tid in (held, approved):
+        label_add(DB, tid, "ready-to-merge")
+    label_add(DB, held, "needs-human")
+    env.s["approvals"] = {f"{DB}:{approved}": {"by": BY, "at": "2026-10-21T00:00:00Z", "tip": atip}}
+
+    kinds = {t.id: t.approval for t in build(env.s, Need.NONE, repo=DB).repo(DB).tickets}
+
+    assert (kinds[held].kind, kinds[held].needs_human) == ("hold", True)
+    assert (kinds[approved].kind, kinds[approved].needs_human) == ("approved", False)
