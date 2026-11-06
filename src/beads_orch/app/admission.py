@@ -4,7 +4,8 @@
 the drain, the change slots of every repo with a pipeline and a lazy WIP count. It reads `bd`
 only where the code it replaces does: the slot enumeration (with `read_tickets`) and the open
 rows for the WIP count, and those only when a stage-4 ticket asks for room. A failing read is
-logged and means "refuse new work, admit started work" for that pass. `loop` and the read model call it.
+logged and means "refuse new work, admit started work" for that pass. `loop` and the read model
+call it.
 """
 
 from __future__ import annotations
