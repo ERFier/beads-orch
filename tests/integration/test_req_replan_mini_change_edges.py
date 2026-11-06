@@ -337,3 +337,20 @@ def test_req521_open_twice_gives_the_same_record_and_one_log_line_per_run(env):
     assert json.dumps(s, sort_keys=True) == first
     assert len(env.logs) == 2 and env.logs[0] == env.logs[1]
     assert list(s["specs"]) == [KEY]
+
+
+def test_req523_epic_closed_before_its_merge_is_recorded_is_merged_not_abandoned(env, monkeypatch):
+    # the parent's close lands before `_finish_replan` records the merge (a pass reads the close
+    # first): the closed epic is merged, because its integration branch is in develop
+    monkeypatch.setattr(gitops, "_finish_replan", lambda *a: None)
+    s = fresh_state(tickets={})
+    run_mini_change(env, s)
+    assert s["specs"][KEY].get("done") is not True
+    env.logs.clear()
+    gitops.finish_closed_replans(DB, s, lambda t: t == "x-7")
+    assert s["specs"][KEY]["done"] is True
+    assert env.logs == [f"{KEY}: x-7 merged into develop; fix/replan-x-7 deleted"]
+    assert "fix/replan-x-7" not in branches(env.repo)
+    assert "own.py" in g(env.repo, "ls-tree", "--name-only", "develop")
+    gitops.finish_closed_replans(DB, s, lambda t: t == "x-7")
+    assert len(env.logs) == 1  # a replayed pass logs nothing new
