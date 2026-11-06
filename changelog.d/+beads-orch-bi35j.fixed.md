@@ -1,0 +1,1 @@
+A held change pipeline whose proposal ticket was closed without a merge can be continued with `orch pipeline skip propose`: the skip drops that proposal and its batch, so the next run can choose another batch.
