@@ -456,3 +456,34 @@ def test_req599_delivered_after_a_restart(env, monkeypatch):
     app_events.reset()  # a new process
     assert app_events.drain() >= 1
     assert list(triggers(env)) == ["app:app-7"]
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_a_failed_state_rewrite_is_caught_by_the_bus_and_the_merge_stays(env, monkeypatch):
+    env.meta.update(FLAG)
+    ticket_branch(env, "app-7", "develop")
+    monkeypatch.setattr(app_events, "log", env.logs.append)
+
+    def broken(fn, who):
+        raise RuntimeError("state: cannot read state.json")
+
+    with monkeypatch.context() as m:
+        m.setattr(state, "_rewrite_state", broken)
+        assert gitops.do_merge("app", "app-7", env.s)[0] is True  # no exception out of the merge
+    assert ("close", "app-7") in env.events
+    assert any("release-trigger failed" in x for x in env.logs)
+    assert "app-7.py" in g(env.repo, "ls-tree", "--name-only", "develop")
+    assert state._read_state_doc("test").get("release_triggers", {}) == {}
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_the_passes_save_state_keeps_the_trigger_the_subscriber_wrote(env):
+    env.meta.update(FLAG)
+    ticket_branch(env, "app-7", "develop")
+    s = env.s
+    assert gitops.do_merge("app", "app-7", s)[0] is True
+    assert list(state._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
+    state.save_state(s)  # the pass's in-memory state never saw the trigger
+    assert list(state._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
+    assert list(s["release_triggers"]) == ["app:app-7"]
+    assert release_tick(env)["by"] == ["app-7"] and env.calls == ["release"]

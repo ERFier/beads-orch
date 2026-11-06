@@ -81,3 +81,42 @@ def test_req599_repeated_source_writes_one_trigger(st):
     reactions.release_trigger(closed("finished"))
     reactions.release_trigger(merged("feature/x", CHANGE))
     assert triggers(st) == first
+
+
+@pytest.mark.req("REQ-599")
+@pytest.mark.parametrize(
+    "row",
+    [
+        {"id": "t-1", "metadata": '{"release_after_merge": "true"'},  # malformed JSON string
+        {"id": "t-1", "metadata": "not json"},
+        {"id": "t-1", "metadata": ["release_after_merge", "true"]},  # non-dict
+        {"id": "t-1", "metadata": 42},
+        {"id": "t-1", "metadata": None},
+        {"id": "t-1", "metadata": {"release_after_merge": "yes"}},
+        {"id": None, "metadata": {"release_after_merge": "true"}},  # bad ids
+        {"id": 7, "metadata": {"release_after_merge": "true"}},
+        {"id": ["t-1"], "metadata": {"release_after_merge": "true"}},
+        {"id": "", "metadata": {"release_after_merge": "true"}},
+    ],
+)
+@pytest.mark.parametrize(
+    "make", [lambda r: merged("develop", row=r), lambda r: closed("finished", r)]
+)
+def test_req599_odd_rows_write_no_trigger_and_raise_nothing(st, row, make):
+    reactions.release_trigger(make(row))
+    assert triggers(st) == {}
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_a_run_unit_finishing_writes_nothing(st):
+    unit = UnitRef(UnitKind.PIPELINE_RUN, "db", "run-1")
+    reactions.release_trigger(UnitClosed(unit, 0, AT, outcome="finished"))
+    assert triggers(st) == {}
+
+
+@pytest.mark.req("REQ-599")
+def test_req599_an_unreadable_state_raises_for_the_bus_and_changes_nothing(st):
+    (st / "state.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        reactions.release_trigger(merged("develop"))
+    assert (st / "state.json").read_text(encoding="utf-8") == "{not json"
