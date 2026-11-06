@@ -226,6 +226,7 @@ def test_req217_routed_to_replan_answer_is_listed_as_triaged(qs):
 @pytest.mark.req("REQ-281")
 def test_req281_answer_resets_only_the_counter_of_the_stopped_ticket(qs, monkeypatch):
     from beads_orch import kinds
+    from beads_orch.store.tickets import tickets
 
     monkeypatch.setattr(kinds, "record_answer", lambda *a, **kw: None)
     monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
@@ -239,7 +240,9 @@ def test_req281_answer_resets_only_the_counter_of_the_stopped_ticket(qs, monkeyp
     s = {"tickets": {"r:t-1": entry(), "r:t-2": entry()}, "index": {}}
     q = _q("q1", "Stopped", stop="attempts")
     kinds._answer_stop(q, {"status": "done", "option": "", "answer": "hint", "general": True}, s)
-    assert s["tickets"]["r:t-1"] == {**entry(), "attempts": 0}
+    first = tickets(s).get("r", "t-1")  # through the repository, which adds version and schema
+    assert (first.attempts, first.review_rounds, first.replans) == (0, 2, 1)
+    assert (first.findings, first.history) == ("f", ("h",))
     assert s["tickets"]["r:t-2"] == entry()
 
 

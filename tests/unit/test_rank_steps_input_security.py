@@ -170,7 +170,7 @@ def test_req543_summary_cap_edges(room, n, want):
     assert SUMMARY_MIN <= summary_cap(room, n) <= SUMMARY_MAX
 
 
-def test_req543_trim_final_never_drops_expedited_pinned_or_previous():
+def test_req543_trim_final_never_drops_expedited_or_pinned():
     cands = [detail(i, description="d " * 3000) for i in range(30)]
     doc = {
         "v": 1,
@@ -184,11 +184,41 @@ def test_req543_trim_final_never_drops_expedited_pinned_or_previous():
         "previous": {"batches": [{"name": "p", "candidates": ["x-3"], "reason": "r" * 200}]},
         "changes": [{"id": f"ch-{i}", "title": "c" * 60} for i in range(60)],
     }
-    keep = {k: json.dumps(doc[k]) for k in ("expedited", "pinned", "previous")}
+    keep = {k: json.dumps(doc[k]) for k in ("expedited", "pinned")}
     inp = RankInput(doc, details=cands, folds={})
     # a limit far below anything the trim can reach: only the protected parts stay
     trim_final(inp, 300, 0)
     for k, want in keep.items():
         assert json.dumps(inp.doc[k]) == want
+    # previous is cut to its batch names in order once the context goes (ADR-0109 trim order)
+    assert inp.doc["previous"] == {"batches": [{"name": "p"}]}
     assert len(inp.doc["closed_recently"]) <= candidates.CLOSED_MAX
     assert len(inp.doc["changes"]) <= candidates.CHANGES_MAX
+
+
+def test_req543_titles_stay_whole_at_the_rounding_boundary():
+    # two full-length titles, the context and a four-batch previous ranking near the limit: the
+    # title-preserving cap is found by trimming the context, never by cutting the titles below
+    # the cap at which they were proven whole (the final fit must not lower it)
+    cands = [detail(i, description="d " * 40, title="T" * 120) for i in (1, 2)]
+    doc = {
+        "v": 1,
+        "now": "2026-10-19T09:00:00Z",
+        "autonomy": 1,
+        "candidates": [],
+        "omitted": [],
+        "closed_recently": [{"id": f"c-{i}", "title": "c" * 80} for i in range(30)],
+        "expedited": [],
+        "pinned": [],
+        "previous": {
+            "batches": [
+                {"name": f"b{b}", "candidates": ["x-1", "x-2"], "reason": "r" * 150}
+                for b in range(4)
+            ]
+        },
+        "changes": [{"id": f"ch-{i}", "title": "c" * 60} for i in range(30)],
+    }
+    inp = RankInput(doc, details=cands, folds={})
+    trim_final(inp, 1916, 0)
+    assert [c["title"] for c in inp.doc["candidates"]] == ["T" * 120, "T" * 120]
+    assert len(input_text(inp).encode()) <= 1916

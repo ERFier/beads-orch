@@ -440,8 +440,15 @@ def test_req229_a_live_merge_job_does_not_starve_the_resolution_ticket(
     monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(settings))
     slow = tmp_path / "slow"
     monkeypatch.setenv("FAKE_RESOLVER", "union")
-    # once `slow` exists every gate takes a moment, so the merge job of the queue stays alive
-    _configure(ws, resolver=True, gate=f"[ -f {slow} ] && sleep 2; true")
+    # once `slow` exists every gate waits until the resolution ticket's agent has started (its
+    # prompt, which names the ticket, appears in prompts/), so the merge job of the queue stays
+    # alive until the resolution ticket starts; bounded, so a starved ticket fails the assertion
+    prompts = ws.root / "prompts"
+    wait_for_resolver = (
+        f"i=0; while [ $i -lt 300 ] && ! grep -qs 'merge resolver' {prompts}/*.txt; "
+        "do sleep 0.2; i=$((i+1)); done"
+    )
+    _configure(ws, resolver=True, gate=f"[ -f {slow} ] && {{ {wait_for_resolver}; }}; true")
     plain = ws.bd(
         REPO,
         "create",
@@ -460,18 +467,24 @@ def test_req229_a_live_merge_job_does_not_starve_the_resolution_ticket(
     _drive_one_member(ws)
     _land_on_develop(ws, "1.1.py", "1.2.py", "2.1.py")
     # the first pass queues the member's merge, the second finds the conflict and files the
-    # resolution ticket (it runs once here);
-    # reopening it makes it ready again for the final pass
+    # resolution ticket and runs it once; a resolver that leaves the conflict makes that run
+    # fail the same way every time (a resolving one may finish it up to its review, depending on
+    # timing), and reopening the ticket makes it ready again for the final pass
+    monkeypatch.setenv("FAKE_RESOLVER", "leave")
     for _ in range(2):
         ws.orch("run", "--once", "--max", "1")
-    ((tid, _ticket),) = _resolution(ws).items()
+    monkeypatch.setenv("FAKE_RESOLVER", "union")
+    ((tid, ticket),) = _resolution(ws).items()
+    assert "awaiting-review" not in ticket["labels"], ticket
     ws.bd(REPO, "update", tid, "--status", "open")
     # the develop queue now holds the plain ticket and the epic, whose change merge waits
     ws.orch("approve", plain)
     ws.bd(REPO, "label", "add", _epic(ws), "ready-to-merge")
+    for old in prompts.glob("*.txt"):  # only a resolver prompt written from now on counts
+        old.unlink()
     slow.write_text("", encoding="utf-8")
     out = ws.orch("run", "--once")
     lines = out.splitlines()
     starting = next((n for n, x in enumerate(lines) if f"{tid} ({REPO}): starting" in x), None)
     merge_end = next((n for n, x in enumerate(lines) if f"{plain}: merge gate passed" in x), None)
-    assert starting is not None and merge_end is not None and starting < merge_end
+    assert starting is not None and merge_end is not None and starting < merge_end, out

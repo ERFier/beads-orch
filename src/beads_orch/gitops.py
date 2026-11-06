@@ -23,6 +23,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, NamedTuple, TypeGuard
 
 from . import approval, confkeys, decisions, flow, hooks, journal, pool
+from .adapters.git import vcs
 from .beads import (
     all_issues,
     bd_close,
@@ -54,7 +55,6 @@ from .config import (
     GATE_STAGES,
     C,
     Config,
-    _bad_chars,
     all_dbs,
     base_of,
     integration_branches,
@@ -64,6 +64,7 @@ from .config import (
     repo_path,
     root_of,
 )
+from .core.units import TicketRecord
 from .failures import classify_gate
 from .gatebackends import (
     _ID_OK,
@@ -89,9 +90,10 @@ from .state import (
     load_state,
     q_all,
     save_state,
-    tstate,
     write_release_trigger,
 )
+from .store.tickets import _thaw
+from .store.tickets import tickets as ticket_repo
 from .util import (
     bug_batch_of,
     git,
@@ -138,24 +140,11 @@ def wt_path(db, tid):
 
 
 def worktree(db: str, i: dict, st: dict, base: str | None = None) -> tuple[Path, str]:
-    tid, rp = i["id"], repo_path(db)
+    tid = i["id"]
     st["branch"] = st.get("branch") or branch_name(i)
     path, branch = wt_path(db, tid), st["branch"]
     if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        git("worktree", "prune", cwd=rp, check=False)  # folder deleted by hand
-        if git("rev-parse", "--verify", "--quiet", branch, cwd=rp, check=False).returncode == 0:
-            git("worktree", "add", str(path), branch, cwd=rp)
-        else:
-            git(
-                "worktree",
-                "add",
-                "-b",
-                branch,
-                str(path),
-                f"refs/heads/{base or base_of(db)}",
-                cwd=rp,
-            )
+        vcs(db).worktree(path, branch, base or base_of(db))
     return path, branch
 
 
@@ -381,9 +370,8 @@ def keep_replanned(db: str, tid: str, branch: str | None, base: str | None = Non
         if kept_sha == sha:
             return name
     ref = f"{REPLANNED_REFS}/{tid}/{int(kept[-1][0].rsplit('/', 1)[1]) + 1 if kept else 1}"
-    r = git("update-ref", ref, sha, "0" * len(sha), cwd=rd, check=False)  # never overwrites
-    if r.returncode:
-        raise KeepError(f"git update-ref {ref} failed: {(r.stderr or '').strip()}")
+    if not vcs(db).update_ref(ref, sha, "0" * len(sha)):  # never overwrites
+        raise KeepError(f"git update-ref {ref} failed")
     return ref
 
 
@@ -394,7 +382,7 @@ def prune_replanned(db: str, tid: str) -> None:
     except KeepError:
         return  # unreadable refs stay
     for name, _ in refs:
-        git("update-ref", "-d", name, cwd=ref_dir(db), check=False)
+        vcs(db).delete_ref(name)
 
 
 def prune_closed_replanned(db: str) -> list[str]:
@@ -1749,11 +1737,7 @@ def gate_fingerprint(
 
 def _head(path: str | Path, rev: str = "HEAD") -> str:
     """`git rev-parse <rev>` in path; "" on any failure."""
-    try:
-        r = sh(["git", "rev-parse", rev], cwd=path, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return ""
-    return r.stdout.strip() if not r.returncode else ""
+    return vcs("").resolve(rev, at=Path(path)) or ""
 
 
 def note_gate_commit(st: dict, path: str) -> None:
@@ -2217,21 +2201,6 @@ MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children", "proposal"})
 MERGE_WAIT_KINDS = frozenset({"moved", "change", "approval-moved"})
 
 
-def checkouts_of(db: str, target: str) -> list[Path]:
-    """Find target checkouts from Git's worktree registry, never from directory guesses."""
-    r = git("worktree", "list", "--porcelain", "-z", cwd=repo_path(db), check=False)
-    if r.returncode:
-        raise RuntimeError(f"git worktree list failed: {r.stderr[-300:]}")
-    paths: list[Path] = []
-    for block in r.stdout.split("\0\0"):
-        lines = block.split("\0")
-        if "bare" in lines or "detached" in lines:
-            continue
-        if f"branch refs/heads/{target}" in lines:
-            paths.extend(Path(line[9:]) for line in lines if line.startswith("worktree "))
-    return paths
-
-
 def parse_id_lines(stdout: str, prefix: str) -> dict[str, set[IdNumber]]:
     """Parse grep output into the distinct bounded numbers per ref."""
     found: dict[str, set[IdNumber]] = {}
@@ -2310,145 +2279,42 @@ def ref_dir(db: str) -> Path:
     return git_dir if git_dir.is_dir() else Path(repo_path(db))
 
 
-_branch_locks: dict[tuple[str, str], threading.Lock] = {}
-_branch_locks_guard = threading.Lock()
-
-
-def _branch_lock(db: str, branch: str) -> threading.Lock:
-    """In-process lock of one (repo, branch); innermost, never held while taking another lock.
-
-    It only orders threads of this process; the compare-and-swap of `_move_branch` still guards
-    against moves by other processes."""
-    key = (str(repo_path(db)), branch)
-    with _branch_locks_guard:
-        return _branch_locks.setdefault(key, threading.Lock())
-
-
-def _move_branch(
-    db: str,
-    target: str,
-    new: str,
-    old: str,
-    *,
-    allowed: Callable[[str], bool],
-    msg: str = "",
-) -> tuple[bool, str, str]:
-    """Move a target by compare-and-swap or a clean checkout's fast-forward.
-
-    The single mover (ADR-0019): it refuses, with kind "refused", any target `allowed` rejects
-    (`movable`, `release_movable` or the release branch of one release)."""
-    if not target or not allowed(target):
-        return False, "refused", f"{target} is not a branch orch may move in {db}."
+def _worktree_of(s: dict, db: str, i: dict, base: str | None) -> tuple[Path, str]:
+    """`worktree` for the ticket's record: the branch it chose is written back."""
+    repo = ticket_repo(s)
+    rec = repo.ticket(db, i["id"])
+    st: dict[str, Any] = {"branch": rec.branch}
     try:
-        checkouts = checkouts_of(db, target)
-    except RuntimeError as e:
-        return False, "env", str(e)
-    ref = f"refs/heads/{target}"
-    moved = f"target moved: {target} changed from {old[:12]} while moving to {new[:12]}"
-    if not checkouts:
-        r = git("update-ref", "-m", msg, ref, new, old, cwd=ref_dir(db), check=False)
-        if r.returncode:
-            return False, "conflict", moved
-    elif len(checkouts) > 1:
-        paths = ", ".join(str(path) for path in checkouts)
-        return False, "checkout", f"{target} is checked out in more than one working copy: {paths}."
-    else:
-        path = checkouts[0]
-        if not path.is_dir():
-            return (
-                False,
-                "checkout",
-                f"{path} has {target} checked out but does not exist; run git worktree prune.",
-            )
-        r = git("status", "--porcelain", "--untracked-files=no", cwd=path, check=False)
-        if r.returncode:
-            return False, "env", f"git status failed: {r.stderr[-300:]}"
-        if r.stdout.strip():
-            return False, "checkout", f"{path} has {target} checked out with uncommitted changes."
-        r = git("merge", "--ff-only", new, cwd=path, check=False)
-        if r.returncode:
-            return (
-                False,
-                "checkout",
-                f"Fast-forward of {path} to the merge failed: {r.stderr[-300:]}",
-            )
-        r = git("rev-parse", ref, cwd=ref_dir(db), check=False)
-        if r.returncode or r.stdout.strip() != new:
-            return False, "conflict", moved
-    return True, "", ""
+        return worktree(db, i, st, base=base)
+    finally:
+        if st.get("branch") != rec.branch:
+            repo.put(rec.evolve(branch=st.get("branch")))
 
 
-def review_trailers(st: dict) -> tuple[str, ...]:
-    """(f"Reviewed-by: {coauthor}",) when st["review_tool"] is a configured tool with a
-    non-empty coauthor; () otherwise."""
-    tool = st.get("review_tool")
+def _gate_of(s: dict, db: str, tid: str, i: dict, path: Any, **kwargs: Any) -> tuple:
+    """`run_gate` with the ticket's gate fields; what the gate recorded is written back."""
+    repo = ticket_repo(s)
+    rec = repo.ticket(db, tid)
+    names = ("gate_ok", "last_gate", "history", "flaky_gates")
+    st = {n: _thaw(getattr(rec, n)) for n in names}
+    try:
+        return run_gate(db, i, path, st=st, **kwargs)
+    finally:
+        changes = {n: st[n] for n in names if st[n] != _thaw(getattr(rec, n))}
+        if changes:
+            repo.put(rec.evolve(**changes))
+
+
+def review_trailers(rec: TicketRecord) -> tuple[str, ...]:
+    """(f"Reviewed-by: {coauthor}",) when the record's `review_tool` is a configured tool with
+    a non-empty coauthor; () otherwise."""
+    tool = rec.review_tool
     if not isinstance(tool, str) or tool not in C.tools:
         return ()
     coauthor = C.tools[tool].get("coauthor")
     if not isinstance(coauthor, str) or not coauthor:
         return ()
     return (f"Reviewed-by: {coauthor}",)
-
-
-def merge_into(
-    db: str,
-    branch: str,
-    target: str,
-    *,
-    allowed: Callable[[str], bool],
-    trailers: tuple[str, ...] = (),
-) -> tuple[bool, str, str]:
-    """Build a merge without a working copy; return (ok, kind, why).
-
-    Precondition: ensure_base against target returned "ok" or "merged".
-    `trailers` are appended to the message after one blank line; a malformed one is dropped.
-    `allowed` says which targets may be moved; any other target is refused (kind "refused").
-    """
-    kept = [t for t in trailers if isinstance(t, str) and t and not _bad_chars(t)]
-    if len(kept) != len(trailers):
-        log(f"{branch}: dropped a malformed merge trailer")
-    with _branch_lock(db, target):
-        return _merge_into_locked(db, branch, target, kept, allowed)
-
-
-def _merge_into_locked(
-    db: str, branch: str, target: str, kept: list[str], allowed: Callable[[str], bool]
-) -> tuple[bool, str, str]:
-    if not target or not allowed(target):
-        return False, "refused", f"{target} is not a branch orch may move in {db}."
-    rp = ref_dir(db)
-    commits = []
-    for name in (target, branch):
-        r = git("rev-parse", "--verify", f"refs/heads/{name}^{{commit}}", cwd=rp, check=False)
-        if r.returncode:
-            return False, "env", f"Branch {name} not found in {db}."
-        commits.append(r.stdout.strip())
-    old, head = commits
-    if git("merge-base", "--is-ancestor", old, head, cwd=rp, check=False).returncode:
-        return (
-            False,
-            "conflict",
-            f"target moved: {target} is at {old[:12]}, which {branch} does not contain",
-        )
-    tree = git("rev-parse", f"{head}^{{tree}}", cwd=rp).stdout.strip()
-    r = git(
-        "commit-tree",
-        tree,
-        "-p",
-        old,
-        "-p",
-        head,
-        "-m",
-        f"Merge branch '{branch}' into {target}",
-        *(("-m", "\n".join(kept)) if kept else ()),
-        cwd=rp,
-        check=False,
-    )
-    if r.returncode:
-        return False, "env", f"git commit-tree failed: {r.stderr[-300:]}"
-    return _move_branch(
-        db, target, r.stdout.strip(), old, allowed=allowed, msg=f"orch: merge {branch}"
-    )
 
 
 def _base_merge_on(rp: str | Path, head: str, accepted: set[str], base: str) -> bool:
@@ -2505,7 +2371,8 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     """
     if approved and decided is None:
         raise ValueError("an approved merge needs the approved tip (decided).")
-    i, st = issue(db, tid), tstate(s, db, tid)
+    i = issue(db, tid)
+    ticket_repo(s).ticket(db, tid)  # the entry exists, as the repository created it
     ce = change_epic(db, tid, s)
     if ce is not None:
         target = base_of(db)
@@ -2523,7 +2390,7 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     if kids:
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
     if ce is not None:
-        err = _prepare_decision(db, tid, i, st, "base")
+        err = _prepare_decision(s, db, tid, i, "base")
         if err is not None:
             return False, err, "env"
         return _merge_change(db, tid, s, i, *ce, decided=decided, approved=approved)
@@ -2544,7 +2411,7 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
                 "change" if state_ == "conflict" else "moved",
             )
     scope = "integration" if found is not None and target != base_of(db) else "full"
-    path, branch = worktree(db, i, st, base=target)
+    path, branch = _worktree_of(s, db, i, target)
     rp = ref_dir(db)
     outside = _proposal_outside(db, tid, s, target, branch)
     if outside is not None:
@@ -2554,12 +2421,12 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         return False, uncovered, "proposal"
     accepted = {decided} if decided is not None else None
     dscope = "base"
-    if st.get("decision"):
+    if ticket_repo(s).ticket(db, tid).decision:
         if found is not None and target != base_of(db):
             dscope = f"change:{PurePosixPath(k.split(':', 1)[1]).name}"
             if not change_value_ok(dscope[7:]):
                 return False, "decision record not created: invalid change name", "env"
-        err = _prepare_decision(db, tid, i, st, dscope)
+        err = _prepare_decision(s, db, tid, i, dscope)
         if err is not None:
             return False, err, "env"
     for attempt in range(2):
@@ -2582,21 +2449,21 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
                     return False, why, "approval-moved"
                 why = f"{branch} moved after the approval decision; it is decided again."
                 return False, why, "moved"
-        ok, why, gate_kind = run_gate(
-            db, i, path, merge=True, st=st, scope=scope, changed_base=f"refs/heads/{target}"
+        ok, why, gate_kind = _gate_of(
+            s, db, tid, i, path, merge=True, scope=scope, changed_base=f"refs/heads/{target}"
         )
         if not ok:
             kind = "env" if gate_kind == "env" else "gate"
             return False, f"After merging {target}: {why}", kind
         if not pinned or _head(rp, f"refs/heads/{branch}") != pinned:
             return False, f"{branch} changed while the merge gate ran.", "moved"
-        ok, kind, why = merge_into(
-            db,
+        merged = vcs(db).merge_into(
             branch,
             target,
             allowed=lambda b: movable(db, b, s),
-            trailers=review_trailers(st),
+            trailers=review_trailers(ticket_repo(s).ticket(db, tid)),
         )
+        ok, kind, why = merged.ok, merged.kind, merged.why
         if ok:
             break
         if kind == "conflict":
@@ -2651,8 +2518,7 @@ def finish_merged(db: str, tid: str, s: dict) -> bool:
         if not _merged_into(rp, name, base_of(db)):
             return False
         return _finish_change_merge(db, tid, s, i, k, rec, name, base_of(db), what="recovered: ")
-    st = tstate(s, db, tid)
-    branch = st.get("branch") or branch_name(i)
+    branch = ticket_repo(s).ticket(db, tid).branch or branch_name(i)
     target = ticket_base(db, i, s)
     if not _merged_into(rp, branch, target):
         return False
@@ -2670,15 +2536,19 @@ def finish_merged(db: str, tid: str, s: dict) -> bool:
     return True
 
 
-def _prepare_decision(db: str, tid: str, i: dict, st: dict, dscope: str) -> str | None:
+def _prepare_decision(s: dict, db: str, tid: str, i: dict, dscope: str) -> str | None:
     """Create the ticket's decision record before a merge; the error text, or None."""
-    if not st.get("decision"):
+    repo = ticket_repo(s)
+    rec = repo.ticket(db, tid)
+    if not rec.decision:
         return None
     v = label_value(i, "change:")
     try:
-        decisions.ensure_record(db, tid, st, v if v and change_value_ok(v) else None)
+        nxt = decisions.ensure_record(db, tid, rec, v if v and change_value_ok(v) else None)
     except Exception as e:  # noqa: BLE001
         return f"decision record not created: {type(e).__name__}"
+    if nxt is not rec:
+        repo.put(nxt)
     return None
 
 
@@ -2695,6 +2565,7 @@ def _after_merge(
     notify: tuple[str, str] | None = None,
     before_close: Callable[[], None] | None = None,
     change_key: str | None = None,
+    change_merge: bool = False,
     what: str = "",
 ) -> bool:
     """The epilogue both merge paths share once `merge_into` moved the target.
@@ -2703,11 +2574,14 @@ def _after_merge(
     release trigger of a flagged ticket (REQ-515: the only place it is written; `change_key` is
     the change of a merge into an integration branch, None for a merge into the base), then
     closes the ticket (a failure is logged, never raised: the branch has moved already), then
-    logs, emits `merged` and, with `notify` = (event, message), notifies.
-    Returns False when the close failed; nothing is emitted or notified then.
+    logs, publishes `UnitMerged`, `UnitClosed` (outcome `merged`) and, when the ticket is the
+    archive ticket of its change, `ChangeArchived` (REQ-585), and, with `notify` = (event,
+    message), notifies. `change_merge` (a change merge) makes the unit the change, not the
+    ticket. Returns False when the close failed; nothing is published or notified then.
     """
-    if tstate(s, db, tid).get("decision"):
-        decisions.register_merged(s, db, tid, tstate(s, db, tid), dscope, target)
+    rec = ticket_repo(s).ticket(db, tid)
+    if rec.decision:
+        decisions.register_merged(s, db, tid, rec, dscope, target)
     label_rm(db, tid, "ready-to-merge")
     label_rm(db, tid, "needs-human")
     if before_close is not None:
@@ -2723,10 +2597,55 @@ def _after_merge(
         log(f"{tid}: could not close the ticket after the merge: {e}")
         return False
     log(f"{tid}: {what}merged into {db}/{target}")
-    emit("merged", db=db, ticket=issue, branch=branch)
+    _publish_merged(db, tid, issue, branch, target, s, close_reason, change_key, change_merge)
     if notify is not None:
         notify_event(notify[0], notify[1], db=db, subject=key(db, tid))
     return True
+
+
+def _publish_merged(
+    db: str,
+    tid: str,
+    issue: dict,
+    branch: str,
+    target: str,
+    s: dict,
+    close_reason: str,
+    change_key: str | None,
+    change_merge: bool,
+) -> None:
+    """Publish the events of a merge that closed its ticket (REQ-585)."""
+    from .app import events as app_events  # inside: app.events imports hooks and the stores
+    from .core.events import ChangeArchived, UnitClosed, UnitMerged
+    from .core.units import UnitKind, UnitRef
+
+    at = utc_z()
+    cname = PurePosixPath(change_key.split(":", 1)[1]).name if change_key else ""
+    unit = (
+        UnitRef(UnitKind.CHANGE, db, cname)
+        if change_merge and cname
+        else UnitRef(UnitKind.TICKET, db, str(tid))
+    )
+    archived: tuple[ChangeArchived, ...] = ()
+    if (
+        change_key
+        and cname
+        and (s.get("specs", {}).get(change_key) or {}).get("archive_ticket") == tid
+    ):
+        archived = (ChangeArchived(UnitRef(UnitKind.CHANGE, db, cname), 0, at),)
+    try:
+        app_events.publish(
+            UnitMerged(
+                unit, 0, at, source=branch, target=target,
+                commit=_head(ref_dir(db), f"refs/heads/{target}"), row=issue,
+            ),
+            UnitClosed(
+                unit, 0, at, reason=close_reason, outcome="merged", target=target, row=issue
+            ),
+            *archived,
+        )  # fmt: skip
+    except Exception as e:  # noqa: BLE001 - merge and close are done; never stop the loop
+        log(f"{tid}: could not publish the merge events: {e}")
 
 
 def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> str | None:
@@ -2808,12 +2727,13 @@ def _merge_change(
                     return False, why, "approval-moved"
                 why = f"{name} moved after the approval decision; it is decided again."
                 return False, why, "moved"
-            ok, why, gate_kind = run_gate(
+            ok, why, gate_kind = _gate_of(
+                s,
                 db,
+                tid,
                 epic_issue,
                 p,
                 merge=True,
-                st=tstate(s, db, tid),
                 scope="full",
                 changed_base=f"refs/heads/{base}",
             )
@@ -2822,13 +2742,13 @@ def _merge_change(
                 return False, f"After merging {base}: {why}", kind
             if not head or _head(str(rp), ref) != head:
                 return False, f"{name} changed while the merge gate ran.", "moved"
-            ok, kind, why = merge_into(
-                db,
+            merged = vcs(db).merge_into(
                 name,
                 base,
-                trailers=review_trailers(tstate(s, db, tid)),
+                trailers=review_trailers(ticket_repo(s).ticket(db, tid)),
                 allowed=lambda b: movable(db, b, s),
             )
+            ok, kind, why = merged.ok, merged.kind, merged.why
         finally:
             try:
                 git("worktree", "remove", "--force", str(p), cwd=rp)
@@ -2873,6 +2793,7 @@ def _finish_change_merge(
         notify=("change-merged", msg),
         before_close=lambda: _test_budget(db, tid, k, rec, s=s),
         change_key=k,
+        change_merge=True,
         what=f"{what}change {name} ",
     ):
         return False
@@ -3123,7 +3044,8 @@ def merge_unit(db: str, i: dict, s: dict) -> approval.Unit:
     tid = i["id"]
     ce = change_epic(db, tid, s)
     if ce is None:
-        branch = tstate(s, db, tid)["branch"] or branch_name(i)
+        held = ticket_repo(s).get(db, tid)
+        branch = (held.branch if held is not None else None) or branch_name(i)
         return approval.Unit(db, tid, "ticket", branch, (tid,))
     rec = ce[1]
     ids = set(rec.get("tickets") or {})
@@ -3145,7 +3067,8 @@ def _fail_closed(db: str, s: dict, tid: str, reason: str) -> tuple[approval.Deci
     old = approval.stored(s, db, tid)
     new = not (old and old["human"] is True and old["error"] == reason)
     if new:
-        tstate(s, db, tid)["approval"] = approval._to_entry(d, fp)
+        repo = ticket_repo(s)
+        repo.put(repo.ticket(db, tid).evolve(approval=approval._to_entry(d, fp)))
     return d, new
 
 
@@ -3210,8 +3133,9 @@ def _record_summary(db: str, tid: str, s: dict) -> tuple[str, str | None]:
     fp = entry.get("fingerprint") if entry else None
     tip = fp.get("tip") if isinstance(fp, dict) else None
     tip = tip if isinstance(tip, str) else ""
-    st = tstate(s, db, tid)
-    old = st.get("approval_summary")
+    repo = ticket_repo(s)
+    rec = repo.ticket(db, tid)
+    old = rec.approval_summary
     if "summary" not in C.roles:
         status, reason = "skipped", "no summary role configured"
     elif not approval._OBJECT_ID.match(tip):
@@ -3220,14 +3144,18 @@ def _record_summary(db: str, tid: str, s: dict) -> tuple[str, str | None]:
         return "done", None
     else:
         status, reason = "pending", None
-    st["approval_summary"] = {
-        "status": status,
-        "tip": tip,
-        "text": None,
-        "reason": reason,
-        "tool": None,
-        "at": utc_z(),
-    }
+    repo.put(
+        rec.evolve(
+            approval_summary={
+                "status": status,
+                "tip": tip,
+                "text": None,
+                "reason": reason,
+                "tool": None,
+                "at": utc_z(),
+            }
+        )
+    )
     return status, reason
 
 
@@ -3243,8 +3171,9 @@ def notify_ready(db: str, i: dict, s: dict) -> None:
         lines = [ticket_text(db, tid, i.get("title"))]
     if entry:
         lines.append(approval.decision_text(entry).split("; top:")[0])
-    sm = tstate(s, db, tid).get("approval_summary")
-    text = sm.get("text") if isinstance(sm, dict) and sm.get("status") == "done" else None
+    held = ticket_repo(s).get(db, tid)
+    sm = held.approval_summary if held is not None else None
+    text = sm.get("text") if isinstance(sm, Mapping) and sm.get("status") == "done" else None
     first = (
         [x.strip()[:200] for x in text.split("\n") if x.strip()][:3]
         if isinstance(text, str)
@@ -3312,7 +3241,8 @@ def merge_keys(db: str, tid: str, target: str, s: dict) -> set[str]:
     keys = {pool.target_key(db, target)}
     ce = change_epic(db, tid, s)
     if ce is not None:
-        keys.add(pool.target_key(db, base_of(db)))
+        # A member merge into its integration branch only reads the base when it syncs; it must
+        # not hold the base key, or the base's own merge queue job starves (beads-orch-0gvgo).
         name = ce[1].get("integration_branch") or integration_branch(ce[0], ce[1])
         keys.add(pool.target_key(db, name))
     return keys
@@ -3348,8 +3278,7 @@ def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | 
     failing = finding_test_ids(why)
     if not failing:
         return None
-    st = tstate(s, db, tid)
-    branch = st.get("branch")
+    branch = ticket_repo(s).ticket(db, tid).branch
     if not isinstance(branch, str) or not branch:
         branch = branch_name(i)
     target = ticket_base(db, i, s)
@@ -3403,7 +3332,8 @@ def route_merge_failure(db, i, s, why, kind) -> str:
             fix, files = shared
             where = ", ".join(files)
             label_add(db, tid, "ready-to-merge")
-            tstate(s, db, tid)["history"].append(f"Held behind {fix}: merge gate failed in {where}")
+            repo = ticket_repo(s)
+            repo.put(repo.ticket(db, tid).noted(f"Held behind {fix}: merge gate failed in {where}"))
             log(f"{tid}: merge gate failed in {where}, held behind {fix}")
             return "waiting"
     reopen_after_merge_failure(db, i, s, why)
@@ -3448,25 +3378,25 @@ def needs_human(db, tid, why, title: str | None = None):
 def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> bool:
     """Count a send-back of i to its implementer; False (needs-human, nothing sent) at the limit."""
     tid = i["id"]
-    st = tstate(s, db, tid)
+    repo = ticket_repo(s)
+    rec = repo.ticket(db, tid)
     first = why.splitlines()[0] if why else ""
-    st["findings"] = why
-    st.pop("review_tool", None)
-    st["history"].append(f"Sent back: {why[:300]}")
-    count = st.get("sendbacks", 0)
+    rec = repo.put(
+        rec.evolve(
+            findings=why, review_tool=None, history=(*rec.history, f"Sent back: {why[:300]}")
+        )
+    )
+    count = rec.sendbacks
     limit = C.general.get("max_sendbacks", confkeys.default("general.max_sendbacks"))
     if not isinstance(count, int) or isinstance(count, bool) or count < 0 or count >= limit:
         label_rm(db, tid, "ready-to-merge")
         needs_human(db, tid, f"send-back limit reached: {first}", i.get("title"))
         return False
-    st["sendbacks"] = count + 1
     p = path or wt_path(db, tid)
     tree = _head(p, "HEAD^{tree}")
     base = _head(p, f"refs/heads/{ticket_base(db, i, s)}")
-    if tree and base:
-        st["sent_back"] = {"tree": tree, "base": base}
-    else:
-        st.pop("sent_back", None)
+    sent_back = {"tree": tree, "base": base} if tree and base else None
+    repo.put(rec.evolve(sendbacks=count + 1, sent_back=sent_back))
     return True
 
 
@@ -3512,8 +3442,7 @@ def target_red(db: str, i: dict, s: dict, path: str) -> bool:
     target moves, without an attempt (see `target_red_held`).
     """
     tid = i["id"]
-    st = tstate(s, db, tid)
-    why = st.get("findings")
+    why = ticket_repo(s).ticket(db, tid).findings
     failing = finding_test_ids(why) if isinstance(why, str) else []
     cmd = _reproduce_command(why) if isinstance(why, str) else None
     target = ticket_base(db, i, s)
@@ -3551,10 +3480,17 @@ def target_red(db: str, i: dict, s: dict, path: str) -> bool:
     red_here = set(gate_test_ids(run.output))
     if not all(f in red_here for f in failing):
         return False  # the target is red, but not through the tests this send-back named
-    st["target_red"] = {"target": target, "tip": tip, "tests": failing}
-    st["history"].append(
-        f"Target red: {', '.join(failing)} also fail on {target} ({tip[:12]}); "
-        "held without an attempt until the target changes"
+    repo = ticket_repo(s)
+    held = repo.ticket(db, tid)  # fresh: the check ran commands, not writes, but stay safe
+    repo.put(
+        held.evolve(
+            target_red={"target": target, "tip": tip, "tests": failing},
+            history=(
+                *held.history,
+                f"Target red: {', '.join(failing)} also fail on {target} ({tip[:12]}); "
+                "held without an attempt until the target changes",
+            ),
+        )
     )
     log(f"{tid}: send-back failure also fails on {target}; held until it changes")
     return True
@@ -3562,10 +3498,9 @@ def target_red(db: str, i: dict, s: dict, path: str) -> bool:
 
 def target_red_held(db: str, i: dict, s: dict) -> str | None:
     """Detail while the ticket's recorded target-red tip is still the target's tip, else None."""
-    tickets = s.get("tickets")
-    entry = tickets.get(key(db, i["id"])) if isinstance(tickets, dict) else None
-    rec = entry.get("target_red") if isinstance(entry, dict) else None
-    if not isinstance(rec, dict):
+    held = ticket_repo(s).get(db, i["id"])
+    rec = held.target_red if held is not None else None
+    if not isinstance(rec, Mapping):
         return None
     target, tip = rec.get("target"), rec.get("tip")
     if not isinstance(target, str) or not isinstance(tip, str):
@@ -3782,9 +3717,10 @@ def open_replan_change(db: str, i: dict, s: dict) -> str | None:
         if subs:
             why_not("one sub-ticket")
         return None
-    tickets = s.get("tickets") or {}
+    repo = ticket_repo(s)
     for sid in subs:
-        if (tickets.get(key(db, sid)) or {}).get("branch"):
+        started = repo.get(db, sid)
+        if started is not None and started.branch:
             why_not(f"{sid} already started")
             return None
     k = f"{db}:replan/{tid}"
@@ -3813,7 +3749,8 @@ def held_change(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
     if found is None or not (found[1].get("conflict") or found[1].get("blocked")):
         return None
     ct = found[1].get("conflict_ticket")
-    if ct and (tid == ct or (s.get("reviews") or {}).get(key(db, tid)) == ct):
+    rv = ticket_repo(s).review(db, tid) if ct and tid != ct else None
+    if ct and (tid == ct or (rv is not None and rv.review_of == ct)):
         return None  # the resolution ticket and its review pass the hold (ADR-0038)
     if ct and any(
         q.get("db") == db and q.get("id") == tid and q.get("blocks") == ct for q in q_all()
@@ -3846,7 +3783,7 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
     its branch cannot be created.
     """
     tid = i["id"]
-    st = tstate(s, db, tid)
+    ticket_repo(s).ticket(db, tid)  # the entry exists, as the repository created it
     if held_change(db, tid, s) is not None:
         return None
     found = change_of(db, tid, s)
@@ -3865,7 +3802,7 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
                         return None
                 if not ok:
                     log(f"{tid}: {branch} is merging; base merge left to its merges")
-                return worktree(db, i, st, base=branch)
+                return _worktree_of(s, db, i, branch)
     if found is not None and not wt_path(db, tid).exists() and resolution_of(db, tid, s) is None:
         k, rec = found
         if not ensure_integration(db, k, rec):
@@ -3876,7 +3813,7 @@ def ticket_worktree(db: str, i: dict, s: dict) -> tuple[Path, str] | None:
                 return None
         if not ok:
             log(f"{tid}: {branch} is merging; base merge left to its merges")
-    return worktree(db, i, st, base=ticket_base(db, i, s))
+    return _worktree_of(s, db, i, ticket_base(db, i, s))
 
 
 def change_epic(db: str, tid: str, s: dict) -> tuple[str, dict] | None:
@@ -3896,8 +3833,8 @@ def approval_branch(db: str, tid: str, i: dict, s: dict) -> str:
     ce = change_epic(db, tid, s)
     if ce:
         return ce[1].get("integration_branch") or integration_branch(ce[0], ce[1])
-    rec = (s.get("tickets") or {}).get(key(db, tid))
-    branch = rec.get("branch") if isinstance(rec, dict) else None
+    held = ticket_repo(s).get(db, tid)
+    branch = held.branch if held is not None else None
     return branch if isinstance(branch, str) and branch else branch_name(i)
 
 
@@ -3985,7 +3922,7 @@ def release_worktree(
 
     A linked worktree is needed because the release branch must exist in the repo for
     `merge_into`. HEAD is detached at the branch tip, so the branch is moved only by
-    `_move_branch` (ADR-0019), never by a commit or merge in the worktree.
+    `GitVcs.move_branch` (ADR-0019), never by a commit or merge in the worktree.
     An existing `branch` is reused only when its tip is one of `reuse` (orch's own
     release commit, or `commit` itself when an earlier attempt failed before committing). The
     worktree is removed on every outcome; the branch stays (REQ-153 g).
@@ -4020,7 +3957,7 @@ def release_worktree(
                     f"branch {branch} exists and is not orch's release commit; "
                     "delete it or skip release"
                 )
-            if others := checkouts_of(db, branch):
+            if others := vcs(db).checkouts(branch):
                 raise RuntimeError(
                     f"git worktree add failed: {branch} is checked out in {others[0]}"
                 )
@@ -4205,22 +4142,21 @@ def _end_episode(db: str, k: str, rec: dict, s: dict, contained: bool) -> None:
     if contained:
         if not closed:
             reason = f"Not needed: {name} contains {base} (merged by hand)"
-            reviews = s.get("reviews") or {}
+            repo = ticket_repo(s)
             try:
-                for rk in [x for x, v in reviews.items() if v == ct and x.startswith(f"{db}:")]:
-                    rid = rk.split(":", 1)[1]
+                for rid in repo.reviews_of(db, ct):
                     r = _ticket(db, rid)
                     if r is None:
                         raise RuntimeError(f"review {rid} status unknown")
                     if r.get("status") != "closed":
                         bd_close(db, rid, reason)
-                    reviews.pop(rk, None)
+                    repo.unlink_review(db, rid)
                 bd_close(db, ct, reason)
             except Exception as e:  # noqa: BLE001
                 log(f"{k}: resolution ticket {ct} not closed: {flow.one_line(str(e), 200)}")
                 return
-            known = (s.get("tickets") or {}).get(key(db, ct)) or {}
-            remove_worktree(db, ct, known.get("branch") or branch_name(i))
+            known = ticket_repo(s).get(db, ct)
+            remove_worktree(db, ct, (known.branch if known is not None else None) or branch_name(i))
         rec.pop("conflict_ticket", None)
     elif closed:
         merged = str(i.get("close_reason") or "") == f"Merged into {name}"
@@ -4352,7 +4288,7 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
             label_rm(db, rec["epic"], "needs-human")
             log(f"{k}: base conflict resolved")
         return "ok", []
-    with _branch_lock(db, name):
+    with vcs(db)._branch_lock(name):
         old = git("rev-parse", name_ref, cwd=rp).stdout.strip()
     path = _change_worktree(db, name)
     try:
@@ -4382,15 +4318,15 @@ def sync_integration(db: str, k: str, rec: dict) -> tuple[str, list[str]]:
         new = git("rev-parse", "HEAD", cwd=path).stdout.strip()
         if rec.get("integration_branch") != name or rec.get("done") or not k.startswith(f"{db}:"):
             raise ValueError(f"Integration branch is not movable: {name}")
-        with _branch_lock(db, name):
-            ok, kind, why = _move_branch(
-                db,
+        with vcs(db)._branch_lock(name):
+            moved = vcs(db).move_branch(
                 name,
                 new,
                 old,
                 allowed=lambda b: b == rec["integration_branch"] and not rec.get("done"),
-                msg=f"orch: merge {base} into {name}",
+                message=f"orch: merge {base} into {name}",
             )
+            ok, kind, why = moved.ok, moved.kind, moved.why
         if ok:
             return "merged", []
         if kind == "env":

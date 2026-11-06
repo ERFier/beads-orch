@@ -67,16 +67,23 @@ if "**change summarizer**" in p.splitlines()[0]:
 SPY_PLUGIN = """
 from beads_orch import gitops
 
-_merge_into = gitops.merge_into
+_vcs = gitops.vcs
 
 
-def _spy(*a, **k):
-    with open({calls!r}, "a", encoding="utf-8") as f:
-        f.write(repr(a[1:]) + "\\n")
-    return _merge_into(*a, **k)
+class _Spy:
+    def __init__(self, db):
+        self._real = _vcs(db)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def merge_into(self, *a, **k):
+        with open({calls!r}, "a", encoding="utf-8") as f:
+            f.write(repr(a) + "\\n")
+        return self._real.merge_into(*a, **k)
 
 
-gitops.merge_into = _spy
+gitops.vcs = _Spy
 """
 
 RAISE_PLUGIN = """

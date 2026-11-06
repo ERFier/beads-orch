@@ -34,6 +34,7 @@ def test_ticket_with_both_labels_is_listed_once(monkeypatch, capsys):
     monkeypatch.setattr(loop_mod, "_claimed_in_progress", lambda o: [])
     monkeypatch.setattr(cli, "_activity_lines", lambda now: [])
     monkeypatch.setattr(cli, "_refusal_line", lambda: None)
+    monkeypatch.setattr(cli, "_merge_refusal_line", lambda: None)
     monkeypatch.setattr(cli, "_changes_lines", lambda s, o: [])
     monkeypatch.setattr(schedule, "settings_path", lambda: Path("/nonexistent/schedule.json"))
     monkeypatch.setattr(schedule, "load", lambda path: None)

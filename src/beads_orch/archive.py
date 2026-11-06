@@ -20,7 +20,7 @@ from .gitops import commit_all, merge_or_hold, repo_path, ticket_worktree, wt_pa
 from .hooks import kind
 from .kinds import needs_human
 from .specs import spec_ref
-from .state import tstate
+from .store.tickets import tickets as ticket_repo
 from .util import atomic_write, git, log, sh
 
 DEFAULT_ARCHIVE = "openspec archive {name} --yes"
@@ -167,10 +167,11 @@ def _drop_sent_back(db, tid, s) -> bool:
     also picks up a fix made there since the merge gate failed. The marker stays until the
     worktree and the branch are verifiably gone, so a failed cleanup is retried on the next pass.
     """
-    st = tstate(s, db, tid)
-    if not st.get("sent_back"):
+    repo = ticket_repo(s)
+    rec = repo.ticket(db, tid)
+    if not rec.sent_back:
         return True
-    rp, path, branch = repo_path(db), wt_path(db, tid), st.get("branch")
+    rp, path, branch = repo_path(db), wt_path(db, tid), rec.branch
     diag = []
 
     def run(*args):
@@ -194,7 +195,7 @@ def _drop_sent_back(db, tid, s) -> bool:
         what = " and ".join(left)
         log(f"{tid}: sent back, but could not remove {what}; retrying next pass: {' '.join(diag)}")
         return False
-    st.pop("sent_back", None)
+    repo.put(rec.evolve(sent_back=None))
     log(f"{tid}: sent back, archiving again from the base branch")
     return True
 

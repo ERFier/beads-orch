@@ -9,6 +9,7 @@ import pytest
 from beads_orch import candidates
 from beads_orch.candidates import apply, auto_keys, entry
 from beads_orch.config import C
+from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.integration.test_candidates_cli import RANK_ROLE, _cand, _put, _run
 
 DB = "csaf-toolkit"
@@ -1157,7 +1158,7 @@ def test_req506_bug_batch_merge_never_pushes_or_tags(python_bd, env, monkeypatch
     _git(repo, "add", "bug.txt")
     _git(repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fix")
     _git(repo, "checkout", "-q", base)
-    ok, kind, why = gitops.merge_into(DB, "fix/bugs-gate-bugs", base, allowed=lambda t: t == base)
+    ok, kind, why = _vcs_merge_into(DB, "fix/bugs-gate-bugs", base, allowed=lambda t: t == base)
     assert ok, (kind, why)
     assert _git(repo, "show", f"{base}:bug.txt") == "fix"
     verbs = {x for args in seen for x in args[:1]}

@@ -114,11 +114,27 @@ def test_dispatch_watchdog_stays_quiet_while_a_job_runs(monkeypatch, tmp_path):
     assert lines == ["dispatch: t-1 not started: no free slot"]
 
 
+def test_merge_refusal_line_sanitizes_db_and_target_independently(monkeypatch, tmp_path):
+    monkeypatch.setattr(cli, "C", SimpleNamespace(data=tmp_path))
+    assert cli._merge_refusal_line() is None
+    pool.write_refusal(
+        tmp_path / "merge-refusal.json",
+        {"db": "d\nb" + "x" * 300, "target": "develop\n2", "reason": "key k owned by job j"},
+    )
+    line = cli._merge_refusal_line()
+    assert line is not None and "\n" not in line
+    assert line == "Merge waiting: d -> develop: key k owned by job j"
+
+
 def test_dispatch_status_line_shows_the_refusal(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "C", SimpleNamespace(data=tmp_path))
     assert cli._refusal_line() is None
     pool.write_refusal(
         tmp_path / "dispatch-refusal.json", {"ticket": "t-1", "reason": "no free slot"}
+    )
+    pool.write_refusal(
+        tmp_path / "merge-refusal.json",
+        {"db": "db", "target": "develop", "reason": "key db:develop owned by job j-1"},
     )
     line = cli._refusal_line()
     assert line is not None and "t-1" in line and "no free slot" in line
@@ -186,6 +202,10 @@ def _stub_status(monkeypatch, tmp_path):
     pool.write_refusal(
         tmp_path / "dispatch-refusal.json", {"ticket": "t-1", "reason": "no free slot"}
     )
+    pool.write_refusal(
+        tmp_path / "merge-refusal.json",
+        {"db": "db", "target": "develop", "reason": "key db:develop owned by job j-1"},
+    )
 
 
 def test_dispatch_status_command_prints_the_refusal(monkeypatch, tmp_path, capsys):
@@ -193,6 +213,7 @@ def test_dispatch_status_command_prints_the_refusal(monkeypatch, tmp_path, capsy
     cli.cmd_status(None)
     out = capsys.readouterr().out
     assert "Not starting: t-1 is dispatchable but refused: no free slot" in out
+    assert "Merge waiting: db -> develop: key db:develop owned by job j-1" in out
 
 
 def test_dispatch_queue_all_command_prints_the_refusal(monkeypatch, tmp_path, capsys):
@@ -213,6 +234,7 @@ def test_dispatch_queue_all_command_prints_the_refusal(monkeypatch, tmp_path, ca
     assert cli.cmd_queue(ns) == 0
     out = capsys.readouterr().out
     assert "Not starting: t-1 is dispatchable but refused: no free slot" in out
+    assert "Merge waiting: db -> develop: key db:develop owned by job j-1" in out
     ns = SimpleNamespace(repo="db", all=False, json=False)
     cli.cmd_queue(ns)
     assert "Not starting" not in capsys.readouterr().out

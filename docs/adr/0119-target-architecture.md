@@ -22,6 +22,8 @@ Everything orch drives is a **unit** of a known kind (`core.units.UnitKind`). It
 
 ### Decision 2: Domain events with an outbox
 
+**Amendment (2026-11-05, `beads-orch-2c40`):** [ADR-0122](0122-events-outbox.md) Decision 4 sets a provisional version rule until unit records exist (C1, `beads-orch-td2a`): an event's version is one more than the highest stored version of that unit in the outbox, or 1; events of one publish call for one unit share it.
+
 Every transition that others react to emits a typed **domain event** (`core.events`). Events are written to a persisted outbox and delivered to subscribers at most once each. The idempotency key is `<name>@<unit>#<version>`. The release trigger, notifications, journal lines and plugin hooks become subscribers, and their inline call sites are removed. As with plugin hooks today, a subscriber can never stop the loop.
 
 ### Decision 3: One merge service
@@ -32,9 +34,13 @@ Every transition that others react to emits a typed **domain event** (`core.even
 
 Each part of the outside world gets a `typing.Protocol` in `ports/`: the tracker, the VCS, agent runs, gate runs, notifications, review hosts and spec formats. Adapters in `adapters/` implement them. The test fakes implement the same Protocols, and contract tests run against both.
 
+*Note (2026-11-05):* [ADR-0125](0125-ports-tracker-vcs.md) implements this decision for the Tracker and Vcs ports.
+
 ### Decision 5: Typed unit store, one admission manager, one read model
 
 Repositories in `store/` read and write the unit records and the outbox over today's storage (`state.json` and the Beads orch record). One admission manager decides whether a unit may start. One read model per pass feeds every status view.
+
+> **Note (2026-11-05):** [ADR-0124](0124-unit-records-tickets.md) implements this decision for the Ticket and Review units (typed, versioned records behind `store/tickets.py`).
 
 ### Decision 6: Layers with an import check in the gate
 

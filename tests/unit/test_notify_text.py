@@ -260,12 +260,11 @@ def test_req352_ranking_sent_once(sent, monkeypatch):
     monkeypatch.setattr(kinds, "all_dbs", lambda: ["app"])
     monkeypatch.setattr(kinds, "render", lambda *a, **k: "prompt")
     monkeypatch.setattr(kinds, "result_path", lambda snap: Path("/nowhere/r"))
-    monkeypatch.setattr(kinds, "note_run", lambda *a: None)
+    monkeypatch.setattr(kinds, "note_run", lambda rec, meta: rec)
     monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
     monkeypatch.setattr(
         kinds, "run_agent", lambda *a, **k: (True, {"status": "done"}, {"kind": "ok"})
     )
-    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {"attempts": 0, "history": []})
     monkeypatch.setattr(kinds.candidates, "open_ticket", lambda s: None)
     monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
     monkeypatch.setattr(

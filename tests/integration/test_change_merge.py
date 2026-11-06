@@ -8,7 +8,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch import gitops, hooks
+from beads_orch.adapters import git as adapters_git
+from beads_orch.app import events as app_events
+from beads_orch.config import C
+from beads_orch.ports.vcs import MergeOutcome
+from beads_orch.store.tickets import tickets as ticket_repo
+from tests.integration.test_gitops import patch_vcs
 
 
 def g(repo: Path, *args: str) -> str:
@@ -38,6 +44,7 @@ def env(tmp_path, monkeypatch):
     g(repo, "checkout", "-q", "-b", "human")
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "worktrees"))
     e = SimpleNamespace(repo=repo, gates=[], gate=(True, "", "code"), closed=[], labels=[], logs=[])
     e.close_error = None
@@ -62,7 +69,14 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: e.labels.append(("add", lab)))
     monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "log", e.logs.append)
-    monkeypatch.setattr(gitops, "emit", lambda *a, **k: e.logs.append(("emit", a, k)))
+    rec_emit = lambda *a, **k: e.logs.append(("emit", a, k))  # noqa: E731
+    monkeypatch.setattr(gitops, "emit", rec_emit)
+    monkeypatch.setattr(hooks, "emit", rec_emit)  # the plugin-hooks subscriber's emit
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
+    saved = {k: list(v) for k, v in hooks.HOOKS.items()}
+    hooks.HOOKS.clear()
+    app_events.reset()
     e.rec = {
         "epic": "epic",
         "integration": True,
@@ -70,7 +84,10 @@ def env(tmp_path, monkeypatch):
         "change_merge": "pending",
     }
     e.s = {"specs": {"db:x": e.rec}, "index": {}, "tickets": {}}
-    return e
+    yield e
+    hooks.HOOKS.clear()
+    hooks.HOOKS.update(saved)
+    app_events.reset()
 
 
 def assert_no_worktree(e):
@@ -94,7 +111,11 @@ def test_success_one_merge_commit(env):
     assert e.rec["done"] is True and e.rec["change_merge"] == "merged"
     assert ("rm", "ready-to-merge") in e.labels and ("rm", "needs-human") in e.labels
     assert any(isinstance(x, str) and "feature/x merged into db/develop" in x for x in e.logs)
-    assert any(isinstance(x, tuple) and x[0] == "emit" for x in e.logs)
+    # REQ-584: the merged hook gets the epic's row as `ticket` and the integration branch
+    emits = [x for x in e.logs if isinstance(x, tuple) and x[0] == "emit"]
+    assert emits == [
+        ("emit", ("merged",), {"db": "db", "ticket": {"id": "epic"}, "branch": "feature/x"})
+    ]
     assert_no_worktree(e)
 
 
@@ -158,15 +179,15 @@ def test_sync_integration_outcomes(env, monkeypatch, state, kind):
 
 def test_target_moves_once_then_succeeds(env, monkeypatch):
     e = env
-    real, calls = gitops.merge_into, []
+    calls = []
 
-    def flaky(db, branch, target, **kw):
+    def flaky(real, branch, target, **kw):
         calls.append(1)
         if len(calls) == 1:
-            return False, "conflict", "target moved"
-        return real(db, branch, target, **kw)
+            return MergeOutcome(False, "conflict", "target moved")
+        return real.merge_into(branch, target, **kw)
 
-    monkeypatch.setattr(gitops, "merge_into", flaky)
+    patch_vcs(monkeypatch, merge_into=flaky)
     assert gitops.do_merge("db", "epic", e.s)[0] is True and len(calls) == 2
     assert_no_worktree(e)
 
@@ -175,9 +196,11 @@ def test_target_moves_once_then_succeeds(env, monkeypatch):
 def test_change_merge_registers_the_epic_decision(env, monkeypatch, gate_ok):
     e = env
     e.gate = (gate_ok, "red", "code")
-    gitops.tstate(e.s, "db", "epic")["decision"] = {"text": "d"}
+    ticket_repo(e.s).put(ticket_repo(e.s).ticket("db", "epic").evolve(decision={"text": "d"}))
     seen = []
-    monkeypatch.setattr(gitops.decisions, "ensure_record", lambda *a: seen.append(("ensure", a[1])))
+    monkeypatch.setattr(
+        gitops.decisions, "ensure_record", lambda *a: seen.append(("ensure", a[1])) or a[2]
+    )
     monkeypatch.setattr(
         gitops.decisions, "register_merged", lambda s, db, tid, st, scope, tgt: seen.append(scope)
     )
@@ -186,13 +209,16 @@ def test_change_merge_registers_the_epic_decision(env, monkeypatch, gate_ok):
 
 
 def test_target_moves_twice_is_moved(env, monkeypatch):
-    monkeypatch.setattr(gitops, "merge_into", lambda *a, **k: (False, "conflict", "target moved"))
+    patch_vcs(
+        monkeypatch,
+        merge_into=lambda *a, **k: MergeOutcome(False, "conflict", "target moved"),
+    )
     assert gitops.do_merge("db", "epic", env.s)[2] == "moved"
     assert env.gates and not env.closed
 
 
 def test_merge_into_env_kind(env, monkeypatch):
-    monkeypatch.setattr(gitops, "merge_into", lambda *a, **k: (False, "checkout", "dirty"))
+    patch_vcs(monkeypatch, merge_into=lambda *a, **k: MergeOutcome(False, "checkout", "dirty"))
     assert gitops.do_merge("db", "epic", env.s) == (False, "dirty", "checkout")
 
 

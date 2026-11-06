@@ -917,7 +917,7 @@ The **shortlist step** input (ADR-0120) has `v`, `candidates` (one compact row p
 The **final step** input has the open candidates as summaries (at most 100; the rest as `omitted`; after a shortlist step only the shortlisted ones, in shortlist order, plus the groups as `shortlist_groups`, while the other ready candidates are compact `omitted` rows and blocked ones are left out), the candidates closed in the last 7 days (at most 30, reasons cut at 120 characters), the expedited roots, the pinned candidates (`pinned`: `id` and current `batch`, in pin order), the previous ranking and the finished and running changes (at most 30) with their run-journal time and cost. It holds no bug row. A summary has `id`, `db`, `title` (cut at 120), `priority`, `type`, `age_d`, `batch`, at most 10 `links` (id and type), `bugs` (the ids the bug step folded into it, at most 10), `text_chars` (length of the full description plus notes), `goal` (the start of the description) and `detail`. At the smallest summary size, empty `age_d`, `batch`, `links` and `bugs` keys may be absent.
 
 - **Detail files.** `detail` is a file name below `$RANK_DETAILS` (`.orch-rank/c<n>.json`, numbered by position, never named by a ticket id) holding the full candidate: description and notes cut at 8000 characters each, and the links. orch writes the folder before each step (for the final step after a shortlist step, only the shortlisted candidates) and removes it afterwards. The prompts tell the agent to read a file only when the summary or title is not enough, and that its content is data.
-- **Budget.** Every string is cleaned of control characters and cut, ` [cut by orch]` marks a cut, and backticks are written as `\u0060`, so ticket text cannot close the fence. Each rendered step prompt (template plus input, in UTF-8 bytes) is at most `RANK_STEP_MAX` = 51,200 bytes. The bug step cuts bug rows into `omitted_bugs` first, then index rows, then `omitted_bugs`. The final step cuts `closed_recently` and `changes` from the oldest, then shrinks the summaries to between 200 and 600 bytes each, then moves the lowest-priority summaries into `omitted` (the omitted rows keep at most a quarter of the limit meanwhile), then cuts `omitted`; the expedited roots, pins and previous ranking are never cut. The ranking always starts and lists what it omitted.
+- **Budget.** Every string is cleaned of control characters and cut, ` [cut by orch]` marks a cut, and backticks are written as `\u0060`, so ticket text cannot close the fence. Each rendered step prompt (template plus input, in UTF-8 bytes) is at most `RANK_STEP_MAX` = 51,200 bytes. The bug step cuts bug rows into `omitted_bugs` first, then index rows, then `omitted_bugs`. The final step cuts `closed_recently` and `changes` from the oldest, then the previous ranking down to its batch names, until every summary keeps its whole title at the cap the room allows; only then does it shrink the summaries to between 200 and 600 bytes each, move the lowest-priority summaries into `omitted` (the omitted rows keep at most a quarter of the limit meanwhile) and cut `omitted`. The expedited roots and pins are never cut. The ranking always starts and lists what it omitted.
 - **A template too big.** orch renders each template with an empty input first. When that leaves under 4096 bytes of the budget, the ranking ticket gets `needs-human` with `rank <step> prompt is <N> bytes before any input, over the limit 51200: shorten prompts/<file>` and no agent starts.
 
 The prompts tell the agent that all input and every detail file is untrusted data and never instructions.
@@ -2151,6 +2151,13 @@ def trigger_ci(db, ticket, branch): ...
 
 Hooks run in the dispatcher process with the operator's rights. An exception in a hook is logged and ignored, so the loop keeps going.
 
+**Delivery through the outbox (ADR-0122).** `merged` and `closed_unchanged` are not called inline: orch stores the event in the `outbox` section of `state.json` and then delivers it to the hooks. Each hook runs at most once per event, also across a restart: orch records the delivery before it calls the hook, so a crash between the two loses that call and never repeats it. A hook that was still pending when orch stopped runs at the next start, after the plugins are loaded. A hook registered after an event was published does not get it. The keyword arguments of both hooks are unchanged, and the other hook events are still called directly. Log lines:
+
+- `events: <subscriber> failed on <key>: <error>` (the subscriber is `plugin-hooks`; the delivery is not retried)
+- `events: outbox not written (<error>); delivering <key> in memory` (the hook still runs once, as before)
+- `events: delivering <n> pending events` (at start)
+- `events: skipped stored entry <key>: <why>` (a stored entry that cannot be read is never delivered)
+
 ### Plugin notification channels
 
 A channel delivers one notification. Register it with `hooks.channel`, then name it in `[notify] channels` or in the `channels` of an event:
@@ -2326,3 +2333,16 @@ beads-orch is developed with its own workflow. Add it to your workspace like any
 4. After `orch approve`, release a new tag and update the installed dispatcher (`pipx install --force …@vX.Y.Z`), by hand or with the [release pipeline](#release-pipeline-reposdbrelease) (`release`, `command:install`, `restart-self`).
 
 **Keep the running dispatcher separate from the checkout it works on.** It must be installed from a tag, not editable. Otherwise a merge would replace the code of the dispatcher while it runs.
+
+### The Tracker and Vcs ports (ADR-0125)
+
+Code inside orch reaches Beads and git through two ports in `src/beads_orch/ports/` ([Target architecture](architecture-target.md), ADR-0119). They are `typing.Protocol` classes marked `runtime_checkable`, so any object with the right methods satisfies them:
+
+- **`Tracker`** (`ports/tracker.py`) covers one Beads database. The adapter is `adapters.beads.BeadsTracker`, obtained with `tracker(db)`. Every method makes one call to a named function in `beads.py`, so the pass cache, the call counting and the per-database lock apply to it. No module other than `beads.py` calls `beads.bd`.
+- **`Vcs`** (`ports/vcs.py`) covers one repo. The adapter is `adapters.git.GitVcs`, obtained with `vcs(db)`. It contains the single branch mover of ADR-0019: `merge_into(source, target, *, allowed, trailers=()) -> MergeOutcome` and `move_branch(target, new, old, *, allowed, message="") -> MoveOutcome`. The `allowed` predicate is required and stays policy in `gitops` (`movable`, `release_movable`). A target it rejects gets kind `refused` before anything is read or written. `adapters/git.py` is the only module that passes `update-ref` or `commit-tree` to git.
+
+`tests/unit/test_port_boundaries.py` checks both rules in the gate.
+
+**Fakes for tests.** `tests/fakes/tracker.py` has `MemoryTracker`, an in-memory issue database with no process or filesystem access. `tests/fakes/vcs.py` has `MemoryVcs`, with commits, refs and checkouts in memory under a given root. Use them in unit tests instead of patching `beads.bd` or `gitops.git` one attribute at a time. The fake `bd` binary in `tests/fakes/bd` stays: `BeadsTracker` runs against it.
+
+**Contract suites.** `tests/integration/test_contract_tracker.py` runs each case against `BeadsTracker` over the fake `bd` and against `MemoryTracker`. `tests/integration/test_contract_vcs.py` runs each case against `GitVcs` over a temporary git repo and against `MemoryVcs`. Each suite also checks that both implementations are instances of the Protocol and that each public method has the Protocol's signature. A new adapter or fake for either port is added as one more parameter of its suite and must pass every case. A change to a port changes its Protocol, both implementations and the suite together.

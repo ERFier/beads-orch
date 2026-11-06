@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import gitops
+from beads_orch.adapters import git as adapters_git
 from beads_orch.config import C
 
 DB = "app"
@@ -30,6 +31,7 @@ def repo(tmp_path, monkeypatch):
     g(r, "add", ".")
     assert g(r, "commit", "-q", "-m", "init").returncode == 0
     monkeypatch.setattr(gitops, "repo_path", lambda db: r)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: r)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(
         C, "pipelines", {DB: {"steps": ["a", "release"], "release_branch": "main"}}, raising=False
@@ -51,6 +53,7 @@ def calls(monkeypatch):
         return real(*args, **kw)
 
     monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr(adapters_git, "git", spy)
     return log
 
 
@@ -89,7 +92,6 @@ def test_movable_and_do_merge_still_refuse_release_branch(repo, monkeypatch):
     assert gitops.movable(DB, "main", s) is False
     assert gitops.movable(DB, "develop", s) is True
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {})
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     monkeypatch.setattr(gitops, "change_epic", lambda db, tid, s: None)
     with pytest.raises(ValueError, match="not a branch orch may move"):
         gitops.do_merge(DB, "x-1", s, target="main")

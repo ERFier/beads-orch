@@ -303,7 +303,6 @@ def test_req237_e_check_failure_counts_exactly_one_attempt(repo, cfg, monkeypatc
     st = {"attempts": 0, "history": []}
     s = {"tickets": {"db:t-1": st}}
     i = _issue('printf check > "$ORCH_GATE_STATUS"; exit 1')
-    monkeypatch.setattr(kinds, "tstate", lambda s_, db, tid: st)
     monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "fake")
     monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: (str(repo), "b"))
     monkeypatch.setattr(kinds, "set_status", lambda *a: None)

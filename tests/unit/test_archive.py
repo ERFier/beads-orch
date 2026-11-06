@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import archive, config, shared, util
+from beads_orch.store.tickets import tickets as ticket_repo
 
 
 def test_archive_failure_output_keeps_error_ahead_of_warnings(monkeypatch, tmp_path):
@@ -48,17 +49,19 @@ def setup(monkeypatch, tmp_path, fail):
     monkeypatch.setattr(archive, "log", lambda *a: None)
     monkeypatch.setattr(archive, "git", fake_git)
     s = {"index": {}, "tickets": {}}
-    st = archive.tstate(s, "r", "r-1")
-    st.update(branch="feature/r-1", sent_back={"tree": "t", "base": "b"})
-    return s, st, wt, calls
+    repo = ticket_repo(s)
+    repo.put(
+        repo.ticket("r", "r-1").evolve(branch="feature/r-1", sent_back={"tree": "t", "base": "b"})
+    )
+    return s, repo, wt, calls
 
 
 def test_sent_back_archive_ticket_drops_branch_and_worktree(monkeypatch, tmp_path):
-    s, st, wt, calls = setup(monkeypatch, tmp_path, set())
+    s, repo, wt, calls = setup(monkeypatch, tmp_path, set())
     assert archive._drop_sent_back("r", "r-1", s)
     assert ("worktree", "remove", "--force", str(wt)) in calls
     assert ("branch", "-D", "feature/r-1") in calls
-    assert "sent_back" not in st
+    assert repo.ticket("r", "r-1").sent_back is None  # stored as a cleared field
 
     calls.clear()
     assert archive._drop_sent_back("r", "r-1", s)  # nothing sent back: leaves everything alone
@@ -67,16 +70,16 @@ def test_sent_back_archive_ticket_drops_branch_and_worktree(monkeypatch, tmp_pat
 
 @pytest.mark.parametrize("failing", ["worktree", "branch"])
 def test_failed_cleanup_keeps_the_marker_and_stops_the_pass(monkeypatch, tmp_path, failing):
-    s, st, wt, calls = setup(monkeypatch, tmp_path, {failing})
+    s, repo, wt, calls = setup(monkeypatch, tmp_path, {failing})
     assert not archive._drop_sent_back("r", "r-1", s)
-    assert "sent_back" in st
+    assert repo.ticket("r", "r-1").sent_back
 
     reached = []
     monkeypatch.setattr(archive, "spec_ref", lambda i, db: SimpleNamespace(repo="r", path="p/x"))
     monkeypatch.setattr(archive.openspec, "change_name", lambda p: "x")
     monkeypatch.setattr(archive, "ticket_worktree", lambda *a: reached.append(1))
     archive.process_archive("r", {"id": "r-1"}, None, None, s)
-    assert reached == [] and "sent_back" in st
+    assert reached == [] and repo.ticket("r", "r-1").sent_back
 
 
 def test_req101_i_adopted_foreign_branch_is_never_deleted_on_first_dispatch(monkeypatch, tmp_path):

@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from beads_orch import approval
+from beads_orch import approval, beads
 from beads_orch.approval import FileStat, InputsError, Unit
 from beads_orch.config import C, key
 
@@ -260,7 +260,7 @@ def test_bd_returning_nothing_or_odd_rows_is_bd_failed(env, monkeypatch):
     ticket = Unit(DB, t1, "ticket", "feature/t", (t1,))
     change = Unit(DB, t1, "change", "feature/t", (t1,))
     for shown in (None, [], "x"):
-        monkeypatch.setattr(approval, "bd", lambda db, *a, _s=shown, **kw: _s)
+        monkeypatch.setattr(beads, "bd", lambda db, *a, _s=shown, **kw: _s)
         with pytest.raises(InputsError, match="^bd failed$"):
             approval.inputs(DB, ticket, {})
     monkeypatch.setattr(approval, "all_issues", lambda db: [{"id": "other", "labels": []}])

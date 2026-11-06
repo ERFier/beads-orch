@@ -75,14 +75,15 @@ In the target architecture:
 5. **The parity matrix.** `tests/unit/test_architecture_parity.py` holds the promises as strict xfails. The candidate that keeps a promise replaces the probe with a real check and removes the marker.
 6. **Compatibility.** `orch.toml`, the result file, the `orch-agent` commands (the agent channel) and the stored state stay compatible. A unit record carries `schema`, and a store migrates older records when it reads them. A breaking change still needs its own ADR and a `changed`/`removed` fragment.
 7. **Non-negotiables stay.** No required runtime dependency, agent output is untrusted, no `shell=True`, the dispatcher never pushes (ADR-0090 aside), a plugin hook never stops the loop, and tests stay offline.
+8. **Provisional version rule until C1.** Until unit records exist (C1), an event's version is one more than the highest stored version of its unit among the outbox entries, or 1 when none is stored; the events of one publish call for one unit share it. C1 replaces it with the record version ([ADR-0122](adr/0122-events-outbox.md) Decision 4, which amends ADR-0119 Decision 2).
 
 ## Candidates
 
 | Step | Candidate | Moves |
 |---|---|---|
-| A1 | `beads-orch-2c40` events-outbox | typed events, persisted outbox, subscriber registry; plugin hooks become a subscriber |
-| C1 | `beads-orch-td2a` unit-records-tickets | Ticket and Review records behind a repository |
-| P1 | `beads-orch-1yw7` ports-tracker-vcs | Beads and git adapters; fakes implement the same ports; contract tests |
+| A1 (done) | `beads-orch-2c40` events-outbox | typed events, persisted outbox, subscriber registry; plugin hooks `merged` and `closed_unchanged` are delivered by a subscriber ([ADR-0122](adr/0122-events-outbox.md)) |
+| C1 (done) | `beads-orch-td2a` unit-records-tickets | Ticket and Review records behind a repository ([ADR-0124](adr/0124-unit-records-tickets.md)) |
+| P1 (done) | `beads-orch-1yw7` ports-tracker-vcs | Beads and git adapters; fakes implement the same ports; contract tests; the single branch mover moves into `adapters/git.py` ([ADR-0125](adr/0125-ports-tracker-vcs.md)) |
 | A2 | `beads-orch-s7a3` event-reactions | release trigger, notifications and journal as subscribers |
 | C2 | `beads-orch-xnby` unit-records-changes | Change, MiniChange, BugBatch, Archive and Resolution records |
 | E1 | `beads-orch-gdpg` read-model | one projection for `orch status`, `pending` and `queue` |

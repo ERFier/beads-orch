@@ -17,7 +17,7 @@ from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
 
 from . import util
-from .beads import bd, bd_close, bd_create, ensure_ticket, issue, label_add, label_rm, label_value
+from .beads import bd_close, bd_create, ensure_ticket, issue, label_add, label_rm, label_value
 from .config import C, is_system_level, key, repo_path, root_of
 from .flow import one_line
 from .hooks import Feature, emit, register_feature
@@ -45,6 +45,7 @@ _DICT_SECTIONS = (
     "ids",
     "decisions",
     "beads_migrated",
+    "outbox",
 )
 
 OID_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
@@ -576,6 +577,17 @@ def _id_set_merges(base, mine, disk, f) -> bool:
 
 _WRITE_ONCE_FIELDS = frozenset({"integration_branch"})
 
+#: Sections whose entries are records merged per field when both sides changed one.
+_FIELD_MERGED_SECTIONS = ("specs", "tickets")
+
+
+def _merge_version(base, mine, disk):
+    """Stored version when both sides advanced it: disk plus this copy's own advances."""
+    b, m, d = (
+        v if isinstance(v, int) and not isinstance(v, bool) else 1 for v in (base, mine, disk)
+    )
+    return d + (m - b)
+
 
 def _merge_fields(base, mine, disk):
     """Field-level three-way merge of one record: mine wins on fields it changed, disk's other
@@ -590,6 +602,9 @@ def _merge_fields(base, mine, disk):
         mine_changed = (f in mine) != (f in base) or (f in mine and mine[f] != base[f])
         if f in _ID_SET_FIELDS and mine_changed and _id_set_merges(base, mine, disk, f):
             out[f] = _merge_id_sets(base[f], mine[f], disk[f])
+            continue
+        if f == "version" and mine_changed and disk.get(f) != base.get(f):
+            out[f] = _merge_version(base.get(f), mine.get(f), disk.get(f))
             continue
         src = mine if mine_changed else disk
         if f in _WRITE_ONCE_FIELDS and f not in src:
@@ -684,7 +699,9 @@ def _field_report(base, mine, disk) -> tuple[list, list, list, list]:
             continue
         mc = mine.get(f, _MISSING) != base.get(f, _MISSING)
         dc = disk.get(f, _MISSING) != base.get(f, _MISSING)
-        if mc and dc and mine.get(f, _MISSING) != disk.get(f, _MISSING):
+        if f == "version" and mc and dc:
+            merged.append(f)  # merged by advances: both sides' writes are counted
+        elif mc and dc and mine.get(f, _MISSING) != disk.get(f, _MISSING):
             both.append(f)
         elif mc and not dc:
             m_only.append(f)
@@ -826,7 +843,7 @@ def save_state(s):
                             s_sec[k] = _merge_list_key(where, base_p, mine_p, disk_p, saver)
                             merged_sec[k] = s_sec[k]
                             continue
-                    if section == "specs" and in_s and in_disk and in_base:
+                    if section in _FIELD_MERGED_SECTIONS and in_s and in_disk and in_base:
                         m_o, d_o, both, mrg = _field_report(base_sec[k], s_sec[k], disk_sec[k])
                         s_sec[k] = _merge_fields(base_sec[k], s_sec[k], disk_sec[k])
                         log(
@@ -927,22 +944,6 @@ def save_state(s):
         shared.write(changed_tickets, s)
     except Exception as error:  # noqa: BLE001 - no failure here may stop the loop
         log(f"state: shared record not written to Beads: {one_line(error, 200)}")
-
-
-def tstate(s, db, tid):
-    s["index"][tid] = db
-    return s["tickets"].setdefault(
-        key(db, tid),
-        {
-            "attempts": 0,
-            "review_rounds": 0,
-            "sendbacks": 0,
-            "replans": 0,
-            "history": [],
-            "findings": None,
-            "branch": None,
-        },
-    )
 
 
 # ------------------------------------------------------------------ questions
@@ -1225,16 +1226,12 @@ def memories_text(db):
     parts = []
     for d in _dbs_for(db):
         try:
-            m = bd(d, "memories", js=True, check=False)
+            from .adapters.beads import tracker  # lazy: beads imports state
+
+            m = tracker(d).memories(check=False)
         except (json.JSONDecodeError, subprocess.CalledProcessError):
             continue
-        if isinstance(m, list):
-            m = {
-                e.get("key", "?"): e.get("value") or e.get("body", "")
-                for e in m
-                if isinstance(e, dict)
-            }
-        if isinstance(m, dict) and m:
+        if m:
             parts.append(f"### {d}\n" + "\n".join(f"- `{k}`: {str(v)[:400]}" for k, v in m.items()))
     return "\n\n".join(parts)
 

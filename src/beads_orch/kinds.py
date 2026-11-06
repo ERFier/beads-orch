@@ -10,7 +10,9 @@ import json
 import re
 import subprocess
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from dataclasses import fields as _dc_fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
@@ -68,6 +70,7 @@ from .config import (
     root_of,
     tool_tier,
 )
+from .core.units import PendingReview, TicketRecord
 from .flow import one_line
 from .gitops import (
     KeepError,
@@ -125,8 +128,9 @@ from .state import (
     save_state,
     state_lock,
     triage_question,
-    tstate,
 )
+from .store.tickets import _thaw
+from .store.tickets import tickets as ticket_repo
 from .strategies import effective_family, provider_of
 from .util import git, log
 
@@ -361,7 +365,12 @@ def notify_deferred(qs: Iterable[dict]) -> None:
 
 def route_questions(db: str, i: dict, role: str, rc: dict, s: dict) -> bool:
     """Route a ticket with deferred human questions to a replan, else notify; True if routed."""
-    tid, st = i["id"], tstate(s, db, i["id"])
+    with _work(s, db, i["id"]) as w:
+        return _route_questions(db, i, role, rc, w)
+
+
+def _route_questions(db: str, i: dict, role: str, rc: dict, w: _Work) -> bool:
+    tid, st = i["id"], w.st
     qs = q_open_for(db, tid)
     if not qs:
         return False
@@ -395,7 +404,12 @@ def _bound(reason, limit=1500):
 
 
 def fail(db, i, role, rc, s, reason):
-    tid, st = i["id"], tstate(s, db, i["id"])
+    with _work(s, db, i["id"]) as w:
+        _fail(db, i, role, rc, w, reason)
+
+
+def _fail(db, i, role, rc, w, reason):
+    tid, st = i["id"], w.st
     st["attempts"] += 1
     st["history"].append(f"Attempt with {role}: {_bound(reason)}")
     log(f"{tid}: failed attempt {st['attempts']} ({role})")
@@ -404,14 +418,94 @@ def fail(db, i, role, rc, s, reason):
     set_status(db, tid, "open")
 
 
-def note_run(st, meta):
-    """Record what an agent run reported besides its result in the ticket's history."""
-    if meta.get("leftovers"):
-        st["history"].append(meta["leftovers"])
-    if meta.get("restored"):
-        st["history"].append(meta["restored"])
+def note_run(rec: TicketRecord, meta: dict) -> TicketRecord:
+    """Record what an agent run reported besides its result in the ticket's history.
+
+    Returns the next record, or `rec` itself when the run reported nothing; the caller `put`s a
+    changed result.
+    """
+    changes: dict[str, Any] = {}
+    lines = [meta[k] for k in ("leftovers", "restored") if meta.get(k)]
+    if lines:
+        changes["history"] = (*rec.history, *lines)
     if meta.get("tool"):
-        st["session"] = {"tool": meta["tool"], "id": meta.get("session")}
+        changes["session"] = {"tool": meta["tool"], "id": meta.get("session")}
+    return rec.evolve(**changes) if changes else rec
+
+
+#: Run-state fields of a ticket record, as the plain-dict working copy names them.
+_RUN_FIELDS = tuple(
+    f.name for f in _dc_fields(TicketRecord) if f.name not in ("ref", "version", "schema", "extra")
+)
+
+
+class _Work:
+    """One ticket's record during a run, with a plain-dict working copy `st`.
+
+    Helpers outside this module (gate, prompts, worktrees) and the escalation helpers read and
+    change a dict. `flush` writes what `st` changed as one new record version; `call` flushes,
+    runs a function that gets the state `s` (and so may read or write the entry itself), and
+    reloads `st` and the record afterwards. A record is never written from a version read
+    before another write of the same ticket.
+    """
+
+    def __init__(self, s: dict, db: str, tid: str) -> None:
+        self.repo = ticket_repo(s)
+        self.db, self.tid = db, tid
+        self.st: dict[str, Any] = {}
+        self.rec = self.repo.ticket(db, tid)
+        self._fill()
+
+    def _fill(self) -> None:
+        rec = self.rec
+        self.st.clear()
+        self.st.update({k: _thaw(v) for k, v in rec.extra.items()})
+        for name in _RUN_FIELDS:
+            value = getattr(rec, name)
+            if value is not None or name in ("findings", "branch"):
+                self.st[name] = _thaw(value)
+
+    def reload(self) -> TicketRecord:
+        self.rec = self.repo.ticket(self.db, self.tid)
+        self._fill()
+        return self.rec
+
+    def flush(self) -> TicketRecord:
+        changes: dict[str, Any] = {}
+        for name in _RUN_FIELDS:
+            new = self.st.get(name)
+            if new != _thaw(getattr(self.rec, name)):
+                changes[name] = new
+        extra = {k: v for k, v in self.st.items() if k not in _RUN_FIELDS}
+        if extra != _thaw(self.rec.extra):
+            changes["extra"] = extra
+        if changes:
+            self.rec = self.repo.put(self.rec.evolve(**changes))
+        return self.rec
+
+    def note_run(self, meta: dict) -> None:
+        self.flush()
+        nxt = note_run(self.rec, meta)
+        if nxt is not self.rec:
+            self.rec = self.repo.put(nxt)
+            self._fill()
+
+    def call(self, fn: Any, *args: Any, **kwargs: Any) -> Any:
+        self.flush()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            self.reload()
+
+
+@contextmanager
+def _work(s: dict, db: str, tid: str) -> Iterator[_Work]:
+    """The ticket's record as a `_Work`; what its `st` changed is written when the block ends."""
+    w = _Work(s, db, tid)
+    try:
+        yield w
+    finally:
+        w.flush()
 
 
 def paused_providers(s: dict, now: datetime | None = None) -> frozenset[str]:
@@ -470,10 +564,9 @@ def choose_tool(
 
 def _session_tool(s: dict, db: str, tid: str) -> str | None:
     """The tool of the ticket's stored session; None unless it is a str. Creates no entry."""
-    tickets = s.get("tickets")
-    st = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
-    sess = st.get("session") if isinstance(st, dict) else None
-    tool = sess.get("tool") if isinstance(sess, dict) else None
+    rec = ticket_repo(s).get(db, tid)
+    sess = rec.session if rec is not None else None
+    tool = sess.get("tool") if sess is not None else None
     return tool if isinstance(tool, str) else None
 
 
@@ -769,7 +862,12 @@ def _reset_checkout(path) -> None:
 
 @kind("work")
 def process_work(db, i, role, rc, s):
-    tid, st = i["id"], tstate(s, db, i["id"])
+    with _work(s, db, i["id"]) as w:
+        return _process_work(db, i, role, rc, s, w)
+
+
+def _process_work(db, i, role, rc, s, w):
+    tid, st = i["id"], w.st
     tool = _choose_for(
         s,
         db,
@@ -790,7 +888,7 @@ def process_work(db, i, role, rc, s):
     )
     if tool is None:
         return
-    got = ticket_worktree(db, i, s)
+    got = w.call(ticket_worktree, db, i, s)
     if got is None:
         log(f"{tid}: no agent started: no worktree (change blocked, in conflict or not ready)")
         return
@@ -838,13 +936,15 @@ def process_work(db, i, role, rc, s):
         if _refused_over(db, tid, tool, fitted, lambda: _drop_worktree(db, tid, st, branch)):
             return
         prompt = "".join(p.text for p in fitted.parts)
+        w.flush()
         ok, res, meta = run_agent(
             db, tool, prompt, path, tid, refs, role=role, attempt=st.get("attempts", 0) + 1, s=s,
             prompt_info=_prompt_info(tool, prompt, fitted),
         )  # fmt: skip
-    note_run(st, meta)
-    routed = route_questions(db, i, role, rc, s)
-    if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+        w.reload()
+    w.note_run(meta)
+    routed = w.call(route_questions, db, i, role, rc, s)
+    if w.call(handle_unavailable, db, tid, rc, s, meta, has_result=res is not None):
         return
     if routed:
         set_status(db, tid, "open")
@@ -888,7 +988,8 @@ def process_work(db, i, role, rc, s):
         log(f"{tid}: defects reported → {fix}")
         return
     if not ok or res.get("status") != "done":
-        return fail(
+        return w.call(
+            fail,
             db,
             i,
             role,
@@ -901,9 +1002,9 @@ def process_work(db, i, role, rc, s):
         )
     st.pop("decision", None)
     try:
-        decision = decisions.check(res, db, s)
+        decision = w.call(decisions.check, res, db, s)
     except ValueError as e:
-        return fail(db, i, role, rc, s, str(e))
+        return w.call(fail, db, i, role, rc, s, str(e))
 
     # Marker lines only count while a base merge is involved: a lone `=======` underline in a
     # reST heading is legitimate content. Unmerged index entries always count.
@@ -911,7 +1012,7 @@ def process_work(db, i, role, rc, s):
         git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0
     )
     if bad := (unresolved_merge(path) if merging else unmerged_paths(path)):
-        return fail(db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
+        return w.call(fail, db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
     if (
@@ -938,16 +1039,17 @@ def process_work(db, i, role, rc, s):
         and sb["tree"] == _head(path, "HEAD^{tree}")
         and sb["base"] == _head(path, f"refs/heads/{base}")
     ):
-        if target_red(db, i, s, path):
+        if w.call(target_red, db, i, s, path):
             set_status(db, tid, "open")
             return
-        return fail(db, i, role, rc, s, "no change after send-back")
+        return w.call(fail, db, i, role, rc, s, "no change after send-back")
     st.pop("sent_back", None)
     st.pop("target_red", None)
 
     state, conflicts = ensure_base(db, path, base=merge_base)
     if state == "conflict":
-        sent = send_back(
+        sent = w.call(
+            send_back,
             db,
             i,
             s,
@@ -974,7 +1076,7 @@ def process_work(db, i, role, rc, s):
                 needs_human(db, tid, cause)
                 set_status(db, tid, "open")
                 return
-            return fail(db, i, role, rc, s, why)
+            return w.call(fail, db, i, role, rc, s, why)
     else:
         st["last_gate"] = {"command": "", "commit": "", "passed": True, "rerun": False}
 
@@ -995,7 +1097,19 @@ def process_work(db, i, role, rc, s):
             st["history"].append(f"No change over {base}: closed without review")
             st.update(branch=None, findings=None)
             log(f"{tid}: no change over {base}, closed without review")
-            emit("closed_unchanged", db=db, ticket=i, target=base)
+            from .app import events as app_events
+            from .core.events import UnitClosed
+            from .core.units import UnitKind, UnitRef
+
+            try:
+                app_events.publish(
+                    UnitClosed(
+                        UnitRef(UnitKind.TICKET, db, tid), 0, _util.utc_z(),
+                        reason=reason, outcome="unchanged", target=base, row=i,
+                    )
+                )  # fmt: skip
+            except Exception as e:  # noqa: BLE001 - closed already; never stop the loop
+                log(f"{tid}: could not publish the close event: {e}")
             return
 
     review_role = rc.get("review_role", "")
@@ -1009,15 +1123,12 @@ def process_work(db, i, role, rc, s):
         body = f"{head}\n\nImplementer ({role}): {res.get('summary', '-')}" + (
             f"\n\nDecision to record: {st['decision']['text']}" if st.get("decision") else ""
         )
-        pkey = key(db, tid)
+        w.flush()
         # the request is recorded before bd create: a run killed before its state save leaves
         # a review that startup recovery matches by these fields (beads-orch-m6ll)
-        s.setdefault("pending_reviews", {})[pkey] = {
-            "title": title,
-            "role": review_role,
-            "desc": head,
-            "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
-        }
+        w.repo.set_pending_review(
+            db, tid, PendingReview(title, review_role, head, time.strftime("%Y-%m-%dT%H:%M:%S"))
+        )
         save_state(s)
         # a raising create_child keeps the saved entry: bd create may have stored the review
         # before its output failed to parse; startup recovery adopts it or clears the entry
@@ -1032,16 +1143,17 @@ def process_work(db, i, role, rc, s):
             root_of(tid),
             key=f"review:{tid}:{st.get('review_rounds', 0)}",
         )
-        s["reviews"][key(db, rid)] = tid
-        tstate(s, db, rid)  # the review's own record carries review_of (ADR-0081 Decision 4)
+        # the review's own record carries review_of (ADR-0081 Decision 4)
+        w.repo.link_review(db, rid, tid)
         st.pop("review_tool", None)
+        w.flush()
         save_state(s)
         label_add(db, tid, "awaiting-review")
-        s["pending_reviews"].pop(pkey, None)
+        w.repo.clear_pending_review(db, tid)
         save_state(s)
         log(f"{tid}: done, review {rid} ({review_role})")
     else:
-        merge_or_hold(db, i, s)
+        w.call(merge_or_hold, db, i, s)
 
 
 def _change_labels(i) -> list[str]:
@@ -1251,8 +1363,10 @@ def merge_resolution_section(db, tid: str, s: dict, *, base: str, path) -> str:
 
 @kind("review")
 def process_review(db, i, role, rc, s):
+    repo = ticket_repo(s)
     rid = i["id"]
-    tid = s["reviews"].get(key(db, rid))
+    linked = repo.review(db, rid)
+    tid = linked.review_of if linked is not None else None
     impl = None
     if not tid:
         # fall back to Beads only for a review orch itself would have requested (REQ-412)
@@ -1268,15 +1382,26 @@ def process_review(db, i, role, rc, s):
                 log(f"{rid}: review_of {tid} is not a review orch requested; ignored")
                 tid = None
             else:
-                s["reviews"][key(db, rid)] = tid
+                repo.link_review(db, rid, tid)
     if not tid:
         return needs_human(db, rid, "review without a known ticket")
     if impl is None:
         impl = issue(db, tid)
     shared.adopt(s, db, impl)
-    st_impl = tstate(s, db, tid)
+    with _work(s, db, tid) as wi, _work(s, db, rid) as wr:
+        _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl)
+
+
+def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
+    st_impl = wi.st
+
+    def call(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        """Run a function that gets `s` with both records written before and read after."""
+        return wi.call(wr.call, fn, *args, **kwargs)
+
     base = ticket_base(db, impl, s)
     worktree_path, branch = worktree(db, impl, st_impl, base=base)
+    wi.flush()
     path = str(worktree_path)
     avoid = review_avoid_family(s, db, rc, tid)
     floor = review_floor(s, db, rc, tid)
@@ -1312,10 +1437,11 @@ def process_review(db, i, role, rc, s):
             return
     base_state, conflicts = ensure_base(db, path, base=base)
     if base_state == "conflict":
-        s["reviews"].pop(key(db, rid), None)
+        wi.repo.unlink_review(db, rid)
         label_rm(db, tid, "awaiting-review")
         bd_close(db, rid, f"Superseded: {base} conflicts with the branch")
-        if send_back(
+        if call(
+            send_back,
             db,
             impl,
             s,
@@ -1374,6 +1500,8 @@ def process_review(db, i, role, rc, s):
         if _refused_over(db, rid, tool, fitted, lambda: _reset_checkout(path)):
             return
         prompt = "".join(p.text for p in fitted.parts)
+        wi.flush()
+        wr.flush()
         ok, res, meta = run_agent(
             db,
             tool,
@@ -1382,26 +1510,28 @@ def process_review(db, i, role, rc, s):
             rid,
             refs,
             role=role,
-            attempt=tstate(s, db, rid).get("attempts", 0) + 1,
+            attempt=wr.st.get("attempts", 0) + 1,
             s=s,
             prompt_info=_prompt_info(tool, prompt, fitted),
         )
-    note_run(tstate(s, db, rid), meta)
-    unavailable = handle_unavailable(db, rid, rc, s, meta, has_result=res is not None)
+        wr.reload()
+        wi.reload()
+    wr.note_run(meta)
+    unavailable = call(handle_unavailable, db, rid, rc, s, meta, has_result=res is not None)
     git("reset", "--hard", cwd=path, check=False)  # reviewers never change code
     git("clean", "-fd", cwd=path, check=False)
     if unavailable:
         return
 
     if meta["kind"] in ("env", "tool"):
-        rst = tstate(s, db, rid)
+        rst = wr.st
         rst["history"].append(f"Env/tool failure ({meta['tool']}): reviewing {tid}")
         needs_human(db, rid, f"environment/tool failure in {meta['tool']}")
         set_status(db, rid, "open")
         return
 
     if not ok or not res or res.get("status") not in ("approved", "changes_requested"):
-        rst = tstate(s, db, rid)
+        rst = wr.st
         if meta.get("result_error"):
             rst["history"].append(f"Attempt with {role}: {meta['result_error']}")
         elif meta["kind"] == "unfinished" and meta.get("detail"):
@@ -1412,8 +1542,8 @@ def process_review(db, i, role, rc, s):
         set_status(db, rid, "open")
         return
 
-    _file_new_threats(db, rid, tid, impl, res, s)
-    s["reviews"].pop(key(db, rid), None)
+    call(_file_new_threats, db, rid, tid, impl, res, s)
+    wi.repo.unlink_review(db, rid)
     label_rm(db, tid, "awaiting-review")
     note = review_note(tool)
     if note:
@@ -1424,7 +1554,7 @@ def process_review(db, i, role, rc, s):
     if res["status"] == "approved":
         st_impl["review_tool"] = tool
         bd_close(db, rid, "Approved")
-        return merge_or_hold(db, impl, s)
+        return call(merge_or_hold, db, impl, s)
 
     findings = "\n".join(
         f"- {f}"
@@ -1614,7 +1744,8 @@ def _answer_stop(q: dict, res: dict | None, s) -> None:
     record_answer(q, opt or ans, by, note=ans if opt else None, general=False)
     _answer_depends_on(q, res, s)
     counter = STOP_COUNTER[cause]
-    tstate(s, qdb, tid)[counter] = 0
+    repo = ticket_repo(s)
+    repo.put(repo.ticket(qdb, tid).evolve(**{counter: 0}))
     log(f"{tid}: triage answered the {cause} stop ({q['id']}), {counter} reset")
 
 
@@ -1678,7 +1809,7 @@ def _rank_prompt(db, tid, rc, snap, step, inp, trim, fields) -> str:
     return prompt
 
 
-def _rank_run(db, tid, tool, role, rc, s, st, snap, root, step, prompt, details, attempt):
+def _rank_run(db, tid, tool, role, rc, s, w, snap, root, step, prompt, details, attempt):
     """Run one rank step with its detail files; the result file and files go afterwards."""
     unavailable = False
     try:
@@ -1687,9 +1818,11 @@ def _rank_run(db, tid, tool, role, rc, s, st, snap, root, step, prompt, details,
         except OSError:
             unavailable = True
         else:
+            w.flush()
             ok, res, meta = run_agent(
                 db, tool, prompt, snap, tid, role=role, attempt=attempt, s=s, step=step
             )
+            w.reload()
     finally:
         try:
             result_path(snap).unlink(missing_ok=True)
@@ -1699,11 +1832,11 @@ def _rank_run(db, tid, tool, role, rc, s, st, snap, root, step, prompt, details,
     if unavailable:  # REQ-137 (g): no agent without clean detail files, none after a bad step
         _rank_fail(db, tid, "rank input unavailable: detail files")
         raise _RankEnd
-    note_run(st, meta)
-    if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+    w.note_run(meta)
+    if w.call(handle_unavailable, db, tid, rc, s, meta, has_result=res is not None):
         raise _RankEnd
     if meta["kind"] in ("env", "tool"):
-        st["history"].append(f"Env/tool failure ({meta['tool']}): rank")
+        w.st["history"].append(f"Env/tool failure ({meta['tool']}): rank")
         _rank_fail(db, tid, f"environment/tool failure in {meta['tool']}")
         raise _RankEnd
     ok = bool(ok) and isinstance(res, dict) and res.get("status") == "done"
@@ -1713,7 +1846,12 @@ def _rank_run(db, tid, tool, role, rc, s, st, snap, root, step, prompt, details,
 @kind("rank")
 def process_rank(db, i, role, rc, s):
     """Run the candidate ranker and store its ranking (ADR-0025 Decision 4, steps 1-10 and 12)."""
-    tid, st = i["id"], tstate(s, db, i["id"])
+    with _work(s, db, i["id"]) as w:
+        return _process_rank(db, i, role, rc, s, w)
+
+
+def _process_rank(db, i, role, rc, s, w):
+    tid, st = i["id"], w.st
     tool = _select_tool(s, db, tid, role, rc)
     if tool is None:
         return
@@ -1764,7 +1902,7 @@ def process_rank(db, i, role, rc, s):
 
             def step_run(step, prompt, details):
                 return _rank_run(
-                    db, tid, tool, role, rc, s, st, snap, root, step, prompt, details, attempt
+                    db, tid, tool, role, rc, s, w, snap, root, step, prompt, details, attempt
                 )
 
             if bug_inp.doc.get("bugs"):
@@ -1975,11 +2113,16 @@ def work_prompt_parts(
 
 
 def _process_meta(db, i, role, rc, s, kind_name):
-    tid, st = i["id"], tstate(s, db, i["id"])
+    with _work(s, db, i["id"]) as w:
+        return _process_meta_run(db, i, role, rc, s, kind_name, w)
+
+
+def _process_meta_run(db, i, role, rc, s, kind_name, w):
+    tid, st = i["id"], w.st
     kept = None
     if kind_name == "replan":
         try:
-            kept = keep_replanned(db, tid, st.get("branch"), ticket_base(db, i, s))
+            kept = w.call(keep_replanned, db, tid, st.get("branch"), ticket_base(db, i, s))
         except KeepError as e:  # the branch stays: nothing is replanned over unkept work
             st["history"].append(f"Replan not started: {e}")
             return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
@@ -2048,6 +2191,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
         if _refused_over(db, tid, tool, fitted, lambda: _drop_worktree(db, tid, st, None)):
             return
         prompt = "".join(p.text for p in fitted.parts)
+        w.flush()
         ok, res, meta = run_agent(
             db,
             tool,
@@ -2060,12 +2204,13 @@ def _process_meta(db, i, role, rc, s, kind_name):
             s=s,
             prompt_info=_prompt_info(tool, prompt, fitted),
         )
+        w.reload()
         if ref and kind_name == "plan":
             view = specs.folder_view(ref, snap)  # the planner's own slot, read while leased
-    note_run(st, meta)
+    w.note_run(meta)
     if kind_name in ("plan", "replan"):  # after every started attempt, whatever its outcome
-        _drop_inherited_labels(db, tid, kind_name, res or {}, snap_ids, epic, held, s)
-    if handle_unavailable(db, tid, rc, s, meta, has_result=res is not None):
+        w.call(_drop_inherited_labels, db, tid, kind_name, res or {}, snap_ids, epic, held, s)
+    if w.call(handle_unavailable, db, tid, rc, s, meta, has_result=res is not None):
         return
 
     if waiting := q_open_for(db, tid):
@@ -2102,11 +2247,13 @@ def _process_meta(db, i, role, rc, s, kind_name):
             [*st.get("created", []), *(listed if isinstance(listed, list) else [])]
         )
         if ref and ref.repo == db:
-            acc = specs.accepted_issues(s, ref, db, created)
-    gap = specs.coverage(ref, db, res, s, acc, view) if ref and kind_name == "plan" else None
+            acc = w.call(specs.accepted_issues, s, ref, db, created)
+    gap = (
+        w.call(specs.coverage, ref, db, res, s, acc, view) if ref and kind_name == "plan" else None
+    )
     if gap:
         _write_test_commands(db, tid, res, set(acc))
-        return _spec_gap(db, i, role, rc, s, res, gap, created)
+        return w.call(_spec_gap, db, i, role, rc, s, res, gap, created)
     if kind_name == "plan":
         st.pop("created", None)
         if ref and ref.repo == db:
@@ -2116,7 +2263,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             else:
                 log(f"{ref.key}: no change label for folder name {PurePosixPath(ref.path).name!r}")
         if ref:
-            specs.record_plan(s, ref, db, tid, acc, view)
+            w.call(specs.record_plan, s, ref, db, tid, acc, view)
         if "test_commands" in res:  # no bd show per created ticket for a result without it
             if ref and ref.repo == db:
                 ok = set(acc)
@@ -2141,7 +2288,7 @@ def _process_meta(db, i, role, rc, s, kind_name):
             ids = specs.clean_ids(listed if isinstance(listed, list) else [])
             _write_test_commands(db, tid, res, _live_created(db, tid, ids, True))
         _replan_depends_on(db, i, st, res)
-        _gitops.open_replan_change(db, i, s)
+        w.call(_gitops.open_replan_change, db, i, s)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
 
 
@@ -2262,10 +2409,12 @@ def _drop_inherited_labels(
     else:
         log(f"{tid}: inherited hold labels not checked, pre-run ticket list unavailable")
     prefixes = tuple(p + "." for p in (tid, epic) if p)
-    known: set[str] = set()
-    if s is not None:
-        known = set(s.get("tickets") or {}) | set(s.get("reviews") or {})
-        known |= {v for v in (s.get("reviews") or {}).values() if isinstance(v, str)}
+    repo = ticket_repo(s) if s is not None else None
+
+    def is_known(x: str) -> bool:
+        # a ticket entry, or a review that is linked even without an entry of its own
+        return repo is not None and (repo.get(db, x) is not None or repo.review(db, x) is not None)
+
     for x in dict.fromkeys(todo):
         if x == tid or not x.startswith(prefixes):
             continue
@@ -2281,7 +2430,7 @@ def _drop_inherited_labels(
                 before is not None
                 and x not in before
                 and parent in (tid, epic)
-                and key(db, x) not in known
+                and not is_known(x)
                 and i.get("status") == "open"
                 and not i.get("assignee")
             ):
@@ -2425,13 +2574,19 @@ def _answer_depends_on(q: dict, res: dict, s) -> None:
 
     acc = _apply_depends_on(qdb, tid, res["depends_on"], scope_ok=same_scope)
     if acc:
-        tstate(s, qdb, tid)["history"].append(f"Answer {q['id']}: waits for {', '.join(acc)}")
+        repo = ticket_repo(s)
+        repo.put(repo.ticket(qdb, tid).noted(f"Answer {q['id']}: waits for {', '.join(acc)}"))
         log(f"{tid}: waits for {', '.join(acc)} (depends_on of answer {q['id']})")
 
 
 def _spec_gap(db, i, role, rc, s, res, gap, created):
     """Send a plan back that does not account for every task of its feature folder."""
-    tid, st = i["id"], tstate(s, db, i["id"])
+    with _work(s, db, i["id"]) as w:
+        _spec_gap_run(db, i, rc, w, res, gap, created)
+
+
+def _spec_gap_run(db, i, rc, w, res, gap, created):
+    tid, st = i["id"], w.st
     st["attempts"] += 1
     st["created"] = created
     parts = []
@@ -2606,8 +2761,20 @@ def summarize(db: str, tid: str, s: dict) -> None:
 
     Display text only: it never pauses a provider, reopens the unit or counts an attempt.
     """
-    st = tstate(s, db, tid)
-    sm = st["approval_summary"]
+    repo = ticket_repo(s)
+    held = repo.ticket(db, tid).approval_summary
+    if held is None:
+        raise KeyError("approval_summary")
+    sm = _thaw(held)
+
+    def store() -> None:
+        # read afresh: the run may have written the unit's record meanwhile
+        rec = repo.ticket(db, tid)
+        cur = rec.approval_summary
+        # a new tip may have replaced the summary meanwhile: that newer value stays
+        if cur is not None and cur.get("tip") == held.get("tip"):
+            repo.put(rec.evolve(approval_summary=sm))
+
     now = _util.utc_z
     try:
         rc = C.roles["summary"]
@@ -2619,10 +2786,12 @@ def summarize(db: str, tid: str, s: dict) -> None:
     except InstallChanged:
         _summary_fail(sm, "run raised InstallChanged")
         sm["at"] = now()
+        store()
         raise  # REQ-19: the loop stops, as for a ticket run
     except Exception as e:  # noqa: BLE001 - a summary must never stop the loop
         _summary_fail(sm, f"run raised {type(e).__name__}")
     sm["at"] = now()
+    store()
     reason = f": {approval.clean(str(sm['reason']))}" if sm.get("reason") else ""
     log(f"{tid}: summary {sm['status']}{reason}")
     try:

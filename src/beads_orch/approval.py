@@ -10,15 +10,16 @@ import hashlib
 import json
 import re
 import subprocess
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import asdict, dataclass
 from pathlib import PurePosixPath
-from typing import Literal
+from typing import Any, Literal
 
-from .beads import all_issues, bd, labels
-from .config import APPROVAL_DEFAULTS, GATE_STAGES, C, Config, base_of, key, repo_path
+from .adapters.beads import tracker
+from .beads import all_issues, labels
+from .config import APPROVAL_DEFAULTS, GATE_STAGES, C, Config, base_of, repo_path
 from .hooks import Feature, register_feature
-from .state import tstate
+from .store.tickets import tickets
 from .util import clean_text, git, utc_z
 
 Mode = bool | Literal["policy"]
@@ -295,8 +296,8 @@ def _count(entry: dict, name: str) -> int:
 
 def _seen(entry: object) -> frozenset[str]:
     """The policy labels recorded for a ticket; any invalid value reads as empty."""
-    v = entry.get("policy_labels_seen") if isinstance(entry, dict) else None
-    if isinstance(v, list) and all(isinstance(n, str) for n in v):
+    v = entry.get("policy_labels_seen") if isinstance(entry, Mapping) else None
+    if isinstance(v, list | tuple) and all(isinstance(n, str) for n in v):
         return frozenset(v)
     return frozenset()
 
@@ -308,13 +309,13 @@ def note_seen(s: dict, db: str, tid: str, names: Iterable[str]) -> bool:
     wanted = set(names) & set(policy(db).labels)
     if not wanted:
         return False
-    tickets = s.get("tickets")
-    old = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
-    entry = tstate(s, db, tid)
-    new = sorted(_seen(old) | wanted)
-    if entry.get("policy_labels_seen") == new:
+    repo = tickets(s)
+    rec = repo.ticket(db, tid)
+    new = sorted(_seen(rec.extra) | wanted)
+    cur = rec.extra.get("policy_labels_seen")
+    if isinstance(cur, list | tuple) and list(cur) == new:
         return False
-    entry["policy_labels_seen"] = new
+    repo.put(rec.evolve(extra={**rec.extra, "policy_labels_seen": new}))
     return True
 
 
@@ -364,9 +365,7 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
     per: dict[str, set[str]] = {}
     try:
         if unit.kind == "ticket":
-            d = bd(db, "show", unit.id, js=True)
-            if isinstance(d, list):
-                d = d[0] if d else None
+            d = tracker(db).get(unit.id)
             if not isinstance(d, dict):
                 raise RuntimeError("bd show returned no issue")
             per[unit.id] = {n for n in labels(d) if isinstance(n, str)}
@@ -387,13 +386,15 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
         json.JSONDecodeError,
     ):
         raise InputsError("bd failed") from None
-    tickets = s.get("tickets")
+    repo = tickets(s)
     entries = []
     seen_names: set[str] = set()
     for tid in unit.tickets:
-        e = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
-        entries.append(e if isinstance(e, dict) else {})
-        seen_names |= _seen(e)
+        r = repo.get(db, tid)
+        entries.append(
+            {n: getattr(r, n) for n in ("review_rounds", "sendbacks", "flaky_gates")} if r else {}
+        )
+        seen_names |= _seen(r.extra) if r else frozenset()
     beads_names = set().union(*per.values())
     wanted = set(policy(db).labels)
     observed = tuple(
@@ -565,17 +566,15 @@ def _valid(e: object) -> bool:
 
 def forced(s: dict, db: str, tid: str) -> str | None:
     """The ticket entry's `human_approval` (a pipeline hold) when it is a non-empty str."""
-    tickets = s.get("tickets")
-    e = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
-    v = e.get("human_approval") if isinstance(e, dict) else None
+    r = tickets(s).get(db, tid)
+    v = r.human_approval if r else None
     return v if isinstance(v, str) and v else None
 
 
 def stored(s: dict, db: str, tid: str) -> dict | None:
     """The unit's stored decision entry if it has the shape of ADR-0024 Decision 6, else None."""
-    tickets = s.get("tickets")
-    e = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
-    a = e.get("approval") if isinstance(e, dict) else None
+    r = tickets(s).get(db, tid)
+    a = _plain(r.approval) if r else None
     return a if _valid(a) else None
 
 
@@ -616,6 +615,20 @@ def _to_entry(d: Decision, fp: dict) -> dict:
     }
 
 
+def _plain(value: Any) -> Any:
+    """A record's read-only value as plain dicts and lists, safe to change."""
+    if isinstance(value, Mapping):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_plain(v) for v in value]
+    return value
+
+
+def _store(s: dict, db: str, tid: str, entry: dict) -> None:
+    repo = tickets(s)
+    repo.put(repo.ticket(db, tid).evolve(approval=entry))
+
+
 def evaluate(db: str, unit: Unit, s: dict, *, sticky: bool = False) -> tuple[Decision | None, bool]:
     """The decision for `unit` (ADR-0024 Decision 3) and whether it is new. Never raises.
 
@@ -652,7 +665,7 @@ def evaluate(db: str, unit: Unit, s: dict, *, sticky: bool = False) -> tuple[Dec
             and (entry["fingerprint"] == fp)
         ):
             return d, False
-        tstate(s, db, unit.id)["approval"] = _to_entry(d, fingerprint(tip, cfg))
+        _store(s, db, unit.id, _to_entry(d, fingerprint(tip, cfg)))
         return d, True
     for t, names in inp.observed:
         note_seen(s, db, t, names)
@@ -665,7 +678,7 @@ def evaluate(db: str, unit: Unit, s: dict, *, sticky: bool = False) -> tuple[Dec
         and entry["score"] == d.score
     )
     if not same or entry is None or entry["fingerprint"] != fp:
-        tstate(s, db, unit.id)["approval"] = _to_entry(d, fp)
+        _store(s, db, unit.id, _to_entry(d, fp))
     return d, not same
 
 

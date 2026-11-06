@@ -22,7 +22,7 @@ import time
 import tomllib
 import uuid
 import weakref
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
 from importlib import resources
 from pathlib import Path, PurePosixPath
@@ -52,9 +52,9 @@ from . import (
     strategies,
     util,
 )
+from .adapters.beads import tracker
 from .beads import (
     RELEASE_AFTER_KEY,
-    bd,
     bd_create,
     change_value_ok,
     closed_with_labels,
@@ -68,7 +68,6 @@ from .beads import (
     label_rm,
     labels,
     metadata_support,
-    one,
     open_descendants,
     open_issues,
     read_back_metadata,
@@ -126,6 +125,7 @@ from .state import (
     runs,
     save_state,
 )
+from .store.tickets import tickets as ticket_repo
 from .util import git, parse_time, utc_z
 
 if TYPE_CHECKING:
@@ -378,12 +378,22 @@ def cmd_spec_constitution(a):
     return cmd_spec_context(a)
 
 
+def _plain(value):
+    """A record value as plain dicts and lists, the shape agent-facing readers expect."""
+    if isinstance(value, Mapping):
+        return {k: _plain(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    return value
+
+
 def _defer_notification(db, tid, blocked) -> bool:
     """True for a question that may route its work ticket to a replan; reads state only."""
     if C.roles.get(role_of(blocked) or "", {}).get("kind") != "work":
         return False
     try:
-        st = load_state()["tickets"].get(key(db, tid))
+        rec = ticket_repo(load_state()).get(db, tid)
+        st = {"questions_at_replan": rec.questions_at_replan} if rec is not None else None
     except (OSError, ValueError, RuntimeError):
         st = None
     return questions_since_replan(db, tid, st) + 1 >= QUESTION_ROUTE_AT
@@ -783,9 +793,8 @@ def _marker_once(db: str, x: dict, s: dict) -> tuple[bool, str, str | None]:
 
 def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
     """The labelled summary block of one pending row (ADR-0024 Decision 7)."""
-    tickets = s.get("tickets")
-    t = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
-    sm = t.get("approval_summary") if isinstance(t, dict) else None
+    rec = ticket_repo(s).get(db, tid)
+    sm = _plain(rec.approval_summary) if rec is not None else None
     status = sm.get("status") if isinstance(sm, dict) else None
     if isinstance(sm, dict) and status == "done" and isinstance(sm.get("text"), str):
         return [
@@ -810,9 +819,8 @@ def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
 
 def _request_lines(s: dict, db: str, tid: str) -> list[str]:
     """The review request of a unit and its stored error, cleaned (ADR-0090 Decision 5)."""
-    tickets = s.get("tickets")
-    t = tickets.get(key(db, tid)) if isinstance(tickets, dict) else None
-    rec = t.get("review_request") if isinstance(t, dict) else None
+    held = ticket_repo(s).get(db, tid)
+    rec = _plain(held.review_request) if held is not None else None
     if not isinstance(rec, dict):
         return []
     lines = []
@@ -990,14 +998,10 @@ def _inflight_lines(db: str, items: list[dict], s: dict, questions: list[dict]) 
 
     lines: list[str] = []
     open_ids = {x["id"] for x in items}
-    reviews = s.get("reviews") or {}
+    repo = ticket_repo(s)
     in_review = []
     for x in has("awaiting-review"):
-        rids = [
-            k[len(db) + 1 :]
-            for k, tid in reviews.items()
-            if k.startswith(f"{db}:") and tid == x["id"] and k[len(db) + 1 :] in open_ids
-        ]
+        rids = [rid for rid in repo.reviews_of(db, x["id"]) if rid in open_ids]
         in_review.append(f"     {x['id']} → review {', '.join(rids) if rids else '?'}")
     if in_review:
         lines += ["   In review:", *in_review]
@@ -1197,6 +1201,17 @@ def _refusal_line() -> str | None:
     return f"Not starting: {who} is dispatchable but refused: {one_line(row.get('reason'), 160)}"
 
 
+def _merge_refusal_line() -> str | None:
+    """The loop's reason for not starting a queued merge job (merge-refusal.json)."""
+    from . import pool
+
+    row = pool.read_refusal(C.data / "merge-refusal.json")
+    if row is None:
+        return None
+    where = f"{one_line(row.get('db') or '?', 160)} -> {one_line(row.get('target') or '?', 160)}"
+    return f"Merge waiting: {where}: {one_line(row.get('reason'), 160)}"
+
+
 _ACTIVITY_MAX_DEPTH = 5000  # deeper rows are skipped: a forged depth must not size the indent
 
 
@@ -1387,9 +1402,9 @@ def _status(a):
         print("Jobs: none")
     if job_lines:
         print("\n".join(job_lines))
-    refusal = _refusal_line()
-    if refusal:
-        print(refusal)
+    for refusal in (_refusal_line(), _merge_refusal_line()):
+        if refusal:
+            print(refusal)
     activity_lines = _activity_lines(now)
     if activity_lines:
         print("\n".join(activity_lines))
@@ -1628,7 +1643,8 @@ def cmd_queue(a):
             if rc.get("kind") in AGENTLESS_KINDS:
                 tool = "-"
             else:
-                impl = s["reviews"].get(key(db, tid)) if rc.get("kind") == "review" else None
+                linked = ticket_repo(s).review(db, tid) if rc.get("kind") == "review" else None
+                impl = linked.review_of if linked is not None else None
                 avoid = kinds.review_avoid_family(s, db, rc, impl) if impl else None
                 tool = kinds.pick_tool(s, db, tid, rc, avoid_family=avoid) or "no tool"
             rank = flow.expedite_rank(c, marks, s)
@@ -1710,9 +1726,9 @@ def cmd_queue(a):
         if not nexts:
             print("nothing to start")
         if a.all:
-            refusal = _refusal_line()
-            if refusal:
-                print(refusal)
+            for refusal in (_refusal_line(), _merge_refusal_line()):
+                if refusal:
+                    print(refusal)
             print("Waiting:")
             for t, r, why, d in waiting:
                 print(f"  {one_line(t, 80)} {one_line(r, 64)}: {_queue_reason_text(why, d)}")
@@ -2306,7 +2322,7 @@ def _change_dir_ok(db: str, name: str) -> bool:
 def _expedite_db(a, kind: str, ident: str, s: dict) -> str:
     if kind == "ticket":
         db = a.repo if a.repo is not None else find_db(ident, s)
-        row = one(bd(db, "show", ident, js=True, check=False)) if db else {}
+        row = (tracker(db).get(ident, check=False) or {}) if db else {}
         if row.get("id") != ident:
             print(f"Unknown ticket {ident}.")
             raise SystemExit(1)
@@ -3364,7 +3380,6 @@ def cmd_graph(a):
 def cmd_prompts_show(a):
     """Print the next-run prompt of a role or ticket part by part; writes nothing (ADR-0063)."""
     from . import agents
-    from .state import tstate
 
     if a.ticket is None and a.role is None:
         print("prompts show: pass a role or --ticket", file=sys.stderr)
@@ -3385,7 +3400,7 @@ def cmd_prompts_show(a):
             return chosen_tool
         tool = chosen_tool
         kind = rc["kind"]
-        st = tstate(s, db, ticket["id"])
+        st = _plain(ticket_repo(s).ticket(db, ticket["id"]).to_unit().data)
         tid = ticket["id"]
         try:
             if kind == "work":
@@ -3489,7 +3504,8 @@ def _config_ticket_paths(db: str, i: dict, s: dict) -> tuple[list[str], str | No
     reason none is known. The branch name is orch's own (state or `branch_name`)."""
     from . import gitops
 
-    branch = (s["tickets"].get(key(db, i["id"])) or {}).get("branch") or gitops.branch_name(i)
+    held = ticket_repo(s).get(db, i["id"])
+    branch = (held.branch if held is not None else None) or gitops.branch_name(i)
     rp = repo_path(db)
     try:
         target = gitops.ticket_base(db, i, s)
@@ -4378,8 +4394,8 @@ def cmd_gate_run(a):
         db = find_db(a.target, load_state())
     if db is not None:
         ticket, item = a.target, issue(db, a.target)
-        rec = load_state()["tickets"].get(key(db, ticket)) or {}
-        branch = rec.get("branch") or gitops.branch_name(item)
+        held = ticket_repo(load_state()).get(db, ticket)
+        branch = (held.branch if held is not None else None) or gitops.branch_name(item)
         if gitops.wt_path(db, ticket).is_dir():
             path = gitops.wt_path(db, ticket)
     else:
@@ -4801,9 +4817,7 @@ def _complete_run_tickets(parsed_args) -> dict[str, str]:
         }
         for db in repos_with_ids & repos:
             try:
-                rows = bd(db, "list", "--all", "--limit", "0", js=True)
-                if isinstance(rows, dict):
-                    rows = rows.get("issues", [])
+                rows = tracker(db).all()
                 if not isinstance(rows, list):
                     continue
                 titles.update(
