@@ -60,9 +60,16 @@ Tests monkeypatch `gitops` attributes (`ensure_base`, `_gate_of`, `vcs`, `bd_clo
 
 ```python
 class MergeService:
-    def __init__(self, vcs: Vcs, gate: GateRunner, tracker: Tracker,
-                 tickets: TicketRepository, effects: MergeEffects,
-                 publish: Callable[..., None], log: Callable[[str], None]) -> None: ...
+    def __init__(
+        self,
+        vcs: Vcs,
+        gate: GateRunner,
+        tracker: Tracker,
+        tickets: TicketRepository,
+        effects: MergeEffects,
+        publish: Callable[..., None],
+        log: Callable[[str], None],
+    ) -> None: ...
     def merge(self, unit: UnitRef, spec: MergeSpec) -> MergeResult: ...
     def finish(self, unit: UnitRef, spec: MergeSpec, commit: str) -> bool: ...
 ```
