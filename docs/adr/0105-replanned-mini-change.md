@@ -109,6 +109,8 @@ Rejected:
 - **Letting `_change_merge` make the replanned ticket an epic merge unit, without its final run.** That drops step 6 of `replanner.md` (integrate and check the acceptance criteria) and needs a prompt change.
 - **Starting the pipeline after a mini change, as after a bug batch.** That adds release and restart runs the direct path does not have, and the candidate asks only for fewer full gates.
 
+*Amendment 2026-11-06:* amended by [ADR-0137](0137-merge-service-changes.md) Decision 4: the replanned ticket's merge into the base gets the merge kind `mini-change`, and the mini change is finished (record `done`, integration branch deleted with `git branch -D`) by the `mini-change` after-effect of the merge service, no longer after `_after_merge` by `gitops._finish_replan`, which is removed. No other ticket merge looks up a `replan` record.
+
 ### Decision 4: No new setting (prompts changed only by the beads-orch-un39 amendment)
 
 The mini change uses the existing per-repo `integration_branches` and `integration_test_command`. No `orch.toml` key, `Feature` registration or hook event is added. The first line of `replanner.md` is unchanged, and step 6 already describes the replanned ticket's final run, which now also carries the mini change. The original decision made no prompt change; the amendment below later changes the body of `replanner.md` and `reviewer.md` for the bounded `## Replanned scope` section.

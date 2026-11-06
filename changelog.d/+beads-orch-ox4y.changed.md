@@ -1,0 +1,1 @@
+Change merges, bug batch merges and mini changes run through the one merge service; a change whose close failed after its merge now gets its merge events and loses its integration branch at the next pass.
