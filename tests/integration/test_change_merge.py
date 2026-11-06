@@ -11,6 +11,7 @@ import pytest
 from beads_orch import gitops, hooks
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
+from beads_orch.app import reactions
 from beads_orch.config import C
 from beads_orch.ports.vcs import MergeOutcome
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -97,6 +98,20 @@ def assert_no_worktree(e):
 
 def rev(e, name):
     return g(e.repo, "rev-parse", f"refs/heads/{name}")
+
+
+@pytest.mark.req("REQ-601")
+def test_req601_change_merged(env, monkeypatch):
+    e = env
+    monkeypatch.setattr(reactions, "notify_event", lambda *a, **k: e.logs.append(("notify", a, k)))
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "title": "Add login"})
+    assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
+    marks = [x[0] if x[0] == "notify" else x[1][0] for x in e.logs if isinstance(x, tuple)]
+    assert marks == ["merged", "notify"]
+    [note] = [x for x in e.logs if isinstance(x, tuple) and x[0] == "notify"]
+    assert note[1][0] == "change-merged"
+    assert note[1][1].startswith("change feature/x merged into develop: ")
+    assert note[2] == {"db": "db", "subject": "db:epic"}
 
 
 def test_success_one_merge_commit(env):

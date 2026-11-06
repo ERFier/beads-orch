@@ -64,6 +64,8 @@ Rejected: retrying a failing subscriber. It breaks "at most once" and could call
 
 ### Decision 6: Plugin hooks as a subscriber, only for the events with a domain event
 
+**Amendment (2026-11-06, `beads-orch-s7a3`):** [ADR-0129](0129-event-reactions.md) moves the `change-merged`, `pipeline-started`, `pipeline-step`, `pipeline-finished` and `released` notifications, the pipeline journal lines, the release trigger and the Workflow follow-up onto subscribers registered after `plugin-hooks`, and adds the event fields `data`, `UnitMerged.change`, `ChangeArchived.target`/`commit` and the `UnitClosed` outcome `finished` to those of Decision 7.
+
 `hooks.plugin_hooks(event)` maps `UnitMerged` to `emit("merged", db=unit.db, ticket=row, branch=source)` and a `UnitClosed` with `outcome == "unchanged"` to `emit("closed_unchanged", db=unit.db, ticket=row, target=target)`. Every other event is ignored. `hooks.emit` keeps the hook calls, its error log `hook <fn> for <event> failed: <error>` and its lock. The direct calls of `merged` and `closed_unchanged` are removed, and an AST test keeps them out.
 
 The other eight hook events keep their direct `hooks.emit` calls: `notify` belongs to A2; `answered`, `needs_human` and `delegated` report question and work-package changes (Q1); `ticket_done` is a transition (F2); `gate_flaky` and the provider pauses are not unit transitions. Each moves with the candidate that gives it a domain event.

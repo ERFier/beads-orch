@@ -27,9 +27,9 @@ def ref(key="a"):
     return UnitRef(UnitKind.TICKET, "db", key)
 
 
-def entry(key="a", version=1, subs=("s1", "s2"), delivered=(), age_days=0, row=None):
+def entry(key="a", version=1, subs=("s1", "s2"), delivered=(), age_days=0, row=None, data=None):
     at = utc_z(datetime.now(UTC) - timedelta(days=age_days))
-    ev = UnitCreated(ref(key), version, at, row=row or {"id": key})
+    ev = UnitCreated(ref(key), version, at, row=row or {"id": key}, data=data or {"n": 1})
     return Entry(ev.key, ev, tuple(subs), tuple(delivered))
 
 
@@ -60,16 +60,18 @@ def test_add_twice_and_order_across_restart(st):
     assert [e.event.unit.key for e in new().pending()] == ["a", "b", "c"]
 
 
-def test_req586_delivered_entry_loses_its_row(st):
+def test_req586_delivered_entry_loses_its_row_and_data(st):
     ob = new()
     e = entry()
     ob.add(e)
     ob.mark(e.key, "s1")
     assert doc(st)["outbox"][e.key]["event"]["row"] == {"id": "a"}
+    assert doc(st)["outbox"][e.key]["event"]["data"] == {"n": 1}
     ob.mark(e.key, "s2")
     ob.mark(e.key, "s2")
     stored = doc(st)["outbox"][e.key]
     assert stored["event"]["row"] == {}
+    assert stored["event"]["data"] == {}
     assert stored["event"]["unit"] == str(ref())
     assert stored["delivered"] == ["s1", "s2"]
     assert ob.pending() == []
@@ -97,6 +99,7 @@ MISSING = object()
         ("event", "name", "Nope"),
         ("event", "version", "x"),
         ("event", "at", "not-a-timestamp"),
+        ("event", "data", {"k": ["x"]}),
         ("entry", "seq", MISSING),
         ("entry", "seq", "x"),
         ("entry", "seq", True),

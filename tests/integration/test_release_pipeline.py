@@ -16,6 +16,7 @@ import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline, pool
 from beads_orch.adapters import git as adapters_git
+from beads_orch.app import events, reactions
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
@@ -106,7 +107,10 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "log", out.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
-    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: out.journal.append(kw))
+    monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
+    monkeypatch.setattr(
+        reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
+    )
     monkeypatch.setattr(pipeline, "install_fingerprint", lambda: (("a", 1),))
     monkeypatch.setattr(pipeline, "_agent_hold", set())
     monkeypatch.setattr(pipeline, "_agent_step", set())
