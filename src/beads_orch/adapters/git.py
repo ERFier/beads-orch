@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
 from ..config import _bad_chars, repo_path
@@ -88,6 +90,30 @@ class GitVcs:
             else:
                 git("worktree", "add", "-b", branch, str(path), f"refs/heads/{base}", cwd=rp)
         return path
+
+    def detached(self, branch: str) -> AbstractContextManager[Path]:
+        """A temporary detached checkout at the tip of `branch`, removed on exit (also on error)."""
+        return self._detached(branch)
+
+    @contextmanager
+    def _detached(self, branch: str) -> Iterator[Path]:
+        from .. import gitops  # module attribute at call time
+
+        rp = repo_path(self.db)
+        p = gitops._change_worktree(self.db, branch)
+        try:
+            if p.exists():
+                git("worktree", "remove", "--force", str(p), cwd=rp, check=False)
+                git("worktree", "prune", cwd=rp)
+                shutil.rmtree(p, ignore_errors=True)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            git("worktree", "add", "--detach", str(p), f"refs/heads/{branch}", cwd=rp)
+            yield p
+        finally:
+            try:
+                git("worktree", "remove", "--force", str(p), cwd=rp)
+            except (OSError, subprocess.SubprocessError) as e:
+                log(f"{self.db}: temporary worktree {p} not removed: {e}")
 
     def update_ref(self, ref: str, new: str, old: str | None, message: str = "") -> bool:
         return (
