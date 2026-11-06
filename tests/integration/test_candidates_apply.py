@@ -891,6 +891,8 @@ def test_req505_batch_applied(python_bd, env, monkeypatch):
         "tasks": {},
         "epic": epic["id"],
         "integration": True,
+        "version": 1,
+        "schema": 1,
     }
 
 
