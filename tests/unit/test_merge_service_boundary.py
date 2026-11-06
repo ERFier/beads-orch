@@ -20,8 +20,6 @@ ALLOWED_MERGE_INTO: dict[str, set[str] | None] = {
     "services/merge.py": None,
     # the mover itself: `GitVcs.merge_into` and its locked helper.
     "adapters/git.py": None,
-    # B2: change merge (`gitops._merge_change`).
-    "gitops.py": {"_merge_change"},
     # B3: release merge, merge-back and bug batch in the change or release pipeline.
     "pipeline.py": None,
 }
@@ -95,8 +93,8 @@ def test_req622_second_path_found() -> None:
     assert second_paths("def _after_merge():\n    pass\n", "loop.py") == [
         "loop.py:1 def _after_merge"
     ]
-    snippet = "def _merge_change(v):\n    v.merge_into('b', 'main', allowed=ok)\n"
-    assert second_paths(snippet, "gitops.py") == []
+    snippet = "def merge(v):\n    v.merge_into('b', 'main', allowed=ok)\n"
+    assert second_paths(snippet, "services/merge.py") == []
 
 
 def test_req622_tree_is_clean() -> None:

@@ -51,7 +51,6 @@ from .config import (
 from .core.units import BugBatchRecord, ChangeRecord, MiniChangeRecord, UnitKind, UnitRef
 from .ports.units import ChangeUnit
 from .store.changes import changes as change_repo
-from .store.tickets import tickets
 from .util import bug_batch_of, git, log, replan_of
 
 SPEC_LINE = re.compile(r"^Spec:\s*(?:(?P<repo>[\w.-]+):)?(?P<path>[^\s:]+)\s*$", re.MULTILINE)
@@ -589,32 +588,19 @@ def _finish(s, repo, k, why) -> ChangeUnit:
     if epic and not _closed(repo, epic):
         row = issue(repo, epic)
         bd_close(repo, epic, why)
-        if not getattr(unit, "change_merge", None):  # a change merge published its own events
-            _publish_finished(repo, k, why, row)
+        _publish_finished(repo, k, why, row)
     done = change_repo(s).put(_unit(s, k).finished())
     log(f"{k}: {why}")
     return done
 
 
-def _change_merge(s, repo, k, why) -> ChangeUnit:
-    """Finish a folder; with an integration branch the epic first goes through the change merge."""
-    unit = _unit(s, k)
-    if not unit.integration_branch:
+def _finish_or_merge(s, repo, k, why) -> ChangeUnit:
+    """Finish a folder; with an integration branch the epic goes through the change merge."""
+    if not _unit(s, k).integration_branch:
         return _finish(s, repo, k, why)
-    state = getattr(unit, "change_merge", None)
-    if state == "pending":
-        return unit  # waits for approval or a human
-    if state == "merged":
-        return _finish(s, repo, k, f"Change merged into {base_of(repo)}")
-    epic = unit.epic
-    if epic is None:
-        raise KeyError("epic")
-    change_repo(s).put(unit.merge_pending())  # written first: merge_or_hold reads it
-    store = tickets(s)
-    store.put(store.ticket(repo, epic).evolve(branch=unit.integration_branch))
-    log(f"{k}: all tickets merged into {unit.integration_branch} → change merge")
-    gitops.merge_or_hold(repo, issue(repo, epic), s)
-    return _unit(s, k)
+    from .app import merge as app_merge  # inside: app.merge imports gitops
+
+    return app_merge.change_ready(s, repo, k)
 
 
 def _late_children(repo: str, rec: ChangeUnit, cache: dict[str, list[dict]]) -> list[str]:
@@ -690,13 +676,13 @@ def sync_specs(s):
         if unit.archive and unit.archive.waiting_for:
             unit = _write(s, unit.waiting_cleared())
         if fmt != "openspec":
-            _change_merge(s, repo, k, "All tickets of the spec folder are merged")
+            _finish_or_merge(s, repo, k, "All tickets of the spec folder are merged")
             continue
         name = PurePosixPath(path).name
         aid = _archive_ticket(unit)
         if aid:
             if _closed(repo, aid):
-                _change_merge(s, repo, k, "Change archived; living specs updated")
+                _finish_or_merge(s, repo, k, "Change archived; living specs updated")
             else:  # the change's priority may have risen since the ticket was filed
                 gitops.raise_priority(repo, aid, gitops.merge_priority(repo, unit, name, s))
             continue
