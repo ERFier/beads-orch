@@ -23,6 +23,10 @@ class TicketRepository(Protocol):
         """Write the whole entry; raise `StaleRecord` unless the version is the held one + 1."""
         ...
 
+    def commit(self, record: TicketRecord) -> TicketRecord:
+        """`put` the record, save the state and return it with the version the save stored."""
+        ...
+
     def tickets(self) -> Iterator[TicketRecord]:
         """Yield every ticket entry in key order."""
         ...

@@ -8,7 +8,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..config import _bad_chars, repo_path
-from ..ports.vcs import MergeOutcome, MoveOutcome, VcsError
+from ..ports.vcs import MergeOutcome, MoveOutcome, SyncOutcome, VcsError
 from ..util import git, log, sh
 
 
@@ -38,6 +38,17 @@ class GitVcs:
         except (OSError, subprocess.SubprocessError):
             return None
         return r.stdout.strip() if not r.returncode else None
+
+    def head(self, rev: str = "HEAD", *, at: Path | None = None) -> str:
+        from .. import gitops  # module attribute at call time, so monkeypatches keep working
+
+        return gitops._head(at or ref_dir(self.db), rev)
+
+    def sync(self, checkout: Path, target: str) -> SyncOutcome:
+        from .. import gitops
+
+        state, paths = gitops.ensure_base(self.db, checkout, base=target)
+        return SyncOutcome(state, tuple(paths))
 
     def is_ancestor(self, old: str, new: str) -> bool:
         return (

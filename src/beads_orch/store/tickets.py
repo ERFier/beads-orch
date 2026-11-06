@@ -220,6 +220,18 @@ class StateTickets:
             more["review_of"] = mapped if isinstance(mapped, str) else record.review_of
         return self._record(type(record), ref, entry, **more)
 
+    def commit(self, record: TicketRecord) -> TicketRecord:
+        """Write the record, save the state and return what the save stored (its version)."""
+        from ..state import save_state  # lazy: state imports this module's layer
+
+        self.put(record)
+        save_state(self._s)
+        ref = record.ref
+        stored = self.get(ref.db, ref.key)
+        if stored is None:
+            raise StaleRecord(f"{key(ref.db, ref.key)}: gone after save")
+        return stored
+
     def tickets(self) -> Iterator[TicketRecord]:
         sec = self._read("tickets")
         for k in sorted(sec):

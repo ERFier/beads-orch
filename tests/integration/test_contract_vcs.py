@@ -11,7 +11,7 @@ import pytest
 
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.git import GitVcs
-from beads_orch.ports.vcs import Vcs, VcsError
+from beads_orch.ports.vcs import SyncOutcome, Vcs, VcsError
 from tests.fakes.vcs import MemoryVcs
 
 
@@ -45,7 +45,10 @@ def repo(request, tmp_path, monkeypatch):
         port = MemoryVcs(root)
         old = port.commit()
         head = port.commit(old)
-        port.refs.update({"refs/heads/target": old, "refs/heads/source": head})
+        port.refs.update(
+            {"refs/heads/target": old, "refs/heads/source": head, "refs/heads/human": head}
+        )
+        port.checkout_map[root] = ("human", False)
     return port, root, old, head
 
 
@@ -189,6 +192,51 @@ def test_req597_fake_starts_no_process(tmp_path, monkeypatch):
     assert port.merge_into("source", "target", allowed=lambda _: True).ok
     port.delete_ref("refs/heads/source")
     assert port.resolve("source") is None
+
+
+def test_head_of_a_branch_and_of_head(repo):
+    port, root, old, head = repo
+    assert port.head("target", at=root) == old
+    assert port.head("source", at=root) == head
+    assert port.head("HEAD", at=root) == head
+
+
+def _advance_target(port, root, conflicting):
+    """Move `target` to a new commit that merges cleanly into the checkout, or does not."""
+    if isinstance(port, GitVcs):
+        g(root, "checkout", "-q", "-B", "tmp", "target")
+        name, text = ("tracked", "other") if conflicting else ("extra", "x")
+        (root / name).write_text(text)
+        g(root, "add", ".")
+        g(root, "commit", "-qm", "advance")
+        g(root, "update-ref", "refs/heads/target", g(root, "rev-parse", "HEAD"))
+        g(root, "checkout", "-q", "human")
+    else:
+        new = port.commit(port.refs["refs/heads/target"])
+        port.refs["refs/heads/target"] = new
+        if conflicting:
+            port.conflicting.add(new)
+
+
+def test_sync_ok_merged_and_conflict(repo):
+    port, root, _, _ = repo
+    assert port.sync(root, "target") == SyncOutcome("ok")
+    _advance_target(port, root, conflicting=False)
+    assert port.sync(root, "target") == SyncOutcome("merged")
+    assert port.sync(root, "target") == SyncOutcome("ok")
+    _advance_target(port, root, conflicting=True)
+    out = port.sync(root, "target")
+    assert out.state == "conflict" and out.paths
+
+
+def test_sync_refuses_a_dirty_checkout(repo):
+    port, root, _, _ = repo
+    _advance_target(port, root, conflicting=False)
+    if isinstance(port, GitVcs):
+        (root / "tracked").write_text("dirty")
+    else:
+        port.checkout_map[root] = ("human", True)
+    assert port.sync(root, "target").state == "conflict"
 
 
 def test_req598_same_case_both_implementations(repo):
