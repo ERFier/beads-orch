@@ -9,6 +9,7 @@ import pytest
 
 from beads_orch import flow
 from beads_orch.flow import Candidate, expedite_rank, order, prune, stage
+from beads_orch.store.changes import changes as change_repo
 
 NO_HOLD = Mock(return_value=99)
 
@@ -47,14 +48,14 @@ def test_req108_c_invalid_entries_rank_nothing_among_valid_marks():
 
 def test_req108_c_prune_removes_invalid_entries():
     marks = [1, {}, {"db": "a"}]
-    kept, removed = prune(marks, {}, {}, lambda db, name: True)
+    kept, removed = prune(marks, {}, change_repo({}), lambda db, name: True)
     assert kept == []
     assert removed == marks
 
 
 @pytest.mark.parametrize("expedited", ["x", None, 7])
 def test_req108_c_prune_of_a_non_list_removes_it(expedited):
-    kept, removed = prune(expedited, {}, {}, lambda db, name: True)
+    kept, removed = prune(expedited, {}, change_repo({}), lambda db, name: True)
     assert kept == []
     assert removed == [expedited]
 
@@ -69,7 +70,7 @@ def test_req108_c_prune_of_a_non_list_removes_it(expedited):
     ],
 )
 def test_req108_c_wrong_field_types_are_invalid(mark):
-    kept, removed = prune([mark], {"a": [{"id": "t"}]}, {}, lambda db, name: True)
+    kept, removed = prune([mark], {"a": [{"id": "t"}]}, change_repo({}), lambda db, name: True)
     assert (kept, removed) == ([], [mark])
     assert expedite_rank(cand("t"), [mark], {}) == 1
 
@@ -285,8 +286,11 @@ def test_req300_quiet_order(order_loop):
         ("provider-paused", ("t", "provider-paused", "pa until 10:00, pb until 11:00")),
         ("sub-tickets", ("t", "sub-tickets", ", ".join(f"t.{n}" for n in range(1, 21)))),
         ("label-and-closed", ("t", "label", "needs-human")),
-        ("change-blocked", ("t", "change-held", "chg: branch x exists and orch did not create it")),
-        ("change-conflict", ("t", "change-held", "chg: base conflict in a.py, b/c.py")),
+        (
+            "change-blocked",
+            ("t", "change-held", "a:chg: branch x exists and orch did not create it"),
+        ),
+        ("change-conflict", ("t", "change-held", "a:chg: base conflict in a.py, b/c.py")),
     ],
 )
 def test_req301_skipped_reasons(order_loop, monkeypatch, case, expected):
@@ -311,7 +315,11 @@ def test_req301_skipped_reasons(order_loop, monkeypatch, case, expected):
         "change-conflict": {"conflict": ["a.py", "b/c.py"], "blocked": "ignored"},
     }
     if case in recs:
-        monkeypatch.setattr(loop, "held_change", lambda db, tid, s: ("chg", recs[case]))
+        monkeypatch.setattr(
+            loop,
+            "held_change",
+            lambda db, tid, s: change_repo({"specs": {"a:chg": recs[case]}}).get("a", "chg"),
+        )
     rows = [row("t", **extra.get(case, {})), row("n", role="none", status="closed")]
     skipped: list[tuple[str, str, str]] = []
     cands = loop.dispatchable(

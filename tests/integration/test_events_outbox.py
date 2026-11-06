@@ -8,9 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, hooks, state
+from beads_orch import gitops, hooks, specs, state
 from beads_orch.app import events as app_events
 from beads_orch.config import C
+from beads_orch.services.events import EventBus
 from beads_orch.store.outbox import StateOutbox
 
 
@@ -88,8 +89,19 @@ def test_req585_ticket_merge_stores_merged_and_closed(env):
 def test_req585_archive_ticket_merge_stores_change_archived(env):
     s = {"specs": {"r:openspec/changes/c": {"archive_ticket": "t-1"}}, "tickets": {}, "index": {}}
     assert after_merge(s, "r:openspec/changes/c")
-    assert "ChangeArchived@change:r:c#1" in stored()
-    assert "UnitMerged@ticket:r:t-1#1" in stored()
+    events = stored()
+    assert "UnitMerged@ticket:r:t-1#1" in events
+    archived = events["ChangeArchived@change:r:c#1"]
+    assert (archived.target, archived.commit) == (
+        "main",
+        g(env.repo, "rev-parse", "refs/heads/main"),
+    )
+
+
+def test_req585_ticket_of_a_change_branch(env):
+    s = {"specs": {"r:openspec/changes/c": {}}, "tickets": {}, "index": {}}
+    assert after_merge(s, "r:openspec/changes/c")
+    assert stored()["UnitMerged@ticket:r:t-1#1"].change == "r:openspec/changes/c"
 
 
 def test_req585_change_merge_stores_change_unit(env):
@@ -106,6 +118,19 @@ def test_req585_failed_close_publishes_nothing(env):
 
 
 def test_req584_merged_hook_after_ticket_merge(env):
-    assert after_merge(notify=("e", "m"))
+    assert after_merge()
     assert env.hooks == [{"db": "r", "ticket": {"id": "t-1"}, "branch": "feature/x"}]
-    assert env.order == ["close", "hook", "notify"]
+    assert env.order == ["close", "hook"]
+
+
+def test_req585_change_closed_without_a_change_merge(env, monkeypatch):
+    row = {"id": "epic-1", "title": "c"}
+    monkeypatch.setattr(specs, "issue", lambda db, tid: dict(row))
+    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: env.order.append("close"))
+    monkeypatch.setattr(specs, "log", lambda *a: None)
+    monkeypatch.setattr(EventBus, "drain", lambda self: 0)  # keep the entry, and its row, stored
+    s = {"specs": {"r:openspec/changes/c": {"epic": "epic-1"}}}
+    specs._finish(s, "r", "r:openspec/changes/c", "done")
+    assert s["specs"]["r:openspec/changes/c"]["done"] is True
+    closed = stored()["UnitClosed@change:r:c#1"]
+    assert closed.outcome == "finished" and dict(closed.row) == row

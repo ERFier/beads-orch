@@ -6,6 +6,9 @@ the ticket repository. The check is syntactic: a subscript or a `get`, `setdefau
 call with one of those literal keys on a receiver that is the state (a name `s`, `state`,
 `fresh`, `work`, `disk` or `doc`, an attribute `.s`, or a call of `load_state()`). A change
 record's member map (`rec.get("tickets")`) has another receiver and is not flagged.
+
+The `specs` section (REQ-613, ADR-0131) is a second group: only `state.py` and
+`store/changes.py` may touch it. `"specs"` as a folder name is not a state access.
 """
 
 from __future__ import annotations
@@ -14,10 +17,15 @@ import ast
 from pathlib import Path
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
-SECTIONS = {"tickets", "reviews", "pending_reviews", "index"}
 STATE_NAMES = {"s", "state", "fresh", "work", "disk", "doc"}
 METHODS = {"get", "setdefault", "pop"}
-EXEMPT = {"state.py", "shared.py", "store/tickets.py"}
+# Section groups: (sections, modules exempt from the check).
+TICKETS_GROUP = (
+    frozenset({"tickets", "reviews", "pending_reviews", "index"}),
+    frozenset({"state.py", "shared.py", "store/tickets.py"}),
+)
+SPECS_GROUP = (frozenset({"specs"}), frozenset({"state.py", "store/changes.py"}))
+SECTIONS, EXEMPT = TICKETS_GROUP
 
 
 def _is_state(node: ast.expr) -> bool:
@@ -33,8 +41,8 @@ def _is_state(node: ast.expr) -> bool:
     return False
 
 
-def _literal(node: ast.expr) -> str | None:
-    if isinstance(node, ast.Constant) and node.value in SECTIONS:
+def _literal(node: ast.expr, sections: frozenset[str]) -> str | None:
+    if isinstance(node, ast.Constant) and node.value in sections:
         return str(node.value)
     return None
 
@@ -64,13 +72,18 @@ def _bound_names(node: ast.AST) -> list[str]:
     return []
 
 
-def violations(source: str, module: str = "<snippet>") -> list[str]:
+def violations(
+    source: str,
+    module: str = "<snippet>",
+    group: tuple[frozenset[str], frozenset[str]] = TICKETS_GROUP,
+) -> list[str]:
     """Raw accesses and `tstate` uses in a source string, as `module:line: what` lines."""
+    sections = group[0]
     found: list[str] = []
     for node in ast.walk(ast.parse(source)):
         where = f"{module}:{getattr(node, 'lineno', 0)}"
         if isinstance(node, ast.Subscript) and _is_state(node.value):
-            key = _literal(node.slice)
+            key = _literal(node.slice, sections)
             if key:
                 found.append(f"{where}: raw access to the {key!r} section")
         elif (
@@ -80,7 +93,7 @@ def violations(source: str, module: str = "<snippet>") -> list[str]:
             and _is_state(node.func.value)
             and node.args
         ):
-            key = _literal(node.args[0])
+            key = _literal(node.args[0], sections)
             if key:
                 found.append(f"{where}: raw {node.func.attr}() of the {key!r} section")
         if "tstate" in _bound_names(node):
@@ -130,3 +143,32 @@ def test_req592_no_tstate():
     ):
         found = violations(snippet, "mod.py")
         assert found and found[0].startswith("mod.py:"), snippet
+
+
+def test_req613_tree_has_no_raw_access():
+    found: list[str] = []
+    for path in sorted(SRC.rglob("*.py")):
+        rel = path.relative_to(SRC).as_posix()
+        if rel in SPECS_GROUP[1]:
+            continue
+        found += [
+            v
+            for v in violations(path.read_text(encoding="utf-8"), rel, SPECS_GROUP)
+            if "tstate" not in v
+        ]
+    assert not found, "raw specs access outside the change repository:\n" + "\n".join(found)
+
+
+def test_req613_raw_access_found():
+    for snippet in ('s["specs"][k]["done"] = True', 'ctx.s.get("specs")'):
+        found = violations("x = 1\n" + snippet + "\n", "mod.py", SPECS_GROUP)
+        assert found and found[0].startswith("mod.py:2:"), snippet
+
+
+def test_req613_folder_names_allowed():
+    for snippet in (
+        'p = folder / "specs"',
+        'TEST_DIRS = ("tests", "specs")',
+        '_SPEC_GLOB_DIR = "specs"',
+    ):
+        assert violations(snippet + "\n", "mod.py", SPECS_GROUP) == [], snippet

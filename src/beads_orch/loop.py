@@ -112,6 +112,7 @@ from .state import (
     save_state,
     valid_approval,
 )
+from .store.changes import changes as change_repo
 from .store.tickets import tickets as ticket_repo
 from .strategies import provider_of
 from .util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
@@ -576,15 +577,15 @@ def dispatchable(
             held = held_change(db, i["id"], s) if s is not None else None
             if held is not None:
                 if skipped is not None:
-                    rec = held[1]
-                    if rec.get("conflict"):
-                        why = f"base conflict in {paths_text(rec['conflict'])}"
+                    paths = held.resolution.paths if held.resolution is not None else ()
+                    if paths:
+                        why = f"base conflict in {paths_text(list(paths))}"
                     else:
-                        why = one_line(str(rec.get("blocked")), 200)
-                    skipped.append((i["id"], "change-held", f"{held[0]}: {why}"))
-                if not quiet and _CHANGE_HELD.get((db, i["id"])) != held[0]:
-                    _CHANGE_HELD[(db, i["id"])] = held[0]
-                    log(f"{i['id']}: held by change {held[0]}")
+                        why = one_line(str(held.blocked), 200)
+                    skipped.append((i["id"], "change-held", f"{held.key}: {why}"))
+                if not quiet and _CHANGE_HELD.get((db, i["id"])) != held.key:
+                    _CHANGE_HELD[(db, i["id"])] = held.key
+                    log(f"{i['id']}: held by change {held.key}")
                 continue
             if not quiet:
                 _CHANGE_HELD.pop((db, i["id"]), None)
@@ -592,7 +593,7 @@ def dispatchable(
             if (
                 s is not None
                 and waiting_rec is not None
-                and waiting_rec[1].get("slot") == "waiting"
+                and getattr(waiting_rec, "slot_waiting_since", None) is not None
             ):
                 lim = slots.limit(db)
                 why = (
@@ -602,8 +603,8 @@ def dispatchable(
                 )
                 if skipped is not None:
                     skipped.append((i["id"], "change-slot", why))
-                if not quiet and (db, waiting_rec[0]) not in _SLOT_WAIT:
-                    _SLOT_WAIT.add((db, waiting_rec[0]))
+                if not quiet and (db, waiting_rec.key) not in _SLOT_WAIT:
+                    _SLOT_WAIT.add((db, waiting_rec.key))
                     log(f"{i['id']}: {why}")
                 continue
             red = target_red_held(db, i, s) if s is not None else None
@@ -640,7 +641,7 @@ def _prune_expedited(s: dict, open_by_db: dict[str, list[dict]]) -> None:
             return False
         return db in C.repos and (repo_path(db) / "openspec" / "changes" / name).is_dir()
 
-    kept, removed = flow.prune(marks, open_by_db, s.get("specs") or {}, folder_exists)
+    kept, removed = flow.prune(marks, open_by_db, change_repo(s), folder_exists)
     if not removed:
         return
     for m in removed:
@@ -876,7 +877,7 @@ def _rank_triggers(s, now):
     """Create one ranking ticket when a trigger is due; never stops the loop (ADR-0025 D9)."""
     try:
         e = candidates.entry(s)
-        done_keys = sorted(k for k, r in (s.get("specs") or {}).items() if r.get("done") is True)
+        done_keys = sorted(f"{r.ref.db}:{r.ref.key}" for r in change_repo(s).changes() if r.done)
         reason, seen = candidates.due(e, C.candidates, done_keys, now)
         changed = seen != e["done_seen"]
         if changed:
@@ -1666,6 +1667,16 @@ def _run_summary_job(
         save_state(s)
 
 
+def _file_follow_ups(s) -> None:
+    """File and version the follow-up requests of this pass; an error is logged, never raised."""
+    try:
+        save_state(s)  # adopt the requests the subscriber wrote
+        pipeline.follow_ups(s)
+        save_state(s)
+    except Exception as ex:  # noqa: BLE001 - follow-ups never stop the loop
+        log(f"follow-up: pass failed: {type(ex).__name__}")
+
+
 def _run_pipeline_job(
     db: str,
     now: datetime,
@@ -1800,6 +1811,10 @@ def run(once=False, max_tickets=None):
             print(f"orch run: {e}")
             raise SystemExit(2) from None
         load_plugins()
+        try:
+            pipeline.migrate_follow_ups()
+        except Exception as e:  # noqa: BLE001 - the migration never stops the start
+            log(f"follow-up: migration failed: {e!r}")
         try:
             app_events.drain()
         except Exception as e:  # noqa: BLE001 - delivery never stops the start
@@ -2101,6 +2116,7 @@ def run(once=False, max_tickets=None):
                         pipeline.prune_agent_holds()
                         for what in pipeline.sweep_agent_holds(s, jobs.owned):
                             log(f"dispatch: dropped a stale agent block: {what}")
+                        _file_follow_ups(s)
                         if "pipeline" in act.hold:
                             pipeline.release_agent_hold()  # a held pipeline never starves agents
                         else:

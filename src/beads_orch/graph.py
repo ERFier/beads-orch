@@ -15,6 +15,7 @@ from .config import C, all_dbs, key, root_of
 from .flow import Candidate, one_line
 from .gitops import _ID_OK
 from .hooks import Feature, register_feature
+from .store.changes import changes as change_repo
 from .store.tickets import tickets as ticket_repo
 
 _BD_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
@@ -201,18 +202,11 @@ def step_of(
         for role, step in (("plan", "plan"), ("replan", "replan"), ("openspec-archive", "archive")):
             if role in open_kinds:
                 return "change:" + step
-        specs = state.get("specs")
         integration = False
-        if isinstance(specs, dict):
-            for spec_key, spec in specs.items():
-                if (
-                    isinstance(spec_key, str)
-                    and spec_key.startswith(db + ":")
-                    and isinstance(spec, dict)
-                ):
-                    if spec.get("change_ticket") == tid and spec.get("integration") is True:
-                        integration = True
-                        break
+        for rec in change_repo(state).changes(db):
+            if getattr(rec, "change_ticket", None) == tid and rec.integration:
+                integration = True
+                break
         has_open = any(_is_open(d) for d in descendants)
         if integration and not has_open:
             return "change:change-merge"
@@ -456,16 +450,12 @@ def _all_relations(
             if _id_ok(tid):
                 for rid in repo.reviews_of(db, tid):
                     add(instance_id(db, rid), "reviews", instance_id(db, tid))
-    specs = state.get("specs")
-    for skey, spec in (specs if isinstance(specs, dict) else {}).items():
-        if not (isinstance(skey, str) and isinstance(spec, dict)):
+    for rec in change_repo(state).changes():
+        sdb = rec.ref.db if rec.ref.db in rows_by_db else None
+        change = getattr(rec, "change_ticket", None)
+        if sdb is None or not _id_ok(change):
             continue
-        sdb = next((d for d in rows_by_db if skey.startswith(d + ":")), None)
-        change = spec.get("change_ticket")
-        tickets = spec.get("tickets")
-        if sdb is None or not _id_ok(change) or not isinstance(tickets, (dict, list)):
-            continue
-        for t in tickets:
+        for t in rec.tickets:
             if _id_ok(t):
                 add(instance_id(sdb, change), "plans", instance_id(sdb, t))
     wps = state.get("wps")
@@ -662,8 +652,7 @@ def collect(mode: Mode) -> tuple[dict, list[str]]:
             for role, cfg in C.roles.items()
             if isinstance(cfg, dict) and isinstance(cfg.get("kind"), str)
         }
-        specs = state.get("specs")
-        specs = specs if isinstance(specs, dict) else {}
+        changes = change_repo(state)
         lines = journal.read()
         positions = _queue(state, failed, problems)
         repo = ticket_repo(state)
@@ -701,12 +690,9 @@ def collect(mode: Mode) -> tuple[dict, list[str]]:
                     inst["loops"] = loops
                 spec_key = next(
                     (
-                        k
-                        for k, spec in specs.items()
-                        if isinstance(k, str)
-                        and k.startswith(db + ":")
-                        and isinstance(spec, dict)
-                        and spec.get("change_ticket") == tid
+                        key(db, rec.ref.key)
+                        for rec in changes.changes(db)
+                        if getattr(rec, "change_ticket", None) == tid
                     ),
                     None,
                 )

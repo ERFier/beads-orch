@@ -238,8 +238,8 @@ def test_req137_c_changes_states_and_limit(world):
         ("c", "in progress"),
     ]
     assert ch[2]["epic"] is None
-    many = {"specs": {f"x:openspec/changes/c{i}": {"epic": f"x-{i}"} for i in range(40)}}
-    got = build(w, many).doc["changes"]
+    many = {"specs": {f"x:openspec/changes/c{i:02d}": {"epic": f"x-{i}"} for i in range(40)}}
+    got = build(w, many).doc["changes"]  # the store lists records in key order
     assert len(got) == 30 and got[-1]["name"] == "c39" and got[0]["name"] == "c10"
     assert build(w, {"specs": 3}).doc["changes"] == []
 

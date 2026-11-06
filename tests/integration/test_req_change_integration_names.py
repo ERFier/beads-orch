@@ -16,6 +16,7 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.config import C
+from beads_orch.store.changes import changes as change_repo
 from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow_change_integration import REPO, _state
 from tests.e2e.test_openspec import TASKS, add_change
@@ -68,6 +69,12 @@ def key(folder):
     return f"{DB}:openspec/changes/{folder}"
 
 
+def ensure(state_key, rec):
+    """`ensure_integration` over the stored entry `rec`; every write reaches `rec` itself."""
+    s = {"specs": {state_key: rec}}
+    return gitops.ensure_integration(DB, change_repo(s).get(DB, state_key.partition(":")[2]), s)
+
+
 def mentions(calls, needle):
     return [c for c in calls if any(needle in str(a) for a in c)]
 
@@ -79,7 +86,7 @@ def mentions(calls, needle):
 def test_req104_a_invalid_folder_blocks_the_change(env, folder):
     repo, calls, humans = env
     rec = {"integration": True, "epic": EPIC, "tickets": {"db-1.1": ["1.1"], "db-1.2": ["1.2"]}}
-    assert gitops.ensure_integration(DB, key(folder), rec) is False
+    assert ensure(key(folder), rec) is False
     assert isinstance(rec["blocked"], str) and repr(folder) in rec["blocked"]
     assert "integration_branch" not in rec
     assert len(humans) == 1 and humans[0][0] == EPIC and repr(folder) in humans[0][1]
@@ -109,7 +116,7 @@ def test_req104_b_existing_foreign_branch_blocks_and_stays_untouched(env):
     g(repo, "checkout", "-q", "develop")
     head = g(repo, "rev-parse", "refs/heads/feature/x")
     rec = {"integration": True, "epic": EPIC, "tickets": {"db-1.1": ["1.1"]}}
-    assert gitops.ensure_integration(DB, key("x"), rec) is False
+    assert ensure(key("x"), rec) is False
     assert "feature/x" in rec["blocked"] and "integration_branch" not in rec
     assert humans and humans[0][0] == EPIC
     assert g(repo, "rev-parse", "refs/heads/feature/x") == head
@@ -126,7 +133,7 @@ def test_req104_c_record_naming_the_branch_adopts_it(env):
     g(repo, "branch", "feature/x")  # crash after `git branch`: the record names it
     head = g(repo, "rev-parse", "refs/heads/feature/x")
     rec = {"integration": True, "epic": EPIC, "integration_branch": "feature/x"}
-    assert gitops.ensure_integration(DB, key("x"), rec) is True
+    assert ensure(key("x"), rec) is True
     assert "blocked" not in rec and not humans
     assert rec["integration_branch"] == "feature/x"
     assert not [c for c in calls if c[:1] == ("branch",)]
@@ -136,7 +143,7 @@ def test_req104_c_record_naming_the_branch_adopts_it(env):
 def test_req104_c_missing_branch_named_by_the_record_is_created_again(env):
     repo, calls, humans = env
     rec = {"integration": True, "epic": EPIC, "integration_branch": "feature/x"}
-    assert gitops.ensure_integration(DB, key("x"), rec) is True
+    assert ensure(key("x"), rec) is True
     assert not humans and "blocked" not in rec
     assert g(repo, "rev-parse", "refs/heads/feature/x") == g(repo, "rev-parse", "develop")
     assert [c for c in calls if c[:1] == ("branch",)] == [
@@ -147,7 +154,7 @@ def test_req104_c_missing_branch_named_by_the_record_is_created_again(env):
 def test_req104_valid_folder_creates_one_branch_from_the_base(env):
     repo, calls, humans = env
     rec = {"integration": True, "epic": EPIC}
-    assert gitops.ensure_integration(DB, key("add-json-export"), rec) is True
+    assert ensure(key("add-json-export"), rec) is True
     assert rec["integration_branch"] == "feature/add-json-export"
     assert [c for c in calls if c[:1] == ("branch",)] == [
         ("branch", "feature/add-json-export", "refs/heads/develop")
@@ -176,7 +183,7 @@ def test_req104_d_ticket_text_never_changes_the_branch_or_target(env):
     s = {"specs": {key("x"): rec}}
     assert gitops.ticket_base(DB, evil, s) == "feature/x"
     assert gitops.integration_branch(key("x")) == "feature/x"
-    assert gitops.ensure_integration(DB, key("x"), rec) is True
+    assert ensure(key("x"), rec) is True
     assert rec["integration_branch"] == "feature/x"
     assert gitops.ticket_base(DB, evil, s) == "feature/x"
     assert not mentions(calls, "evil")
@@ -382,7 +389,7 @@ def test_req522_sub_tickets_and_final_run_start_from_the_integration_branch(env)
 def test_req522_conflict_holds_sub_tickets_and_the_replanned_ticket(env):
     repo, calls, humans = env
     rec, s = _replan_state()
-    assert gitops.ensure_integration(DB, f"{DB}:replan/x-7", rec)
+    assert ensure(f"{DB}:replan/x-7", rec)
     g(repo, "checkout", "-q", "fix/replan-x-7")
     (repo / "f").write_text("branch\n")
     g(repo, "commit", "-qam", "branch change")
@@ -390,7 +397,7 @@ def test_req522_conflict_holds_sub_tickets_and_the_replanned_ticket(env):
     (repo / "f").write_text("develop\n")
     g(repo, "commit", "-qam", "develop change")
     head = g(repo, "rev-parse", "refs/heads/fix/replan-x-7")
-    rec["conflict"] = True
+    rec["conflict"] = ["f"]  # the stored form is the list of paths
     for tid in ("x-7.1", "x-7.2", "x-7"):
         assert gitops.ticket_worktree(DB, {"id": tid, "title": "t"}, s) is None
     assert g(repo, "rev-parse", "refs/heads/fix/replan-x-7") == head
@@ -408,7 +415,7 @@ def test_req522_sub_ticket_merges_into_the_integration_branch_without_approval(e
     repo, calls, humans = env
     monkeypatch.setitem(C.repos[DB], "require_approval", True)
     rec, s = _replan_state()
-    assert gitops.ensure_integration(DB, f"{DB}:replan/x-7", rec)
+    assert ensure(f"{DB}:replan/x-7", rec)
     develop = g(repo, "rev-parse", "refs/heads/develop")
     g(repo, "branch", "feature/x-7.1-t", "refs/heads/fix/replan-x-7")
     _commit_on(repo, "feature/x-7.1-t", "sub", "one\n")
@@ -433,9 +440,9 @@ def test_req522_sub_ticket_merges_into_the_integration_branch_without_approval(e
 def test_req522_replanned_member_builds_on_the_same_record(env, monkeypatch):
     repo, calls, humans = env
     rec, s = _replan_state()
-    assert gitops.ensure_integration(DB, f"{DB}:replan/x-7", rec)
+    assert ensure(f"{DB}:replan/x-7", rec)
     for tid in ("x-7.2.1", "x-7.2.2"):
-        assert gitops.change_of(DB, tid, s) == (f"{DB}:replan/x-7", rec)
+        assert gitops.change_of(DB, tid, s) == change_repo(s).get(DB, "replan/x-7")
         assert gitops.ticket_base(DB, {"id": tid}, s) == "fix/replan-x-7"
         got = gitops.ticket_worktree(DB, {"id": tid, "title": "t"}, s)
         assert got is not None
@@ -451,7 +458,7 @@ def test_req522_replanned_ticket_prompt_base_is_the_base_branch(env):
 def test_req522_base_conflict_holds_the_record_and_names_the_paths(env):
     repo, calls, humans = env
     rec, s = _replan_state()
-    assert gitops.ensure_integration(DB, f"{DB}:replan/x-7", rec)
+    assert ensure(f"{DB}:replan/x-7", rec)
     _commit_on(repo, "fix/replan-x-7", "f", "branch\n")
     _commit_on(repo, "develop", "f", "develop\n")
     head = g(repo, "rev-parse", "refs/heads/fix/replan-x-7")

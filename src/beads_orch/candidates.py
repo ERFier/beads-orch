@@ -35,8 +35,11 @@ from .beads import (
     set_priority,
 )
 from .config import C, Config, all_dbs, integration_branches, root_of
+from .core.units import BugBatchRecord, UnitKind, UnitRef
 from .flow import one_line, valid_mark
+from .ports.units import ChangeUnit
 from .state import save_state
+from .store.changes import changes as change_repo
 from .store.tickets import tickets as ticket_repo
 from .util import change_name_of, log, parse_time, replan_of, utc_z
 
@@ -1393,16 +1396,10 @@ def _affects_of(description: str) -> list[str]:
 
 def planned_ids(s: dict) -> dict[str, set[str]]:
     """Ids of tickets in every plan record, including completed records, by database."""
-    recs = s.get("specs")
     out: dict[str, set[str]] = {}
-    for key, rec in recs.items() if isinstance(recs, dict) else []:
-        if not isinstance(key, str) or ":" not in key or not isinstance(rec, dict):
-            continue
-        tickets = rec.get("tickets")
-        if isinstance(tickets, dict):
-            out.setdefault(key.split(":", 1)[0], set()).update(
-                tid for tid in tickets if isinstance(tid, str)
-            )
+    for rec in change_repo(s).changes():
+        if rec.tickets:
+            out.setdefault(rec.ref.db, set()).update(rec.tickets)
     return out
 
 
@@ -1580,23 +1577,18 @@ def _metrics(s: dict, seed: dict[str, dict[str, str]] | None = None) -> dict[str
 
 
 def _changes(s: dict, seed: dict[str, dict[str, str]] | None = None) -> list[dict]:
-    recs = s.get("specs")
-    items = [
-        (k, r)
-        for k, r in (recs.items() if isinstance(recs, dict) else [])
-        if isinstance(k, str) and ":" in k and isinstance(r, dict)
-    ][-CHANGES_MAX:]
+    items = [(r.key, r) for r in change_repo(s).changes()][-CHANGES_MAX:]
     metrics = _metrics(s, seed) if items else {}
     out = []
     for k, rec in items:
         db, path = k.split(":", 1)
-        if rec.get("done") is True:
+        if rec.done:
             state = "done"
-        elif rec.get("change_merge") == "pending":
+        elif getattr(rec, "change_merge", None) == "pending":
             state = "change merge pending"
         else:
             state = "in progress"
-        epic = rec.get("epic")
+        epic = rec.epic
         row = {
             "db": _cut(db, TITLE_MAX),
             "name": _cut(PurePosixPath(path).name, TITLE_MAX),
@@ -2806,7 +2798,8 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: dict, tid: str) -> None:
         raise _Skip("its bugs have no single known repo")
     if not integration_branches(db):
         raise _Skip(f"{_lg(db)} has no integration branches")
-    rec = s.get("specs", {}).get(f"{db}:bug-batch/{name}")
+    repo = change_repo(s)
+    rec = repo.get(db, f"bug-batch/{name}")
     rows: dict[str, dict] = {}
     dropped: list[str] = []
     for bid in ids:
@@ -2836,10 +2829,7 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: dict, tid: str) -> None:
             and r.get("issue_type") == "epic"
             and not _labels_of(r)
             and not r.get("parent")
-            and not any(
-                isinstance(x, dict) and x.get("epic") == rid and k != f"{db}:bug-batch/{name}"
-                for k, x in s.get("specs", {}).items()
-            )
+            and not any(x.epic == rid and x.key != f"{db}:bug-batch/{name}" for x in repo.changes())
         ),
         None,
     )
@@ -2847,48 +2837,56 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: dict, tid: str) -> None:
         epic = _create_bug_batch_epic(db, name, prio)
         if not id_ok(epic):
             raise ValueError("created id is not usable")
-    if not isinstance(s.get("specs"), dict):
-        s["specs"] = {}
-    key = f"{db}:bug-batch/{name}"
-    cur = s["specs"].get(key)
-    if isinstance(cur, dict) and isinstance(cur.get("tickets"), dict):
-        cur["tickets"].update({bid: [] for bid in rows})
-        cur.update({"format": "bugs", "epic": epic, "integration": True})
-        cur.setdefault("tasks", {})
+    path = f"bug-batch/{name}"
+    members = {bid: () for bid in rows}
+    cur = repo.get(db, path)
+    if isinstance(cur, BugBatchRecord) and cur.epic is not None:
+        repo.put(
+            cur.evolve(
+                tickets={**cur.tickets, **members},
+                epic=epic,
+                integration=True,
+                tasks=cur.tasks if cur.tasks is not None else {},
+            )
+        )
     else:
-        s["specs"][key] = {
-            "format": "bugs",
-            "tickets": {bid: [] for bid in rows},
-            "tasks": {},
-            "epic": epic,
-            "integration": True,
-        }
+        since = None
         lim = slots.limit(db)
         if (
             lim is not None
             and slots.count(s, db) >= lim
             and not slots.ticket_marked(s, db, [epic, *rows])
         ):
-            s["specs"][key].update({"slot": "waiting", "slot_since": utc_z(datetime.now(UTC))})
+            since = utc_z(datetime.now(UTC))
+        repo.put(
+            BugBatchRecord(
+                UnitRef(UnitKind.BUG_BATCH, db, path),
+                version=cur.version + 1 if cur is not None else 1,
+                tickets=members,
+                tasks={},
+                epic=epic,
+                integration=True,
+                slot_waiting_since=since,
+            )
+        )
     save_state(s)  # before the writes: a retry finds the members through the record
     for bid, row in rows.items():
         if row.get("parent") != epic:
             _set_parent(db, bid, epic)
 
 
-def _live_bug_member(s: dict, db: str, bid: str, rec: object) -> dict | None:
+def _live_bug_member(s: dict, db: str, bid: str, rec: ChangeUnit | None) -> dict | None:
     """A member: like `_live_bug` and with a role; below this batch's own epic is fine."""
     try:
         row = _live_bug(s, db, bid)
     except _Skip:
-        own = rec if isinstance(rec, dict) else {}
-        tickets = own.get("tickets")
-        row = issue(db, bid) if isinstance(tickets, dict) and bid in tickets else {}
+        row = issue(db, bid) if rec is not None and bid in rec.tickets else {}
         if not (
             isinstance(row, dict)
             and row.get("status") == "open"
-            and isinstance(own.get("epic"), str)
-            and row.get("parent") in (own["epic"], None, "")
+            and rec is not None
+            and rec.epic is not None
+            and row.get("parent") in (rec.epic, None, "")
             and not _branch_of(s, db, bid)
             and not any(x in HOLD_LABELS for x in _labels_of(row))
         ):

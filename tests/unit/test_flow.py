@@ -10,6 +10,7 @@ import pytest
 
 from beads_orch import flow, state
 from beads_orch.flow import STAGES, Candidate, order, stage, trees, waiting, wip_count
+from beads_orch.store.changes import changes as change_repo
 
 NO_HOLD = Mock(return_value=99)
 
@@ -140,8 +141,6 @@ def test_trees_ignores_wrongly_typed_specs(specs):
         ("db:change", {}),
         ("db:change", {"done": True, "tickets": {"t1": []}}),
         ("db:change", {"done": "false", "tickets": {"t1": []}}),
-        ("db:change", {"done": None, "tickets": {"t1": []}}),
-        ("db:change", {"tickets": ["t1"]}),
         ("db:change", {"tickets": "t1"}),
         ("db:change", {"tickets": 1}),
         ("db:change", {"epic": 1}),
@@ -327,10 +326,23 @@ def test_change_mark_without_usable_specs_has_no_tree(specs):
 
 @pytest.mark.parametrize(
     "record",
-    [None, [], {}, {"tickets": ["t1"]}, {"tickets": "t1"}, {"epic": 1}, {"epic": ""}],
+    [None, [], {}, {"tickets": "t1"}, {"epic": 1}, {"epic": ""}],
 )
 def test_change_mark_ignores_malformed_record_fields(record):
     assert not flow.in_tree(candidate("t1"), mark(), {"specs": {"db:openspec/changes/x": record}})
+
+
+def test_list_form_tickets_of_a_record_count_as_members():
+    # the old stored list form reads as members through the change repository (REQ-611)
+    s = {"specs": {"db:openspec/changes/x": {"tickets": ["t1"]}}}
+    assert trees("db", "t1", s) == {"root:t1", "change:db:openspec/changes/x"}
+    assert flow.in_tree(candidate("t1"), mark(), s)
+
+
+def test_trees_reads_a_null_done_as_not_done():
+    # design Decision 6: the record's `done` is read; a null reads as not done
+    s = {"specs": {"db:change": {"done": None, "tickets": {"t1": []}}}}
+    assert trees("db", "t1", s) == {"root:t1", "change:db:change"}
 
 
 def test_prune_finished_roots_and_changes_without_mutating_inputs():
@@ -353,7 +365,7 @@ def test_prune_finished_roots_and_changes_without_mutating_inputs():
     }
     before = deepcopy((expedited, opened, specs))
     folder_exists = Mock(side_effect=lambda db, mid: mid == "folder")
-    kept, removed = flow.prune(expedited, opened, specs, folder_exists)
+    kept, removed = flow.prune(expedited, opened, change_repo({"specs": specs}), folder_exists)
     assert kept == [expedited[i] for i in (1, 2, 5, 6, 7)]
     assert removed == [expedited[i] for i in (0, 3, 4, 8)]
     assert [call.args for call in folder_exists.call_args_list] == [
@@ -385,7 +397,7 @@ def test_req108_invalid_marks_rank_nothing_and_are_pruned(invalid):
     assert order([c], {}, [], [invalid], wip) == []
     wip.assert_called_once_with()
     folder_exists = Mock(side_effect=AssertionError("invalid mark"))
-    assert flow.prune([invalid], {}, {}, folder_exists) == ([], [invalid])
+    assert flow.prune([invalid], {}, change_repo({}), folder_exists) == ([], [invalid])
     folder_exists.assert_not_called()
 
 
@@ -397,7 +409,7 @@ def test_req108_malformed_expedited_values_are_ignored_without_mutation(expedite
         len(expedited) if isinstance(expedited, list) else 0
     )
     assert order(rows, {}, [], expedited, NO_HOLD) == rows[::-1]
-    kept, removed = flow.prune(expedited, {}, {}, Mock())
+    kept, removed = flow.prune(expedited, {}, change_repo({}), Mock())
     assert kept == []
     assert removed == (expedited if isinstance(expedited, list) else [expedited])
     assert removed is not expedited

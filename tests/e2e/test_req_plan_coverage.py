@@ -13,6 +13,7 @@ import re
 import pytest
 
 from beads_orch import specs
+from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
 from tests.e2e.test_openspec import CHANGE, TASKS, add_change, git, plan_state
 from tests.linearity import assert_linear
 
@@ -343,9 +344,13 @@ def test_req37_b_rewritten_record_holds_only_task_keys(workspace, tmp_path):
 
 def test_req37_c_prose_counts_no_task_and_raises_nothing(monkeypatch):
     known = {"1.1", "1.2"}
-    rec = {"tickets": {"x-1": ["see", "above", "1.1"], "x-2": ["prose", "(words"]}}
+    rec = ChangeRecord(
+        UnitRef(UnitKind.CHANGE, "db", "openspec/changes/x"),
+        tickets={"x-1": ["see", "above", "1.1"], "x-2": ["prose", "(words"]},
+    )
     assert specs.recorded_tasks(rec, known) == {"x-1": ["1.1"], "x-2": []}
-    assert specs.recorded_tasks({}, known) == {}
+    empty = ChangeRecord(UnitRef(UnitKind.CHANGE, "db", "openspec/changes/x"))
+    assert specs.recorded_tasks(empty, known) == {}
     monkeypatch.setattr(
         specs, "issue", lambda db, tid: {"description": "Spec tasks: see above (follow-up)"}
     )
