@@ -215,6 +215,19 @@ def _record_ids(rec: _Held) -> list[str]:
     return ([epic] if epic else []) + list(rec.tickets)
 
 
+def batch_marked(s: dict, db: str, key: str) -> bool:
+    """An expedite mark covers the open bug batch `key`: its change name or its ticket tree."""
+    for k, rec in _records(s, db, read_tickets=False):
+        if k == key and isinstance(rec, BugBatchRecord):
+            name = change_name_of(key)
+            marks = s.get("expedited") if isinstance(s, dict) else None
+            return ticket_marked(s, db, _record_ids(rec)) or any(
+                valid_mark(m) and m["db"] == db and m["kind"] == "change" and m["id"] == name
+                for m in (marks if isinstance(marks, list) else [])
+            )
+    return False
+
+
 def _bug_priority(s: dict, db: str, key: str, rec: _Held, by_id: dict[str, object]) -> int:
     epic = _id_or_none(rec.epic) or ""
     members = [t for t in rec.tickets if t != epic]

@@ -58,6 +58,7 @@ def world(monkeypatch):
     )
     monkeypatch.setattr(admission, "log", w.logs.append)
     monkeypatch.setattr(admission, "_MALFORMED", set())
+    monkeypatch.setattr(admission, "_LOGGED_FAILS", set())
     return w
 
 
@@ -160,3 +161,41 @@ def test_drain_progress_counts_started_units_and_writes_complete(world, monkeypa
     assert admission.drain_progress(s2, f2, 0) == 1
     assert "complete" not in s2["drain"]
     assert world.logs[-1] == "drain: started units again"
+
+
+@pytest.mark.parametrize(
+    ("mark", "want"),
+    [
+        ({"kind": "change", "id": "bugs-waiting"}, True),
+        ({"kind": "ticket", "id": "app-20"}, True),
+        ({"kind": "ticket", "id": "app-21"}, True),
+        ({"kind": "ticket", "id": "app-99"}, False),
+        (None, False),
+    ],
+    ids=["change-by-name", "ticket-on-epic", "ticket-on-member", "other-ticket", "no-mark"],
+)
+def test_req575_waiting_batch_expedited_follows_the_marks(world, mark, want):
+    s = _state()
+    s["specs"]["app:bug-batch/waiting"] = {
+        "format": "bugs",
+        "epic": "app-20",
+        "tickets": {"app-21": {}},
+        "slot": "waiting",
+        "slot_since": "2026-11-06T11:00:00Z",
+    }
+    if mark:
+        s["expedited"] = [{"db": "app", **mark, "since": "2026-11-06T11:30:00Z"}]
+    repo = admission.facts(s, NOW).slots["app"]
+    got = {u.key: u.expedited for u in repo.waiting}
+    assert got == {"app:bug-batch/waiting": want}
+
+
+def test_failing_slot_read_refuses_new_work_and_logs_once(world, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("bd down")
+
+    monkeypatch.setattr(slots, "units", boom)
+    for _ in range(2):
+        repo = admission.facts(_state(), NOW).slots["app"]
+        assert repo.held == ("?",) * 3
+    assert len(world.logs) == 1 and "admission facts unreadable" in world.logs[0]

@@ -152,12 +152,9 @@ def _pause_of(s: dict, now: datetime) -> Pause | None:
 
 def _repo_slots(s: dict, db: str, limit: int, read_tickets: bool) -> RepoSlots:
     held = slots.units(s, db, read_tickets=read_tickets)
-    marks = [m for m in (s.get("expedited") or []) if flow.valid_mark(m)]
     wait = []
     for u in slots.waiting(s, db):
-        expedited = u.kind == "bugs" and any(
-            m["db"] == db and m["kind"] == "change" and m["id"] == u.name for m in marks
-        )
+        expedited = u.kind == "bugs" and slots.batch_marked(s, db, u.key)
         wait.append(SlotUnit(u.key, u.name, _kind(u.kind), u.priority, u.since, expedited))
     return RepoSlots(limit, tuple(u.key for u in held), tuple(wait))
 
