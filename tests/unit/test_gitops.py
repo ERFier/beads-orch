@@ -310,3 +310,20 @@ def test_ticket_worktree_done_record_falls_back_to_base(tw):
 
 
 # ------------------------------------------------------------------ check_changes / do_merge hold
+
+
+def test_member_merge_keys_leave_the_base_key_free(monkeypatch):
+    """A member merge into its integration branch does not hold the base key (beads-orch-0gvgo)."""
+    from beads_orch import pool
+
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr(
+        gitops, "change_epic", lambda db, tid, s: ("db:specs/x", {"integration_branch": "change/x"})
+    )
+    member = gitops.merge_keys("db", "m-1", "change/x", {})
+    assert member == {pool.target_key("db", "change/x")}
+    p = pool.Pool(max_parallel=lambda: 2)
+    with p._condition:
+        p._owned.update(member)
+    base = {pool.target_key("db", "develop")}
+    assert p.refusal("merge", base) is None

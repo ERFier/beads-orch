@@ -1983,6 +1983,7 @@ def run(once=False, max_tickets=None):
                 serial_wait()  # one job at a time: today's order
             return job
 
+        merge_refused: dict[tuple[str, str], str] = {}
         bd_calls_at = time.monotonic()
         try:
             while (max_tickets is None or done < max_tickets) and not stop_requested[0]:
@@ -2013,6 +2014,7 @@ def run(once=False, max_tickets=None):
                     open_by_db: dict[str, list[dict]] = {}
                     _prune_expedited(s, open_by_db)
                     save_state(s)
+                    merge_waiting: dict | None = None
                     if "merges" not in act.hold and not restarts:
                         if _sync_review_requests(s):
                             save_state(s)
@@ -2023,7 +2025,21 @@ def run(once=False, max_tickets=None):
                             for x in rows:
                                 keys |= merge_keys(db, x["id"], target, s)
                             keys.update(pool.ticket_key(db, x["id"]) for x in rows)
-                            offer("merge", keys, partial(_run_merge_job, db, target, rows), db=db)
+                            mjob = offer(
+                                "merge", keys, partial(_run_merge_job, db, target, rows), db=db
+                            )
+                            if mjob is None:
+                                why = jobs.refusal("merge", keys)
+                                if not (why and why.startswith("key ")):
+                                    continue  # capacity only: not a key contention, not reported
+                                if merge_waiting is None:
+                                    merge_waiting = {"db": db, "target": target, "reason": why}
+                                if merge_refused.get((db, target)) != why:
+                                    merge_refused[(db, target)] = why
+                                    log(f"merge {db} -> {target}: queue job waits, {why}")
+                            else:
+                                merge_refused.pop((db, target), None)
+                    pool.write_refusal(C.data / "merge-refusal.json", merge_waiting)
                     _gate_debt(s)
                     flakydebt.check(s)
                     save_state(s)
