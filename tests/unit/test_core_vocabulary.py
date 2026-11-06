@@ -11,7 +11,15 @@ import pytest
 from beads_orch.core.events import EVENT_TYPES, Event, UnitClosed, UnitMerged, event_from_record
 from beads_orch.core.units import (
     RECORD_SCHEMA,
+    ArchiveRecord,
+    ArchiveState,
+    BugBatchRecord,
+    ChangeRecord,
+    ChangeState,
+    MiniChangeRecord,
     PendingReview,
+    ResolutionRecord,
+    ResolutionState,
     ReviewRecord,
     TicketRecord,
     UnitKind,
@@ -303,3 +311,170 @@ def test_req587_pending_review_round_trip():
     assert dataclasses.asdict(record) == stored
     with pytest.raises(dataclasses.FrozenInstanceError):
         record.started = "changed"  # type: ignore[misc]
+
+
+def _ref(kind, key="openspec/changes/x"):
+    return UnitRef(kind, "db", key)
+
+
+def _change(**kw):
+    return ChangeRecord(_ref(UnitKind.CHANGE), **kw)
+
+
+def _batch(**kw):
+    return BugBatchRecord(_ref(UnitKind.BUG_BATCH, "bug-batch/b"), **kw)
+
+
+def _mini(**kw):
+    return MiniChangeRecord(_ref(UnitKind.MINI_CHANGE, "replan/t-1"), **kw)
+
+
+def _res(ticket=None, paths=("a.py",)):
+    return ResolutionRecord(_ref(UnitKind.RESOLUTION), paths=paths, ticket=ticket)
+
+
+@pytest.mark.parametrize(
+    ("make", "fields", "state"),
+    [
+        (_change, {"done": True, "change_merge": "merged", "blocked": "x"}, ChangeState.DONE),
+        (_change, {"change_merge": "merged", "resolution": _res(), "blocked": "x"}, "merged"),
+        (_change, {"change_merge": "pending", "resolution": _res(), "blocked": "x"}, "conflict"),
+        (_change, {"resolution": _res("t-9"), "blocked": "x"}, ChangeState.CONFLICT),
+        (_change, {"resolution": _res("", ()), "blocked": "x"}, ChangeState.CONFLICT),
+        (_change, {"blocked": "x", "change_merge": "pending"}, ChangeState.BLOCKED),
+        (_change, {"resolution": _res(None, ())}, ChangeState.OPEN),
+        (_change, {"change_merge": "pending"}, ChangeState.MERGE_PENDING),
+        (_change, {}, ChangeState.OPEN),
+        (_batch, {"slot_waiting_since": "t", "change_merge": "pending"}, "merge-pending"),
+        (_batch, {"slot_waiting_since": "t"}, ChangeState.WAITING_SLOT),
+        (_batch, {"blocked": "x", "slot_waiting_since": "t"}, ChangeState.BLOCKED),
+        (_batch, {}, ChangeState.OPEN),
+        (_mini, {"done": True}, ChangeState.DONE),
+        (_mini, {"blocked": "x"}, ChangeState.BLOCKED),
+        (_mini, {}, ChangeState.OPEN),
+    ],
+)
+def test_req609_state_from_stored_fields(make, fields, state):
+    rec = make(**fields)
+    assert rec.state == state
+    assert rec.to_unit().state == str(ChangeState(state))
+
+
+def test_req609_conflict_over_merge_pending_has_open_resolution():
+    rec = _change(change_merge="pending", resolution=_res(None, ("a.py",)))
+    assert rec.state is ChangeState.CONFLICT
+    assert rec.resolution.state is ResolutionState.OPEN
+
+
+def test_resolution_and_archive_states():
+    assert _res("t-1").state is ResolutionState.RESOLVING
+    assert _res("").state is ResolutionState.HANDED_BACK
+    assert _res().state is ResolutionState.OPEN
+    ref = _ref(UnitKind.ARCHIVE)
+    assert ArchiveRecord(ref, waiting_for=("a",)).state is ArchiveState.WAITING
+    assert ArchiveRecord(ref, ticket="t-2").state is ArchiveState.FILED
+
+
+_ANY_STATE = [
+    _change(),
+    _change(done=True),
+    _change(blocked="x", change_merge="merged"),
+    _change(resolution=_res("")),
+]
+
+
+@pytest.mark.parametrize("start", _ANY_STATE)
+@pytest.mark.parametrize(
+    ("call", "expected"),
+    [
+        (lambda r: r.blocked_by("why"), {"blocked": "why"}),
+        (lambda r: r.unblocked(), {"blocked": None}),
+        (lambda r: r.conflict_cleared(), {"resolution": None}),
+        (lambda r: r.merge_pending(), {"change_merge": "pending"}),
+        (lambda r: r.merged(), {"change_merge": "merged"}),
+        (lambda r: r.finished(), {"done": True}),
+        (lambda r: r.waiting_for(["a", "b"]), {"archive": ("a", "b")}),
+        (lambda r: r.waiting_cleared(), {"archive": ()}),
+        (lambda r: r.archive_filed("t-2"), {"archive_ticket": "t-2"}),
+    ],
+)
+def test_change_transitions_set_their_fields(start, call, expected):
+    nxt = call(start)
+    assert nxt.version == start.version + 1
+    for name, value in expected.items():
+        if name == "archive":
+            assert nxt.archive.waiting_for == value
+        elif name == "archive_ticket":
+            assert nxt.archive.ticket == value
+        else:
+            assert getattr(nxt, name) == value
+
+
+@pytest.mark.parametrize("start", _ANY_STATE)
+def test_resolution_transitions_set_paths_and_ticket(start):
+    old = start.resolution
+    nxt = start.in_conflict(["a.py"])
+    assert nxt.version == start.version + 1
+    assert nxt.resolution.paths == ("a.py",)
+    assert nxt.resolution.ticket == (old.ticket if old else None)
+    assert start.resolving("t-1").resolution.ticket == "t-1"
+    assert start.handed_back().resolution.ticket == ""
+    assert start.handed_back().version == start.version + 1
+
+
+def test_slot_granted_and_reopened():
+    batch = _batch(slot_waiting_since="t")
+    nxt = batch.slot_granted()
+    assert (nxt.version, nxt.slot_waiting_since) == (2, None)
+    old = _change(
+        done=True,
+        integration=True,
+        integration_branch="b",
+        blocked="x",
+        change_merge="merged",
+        resolution=_res(),
+    )
+    fresh = old.reopened(new_plan=True, integration=False)
+    assert (fresh.version, fresh.done, fresh.integration) == (2, False, False)
+    assert (fresh.integration_branch, fresh.blocked, fresh.change_merge) == (None, None, None)
+    assert fresh.resolution is None
+    kept = old.reopened(new_plan=False, integration=True)
+    assert (kept.done, kept.integration_branch, kept.change_merge) == (False, "b", "merged")
+
+
+def test_transitions_exist_only_where_they_apply():
+    assert not hasattr(_mini(), "merge_pending")
+    assert not hasattr(_mini(), "merged")
+    assert not hasattr(_change(), "slot_granted")
+    assert not hasattr(_batch(), "archive_filed")
+
+
+@pytest.mark.parametrize(
+    "rec", [_change(), _batch(), _mini(), _res(), ArchiveRecord(_ref(UnitKind.ARCHIVE))]
+)
+def test_change_level_records_are_frozen(rec):
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        rec.ref = rec.ref
+
+
+def test_change_record_refuses_unknown_field_and_wrong_ref():
+    with pytest.raises(TypeError):
+        _change().evolve(nope=1)
+    with pytest.raises(TypeError):
+        _mini().evolve(version=5)
+    with pytest.raises(ValueError):
+        ChangeRecord(_ref(UnitKind.TICKET))
+    with pytest.raises(ValueError):
+        ResolutionRecord(_ref(UnitKind.CHANGE))
+    with pytest.raises(ValueError):
+        ArchiveRecord(_ref(UnitKind.CHANGE))
+
+
+def test_change_record_to_unit_and_key():
+    rec = _change(resolution=_res("t-1")).archive_filed("t-2")
+    unit = rec.to_unit()
+    assert unit.ref == rec.ref
+    assert (unit.version, unit.state) == (2, "conflict")
+    assert unit.data["archive"].ticket == "t-2"
+    assert unit.data["resolution"].state is ResolutionState.RESOLVING
+    assert rec.key == "db:openspec/changes/x"
