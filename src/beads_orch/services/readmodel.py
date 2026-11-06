@@ -22,6 +22,8 @@ class Need(enum.Flag):
     WAITING = enum.auto()
     TOOLS = enum.auto()
     CLOSED = enum.auto()
+    FLOW = enum.auto()
+    APPROVALS = enum.auto()
 
 
 ApprovalKind = Literal[

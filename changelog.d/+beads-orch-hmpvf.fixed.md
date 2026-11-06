@@ -1,0 +1,1 @@
+Fixed `orch pending` starting a `bd ready` call and the repo lookups behind it, and `orch queue --all` starting a `git` read of approval tips it does not show; each command reads only the facts it shows.
