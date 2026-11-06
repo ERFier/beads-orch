@@ -94,8 +94,10 @@ def _members(entry_key: str, raw: object) -> dict[str, tuple[str, ...]]:
     elif isinstance(raw, Mapping):
         if all(
             isinstance(k, str)
-            and isinstance(v, (list, tuple))
-            and all(isinstance(i, str) for i in v)
+            and (
+                (isinstance(v, (list, tuple)) and all(isinstance(i, str) for i in v))
+                or v == {}  # an empty mapping: a member without recorded tasks
+            )
             for k, v in raw.items()
         ):
             return {k: tuple(v) for k, v in raw.items()}

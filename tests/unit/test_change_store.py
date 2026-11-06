@@ -235,3 +235,8 @@ def test_req608_reopened_over_a_malformed_conflict_ends_without_conflict():
     rec = repo.get(DB, CHANGE)
     repo.put(rec.reopened(new_plan=True, integration=False))
     assert "conflict" not in s["specs"][f"db:{CHANGE}"]
+
+
+def test_empty_mapping_member_reads_as_no_tasks():
+    s = {"specs": {f"db:{CHANGE}": {"format": "openspec", "tickets": {"t1": {}}}}}
+    assert changes(s).get(DB, CHANGE).tickets == {"t1": ()}
