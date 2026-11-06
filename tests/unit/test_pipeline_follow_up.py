@@ -151,7 +151,8 @@ def test_req326_text_unreleased_masks_escape_and_directives(
     assert not any(line.startswith(("TEST:", "Spec tasks:")) for line in description.splitlines())
 
 
-def test_follow_up_of_a_bug_batch_has_nothing_to_do(monkeypatch):
+@pytest.mark.req("REQ-606")
+def test_req606_follow_up_step_is_done_at_once_also_for_a_bug_batch(monkeypatch):
     from datetime import datetime
 
     logs = []
@@ -170,23 +171,21 @@ def test_follow_up_of_a_bug_batch_has_nothing_to_do(monkeypatch):
         s={},
         now=datetime(2026, 1, 1, tzinfo=UTC),
     )
-    assert pipeline._follow_up(ctx).state == "done"
-    assert logs == ["follow-up: nothing to do for bug batch gate-bugs"]
+    out = pipeline._follow_up(ctx)
+    assert out.state == "done" and out.message == "follow-up: filed at the change merge"
+    assert logs == ["pipeline db: follow-up: filed at the change merge"]
 
 
 C1, C2 = "a" * 40, "b" * 40
 
 
-@pytest.mark.req("REQ-513")
+@pytest.mark.req("REQ-605")
 @pytest.mark.parametrize(
-    ("commit", "contained", "versioned", "kept"),
-    [(C1, True, True, False), (C2, False, False, True), (None, False, True, False)],
+    ("commit", "contained", "versioned", "done"),
+    [(C1, True, True, True), (C2, False, False, False), (None, False, True, True)],
     ids=["contained", "not-contained", "no-commit"],
 )
-def test_req513_follow_up_versions_only_contained_records(
-    monkeypatch, commit, contained, versioned, kept
-):
-    from datetime import datetime
+def test_req605_versions_only_contained_records(monkeypatch, commit, contained, versioned, done):
     from types import SimpleNamespace
 
     monkeypatch.setattr(pipeline, "log", lambda m: None)
@@ -196,26 +195,23 @@ def test_req513_follow_up_versions_only_contained_records(
     monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"status": "open"})
     titled = []
     monkeypatch.setattr(pipeline, "title_set", lambda db, tid, title, note: titled.append(title))
-    e = pipeline.entry({}, "db")
-    rec = {"ticket": "t-1", "name": "chg", "run": "0123456789ab"}
-    if commit:
-        rec["commit"] = commit
-    e["unreleased"] = [rec]
-    e["run"] = "r1"
-    ctx = pipeline.StepContext(
-        db="db",
-        step="follow-up",
-        arg="",
-        index=0,
-        entry=e,
-        data={},
-        cfg={},
-        s={},
-        now=datetime(2026, 1, 1, tzinfo=UTC),
-    )
-    assert pipeline._follow_up_version(ctx, "v1.0.0") is None
+    rec = {
+        "db": "db",
+        "name": "chg",
+        "commit": commit,
+        "ticket": "t-1",
+        "run": "0123456789ab",
+        "tag": "v1.0.0",
+    }
+    doc = {"follow_ups": {"k": {**rec, "due": True}}}
+    monkeypatch.setattr(pipeline, "_rewrite_state", lambda fn, who: doc.update(fn(doc)))
+    s = {"follow_ups": doc["follow_ups"]}
+    pipeline._version_follow_up(s, "k", rec)
     assert titled == (["Workflow follow-up of chg (v1.0.0)"] if versioned else [])
-    assert e["unreleased"] == ([rec] if kept else [])
+    # a kept record loses `due`; a done one is dropped
+    assert ("k" not in doc["follow_ups"]) is done
+    if not done:
+        assert doc["follow_ups"]["k"]["due"] is False
 
 
 @pytest.mark.req("REQ-520")
