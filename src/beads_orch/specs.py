@@ -15,11 +15,12 @@ from __future__ import annotations
 import re
 import subprocess
 from collections import Counter
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
+from dataclasses import replace
 from functools import partial
 from pathlib import Path, PurePosixPath
 from string import Template
-from typing import NamedTuple
+from typing import NamedTuple, cast
 
 from . import gitops, openspec, pool, speckit
 from .beads import (
@@ -47,6 +48,9 @@ from .config import (
     repo_path,
     root_of,
 )
+from .core.units import BugBatchRecord, ChangeRecord, MiniChangeRecord, UnitKind, UnitRef
+from .ports.units import ChangeUnit
+from .store.changes import changes as change_repo
 from .store.tickets import tickets
 from .util import bug_batch_of, git, log, replan_of
 
@@ -104,11 +108,35 @@ def format_of_folder(folder: Path) -> str | None:
     return None
 
 
-def has_no_folder(ref: Ref, rec: dict | None = None) -> bool:
+def _format_of(rec: ChangeUnit | None) -> str | None:
+    """The stored `format` of a change-level record (a bug batch and a mini change have a fixed
+    one); None for no record."""
+    if rec is None:
+        return None
+    if isinstance(rec, BugBatchRecord):
+        return "bugs"
+    if isinstance(rec, MiniChangeRecord):
+        return "replan"
+    return rec.format
+
+
+def _archive_ticket(rec: ChangeUnit) -> str | None:
+    """The archive ticket of a change-level record, if one was filed."""
+    archive = getattr(rec, "archive", None)
+    return archive.ticket if archive is not None else None
+
+
+def _recorded_tasks_text(rec: ChangeUnit | None) -> Mapping[str, str]:
+    """The task texts of the last plan (empty for a record without any)."""
+    tasks = getattr(rec, "tasks", None)
+    return tasks if isinstance(tasks, Mapping) else {}
+
+
+def has_no_folder(ref: Ref, rec: ChangeUnit | None = None) -> bool:
     """A `bugs` or `replan` plan record, a `bug-batch/<name>` or a `replan/<ticket>` key has no
     spec folder (ADR-0097, ADR-0105)."""
     return bool(
-        (rec or {}).get("format") in ("bugs", "replan")
+        _format_of(rec) in ("bugs", "replan")
         or bug_batch_of(ref.key) is not None
         or replan_of(ref.key) is not None
     )
@@ -163,17 +191,23 @@ def tasks_of(folder: Path) -> dict[str, str]:
 # ------------------------------------------------------------------ delta
 
 
-def record(s, ref: Ref):
+def _change(s, ref: Ref) -> ChangeRecord | None:
+    """The change record of this folder, or None if there is none."""
+    rec = change_repo(s).get(ref.repo, ref.path)
+    return rec if isinstance(rec, ChangeRecord) else None
+
+
+def record(s, ref: Ref) -> ChangeRecord | None:
     """The record of the last completed plan of this folder, or None if never planned."""
-    rec = s.setdefault("specs", {}).get(ref.key)
-    return rec if rec and rec.get("commit") else None
+    rec = _change(s, ref)
+    return rec if rec and rec.commit else None
 
 
-def changed_since(ref: Ref, rec) -> str:
+def changed_since(ref: Ref, rec: ChangeRecord) -> str:
     """The git diff of the folder since the last plan (empty if unchanged)."""
     return git(
         "diff",
-        f"{rec['commit']}..{base_of(ref.repo)}",
+        f"{rec.commit}..{base_of(ref.repo)}",
         "--",
         ref.path,
         cwd=repo_path(ref.repo),
@@ -181,19 +215,19 @@ def changed_since(ref: Ref, rec) -> str:
     ).stdout
 
 
-def delta(ref: Ref, rec, root: Path | None = None, now: dict[str, str] | None = None):
+def delta(ref: Ref, rec: ChangeRecord, root: Path | None = None, now: dict[str, str] | None = None):
     if has_no_folder(ref, rec):
         return [], [], []
     if now is None:
         now = tasks_of(snapshot_dir(ref, root))
-    before = rec.get("tasks", {})
+    before = _recorded_tasks_text(rec)
     added = [t for t in now if t not in before]
     removed = [t for t in before if t not in now]
     changed = [t for t in now if t in before and now[t] != before[t]]
     return added, changed, removed
 
 
-def _delta_section(ref: Ref, rec, root: Path | None = None) -> str:
+def _delta_section(ref: Ref, rec: ChangeRecord, root: Path | None = None) -> str:
     added, changed, removed = delta(ref, rec, root)
     rows = []
     for tid, tasks in sorted(recorded_tasks(rec, known_ids(ref, rec, root)).items()):
@@ -211,7 +245,7 @@ def _delta_section(ref: Ref, rec, root: Path | None = None) -> str:
         REMOVED=", ".join(removed) or "none",
         TICKETS="\n".join(rows) or "- (none)",
         DIFF=diff or "(no textual changes in the folder)",
-        COMMIT=rec["commit"][:12],
+        COMMIT=(rec.commit or "")[:12],
     )
 
 
@@ -314,7 +348,7 @@ def coverage(
         missing = [t for t in added + changed if t not in accounted]
         missing += [t for t in removed if t not in accounted | _ids(res, "spec_tasks_withdrawn")]
     claimed = _ids(res, "spec_tasks_covered")
-    change = (s.get("specs", {}).get(ref.key) or {}).get("change_ticket")
+    change = getattr(_change(s, ref), "change_ticket", None)
     if not isinstance(change, str) or not change:
         return Gap(missing, [t for t in missing if t in claimed], bad)
     outside = outside_tree(acc, change)
@@ -352,14 +386,14 @@ def parse_tasks_line(value: str, known: Collection[str]) -> list[str]:
     return out
 
 
-def recorded_tasks(rec: dict, known: Collection[str]) -> dict[str, list[str]]:
+def recorded_tasks(rec: ChangeUnit, known: Collection[str]) -> dict[str, list[str]]:
     """The task ids recorded per ticket, keeping only keys of `known`."""
-    return {tid: [t for t in tasks if t in known] for tid, tasks in rec.get("tickets", {}).items()}
+    return {tid: [t for t in tasks if t in known] for tid, tasks in rec.tickets.items()}
 
 
-def known_ids(ref: Ref, rec: dict | None, root: Path | None = None) -> set[str]:
+def known_ids(ref: Ref, rec: ChangeUnit | None, root: Path | None = None) -> set[str]:
     """Task ids of the current tasks.md plus those of the last plan (removed tasks stay)."""
-    return set(tasks_of(snapshot_dir(ref, root))) | set((rec or {}).get("tasks", {}))
+    return set(tasks_of(snapshot_dir(ref, root))) | set(_recorded_tasks_text(rec))
 
 
 def ticket_tasks(db, tid, known: Collection[str]) -> list[str]:
@@ -392,11 +426,9 @@ def _rejection(s, ref: Ref, i: dict, tid: str) -> str | None:
         return f"resolves to {i.get('id')}"
     if i.get("status") == "closed":
         return "closed"
-    for key, rec in (s.get("specs") or {}).items():
-        if key != ref.key and (
-            tid in (rec.get("tickets") or {}) or tid in (rec.get("epic"), rec.get("archive_ticket"))
-        ):
-            return f"recorded for {key}"
+    for rec in change_repo(s).changes():
+        if rec.key != ref.key and (tid in rec.tickets or tid in (rec.epic, _archive_ticket(rec))):
+            return f"recorded for {rec.key}"
     name = PurePosixPath(ref.path).name
     for lb in labels(i):
         if lb.startswith("change:") and lb[len("change:") :] != name:
@@ -448,43 +480,60 @@ def label_change(db: str, label: str, issues: dict[str, dict], plan_tid: str | N
 
 def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict], view=None):
     """Remember what was planned, so the next plan of this folder is a delta."""
-    if ref.repo != db or has_no_folder(ref, s.get("specs", {}).get(ref.key)):
+    existing = change_repo(s).get(ref.repo, ref.path)
+    if ref.repo != db or has_no_folder(ref, existing):
         return
-    existing = s.get("specs", {}).get(ref.key)
-    new = existing is None or bool(existing.get("done"))
-    rec = s.setdefault("specs", {}).setdefault(ref.key, {"tickets": {}})
-    rec.setdefault("tickets", {})
-    if new:  # an open record keeps its value whatever the key says (ADR-0019)
-        if integration_branches(db):
-            rec["integration"] = True
-        else:
-            rec.pop("integration", None)
-        for stale in ("integration_branch", "conflict", "blocked", "change_merge"):
-            rec.pop(stale, None)
-    rec.pop("done", None)  # a revised, already finished folder is open again
-    rec["format"], rec["tasks"] = view or (
-        format_of_folder(snapshot_dir(ref)),
-        tasks_of(snapshot_dir(ref)),
-    )
-    rec["commit"] = base_commit(ref.repo)
-    rec["tickets"] = recorded_tasks(rec, rec["tasks"])  # REQ-37: only task keys are kept
+    if existing is not None and not isinstance(existing, ChangeRecord):
+        return
+    fmt, tasks = view or (format_of_folder(snapshot_dir(ref)), tasks_of(snapshot_dir(ref)))
+    commit = base_commit(ref.repo)
+    if existing is None:
+        tickets: dict[str, list[str]] = {}
+    else:
+        tickets = recorded_tasks(existing, tasks)  # REQ-37: only task keys are kept
     for tid, i in acc.items():
         if is_epic(i) or root_of(tid) is None:
             continue  # epics are closed by _finish; recording them here causes a deadlock
         line = tasks_line(i.get("description") or "")
         try:
-            tasks = parse_tasks_line(line, rec["tasks"]) if line is not None else []
+            listed = parse_tasks_line(line, tasks) if line is not None else []
         except TasksLineError:
             continue
-        if tasks:
-            rec["tickets"][tid] = tasks
-    roots = Counter(root_of(t) for t in rec["tickets"] if root_of(t))
-    if rec.get("change_ticket"):
-        rec["epic"] = rec["change_ticket"]
+        if listed:
+            tickets[tid] = listed
+    roots = Counter(root_of(t) for t in tickets if root_of(t))
+    change_ticket = existing.change_ticket if existing is not None else None
+    epic = existing.epic if existing is not None else None
+    if change_ticket:
+        epic = change_ticket
     elif roots:
-        rec["epic"] = roots.most_common(1)[0][0]
-    if rec.get("open_plan") == plan_tid:
-        rec.pop("open_plan")
+        epic = roots.most_common(1)[0][0]
+    open_plan = existing.open_plan if existing is not None else None
+    changed = {
+        "format": fmt,
+        "tasks": tasks,
+        "commit": commit,
+        "tickets": tickets,
+        "epic": epic,
+        "open_plan": None if open_plan == plan_tid else open_plan,
+    }
+    if existing is None:
+        change_repo(s).put(
+            ChangeRecord(
+                UnitRef(UnitKind.CHANGE, ref.repo, ref.path),
+                integration=bool(integration_branches(db)),
+                **changed,  # type: ignore[arg-type]
+            )
+        )
+        return
+    new = existing.done
+    # An open record keeps its integration value whatever the key says (ADR-0019).
+    integration = bool(integration_branches(db)) if new else existing.integration
+    # A revised, already finished folder is open again; `replace` keeps the version `reopened`
+    # advanced, so the revised plan is one write.
+    change_repo(s).put(
+        replace(existing.reopened(new_plan=new, integration=integration), **changed)  # type: ignore[arg-type]
+    )
 
 
 # ------------------------------------------------------------------ finishing a folder
@@ -498,7 +547,6 @@ def _publish_finished(repo, k, why, row):
     """Publish `UnitClosed` (outcome `finished`) of a change closed without a change merge."""
     from .app import events as app_events  # inside: app.events imports hooks and the stores
     from .core.events import UnitClosed
-    from .core.units import UnitKind, UnitRef
     from .util import utc_z
 
     name = PurePosixPath(k.split(":", 1)[1]).name
@@ -517,44 +565,66 @@ def _publish_finished(repo, k, why, row):
         log(f"{k}: could not publish the close event: {e}")
 
 
-def _finish(s, repo, k, rec, why):
-    epic = rec.get("epic")
+def _unit(s, k):
+    """The typed record of the state key `k`, read from the entry as it is now."""
+    repo, _, key = k.partition(":")
+    unit = change_repo(s).get(repo, key)
+    if unit is None:
+        raise KeyError(k)
+    return unit
+
+
+_MergeUnit = ChangeRecord | BugBatchRecord
+
+
+def _write(s, rec: _MergeUnit) -> _MergeUnit:
+    """`put` for a record that merges and is archived: the next record, of the same kinds."""
+    return cast(_MergeUnit, change_repo(s).put(rec))
+
+
+def _finish(s, repo, k, why) -> ChangeUnit:
+    """Close the epic of the folder `k` if open and mark the folder done; the next record."""
+    unit = _unit(s, k)
+    epic = unit.epic
     if epic and not _closed(repo, epic):
         row = issue(repo, epic)
         bd_close(repo, epic, why)
-        if not rec.get("change_merge"):  # a change merge published its own events
+        if not getattr(unit, "change_merge", None):  # a change merge published its own events
             _publish_finished(repo, k, why, row)
-    rec["done"] = True
+    done = change_repo(s).put(_unit(s, k).finished())
     log(f"{k}: {why}")
+    return done
 
 
-def _change_merge(s, repo, k, rec, why):
+def _change_merge(s, repo, k, why) -> ChangeUnit:
     """Finish a folder; with an integration branch the epic first goes through the change merge."""
-    if not rec.get("integration_branch"):
-        _finish(s, repo, k, rec, why)
-        return
-    state = rec.get("change_merge")
+    unit = _unit(s, k)
+    if not unit.integration_branch:
+        return _finish(s, repo, k, why)
+    state = getattr(unit, "change_merge", None)
     if state == "pending":
-        return  # waits for approval or a human
+        return unit  # waits for approval or a human
     if state == "merged":
-        _finish(s, repo, k, rec, f"Change merged into {base_of(repo)}")
-        return
-    epic = rec["epic"]
-    rec["change_merge"] = "pending"
+        return _finish(s, repo, k, f"Change merged into {base_of(repo)}")
+    epic = unit.epic
+    if epic is None:
+        raise KeyError("epic")
+    change_repo(s).put(unit.merge_pending())  # written first: merge_or_hold reads it
     store = tickets(s)
-    store.put(store.ticket(repo, epic).evolve(branch=rec["integration_branch"]))
-    log(f"{k}: all tickets merged into {rec['integration_branch']} → change merge")
+    store.put(store.ticket(repo, epic).evolve(branch=unit.integration_branch))
+    log(f"{k}: all tickets merged into {unit.integration_branch} → change merge")
     gitops.merge_or_hold(repo, issue(repo, epic), s)
+    return _unit(s, k)
 
 
-def _late_children(repo: str, rec: dict, cache: dict[str, list[dict]]) -> list[str]:
-    """Open descendants of rec["epic"] except rec.get("archive_ticket"); [] without an epic."""
-    epic = rec.get("epic")
+def _late_children(repo: str, rec: ChangeUnit, cache: dict[str, list[dict]]) -> list[str]:
+    """Open descendants of the epic of `rec` except its archive ticket; [] without an epic."""
+    epic = rec.epic
     if not epic:
         return []
     if repo not in cache:
         cache[repo] = open_issues(repo)
-    return [t for t in open_descendants(epic, cache[repo]) if t != rec.get("archive_ticket")]
+    return [t for t in open_descendants(epic, cache[repo]) if t != _archive_ticket(rec)]
 
 
 def _existing_archive_ticket(repo: str, epic: str, name: str) -> str | None:
@@ -583,50 +653,57 @@ def sync_specs(s):
     if pool.slot0_leased():  # the folder reads use slot 0; they run at the next pass (REQ-269)
         return
     cache: dict[str, list[dict]] = {}
-    for repo in sorted({k.split(":", 1)[0] for k in (s.get("specs") or {})}):
+    crepo = change_repo(s)
+    for repo in sorted({u.ref.db for u in crepo.changes()}):
         gitops.finish_closed_replans(repo, s, partial(_closed, repo))
-    for k, rec in (s.get("specs") or {}).items():
-        if rec.get("done") or not rec.get("tickets") or rec.get("format") == "replan":
+    for ref in [u.ref for u in crepo.changes()]:
+        unit = crepo.get(ref.db, ref.key)  # as it is now: an earlier folder may have written it
+        if unit is None or unit.done or not unit.tickets or isinstance(unit, MiniChangeRecord):
             continue
-        if not isinstance(rec["tickets"], dict | list | tuple):
-            continue  # a malformed record never stops the sync
-        repo, path = k.split(":", 1)
-        if rec.get("open_plan"):
-            if not _closed(repo, rec["open_plan"]):
+        repo, path, k = ref.db, ref.key, unit.key
+        if isinstance(unit, ChangeRecord) and unit.open_plan:
+            if not _closed(repo, unit.open_plan):
                 continue
-            log(f"{k}: open planning ticket {rec['open_plan']} is closed; clearing open_plan")
-            rec.pop("open_plan")
-        epic = rec.get("epic")
-        if not all(_closed(repo, t) for t in rec["tickets"] if t != epic):
+            log(f"{k}: open planning ticket {unit.open_plan} is closed; clearing open_plan")
+            unit = _write(s, unit.evolve(open_plan=None))
+        epic = unit.epic
+        if not all(_closed(repo, t) for t in unit.tickets if t != epic):
             continue
-        if rec.get("format") == "openspec" and epic and not rec.get("archive_ticket"):
+        fmt = _format_of(unit)
+        if (
+            isinstance(unit, ChangeRecord)
+            and fmt == "openspec"
+            and epic
+            and not _archive_ticket(unit)
+        ):
             found = _existing_archive_ticket(repo, epic, PurePosixPath(path).name)
             if found:  # a crash between bd create and the state write left it unrecorded
-                rec["archive_ticket"] = found
+                unit = _write(s, unit.archive_filed(found))
                 log(f"{k}: adopting existing archive ticket {found}")
-        late = _late_children(repo, rec, cache)
+        late = _late_children(repo, unit, cache)
         if late:
-            if rec.get("waiting_for") != late:
-                log(f"{k}: waiting for open tickets below {rec['epic']}: {', '.join(late)}")
-                rec["waiting_for"] = late
+            held = unit.archive.waiting_for if unit.archive else ()
+            if list(held) != late:
+                log(f"{k}: waiting for open tickets below {unit.epic}: {', '.join(late)}")
+                unit = _write(s, unit.waiting_for(late))
             continue
-        rec.pop("waiting_for", None)
-        if rec.get("format") != "openspec":
-            _change_merge(s, repo, k, rec, "All tickets of the spec folder are merged")
+        if unit.archive and unit.archive.waiting_for:
+            unit = _write(s, unit.waiting_cleared())
+        if fmt != "openspec":
+            _change_merge(s, repo, k, "All tickets of the spec folder are merged")
             continue
         name = PurePosixPath(path).name
-        if rec.get("archive_ticket"):
-            if _closed(repo, rec["archive_ticket"]):
-                _change_merge(s, repo, k, rec, "Change archived; living specs updated")
+        aid = _archive_ticket(unit)
+        if aid:
+            if _closed(repo, aid):
+                _change_merge(s, repo, k, "Change archived; living specs updated")
             else:  # the change's priority may have risen since the ticket was filed
-                gitops.raise_priority(
-                    repo, rec["archive_ticket"], gitops.merge_priority(repo, rec, name, s)
-                )
+                gitops.raise_priority(repo, aid, gitops.merge_priority(repo, unit, name, s))
             continue
         role = "system-spec-archive" if level_of(repo) == "system" else "spec-archive"
         aid = ensure_ticket(
             repo,
-            f"archive:{k}:{rec.get('epic') or ''}",
+            f"archive:{k}:{unit.epic or ''}",
             f"Archive OpenSpec change {name}",
             "All tickets of this change are merged. Archive it with the OpenSpec CLI, "
             f"so its delta specs become part of the living specs.\n\nSpec: {path}",
@@ -635,14 +712,15 @@ def sync_specs(s):
                 "branch:docs",
                 *([lbl] if (lbl := change_label(Ref(repo, path))) else []),
             ],
-            gitops.merge_priority(repo, rec, name, s),
-            rec.get("epic"),
+            gitops.merge_priority(repo, unit, name, s),
+            unit.epic,
             "chore",
             create=bd_create,
             closed_ok=False,
             inherit_labels=False,
         )
-        rec["archive_ticket"] = aid
+        if isinstance(unit, ChangeRecord):  # `openspec` is the format of a change record only
+            _write(s, unit.archive_filed(aid))
         log(f"{k}: all tickets done → archive ticket {aid}")
 
 
@@ -683,14 +761,9 @@ def change_group(repo: str, tid: str, cache: dict, s: dict) -> str:
 
 def change_display(repo: str, group: str, s: dict) -> str:
     """The group with the folder name of the spec change it belongs to, if known."""
-    for k, rec in (s.get("specs") or {}).items():
-        if (
-            isinstance(k, str)
-            and isinstance(rec, dict)
-            and k.split(":", 1)[0] == repo
-            and rec.get("epic") == group
-        ):
-            return f"{group} ({PurePosixPath(k.split(':', 1)[1]).name})"
+    for rec in change_repo(s).changes(repo):
+        if rec.epic == group:
+            return f"{group} ({PurePosixPath(rec.ref.key).name})"
     return group
 
 
@@ -762,31 +835,39 @@ def plan_change(
     if why:
         raise PlanError(why)
     title, fmt = title_of(ref), format_on_base(ref)
-    fresh: dict = {"tickets": {}, "format": fmt}
-    if integration_branches(db):  # `record_plan` sees this placeholder as an existing record
-        fresh["integration"] = True
-    entry = s.setdefault("specs", {}).setdefault(ref.key, fresh)
-    if entry.get("open_plan"):
-        raise PlanError(f"{ref.path} already has an open planning ticket: {entry['open_plan']}.")
+    crepo = change_repo(s)
+    entry = _change(s, ref) or cast(
+        ChangeRecord,
+        crepo.put(  # `record_plan` sees this placeholder as an existing record
+            ChangeRecord(
+                UnitRef(UnitKind.CHANGE, db, ref.path),
+                format=fmt,
+                integration=bool(integration_branches(db)),
+            )
+        ),
+    )
+    if entry.open_plan:
+        raise PlanError(f"{ref.path} already has an open planning ticket: {entry.open_plan}.")
     rec = record(s, ref)
     lbls, parent = [f"role:{role}", "spec", f"spec:{fmt}"], None
     if rec:
         if not changed_since(ref, rec).strip():
             raise PlanError(
                 f"{ref.path} has not changed since it was planned "
-                f"(base commit {rec['commit'][:12]})."
+                f"(base commit {(rec.commit or '')[:12]})."
             )
         verb, lbls = "Replan", [*lbls, "spec-delta"]
-        epic = rec.get("epic")
+        epic = rec.epic
         parent = epic if epic and issue(db, epic).get("status") not in (None, "closed") else None
     else:
         verb = "Plan"
     if not parent:
-        entry["change_ticket"] = entry["epic"] = _change_ticket(db, ref, change_ticket)
+        ticket = _change_ticket(db, ref, change_ticket)
+        entry = cast(ChangeRecord, crepo.put(entry.evolve(change_ticket=ticket, epic=ticket)))
     lead = intro + "\n\n" if intro else ""
     body = f"{lead}{verb} the {fmt} folder {title}.\n\nSpec: {ref.path}"
     ptitle = f"{verb}: {title[:64]}"
-    under = parent or entry.get("change_ticket")
+    under = parent or entry.change_ticket
     tid = None
     if under:
         tid = next(  # an unrecorded open planning ticket left by a crash before the state write
@@ -802,9 +883,9 @@ def plan_change(
         )
     if tid:
         log(f"{ref.key}: adopting existing planning ticket {tid}")
-    elif entry.get("change_ticket"):
+    elif entry.change_ticket:
         tid, _ = create_child(
-            db, ptitle, body, lbls, 1, under, "task", None, key=f"plan:{ref.key}:{verb}"
+            db, ptitle, body, lbls, 1, str(under), "task", None, key=f"plan:{ref.key}:{verb}"
         )
     else:
         tid = ensure_ticket(
@@ -819,5 +900,5 @@ def plan_change(
             closed_ok=False,
             inherit_labels=False,
         )
-    entry["open_plan"] = tid
+    crepo.put(entry.evolve(open_plan=tid))
     return tid

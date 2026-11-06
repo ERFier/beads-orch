@@ -16,6 +16,7 @@ import pytest
 
 from beads_orch import gitops, specs
 from beads_orch.config import C
+from beads_orch.store.changes import changes as change_repo
 
 DB = "db"
 KEY = f"{DB}:replan/x-7"
@@ -314,8 +315,9 @@ def test_req521_malformed_replan_record_never_stops_the_pass(env, monkeypatch, t
     monkeypatch.setattr(specs.pool, "slot0_leased", lambda: False)
     specs.sync_specs(s)
     gitops.change_of(DB, "x-7", s, held=True)
-    assert gitops.replan_record_of(DB, "x-7", s, held=True) == (KEY, rec)
-    assert gitops.integration_branch(KEY, rec) == "feature/replan-x-7"
+    found = gitops.replan_record_of(DB, "x-7", s, held=True)
+    assert found == change_repo(s).get(DB, "replan/x-7")
+    assert gitops.integration_branch(KEY, found) == "feature/replan-x-7"
     gitops.finish_closed_replans(DB, s, lambda t: False)
     assert not rec.get("done")
     gitops.finish_closed_replans(DB, s, lambda t: True)

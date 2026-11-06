@@ -86,6 +86,7 @@ from .notify import safe
 from .slots import IN_FLIGHT_MAX, change_merge_priority, in_flight_of, slot_wait_of
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import _read_state_doc, _rewrite_state, save_state
+from .store.changes import changes as change_repo
 from .store.tickets import tickets
 from .util import bug_batch_of, change_name_of, git, log, replan_of, utc_z
 
@@ -1428,7 +1429,6 @@ def _collect_triggers(s, db: str, e: dict, now: datetime) -> bool:
     sec = s.get("release_triggers")
     if not isinstance(sec, dict):
         return False
-    specs = s.get("specs")
     ready: list[tuple[str, str]] = []
     changed = False
     for k in sorted(k for k in sec if isinstance(k, str) and k.startswith(f"{db}:")):
@@ -1440,13 +1440,13 @@ def _collect_triggers(s, db: str, e: dict, now: datetime) -> bool:
         shown = one_line(clean(source), 100)
         after = r.get("after")
         if after is not None:
-            rec = specs.get(after) if isinstance(specs, dict) and isinstance(after, str) else None
-            if not isinstance(rec, dict):
+            rec = _record(s, after) if isinstance(after, str) else None
+            if rec is None:
                 log(f"release {db}: trigger of {shown} dropped: record {safe(after, 100)} is gone")
                 del sec[k]
                 changed = True
                 continue
-            if rec.get("done") is not True:
+            if not rec.done:
                 continue
         at = r.get("at")
         ready.append((shown, at if isinstance(at, str) else iso(now)))
@@ -1502,13 +1502,15 @@ def drop_orphans(s) -> None:
         log(f"release: dropping orphan flags failed: {type(ex).__name__}")
 
 
+def _record(s, key: str):
+    """The change record of a state key `<db>:<path>`, or None."""
+    db, _, path = key.partition(":")
+    return change_repo(s).get(db, path)
+
+
 def _start_condition(s, db: str, e: dict, now: datetime) -> None:
-    specs = s.get("specs")
     done_keys = sorted(
-        k
-        for k, r in (specs.items() if isinstance(specs, dict) else [])
-        if isinstance(k, str) and k.startswith(f"{db}:") and isinstance(r, dict)
-        if r.get("done") is True and replan_of(k) is None
+        r.key for r in change_repo(s).changes(db) if r.done and replan_of(r.key) is None
     )
     if e["seen"] is None:
         e["seen"] = done_keys
@@ -1529,11 +1531,10 @@ def _start_condition(s, db: str, e: dict, now: datetime) -> None:
 
 
 def _prune_in_flight(s, db: str, e: dict, *, read_tickets: bool) -> None:
-    specs = s.get("specs")
     kept = []
     for item in e["in_flight"]:
-        record = specs.get(item["key"]) if isinstance(specs, dict) else None
-        drop = not isinstance(record, dict) or record.get("done") is True
+        record = _record(s, item["key"])
+        drop = record is None or record.done
         if not drop and read_tickets and item["change_ticket"] is not None:
             try:
                 drop = (issue(db, item["change_ticket"]) or {}).get("status") == "closed"
@@ -2901,9 +2902,8 @@ def _file_follow_up(s, k: str, rec: dict) -> None:
     else:
         # `due` and the run of a release that tagged the commit meanwhile stay on disk.
         _update_record(s, k, lambda d: d.__setitem__("ticket", tid))
-    specs = s.get("specs")
-    spec = specs.get(rec["change"]) if isinstance(specs, dict) and rec["change"] else None
-    target = _id_or_none(spec.get("change_ticket")) if isinstance(spec, dict) else None
+    spec = _record(s, rec["change"]) if rec["change"] else None
+    target = _id_or_none(getattr(spec, "change_ticket", None))
     if target is not None:
         try:
             linked = dep_add(db, tid, target, "related")
@@ -3697,17 +3697,18 @@ def _plan_bugs(ctx: StepContext, folder: str, batch: str) -> None:
             log(f"pipeline {db}: plan: no integration branches, {batch} bugs stay direct")
             return
         bug_db = candidates.entry(ctx.s).get("bug_where", {})
-        rec = ctx.s.get("specs", {}).get(f"{db}:{folder}")
+        repo = change_repo(ctx.s)
+        rec = repo.get(db, folder)
         change_ticket = e["change_ticket"]
         for bid in ids:
             try:
-                if bug_db.get(bid) != db or not candidates.id_ok(bid) or not isinstance(rec, dict):
+                if bug_db.get(bid) != db or not candidates.id_ok(bid) or rec is None:
                     raise candidates._Skip("not a bug of this repo or no plan record")
                 row = candidates._live_bug(ctx.s, db, bid)
                 if not any(x.startswith("role:") for x in labels(row)):
                     raise candidates._Skip(f"{bid} has no role label")
                 set_parent(db, bid, change_ticket)
-                rec.setdefault("tickets", {})[bid] = []
+                rec = repo.put(rec.evolve(tickets={**rec.tickets, bid: ()}))
             except candidates._Skip as ex:
                 log(
                     f"pipeline {db}: plan: {bid} keeps the direct path: "
