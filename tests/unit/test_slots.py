@@ -167,6 +167,7 @@ def test_req571_slots_imports():
         "rel:config",
         "rel:core.units",
         "rel:flow",
+        "rel:services.admission",
         "rel:store.changes",
         "rel:store.runs",
         "rel:util",
