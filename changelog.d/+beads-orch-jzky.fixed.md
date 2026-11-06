@@ -1,1 +1,0 @@
-A change whose merge waits for its base-conflict resolution ticket no longer blocks that ticket from starting, and `orch queue --all` lists a ticket that waits for the running job of an ancestor ticket as `ancestor-running` instead of showing it as next.
