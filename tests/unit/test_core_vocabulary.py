@@ -18,6 +18,9 @@ from beads_orch.core.units import (
     ChangeState,
     MiniChangeRecord,
     PendingReview,
+    QuestionMirror,
+    QuestionRecord,
+    QuestionState,
     ResolutionRecord,
     ResolutionState,
     ReviewRecord,
@@ -25,6 +28,7 @@ from beads_orch.core.units import (
     UnitKind,
     UnitRecord,
     UnitRef,
+    WorkPackageRecord,
 )
 
 
@@ -495,3 +499,114 @@ def test_change_record_to_unit_and_key():
     assert unit.data["archive"].ticket == "t-2"
     assert unit.data["resolution"].state is ResolutionState.RESOLVING
     assert rec.key == "db:openspec/changes/x"
+
+
+_QDICT = {
+    "db": "r1", "id": "q-1", "blocks": "r1-9", "question": "Which?", "context": "ctx",
+    "options": {"A": "one", "B": "two"}, "suggest": "A", "answerer": "human",
+    "asked_for": "human", "asked_at": "2026-11-06 10:00", "notify_deferred": False,
+    "custom": 1,
+}  # fmt: skip
+
+
+def _question(d=None):
+    d = dict(_QDICT if d is None else d)
+    known = set(QuestionRecord._STORED)
+    kw = {k: v for k, v in d.items() if k in known and k != "mirror"}
+    if d.get("mirror"):
+        kw["mirror"] = QuestionMirror(**d["mirror"])
+    extra = {k: v for k, v in d.items() if k not in known}
+    return QuestionRecord(**kw, extra=extra, _present=frozenset(d) & known)
+
+
+def test_req633_question_states():
+    q = _question()
+    assert q.state is QuestionState.ASKED
+    assert q.deferred().state is QuestionState.DEFERRED
+    assert q.deferred().answered("x", "me", "t", False).state is QuestionState.ANSWERED
+
+
+def test_req633_triage_transition():
+    q = _question({**_QDICT, "answerer": "human", "asked_for": "human"})
+    t = q.triaged("answer-opus")
+    assert (t.answerer, t.triage_role, t.notify_deferred) == ("opus", "answer-opus", False)
+    assert t.asked_for == "human"
+    assert t.version == q.version + 1
+
+
+def test_req633_transitions_match_todays_writers(monkeypatch):
+    from beads_orch import kinds, state
+
+    monkeypatch.setattr(state, "label_rm", lambda *a: None)
+    monkeypatch.setattr(state, "label_add", lambda *a: None)
+    monkeypatch.setattr(state, "log", lambda *a, **k: None)
+    monkeypatch.setattr(state, "q_save", lambda q: None)
+    monkeypatch.setattr(state, "bd_close", lambda *a, **k: None)
+    monkeypatch.setattr(state, "add_pending_decision", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "q_save", lambda q: None)
+
+    class _Lock:
+        def __enter__(self):
+            return None
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr(kinds, "state_lock", lambda: _Lock())
+
+    def fields_of(d):
+        return {k: v for k, v in d.items() if k not in ("version", "schema")}
+
+    def todays(fn):
+        d = json.loads(json.dumps(_QDICT))
+        fn(d)
+        return d
+
+    q = _question()
+    monkeypatch.setattr(state.time, "strftime", lambda *_: "2026-11-06 11:00")
+    cases = [
+        (q.triaged("r"), lambda d: state.triage_question(d, "r")),
+        (q.deferred(), lambda d: kinds.set_notify_deferred(d, True)),
+        (q.deferred().released(), lambda d: kinds.set_notify_deferred(d, False)),
+        (
+            q.answered("A) one — n", "architect", "2026-11-06 11:00", True),
+            lambda d: state.record_answer(d, "a", "architect", note="n", general=True),
+        ),
+    ]
+    for rec, fn in cases:
+        assert fields_of(rec.stored()) == todays(fn)
+    esc = todays(lambda d: d.update(answerer="human", opus_note="why"))
+    assert fields_of(q.escalated("why").stored()) == esc
+    assert q.mirrored("sys", "m-1").stored()["mirror"] == {"db": "sys", "id": "m-1"}
+    assert q.reused("q-0").stored()["reused_from"] == "q-0"
+
+
+def test_req632_question_stored_round_trip():
+    d = {**_QDICT, "mirror": {"db": "sys", "id": "m-1"}}
+    out = _question(d).stored()
+    assert out == {**d, "version": 1, "schema": RECORD_SCHEMA}
+    assert "answer" not in out
+    assert _question().to_unit().data["custom"] == 1
+
+
+def test_req632_question_record_is_frozen_and_strict():
+    q = _question()
+    with pytest.raises(dataclasses.FrozenInstanceError):
+        q.answer = "x"  # type: ignore[misc]
+    with pytest.raises(TypeError):
+        q.evolve(nope=1)
+    with pytest.raises(TypeError):
+        q.evolve(version=5)
+    with pytest.raises(TypeError):
+        q.options["C"] = "x"  # type: ignore[index]
+    assert q.ref == UnitRef(UnitKind.QUESTION, "r1", "q-1")
+
+
+def test_req632_work_package_record():
+    wp = WorkPackageRecord(db="system", key="sys-1", target="r1", epic="e-1", extra={"x": 1})
+    assert str(wp.ref) == "work-package:system:sys-1"
+    assert WorkPackageRecord(db="system", key="sys-1", target="r1", epic="e").stored() == {
+        "db": "r1",
+        "epic": "e",
+    }
+    assert wp.stored() == {"x": 1, "db": "r1", "epic": "e-1"}
