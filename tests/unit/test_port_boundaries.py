@@ -206,3 +206,37 @@ def test_req596_findings_carry_module_and_line(tmp_path):
 
 def test_req596_tree_clean():
     assert tree_findings(ref_writes) == []
+
+
+def test_req596_starred_list_literal_found():
+    """`git(*["commit-tree", ...])` hides the verb in a starred list: found."""
+    found = ref_writes("beads_orch.gitops", "def f():\n    git(*['commit-tree', t, '-p', o])\n")
+    assert found == [(2, "git commit-tree")]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "VERB = 'update-ref'\ndef f():\n    git(VERB, 'refs/heads/x', n, o)\n",
+        "ARGS = ['update-ref', 'refs/heads/x']\ndef f():\n    git(*ARGS)\n",
+    ],
+    ids=["constant", "list-constant"],
+)
+def test_req596_verb_in_module_constant_is_a_known_limitation(source):
+    """KNOWN LIMITATION: `ref_writes` looks at the arguments of calls only, so a verb that sits in
+    a module-level constant or list is not found there. `test_req596_verb_literal_only_in_adapter`
+    closes that gap for the real tree by forbidding the verb string outside the adapter."""
+    assert ref_writes("beads_orch.gitops", source) == []
+
+
+def test_req596_verb_literal_only_in_adapter():
+    """No module but the adapter holds the exact string `update-ref` or `commit-tree`."""
+    found = []
+    for path in sorted(SOURCE.rglob("*.py")):
+        module = ".".join(path.relative_to(SOURCE.parent).with_suffix("").parts)
+        if module == GIT_ADAPTER:
+            continue
+        for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(node, ast.Constant) and node.value in REF_WRITERS:
+                found.append(f"{module}:{node.lineno}: {node.value}")
+    assert found == []
