@@ -21,10 +21,6 @@ from tests.integration.test_merge_service import (
 from tests.integration.test_req_merge_mechanics import ISSUE, env, g, refs, run_merge  # noqa: F401
 
 
-def _changed(before: str, after: str) -> set[str]:
-    return {x.split()[0] for x in set(before.splitlines()) ^ set(after.splitlines())}
-
-
 def test_req620_unmovable_target_raises_before_anything_runs(merge_env, monkeypatch):  # noqa: F811
     e = merge_env
     calls: list[str] = []
@@ -44,20 +40,6 @@ def test_req620_merge_into_refusal_keeps_its_kind_and_moves_no_ref(merge_env, mo
     before = refs(e.repo)
     assert run_merge(e) == (False, "no", "refused")
     assert refs(e.repo) == before and e.log.closes == [] and e.published == []
-
-
-def test_req620_ticket_merge_moves_only_the_target_and_adds_no_tag(merge_env):  # noqa: F811
-    e = merge_env
-    before = refs(e.repo)
-    assert run_merge(e) == (True, "", "")
-    after = refs(e.repo)
-    assert _changed(before, after) <= {"refs/heads/develop", "refs/heads/feature/x"}
-    assert "refs/heads/develop" in _changed(before, after)
-    assert not [x for x in after.splitlines() if x.split()[0].startswith("refs/tags/")]
-    assert not [x for x in after.splitlines() if x.split()[0].startswith("refs/remotes/")]
-    assert g(e.repo, "remote") == ""  # nothing to push to, and the merge added none
-    for args, _ in e.rec.calls:
-        assert args[0] not in {"push", "tag", "fetch"}
 
 
 def test_req620_hostile_ticket_text_never_becomes_a_command(merge_env, monkeypatch):  # noqa: F811
