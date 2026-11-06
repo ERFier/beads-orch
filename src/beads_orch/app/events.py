@@ -9,6 +9,7 @@ from ..core.events import Event
 from ..services.events import EventBus, SubscriberRegistry
 from ..store.outbox import StateOutbox
 from ..util import log, utc_z
+from . import reactions
 
 _lock = RLock()
 _bus: EventBus | None = None
@@ -22,6 +23,9 @@ def _get() -> EventBus:
         if _bus is None:
             registry = SubscriberRegistry()
             registry.register("plugin-hooks", hooks.plugin_hooks, ("UnitMerged", "UnitClosed"))
+            registry.register(
+                "release-trigger", reactions.release_trigger, ("UnitMerged", "UnitClosed")
+            )
             _outbox = StateOutbox(log=log)
             _bus = EventBus(_outbox, registry, log, utc_z)
         return _bus

@@ -8,9 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, hooks, state
+from beads_orch import gitops, hooks, specs, state
 from beads_orch.app import events as app_events
 from beads_orch.config import C
+from beads_orch.services.events import EventBus
 from beads_orch.store.outbox import StateOutbox
 
 
@@ -120,3 +121,16 @@ def test_req584_merged_hook_after_ticket_merge(env):
     assert after_merge(notify=("e", "m"))
     assert env.hooks == [{"db": "r", "ticket": {"id": "t-1"}, "branch": "feature/x"}]
     assert env.order == ["close", "hook", "notify"]
+
+
+def test_req585_change_closed_without_a_change_merge(env, monkeypatch):
+    row = {"id": "epic-1", "title": "c"}
+    monkeypatch.setattr(specs, "issue", lambda db, tid: dict(row))
+    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: env.order.append("close"))
+    monkeypatch.setattr(specs, "log", lambda *a: None)
+    monkeypatch.setattr(EventBus, "drain", lambda self: 0)  # keep the entry, and its row, stored
+    rec = {"epic": "epic-1"}
+    specs._finish({}, "r", "r:openspec/changes/c", rec, "done")
+    assert rec["done"] is True
+    closed = stored()["UnitClosed@change:r:c#1"]
+    assert closed.outcome == "finished" and dict(closed.row) == row
