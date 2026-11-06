@@ -475,10 +475,26 @@ def test_req605_already_released_earlier(env):
     tag(env, "v0.49.0")
     release("v0.49.0")
     one_pass(env)
-    assert _title(x) == f"Workflow follow-up of {NAME} (unreleased)"
-    assert f"pipeline sys: follow-up: {x} already released in v0.48.0, not versioned" in env.logs
+    # an unversioned title takes the earlier tag that contains its commit
+    assert _title(x) == f"Workflow follow-up of {NAME} (v0.48.0)"
     assert _title(y) == "Workflow follow-up of yy (v0.48.0) — completed"
     assert _title(z) == "Workflow follow-up of zz (v0.49.0)"
+    assert records(env) == {}
+
+
+@pytest.mark.req("REQ-605")
+def test_req605_versioned_title_released_earlier(env):
+    request(env)
+    one_pass(env)
+    [x] = [t["id"] for t in tickets(env)]
+    tag(env, "v0.48.0")  # contains the commit of x: the earlier release
+    pipeline.title_set("sys", x, f"Workflow follow-up of {NAME} (v0.47.0)", "n")
+    tag(env, "v0.49.0")
+    release("v0.49.0")
+    one_pass(env)
+    # a title that already carries a version stays as it is; the earlier tag is only logged
+    assert _title(x) == f"Workflow follow-up of {NAME} (v0.47.0)"
+    assert f"pipeline sys: follow-up: {x} already released in v0.48.0, not versioned" in env.logs
     assert records(env) == {}
 
 
@@ -777,13 +793,26 @@ def test_req606_records_moved(env):
     assert (first["ticket"], first["commit"], first["due"], first["name"]) == (
         "t-1",
         env.tip,
-        False,
+        True,  # due for the next pass: versioned at once when a release already holds it
         NAME,
     )
     assert records(env)[key(second, "other-change")]["ticket"] == "t-2"
     assert env.doc["pipeline"]["sys"]["unreleased"] == []
     assert env.doc["follow_ups_migrated"].endswith("Z")
     assert "follow-up: migrated 2 records" in env.logs
+
+
+@pytest.mark.req("REQ-606")
+def test_req606_released_before_the_upgrade(env):
+    request(env)
+    one_pass(env)
+    [raw] = tickets(env)
+    tag(env, "v0.55.0")  # the release ran under the old code: no event reached the subscriber
+    _old(env, [_old_record(NAME, raw["id"], env.tip)])
+    assert pipeline.migrate_follow_ups() == 1
+    one_pass(env)
+    assert _title(raw["id"]) == f"Workflow follow-up of {NAME} (v0.55.0)"
+    assert records(env) == {}
 
 
 @pytest.mark.req("REQ-606")

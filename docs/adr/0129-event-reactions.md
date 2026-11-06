@@ -120,7 +120,7 @@ Rejected: **keeping the journal lines inline and moving only the notifications.*
 `pipeline.follow_ups(s)` runs once per pass for every repo, whatever the state of its runs, and for each record:
 
 - **Without a ticket:** read the section at `commit` as today; none → drop the record with today's log line (`follow-up: no Workflow follow-up in tasks.md`); else title it with the lowest tag that contains `commit` or `(unreleased)`, quote the section as today, create the ticket with `ensure_ticket` (key `follow-up:<name>:<commit>`), link it to the change ticket; a tagged ticket's record is dropped. A failure logs `follow-up: <name> not filed: <why>; retried next pass` and keeps the record.
-- **With a ticket and `due`:** version it with today's rules (contained, earlier tag, already versioned, closed) and drop it; a record the tag does not contain loses `due`; a failure keeps `due` for the next pass.
+- **With a ticket and `due`:** version it with today's rules (contained, earlier tag, already versioned, closed) and drop it; an unversioned title takes the earlier tag that contains its commit, while a title that already carries a version is only logged as released earlier; a record the tag does not contain loses `due`; a failure keeps `due` for the next pass.
 
 A `UnitTransitioned` with `after` = `released` sets `due` on every ticketed record of its repo. The `released` notification lists the names of the ticketed records plus the run's own change, as today.
 
@@ -128,7 +128,7 @@ Rejected: **filing the ticket inside the subscriber.** A `bd` failure would lose
 
 ### Decision 7: Migration and the `follow-up` step
 
-At dispatcher start, before `app_events.drain()`, when `state.json` has no `follow_ups_migrated`: each pipeline entry's `unreleased` record becomes a ticketed record (a record without a commit counts as contained, REQ-513's rule), and each change run that has a change name and has not passed its `follow-up` step gets a request at the run's `commit`. Then `unreleased` is emptied, `follow_ups_migrated` is set, and the log has `follow-up: migrated <n> records`.
+At dispatcher start, before `app_events.drain()`, when `state.json` has no `follow_ups_migrated`: each pipeline entry's `unreleased` record becomes a ticketed record (a record without a commit counts as contained, REQ-513's rule; a record with a commit is `due`, so the next pass versions it with the lowest tag containing that commit, because a release made before the upgrade ran the old code and never marked it), and each change run that has a change name and has not passed its `follow-up` step gets a request at the run's `commit`. Then `unreleased` is emptied, `follow_ups_migrated` is set, and the log has `follow-up: migrated <n> records`.
 
 The step `follow-up` keeps its name, its order rule and the `follow-up` feature's `configured` check, and is done at once with `follow-up: filed at the change merge`. The listing remains the opt-in.
 
