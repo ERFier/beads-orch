@@ -6,6 +6,18 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.56.0] - 2026-11-06
+
+### Changed
+
+- Change merges, bug batch merges and mini changes run through the one merge service; a change whose close failed after its merge now gets its merge events and loses its integration branch at the next pass.
+- Pipeline, release, request, trigger and ranking state in `state.json` is read and written through typed records with explicit states. Entries gain `record_version`, and unknown fields are now kept. `StepContext.record` is new, and a plugin's write to `ctx.entry` is no longer stored.
+
+### Fixed
+
+- Follow-up tickets of changes released before an upgrade now get their release version after the upgrade, instead of staying "(unreleased)".
+
+
 ## [0.55.0] - 2026-11-06
 
 ### Changed
