@@ -1,0 +1,228 @@
+"""MergeService with in-memory fakes of the ports (REQ-620, REQ-623, REQ-585)."""
+
+from __future__ import annotations
+
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from beads_orch.core.merge import (
+    AfterEffects,
+    ApprovalPolicy,
+    ConflictHandling,
+    MergeKind,
+    MergeResult,
+    MergeSpec,
+)
+from beads_orch.core.units import TicketRecord, UnitKind, UnitRef
+from beads_orch.ports.gate_runner import GateOutcome
+from beads_orch.ports.vcs import MergeOutcome, SyncOutcome
+from beads_orch.services.merge import MergeService
+
+UNIT = UnitRef(UnitKind.TICKET, "repo", "t-1")
+AT = "2026-11-05T12:00:00Z"
+
+
+class World:
+    """One recorder shared by the fakes of Vcs, GateRunner, Tracker, TicketRepository, effects."""
+
+    def __init__(self) -> None:
+        self.calls: list[str] = []
+        self.heads = ["a", "a"]
+        self.sync_out = SyncOutcome("ok")
+        self.merges = [MergeOutcome(True, "", "", "c0ffee" * 6)]
+        self.gate = GateOutcome(True, 0.0)
+        self.check_result: MergeResult | None = None
+        self.close_error: Exception | None = None
+        self.version = 9
+        self.publish_error: Exception | None = None
+        self.published: list = []
+        self.logs: list[str] = []
+        self.discards: list[str] = []
+        self.ancestors: set[tuple[str, str]] = set()
+
+    # Vcs
+    def sync(self, checkout, target):
+        self.calls.append("sync")
+        return self.sync_out
+
+    def head(self, rev="HEAD", *, at=None):
+        self.calls.append("head")
+        if rev.startswith("refs/heads/main"):
+            return "tip0000000000000"
+        return self.heads.pop(0) if len(self.heads) > 1 else self.heads[0]
+
+    def resolve(self, rev, *, at=None):
+        return "tip"
+
+    def is_ancestor(self, old, new):
+        return (old, new) in self.ancestors
+
+    def merge_into(self, source, target, *, allowed, trailers=()):
+        self.calls.append("merge_into")
+        return self.merges.pop(0)
+
+    # GateRunner
+    def run(self, request):
+        self.calls.append("gate")
+        return self.gate
+
+    # Tracker
+    def get(self, issue_id, *, check=True):
+        return {"id": issue_id}
+
+    def remove_label(self, issue_id, label, *, check=False):
+        self.calls.append("remove_label")
+
+    def close(self, issue_id, reason):
+        if self.close_error:
+            raise self.close_error
+        self.calls.append("close")
+
+    # TicketRepository
+    def ticket(self, db, tid):
+        return TicketRecord(UNIT)
+
+    def commit(self, record):
+        self.calls.append("commit")
+        return replace(record, version=self.version)
+
+    # effects
+    def check(self, spec):
+        self.calls.append("check")
+        return self.check_result
+
+    def discarded(self, spec, commit, reason):
+        self.calls.append("discarded")
+        self.discards.append(reason)
+
+    def before_close(self, spec):
+        self.calls.append("before_close")
+
+    def after_close(self, spec):
+        self.calls.append("after_close")
+
+    def extra_events(self, spec, commit):
+        return ()
+
+    def publish(self, *events):
+        self.calls.append("publish")
+        if self.publish_error:
+            raise self.publish_error
+        self.published.extend(events)
+
+
+def spec(**kw) -> MergeSpec:
+    base = dict(
+        kind=MergeKind.TICKET_INTO_BASE,
+        db="repo",
+        source="feature/x",
+        target="main",
+        checkout=Path("/w"),
+        gate_scope="full",
+        sync="base",
+        approval=ApprovalPolicy(None, False),
+        conflict=ConflictHandling(),
+        after=AfterEffects("done", "scope"),
+    )
+    base.update(kw)
+    return MergeSpec(**base)
+
+
+def service(w: World) -> MergeService:
+    return MergeService(w, w, w, w, w, w.publish, w.logs.append, lambda: AT)
+
+
+def test_req620_order_of_a_passing_merge():
+    w = World()
+    result = service(w).merge(UNIT, spec())
+    assert result == MergeResult(True)
+    assert w.calls == [
+        "check", "sync", "head", "gate", "head", "merge_into",
+        "remove_label", "remove_label", "before_close", "close", "commit", "publish", "after_close",
+    ]  # fmt: skip
+
+
+def test_req620_check_refusal_returns_before_anything_moves():
+    w = World()
+    w.check_result = MergeResult(False, "no", "refused")
+    assert service(w).merge(UNIT, spec()) == MergeResult(False, "no", "refused")
+    assert w.calls == ["check"]
+
+
+def test_req620_target_moved_during_the_gate():
+    w = World()
+    w.merges = [MergeOutcome(False, "conflict", "x"), MergeOutcome(False, "conflict", "x")]
+    result = service(w).merge(UNIT, spec())
+    assert (result.ok, result.kind) == (False, "moved")
+    assert w.calls.count("gate") == 2 and w.calls.count("discarded") == 2
+    assert any("updating the branch and gating again" in m for m in w.logs)
+    assert any("again; the merge waits" in m for m in w.logs)
+
+
+@pytest.mark.parametrize(("approved", "kind"), [(True, "approval-moved"), (False, "moved")])
+def test_req620_head_moved_after_the_approval(approved, kind):
+    w = World()
+    w.heads = ["b"]
+    result = service(w).merge(UNIT, spec(approval=ApprovalPolicy(frozenset({"a"}), approved)))
+    assert result.kind == kind
+    assert "gate" not in w.calls
+
+
+def test_req620_orch_base_merge_on_an_accepted_tip_is_accepted():
+    w = World()
+    w.sync_out = SyncOutcome("merged")
+    w.heads = ["m", "m"]
+    w.ancestors = {("a", "m"), ("tip", "m")}
+    result = service(w).merge(UNIT, spec(approval=ApprovalPolicy(frozenset({"a"}), True)))
+    assert result.ok
+
+
+@pytest.mark.parametrize(("failure", "kind"), [("code", "gate"), ("env", "env")])
+def test_req620_failing_gate(failure, kind):
+    w = World()
+    w.gate = GateOutcome(False, 0.0, failure, "boom")
+    result = service(w).merge(UNIT, spec())
+    assert result == MergeResult(False, "After merging main: boom", kind)
+    assert "merge_into" not in w.calls
+
+
+def test_req620_sync_conflict():
+    w = World()
+    w.sync_out = SyncOutcome("conflict", ("a.py", "b.py"))
+    result = service(w).merge(UNIT, spec())
+    assert result == MergeResult(
+        False,
+        "Merging main into feature/x conflicts in: a.py, b.py. Merge it and resolve the conflicts.",
+        "conflict",
+    )
+
+
+def test_req585_failed_close():
+    w = World()
+    w.close_error = OSError("bd down")
+    assert service(w).finish(UNIT, spec(), "abc") is False
+    assert "commit" not in w.calls and "publish" not in w.calls
+    assert w.logs == ["t-1: could not close the ticket after the merge: bd down"]
+
+
+def test_req620_raising_publish_is_logged():
+    w = World()
+    w.publish_error = RuntimeError("hook")
+    assert service(w).merge(UNIT, spec()).ok
+    assert "t-1: could not publish the merge events: hook" in w.logs
+
+
+def test_req623_events_carry_the_saved_version():
+    w = World()
+    service(w).finish(UNIT, spec(), "abcdef1234567890")
+    assert [(type(e).__name__, e.version) for e in w.published] == [
+        ("UnitMerged", 9),
+        ("UnitClosed", 9),
+    ]
+    w = World()
+    after = AfterEffects("done", "scope", change_key="repo:openspec/changes/c", change_merge=True)
+    service(w).finish(UNIT, spec(after=after), "abcdef1234567890")
+    assert all(e.version == 0 and e.unit.kind is UnitKind.CHANGE for e in w.published)
+    assert "commit" not in w.calls

@@ -79,7 +79,7 @@ def setup_bus():
 
 
 def merged(unit: UnitRef = UNIT) -> UnitMerged:
-    return UnitMerged(unit, 99, AT)
+    return UnitMerged(unit, 0, AT)
 
 
 def test_req581_event_stored_before_subscriber_runs(setup_bus):
@@ -195,7 +195,7 @@ def test_req583_unreadable_outbox_never_raises(setup_bus):
     registry.register("second", seen.append, ["UnitMerged", "UnitClosed"])
     events = [replace(merged(), version=1), UnitClosed(UNIT, 1, AT)]
 
-    bus.publish(merged(), UnitClosed(UNIT, 99, AT), merged())
+    bus.publish(merged(), UnitClosed(UNIT, 0, AT), merged())
 
     assert seen == [events[0], events[0], events[1], events[1]]
     assert outbox.entries == {}
@@ -254,14 +254,14 @@ def test_req583_subscriber_publishes_without_deadlock(setup_bus):
     def subscriber(event):
         seen.append(event)
         if event.NAME == "UnitMerged":
-            bus.publish(UnitClosed(UNIT, 99, AT))
+            bus.publish(UnitClosed(UNIT, 0, AT))
 
     registry.register("publisher", subscriber, ["UnitMerged", "UnitClosed"])
     registry.register("observer", seen.append, ["UnitMerged", "UnitClosed"])
 
     def publish():
         try:
-            bus.publish(merged(), UnitClosed(UNIT, 99, AT))
+            bus.publish(merged(), UnitClosed(UNIT, 0, AT))
         except BaseException as error:  # noqa: BLE001 — report worker failures to the test
             errors.append(error)
 
@@ -310,7 +310,7 @@ def test_req585_events_in_one_publish_share_unit_version(setup_bus):
     outbox, _, _, bus = setup_bus
     other = UnitRef.parse("ticket:repo:t-2")
     bus.publish(merged())
-    bus.publish(merged(), UnitClosed(UNIT, 55, AT), merged(other))
+    bus.publish(merged(), UnitClosed(UNIT, 0, AT), merged(other))
     assert [(e.event.unit, e.event.version) for e in outbox.entries.values()] == [
         (UNIT, 1),
         (UNIT, 2),
@@ -328,3 +328,20 @@ def test_registry_refuses_duplicate_name_or_unknown_event(name, events):
     assert registry.for_event("UnitMerged") == ["observer"]
     assert registry.for_event("UnitClosed") == []
     assert registry.get("other") is None
+
+
+def test_req623_bus_keeps_a_positive_version(setup_bus):
+    outbox, _, _, bus = setup_bus
+    bus.publish(UnitMerged(UNIT, 5, AT), UnitClosed(UNIT, 0, AT))
+    assert sorted(e.event.version for e in outbox.entries.values()) == [1, 5]
+
+
+def test_req623_repeated_key_is_logged(setup_bus):
+    outbox, registry, logs, bus = setup_bus
+    seen = []
+    registry.register("observer", seen.append, ["UnitMerged"])
+    bus.publish(UnitMerged(UNIT, 5, AT))
+    bus.publish(UnitMerged(UNIT, 5, AT))
+    key = f"UnitMerged@{UNIT}#5"
+    assert len(outbox.entries) == len(seen) == 1
+    assert f"events: {key} already stored; not published again" in logs
