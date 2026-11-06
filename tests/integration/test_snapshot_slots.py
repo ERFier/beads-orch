@@ -7,12 +7,14 @@ import json
 import subprocess
 import threading
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from beads_orch import agents, gitops, kinds, pool, specs
 from beads_orch.agents import Part, result_path
 from beads_orch.config import C
+from beads_orch.core.units import QuestionRecord
 
 JOIN = 15
 
@@ -87,11 +89,18 @@ def test_req269_answer_and_rank_at_once_use_their_own_slot(two_slots, monkeypatc
     ranked: list[dict] = []
     _stub_processor_edges(monkeypatch, seen, answers)
     monkeypatch.setattr(
-        kinds, "q_by_ticket", lambda db, tid: {"id": f"q-{tid}", "db": db, "blocks": "b"}
+        kinds,
+        "question_repo",
+        lambda: SimpleNamespace(
+            of_ticket=lambda db, tid: QuestionRecord(db=db, id=f"q-{tid}", blocks="b", question="")
+        ),
     )
-    monkeypatch.setattr(
-        kinds, "record_answer", lambda q, ans, by, **k: recorded.append((q["id"], ans))
-    )
+
+    def record(q, ans, by, **k):
+        recorded.append((q.id, ans))
+        return q
+
+    monkeypatch.setattr(kinds, "_questions", lambda: SimpleNamespace(answer=record))
     monkeypatch.setattr(kinds.candidates, "open_ticket", lambda s: None)
     monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
     monkeypatch.setattr(

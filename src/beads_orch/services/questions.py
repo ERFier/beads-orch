@@ -1,30 +1,26 @@
 """The question router: today's question-routing rules behind ports (ADR-0136 Decision 5).
 
-Imports only core, ports and services (ADR-0119); nothing calls it yet. Today's routing, in
-the order an ask runs (the router keeps every step):
+Imports only core, ports and services (ADR-0119). The callers are `cli.cmd_ask` and
+`cmd_answer`, the loop's `notify_human_tasks`, and in `kinds` `triage_stop`, `route_questions`,
+`process_answer` and the dispatch waits. The routing, in the order an ask runs:
 
-1. `cli.cmd_ask`: a replayed ask (same text, options, suggestion and answerer on an open
-   question of the ticket) finishes the cut-off steps (`kinds.complete_ask`) and prints the
-   same line.
+1. A replayed ask (same text, options, suggestion and answerer on an open question of the
+   ticket) finishes the cut-off steps (`complete`) and prints the same line.
 2. On a ticket whose role sets `question_triage`, a literal repeat of an answered question is
-   answered from it (`reusable_answer`, `_reuse_answer`), and the agent is told to continue.
+   answered from it (`reusable`, `_reuse`), and the agent is told to continue.
 3. The label follows the answerer: `role:answer-system` or `role:answer-opus` for `opus` (and
    `system` asked in the system repo), `answer:human`, `answer:system`.
 4. A human question on a `work` ticket whose next question would be the third since the last
-   replan is deferred (`notify_deferred: true`): the loop decides after the run
-   (`kinds.route_questions`) whether to route the ticket to a replan or release the question.
+   replan is deferred (`notify_deferred: true`): the loop decides after the run (`route`)
+   whether to route the ticket to a replan or release the question.
 5. Otherwise a human question from a triage role goes to the triage role (`triage_role`,
-   answerer `opus`, ADR-0037), and any other human question notifies the human once
-   (`claim_deferred` under the state lock).
-6. The loop's `notify_human_tasks` releases deferred questions whose ask was cut off
-   (`notify_deferred`). A deferred question with a triage role is triaged
-   (`state.triage_question`), any other notifies once.
-7. `kinds.triage_stop` asks the triage role before a limit stop (ADR-0048), once per ticket
-   and cause.
-8. `kinds.process_answer` runs the answer role; an answer is recorded (`record_answer`: ticket
-   closed, mirror closed, a general answer becomes a pending decision, hook `answered`), an
-   escalation or failed run hands the question to the human with the run's reason and
-   notifies once.
+   answerer `opus`, ADR-0037), and any other human question notifies the human once (`claim`).
+6. The loop's `release` frees deferred questions whose ask was cut off (`notify_deferred`). A
+   deferred question with a triage role is triaged, any other notifies once.
+7. `ask_stop` asks the triage role before a limit stop (ADR-0048), once per ticket and cause.
+8. `kinds.process_answer` runs the answer role; `answer` records the answer (ticket closed,
+   mirror closed, a general answer becomes a pending decision, hook `answered`), `escalate`
+   hands the question to the human with the run's reason and notifies once.
 
 Two things the effects port carries beyond the ADR's list, because the router may not import
 the legacy modules that compute them: `key_part` (the digest in a question's idempotency key)
@@ -135,6 +131,14 @@ def _priority(issue: Issue) -> int:
     return p if isinstance(p, int) and not isinstance(p, bool) else 2
 
 
+class AlreadyAnswered(Exception):
+    """`answer(..., once=True)` found the question answered under the lock."""
+
+    def __init__(self, answer: str) -> None:
+        super().__init__(answer)
+        self.answer = answer
+
+
 class QuestionRouter:
     """Ask, route, release, escalate and answer questions with today's rules."""
 
@@ -171,7 +175,7 @@ class QuestionRouter:
         found = [q for q in self._questions.questions(db, tid) if q.stop == cause]
         return max(found, key=lambda q: q.asked_at or "").id if found else None
 
-    def _open(self, db: str, tid: str) -> list[QuestionRecord]:
+    def open_for(self, db: str, tid: str) -> list[QuestionRecord]:
         return [q for q in self._questions.questions(db, tid) if not q.answer]
 
     def reusable(self, db: str, tid: str, text: str) -> QuestionRecord | None:
@@ -206,7 +210,7 @@ class QuestionRouter:
         r, st = request, self._settings
         db, blocks = r.db, r.blocks
         options = {k.strip().upper(): v.strip() for k, v in r.options.items()}
-        for old in self._open(db, blocks):
+        for old in self.open_for(db, blocks):
             if (
                 old.question == r.question
                 and old.context == r.context
@@ -214,7 +218,7 @@ class QuestionRouter:
                 and old.suggest == r.suggest
                 and (old.asked_for or old.answerer) == r.answerer
             ):
-                self._complete(old, blocked)  # a replay finishes a cut-off ask
+                self.complete(old, blocked)  # a replay finishes a cut-off ask
                 return f"Question {old.id} created. Stop working now."
         role = _role_of(blocked) or ""
         triage = st.triage.get(role) or None
@@ -285,7 +289,7 @@ class QuestionRouter:
             rec = rec.deferred()
         # answerable from here on, even if the later steps are cut off
         rec = self._store(rec) or rec
-        rec = self._complete(rec, blocked)
+        rec = self.complete(rec, blocked)
         if rec.triage_role and answerer == "opus":
             self._effects.log(
                 f"{rec.id}: question for the human on {blocks} triaged to {rec.triage_role}"
@@ -331,7 +335,7 @@ class QuestionRouter:
             "Continue with this answer; do not ask it again."
         )
 
-    def _complete(self, q: QuestionRecord, blocked: Issue | None = None) -> QuestionRecord:
+    def complete(self, q: QuestionRecord, blocked: Issue | None = None) -> QuestionRecord:
         """Finish what a cut-off ask left undone: the block link and the system mirror.
 
         Idempotent; every step checks first, so a replay or a later pass can call it freely.
@@ -417,7 +421,7 @@ class QuestionRouter:
             )
             rec = make(qid)
             rec = self._store(rec) or rec
-            self._complete(rec, blocked)
+            self.complete(rec, blocked)
         except Exception as e:  # noqa: BLE001 - the stop is never lost: needs_human runs instead
             log(f"{tid}: triage of the {cause} stop failed ({type(e).__name__}), needs-human")
             return False
@@ -455,7 +459,7 @@ class QuestionRouter:
 
         Returns whether the ticket was routed and its next record (the same one when not).
         """
-        qs = self._open(db, tid)
+        qs = self.open_for(db, tid)
         if not qs:
             return False, ticket
         n = self.since_replan(db, tid, ticket.questions_at_replan)
@@ -518,9 +522,15 @@ class QuestionRouter:
         by: str,
         note: str | None = None,
         general: bool = False,
+        *,
+        once: bool = False,
     ) -> QuestionRecord:
-        """Record an answer: ticket and mirror closed, a general answer becomes a decision."""
-        return self._record(question, text, by, note, general, release=False)
+        """Record an answer: ticket and mirror closed, a general answer becomes a decision.
+
+        With `once`, a question that is answered by the time the lock is held raises
+        `AlreadyAnswered` and nothing is written.
+        """
+        return self._record(question, text, by, note, general, release=False, once=once)
 
     def _record(
         self,
@@ -531,6 +541,7 @@ class QuestionRouter:
         general: bool,
         *,
         release: bool,
+        once: bool = False,
     ) -> QuestionRecord:
         k = (answer or "").strip().upper()
         text = f"{k}) {question.options[k]}" if k in question.options else (answer or "").strip()
@@ -539,6 +550,8 @@ class QuestionRouter:
         at = self._now()
 
         def change(cur: QuestionRecord | None) -> QuestionRecord:
+            if once and cur is not None and cur.answer:
+                raise AlreadyAnswered(cur.answer)
             nxt = (cur or question).answered(text, by, at, general)
             return nxt.released() if release else nxt
 

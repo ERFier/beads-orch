@@ -2,7 +2,7 @@
 
 `beads`, `kinds`, `state` and `util` are called through the module attribute at call time, so
 the monkeypatches of the tests keep working (ADR-0133 Decision 3). The answer run itself (the
-agent, its prompt and `depends_on`) stays in `kinds.process_answer`. Nothing calls `router` yet.
+agent, its prompt and `depends_on`) stays in `kinds.process_answer`.
 `kinds` imports this module inside its functions, never at module level.
 """
 

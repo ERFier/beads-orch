@@ -12,6 +12,7 @@ import subprocess
 import sys
 from contextlib import nullcontext
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -156,7 +157,9 @@ def test_req222_a_path_imitating_a_gate_line_makes_no_test_line(bd, monkeypatch)
 
 
 def test_req223_only_the_resolution_ticket_and_its_review_pass_the_hold(world, monkeypatch):  # noqa: F811
-    monkeypatch.setattr(gitops, "q_all", lambda: [])
+    monkeypatch.setattr(
+        gitops, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     world.record.update({"conflict": ["a.py"], "conflict_ticket": "e-1.1"})
     s = world.state
     s["reviews"] = {"db:e-1.2": "e-1.1", "db:e-1.9": "db-1.1"}
@@ -388,7 +391,7 @@ def run(tickets, monkeypatch):
         "reference_lease": lambda *a, **k: nullcontext(("/snap", [])),
         "ticket_context": lambda *a, **k: "",
         "route_questions": lambda *a: False,
-        "q_open_for": lambda *a: False,
+        "_questions": lambda: SimpleNamespace(open_for=lambda *a: [], total=lambda *a: 0),
         "handle_unavailable": lambda *a, **k: False,
         "note_run": lambda rec, meta: rec,
         "ticket_worktree": lambda *a: (wt, BRANCH),

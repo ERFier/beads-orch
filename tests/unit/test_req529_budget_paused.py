@@ -9,11 +9,13 @@ from __future__ import annotations
 
 import copy
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from beads_orch import budget, kinds
 from beads_orch.config import C
+from beads_orch.core.units import QuestionRecord
 
 CORE = 15000  # tokens: above the budget of a 128000 window (12800), below that of 1000000
 WHY = "ticket context 58.6 KiB over the budget 50 KiB of tool {tool}; split or compact the ticket"
@@ -54,7 +56,13 @@ def probe(monkeypatch):
     monkeypatch.setattr(kinds, "_review_parts", lambda *a, **k: [])
     monkeypatch.setattr(kinds, "keep_replanned", lambda *a, **k: None)
     monkeypatch.setattr(kinds.specs, "spec_ref", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "q_by_ticket", lambda db, tid: {"db": "db", "blocks": "b1"})
+    monkeypatch.setattr(
+        kinds,
+        "question_repo",
+        lambda: SimpleNamespace(
+            of_ticket=lambda db, tid: QuestionRecord(db="db", id="q-1", blocks="b1", question="?")
+        ),
+    )
     monkeypatch.setattr(kinds, "issue", lambda db, tid: {"id": tid})
     monkeypatch.setattr(kinds.shared, "adopt", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "key", lambda db, rid: rid)

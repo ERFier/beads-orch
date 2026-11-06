@@ -6,11 +6,10 @@ Plugins add kinds the same way (docs/extending.md).
 
 from __future__ import annotations
 
-import json
 import re
 import subprocess
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import fields as _dc_fields
 from datetime import UTC, datetime, timedelta
@@ -70,7 +69,7 @@ from .config import (
     root_of,
     tool_tier,
 )
-from .core.units import PendingReview, TicketRecord
+from .core.units import PendingReview, QuestionRecord, TicketRecord
 from .flow import one_line
 from .gitops import (
     KeepError,
@@ -110,26 +109,16 @@ from .gitops import (
 from .hooks import Feature, emit, kind, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
+from .services.questions import AnswerTicket
 from .state import (
-    QUESTION_ROUTE_AT,
     STOP_CAUSES,
     clean_reason,
     pause_entries,
-    q_all,
-    q_by_ticket,
-    q_display,
-    q_file,
     q_format,
-    q_open_for,
-    q_save,
-    question_total,
-    questions_since_replan,
-    record_answer,
     save_state,
-    state_lock,
-    triage_question,
 )
 from .store.changes import changes as change_repo
+from .store.questions import questions as question_repo
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
 from .strategies import effective_family, provider_of
@@ -143,14 +132,11 @@ STOP_COUNTER = {"attempts": "attempts", "review-rounds": "review_rounds"}
 CONTEXT_MAX = 4000
 
 
-def _earlier_stop(db: str, tid: str, cause: str) -> str | None:
-    """Id of the newest question file of a triaged stop of this cause on the ticket, else None."""
-    found = [
-        q
-        for q in q_all()
-        if q.get("db") == db and q.get("blocks") == tid and q.get("stop") == cause
-    ]
-    return max(found, key=lambda q: q.get("asked_at") or "")["id"] if found else None
+def _questions():
+    """The question router (imported here: `app.questions` imports this module)."""
+    from .app import questions as app_questions
+
+    return app_questions.router()
 
 
 _SCOPE_HEAD = re.compile(r"^\s*(?:[-*]\s+)?(?:\*\*)?(files|do not)(?:\*\*)?:(?:\*\*)?", re.I)
@@ -213,7 +199,8 @@ def _attempts_context(st: dict, ticket: dict) -> str:
 def triage_stop(db: str, tid: str, role: str, rc: dict, st: dict, cause: str, why: str) -> bool:
     """Send a limit stop to the role's question_triage role; False means needs_human runs."""
     triage = rc.get("question_triage")
-    if not rc.get("needs_human_triage") or not triage or _earlier_stop(db, tid, cause):
+    router = _questions()
+    if not rc.get("needs_human_triage") or not triage or router.earlier_stop(db, tid, cause):
         return False
     try:
         blocked = issue(db, tid)
@@ -224,50 +211,13 @@ def triage_stop(db: str, tid: str, role: str, rc: dict, st: dict, cause: str, wh
         context = str(st.get("findings") or "")
     else:
         context = _attempts_context(st, blocked)
-    q = {
-        "id": None,
-        "db": db,
-        "blocks": tid,
-        "question": (
-            f"orch would set needs-human on {tid}: {why}. Is the cause a decision for the "
-            "human, or a test or environment issue the implementer can fix with a hint?"
-        ),
-        "context": context[:CONTEXT_MAX],
-        "options": {},
-        "suggest": "",
-        "answerer": "opus",
-        "asked_for": "human",
-        "triage_role": triage,
-        "stop": cause,
-        "asked_at": time.strftime("%Y-%m-%d %H:%M"),
-        "answer": None,
-        "mirror": None,
-    }
-    try:
-        q["id"] = ensure_ticket(
-            db,
-            f"question:{db}:{tid}:{cause}",
-            f"Question: {q['question'][:60]}",
-            q_format({**q, "id": "new"}),
-            ["question", f"role:{triage}"],
-            blocked.get("priority", 2),
-            root_of(tid),
-            create=bd_create,
-            closed_ok=False,
-        )
-        q_save(q)
-        complete_ask(q, blocked)
-    except Exception as e:  # noqa: BLE001 - the stop is never lost: needs_human runs instead
-        log(f"{tid}: triage of the {cause} stop failed ({type(e).__name__}), needs-human")
-        return False
-    log(f"{tid}: {why}, triaged to {triage} as {q['id']}")
-    return True
+    return router.ask_stop(db, tid, cause, why, context)
 
 
 def _stop_human(db, tid, role, rc, st, cause, why, reason):
     if triage_stop(db, tid, role, rc, st, cause, why):
         return
-    earlier = _earlier_stop(db, tid, cause)
+    earlier = _questions().earlier_stop(db, tid, cause)
     needs_human(db, tid, reason + (f" (after triage {earlier})" if earlier else ""))
 
 
@@ -296,74 +246,6 @@ def _replan_role(rc: dict) -> str | None:
     return None
 
 
-def complete_ask(q: dict, blocked: dict | None = None) -> None:
-    """Finish what a cut-off `orch ask` left undone: the block link and the system mirror.
-
-    Idempotent; every step checks first, so a replay or a later pass can call it freely.
-    """
-    db = q["db"]
-    blocked = blocked or issue(db, q["blocks"])
-    if q["id"] not in blocks_ids(blocked):
-        dep_add(db, q["blocks"], q["id"])
-    if q.get("asked_for") == "system" and db != C.system and not q.get("mirror"):
-        mid = ensure_ticket(
-            C.system,
-            f"mirror:{db}:{q['id']}",
-            f"Question from {db}: {q['question'][:50]}",
-            q_format({**q, "id": "new"}),
-            ["question", "role:answer-system"],
-            blocked.get("priority", 2),
-            create=bd_create,
-        )
-        q["mirror"] = {"db": C.system, "id": mid}
-        q_save(q)
-
-
-def set_notify_deferred(q: dict, value: bool) -> None:
-    """Set `notify_deferred` on the question and save it, under the state lock.
-
-    The state lock is not re-entrant: nothing in here calls `save_state` (ADR-0046 PD5)."""
-    with state_lock():
-        q["notify_deferred"] = value
-        q_save(q)
-
-
-def claim_deferred(q: dict) -> dict | None:
-    """Claim a question's deferred notification: the fresh question, or None if not ours.
-
-    Under the state lock the question file is re-read, `notify_deferred` must still be true and
-    the question unanswered; it is then set to false and saved. Only the claimer sends."""
-    with state_lock():
-        try:
-            fresh = json.loads(q_file(q["db"], q["id"]).read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
-        if fresh.get("notify_deferred") is not True or fresh.get("answer"):
-            return None
-        fresh["notify_deferred"] = False
-        q_save(fresh)
-    q["notify_deferred"] = False
-    return fresh
-
-
-def notify_deferred(qs: Iterable[dict]) -> None:
-    """Release each deferred, unanswered question: triage it, else notify the human once."""
-    for q in qs:
-        if q.get("notify_deferred") is True and not q.get("answer"):
-            claimed = claim_deferred(q)
-            if claimed is None:
-                continue
-            if claimed.get("triage_role") and claimed.get("answerer") == "human":
-                triage_question(claimed, claimed["triage_role"])
-                continue
-            notify_event(
-                "question",
-                q_display(claimed),
-                db=claimed.get("db"),
-                subject=key(str(claimed.get("db")), str(claimed.get("blocks"))),
-            )
-
-
 def route_questions(db: str, i: dict, role: str, rc: dict, s: dict) -> bool:
     """Route a ticket with deferred human questions to a replan, else notify; True if routed."""
     with _work(s, db, i["id"]) as w:
@@ -371,28 +253,12 @@ def route_questions(db: str, i: dict, role: str, rc: dict, s: dict) -> bool:
 
 
 def _route_questions(db: str, i: dict, role: str, rc: dict, w: _Work) -> bool:
-    tid, st = i["id"], w.st
-    qs = q_open_for(db, tid)
-    if not qs:
-        return False
-    n = questions_since_replan(db, tid, st)
-    target = _replan_role(rc)
-    if (
-        n >= QUESTION_ROUTE_AT
-        and all(q["answerer"] == "human" for q in qs)
-        and target is not None
-        and st.get("replans", 0) < C.general.get("max_replans", 1)
-    ):
-        for q in qs:
-            q["notify_deferred"] = False
-            record_answer(q, f"routed to replan: question {n} on this ticket", by="orch")
-        set_role(db, tid, role, target)
-        st.update(attempts=0, review_rounds=0, questions_at_replan=n)
-        st["history"].append(f"Routed to replan: question {n} on this ticket")
-        log(f"{tid}: question {n} on this ticket, routed to replan ({role} → {target})")
-        return True
-    notify_deferred(qs)
-    return False
+    w.flush()
+    routed, nxt = _questions().route(db, i["id"], role, w.rec, _replan_role(rc))
+    if routed:
+        w.rec = w.repo.put(nxt)
+        w._fill()
+    return routed
 
 
 def _bound(reason, limit=1500):
@@ -951,9 +817,9 @@ def _process_work(db, i, role, rc, s, w):
         set_status(db, tid, "open")
         return
 
-    if waiting := q_open_for(db, tid):
+    if waiting := _questions().open_for(db, tid):
         for q in waiting:
-            complete_ask(q)
+            _questions().complete(q)
         set_status(db, tid, "open")
         log(f"{tid}: waiting for an answer")
         return
@@ -1667,8 +1533,8 @@ def answer_prompt_parts(
 
 @kind("answer")
 def process_answer(db, i, role, rc, s):
-    q = q_by_ticket(db, i["id"])
-    if not q:
+    q = question_repo().of_ticket(db, i["id"])
+    if q is None:
         return needs_human(
             db,
             i["id"],
@@ -1685,8 +1551,8 @@ def process_answer(db, i, role, rc, s):
         lambda: answer_prompt_parts(
             rc,
             db,
-            q,
-            issue(q["db"], q["blocks"]),
+            q.stored(),
+            issue(q.db, q.blocks),
             snap=C.snap,
             run_time=_run_time(),
         ),
@@ -1695,9 +1561,9 @@ def process_answer(db, i, role, rc, s):
         return
     if not claimed(db, i["id"]):
         return
-    blocked = issue(q["db"], q["blocks"])
+    blocked = issue(q.db, q.blocks)
     with snapshot_lease(all_dbs()) as snap:
-        fitted = answer_prompt_parts(rc, db, q, blocked, snap=snap, tool=tool)
+        fitted = answer_prompt_parts(rc, db, q.stored(), blocked, snap=snap, tool=tool)
         if _refused_over(db, i["id"], tool, fitted):
             return
         prompt = "".join(p.text for p in fitted.parts)
@@ -1707,48 +1573,39 @@ def process_answer(db, i, role, rc, s):
         )  # fmt: skip
     if handle_unavailable(db, i["id"], rc, s, meta, has_result=res is not None):
         return
-    if q.get("stop") in STOP_CAUSES:
+    if q.stop in STOP_CAUSES:
         return _answer_stop(q, res if ok else None, s)
+    router = _questions()
     if not ok or not res or res.get("escalate"):
-        label_rm(db, i["id"], f"role:{role}")
-        label_add(db, i["id"], "answer:human")
-        q.update(answerer="human", opus_note=(res or {}).get("reason") or (res or {}).get("answer"))
-        q_save(q)
-        if q.get("triage_role"):
-            why = one_line(q["opus_note"] or "answer run failed", 200)
-            log(f"{q['id']}: triage escalated to the human: {why}")
-        set_status(db, i["id"], "open")
-        notify_event(
-            "question",
-            q_display(q),
-            db=q.get("db"),
-            subject=key(str(q.get("db")), str(q.get("blocks"))),
-        )
+        reason = (res or {}).get("reason") or (res or {}).get("answer")
+        router.escalate(q, reason, ticket=AnswerTicket(db, i["id"], role))
         return
     opt, ans = res.get("option"), res.get("answer", "")
     by = "system architect" if is_system_level(db) else "architect"
-    record_answer(q, opt or ans, by, note=ans if opt else None, general=bool(res.get("general")))
-    _answer_depends_on(q, res, s)
+    general = bool(res.get("general"))
+    q = router.answer(q, opt or ans, by, note=ans if opt else None, general=general)
+    _answer_depends_on(q.stored(), res, s)
 
 
-def _answer_stop(q: dict, res: dict | None, s) -> None:
+def _answer_stop(q: QuestionRecord, res: dict | None, s) -> None:
     """Turn the answer to a limit-stop question into a counter reset or needs-human."""
-    cause, tid, qdb = q["stop"], q["blocks"], q["db"]
+    cause, tid, qdb = str(q.stop), q.blocks, q.db
+    router = _questions()
     if not res or res.get("escalate"):
         reason = one_line((res or {}).get("reason") or (res or {}).get("answer") or "", 200)
         reason = reason or "answer run failed"
         needs_human(qdb, tid, f"{STOP_WHY[cause]}; triage: {reason}")
-        record_answer(q, f"escalated to the human: {reason}", "orch")
-        log(f"{q['id']}: triage escalated to the human: {reason}")
+        router.answer(q, f"escalated to the human: {reason}", "orch")
+        log(f"{q.id}: triage escalated to the human: {reason}")
         return
     opt, ans = res.get("option"), res.get("answer", "")
     by = "system architect" if is_system_level(qdb) else "architect"
-    record_answer(q, opt or ans, by, note=ans if opt else None, general=False)
-    _answer_depends_on(q, res, s)
+    q = router.answer(q, opt or ans, by, note=ans if opt else None, general=False)
+    _answer_depends_on(q.stored(), res, s)
     counter = STOP_COUNTER[cause]
     repo = ticket_repo(s)
     repo.put(repo.ticket(qdb, tid).evolve(**{counter: 0}))
-    log(f"{tid}: triage answered the {cause} stop ({q['id']}), {counter} reset")
+    log(f"{tid}: triage answered the {cause} stop ({q.id}), {counter} reset")
 
 
 # ------------------------------------------------------------------ rank
@@ -2212,9 +2069,9 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
     if w.call(handle_unavailable, db, tid, rc, s, meta, has_result=res is not None):
         return
 
-    if waiting := q_open_for(db, tid):
+    if waiting := _questions().open_for(db, tid):
         for q in waiting:
-            complete_ask(q)
+            _questions().complete(q)
         set_status(db, tid, "open")
         log(f"{tid}: {kind_name} waiting for an answer")
         return
@@ -2276,7 +2133,7 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
     else:
         remove_worktree(db, tid, st.get("branch"))
         st["replans"] = st.get("replans", 0) + 1
-        st["questions_at_replan"] = question_total(db, tid)
+        st["questions_at_replan"] = _questions().total(db, tid)
         st.update(attempts=0, review_rounds=0, findings=None, branch=None)
         if role_of(issue(db, tid)) == "replan":
             set_role(db, tid, "replan", "impl-complex")

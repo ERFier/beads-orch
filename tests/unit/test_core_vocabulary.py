@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
 import json
-import types
 from types import MappingProxyType
 
 import pytest
@@ -536,87 +534,93 @@ def test_req633_triage_transition():
     assert t.version == q.version + 1
 
 
-def test_req633_transitions_match_todays_writers(monkeypatch):
-    from beads_orch import kinds, state
+def test_req633_transitions_match_todays_writers(monkeypatch, tmp_path):
+    """The question service writes the dicts the old writers wrote, field for field."""
+    from beads_orch.config import C
+    from beads_orch.services.questions import QuestionRouter, QuestionSettings
+    from beads_orch.store.questions import FileQuestions
 
-    monkeypatch.setattr(state, "label_rm", lambda *a: None)
-    monkeypatch.setattr(state, "label_add", lambda *a: None)
-    monkeypatch.setattr(state, "log", lambda *a, **k: None)
-    monkeypatch.setattr(state, "q_save", lambda q: None)
-    monkeypatch.setattr(state, "bd_close", lambda *a, **k: None)
-    monkeypatch.setattr(state, "add_pending_decision", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "q_save", lambda q: None)
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
 
-    class _Lock:
-        def __enter__(self):
-            return None
+    class _Tracker:
+        def __getattr__(self, name):
+            return lambda *a, **k: None
 
-        def __exit__(self, *a):
-            return False
+    class _Effects:
+        def ensure_ticket(self, *a, **k):
+            return "m-1"
 
-    monkeypatch.setattr(kinds, "state_lock", lambda: _Lock())
+        def key_part(self, text):
+            return "k"
+
+        def describe(self, question):
+            return question.question
+
+        def __getattr__(self, name):
+            return lambda *a, **k: None
+
+    router = QuestionRouter(
+        FileQuestions(),
+        lambda db: _Tracker(),
+        _Effects(),
+        QuestionSettings(system_db="sys"),
+        now=lambda: "2026-11-06 11:00",
+    )
 
     def fields_of(d):
         return {k: v for k, v in d.items() if k not in ("version", "schema")}
 
-    def todays(fn):
-        d = json.loads(json.dumps(_QDICT))
-        fn(d)
-        return d
+    def written(rec):
+        """The stored form after the service wrote `rec`'s question file."""
+        return fields_of(FileQuestions().get(rec.db, rec.id).stored())
+
+    def seed(d):
+        return FileQuestions().put(_question({**_QDICT, **d}))
 
     q = _question()
-    monkeypatch.setattr(state.time, "strftime", lambda *_: "2026-11-06 11:00")
-    cases = [
-        (q.triaged("r"), lambda d: state.triage_question(d, "r")),
-        (q.deferred(), lambda d: kinds.set_notify_deferred(d, True)),
-        (q.deferred().released(), lambda d: kinds.set_notify_deferred(d, False)),
-        (
-            q.answered("A) one — n", "architect", "2026-11-06 11:00", True),
-            lambda d: state.record_answer(d, "a", "architect", note="n", general=True),
-        ),
-    ]
-    for rec, fn in cases:
-        assert fields_of(rec.stored()) == todays(fn)
+    # triaged: a deferred human question released by the loop goes to the triage role
+    held = seed({"notify_deferred": True, "triage_role": "r"})
+    router.release([held])
+    expected = {**_QDICT, "answerer": "opus", "triage_role": "r", "notify_deferred": False}
+    assert written(held) == expected == fields_of(q.triaged("r").stored())
 
-    # escalation: drive the real kinds.process_answer path with its collaborators stubbed
-    stub = {
-        "q_by_ticket": lambda db, i: d_esc,
-        "_choose_for": lambda *a, **k: "tool",
-        "claimed": lambda *a: True,
-        "issue": lambda *a: {},
-        "answer_prompt_parts": lambda *a, **k: types.SimpleNamespace(parts=[]),
-        "_refused_over": lambda *a: False,
-        "_prompt_info": lambda *a, **k: {},
-        "run_agent": lambda *a, **k: (True, {"escalate": True, "reason": "why"}, {}),
-        "handle_unavailable": lambda *a, **k: False,
-        "label_rm": lambda *a: None,
-        "label_add": lambda *a: None,
-        "set_status": lambda *a: None,
-        "notify_event": lambda *a, **k: None,
-        "q_display": lambda q: "",
-        "snapshot_lease": lambda dbs: contextlib.nullcontext(None),
-        "all_dbs": lambda: [],
-    }
-    for name, fn in stub.items():
-        monkeypatch.setattr(kinds, name, fn)
-    d_esc = todays(lambda d: None)
-    kinds.process_answer("r1", {"id": "t-1"}, "answer-opus", {}, {})
-    assert fields_of(q.escalated("why").stored()) == fields_of(d_esc)
+    # deferred, released: the flag is the only change
+    assert fields_of(q.deferred().stored()) == {**_QDICT, "notify_deferred": True}
+    assert fields_of(q.deferred().released().stored()) == _QDICT
 
-    # mirrored: the mirror write of the real kinds.complete_ask
-    monkeypatch.setattr(kinds, "blocks_ids", lambda b: [])
-    monkeypatch.setattr(kinds, "dep_add", lambda *a: None)
-    monkeypatch.setattr(kinds, "ensure_ticket", lambda *a, **k: "m-1")
-    monkeypatch.setattr(kinds.C, "system", "sys", raising=False)
-    d_mir = todays(lambda d: d.update(asked_for="system"))
-    kinds.complete_ask(d_mir, blocked={})
-    qs = _question({**_QDICT, "asked_for": "system"})
-    assert fields_of(qs.mirrored("sys", "m-1").stored()) == fields_of(d_mir)
+    # answered: a letter becomes `A) text — note`, who, when, general
+    base = seed({"id": "q-4"})
+    answered = router.answer(base, "a", "architect", note="n", general=True)
+    expected = {
+        **_QDICT, "id": "q-4", "answer": "A) one — n", "answered_by": "architect",
+        "answered_at": "2026-11-06 11:00", "general": True,
+    }  # fmt: skip
+    assert written(answered) == expected
+    assert written(answered) == fields_of(
+        _question({**_QDICT, "id": "q-4"})
+        .answered("A) one — n", "architect", "2026-11-06 11:00", True)
+        .stored()
+    )
 
-    # reused: cli._reuse_answer writes the field as one literal assignment (its other steps
-    # create tickets), so this compares with that assignment rather than calling it.
-    d_re = todays(lambda d: d.update(reused_from="q-0"))
-    assert fields_of(q.reused("q-0").stored()) == fields_of(d_re)
+    # escalated: the answer run's reason becomes the note and the question goes to the human
+    other = _question({**_QDICT, "id": "q-2"})
+    FileQuestions().put(other)
+    escalated = router.escalate(other, "why")
+    assert written(escalated) == fields_of(
+        _question({**_QDICT, "id": "q-2"}).escalated("why").stored()
+    )
+    assert written(escalated)["opus_note"] == "why"
+
+    # mirrored: the system mirror of a question asked for the system
+    system = _question({**_QDICT, "id": "q-3", "asked_for": "system"})
+    FileQuestions().put(system)
+    mirrored = router.complete(system, blocked={})
+    assert written(mirrored) == fields_of(system.mirrored("sys", "m-1").stored())
+    assert written(mirrored)["mirror"] == {"db": "sys", "id": "m-1"}
+
+    # reused: `reused_from` is the one field the reuse path adds on top of the answer
+    assert fields_of(q.reused("q-0").stored()) == {**_QDICT, "reused_from": "q-0"}
 
 
 def test_req632_stored_is_plain_json():

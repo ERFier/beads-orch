@@ -8,10 +8,29 @@ import json
 import runpy
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from beads_orch import agents, beads
+from beads_orch.store.questions import question_from
+
+
+def _question_repo(rows):
+    """A question repository over stored dicts, filtered like `FileQuestions.questions`."""
+    recs = [question_from(r) for r in rows]
+
+    def questions(db=None, blocks=None):
+        return iter(
+            [
+                r
+                for r in recs
+                if (db is None or r.db == db) and (blocks is None or r.blocks == blocks)
+            ]
+        )
+
+    return SimpleNamespace(questions=questions)
+
 
 HEADING = "## Open tickets of this change"
 
@@ -26,7 +45,9 @@ def ctx(monkeypatch):
         monkeypatch.setattr(agents, "change_members", lambda db, v: rows)
         monkeypatch.setattr(agents, "ready", lambda db, ticket=None: [{"id": r} for r in ready_ids])
         monkeypatch.setattr(agents, "issue", lambda db, tid: {})
-        monkeypatch.setattr(agents, "q_all", lambda: [])
+        monkeypatch.setattr(
+            agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+        )
         monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
         monkeypatch.setattr(agents, "memories_text", lambda db, ticket=None: "")
         i = issue_row or {"id": "x-1.2", "title": "me", "description": "", "labels": list(labels)}
@@ -172,7 +193,7 @@ def test_req332_ticket_context_parts_join(monkeypatch, issue, st, answers, dec, 
     monkeypatch.setattr(agents, "change_members", lambda db, v: [_row("x-9", "late")])
     monkeypatch.setattr(agents, "ready", lambda db, ticket=None: [])
     monkeypatch.setattr(agents, "issue", lambda db, tid: {})
-    monkeypatch.setattr(agents, "q_all", lambda: q)
+    monkeypatch.setattr(agents, "question_repo", lambda: _question_repo(q))
     monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: dec)
     monkeypatch.setattr(agents, "memories_text", lambda db, ticket=None: mem)
     monkeypatch.setattr(agents, "C", type("C", (), {"repos": {"db": {"decisions_file": "D.md"}}}))
