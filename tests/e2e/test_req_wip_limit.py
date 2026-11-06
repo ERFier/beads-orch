@@ -117,9 +117,11 @@ def test_req548_burst_after_a_merge_starts_one_new_ticket(workspace, monkeypatch
         running = [t for t, m in markers.items() if m.exists()]
         assert len(running) == 1, running
         runs = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))["runs"]
-        mine = [r for r in runs.values() if r.get("tid") == running[0]]
+        # merge, summary and pipeline jobs keep a short-lived entry of their own without a tid
+        tickets = [r for r in runs.values() if r.get("kind") == "ticket"]
+        mine = [r for r in tickets if r.get("tid") == running[0]]
         assert len(mine) == 1 and mine[0]["new"] is True
-        assert [r.get("tid") for r in runs.values()] == [running[0]]
+        assert [r.get("tid") for r in tickets] == [running[0]]
         for t in markers:
             if t != running[0]:
                 assert ws.issues(DB)[t]["status"] == "open"
