@@ -3199,7 +3199,8 @@ def merge_keys(db: str, tid: str, target: str, s: dict) -> set[str]:
     keys = {pool.target_key(db, target)}
     ce = change_epic(db, tid, s)
     if ce is not None:
-        keys.add(pool.target_key(db, base_of(db)))
+        # A member merge into its integration branch only reads the base when it syncs; it must
+        # not hold the base key, or the base's own merge queue job starves (beads-orch-0gvgo).
         name = ce[1].get("integration_branch") or integration_branch(ce[0], ce[1])
         keys.add(pool.target_key(db, name))
     return keys
