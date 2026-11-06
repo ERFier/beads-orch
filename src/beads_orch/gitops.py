@@ -86,11 +86,9 @@ from .slots import limit as slot_limit
 from .state import (
     OID_RE,
     IdNumber,
-    flagged,
     load_state,
     q_all,
     save_state,
-    write_release_trigger,
 )
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
@@ -2571,12 +2569,12 @@ def _after_merge(
     """The epilogue both merge paths share once `merge_into` moved the target.
 
     Registers the ticket's decision, drops the merge labels, runs `before_close`, writes the
-    release trigger of a flagged ticket (REQ-515: the only place it is written; `change_key` is
-    the change of a merge into an integration branch, None for a merge into the base), then
     closes the ticket (a failure is logged, never raised: the branch has moved already), then
     logs, publishes `UnitMerged`, `UnitClosed` (outcome `merged`) and, when the ticket is the
     archive ticket of its change, `ChangeArchived` (REQ-585), and, with `notify` = (event,
-    message), notifies. `change_merge` (a change merge) makes the unit the change, not the
+    message), notifies. The `release-trigger` subscriber writes the release trigger of a flagged
+    ticket from `UnitMerged` after the close (REQ-599; `change_key` is the change of a merge
+    into an integration branch). `change_merge` (a change merge) makes the unit the change, not the
     ticket. Returns False when the close failed; nothing is published or notified then.
     """
     rec = ticket_repo(s).ticket(db, tid)
@@ -2586,11 +2584,6 @@ def _after_merge(
     label_rm(db, tid, "needs-human")
     if before_close is not None:
         before_close()
-    if flagged(issue):
-        if target == base_of(db):
-            write_release_trigger(s, db, str(tid), None)
-        elif change_key is not None:
-            write_release_trigger(s, db, str(tid), change_key)
     try:
         bd_close(db, tid, close_reason)
     except (OSError, subprocess.SubprocessError) as e:
