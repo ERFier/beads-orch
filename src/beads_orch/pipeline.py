@@ -3583,10 +3583,10 @@ def _restart_self(ctx: StepContext) -> Outcome:
             except Exception as ex:  # noqa: BLE001 - a failed notification never stops the run
                 log(f"pipeline {db}: notification failed: {type(ex).__name__}")
             return Outcome("done", "already running the new process")
-    _advance(e, db, ctx.now)
+    _step_event(db, e, ctx.step, "restart", ctx.now, datetime.now(UTC), None, ctx.kind)
+    _advance(e, db, ctx.now, ctx.kind)
     e["restart"] = {"from_pid": os.getpid(), "at": iso(ctx.now)}
     e["installed"] = False
-    _step_event(db, e, ctx.step, "restart", ctx.now, datetime.now(UTC))
     return RESTART
 
 

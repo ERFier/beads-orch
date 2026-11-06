@@ -1331,6 +1331,20 @@ def test_req600_release(env, monkeypatch):
 
 
 @pytest.mark.req("REQ-600")
+def test_req600_release_run(env, monkeypatch):
+    seen = published(env, monkeypatch)
+    env.cfg["version_command"] = "printf '0.60.0'"
+    monkeypatch.setattr(pipeline.C, "releases", {"sys": env.cfg}, raising=False)
+    monkeypatch.setattr(pipeline.C, "pipelines", {})
+    s = start(env)
+    s["release_pipeline"] = s.pop("pipeline")
+    pipeline.tick(s, NOW, **NEVER)
+    (ev,) = [x for x in seen if x.NAME == "UnitTransitioned" and x.after == "released"]
+    assert str(ev.unit) == "release-run:sys:r1" and ev.before == "release"
+    assert (ev.data["version"], ev.data["tag"]) == ("0.60.0", "v0.60.0")
+
+
+@pytest.mark.req("REQ-600")
 def test_req600_publish_fails(env, monkeypatch):
     def boom(*evs):
         raise RuntimeError("down")
@@ -1366,19 +1380,31 @@ def test_req602_same_line_as_before(env):
 
 
 @pytest.mark.req("REQ-602")
-def test_req602_release_run_line_type(env):
-    pipeline._step_event(
-        "sys",
-        {"run": "r2", "change": None},
-        "release",
-        "fail",
-        NOW,
-        NOW,
-        pipeline.Outcome("fail", "x", command="c", exit=1),
-        pipeline.RELEASE,
-    )
+def test_req602_release_run_command_install_line(env, monkeypatch):
+    table = {
+        "steps": ["command:install"],
+        "release_branch": "main",
+        "commands": {"install": "exit 1"},
+    }
+    monkeypatch.setattr(pipeline.C, "releases", {"sys": table}, raising=False)
+    hooks.step_kind("command:", builtin=True)(pipeline._command)
+    e = start(env, steps=["command:install"])["pipeline"]["sys"]
+    s = {"release_pipeline": {"sys": e}}
+    pipeline.tick(s, NOW, **NEVER)
+    assert s["release_pipeline"]["sys"]["state"] == "held"
     (line,) = env.journal
-    assert line["kind"] == "release-pipeline" and (line["outcome"], line["exit"]) == ("fail", 1)
+    start_t, end_t = line.pop("start"), line.pop("end")
+    assert line.pop("duration_s") == (end_t - start_t).total_seconds()
+    assert line == {
+        "kind": "release-pipeline",
+        "repo": "sys",
+        "run": "r1",
+        "change": None,
+        "step": "command:install",
+        "outcome": "fail",
+        "command": "exit 1",
+        "exit": 1,
+    }
 
 
 @pytest.mark.req("REQ-602")

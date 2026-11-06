@@ -1,4 +1,4 @@
-"""The `release-trigger` reaction writes release triggers from events (REQ-599, ADR-0129)."""
+"""Reactions write release triggers and journal lines from events (REQ-599, REQ-602, ADR-0129)."""
 
 from __future__ import annotations
 
@@ -170,6 +170,7 @@ def test_req602_sub_command_keeps_default_type(lines):
         run_event("released"),
         run_event("done", start="nope"),
         run_event("done", exit="x"),
+        run_event("done", exit=True),
         UnitClosed(UnitRef(UnitKind.PIPELINE_RUN, "db", "r1"), 0, AT, outcome="finished"),
     ],
 )

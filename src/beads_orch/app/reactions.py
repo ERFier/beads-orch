@@ -70,7 +70,7 @@ def journal(event: Event) -> None:
         return
     if not all(isinstance(x, str) or x is None for x in (command, change, label)):
         return
-    if not (code is None or isinstance(code, int)):
+    if not (code is None or type(code) is int):
         return
     kind = "pipeline"
     if label is None and event.unit.kind is UnitKind.RELEASE_RUN:
