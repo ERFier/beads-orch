@@ -112,6 +112,29 @@ def test_set_drain_strips_control_characters_and_cuts(world):
     assert admission.clear_drain(s) is False
 
 
+_RUN = {"steps": ["plan", "work"], "index": 1, "state": "running", "run": RUN}
+
+
+@pytest.mark.parametrize(
+    ("extra", "labels"),
+    [
+        ({"pipeline": {"app": {"proposal": {"ticket": "app-4"}}}}, {"app-4": set()}),
+        (
+            {"tickets": {"app:app-4.2": {"branch": "feature/x"}}},
+            {"app-4.1": set(), "app-4.2": set()},
+        ),
+        ({"release_pipeline": {"app": dict(_RUN)}}, {}),
+    ],
+    ids=["stage3-proposal", "stage3-branch-sibling", "release-run"],
+)
+def test_drain_progress_counts_stage3_and_release_run(world, extra, labels):
+    s = {"drain": {"by": "me", "reason": "r", "since": "2026-11-06T11:00:00Z"}, **extra}
+    world.labels = labels
+    f = admission.facts(s, NOW)
+    assert admission.drain_progress(s, f, 0) == 1
+    assert "complete" not in s["drain"]
+
+
 def test_drain_progress_counts_started_units_and_writes_complete(world, monkeypatch):
     s = _state()
     admission.set_drain(s, "me", "stop", NOW)
