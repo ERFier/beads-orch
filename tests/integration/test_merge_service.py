@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 from beads_orch import gitops, hooks, specs
+from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
 from beads_orch.app import merge as app_merge
 from beads_orch.ports.vcs import MergeOutcome
@@ -326,3 +327,125 @@ def _publish(*events):
 
 _app_events.publish = _publish
 """
+
+
+# --- security invariants of the change merge on the service (REQ-639, 640, 641) ---
+
+
+def _remote(e, tmp_path):
+    """A bare `origin` that has every branch; returns a function that snapshots its refs."""
+    bare = tmp_path / "origin.git"
+    gitops.git("init", "-q", "--bare", str(bare), cwd=tmp_path)
+    gitops.git("remote", "add", "origin", str(bare), cwd=e.repo)
+    gitops.git("push", "-q", "origin", "develop", "feature/x", cwd=e.repo)
+    return lambda: gitops.git("for-each-ref", cwd=bare).stdout
+
+
+def _tags(e):
+    return gitops.git("tag", "--list", cwd=e.repo).stdout.strip()
+
+
+def test_req639_detached_checkout_confined(change_env, tmp_path, monkeypatch):  # noqa: F811
+    e = change_env
+    root = gitops.C.wt_root / "db"
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    root.mkdir(parents=True)
+    # a planted link at the checkout path leads out of the worktree root: refused before git runs
+    (root / "_change-feature-link").symlink_to(outside, target_is_directory=True)
+    adds = []
+    real = adapters_git.git
+    monkeypatch.setattr(adapters_git, "git", lambda *a, **k: adds.append(a) or real(*a, **k))
+    with pytest.raises(ValueError):
+        with gitops.vcs("db").detached("feature/link"):
+            pytest.fail("the checkout must not be entered")
+    assert adds == [] and list(outside.iterdir()) == []
+    # `../` segments are flattened into the directory name, never a path outside the root
+    for name in ("../../escape", "..", "../.."):
+        p = gitops._change_worktree("db", name)
+        assert p.parent == root and p.resolve().is_relative_to(root.resolve())
+    assert not (tmp_path / "escape").exists() and _tags(e) == ""
+
+
+@pytest.mark.parametrize("failure", ["gate", "conflict", "moved_twice"])
+def test_req639_failed_merge_keeps_integration_branch(
+    change_env,  # noqa: F811
+    monkeypatch,
+    tmp_path,
+    failure,
+):
+    e = change_env
+    remote = _remote(e, tmp_path)
+    refs = remote()
+    tip, base = rev(e, "feature/x"), rev(e, "develop")
+    if failure == "gate":
+        e.gate = (False, "FAILED t", "code")
+    elif failure == "conflict":
+        monkeypatch.setattr(gitops, "sync_integration", lambda *a: ("conflict", []))
+    else:
+        patch_vcs(
+            monkeypatch,
+            merge_into=lambda *a, **k: MergeOutcome(False, "conflict", "target moved"),
+        )
+    assert gitops.do_merge("db", "epic", e.s)[0] is False
+    assert rev(e, "feature/x") == tip and rev(e, "develop") == base
+    assert e.rec.get("done") is None and e.rec["change_merge"] != "merged"
+    assert not gitops._change_worktree("db", "feature/x").exists()
+    assert "_change-" not in gitops.git("worktree", "list", "--porcelain", cwd=e.repo).stdout
+    assert _tags(e) == "" and remote() == refs and e.closed == []
+
+
+def test_req641_publish_error_does_not_stop_retried_epilogue(
+    change_env,  # noqa: F811
+    monkeypatch,
+):
+    e = change_env
+    k = _folder(e)
+    e.close_error = subprocess.CalledProcessError(1, "bd")
+    assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
+    assert e.rec["change_merge"] == "merged" and "done" not in e.rec
+    e.close_error = None
+
+    def boom(*events):
+        raise RuntimeError("publish down")
+
+    monkeypatch.setattr(app_events, "publish", boom)
+    app_merge.change_ready(e.s, "db", k)
+    assert e.closed == [("epic", "Change merged into develop")]
+    assert e.rec["done"] is True
+    assert gitops.git("branch", "--list", "feature/x", cwd=e.repo).stdout.strip() == ""
+    assert any(isinstance(x, str) and "publish down" in x for x in e.logs)
+
+
+def test_req640_branch_delete_failure_logged(change_env, monkeypatch):  # noqa: F811
+    e = change_env
+    real = gitops.git
+
+    def git(*args, **kw):
+        if args[:2] == ("branch", "-D"):
+            return subprocess.CompletedProcess(args, 1, "", "ref is locked")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", git)
+    assert gitops.do_merge("db", "epic", e.s)[0] is True
+    assert "db:x: could not delete feature/x: ref is locked" in e.logs
+    assert e.rec["done"] is True and rev(e, "feature/x")
+
+
+def test_req639_merge_into_is_only_mover(change_env, monkeypatch, tmp_path):  # noqa: F811
+    e = change_env
+    remote = _remote(e, tmp_path)
+    refs = remote()
+    tip, base = rev(e, "feature/x"), rev(e, "develop")
+    calls = []
+
+    def spy(real, branch, target, **kw):
+        calls.append((branch, target))
+        return real.merge_into(branch, target, **kw)
+
+    patch_vcs(monkeypatch, merge_into=spy)
+    assert gitops.do_merge("db", "epic", e.s)[0] is True
+    assert calls == [("feature/x", "develop")]
+    parents = gitops.git("rev-list", "--parents", "-n1", "develop", cwd=e.repo).stdout.split()
+    assert parents[1:] == [base, tip] and rev(e, "develop") != base
+    assert _tags(e) == "" and remote() == refs
