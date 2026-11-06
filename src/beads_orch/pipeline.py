@@ -2976,6 +2976,105 @@ def follow_ups(s) -> None:
             log(f"pipeline: follow-up: record failed: {type(ex).__name__}; retried next pass")
 
 
+def _migrated_record(db: str, x: object) -> tuple[str, dict] | None:
+    """The `follow_ups` record of one old `unreleased` record, or None when it is malformed."""
+    if not isinstance(x, dict):
+        return None
+    ticket, name = _id_or_none(x.get("ticket")), x.get("name")
+    if ticket is None or not isinstance(name, str):
+        return None
+    try:
+        check_change_name(name)
+    except ValueError:
+        return None
+    commit = x.get("commit")
+    if commit is not None and not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
+        return None
+    k = f"{db}:{name}@{commit}" if commit else f"{db}:{name}@ticket:{ticket}"
+    return k, {
+        "db": db,
+        "name": name,
+        "change": f"{db}:openspec/changes/{name}",
+        "commit": commit or None,
+        "ticket": ticket,
+        "due": False,
+        "at": utc_z(),
+    }
+
+
+def _migrated_request(db: str, e: object) -> tuple[str, dict] | None:
+    """The request of a change run that has not passed its `follow-up` step, or None."""
+    if not isinstance(e, dict):
+        return None
+    steps, index = e.get("steps"), e.get("index")
+    if not (_is_str_list(steps) and "follow-up" in steps):
+        return None
+    if not isinstance(index, int) or isinstance(index, bool) or index > steps.index("follow-up"):
+        return None
+    name, commit = e.get("name"), e.get("commit")
+    if not (isinstance(name, str) and isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
+        return None
+    try:
+        check_change_name(name)
+    except ValueError:
+        return None
+    return f"{db}:{name}@{commit}", {
+        "db": db,
+        "name": name,
+        "change": f"{db}:openspec/changes/{name}",
+        "commit": commit,
+        "ticket": None,
+        "due": False,
+        "at": utc_z(),
+    }
+
+
+def migrate_follow_ups() -> int:
+    """Once: move the entries' `unreleased` records into `follow_ups` (REQ-606, ADR-0129).
+
+    Runs not yet past `follow-up` get a request at their commit. A malformed record or run is
+    skipped and logged. Returns the number of records written; 0 when already migrated.
+    """
+    n = [0]
+    ran = [False]
+
+    def apply(doc: dict) -> dict:
+        if "follow_ups_migrated" in doc:
+            return doc
+        ran[0] = True
+        section = doc.get("follow_ups")
+        if not isinstance(section, dict):
+            section = doc["follow_ups"] = {}
+        for sec_name in ("pipeline", "release_pipeline"):
+            sec = doc.get(sec_name)
+            for db, raw in list(sec.items()) if isinstance(sec, dict) else ():
+                if not isinstance(raw, dict):
+                    continue
+                shown = one_line(clean(str(db)), 80)
+                old = raw.get("unreleased")
+                for x in old if isinstance(old, list) else ():
+                    got = _migrated_record(str(db), x)
+                    if got is None:
+                        log(f"follow-up: migration skipped a malformed record of {shown}")
+                    elif got[0] not in section:
+                        section[got[0]] = got[1]
+                        n[0] += 1
+                raw["unreleased"] = []
+        runs = doc.get("pipeline")
+        for db, raw in list(runs.items()) if isinstance(runs, dict) else ():
+            got = _migrated_request(str(db), raw)
+            if got is not None and got[0] not in section:
+                section[got[0]] = got[1]
+                n[0] += 1
+        doc["follow_ups_migrated"] = utc_z()
+        return doc
+
+    _rewrite_state(apply, "follow-up")
+    if ran[0]:
+        log(f"follow-up: migrated {n[0]} records")
+    return n[0]
+
+
 hooks.step_kind("command:", builtin=True)(_command)
 hooks.step_kind("human:", builtin=True)(_human)
 hooks.step_kind("close-candidates", builtin=True)(_close_candidates)

@@ -1769,6 +1769,10 @@ def run(once=False, max_tickets=None):
             raise SystemExit(2) from None
         load_plugins()
         try:
+            pipeline.migrate_follow_ups()
+        except Exception as e:  # noqa: BLE001 - the migration never stops the start
+            log(f"follow-up: migration failed: {e!r}")
+        try:
             app_events.drain()
         except Exception as e:  # noqa: BLE001 - delivery never stops the start
             log(f"events: drain failed: {e!r}")
