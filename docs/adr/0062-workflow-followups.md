@@ -42,6 +42,8 @@ ADR-0044 Decision 5: functional rules go to OpenSpec specs. The ADDED requiremen
 
 ## Decision
 
+**Amendment (2026-11-06, `beads-orch-s7a3`):** [ADR-0129](0129-event-reactions.md) files the Workflow follow-up from a request recorded at the change merge, keyed to the merge commit and filed by each pass, not by the step; the `follow-up` step stays the opt-in and is done at once.
+
 ### 1. A new built-in step `follow-up`, configured by the operator (REQ-326)
 
 `follow-up` joins `hooks.BUILTIN_STEP_KINDS`. It is a value of the existing key `[repos.<db>.pipeline] steps` and runs only when the repo lists it there. This repo lists it after `restart-self`, so the follow-up names a version that is installed and running:

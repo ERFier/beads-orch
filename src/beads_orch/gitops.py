@@ -86,11 +86,9 @@ from .slots import limit as slot_limit
 from .state import (
     OID_RE,
     IdNumber,
-    flagged,
     load_state,
     q_all,
     save_state,
-    write_release_trigger,
 )
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
@@ -2562,7 +2560,6 @@ def _after_merge(
     s: dict,
     dscope: str,
     close_reason: str,
-    notify: tuple[str, str] | None = None,
     before_close: Callable[[], None] | None = None,
     change_key: str | None = None,
     change_merge: bool = False,
@@ -2571,13 +2568,13 @@ def _after_merge(
     """The epilogue both merge paths share once `merge_into` moved the target.
 
     Registers the ticket's decision, drops the merge labels, runs `before_close`, writes the
-    release trigger of a flagged ticket (REQ-515: the only place it is written; `change_key` is
-    the change of a merge into an integration branch, None for a merge into the base), then
     closes the ticket (a failure is logged, never raised: the branch has moved already), then
     logs, publishes `UnitMerged`, `UnitClosed` (outcome `merged`) and, when the ticket is the
-    archive ticket of its change, `ChangeArchived` (REQ-585), and, with `notify` = (event,
-    message), notifies. `change_merge` (a change merge) makes the unit the change, not the
-    ticket. Returns False when the close failed; nothing is published or notified then.
+    archive ticket of its change, `ChangeArchived` (REQ-585). The `release-trigger` subscriber
+    writes the release trigger of a flagged ticket from `UnitMerged` after the close (REQ-599;
+    `change_key` is the change of a merge into an integration branch) and `notifications` sends
+    `change-merged` (REQ-601). `change_merge` (a change merge) makes the unit the change, not the
+    ticket. Returns False when the close failed; nothing is published then.
     """
     rec = ticket_repo(s).ticket(db, tid)
     if rec.decision:
@@ -2586,11 +2583,6 @@ def _after_merge(
     label_rm(db, tid, "needs-human")
     if before_close is not None:
         before_close()
-    if flagged(issue):
-        if target == base_of(db):
-            write_release_trigger(s, db, str(tid), None)
-        elif change_key is not None:
-            write_release_trigger(s, db, str(tid), change_key)
     try:
         bd_close(db, tid, close_reason)
     except (OSError, subprocess.SubprocessError) as e:
@@ -2598,8 +2590,6 @@ def _after_merge(
         return False
     log(f"{tid}: {what}merged into {db}/{target}")
     _publish_merged(db, tid, issue, branch, target, s, close_reason, change_key, change_merge)
-    if notify is not None:
-        notify_event(notify[0], notify[1], db=db, subject=key(db, tid))
     return True
 
 
@@ -2626,18 +2616,21 @@ def _publish_merged(
         if change_merge and cname
         else UnitRef(UnitKind.TICKET, db, str(tid))
     )
+    tip = _head(ref_dir(db), f"refs/heads/{target}")
     archived: tuple[ChangeArchived, ...] = ()
     if (
         change_key
         and cname
         and (s.get("specs", {}).get(change_key) or {}).get("archive_ticket") == tid
     ):
-        archived = (ChangeArchived(UnitRef(UnitKind.CHANGE, db, cname), 0, at),)
+        archived = (
+            ChangeArchived(UnitRef(UnitKind.CHANGE, db, cname), 0, at, target=target, commit=tip),
+        )
     try:
         app_events.publish(
             UnitMerged(
-                unit, 0, at, source=branch, target=target,
-                commit=_head(ref_dir(db), f"refs/heads/{target}"), row=issue,
+                unit, 0, at, source=branch, target=target, commit=tip,
+                change=change_key or "", row=issue,
             ),
             UnitClosed(
                 unit, 0, at, reason=close_reason, outcome="merged", target=target, row=issue
@@ -2777,10 +2770,6 @@ def _finish_change_merge(
     """The bookkeeping after a change merge; the integration branch stays until it is done."""
     rec["change_merge"] = "merged"
     decisions.promote_change(s, db, PurePosixPath(k.split(":", 1)[1]).name)
-    msg = (
-        f"change {safe(name, 100)} merged into {safe(base, 100)}: "
-        f"{ticket_text(db, tid, epic_issue.get('title'))}"
-    )
     if not _after_merge(
         db,
         tid,
@@ -2790,7 +2779,6 @@ def _finish_change_merge(
         s=s,
         dscope="base",
         close_reason=f"Change merged into {base}",
-        notify=("change-merged", msg),
         before_close=lambda: _test_budget(db, tid, k, rec, s=s),
         change_key=k,
         change_merge=True,

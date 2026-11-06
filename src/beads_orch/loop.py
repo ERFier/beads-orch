@@ -1624,6 +1624,16 @@ def _run_summary_job(
         save_state(s)
 
 
+def _file_follow_ups(s) -> None:
+    """File and version the follow-up requests of this pass; an error is logged, never raised."""
+    try:
+        save_state(s)  # adopt the requests the subscriber wrote
+        pipeline.follow_ups(s)
+        save_state(s)
+    except Exception as ex:  # noqa: BLE001 - follow-ups never stop the loop
+        log(f"follow-up: pass failed: {type(ex).__name__}")
+
+
 def _run_pipeline_job(
     db: str,
     now: datetime,
@@ -1758,6 +1768,10 @@ def run(once=False, max_tickets=None):
             print(f"orch run: {e}")
             raise SystemExit(2) from None
         load_plugins()
+        try:
+            pipeline.migrate_follow_ups()
+        except Exception as e:  # noqa: BLE001 - the migration never stops the start
+            log(f"follow-up: migration failed: {e!r}")
         try:
             app_events.drain()
         except Exception as e:  # noqa: BLE001 - delivery never stops the start
@@ -2059,6 +2073,7 @@ def run(once=False, max_tickets=None):
                         pipeline.prune_agent_holds()
                         for what in pipeline.sweep_agent_holds(s, jobs.owned):
                             log(f"dispatch: dropped a stale agent block: {what}")
+                        _file_follow_ups(s)
                         if "pipeline" in act.hold:
                             pipeline.release_agent_hold()  # a held pipeline never starves agents
                         else:

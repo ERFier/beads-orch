@@ -4,6 +4,8 @@ Types only. An event records that something happened to a unit. Events are writt
 and delivered to subscribers at most once each, also across a restart (candidate
 beads-orch-2c40). Subscribers react (release trigger, notifications, journal, plugin hooks);
 they never decide whether the event happened, and a failing subscriber never stops the loop.
+`data` carries small extra facts (strings, integers, null) beside the Beads `row`; a fully
+delivered outbox entry drops both (ADR-0129).
 """
 
 from __future__ import annotations
@@ -31,10 +33,15 @@ class Event:
     version: int
     at: str
     row: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}), kw_only=True)
+    data: Mapping[str, str | int | None] = field(
+        default_factory=lambda: MappingProxyType({}), kw_only=True
+    )
 
     def __post_init__(self) -> None:
         if not isinstance(self.row, MappingProxyType):
             object.__setattr__(self, "row", MappingProxyType(dict(self.row)))
+        if not isinstance(self.data, MappingProxyType):
+            object.__setattr__(self, "data", MappingProxyType(dict(self.data)))
 
     def to_record(self) -> dict[str, object]:
         """Return the JSON form, including the Beads row and subclass fields."""
@@ -44,6 +51,7 @@ class Event:
             "version": self.version,
             "at": self.at,
             "row": dict(self.row),
+            "data": dict(self.data),
         }
         for event_field in fields(self):
             if event_field.name not in record:
@@ -82,11 +90,15 @@ class UnitMerged(Event):
     source: str = ""
     target: str = ""
     commit: str = ""
+    change: str = ""  # change key `<db>:<folder>` of an integration or change merge, else empty
 
 
 @dataclass(frozen=True)
 class UnitClosed(Event):
-    """A unit reached a final state."""
+    """A unit reached a final state.
+
+    `outcome` is `merged`, `unchanged`, `finished` (closed without a merge, work done) or empty.
+    """
 
     NAME: ClassVar[str] = "UnitClosed"
     reason: str = ""
@@ -106,6 +118,8 @@ class ChangeArchived(Event):
     """A change folder was archived."""
 
     NAME: ClassVar[str] = "ChangeArchived"
+    target: str = ""  # branch the archive ticket merged into
+    commit: str = ""  # its tip after the merge
 
 
 #: The initial event types, by name. A new event type is added here and in the target doc.
@@ -145,9 +159,19 @@ def event_from_record(record: object) -> Event:
     row = record.get("row")
     if not isinstance(row, dict):
         raise ValueError("event row must be a dict")
+    data = record.get("data", {})
+    if (
+        not isinstance(data, dict)
+        or not all(isinstance(k, str) for k in data)
+        or not all(
+            v is None or (isinstance(v, (str, int)) and not isinstance(v, bool))
+            for v in data.values()
+        )
+    ):
+        raise ValueError("event data must map strings to strings, integers or null")
     extra: dict[str, Any] = {}
     for event_field in fields(event_type):
-        if event_field.name in {"unit", "version", "at", "row"}:
+        if event_field.name in {"unit", "version", "at", "row", "data"}:
             continue
         value = record.get(event_field.name, event_field.default)
         if event_field.name == "parent":
@@ -158,4 +182,4 @@ def event_from_record(record: object) -> Event:
         elif not isinstance(value, str):
             raise ValueError(f"event {event_field.name} must be a string")
         extra[event_field.name] = value
-    return event_type(ref, version, at, row=row, **extra)
+    return event_type(ref, version, at, row=row, data=data, **extra)
