@@ -1,1 +1,0 @@
-Pipeline, release, request, trigger and ranking state in `state.json` is read and written through typed records with explicit states. Entries gain `record_version`, and unknown fields are now kept. `StepContext.record` is new, and a plugin's write to `ctx.entry` is no longer stored.
