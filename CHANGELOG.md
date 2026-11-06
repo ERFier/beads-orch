@@ -6,6 +6,28 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.55.0] - 2026-11-06
+
+### Changed
+
+- Change, bug-batch and mini-change state in `state.json` is read and written through typed records with explicit states; each written entry gains `version` and `schema`, which an older orch keeps.
+- Plugin hooks `merged` and `closed_unchanged` are delivered through a persisted outbox (the new `outbox` section of `state.json`), at most once, and a hook that was pending when orch stopped runs at the next start.
+- Ticket and review state in `state.json` is read and written through typed, versioned records; each written ticket entry gains `version` and `schema`, which an older orch keeps.
+- Ticket merges run through one merge service; ticket events are numbered by the ticket record, and a merged ticket gets the history line `Merged into <target> at <commit>`.
+- Workflow follow-ups are filed at the change merge and retried each pass instead of holding the pipeline run, and release triggers of flagged change tickets are written after the close.
+- `orch status`, `orch pending` and `orch queue` render from one read model, and `Changes:` now lists every change unit that `Changes in flight:` names, with `not planned yet` or `-` in the branch column.
+
+### Fixed
+
+- A codex run whose output ends with the workspace out-of-credits message now pauses the openai provider as a quota stop, also when codex writes its transcript to stderr or prints exec output and a token count before the message.
+- A held change pipeline whose proposal ticket was closed without a merge can be continued with `orch pipeline skip propose`: the skip drops that proposal and its batch, so the next run can choose another batch.
+- A member merge into a change's integration branch no longer holds the base branch's key, so a ready merge into the base branch is no longer starved while changes are in flight.
+- A merge queue job that waits for a held key is now logged once and shown as `Merge waiting: ...` in `orch status` and `orch queue --all`.
+- A replan mini change whose replanned ticket was merged into the base branch now ends as merged and deletes its fix/replan branch, instead of logging that the ticket closed without a merge and keeping the branch.
+- A second new ticket no longer starts in the pass right after a new-work start when the first job has not yet recorded itself, so `wip_limit` holds under load.
+- The final candidate ranking keeps every candidate's full title: recently closed tickets, recent changes and the previous ranking are cut first, so the ranker no longer ranks ids with empty titles when many candidates are open.
+
+
 ## [0.54.1] - 2026-11-06
 
 ### Fixed
