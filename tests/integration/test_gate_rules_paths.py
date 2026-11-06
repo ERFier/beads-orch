@@ -214,7 +214,7 @@ def test_req31_f_attempt_diff_uses_full_ref(env):
         "ticket_context": lambda *a, **k: "",
         "_earlier_attempt": lambda *a, **k: "",
         "run_agent": agent,
-        "note_run": lambda *a, **k: None,
+        "note_run": lambda rec, meta: rec,
         "route_questions": lambda *a, **k: False,
         "handle_unavailable": lambda *a, **k: False,
         "q_open_for": lambda *a, **k: [],

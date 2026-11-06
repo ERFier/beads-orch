@@ -15,12 +15,30 @@ from beads_orch import config, gitops, kinds, pipeline
 from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import Part
 from beads_orch.config import C
+from beads_orch.store.tickets import StateTickets, tickets
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
 from tests.integration.test_gitops import patch_vcs
 from tests.integration.test_pipeline_release import env as release_env  # noqa: F401
 from tests.integration.test_pipeline_release import run as release_run
 from tests.integration.test_req_merge_mechanics import env, g  # noqa: F401
+
+
+def _entry(s, db, tid):
+    """The stored entry of a ticket, created through the repository; it keeps its identity."""
+    tickets(s).ticket(db, tid)
+    return s["tickets"][f"{db}:{tid}"]
+
+
+def _rec(**fields):
+    """A ticket record with `fields` set, read back through the repository."""
+    s: dict = {"index": {}, "tickets": {"db:t": fields}, "reviews": {}, "wps": {}}
+    return tickets(s).ticket("db", "t")
+
+
+def _set_review_tool(s, db, tid, tool):
+    repo = tickets(s)
+    repo.put(repo.ticket(db, tid).evolve(review_tool=tool))
 
 
 @pytest.fixture
@@ -31,7 +49,7 @@ def tools(monkeypatch):
 
 @pytest.mark.req("REQ-166")
 def test_review_trailers_configured_tool(tools):
-    assert gitops.review_trailers({"review_tool": "rev"}) == ("Reviewed-by: R <r@example.com>",)
+    assert gitops.review_trailers(_rec(review_tool="rev")) == ("Reviewed-by: R <r@example.com>",)
 
 
 @pytest.mark.parametrize(
@@ -46,13 +64,13 @@ def test_review_trailers_configured_tool(tools):
 )
 @pytest.mark.req("REQ-166")
 def test_review_trailers_ignored(tools, st):
-    assert gitops.review_trailers(st) == ()
+    assert gitops.review_trailers(_rec(**st)) == ()
 
 
 @pytest.mark.req("REQ-166")
 def test_review_trailers_non_string_coauthor(monkeypatch):
     monkeypatch.setattr(gitops, "C", SimpleNamespace(tools={"rev": {"coauthor": 5}}))
-    assert gitops.review_trailers({"review_tool": "rev"}) == ()
+    assert gitops.review_trailers(_rec(review_tool="rev")) == ()
 
 
 @pytest.mark.req("REQ-166")
@@ -61,10 +79,10 @@ def test_send_back_removes_review_tool(monkeypatch):
     monkeypatch.setattr(gitops, "ticket_base", lambda *a, **k: "develop")
     s = {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
     monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}))
-    st = gitops.tstate(s, "db", "t-1")
+    st = _entry(s, "db", "t-1")
     st["review_tool"] = "rev"
     assert gitops.send_back("db", {"id": "t-1", "labels": []}, s, "why", path="/nowhere")
-    assert "review_tool" not in st
+    assert s["tickets"]["db:t-1"].get("review_tool") is None  # stored as a cleared field
 
 
 def _is_merge_into(node: ast.Call) -> bool:
@@ -131,9 +149,11 @@ def _run_review(
     s=None,
     merge=None,
     real_notes=False,
+    row=None,
 ):
     s = s or {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
-    s["reviews"][f"{db}:{rid}"] = "t-1"
+    if row is None:  # a `row` is a review without a local mapping: only its Beads record knows
+        s["reviews"][f"{db}:{rid}"] = "t-1"
     calls, notes = [], []
     if st_impl is None:
         st_impl = {"review_rounds": 0, "review_tool": "old", "findings": ""}
@@ -144,15 +164,20 @@ def _run_review(
             raise RuntimeError(notes_error)
 
     ns = kinds.__dict__
-    monkeypatch.setitem(ns, "C", SimpleNamespace(general={}, roles={}, tools={}))
+    roles = {"impl": {"review_role": "review"}} if row is not None else {}
+    monkeypatch.setitem(ns, "C", SimpleNamespace(general={}, roles=roles, tools={}))
+    monkeypatch.setitem(ns, "role_of", lambda issue: "impl")
     # prompt fitting reads the real config object (Decision 7)
     for key, value in (("tools", {}), ("general", {}), ("repos", {db: {}})):
         if key not in config.C.__dict__:  # a test that set its own tools keeps them
             monkeypatch.setattr(config.C, key, value, raising=False)
     monkeypatch.setitem(ns, "key", lambda db, rid: f"{db}:{rid}")
-    monkeypatch.setitem(ns, "issue", lambda db, i: {"id": i, "labels": []})
+    labels = ["awaiting-review"] if row is not None else []
+    monkeypatch.setitem(ns, "issue", lambda db, i: {"id": i, "labels": labels})
     st_rev = {"attempts": 0, "history": []}
-    monkeypatch.setitem(ns, "tstate", lambda s, db, i: st_impl if i == "t-1" else st_rev)
+    # the repository keeps the identity of a stored entry, so the caller's dicts see the writes
+    s["tickets"].setdefault(f"{db}:t-1", st_impl)
+    s["tickets"].setdefault(f"{db}:{rid}", st_rev)
     monkeypatch.setitem(ns, "ticket_base", lambda *a, **k: "develop")
     monkeypatch.setitem(ns, "worktree", lambda *a, **k: ("/nowhere", "br"))
     monkeypatch.setitem(ns, "_select_tool", lambda *a, **k: tool)
@@ -170,7 +195,7 @@ def _run_review(
     monkeypatch.setitem(
         ns, "run_agent", lambda *a, **k: (res is not None, res, {"kind": meta_kind, "tool": tool})
     )
-    monkeypatch.setitem(ns, "note_run", lambda *a, **k: None)
+    monkeypatch.setitem(ns, "note_run", lambda rec, meta: rec)
     monkeypatch.setitem(ns, "handle_unavailable", lambda *a, **k: unavailable)
     monkeypatch.setitem(ns, "git", lambda *a, **k: None)
     monkeypatch.setitem(ns, "_file_new_threats", lambda *a, **k: None)
@@ -187,7 +212,7 @@ def _run_review(
     monkeypatch.setitem(ns, "escalate", lambda *a, **k: None)
     monkeypatch.setitem(ns, "log", lambda m: calls.append(("log", m)))
     rc = {}
-    kinds.process_review(db, {"id": rid}, "review", rc, s)
+    kinds.process_review(db, row or {"id": rid}, "review", rc, s)
     return st_impl, calls, notes
 
 
@@ -200,7 +225,7 @@ def test_changes_requested_notes_and_pops_review_tool(monkeypatch):
     res = {"status": "changes_requested", "findings": ["x"]}
     st, calls, notes = _run_review(monkeypatch, "codex", res)
     assert notes == [("r-1", "Reviewed with codex (family gpt, model gpt-6)")]
-    assert "review_tool" not in st
+    assert st.get("review_tool") is None  # the repository stores a cleared field as None
     assert ("close", "Changes requested") in calls
 
 
@@ -244,7 +269,7 @@ def test_tool_name_with_a_bad_character_writes_no_note(monkeypatch):
 
 @pytest.mark.req("REQ-166")
 def test_creating_a_review_pops_review_tool(monkeypatch):
-    src = inspect.getsource(kinds.process_work)
+    src = inspect.getsource(kinds._process_work)
     assert 'st.pop("review_tool", None)' in src
 
 
@@ -406,7 +431,7 @@ def _subject_and_body(repo, ref="develop"):
 @pytest.mark.req("REQ-166")
 def test_req166_a_forged_result_fields_never_reach_the_merge_commit(env, rtools, monkeypatch):  # noqa: F811
     _cfg(monkeypatch, {**rtools})
-    st = gitops.tstate(env.s, "db", "t-1")
+    st = _entry(env.s, "db", "t-1")
     res = {"status": "approved", "tool": "evil", "coauthor": "Evil <e@x>", "reviewer": "Evil"}
     seen = {}
 
@@ -427,7 +452,7 @@ def test_req166_b_failed_merge_gate_leaves_no_review_tool_and_the_next_names_the
     monkeypatch,  # noqa: F811
 ):
     _cfg(monkeypatch, {**rtools})
-    st = gitops.tstate(env.s, "db", "t-1")
+    st = _entry(env.s, "db", "t-1")
     gates = iter([(False, "red", "code"), (True, "", "code")])
     monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: next(gates))
     after = {}
@@ -436,17 +461,17 @@ def test_req166_b_failed_merge_gate_leaves_no_review_tool_and_the_next_names_the
         ok, why, kind = gitops.do_merge(db, "t-1", s)
         if not ok:
             gitops.reopen_after_merge_failure(db, impl, s, why)
-        after["ok"], after["tool"] = ok, st.get("review_tool", "<none>")
+        after["ok"], after["tool"] = ok, env.s["tickets"]["db:t-1"].get("review_tool") or "<none>"
 
     old = g(env.repo, "rev-parse", "develop")
     _run_review(monkeypatch, "rev", {"status": "approved"}, st_impl=st, s=env.s, merge=merge)
     assert after == {"ok": False, "tool": "<none>"}
-    assert "review_tool" not in st
+    assert env.s["tickets"]["db:t-1"].get("review_tool") is None
     assert g(env.repo, "rev-parse", "develop") == old
     _run_review(
         monkeypatch, "rev2", {"status": "approved"}, rid="r-2", st_impl=st, s=env.s, merge=merge
     )
-    assert after["ok"] is True and st["review_tool"] == "rev2"
+    assert after["ok"] is True and env.s["tickets"]["db:t-1"]["review_tool"] == "rev2"
     assert _subject_and_body(env.repo).endswith("\n\nReviewed-by: R2 <r2@example.com>")
     assert "R <r@example.com>" not in _subject_and_body(env.repo)
 
@@ -458,7 +483,7 @@ def test_req166_c_no_trailer_for_a_missing_malformed_or_coauthorless_tool(
     rtools,
     review_tool,  # noqa: F811
 ):
-    st = gitops.tstate(env.s, "db", "t-1")
+    st = _entry(env.s, "db", "t-1")
     if review_tool is not None:
         st["review_tool"] = review_tool
     assert gitops.do_merge("db", "t-1", env.s) == (True, "", "")
@@ -468,7 +493,7 @@ def test_req166_c_no_trailer_for_a_missing_malformed_or_coauthorless_tool(
 
 @pytest.mark.req("REQ-166")
 def test_req166_d_message_ends_with_one_blank_line_and_the_trailer(env, rtools):  # noqa: F811
-    gitops.tstate(env.s, "db", "t-1")["review_tool"] = "rev"
+    _set_review_tool(env.s, "db", "t-1", "rev")
     assert gitops.do_merge("db", "t-1", env.s) == (True, "", "")
     assert g(env.repo, "log", "-1", "--format=%B", "develop") == (
         "Merge branch 'feature/x' into develop\n\nReviewed-by: R <r@example.com>"
@@ -526,7 +551,7 @@ def _merge_into_calls(src):
 def test_req166_e_change_merge_carries_the_trailer(change_env, rtools, monkeypatch):  # noqa: F811
     e = change_env
     monkeypatch.setattr(gitops.C, "tools", rtools, raising=False)
-    gitops.tstate(e.s, "db", "epic")["review_tool"] = "rev"
+    _set_review_tool(e.s, "db", "epic", "rev")
     seen = []
 
     def spy(real, branch, target, **kw):
@@ -623,7 +648,7 @@ def test_req166_g_text_from_beads_never_reaches_the_merge_commit(env, rtools, mo
     g(env.repo, "add", "more")
     g(env.repo, "commit", "-qm", f"work\n\n{forged}")
     g(env.repo, "checkout", "-q", "docs/x")
-    gitops.tstate(env.s, "db", "t-1")["review_tool"] = "rev"
+    _set_review_tool(env.s, "db", "t-1", "rev")
     assert gitops.do_merge("db", "t-1", env.s) == (True, "", "")
     body = g(env.repo, "log", "-1", "--format=%B", "develop")
     assert "CEO" not in body and "Mallory" not in body
@@ -659,7 +684,7 @@ def test_review_state_is_saved_before_readiness_and_the_finalizer_keeps_the_merg
     monkeypatch.setattr(gitops, "hold_for_approval", lambda *a, **k: (False, ""))
     _cfg(monkeypatch, {**rtools})
     s = load_state()
-    st = gitops.tstate(s, "db", "t-1")
+    st = _entry(s, "db", "t-1")
     st["review_tool"] = "old"
     save_state(s)
     seen = {}
@@ -670,7 +695,7 @@ def test_review_state_is_saved_before_readiness_and_the_finalizer_keeps_the_merg
         merge_state = load_state()  # the merge job starts at once
         impl = merge_state["tickets"]["db:t-1"]
         seen["tool"] = impl.get("review_tool")
-        seen["trailers"] = gitops.review_trailers(impl)
+        seen["trailers"] = gitops.review_trailers(tickets(merge_state).ticket("db", "t-1"))
         impl.setdefault("history", []).append("merge job")
         save_state(merge_state)
 
@@ -682,3 +707,56 @@ def test_review_state_is_saved_before_readiness_and_the_finalizer_keeps_the_merg
     save_state(s)  # the review job's finalizer
     on_disk = load_state()["tickets"]["db:t-1"]
     assert on_disk["history"] == ["merge job"] and on_disk["review_tool"] == "rev"
+
+
+@pytest.mark.req("REQ-591")
+def test_req591_mapping_from_beads(monkeypatch):
+    """A review without a local mapping is linked through the repository from its Beads record
+    (REQ-412) and then processed for the ticket it reviews."""
+    _cfg(monkeypatch, TOOLS)
+    s = {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
+    row = {"id": "t-1.3", "metadata": {"orch": {"v": 1, "review_of": "t-1"}}}
+    links = []
+    real = StateTickets.link_review
+
+    def spy(self, db, rid, tid):
+        links.append((db, rid, tid))
+        return real(self, db, rid, tid)
+
+    monkeypatch.setattr(StateTickets, "link_review", spy)
+    _, calls, _ = _run_review(
+        monkeypatch, "codex", {"status": "approved"}, rid="t-1.3", s=s, row=row
+    )
+    assert links == [("db", "t-1.3", "t-1")]
+    assert "db:t-1.3" in s["tickets"]  # the review has its own entry
+    assert ("merge",) in calls and ("human",) not in calls  # processed for t-1
+    assert tickets(s).review("db", "t-1.3") is None  # unlinked when the review ended
+
+
+@pytest.mark.req("REQ-591")
+def test_req591_review_linked(workspace):
+    """Creating review `t.2` for `t` links it, gives it its own entry and clears the pending
+    request of `t` once `awaiting-review` is written."""
+    ws = workspace()
+    tid = ws.bd(
+        "csaf-toolkit",
+        "create",
+        "Implement it",
+        "-t",
+        "task",
+        "-l",
+        "role:impl-simple",
+        "-d",
+        "TEST: touch gate-marker",
+        "-p",
+        "1",
+    )["id"]
+    ws.orch("run", "--max", "1")
+    assert "awaiting-review" in ws.issues("csaf-toolkit")[tid]["labels"]
+    state = json.loads((ws.sys / ".orchestra" / "state.json").read_text(encoding="utf-8"))
+    repo = tickets(state)
+    [rid] = repo.reviews_of("csaf-toolkit", tid)
+    review = repo.review("csaf-toolkit", rid)
+    assert review is not None and review.review_of == tid
+    assert f"csaf-toolkit:{rid}" in state["tickets"]
+    assert repo.pending_review("csaf-toolkit", tid) is None

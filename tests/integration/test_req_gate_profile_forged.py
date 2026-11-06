@@ -14,6 +14,7 @@ import pytest
 
 from beads_orch import gitops, journal, loop, schedule
 from beads_orch.config import C
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gate_debt import DB, calls, debt_tickets
 from tests.integration.test_gate_debt import env as debt_env  # noqa: F401  (fixture)
 from tests.integration.test_logs_metrics import G1, G2, _gate, _metrics, _write
@@ -335,7 +336,7 @@ def test_req337_hj5_merge_or_hold_is_the_same_under_both_host_names(approval_env
             branch = f"feature/{kind}-{name}"
             g(ae.repo, "branch", branch, "develop")
             _commit_on_branch(ae.repo, branch, ae.tmp / f"seed-{kind}-{name}", path, f"{name}\n")
-            gitops.tstate(ae.s, APPROVAL_DB, tid)["branch"] = branch
+            ticket_repo(ae.s).put(ticket_repo(ae.s).ticket(APPROVAL_DB, tid).evolve(branch=branch))
             gitops.merge_or_hold(APPROVAL_DB, gitops.issue(APPROVAL_DB, tid), ae.s)
             loop._merge_pending_ready(ae.s)  # merges happen only in the merge queue
             entry = _entry(ae, tid)

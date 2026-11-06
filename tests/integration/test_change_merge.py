@@ -13,6 +13,7 @@ from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
 from beads_orch.config import C
 from beads_orch.ports.vcs import MergeOutcome
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gitops import patch_vcs
 
 
@@ -195,9 +196,11 @@ def test_target_moves_once_then_succeeds(env, monkeypatch):
 def test_change_merge_registers_the_epic_decision(env, monkeypatch, gate_ok):
     e = env
     e.gate = (gate_ok, "red", "code")
-    gitops.tstate(e.s, "db", "epic")["decision"] = {"text": "d"}
+    ticket_repo(e.s).put(ticket_repo(e.s).ticket("db", "epic").evolve(decision={"text": "d"}))
     seen = []
-    monkeypatch.setattr(gitops.decisions, "ensure_record", lambda *a: seen.append(("ensure", a[1])))
+    monkeypatch.setattr(
+        gitops.decisions, "ensure_record", lambda *a: seen.append(("ensure", a[1])) or a[2]
+    )
     monkeypatch.setattr(
         gitops.decisions, "register_merged", lambda s, db, tid, st, scope, tgt: seen.append(scope)
     )

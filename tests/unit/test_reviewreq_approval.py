@@ -7,6 +7,7 @@ import pytest
 from beads_orch import gitops, hooks, notify
 from beads_orch import reviewreq as rr
 from beads_orch.state import approval_of
+from beads_orch.store.tickets import tickets as ticket_repo
 
 DB = "db"
 TIP, OLD, PUSHED = "a" * 40, "b" * 40, "c" * 40
@@ -50,7 +51,8 @@ def setup(monkeypatch):
         rec = {"number": 1, "pushed_tip": pushed}
         if baseline is not None:
             rec["baseline"] = baseline
-        gitops.tstate(s, DB, "t")["review_request"] = rec
+        repo = ticket_repo(s)
+        repo.put(repo.ticket(DB, "t").evolve(review_request=rec))
         done = rr.read_approval(DB, {"id": "t", "title": "T"}, s)
         return done, s, notes
 
@@ -105,7 +107,7 @@ def _base(tip, *logins):
 
 
 def _stored(s):
-    return gitops.tstate(s, DB, "t")["review_request"].get("baseline")
+    return s["tickets"][f"{DB}:t"]["review_request"].get("baseline")
 
 
 @pytest.mark.parametrize(

@@ -22,6 +22,7 @@ from urllib.parse import quote, urljoin, urlsplit
 from . import approval, hooks, secrets
 from .config import C, Config
 from .state import OID_RE, approval_of, key
+from .store.tickets import tickets
 from .util import log, utc_z
 
 MAX_BYTES = 1024 * 1024
@@ -523,31 +524,47 @@ def _fail(db: str, tid: str, title: str, rec: dict, reason: str) -> None:
         )
 
 
+def _stored_rr(s: dict, db: str, tid: str) -> Any:
+    """The ticket's stored `review_request` as a plain value (a read-only copy), or None."""
+    r = tickets(s).get(db, tid)
+    return approval._plain(r.review_request) if r else None
+
+
+def _put_rr(s: dict, db: str, tid: str, rec: dict) -> None:
+    repo = tickets(s)
+    repo.put(repo.ticket(db, tid).evolve(review_request=rec))
+
+
 def sync_unit(db: str, i: dict, s: dict) -> bool:
     """Push the unit's branch and open or update its one request; True when the state changed.
 
     Never raises and never touches labels: a failure is stored, logged and notified once.
     """
-    from . import gitops
 
     tid = i["id"]
-    st = gitops.tstate(s, db, tid)
-    old = st.get("review_request")
+    old = _stored_rr(s, db, tid)
     before = json.dumps(old, sort_keys=True, default=str)
     rec = dict(old) if isinstance(old, dict) else {}
     approved = False
+    stored = False
     try:
         _sync(db, i, s, rec)
-        st["review_request"] = rec
+        _put_rr(s, db, tid, rec)
+        stored = True
         approved = read_approval(db, i, s)
+        rec = dict(_stored_rr(s, db, tid) or {})  # read_approval may have changed the record
         rec.pop("error", None)  # only after the whole sync and read-back succeeded
         rec.pop("error_at", None)
     except ReviewError as e:
+        if stored:
+            rec = dict(_stored_rr(s, db, tid) or {})
         _fail(db, tid, str(i.get("title") or ""), rec, e.reason)
     except Exception as e:  # noqa: BLE001 - a provider plugin must never stop the loop
         log(f"review request: {db}/{approval.clean(tid)}: {type(e).__name__}")
+        if stored:
+            rec = dict(_stored_rr(s, db, tid) or {})
         _fail(db, tid, str(i.get("title") or ""), rec, REQUEST_FAILED)
-    st["review_request"] = rec
+    _put_rr(s, db, tid, rec)
     return json.dumps(rec, sort_keys=True, default=str) != before or approved
 
 
@@ -571,16 +588,31 @@ def read_approval(db: str, i: dict, s: dict) -> bool:
     never used. Returns True when an approval was written. A failure raises ReviewError with a
     fixed reason and never approves.
     """
+    tid = i["id"]
+    table = settings(db) or {}
+    approvers = set(table.get("approvers") or [])
+    stored_rec = _stored_rr(s, db, tid)
+    if (
+        not approvers
+        or not isinstance(stored_rec, dict)
+        or not isinstance(stored_rec.get("number"), int)
+    ):
+        return False
+    before = json.dumps(stored_rec, sort_keys=True, default=str)
+    rec = dict(stored_rec)
+    try:
+        return _read_approval(db, i, s, rec, table, approvers)
+    finally:
+        if json.dumps(rec, sort_keys=True, default=str) != before:
+            _put_rr(s, db, tid, rec)
+
+
+def _read_approval(db: str, i: dict, s: dict, rec: dict, table: dict, approvers: set) -> bool:
     from . import gitops
     from .flow import one_line
     from .notify import event, ticket_text
 
     tid = i["id"]
-    table = settings(db) or {}
-    approvers = set(table.get("approvers") or [])
-    rec = gitops.tstate(s, db, tid).get("review_request")
-    if not approvers or not isinstance(rec, dict) or not isinstance(rec.get("number"), int):
-        return False
     cls = hooks.REVIEW_PROVIDERS.get(table.get("provider", ""))
     tip = gitops.approval_tip(db, tid, i, s)
     pushed = rec.get("pushed_tip")
@@ -660,9 +692,9 @@ def _sync(db: str, i: dict, s: dict, rec: dict) -> None:
     provider = cls()
     ctx = make_ctx(db, table.get("project", ""), table.get("api_url", ""))
     title = build_title(tid, str(i.get("title") or ""))
-    tickets = s.get("tickets") or {}
-    entry = tickets.get(gitops.key(db, tid)) or {}
-    body = build_body(name, entry.get("approval_summary"), approval.stored(s, db, tid), tip)
+    r = tickets(s).get(db, tid)
+    summary = approval._plain(r.approval_summary) if r else None
+    body = build_body(name, summary, approval.stored(s, db, tid), tip)
     sha = _sha(body)
     number = rec.get("number")
     req = None

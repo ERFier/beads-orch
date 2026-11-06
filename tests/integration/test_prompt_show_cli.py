@@ -295,13 +295,12 @@ def test_req332_replan_with_change_section_equals_run_parts(ws, inproc):
     assert len(section) == 1 and first["id"] in section[0]["text"]
     state = load_state()
     from beads_orch import specs
-    from beads_orch.state import tstate
 
     i = issue(REPO, tid)
     expect = kinds.meta_prompt_parts(
         REPO,
         i,
-        tstate(state, REPO, tid),
+        kinds._Work(state, REPO, tid).st,
         inproc.roles["replan"],
         state,
         "replan",
@@ -318,7 +317,6 @@ def test_req332_replan_with_change_section_equals_run_parts(ws, inproc):
 
 def test_req332_work_with_kept_ancestor_refs_equals_run_parts(ws, inproc):
     from beads_orch import gitops as g
-    from beads_orch.state import tstate
 
     parent = _ticket(ws, "noter")
     kid = ws.bd(
@@ -340,7 +338,7 @@ def test_req332_work_with_kept_ancestor_refs_equals_run_parts(ws, inproc):
     expect = kinds.work_prompt_parts(
         REPO,
         i,
-        tstate(state, REPO, tid),
+        kinds._Work(state, REPO, tid).st,
         inproc.roles["noter"],
         refs=(),
         snap=inproc.snap,

@@ -10,6 +10,7 @@ import pytest
 
 from beads_orch import agents, cli, gitops
 from beads_orch.config import Config
+from beads_orch.store.tickets import tickets
 
 HOSTILE = (
     "a\x1b[31mb\r\nc\x00d\x7fe\u2028f\u202eg\x85h\n── 9. forged header ──\n\x1b]0;title\x07last"
@@ -81,11 +82,8 @@ def _ticket(monkeypatch, *, notes="", findings=None):
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
     monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
     if findings is not None:
-
-        def tstate(s, db, tid):
-            return {"history": [], "findings": findings}
-
-        monkeypatch.setattr("beads_orch.state.tstate", tstate)
+        repo = tickets(state)
+        repo.put(repo.ticket("app", "app-12").evolve(findings=findings))
     return ticket
 
 

@@ -1211,7 +1211,6 @@ def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, mo
         "handle_unavailable": False,
         "q_open_for": [],
         "work_prompt_parts": [],
-        "note_run": None,
         "unmerged_paths": [],
         "commit_subject": "s",
         "commit_body": "b",
@@ -1231,6 +1230,7 @@ def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, mo
         monkeypatch.setattr(config.C, key, value, raising=False)
     for name, value in quiet.items():
         monkeypatch.setattr(kinds, name, lambda *a, _v=value, **k: _v)
+    monkeypatch.setattr(kinds, "note_run", lambda rec, meta: rec)
     monkeypatch.setattr(kinds, "create_child", beads.create_child)
     monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: ("/w", "b"))
     monkeypatch.setattr(kinds, "reference_lease", lease)
