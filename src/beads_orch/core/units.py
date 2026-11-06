@@ -116,6 +116,15 @@ def _freeze(value: object) -> object:
     return value
 
 
+def _thaw(value: object) -> object:
+    """Turn frozen containers back into plain JSON data: mappings to dicts, tuples to lists."""
+    if isinstance(value, Mapping):
+        return {k: _thaw(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_thaw(v) for v in value]
+    return value
+
+
 @dataclass(frozen=True, kw_only=True)
 class _RunRecord:
     """Run fields shared by tickets and their review tickets.
@@ -462,3 +471,164 @@ class MiniChangeRecord(_ChangeLevelRecord):
 
     _KIND: ClassVar[UnitKind] = UnitKind.MINI_CHANGE
     branch_prefix: str | None = None
+
+
+class QuestionState(StrEnum):
+    """Where a question stands: answered, its notification deferred, or still asked."""
+
+    ASKED = "asked"
+    DEFERRED = "deferred"
+    ANSWERED = "answered"
+
+
+@dataclass(frozen=True)
+class QuestionMirror:
+    """The system-level question ticket that mirrors a repo question."""
+
+    db: str
+    id: str
+
+
+@dataclass(frozen=True, kw_only=True)
+class QuestionRecord:
+    """Typed, versioned view of a stored question.
+
+    `stored()` gives the dict of the stored form. A field that was absent in the stored dict
+    stays absent: `_present` (not compared, not shown) holds the stored keys the record was read
+    with, `evolve` adds the names it changes, and a field that is set (not None, options not
+    empty) is written even when it is not listed. A transition returns the next version, sets
+    the fields today's code sets and never checks the state it starts from.
+    """
+
+    db: str
+    id: str
+    blocks: str
+    question: str
+    context: str | None = None
+    options: Mapping[str, str] = field(default_factory=lambda: MappingProxyType({}))
+    suggest: str | None = None
+    answerer: str | None = None
+    asked_for: str | None = None
+    asked_at: str | None = None
+    answer: str | None = None
+    answered_by: str | None = None
+    answered_at: str | None = None
+    general: bool | None = None
+    mirror: QuestionMirror | None = None
+    triage_role: str | None = None
+    notify_deferred: bool | None = None
+    stop: str | None = None
+    reused_from: str | None = None
+    opus_note: str | None = None
+    version: int = 1
+    schema: int = RECORD_SCHEMA
+    extra: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
+    _present: frozenset[str] = field(default=frozenset(), compare=False, repr=False)
+
+    _STORED: ClassVar[tuple[str, ...]] = (
+        "db", "id", "blocks", "question", "context", "options", "suggest", "answerer",
+        "asked_for", "asked_at", "answer", "answered_by", "answered_at", "general", "mirror",
+        "triage_role", "notify_deferred", "stop", "reused_from", "opus_note",
+    )  # fmt: skip
+
+    def __post_init__(self) -> None:
+        if self.version < 1:
+            raise ValueError(f"record version must be >= 1: {self.version}")
+        object.__setattr__(self, "options", _freeze(dict(self.options)))
+        object.__setattr__(self, "extra", _freeze(dict(self.extra)))
+        object.__setattr__(self, "_present", frozenset(self._present))
+
+    @property
+    def ref(self) -> UnitRef:
+        return UnitRef(UnitKind.QUESTION, self.db, self.id)
+
+    @property
+    def state(self) -> QuestionState:
+        if self.answer:
+            return QuestionState.ANSWERED
+        return QuestionState.DEFERRED if self.notify_deferred is True else QuestionState.ASKED
+
+    def evolve(self, **changes: object) -> Self:
+        """Return the next version; identity and record metadata cannot be replaced."""
+        allowed = {f.name for f in fields(self) if f.init} - {"version", "schema", "_present"}
+        unknown = changes.keys() - allowed
+        if unknown:
+            raise TypeError(f"fields cannot be evolved: {', '.join(sorted(unknown))}")
+        present = self._present | (changes.keys() & set(self._STORED))
+        # Field names are checked above; replace cannot statically type dynamic keyword values.
+        return replace(
+            self,
+            version=self.version + 1,
+            _present=present,
+            **changes,  # type: ignore[arg-type]
+        )
+
+    def to_unit(self) -> UnitRecord:
+        data = self.stored()
+        for name in ("version", "schema"):
+            del data[name]
+        return UnitRecord(self.ref, "recorded", version=self.version, schema=self.schema, data=data)
+
+    def stored(self) -> dict[str, object]:
+        """The dict of the stored form: extra first, then every field that is set or present."""
+        out: dict[str, object] = {k: _thaw(v) for k, v in self.extra.items()}
+        for name in self._STORED:
+            value = getattr(self, name)
+            if name in ("db", "id", "blocks", "question"):
+                out[name] = value
+            elif name == "options":
+                if value or name in self._present:
+                    out[name] = dict(value)
+            elif value is not None or name in self._present:
+                out[name] = (
+                    {"db": value.db, "id": value.id} if name == "mirror" and value else value
+                )
+        out["version"] = self.version
+        out["schema"] = self.schema
+        return out
+
+    def triaged(self, role: str) -> Self:
+        return self.evolve(answerer="opus", triage_role=role, notify_deferred=False)
+
+    def deferred(self) -> Self:
+        return self.evolve(notify_deferred=True)
+
+    def released(self) -> Self:
+        return self.evolve(notify_deferred=False)
+
+    def escalated(self, note: str | None) -> Self:
+        return self.evolve(answerer="human", opus_note=note)
+
+    def mirrored(self, db: str, id: str) -> Self:
+        return self.evolve(mirror=QuestionMirror(db, id))
+
+    def reused(self, earlier: str) -> Self:
+        return self.evolve(reused_from=earlier)
+
+    def answered(self, text: str, by: str, at: str, general: bool) -> Self:
+        return self.evolve(answer=text, answered_by=by, answered_at=at, general=general)
+
+
+@dataclass(frozen=True, kw_only=True)
+class WorkPackageRecord:
+    """A system ticket's work package: the repo database it targets and its epic."""
+
+    db: str
+    key: str
+    target: str | None = None
+    epic: str | None = None
+    extra: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "extra", _freeze(dict(self.extra)))
+
+    @property
+    def ref(self) -> UnitRef:
+        return UnitRef(UnitKind.WORK_PACKAGE, self.db, self.key)
+
+    def stored(self) -> dict[str, object]:
+        return {
+            **{k: _thaw(v) for k, v in self.extra.items()},
+            "db": self.target,
+            "epic": self.epic,
+        }
