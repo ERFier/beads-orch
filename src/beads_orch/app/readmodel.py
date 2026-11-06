@@ -40,8 +40,9 @@ from ..services.readmodel import (
     WipFacts,
     project,
 )
-from ..state import approval_of, dispatch_pause, pause_entries, q_all, runs
+from ..state import approval_of, dispatch_pause, pause_entries, runs
 from ..store.changes import changes as change_repo
+from ..store.questions import questions as question_repo
 from ..store.tickets import tickets as ticket_repo
 
 _READ_ERRORS = (ConfigError, OSError, subprocess.SubprocessError)
@@ -227,7 +228,11 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
     job_of = {
         (e.get("db"), e["tid"]): job for job, e in all_runs.items() if e.get("tid") and e.get("db")
     }
-    questions = [q for q in q_all() if not q.get("answer")] if Need.WAITING in need else []
+    questions = (
+        [q.stored() for q in question_repo().questions() if not q.answer]
+        if Need.WAITING in need
+        else []
+    )
     approvals: dict[tuple[str, str], ApprovalFacts] = {}
     raw_wps = s.get("wps")
     wps: dict = raw_wps if isinstance(raw_wps, dict) else {}

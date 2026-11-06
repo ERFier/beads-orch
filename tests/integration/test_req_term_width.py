@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 from beads_orch import agents, gitops
 from beads_orch.config import C
 from beads_orch.hooks import STRATEGIES
@@ -54,7 +56,9 @@ def test_lu9q_agent_gets_fixed_terminal_size(monkeypatch, tmp_path):
     monkeypatch.setattr(agents, "install_fingerprint", lambda: "same")
     monkeypatch.setattr(agents, "_check_install", lambda *args: None)
     monkeypatch.setattr(agents, "restore_ticket", lambda *args: None)
-    monkeypatch.setattr(agents, "q_open_for", lambda *args: [])
+    monkeypatch.setattr(
+        agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
 
     class TestStrategy(Strategy):
         name = "test"

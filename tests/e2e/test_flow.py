@@ -13,6 +13,7 @@ import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -4028,7 +4029,9 @@ def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
     monkeypatch.setattr(loop, "issue", lambda db, tid: shown.append(tid) or {**row, "id": tid})
     sent = []
     monkeypatch.setattr(loop, "notify_event", lambda *a, **k: sent.append(a[1]))
-    monkeypatch.setattr(loop, "q_all", lambda: [])
+    monkeypatch.setattr(
+        loop, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     s = {"notified": []}
     loop.notify_human_tasks(s, {"db": [row, bare]})
     assert shown == ["x-2"] and len(sent) == 2

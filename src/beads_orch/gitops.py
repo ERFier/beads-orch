@@ -88,10 +88,10 @@ from .state import (
     OID_RE,
     IdNumber,
     load_state,
-    q_all,
     save_state,
 )
 from .store.changes import changes as change_repo
+from .store.questions import questions as question_repo
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
 from .util import (
@@ -3627,9 +3627,7 @@ def held_change(db: str, tid: str, s: dict) -> ChangeUnit | None:
     rv = ticket_repo(s).review(db, tid) if ct and tid != ct else None
     if ct and (tid == ct or (rv is not None and rv.review_of == ct)):
         return None  # the resolution ticket and its review pass the hold (ADR-0038)
-    if ct and any(
-        q.get("db") == db and q.get("id") == tid and q.get("blocks") == ct for q in q_all()
-    ):
+    if ct and any(q.id == tid for q in question_repo().questions(db, ct)):
         return None  # a question that blocks the resolution ticket must run, or both wait
     return found
 

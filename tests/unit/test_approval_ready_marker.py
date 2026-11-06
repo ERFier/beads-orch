@@ -7,6 +7,8 @@ require_approval, a pipeline hold and the stored decision.
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from beads_orch import approval, cli
@@ -151,7 +153,9 @@ def _quiet_status(monkeypatch):
     from beads_orch import schedule
     from beads_orch.config import C
 
-    monkeypatch.setattr(cli, "q_all", lambda: [])
+    monkeypatch.setattr(
+        cli, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     monkeypatch.setattr(cli, "_pipeline_lines", lambda *a: [])
     monkeypatch.setattr(cli, "_job_lines", lambda s: ([], set()))
     monkeypatch.setattr(loop_mod, "read_ready", lambda: {})

@@ -269,26 +269,30 @@ def _ask_args(tid, **kw):
 
 
 def _ask_with_loop_release(ws, monkeypatch, *, loop_before_claim: bool):
-    """Run `cmd_ask` with `kinds.notify_deferred` of the loop between flag set and claim."""
+    """Run `cmd_ask` with the loop's release between the flag set and the claim."""
     from beads_orch import cli, kinds
+    from beads_orch.app import questions as app_questions
+    from beads_orch.services.questions import QuestionRouter
+    from beads_orch.store.questions import question_from
 
     sent: list[str] = []
     monkeypatch.setattr(cli, "notify_event", lambda name, text, **k: sent.append(text))
     monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: sent.append(text))
     tid = ws.bd(DB, "create", "Worker task")["id"]
-    real = cli.complete_ask
+    real = QuestionRouter.complete
 
-    def complete(q, blocked=None):
-        real(q, blocked)
+    def complete(self, q, blocked=None):
+        done = real(self, q, blocked)
         if loop_before_claim:  # the loop reads the flag the ask set and releases it
-            kinds.notify_deferred([dict(q, notify_deferred=True)])
+            app_questions.router().release([question_from({**q.stored(), "notify_deferred": True})])
+        return done
 
-    monkeypatch.setattr(cli, "complete_ask", complete)
+    monkeypatch.setattr(QuestionRouter, "complete", complete)
     cli.cmd_ask(_ask_args(tid))
     if not loop_before_claim:  # the loop's next pass holds a copy read before the ask claimed
         (path,) = C.qdir.glob("*.json")
         q = json.loads(path.read_text(encoding="utf-8"))
-        kinds.notify_deferred([dict(q, notify_deferred=True)])
+        app_questions.router().release([question_from({**q, "notify_deferred": True})])
     (path,) = C.qdir.glob("*.json")
     return sent, json.loads(path.read_text(encoding="utf-8"))
 
@@ -304,18 +308,20 @@ def test_req270_ask_and_loop_notify_a_question_once(workspace, monkeypatch, loop
 
 def test_req270_question_answered_before_the_claim_is_not_notified(workspace, monkeypatch):
     from beads_orch import kinds
+    from beads_orch.app import questions as app_questions
+    from beads_orch.store.questions import FileQuestions, question_from
 
     ws = workspace()
     _load(ws)
     sent: list[str] = []
     monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: sent.append(text))
     q = {"id": "q-1", "db": DB, "blocks": "t-1", "question": "Why?", "answer": None}
-    kinds.set_notify_deferred(q, True)
-    stale = dict(q)  # the loop read this copy before the answer arrived
+    stale = FileQuestions().put(question_from({**q, "notify_deferred": True}))
+    # the loop read this copy before the answer arrived
     (path,) = C.qdir.glob("*.json")
     on_disk = json.loads(path.read_text(encoding="utf-8"))
     path.write_text(json.dumps({**on_disk, "answer": "A"}), encoding="utf-8")
-    kinds.notify_deferred([stale])
+    app_questions.router().release([stale])
     assert sent == []
     assert json.loads(path.read_text(encoding="utf-8"))["notify_deferred"] is True
 

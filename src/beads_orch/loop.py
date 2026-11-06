@@ -94,7 +94,7 @@ from .gitops import (
     ticket_base,
 )
 from .hooks import KINDS, Feature, emit, load_plugins, register_feature
-from .kinds import NO_CHANGE_REASON, choose_tool, notify_deferred, usable_tools
+from .kinds import NO_CHANGE_REASON, choose_tool, usable_tools
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .shared import INSTANCE_RE, adopt, instance_id, migrate
@@ -106,13 +106,13 @@ from .state import (
     dispatch_pause,
     load_state,
     pause_entries,
-    q_all,
     remove_run,
     runs,
     save_state,
     valid_approval,
 )
 from .store.changes import changes as change_repo
+from .store.questions import questions as question_repo
 from .store.tickets import tickets as ticket_repo
 from .strategies import provider_of
 from .util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
@@ -313,9 +313,12 @@ def _full(db, r):
 
 
 def notify_human_tasks(s, ready_by_db: dict[str, list[dict]] | None = None):
-    questions = q_all()
-    notify_deferred(questions)
-    log_slow_questions(questions)
+    from .app import questions as app_questions
+
+    questions = list(question_repo().questions())
+    if any(q.notify_deferred is True and not q.answer for q in questions):
+        app_questions.router().release(questions)
+    log_slow_questions([q.stored() for q in questions])
     if ready_by_db is None:
         ready_by_db = read_ready()
     for db, rows in ready_by_db.items():

@@ -602,12 +602,13 @@ def collect(mode: Mode) -> tuple[dict, list[str]]:
     value holds one `graph: <repo>: <reason>` line per repo whose bd call failed. Raises
     `LookupError(name)` when a ticket or change selects nothing and no repo failed.
     """
-    from .state import load_state, q_all
+    from .state import load_state
+    from .store.questions import questions as question_repo
 
     problems: list[str] = []
     with contextlib.redirect_stdout(sys.stderr):  # util.log and the parsers print to stdout
         state = load_state()
-        questions = q_all()
+        questions = [q.stored() for q in question_repo().questions()]
         rows_by_db: dict[str, list[dict]] = {}
         failed: set[str] = set()
         for db in all_dbs():

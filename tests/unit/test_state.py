@@ -890,14 +890,24 @@ def test_req191_concurrent_copies_keep_both(st, seed, mut1, mut2, check, order):
     [(None, 3), (2, 1), (-1, 3), (True, 3), ("x", 3), (2.0, 3), (5, 0)],
 )
 def test_req14_e_questions_since_replan(st, monkeypatch, at, want):
+    from beads_orch.app import questions as app_questions
+
     monkeypatch.setattr(C, "qdir", st / "questions", raising=False)
-    for n in range(3):
-        state_mod.q_save({"id": f"q{n}", "db": "d", "blocks": "t", "answer": "A" if n else None})
-    state_mod.q_save({"id": "other", "db": "d", "blocks": "u"})
-    entry = {} if at is None else {"questions_at_replan": at}
-    assert state_mod.question_total("d", "t") == 3
-    assert state_mod.questions_since_replan("d", "t", entry) == want
-    assert state_mod.questions_since_replan("d", "t", None) == 3
+    monkeypatch.setattr(C, "roles", {}, raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"d": {}}, raising=False)
+    monkeypatch.setattr(C, "system", "d", raising=False)
+    C.qdir.mkdir(parents=True)
+    rows = [
+        {"id": f"q{n}", "db": "d", "blocks": "t", "answer": "A" if n else None} for n in range(3)
+    ]
+    rows.append({"id": "other", "db": "d", "blocks": "u"})
+    for row in rows:
+        (C.qdir / f"d__{row['id']}.json").write_text(json.dumps(row))
+    router = app_questions.router()
+    assert router.total("d", "t") == 3
+    assert router.since_replan("d", "t", at) == want
+    assert router.since_replan("d", "t", None) == 3
 
 
 def test_req264_tickets_entries_of_two_state_copies_are_both_kept_and_runs_end_empty(st):
@@ -1212,7 +1222,7 @@ def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, mo
         "sync_with_base": True,
         "route_questions": False,
         "handle_unavailable": False,
-        "q_open_for": [],
+        "_questions": SimpleNamespace(open_for=lambda *a: []),
         "work_prompt_parts": [],
         "unmerged_paths": [],
         "commit_subject": "s",
@@ -1256,26 +1266,40 @@ def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, mo
     assert store.rows[0]["description"].splitlines()[-1] == "orch-key: review:t0:0"
 
 
+class _Saved:
+    """The question files of the test's question folder, as a dict of id to stored form."""
+
+    @staticmethod
+    def _files():
+        return sorted(C.qdir.glob("*.json")) if C.qdir.exists() else []
+
+    def __getitem__(self, qid):
+        path = next(p for p in self._files() if p.name.endswith(f"__{qid}.json"))
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    def __iter__(self):
+        return iter([p.name.split("__", 1)[1][: -len(".json")] for p in self._files()])
+
+    def clear(self):
+        for p in self._files():
+            p.unlink()
+
+
 @pytest.fixture
-def asks(store, monkeypatch):
+def asks(store, monkeypatch, tmp_path):
     from beads_orch import beads, cli
 
-    saved: dict = {}
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
     monkeypatch.setattr(C, "roles", {}, raising=False)
-    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"sys": {}, "db": {}}, raising=False)
     monkeypatch.setattr(C, "system", "sys", raising=False)
     monkeypatch.setattr(cli, "agent_db", lambda a: "db")
     monkeypatch.setattr(cli, "issue", lambda db, tid: {"priority": 2})
     monkeypatch.setattr(cli, "role_of", lambda b: None)
-    monkeypatch.setattr(cli, "root_of", lambda t: None)
-    monkeypatch.setattr(cli, "bd_create", beads.bd_create)
-    monkeypatch.setattr(cli, "q_open_for", lambda db, blocks: list(saved.values()))
-    monkeypatch.setattr(cli, "q_save", lambda q: saved.__setitem__(q["id"], dict(q)))
-    monkeypatch.setattr(cli, "complete_ask", lambda q, b: None)
-    monkeypatch.setattr(cli, "_defer_notification", lambda *a: False)
-    monkeypatch.setattr(cli, "set_notify_deferred", lambda q, v: cli.q_save(q))
-    monkeypatch.setattr(cli, "claim_deferred", lambda q: None)
-    return SimpleNamespace(saved=saved, store=store)
+    monkeypatch.setattr(beads, "dep_add", lambda *a: True)
+    return SimpleNamespace(saved=_Saved(), store=store)
 
 
 def _ask(answerer="opus", options=("A=x", "B=y")):
@@ -1308,11 +1332,18 @@ def test_ask_replay_after_lost_question_state_reuses_the_ticket(asks, capsys):
 
 
 def test_ask_reuse_replay_after_lost_question_state_reuses_the_ticket(asks, monkeypatch, capsys):
-    from beads_orch import cli
+    from beads_orch.core.units import QuestionRecord
+    from beads_orch.services.questions import QuestionRouter
 
     monkeypatch.setattr(C, "roles", {"": {"question_triage": "triage"}}, raising=False)
-    monkeypatch.setattr(cli, "reusable_answer", lambda db, tid, text: {"id": "e-1", "answer": "A"})
-    monkeypatch.setattr(cli, "record_answer", lambda q, text, by: None)
+    monkeypatch.setattr(
+        QuestionRouter,
+        "reusable",
+        lambda self, db, tid, text: QuestionRecord(
+            db=db, id="e-1", blocks=tid, question="Q?", answer="A"
+        ),
+    )
+    monkeypatch.setattr(QuestionRouter, "answer", lambda self, q, text, by, **kw: q)
     _ask("opus")
     asks.saved.clear()  # crash before the reuse question state was saved
     _ask("opus")
@@ -1330,26 +1361,27 @@ def keyed(store, monkeypatch):
     return store
 
 
-def test_replayed_mirror_and_threat_requests_reuse_their_ticket(keyed, monkeypatch):
+def test_replayed_mirror_and_threat_requests_reuse_their_ticket(keyed, monkeypatch, tmp_path):
     from beads_orch import kinds
+    from beads_orch.app import questions as app_questions
     from beads_orch.config import C
+    from beads_orch.core.units import QuestionRecord
 
     monkeypatch.setattr(C, "system", "sys", raising=False)
-    monkeypatch.setattr(kinds, "dep_add", lambda *a: True)
-    monkeypatch.setattr(kinds, "q_save", lambda q: None)
-    monkeypatch.setattr(kinds, "q_format", lambda q: "question text")
-    q = {
-        "id": "a-9",
-        "db": "a",
-        "blocks": "a-1",
-        "question": "Which?",
-        "asked_for": "system",
-        "mirror": None,
-    }
+    monkeypatch.setattr(C, "roles", {}, raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"sys": {}, "a": {}}, raising=False)
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
+    q = QuestionRecord(
+        db="a", id="a-9", blocks="a-1", question="Which?", asked_for="system", mirror=None
+    )
     blocked = {"id": "a-1", "priority": 2, "dependencies": []}
-    kinds.complete_ask(q, blocked)
-    q["mirror"] = None  # the state save was lost: the replay asks again
-    kinds.complete_ask(q, blocked)
+    router = app_questions.router()
+    router.complete(q, blocked)
+    for p in C.qdir.glob("*.json"):  # the state save was lost: the replay asks again
+        p.unlink()
+    router.complete(q, blocked)
     assert [r["description"].splitlines()[-1] for r in keyed.rows] == ["orch-key: mirror:a:a-9"]
 
     monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
