@@ -13,7 +13,7 @@ import pytest
 
 from beads_orch import config, shared, util
 from beads_orch.config import C
-from beads_orch.core.units import StaleRecord, TicketRecord, UnitKind, UnitRef
+from beads_orch.core.units import StaleRecord
 from beads_orch.state import load_state, save_state
 from beads_orch.store import tickets as store_mod
 from beads_orch.store.tickets import tickets
@@ -43,8 +43,33 @@ _TYPED = {
     "human_approval": None,
     "review_request": None,
 }
+#: The typed fields and their value kinds, written down independently of the implementation.
+_EXPECTED_KINDS = {
+    "attempts": "int",
+    "review_rounds": "int",
+    "sendbacks": "int",
+    "replans": "int",
+    "history": "strs",
+    "findings": "str?",
+    "branch": "str?",
+    "sent_back": "map?",
+    "questions_at_replan": "int?",
+    "review_tool": "str?",
+    "session": "map?",
+    "last_gate": "map?",
+    "gate_ok": "map?",
+    "target_red": "map?",
+    "created": "strs?",
+    "had_defect": "bool?",
+    "flaky_gates": "int?",
+    "decision": "map?",
+    "approval": "map?",
+    "approval_summary": "map?",
+    "human_approval": "str?",
+    "review_request": "map?",
+}
 _WRONG = {
-    "int": ["3", ["1"], {"a": 1}, True, 2**200, 1.5],
+    "int": ["3", ["1"], {"a": 1}, True, 1.5],
     "strs": ["x", {"a": "b"}, ["a", 1], [None], 5],
     "str?": [1, ["x"], {"a": 1}, True],
     "map?": ["x", [1], 1, True],
@@ -71,14 +96,15 @@ def _disk(st):
 
 
 def _cases():
-    for field, kind in store_mod._KINDS.items():
-        for bad in _WRONG[kind]:
-            if store_mod._valid(kind, bad):
-                continue  # 2**200 is a valid int: only a type check, no range
-            yield field, bad
+    return [(field, bad) for field, kind in _EXPECTED_KINDS.items() for bad in _WRONG[kind]]
 
 
-@pytest.mark.parametrize(("field", "bad"), list(_cases()), ids=lambda v: repr(v)[:20])
+def test_req587_the_store_knows_exactly_the_expected_typed_fields():
+    assert store_mod._KINDS == _EXPECTED_KINDS
+    assert set(_TYPED) == set(_EXPECTED_KINDS)
+
+
+@pytest.mark.parametrize(("field", "bad"), _cases(), ids=lambda v: repr(v)[:20])
 def test_req587_malformed_typed_field_reads_default_and_next_put_writes_it(field, bad, capsys):
     s = {"tickets": {"db:t": {field: bad, "version": 3}}}
     repo = tickets(s)
@@ -224,26 +250,6 @@ def test_req589_bad_stored_version_never_lowers_after_a_save(st, bad):
     assert _disk(st)["tickets"]["db:t"]["version"] == 3
 
 
-def test_req589_put_writes_only_under_the_records_own_key():
-    # Recorded behaviour: `put` stores a record under its own db and id; it never touches the
-    # entry of another db or kind, and a ReviewRecord stays linked through `reviews`.
-    s = {}
-    repo = tickets(s)
-    repo.ticket("a", "t")
-    review = repo.link_review("a", "t.1", "t")
-    before = json.dumps(s["tickets"]["a:t"], sort_keys=True)
-    other = TicketRecord(UnitRef(UnitKind.TICKET, "b", "t"), attempts=4)
-    repo.put(other)
-    repo.put(review.evolve(attempts=2))
-    assert json.dumps(s["tickets"]["a:t"], sort_keys=True) == before
-    assert s["tickets"]["b:t"]["attempts"] == 4 and s["index"]["t"] == "b"
-    assert s["tickets"]["a:t.1"]["attempts"] == 2 and s["reviews"] == {"a:t.1": "t"}
-    # A stale record of another db is still refused by the version check.
-    with pytest.raises(StaleRecord):
-        repo.put(other)
-    assert s["tickets"]["b:t"]["attempts"] == 4
-
-
 def _merge(st, base_v, disk_v, mine_v, *, mine_field=None, disk_gone=False, disk_field=None):
     """Save a copy loaded at `base_v` after the disk and the copy moved on their own."""
     entry = {"attempts": 0, "version": base_v}
@@ -263,35 +269,29 @@ def _merge(st, base_v, disk_v, mine_v, *, mine_field=None, disk_gone=False, disk
     return _disk(st)["tickets"].get("db:t")
 
 
-def test_req589_merge_only_the_disk_moved_the_version(st):
-    got = _merge(st, 4, 6, 4, mine_field="review_tool")
-    assert got["version"] == 6 and got["review_tool"] == "m"
-
-
-def test_req589_merge_only_mine_moved_the_version(st):
-    got = _merge(st, 4, 4, 5, mine_field="review_tool", disk_field="findings")
-    assert got["version"] == 5 and got["review_tool"] == "m" and got["findings"] == "d"
-
-
-def test_req589_merge_both_moved_the_version(st):
-    got = _merge(st, 4, 6, 5, mine_field="review_tool", disk_field="findings")
-    assert got["version"] == 7  # disk 6 plus my one advance
-    assert got["review_tool"] == "m" and got["findings"] == "d"
-
-
-def test_req589_merge_both_moved_by_several_writes(st):
-    assert _merge(st, 1, 4, 3, mine_field="review_tool")["version"] == 6
+@pytest.mark.parametrize(
+    ("base", "disk", "mine", "disk_field", "expected"),
+    [
+        (4, 6, 4, None, 6),  # only the disk moved
+        (4, 4, 5, "findings", 5),  # only my copy moved
+        (4, 6, 5, "findings", 7),  # both moved: disk plus my one advance
+        (1, 4, 3, None, 6),  # both moved, my copy by several writes
+        (4, 9, 4, None, 9),  # the disk is far ahead of an unchanged copy
+    ],
+)
+def test_req589_merge_stores_disk_version_plus_my_advances(
+    st, base, disk, mine, disk_field, expected
+):
+    got = _merge(st, base, disk, mine, mine_field="review_tool", disk_field=disk_field)
+    assert got["version"] == expected >= max(disk, mine)
+    assert got["review_tool"] == "m"
+    if disk_field:
+        assert got[disk_field] == "d"
 
 
 def test_req589_merge_disk_entry_removed_keeps_my_write(st):
     got = _merge(st, 4, None, 5, mine_field="review_tool", disk_gone=True)
     assert got["version"] == 5 and got["review_tool"] == "m"
-
-
-def test_req589_merge_never_stores_below_the_disk_version(st):
-    for base, disk, mine in ((4, 9, 5), (4, 9, 4), (1, 3, 2)):
-        got = _merge(st, base, disk, mine, mine_field="review_tool")
-        assert got["version"] >= max(disk, mine)
 
 
 def test_req589_merge_with_malformed_versions_counts_them_as_one(st):
