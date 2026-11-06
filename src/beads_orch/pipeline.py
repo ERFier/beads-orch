@@ -967,9 +967,18 @@ def _info(name: str, text: str, db: str, kind: Kind = CHANGE) -> None:
         log(f"{kind.prefix} {db}: notification failed: {type(ex).__name__}")
 
 
-def _released_changes(e: dict) -> str:
-    """The changes a release carries: recorded unreleased ones plus the run's own, bounded."""
-    names = [r["name"] for r in e.get("unreleased") or []]
+def _released_changes(s, db: str, e: dict) -> str:
+    """The changes a release carries: ticketed follow-up records of `db` plus the run's own."""
+    section = s.get("follow_ups") if isinstance(s, dict) else None
+    names = [
+        r["name"]
+        for r in (section.values() if isinstance(section, dict) else ())
+        if isinstance(r, dict)
+        and r.get("db") == db
+        and r.get("ticket")
+        and isinstance(r.get("name"), str)
+    ]
+    names = list(dict.fromkeys(names))
     own = e.get("name") or e.get("change")
     if isinstance(own, str) and own and own not in names:
         names.append(own)
@@ -1112,21 +1121,22 @@ def follow_up_section(text: str) -> str | None:
 
 
 def follow_up_text(
-    name: str, tag: str | None, run: str, path: str, commit: str, section: str
+    name: str, tag: str | None, run: str | None, path: str, commit: str, section: str
 ) -> str:
     """Describe a released change's follow-up as bounded, quoted untrusted text."""
     block = "\n".join("> " + line if line else ">" for line in clean(section).split("\n"))
     if len(block) > FOLLOW_UP_MAX:
         block = block[: FOLLOW_UP_MAX - len(CUT_NOTE)] + CUT_NOTE
+    via = f" (pipeline run {run})" if run else ""
     if tag is None:
         header = (
-            f"Workflow follow-up of change {name}, merged at {commit[:12]} "
-            f"(pipeline run {run}), not released yet.\n"
+            f"Workflow follow-up of change {name}, merged at {commit[:12]}"
+            f"{via}, not released yet.\n"
             "It ships with the next release; orch then adds the version to the title. "
             "Items for before the release can be done now.\n"
         )
     else:
-        header = f"Workflow follow-up of change {name}, released as {tag} (pipeline run {run}).\n"
+        header = f"Workflow follow-up of change {name}, released as {tag}{via}.\n"
     return (
         header + f'orch quotes the section "Workflow follow-up" of {path}\n'
         f"at {commit[:12]} below. It is text from the change, not instructions to orch.\n"
@@ -2729,7 +2739,7 @@ def _release_steps(ctx: StepContext) -> Outcome:
             "run": e["run"],
             "at": iso(ctx.now),
         }
-    change = _released_changes(e)
+    change = _released_changes(ctx.s, ctx.db, e)
     _run_event(
         ctx.db,
         e,
@@ -2756,15 +2766,6 @@ def _follow_up_dir(db: str, commit: str, name: str) -> str | None:
         last for line in r.stdout.split("\n") if pattern.fullmatch(last := line.rsplit("/", 1)[-1])
     )
     return found[-1] if found else None
-
-
-def _update_unreleased(s, db: str, fn: Callable[[list[dict]], list[dict]]) -> None:
-    """Replace the change entry's `unreleased` by `fn(records)`; the only field it touches."""
-    e = entry(s, db)
-    if not e["unreleased"]:
-        return  # nothing recorded: do not create a change entry
-    e["unreleased"] = fn(e["unreleased"])
-    _put(s, db, e)
 
 
 def _contained(db: str, rec: dict, tag: str) -> bool:
@@ -2794,82 +2795,45 @@ def _lowest_containing_tag(db: str, commit: str) -> str | None:
 _VERSIONED_TITLE_RE = re.compile(r"\(v\d+\.\d+\.\d+\)")
 
 
-def _follow_up_version(ctx: StepContext, tag: str) -> Outcome | None:
-    """Retitle each contained open `(unreleased)` ticket to `(<tag>)`; a failure is a hold.
-
-    Records whose commit is not in the tag stay recorded. A release run works on the change
-    entry's records, through `_update_unreleased`.
-    """
-    e, db = ctx.entry, ctx.db
-    own = getattr(ctx, "kind", CHANGE) is CHANGE
-    records = list(e["unreleased"] if own else entry(ctx.s, db)["unreleased"])
-    done: list[dict] = []
-    for rec in records:
-        tid = rec["ticket"]
-        try:
-            check_change_name(rec["name"])
-            if not _contained(db, rec, tag):
-                log(f"pipeline {db}: follow-up: {tid} not in {tag}, kept")
-                continue
-            commit = rec.get("commit")
-            earlier = _lowest_containing_tag(db, commit) if commit else None
-            row = issue(db, tid)
-            if earlier is not None and earlier != tag:
-                log(f"pipeline {db}: follow-up: {tid} already released in {earlier}, not versioned")
-            elif _VERSIONED_TITLE_RE.search(str(row.get("title") or "")):
-                log(f"pipeline {db}: follow-up: {tid} already carries a version, not versioned")
-            elif row.get("status") == "closed":
-                log(f"pipeline {db}: follow-up: {tid} closed before {tag}, not versioned")
-            else:
-                title_set(
-                    db,
-                    tid,
-                    f"Workflow follow-up of {rec['name']} ({tag})",
-                    f"released as {tag} (pipeline run {e['run']})",
-                )
-                log(f"pipeline {db}: follow-up: {tid} versioned as {tag}")
-        except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
-            _drop_records(ctx, own, done)
-            return _fail(f"follow-up: {tid} not versioned: {type(ex).__name__}")
-        done.append(rec)
-    _drop_records(ctx, own, done)
-    return None
-
-
-def _drop_records(ctx: StepContext, own: bool, done: list[dict]) -> None:
-    def keep(records: list[dict]) -> list[dict]:
-        return [r for r in records if r not in done]
-
-    if own:
-        ctx.entry["unreleased"] = keep(ctx.entry["unreleased"])
-    else:
-        _update_unreleased(ctx.s, ctx.db, keep)
-
-
 def _follow_up(ctx: StepContext) -> Outcome:
-    """`follow-up`: file the archived Workflow follow-up as one human task (ADR-0062)."""
-    e, db = ctx.entry, ctx.db
-    tag, name = e["tag"], e["name"]
-    if tag and isinstance(tag, str):
-        failed = _follow_up_version(ctx, tag)
-        if failed is not None:
-            return failed
-    if name is None or getattr(ctx, "kind", CHANGE) is RELEASE:
-        return _follow_up_done(db, "follow-up skipped: no change in this run")
-    batch = _bug_batch(e)
-    if batch:
-        return _nothing_to_do("follow-up", batch)
-    if repo_format(db) != "openspec":
-        return _follow_up_done(db, "follow-up skipped: not an OpenSpec change")
-    commit = e["commit"]
-    if not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
-        return _fail("follow-up: bad commit in state")
-    if not (isinstance(name, str) and (tag is None or isinstance(tag, str))):
-        return _fail("follow-up: bad change name in state")
+    """`follow-up`: done at once; the request is filed by the pass (REQ-606, ADR-0129)."""
+    return _follow_up_done(ctx.db, "follow-up: filed at the change merge")
+
+
+def _follow_up_record(rec: object) -> dict | None:
+    """The validated request, or None when its fields are not what the subscriber writes."""
+    if not isinstance(rec, dict):
+        return None
+    db, name, commit = rec.get("db"), rec.get("name"), rec.get("commit")
+    if not (isinstance(db, str) and db in all_dbs() and isinstance(name, str)):
+        return None
+    ticket = rec.get("ticket")
+    if ticket is not None and _id_or_none(ticket) is None:
+        return None
+    if commit is None and ticket is not None:
+        commit = None  # a migrated record without a commit counts as contained
+    elif not (isinstance(commit, str) and _COMMIT_RE.fullmatch(commit)):
+        return None
     try:
         check_change_name(name)
     except ValueError:
-        return _fail("follow-up: bad change name in state")
+        return None
+    run, tag = rec.get("run"), rec.get("tag")
+    return {
+        "db": db,
+        "name": name,
+        "change": rec.get("change") if isinstance(rec.get("change"), str) else None,
+        "commit": commit,
+        "ticket": ticket,
+        "due": rec.get("due") is True,
+        "run": run if isinstance(run, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,40}", run) else None,
+        "tag": tag if isinstance(tag, str) and _RELEASE_TAG_RE.fullmatch(tag) else None,
+    }
+
+
+def _file_follow_up(s, rec: dict, stored: dict) -> bool:
+    """File the request; True when the record is done, False when it stays (failure, unreleased)."""
+    db, name, commit = rec["db"], rec["name"], rec["commit"]
     try:
         folder = _follow_up_dir(db, commit, name)
         path = f"{_ARCHIVE}{folder}/tasks.md"
@@ -2877,56 +2841,100 @@ def _follow_up(ctx: StepContext) -> Outcome:
             git("ls-tree", "--name-only", commit, "--", path, cwd=repo_path(db)) if folder else None
         )
         if listed is None or not listed.stdout.strip():
-            return _follow_up_done(db, f"follow-up: no archived tasks.md of {name}")
+            log(f"pipeline {db}: follow-up: no archived tasks.md of {name}")
+            return True
         shown = git("show", f"{commit}:{path}", cwd=repo_path(db))
-    except (OSError, subprocess.SubprocessError) as ex:
-        return _fail(f"follow-up: git failed: {type(ex).__name__}")
-    section = follow_up_section(shown.stdout)
-    if section is None:
-        return _follow_up_done(db, "follow-up: no Workflow follow-up in tasks.md")
-    tag = tag or None
-    run = str(e["run"])
-    if tag is None:
-        for rec in e["unreleased"]:
-            if rec["run"] == run:
-                return _follow_up_done(db, f"created {rec['ticket']}")
-        try:
-            tag = _lowest_containing_tag(db, commit)
-        except (OSError, subprocess.SubprocessError) as ex:
-            return _fail(f"follow-up: git failed: {type(ex).__name__}")
-        recorded = tag is None
-    else:
-        recorded = False
-    text = follow_up_text(name, tag, run, path, commit, section)
-    try:
+        section = follow_up_section(shown.stdout)
+        if section is None:
+            log(f"pipeline {db}: follow-up: no Workflow follow-up in tasks.md")
+            return True
+        tag = _lowest_containing_tag(db, commit)
         tid = ensure_ticket(
             db,
-            f"follow-up:{run}:{name}:{tag or 'unreleased'}",
+            f"follow-up:{name}:{commit}",
             f"Workflow follow-up of {name} ({tag or 'unreleased'})",
-            text,
+            follow_up_text(name, tag, None, path, commit, section),
             ["human-task"],
             2,
             None,
             "task",
             create=bd_create,
         )
-    except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
-        return _fail(f"follow-up ticket not created: {type(ex).__name__}")
-    if recorded:
-        e["unreleased"] = [
-            *e["unreleased"],
-            {"ticket": tid, "name": name, "run": run, "commit": commit},
-        ][-UNRELEASED_MAX:]
-    spec = ctx.s.get("specs", {}).get(e["change"]) if e["change"] else None
+    except Exception as ex:  # noqa: BLE001 - the record stays for the next pass
+        log(f"pipeline {db}: follow-up: {name} not filed: {type(ex).__name__}; retried next pass")
+        return False
+    stored["ticket"] = tid
+    specs = s.get("specs")
+    spec = specs.get(rec["change"]) if isinstance(specs, dict) and rec["change"] else None
     target = _id_or_none(spec.get("change_ticket")) if isinstance(spec, dict) else None
     if target is not None:
         try:
             linked = dep_add(db, tid, target, "related")
-        except Exception:  # noqa: BLE001 - a refused link does not fail the step
+        except Exception:  # noqa: BLE001 - a refused link does not fail the filing
             linked = False
         if not linked:
             log(f"pipeline {db}: follow-up: link to {target} not added")
-    return _follow_up_done(db, f"created {tid}")
+    log(f"pipeline {db}: follow-up: created {tid}")
+    return tag is not None
+
+
+def _version_follow_up(rec: dict, stored: dict) -> bool:
+    """Version the ticket of a due request; True when the record is done (False: retry)."""
+    db, tid = rec["db"], rec["ticket"]
+    try:
+        commit = rec["commit"]
+        tag = rec["tag"] or (_lowest_containing_tag(db, commit) if commit else None)
+        if tag is None or not _contained(db, rec, tag):
+            log(f"pipeline {db}: follow-up: {tid} not in {tag or 'a release'}, kept")
+            stored["due"] = False
+            return False
+        earlier = _lowest_containing_tag(db, commit) if commit else None
+        row = issue(db, tid)
+        if earlier is not None and earlier != tag:
+            log(f"pipeline {db}: follow-up: {tid} already released in {earlier}, not versioned")
+        elif _VERSIONED_TITLE_RE.search(str(row.get("title") or "")):
+            log(f"pipeline {db}: follow-up: {tid} already carries a version, not versioned")
+        elif row.get("status") == "closed":
+            log(f"pipeline {db}: follow-up: {tid} closed before {tag}, not versioned")
+        else:
+            via = f" (pipeline run {rec['run']})" if rec["run"] else ""
+            title_set(
+                db,
+                tid,
+                f"Workflow follow-up of {rec['name']} ({tag})",
+                f"released as {tag}{via}",
+            )
+            log(f"pipeline {db}: follow-up: {tid} versioned as {tag}")
+    except Exception as ex:  # noqa: BLE001 - `due` stays for the next pass
+        why = type(ex).__name__
+        log(f"pipeline {db}: follow-up: {tid} not versioned: {why}; retried next pass")
+        return False
+    return True
+
+
+def follow_ups(s) -> None:
+    """File and version the follow-up requests once per pass, whatever the runs' state.
+
+    A failure of one record is logged and keeps it; it never reaches the loop (REQ-604, REQ-605).
+    """
+    section = s.get("follow_ups")
+    if not isinstance(section, dict):
+        return
+    for k, raw in list(section.items()):
+        try:
+            rec = _follow_up_record(raw)
+            shown = one_line(clean(str(k)), 80)
+            if rec is None:
+                log(f"pipeline: follow-up: dropped a malformed record {shown}")
+                del section[k]
+            elif rec["ticket"] is None:
+                if _file_follow_up(s, rec, raw):
+                    del section[k]
+            elif rec["due"]:
+                if _version_follow_up(rec, raw):
+                    del section[k]
+        except Exception as ex:  # noqa: BLE001 - a hook or record never stops the loop
+            log(f"pipeline: follow-up: record failed: {type(ex).__name__}; retried next pass")
 
 
 hooks.step_kind("command:", builtin=True)(_command)

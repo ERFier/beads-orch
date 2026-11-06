@@ -1158,11 +1158,10 @@ def test_human_task_replay_reuses_the_ticket_even_when_closed(replay):
 def test_follow_up_replay_reuses_the_ticket_even_when_closed(replay, monkeypatch):
     from beads_orch import pipeline
 
-    monkeypatch.setattr(pipeline, "repo_format", lambda db: "openspec")
     monkeypatch.setattr(pipeline, "_follow_up_dir", lambda *a: "2026-x")
     monkeypatch.setattr(pipeline, "repo_path", lambda db: ".")
     monkeypatch.setattr(pipeline, "follow_up_section", lambda text: "section")
-    monkeypatch.setattr(pipeline, "_follow_up_version", lambda *a: None)
+    monkeypatch.setattr(pipeline, "_lowest_containing_tag", lambda db, commit: "v1.0.0")
     monkeypatch.setattr(
         pipeline, "git", lambda *a, **k: SimpleNamespace(stdout="tasks.md\n", returncode=0)
     )
@@ -1170,12 +1169,11 @@ def test_follow_up_replay_reuses_the_ticket_even_when_closed(replay, monkeypatch
     def site():
         from beads_orch import beads
 
-        e = {"run": "r1", "name": "x", "tag": "v1.0", "commit": "a" * 40, "unreleased": []}
-        e["change"] = None
-        pipeline._follow_up(SimpleNamespace(db="db", entry=e, s={}))
-        return beads.all_issues("db")[-1]["id"]  # the ticket the step filed or reused
+        rec = {"db": "db", "name": "x", "commit": "a" * 40, "change": None}
+        pipeline._file_follow_up({}, rec, {})
+        return beads.all_issues("db")[-1]["id"]  # the ticket the pass filed or reused
 
-    assert replay([pipeline], site, True) == "orch-key: follow-up:r1:x:v1.0"
+    assert replay([pipeline], site, True) == f"orch-key: follow-up:x:{'a' * 40}"
 
 
 def test_conflict_resolution_replay_reuses_an_open_ticket_only(replay, monkeypatch):

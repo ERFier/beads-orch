@@ -32,6 +32,11 @@ def _get() -> EventBus:
                 ("UnitMerged", "UnitTransitioned", "UnitClosed"),
             )
             registry.register("journal", reactions.journal, ("UnitTransitioned",))
+            registry.register(
+                "follow-up",
+                reactions.follow_up,
+                ("UnitMerged", "ChangeArchived", "UnitTransitioned"),
+            )
             _outbox = StateOutbox(log=log)
             _bus = EventBus(_outbox, registry, log, utc_z)
         return _bus

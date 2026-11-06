@@ -8,7 +8,7 @@ import pytest
 
 from beads_orch.app import reactions
 from beads_orch.config import C
-from beads_orch.core.events import UnitClosed, UnitMerged, UnitTransitioned
+from beads_orch.core.events import ChangeArchived, UnitClosed, UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
 
 FLAGGED = {"id": "t-1", "metadata": {"release_after_merge": "true"}}
@@ -277,3 +277,104 @@ def test_req601_failing_notification_is_logged(monkeypatch):
     monkeypatch.setattr(reactions, "log", logs.append)
     reactions.notifications(_run(UnitKind.RELEASE_RUN, "started", message="m"))
     assert logs == ["release db: notification failed: OSError"]
+
+
+COMMIT = "e1ada9c2" + "0" * 32
+
+
+@pytest.fixture
+def fu(st, monkeypatch):
+    """A repo whose change pipeline lists `follow-up`, with an OpenSpec base."""
+    monkeypatch.setattr(C, "pipelines", {"db": {"steps": ["follow-up"]}}, raising=False)
+    monkeypatch.setattr(C, "releases", {}, raising=False)
+    monkeypatch.setattr(reactions, "repo_format", lambda db: "openspec")
+    return st
+
+
+def requests(st):
+    f = st / "state.json"
+    return json.loads(f.read_text(encoding="utf-8")).get("follow_ups", {}) if f.exists() else {}
+
+
+def change_merged(target, name="x"):
+    unit = UnitRef(UnitKind.CHANGE, "db", name)
+    return UnitMerged(unit, 0, AT, source="feature/x", target=target, commit=COMMIT)
+
+
+def archived(target, name="x"):
+    unit = UnitRef(UnitKind.CHANGE, "db", name)
+    return ChangeArchived(unit, 0, AT, target=target, commit=COMMIT)
+
+
+def released(run="0123456789ab", data=None):
+    unit = UnitRef(UnitKind.PIPELINE_RUN, "db", run)
+    return UnitTransitioned(
+        unit, 0, AT, before="release", after="released", data=data or {"tag": "v1.0.0"}
+    )
+
+
+@pytest.mark.req("REQ-603")
+@pytest.mark.parametrize("event", [change_merged("develop"), archived("develop")])
+def test_req603_request_at_the_base(fu, event):
+    reactions.follow_up(event)
+    assert requests(fu) == {
+        f"db:x@{COMMIT}": {
+            "db": "db",
+            "name": "x",
+            "change": "db:openspec/changes/x",
+            "commit": COMMIT,
+            "ticket": None,
+            "due": False,
+            "at": requests(fu)[f"db:x@{COMMIT}"]["at"],
+        }
+    }
+
+
+@pytest.mark.req("REQ-603")
+def test_req603_archive_into_an_integration_branch_records_nothing(fu):
+    reactions.follow_up(archived("feature/x"))
+    assert requests(fu) == {}
+
+
+@pytest.mark.req("REQ-603")
+@pytest.mark.parametrize("case", ["not-opted-in", "speckit", "release-pipeline"])
+def test_req603_no_request(fu, monkeypatch, case):
+    if case == "not-opted-in":
+        monkeypatch.setattr(C, "pipelines", {"db": {"steps": ["propose"]}}, raising=False)
+    elif case == "speckit":
+        monkeypatch.setattr(reactions, "repo_format", lambda db: "speckit")
+    else:  # a release pipeline that lists the step is enough to opt in
+        monkeypatch.setattr(C, "pipelines", {"db": {"steps": ["propose"]}}, raising=False)
+        monkeypatch.setattr(C, "releases", {"db": {"steps": ["follow-up"]}}, raising=False)
+    reactions.follow_up(change_merged("develop"))
+    assert bool(requests(fu)) == (case == "release-pipeline")
+
+
+@pytest.mark.req("REQ-603")
+def test_req603_existing_request_is_not_overwritten(fu):
+    reactions.follow_up(change_merged("develop"))
+    f = fu / "state.json"
+    doc = json.loads(f.read_text(encoding="utf-8"))
+    doc["follow_ups"][f"db:x@{COMMIT}"].update(ticket="t-9", at="old")
+    f.write_text(json.dumps(doc), encoding="utf-8")
+    reactions.follow_up(archived("develop"))
+    rec = requests(fu)[f"db:x@{COMMIT}"]
+    assert rec["ticket"] == "t-9" and rec["at"] == "old"
+
+
+@pytest.mark.req("REQ-605")
+def test_req605_released_sets_due_on_ticketed_requests_only(fu):
+    reactions.follow_up(change_merged("develop"))
+    reactions.follow_up(change_merged("develop", "y"))
+    f = fu / "state.json"
+    doc = json.loads(f.read_text(encoding="utf-8"))
+    doc["follow_ups"][f"db:x@{COMMIT}"]["ticket"] = "t-1"
+    doc["follow_ups"]["other:z@" + COMMIT] = {"db": "other", "ticket": "t-2", "due": False}
+    f.write_text(json.dumps(doc), encoding="utf-8")
+    reactions.follow_up(released())
+    got = requests(fu)
+    assert got[f"db:x@{COMMIT}"]["due"] is True
+    assert got[f"db:x@{COMMIT}"]["run"] == "0123456789ab"
+    assert got[f"db:x@{COMMIT}"]["tag"] == "v1.0.0"
+    assert got[f"db:y@{COMMIT}"]["due"] is False
+    assert got["other:z@" + COMMIT]["due"] is False
