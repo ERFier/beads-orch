@@ -468,7 +468,7 @@ def test_req179_a_check_runs_once_before_close_and_not_in_finish(bdlog, monkeypa
     monkeypatch.setattr(specs, "issue", lambda db, tid: {"status": "open"})
     monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: e.bd.append((db, "close", tid)))
     monkeypatch.setattr(specs, "base_of", lambda db: "develop")
-    specs._change_merge(e.s, "db", K, e.rec, "why")
+    specs._change_merge(e.s, "db", K, "why")
     assert e.rec["done"] is True and [c[1] for c in e.bd].count("spy") == 1
     assert len(e.reads) == reads and e.bd[-1] == ("db", "close", "epic")
     assert [c[1] for c in e.bd].index("close") > spy

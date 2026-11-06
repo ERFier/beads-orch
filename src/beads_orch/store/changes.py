@@ -23,7 +23,7 @@ from ..core.units import (
     UnitRef,
 )
 from ..ports.units import ChangeUnit
-from ._fields import META, malformed, read_fields, thaw
+from ._fields import META, malformed, read_fields, thaw, valid
 
 _COMMON: dict[str, str] = {
     "format": "str?",
@@ -243,7 +243,12 @@ class StateChanges:
                 entry[name] = thaw(value)
         for name in _KINDS[cls]:
             new = new_flat[name]
-            if old is not None and name in old and _same(new, held_flat[name]):
+            if (
+                old is not None
+                and name in old
+                and _same(new, held_flat[name])
+                and valid(_KINDS[cls][name], old[name])  # a malformed value is not kept
+            ):
                 # A held field written back unchanged keeps its stored form (a list-form
                 # `tickets` is the exception: it is always stored as a mapping).
                 if name != "tickets" or isinstance(old[name], dict):
@@ -269,7 +274,7 @@ class StateChanges:
 
     def changes(self, db: str | None = None) -> Iterator[ChangeUnit]:
         sec = self._read()
-        for k in sorted(sec):
+        for k in sorted(k for k in sec if isinstance(k, str)):
             d, sep, key = k.partition(":")
             if not (sep and d and key) or (db is not None and d != db):
                 continue
