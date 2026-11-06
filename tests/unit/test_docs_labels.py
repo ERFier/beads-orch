@@ -961,10 +961,6 @@ KNOWN_SITES: KnownSites = {
         ("question", "role:", "answer:human", "answer:system"),
         "the answerer picks a role label or an answer label out of a fixed dict",
     ),
-    ("cli", "has"): (
-        ("awaiting-review", "ready-to-merge", "awaiting-repo", "needs-human", "human-task"),
-        "the local helper of the status and inflight listings, called with these labels",
-    ),
     ("decisions", "create"): (
         ("decision", "area:", "change:"),
         "the labels are `decision`, one `area:<name>` per area and the writing ticket's change",
@@ -979,8 +975,8 @@ KNOWN_SITES: KnownSites = {
         ),
         "removes the hold labels and a replan's `role:replan` that bd copied from the parent",
     ),
-    ("kinds", "process_work"): (("change:",), "the children carry the change label of the ticket"),
-    ("kinds", "_process_meta"): (("change:",), "the label comes from specs.change_label"),
+    ("kinds", "_process_work"): (("change:",), "the children carry the change label of the ticket"),
+    ("kinds", "_process_meta_run"): (("change:",), "the label comes from specs.change_label"),
     ("pipeline", "_create_proposal"): (("change:",), "the change ticket's `change:<batch>`"),
     ("specs", "label_change"): (("change:",), "the caller passes a `change:<name>` label"),
     ("specs", "sync_specs"): (("change:",), "the archive ticket gets the change label"),

@@ -7,8 +7,10 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import cli
+from beads_orch import cli, loop
+from beads_orch.app import readmodel
 from beads_orch.config import C
+from beads_orch.services.readmodel import Need
 
 REPO = "csaf-toolkit"
 HEADERS = ("In review:", "Ready to merge:", "Waiting for an answer:", "Waiting for a repo:")
@@ -159,8 +161,17 @@ def _lines(ws, ready, opened, s=None, limit=None):
     C.load(ws.sys / "orch.toml")
     if limit is not None:
         C.general["wip_limit"] = limit
-    ready_by_db = {REPO: ready}
-    return cli._pipeline_lines(s or {}, NOW, ready_by_db, {REPO: opened})
+
+    class _Now(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return NOW
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(readmodel, "open_issues", lambda db: opened if db == REPO else [])
+        mp.setattr(readmodel, "datetime", _Now)
+        mp.setattr(loop, "read_ready", lambda: {REPO: ready})
+        return cli._pipeline_lines(readmodel.build(s or {}, Need.NONE))
 
 
 def _flow_rows():

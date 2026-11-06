@@ -9,10 +9,11 @@ repositories that read and write records live in `store` (candidates beads-orch-
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field, fields, replace
 from enum import StrEnum
 from types import MappingProxyType
+from typing import ClassVar, Self
 
 #: Version of the record layout; a store migrates older records when it reads them.
 RECORD_SCHEMA = 1
@@ -100,3 +101,364 @@ class UnitRecord:
             updated=updated,
             data=MappingProxyType({**self.data, **data}),
         )
+
+
+class StaleRecord(RuntimeError):
+    """A repository write did not advance its held record's version by one."""
+
+
+def _freeze(value: object) -> object:
+    """Copy stored containers so nested mappings cannot mutate a record."""
+    if isinstance(value, Mapping):
+        return MappingProxyType({k: _freeze(v) for k, v in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze(v) for v in value)
+    return value
+
+
+@dataclass(frozen=True, kw_only=True)
+class _RunRecord:
+    """Run fields shared by tickets and their review tickets.
+
+    Optional fields default to None because a new entry does not create them. Findings remain
+    stored text; history and created ids are immutable sequences in the typed view.
+    """
+
+    _KIND: ClassVar[UnitKind]
+    ref: UnitRef = field(kw_only=False)
+    version: int = 1
+    schema: int = RECORD_SCHEMA
+    attempts: int = 0
+    review_rounds: int = 0
+    sendbacks: int = 0
+    replans: int = 0
+    history: tuple[str, ...] = ()
+    findings: str | None = None
+    branch: str | None = None
+    sent_back: Mapping[str, object] | None = None
+    questions_at_replan: int | None = None
+    review_tool: str | None = None
+    session: Mapping[str, object] | None = None
+    last_gate: Mapping[str, object] | None = None
+    gate_ok: Mapping[str, object] | None = None
+    target_red: Mapping[str, object] | None = None
+    created: Sequence[str] | None = None
+    had_defect: bool | None = None
+    flaky_gates: int | None = None
+    decision: Mapping[str, object] | None = None
+    approval: Mapping[str, object] | None = None
+    approval_summary: Mapping[str, object] | None = None
+    human_approval: str | None = None
+    review_request: Mapping[str, object] | None = None
+    extra: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        if self.ref.kind is not self._KIND:
+            raise ValueError(f"{type(self).__name__} requires a {self._KIND.value} reference")
+        if self.version < 1:
+            raise ValueError(f"record version must be >= 1: {self.version}")
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if isinstance(value, (Mapping, list, tuple)):
+                object.__setattr__(self, f.name, _freeze(value))
+
+    def evolve(self, **changes: object) -> Self:
+        """Return the next version; identity and record metadata cannot be replaced."""
+        allowed = {f.name for f in fields(self)} - {"ref", "version", "schema"}
+        unknown = changes.keys() - allowed
+        if unknown:
+            raise TypeError(f"fields cannot be evolved: {', '.join(sorted(unknown))}")
+        # Field names are checked above; replace cannot statically type dynamic keyword values.
+        return replace(self, version=self.version + 1, **changes)  # type: ignore[arg-type]
+
+    def noted(self, *lines: str) -> Self:
+        """Append history lines in a new version."""
+        return self.evolve(history=(*self.history, *lines))
+
+    def to_unit(self) -> UnitRecord:
+        """Give later services the unit view without inventing a lifecycle state."""
+        data = dict(self.extra)
+        data.update(
+            (f.name, getattr(self, f.name))
+            for f in fields(self)
+            if f.name not in {"ref", "version", "schema", "extra"}
+        )
+        return UnitRecord(self.ref, "recorded", version=self.version, schema=self.schema, data=data)
+
+
+@dataclass(frozen=True)
+class TicketRecord(_RunRecord):
+    """Typed, versioned run state of a ticket."""
+
+    _KIND: ClassVar[UnitKind] = UnitKind.TICKET
+
+
+@dataclass(frozen=True)
+class ReviewRecord(_RunRecord):
+    """A review ticket's run state and the ticket it reviews."""
+
+    _KIND: ClassVar[UnitKind] = UnitKind.REVIEW
+    review_of: str
+
+
+@dataclass(frozen=True)
+class PendingReview:
+    """A review creation request retained for crash recovery."""
+
+    title: str
+    role: str
+    desc: str
+    started: str
+
+
+class ChangeState(StrEnum):
+    """The derived state of a change-level unit, in the order the checks run."""
+
+    DONE = "done"
+    MERGED = "merged"
+    CONFLICT = "conflict"
+    BLOCKED = "blocked"
+    MERGE_PENDING = "merge-pending"
+    WAITING_SLOT = "waiting-slot"
+    OPEN = "open"
+
+
+class ResolutionState(StrEnum):
+    """Where a conflict resolution stands."""
+
+    OPEN = "open"
+    RESOLVING = "resolving"
+    HANDED_BACK = "handed-back"
+
+
+class ArchiveState(StrEnum):
+    """Where the archive of a change stands."""
+
+    WAITING = "waiting"
+    FILED = "filed"
+
+
+def _check_ref(record: object, ref: UnitRef, kind: UnitKind) -> None:
+    if ref.kind is not kind:
+        raise ValueError(f"{type(record).__name__} requires a {kind.value} reference")
+
+
+@dataclass(frozen=True)
+class ArchiveRecord:
+    """The archive step of a change: the ticket once filed, else the tickets it waits for."""
+
+    _KIND: ClassVar[UnitKind] = UnitKind.ARCHIVE
+    ref: UnitRef
+    ticket: str | None = None
+    waiting_for: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        _check_ref(self, self.ref, self._KIND)
+        object.__setattr__(self, "waiting_for", tuple(self.waiting_for))
+
+    @property
+    def state(self) -> ArchiveState:
+        return ArchiveState.FILED if self.ticket else ArchiveState.WAITING
+
+
+@dataclass(frozen=True)
+class ResolutionRecord:
+    """A merge conflict: the paths in conflict and the ticket that resolves them."""
+
+    _KIND: ClassVar[UnitKind] = UnitKind.RESOLUTION
+    ref: UnitRef
+    paths: tuple[str, ...] = ()
+    ticket: str | None = None
+
+    def __post_init__(self) -> None:
+        _check_ref(self, self.ref, self._KIND)
+        object.__setattr__(self, "paths", tuple(self.paths))
+
+    @property
+    def exists(self) -> bool:
+        """A resolution exists while paths are in conflict or a ticket is stored."""
+        return bool(self.paths) or self.ticket is not None
+
+    @property
+    def state(self) -> ResolutionState:
+        if self.ticket is None:
+            return ResolutionState.OPEN
+        return ResolutionState.RESOLVING if self.ticket else ResolutionState.HANDED_BACK
+
+
+@dataclass(frozen=True, kw_only=True)
+class _ChangeLevelRecord:
+    """Fields and transitions shared by changes, mini changes and bug batches.
+
+    A transition returns the next version and never checks the state it starts from.
+    """
+
+    _KIND: ClassVar[UnitKind]
+    ref: UnitRef = field(kw_only=False)
+    version: int = 1
+    schema: int = RECORD_SCHEMA
+    tickets: Mapping[str, tuple[str, ...]] = field(default_factory=lambda: MappingProxyType({}))
+    epic: str | None = None
+    integration: bool = False
+    integration_branch: str | None = None
+    blocked: str | None = None
+    resolution: ResolutionRecord | None = None
+    done: bool = False
+    extra: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
+
+    def __post_init__(self) -> None:
+        _check_ref(self, self.ref, self._KIND)
+        if self.version < 1:
+            raise ValueError(f"record version must be >= 1: {self.version}")
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if isinstance(value, (Mapping, list, tuple)):
+                object.__setattr__(self, f.name, _freeze(value))
+
+    @property
+    def key(self) -> str:
+        """The state key `<db>:<key>` that log lines use."""
+        return f"{self.ref.db}:{self.ref.key}"
+
+    def _merge(self) -> str | None:
+        return None
+
+    def _waiting_slot(self) -> bool:
+        return False
+
+    @property
+    def state(self) -> ChangeState:
+        merge = self._merge()
+        if self.done:
+            return ChangeState.DONE
+        if merge == "merged":
+            return ChangeState.MERGED
+        if self.resolution is not None and self.resolution.exists:
+            return ChangeState.CONFLICT
+        if self.blocked:
+            return ChangeState.BLOCKED
+        if merge == "pending":
+            return ChangeState.MERGE_PENDING
+        if self._waiting_slot():
+            return ChangeState.WAITING_SLOT
+        return ChangeState.OPEN
+
+    def evolve(self, **changes: object) -> Self:
+        """Return the next version; identity and record metadata cannot be replaced."""
+        allowed = {f.name for f in fields(self)} - {"ref", "version", "schema"}
+        unknown = changes.keys() - allowed
+        if unknown:
+            raise TypeError(f"fields cannot be evolved: {', '.join(sorted(unknown))}")
+        # Field names are checked above; replace cannot statically type dynamic keyword values.
+        return replace(self, version=self.version + 1, **changes)  # type: ignore[arg-type]
+
+    def to_unit(self) -> UnitRecord:
+        """The unit view with the derived state; sub-records appear in `data`."""
+        data = dict(self.extra)
+        data.update(
+            (f.name, getattr(self, f.name))
+            for f in fields(self)
+            if f.name not in {"ref", "version", "schema", "extra"}
+        )
+        return UnitRecord(
+            self.ref, self.state.value, version=self.version, schema=self.schema, data=data
+        )
+
+    def _resolution(self) -> ResolutionRecord:
+        return self.resolution or ResolutionRecord(
+            UnitRef(UnitKind.RESOLUTION, self.ref.db, self.ref.key)
+        )
+
+    def blocked_by(self, reason: str) -> Self:
+        return self.evolve(blocked=reason)
+
+    def unblocked(self) -> Self:
+        return self.evolve(blocked=None)
+
+    def in_conflict(self, paths: Sequence[str]) -> Self:
+        return self.evolve(resolution=replace(self._resolution(), paths=tuple(paths)))
+
+    def resolving(self, ticket: str) -> Self:
+        return self.evolve(resolution=replace(self._resolution(), ticket=ticket))
+
+    def handed_back(self) -> Self:
+        return self.evolve(resolution=replace(self._resolution(), ticket=""))
+
+    def conflict_cleared(self) -> Self:
+        return self.evolve(resolution=None)
+
+    def finished(self) -> Self:
+        return self.evolve(done=True)
+
+    def reopened(self, *, new_plan: bool, integration: bool) -> Self:
+        """A plan was recorded again: drop `done`; a new plan also drops the integration state."""
+        changes: dict[str, object] = {"done": False, "integration": integration}
+        if new_plan:
+            changes.update(integration_branch=None, resolution=None, blocked=None)
+            if "change_merge" in {f.name for f in fields(self)}:
+                changes["change_merge"] = None
+        return self.evolve(**changes)
+
+
+@dataclass(frozen=True, kw_only=True)
+class _MergeRecord(_ChangeLevelRecord):
+    """Fields and transitions of units that merge into the base branch and are archived."""
+
+    tasks: object = None
+    change_merge: str | None = None
+    archive: ArchiveRecord | None = None
+    test_budget: object = None
+
+    def _merge(self) -> str | None:
+        return self.change_merge
+
+    def _archive(self) -> ArchiveRecord:
+        return self.archive or ArchiveRecord(UnitRef(UnitKind.ARCHIVE, self.ref.db, self.ref.key))
+
+    def merge_pending(self) -> Self:
+        return self.evolve(change_merge="pending")
+
+    def merged(self) -> Self:
+        return self.evolve(change_merge="merged")
+
+    def waiting_for(self, ids: Sequence[str]) -> Self:
+        return self.evolve(archive=replace(self._archive(), waiting_for=tuple(ids)))
+
+    def waiting_cleared(self) -> Self:
+        return self.evolve(archive=replace(self._archive(), waiting_for=()))
+
+
+@dataclass(frozen=True, kw_only=True)
+class ChangeRecord(_MergeRecord):
+    """A change folder: plan, integration branch, merge and archive."""
+
+    _KIND: ClassVar[UnitKind] = UnitKind.CHANGE
+    format: str | None = None
+    commit: str | None = None
+    change_ticket: str | None = None
+    open_plan: object = None
+
+    def archive_filed(self, ticket: str) -> Self:
+        return self.evolve(archive=replace(self._archive(), ticket=ticket))
+
+
+@dataclass(frozen=True, kw_only=True)
+class BugBatchRecord(_MergeRecord):
+    """A batch of bug tickets worked as one change; it may wait for a slot."""
+
+    _KIND: ClassVar[UnitKind] = UnitKind.BUG_BATCH
+    slot_waiting_since: str | None = None
+
+    def _waiting_slot(self) -> bool:
+        return self.slot_waiting_since is not None
+
+    def slot_granted(self) -> Self:
+        return self.evolve(slot_waiting_since=None)
+
+
+@dataclass(frozen=True, kw_only=True)
+class MiniChangeRecord(_ChangeLevelRecord):
+    """The replan of one ticket; never merged as a change."""
+
+    _KIND: ClassVar[UnitKind] = UnitKind.MINI_CHANGE
+    branch_prefix: str | None = None

@@ -35,8 +35,12 @@ from .beads import (
     set_priority,
 )
 from .config import C, Config, all_dbs, integration_branches, root_of
+from .core.units import BugBatchRecord, UnitKind, UnitRef
 from .flow import one_line, valid_mark
+from .ports.units import ChangeUnit
 from .state import save_state
+from .store.changes import changes as change_repo
+from .store.tickets import tickets as ticket_repo
 from .util import change_name_of, log, parse_time, replan_of, utc_z
 
 LABEL = "openspec-candidate"
@@ -1392,16 +1396,10 @@ def _affects_of(description: str) -> list[str]:
 
 def planned_ids(s: dict) -> dict[str, set[str]]:
     """Ids of tickets in every plan record, including completed records, by database."""
-    recs = s.get("specs")
     out: dict[str, set[str]] = {}
-    for key, rec in recs.items() if isinstance(recs, dict) else []:
-        if not isinstance(key, str) or ":" not in key or not isinstance(rec, dict):
-            continue
-        tickets = rec.get("tickets")
-        if isinstance(tickets, dict):
-            out.setdefault(key.split(":", 1)[0], set()).update(
-                tid for tid in tickets if isinstance(tid, str)
-            )
+    for rec in change_repo(s).changes():
+        if rec.tickets:
+            out.setdefault(rec.ref.db, set()).update(rec.tickets)
     return out
 
 
@@ -1579,23 +1577,18 @@ def _metrics(s: dict, seed: dict[str, dict[str, str]] | None = None) -> dict[str
 
 
 def _changes(s: dict, seed: dict[str, dict[str, str]] | None = None) -> list[dict]:
-    recs = s.get("specs")
-    items = [
-        (k, r)
-        for k, r in (recs.items() if isinstance(recs, dict) else [])
-        if isinstance(k, str) and ":" in k and isinstance(r, dict)
-    ][-CHANGES_MAX:]
+    items = [(r.key, r) for r in change_repo(s).changes()][-CHANGES_MAX:]
     metrics = _metrics(s, seed) if items else {}
     out = []
     for k, rec in items:
         db, path = k.split(":", 1)
-        if rec.get("done") is True:
+        if rec.done:
             state = "done"
-        elif rec.get("change_merge") == "pending":
+        elif getattr(rec, "change_merge", None) == "pending":
             state = "change merge pending"
         else:
             state = "in progress"
-        epic = rec.get("epic")
+        epic = rec.epic
         row = {
             "db": _cut(db, TITLE_MAX),
             "name": _cut(PurePosixPath(path).name, TITLE_MAX),
@@ -2159,12 +2152,20 @@ def _narrow(
     return chosen, (omitted + rest)[:OMITTED_MAX]
 
 
+def _short_previous(prev: object) -> None:
+    """The previous ranking in its shortest form: batch names in order, no candidate lists."""
+    if isinstance(prev, dict) and isinstance(prev.get("batches"), list):
+        prev["batches"] = [{"name": b.get("name")} for b in prev["batches"] if isinstance(b, dict)]
+
+
 def trim_final(inp: RankInput, limit: int, template: int) -> None:
     """Fit template + input into `limit` bytes (design Decision 5, final step).
 
-    Order: closed_recently from the oldest, changes from the oldest, summaries (cap computed
-    from the room, lowest priority to omitted below the floor), omitted from the end.
-    expedited, pinned and previous are never trimmed.
+    Summaries outrank the context: closed_recently from the oldest, changes from the oldest and
+    previous in its shortest form are trimmed until every kept summary can keep its whole title
+    at the cap the room allows (ADR-0109). Then the lowest-priority summaries go to omitted
+    below the floor, the omitted rows are trimmed from the end, and the cap is lowered toward
+    SUMMARY_MIN. expedited and pinned are never trimmed.
     """
     doc = inp.doc
     closed, changes, omitted = doc.get("closed_recently"), doc.get("changes"), doc.get("omitted")
@@ -2177,23 +2178,51 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
     del changes[: max(0, len(changes) - CHANGES_MAX)]
 
     unrendered: list[dict] = []  # candidates whose identity does not fit the cap
+    full = [_cut(d.get("title"), SUMMARY_TITLE_MAX) for d in details]
+    # a title that cannot stay whole even at SUMMARY_MAX is not a reason to trim the context
+    titled = []
+    for n, d in enumerate(details):
+        sm = summary(d, inp.folds.get(d["id"], []), SUMMARY_MAX, detail_name(n), now=now)
+        titled.append(sm is not None and sm.get("title") == full[n])
+    clipped = 0  # kept candidates that lose a title they could keep
 
     def render(k: int, cap: int) -> int:
+        nonlocal clipped
         shown: list[dict] = []
         unrendered.clear()
+        clipped = 0
         for n, d in enumerate(details[:k]):
             sm = summary(d, inp.folds.get(d["id"], []), cap, detail_name(n), now=now)
             if sm is None:
                 unrendered.append(d)
+                clipped += titled[n]
             else:
                 shown.append(sm)
+                clipped += titled[n] and sm.get("title") != full[n]
         doc["candidates"] = shown
         return template + len(input_text(inp).encode())
 
-    while closed and render(keep, SUMMARY_MIN) > limit:
-        closed.pop()
-    while changes and render(keep, SUMMARY_MIN) > limit:
-        changes.pop(0)
+    def title_cap() -> int | None:
+        """The cap at which the input fits and every kept summary keeps its whole title, or None."""
+        room = limit - render(0, SUMMARY_MIN)
+        cap = summary_cap(room, keep)
+        total = render(keep, cap)
+        if total > limit:  # nested in the input the summaries take more than their own sizes
+            cap = summary_cap(room - (total - limit), keep)
+            total = render(keep, cap)
+        return cap if total <= limit and clipped == 0 else None
+
+    previous_short = False
+    while title_cap() is None:
+        if closed:
+            closed.pop()
+        elif changes:
+            changes.pop(0)
+        elif not previous_short:
+            previous_short = True
+            _short_previous(doc.get("previous"))
+        else:
+            break
     share = limit // OMITTED_SHARE  # omitted rows may not push top candidates out
 
     def over_share() -> bool:
@@ -2204,16 +2233,22 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
     while keep and render(keep, SUMMARY_MIN) > limit:
         keep -= 1
         last = details.pop()
+        full.pop()
+        titled.pop()
         if len(omitted) < OMITTED_MAX:
             omitted.append(_omit(last["db"], last))
         while omitted and over_share():  # the share holds after every row moved, not only before
             omitted.pop()
     cap = SUMMARY_MIN
     if keep:
-        room = limit - render(0, SUMMARY_MIN)
-        cap = summary_cap(room, keep)
-        while cap > SUMMARY_MIN and render(keep, cap) > limit:
-            cap = max(SUMMARY_MIN, cap - 10)
+        found = title_cap()  # the cap whose titles were proven whole: never lowered below it
+        if found is not None:
+            cap = found
+        else:  # titles are cut anyway (no context left to trim): shrink the cap to fit
+            room = limit - render(0, SUMMARY_MIN)
+            cap = summary_cap(room, keep)
+            while cap > SUMMARY_MIN and render(keep, cap) > limit:
+                cap = max(SUMMARY_MIN, cap - 10)
     render(keep, cap)
     for d in unrendered:  # listed as omitted; their rows stay in details, so where keeps the db
         if len(omitted) < OMITTED_MAX:
@@ -2763,7 +2798,8 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: dict, tid: str) -> None:
         raise _Skip("its bugs have no single known repo")
     if not integration_branches(db):
         raise _Skip(f"{_lg(db)} has no integration branches")
-    rec = s.get("specs", {}).get(f"{db}:bug-batch/{name}")
+    repo = change_repo(s)
+    rec = repo.get(db, f"bug-batch/{name}")
     rows: dict[str, dict] = {}
     dropped: list[str] = []
     for bid in ids:
@@ -2793,10 +2829,7 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: dict, tid: str) -> None:
             and r.get("issue_type") == "epic"
             and not _labels_of(r)
             and not r.get("parent")
-            and not any(
-                isinstance(x, dict) and x.get("epic") == rid and k != f"{db}:bug-batch/{name}"
-                for k, x in s.get("specs", {}).items()
-            )
+            and not any(x.epic == rid and x.key != f"{db}:bug-batch/{name}" for x in repo.changes())
         ),
         None,
     )
@@ -2804,53 +2837,66 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: dict, tid: str) -> None:
         epic = _create_bug_batch_epic(db, name, prio)
         if not id_ok(epic):
             raise ValueError("created id is not usable")
-    if not isinstance(s.get("specs"), dict):
-        s["specs"] = {}
-    key = f"{db}:bug-batch/{name}"
-    cur = s["specs"].get(key)
-    if isinstance(cur, dict) and isinstance(cur.get("tickets"), dict):
-        cur["tickets"].update({bid: [] for bid in rows})
-        cur.update({"format": "bugs", "epic": epic, "integration": True})
-        cur.setdefault("tasks", {})
+    path = f"bug-batch/{name}"
+    members = {bid: () for bid in rows}
+    cur = repo.get(db, path)
+    if isinstance(cur, BugBatchRecord) and cur.epic is not None:
+        repo.put(
+            cur.evolve(
+                tickets={**cur.tickets, **members},
+                epic=epic,
+                integration=True,
+                tasks=cur.tasks if cur.tasks is not None else {},
+            )
+        )
     else:
-        s["specs"][key] = {
-            "format": "bugs",
-            "tickets": {bid: [] for bid in rows},
-            "tasks": {},
-            "epic": epic,
-            "integration": True,
-        }
+        since = None
         lim = slots.limit(db)
         if (
             lim is not None
             and slots.count(s, db) >= lim
             and not slots.ticket_marked(s, db, [epic, *rows])
         ):
-            s["specs"][key].update({"slot": "waiting", "slot_since": utc_z(datetime.now(UTC))})
+            since = utc_z(datetime.now(UTC))
+        repo.put(
+            BugBatchRecord(
+                UnitRef(UnitKind.BUG_BATCH, db, path),
+                version=cur.version + 1 if cur is not None else 1,
+                tickets=members,
+                tasks={},
+                epic=epic,
+                integration=True,
+                slot_waiting_since=since,
+            )
+        )
     save_state(s)  # before the writes: a retry finds the members through the record
     for bid, row in rows.items():
         if row.get("parent") != epic:
             _set_parent(db, bid, epic)
 
 
-def _live_bug_member(s: dict, db: str, bid: str, rec: object) -> dict | None:
+def _live_bug_member(s: dict, db: str, bid: str, rec: ChangeUnit | None) -> dict | None:
     """A member: like `_live_bug` and with a role; below this batch's own epic is fine."""
     try:
         row = _live_bug(s, db, bid)
     except _Skip:
-        own = rec if isinstance(rec, dict) else {}
-        tickets = own.get("tickets")
-        row = issue(db, bid) if isinstance(tickets, dict) and bid in tickets else {}
+        row = issue(db, bid) if rec is not None and bid in rec.tickets else {}
         if not (
             isinstance(row, dict)
             and row.get("status") == "open"
-            and isinstance(own.get("epic"), str)
-            and row.get("parent") in (own["epic"], None, "")
-            and not (s.get("tickets", {}).get(f"{db}:{bid}") or {}).get("branch")
+            and rec is not None
+            and rec.epic is not None
+            and row.get("parent") in (rec.epic, None, "")
+            and not _branch_of(s, db, bid)
             and not any(x in HOLD_LABELS for x in _labels_of(row))
         ):
             return None
     return row if any(x.startswith("role:") for x in _labels_of(row)) else None
+
+
+def _branch_of(s: dict, db: str, bid: str) -> str | None:
+    held = ticket_repo(s).get(db, bid)
+    return held.branch if held is not None else None
 
 
 def _live_bug(s: dict, db: str, bid: str) -> dict:
@@ -2860,7 +2906,6 @@ def _live_bug(s: dict, db: str, bid: str) -> dict:
     except subprocess.CalledProcessError:
         raise _Skip(f"{_lg(bid)} is no longer an open, unstarted ticket outside any plan") from None
     parent = row.get("parent") if isinstance(row, dict) else None
-    started = s.get("tickets", {}).get(f"{db}:{bid}")
     if (
         not isinstance(row, dict)
         or row.get("id", bid) != bid
@@ -2868,7 +2913,7 @@ def _live_bug(s: dict, db: str, bid: str) -> dict:
         or any(x in HOLD_LABELS for x in _labels_of(row))
         or (isinstance(parent, str) and bool(parent))
         or bid in planned_ids(s).get(db, set())
-        or (isinstance(started, dict) and started.get("branch"))
+        or _branch_of(s, db, bid)
     ):
         raise _Skip(f"{_lg(bid)} is no longer an open, unstarted ticket outside any plan")
     return row

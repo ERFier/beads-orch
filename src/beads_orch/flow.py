@@ -8,6 +8,9 @@ from datetime import UTC, datetime
 from typing import NamedTuple
 
 from .config import key, root_of
+from .ports.units import ChangeRepository
+from .store.changes import changes as change_repo
+from .store.tickets import tickets as ticket_repo
 
 
 class Candidate(NamedTuple):
@@ -44,21 +47,14 @@ STAGES = ("review", "rework", "in flight", "new")  # stage n is STAGES[n - 1]
 def trees(db: str, tid: str, s: dict) -> set[str]:
     """Return the hierarchy and unfinished changes containing a ticket."""
     result = {"root:" + (root_of(tid) or tid)}
-    specs = s.get("specs", {})
-    if not isinstance(specs, dict):
-        return result
-    for k, rec in specs.items():
-        if not isinstance(k, str) or not k.startswith(db + ":") or not isinstance(rec, dict):
+    for rec in change_repo(s).changes(db):
+        if rec.done:
             continue
-        done = rec.get("done", False)
-        if not isinstance(done, bool) or done:
-            continue
-        tickets = rec.get("tickets")
-        epic = rec.get("epic")
-        if (isinstance(tickets, dict) and tid in tickets) or (
+        epic = rec.epic
+        if tid in rec.tickets or (
             isinstance(epic, str) and bool(epic) and tid.startswith(epic + ".")
         ):
-            result.add("change:" + k)
+            result.add("change:" + key(db, rec.ref.key))
     return result
 
 
@@ -67,9 +63,11 @@ def stage(c: Candidate, s: dict, open_rows: list[dict]) -> int:
     if c.kind in ("review", "answer"):  # both finish work already in flight
         return 1
     tid = c.issue["id"]
-    tickets = s.get("tickets", {})
-    st = tickets.get(key(c.db, tid), {})
-    if any(st.get(field, 0) > 0 for field in ("attempts", "review_rounds", "sendbacks")):
+    repo = ticket_repo(s)
+    st = repo.get(c.db, tid)
+    if st is not None and any(
+        getattr(st, field) > 0 for field in ("attempts", "review_rounds", "sendbacks")
+    ):
         return 2
     proposal = active_proposal(s, c.db)
     if proposal is not None and proposal["ticket"] == tid:
@@ -79,7 +77,8 @@ def stage(c: Candidate, s: dict, open_rows: list[dict]) -> int:
         oid = other["id"]
         if (
             oid != tid
-            and tickets.get(key(c.db, oid), {}).get("branch")
+            and (held := repo.get(c.db, oid)) is not None
+            and held.branch
             and trees(c.db, oid, s) & own_trees
         ):
             return 3
@@ -108,12 +107,11 @@ def in_tree(c: Candidate, mark: dict, s: dict) -> bool:
     record_key = f"{c.db}:openspec/changes/{mark['id']}"
     if c.spec_key == record_key:
         return True
-    specs = s.get("specs", {})
-    rec = specs.get(record_key) if isinstance(specs, dict) else None
-    if not isinstance(rec, dict):
+    rec = change_repo(s).get(c.db, f"openspec/changes/{mark['id']}")
+    if rec is None:
         return False
-    tickets, epic = rec.get("tickets"), rec.get("epic")
-    return (isinstance(tickets, dict) and tid in tickets) or (
+    epic = rec.epic
+    return tid in rec.tickets or (
         isinstance(epic, str) and bool(epic) and tid.startswith(epic + ".")
     )
 
@@ -168,7 +166,7 @@ def order(
 def prune(
     expedited: list[dict],
     open_by_db: dict[str, list[dict]],
-    specs: dict,
+    changes: ChangeRepository,
     folder_exists: Callable[[str, str], bool],
 ) -> tuple[list[dict], list[dict]]:
     """Return new kept and removed lists for finished or invalid expedite marks."""
@@ -184,8 +182,8 @@ def prune(
         if mark["kind"] == "ticket":
             drop = db in open_by_db and mid not in [r["id"] for r in open_by_db[db]]
         else:
-            rec = specs.get(f"{db}:openspec/changes/{mid}")
-            drop = bool(rec.get("done")) if isinstance(rec, dict) else not folder_exists(db, mid)
+            rec = changes.get(db, f"openspec/changes/{mid}")
+            drop = rec.done if rec is not None else not folder_exists(db, mid)
         (removed if drop else kept).append(mark)
     return kept, removed
 

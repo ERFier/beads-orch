@@ -14,8 +14,9 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
@@ -41,7 +42,9 @@ from . import (  # noqa: F401 - register the built-in kinds
     specs,
     util,
 )
+from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
+from .app import events as app_events
 from .beads import (
     HOLD_LABELS,
     bd_close,
@@ -60,7 +63,6 @@ from .beads import (
     role_of,
     set_status,
 )
-from .beads import bd as run_bd
 from .config import (
     AGENT_ANSWERERS,
     C,
@@ -73,6 +75,7 @@ from .config import (
     repo_path,
     role_tools,
 )
+from .core.units import PendingReview
 from .flow import one_line
 from .gitops import (
     change_epic,
@@ -107,9 +110,10 @@ from .state import (
     remove_run,
     runs,
     save_state,
-    tstate,
     valid_approval,
 )
+from .store.changes import changes as change_repo
+from .store.tickets import tickets as ticket_repo
 from .strategies import provider_of
 from .util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
 
@@ -573,15 +577,15 @@ def dispatchable(
             held = held_change(db, i["id"], s) if s is not None else None
             if held is not None:
                 if skipped is not None:
-                    rec = held[1]
-                    if rec.get("conflict"):
-                        why = f"base conflict in {paths_text(rec['conflict'])}"
+                    paths = held.resolution.paths if held.resolution is not None else ()
+                    if paths:
+                        why = f"base conflict in {paths_text(list(paths))}"
                     else:
-                        why = one_line(str(rec.get("blocked")), 200)
-                    skipped.append((i["id"], "change-held", f"{held[0]}: {why}"))
-                if not quiet and _CHANGE_HELD.get((db, i["id"])) != held[0]:
-                    _CHANGE_HELD[(db, i["id"])] = held[0]
-                    log(f"{i['id']}: held by change {held[0]}")
+                        why = one_line(str(held.blocked), 200)
+                    skipped.append((i["id"], "change-held", f"{held.key}: {why}"))
+                if not quiet and _CHANGE_HELD.get((db, i["id"])) != held.key:
+                    _CHANGE_HELD[(db, i["id"])] = held.key
+                    log(f"{i['id']}: held by change {held.key}")
                 continue
             if not quiet:
                 _CHANGE_HELD.pop((db, i["id"]), None)
@@ -589,7 +593,7 @@ def dispatchable(
             if (
                 s is not None
                 and waiting_rec is not None
-                and waiting_rec[1].get("slot") == "waiting"
+                and getattr(waiting_rec, "slot_waiting_since", None) is not None
             ):
                 lim = slots.limit(db)
                 why = (
@@ -599,8 +603,8 @@ def dispatchable(
                 )
                 if skipped is not None:
                     skipped.append((i["id"], "change-slot", why))
-                if not quiet and (db, waiting_rec[0]) not in _SLOT_WAIT:
-                    _SLOT_WAIT.add((db, waiting_rec[0]))
+                if not quiet and (db, waiting_rec.key) not in _SLOT_WAIT:
+                    _SLOT_WAIT.add((db, waiting_rec.key))
                     log(f"{i['id']}: {why}")
                 continue
             red = target_red_held(db, i, s) if s is not None else None
@@ -637,7 +641,7 @@ def _prune_expedited(s: dict, open_by_db: dict[str, list[dict]]) -> None:
             return False
         return db in C.repos and (repo_path(db) / "openspec" / "changes" / name).is_dir()
 
-    kept, removed = flow.prune(marks, open_by_db, s.get("specs") or {}, folder_exists)
+    kept, removed = flow.prune(marks, open_by_db, change_repo(s), folder_exists)
     if not removed:
         return
     for m in removed:
@@ -650,6 +654,56 @@ def _prune_expedited(s: dict, open_by_db: dict[str, list[dict]]) -> None:
     else:
         s.pop("expedited", None)
     save_state(s)
+
+
+class _LazyRows(list):
+    """The open rows of one repo, read from Beads only when first looked at."""
+
+    def __init__(self, load: Callable[[], list[dict]]) -> None:
+        super().__init__()
+        self._load: Callable[[], list[dict]] | None = load
+
+    def _fill(self) -> None:
+        if self._load is not None:
+            load, self._load = self._load, None
+            self.extend(load())
+
+    def __iter__(self):
+        self._fill()
+        return super().__iter__()
+
+    def __len__(self) -> int:
+        self._fill()
+        return super().__len__()
+
+    def __getitem__(self, i):
+        self._fill()
+        return super().__getitem__(i)
+
+
+def order_ready(
+    db: str,
+    cands: list[flow.Candidate],
+    s: dict | None,
+    open_rows: list[dict],
+    marks: list[dict],
+    free: Callable[[], int],
+) -> list[flow.Candidate]:
+    """Order the dispatchable candidates of one repo; *free* is the lazy WIP room."""
+    limit = C.general.get("wip_limit", 2)
+    # nothing to order: the lone row only asks for a free place when it is unexpedited stage 4
+    if len(cands) == 1 and (
+        not flow.held_kind(cands[0])
+        or is_epic(cands[0].issue)
+        or limit == 0
+        or flow.expedite_rank(cands[0], marks, s or {}) < len(marks)
+        or flow.stage(cands[0], s or {}, open_rows) != 4
+        or free() > 0
+    ):
+        return [cands[0]]
+    if cands:
+        return list(flow.order(cands, s or {}, open_rows, marks, free))
+    return []
 
 
 def dispatch_order(
@@ -716,19 +770,11 @@ def dispatch_order(
         cands = dispatchable(
             db, rows, paused, paused_until, s, partial(_open, db), quiet=quiet, skipped=skipped
         )
-        # nothing to order: the lone row only asks for a free place when it is unexpedited stage 4
-        if len(cands) == 1 and (
-            not flow.held_kind(cands[0])
-            or is_epic(cands[0].issue)
-            or limit == 0
-            or flow.expedite_rank(cands[0], marks, s or {}) < len(marks)
-            or flow.stage(cands[0], s or {}, _open(db)) != 4
-            or free() > 0
-        ):
-            yield db, cands[0]
-        elif cands:
-            ordered = flow.order(cands, s or {}, _open(db), marks, free)
-            yield from ((db, c) for c in ordered)
+        if cands:
+            yield from (
+                (db, c)
+                for c in order_ready(db, cands, s, _LazyRows(partial(_open, db)), marks, free)
+            )
 
 
 def pick_ticket(
@@ -831,7 +877,7 @@ def _rank_triggers(s, now):
     """Create one ranking ticket when a trigger is due; never stops the loop (ADR-0025 D9)."""
     try:
         e = candidates.entry(s)
-        done_keys = sorted(k for k, r in (s.get("specs") or {}).items() if r.get("done") is True)
+        done_keys = sorted(f"{r.ref.db}:{r.ref.key}" for r in change_repo(s).changes() if r.done)
         reason, seen = candidates.due(e, C.candidates, done_keys, now)
         changed = seen != e["done_seen"]
         if changed:
@@ -864,14 +910,14 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
     """Run the review summary once for each unit that waits for approval (ADR-0024 Decision 4)."""
     if held:
         return
-    for k in sorted(s.get("tickets") or {}):
+    repo = ticket_repo(s)
+    for rec in list(repo.tickets()):
         if stop():
             return
-        entry = s["tickets"][k]
-        sm = entry.get("approval_summary") if isinstance(entry, dict) else None
+        sm = approval._plain(rec.approval_summary)
         if not isinstance(sm, dict) or not approval.summary_retry_due(sm):
             continue
-        db, _, tid = k.partition(":")
+        db, tid = rec.ref.db, rec.ref.key
         try:
             waiting = (
                 db in C.repos
@@ -900,11 +946,18 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
                     halt()
                 return
         else:
-            sm.update(
-                status="skipped",
-                reason="no longer waiting",
-                at=utc_z(),
-            )
+            cur = repo.get(db, tid)
+            if cur is not None:
+                repo.put(
+                    cur.evolve(
+                        approval_summary={
+                            **approval._plain(cur.approval_summary or {}),
+                            "status": "skipped",
+                            "reason": "no longer waiting",
+                            "at": utc_z(),
+                        }
+                    )
+                )
             log(f"{tid}: summary skipped: no longer waiting")
         save_state(s)
 
@@ -915,16 +968,20 @@ def _sync_one_review_request(db, x, s) -> bool:
     The network work is long; a summary job that saves meanwhile keeps its `approval_summary`.
     """
     k = key(db, x["id"])
-    work = dict(s)
-    work["tickets"] = {k: copy.deepcopy((s.get("tickets") or {}).get(k) or {})}
+    work = ticket_repo(s).private_copy()
+    own = ticket_repo(s).get(db, x["id"])
+    if own is not None:  # the private copy starts at version 1 of its own section
+        ticket_repo(work).put(replace(own, version=1))
     # the unit's recorded approval is visible, so read_approval records no second one
     ap = (s.get("approvals") or {}).get(k)
     work["approvals"] = {k: ap} if ap is not None else {}
     if not reviewreq.sync_unit(db, x, work):
         return False
-    rec = work["tickets"][k].get("review_request")
+    done = ticket_repo(work).get(db, x["id"])
+    rec = done.review_request if done is not None else None
     fresh = load_state()
-    fresh["tickets"].setdefault(k, {})["review_request"] = copy.deepcopy(rec)
+    fresh_repo = ticket_repo(fresh)
+    fresh_repo.put(fresh_repo.ticket(db, x["id"]).evolve(review_request=rec))
     if k in work["approvals"] and approval_of(fresh, db, x["id"]) is None:
         fresh.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
         s.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
@@ -933,11 +990,16 @@ def _sync_one_review_request(db, x, s) -> bool:
             base.setdefault("approvals", {})[k] = copy.deepcopy(work["approvals"][k])
     save_state(fresh)
     # s adopts what is saved for the unit and its base follows, so s's later save changes nothing
-    merged = fresh["tickets"][k]
-    s["tickets"][k] = copy.deepcopy(merged)
-    base = getattr(s, "_base", None)
-    if isinstance(base, dict):
-        base.setdefault("tickets", {})[k] = copy.deepcopy(merged)
+    merged = fresh_repo.get(db, x["id"])
+    if merged is not None:
+        adopt_in = [s]
+        base = getattr(s, "_base", None)
+        if isinstance(base, dict):
+            adopt_in.append(base)
+        for target in adopt_in:
+            repo = ticket_repo(target)
+            held = repo.get(db, x["id"])
+            repo.put(replace(merged, version=held.version + 1 if held else 1))
     return True
 
 
@@ -1357,9 +1419,13 @@ def _exec_restart(s, restart, release, stopping=lambda: False):
 
 def _progress_mark(db: str, tid: str, i: dict, s: dict) -> str:
     """What a handler can change on a ticket: status, labels and orch's entry (attempts, ...)."""
-    entry = (s.get("tickets") or {}).get(f"{db}:{tid}")
+    rec = ticket_repo(s).get(db, tid)
+    entry = rec.to_unit().data if rec is not None else None
     return json.dumps(
-        [i.get("status"), sorted(labels(i)), entry], sort_keys=True, default=str, ensure_ascii=True
+        [i.get("status"), sorted(labels(i)), entry],
+        sort_keys=True,
+        default=lambda o: dict(o) if isinstance(o, Mapping) else str(o),
+        ensure_ascii=True,
     )
 
 
@@ -1389,7 +1455,7 @@ def _created_after(row: dict, started: str | None) -> bool:
     return made.timestamp() >= begun - 1
 
 
-def _orphan_reviews(db: str, tid: str, pending: dict, s: dict) -> list[str]:
+def _orphan_reviews(db: str, tid: str, pending: PendingReview | dict, s: dict) -> list[str]:
     """Open reviews the killed run of `tid` created before its review request was saved.
 
     The run died after `bd create` of the review (or after the hold label) and before the state
@@ -1401,24 +1467,32 @@ def _orphan_reviews(db: str, tid: str, pending: dict, s: dict) -> list[str]:
     `bd show` raises: that is not proof of no orphan, and the caller keeps the run marker so the
     next start retries.
     """
+    if isinstance(pending, dict):
+        pending = PendingReview(
+            str(pending.get("title")),
+            str(pending.get("role")),
+            str(pending.get("desc")),
+            str(pending.get("started")),
+        )
     found = []
-    reviews = s.get("reviews", {})
+    repo = ticket_repo(s)
     for row in open_issues(db):
         rid = row.get("id")
-        if not isinstance(rid, str) or row.get("title") != pending.get("title"):
+        if not isinstance(rid, str) or row.get("title") != pending.title:
             continue
-        if reviews.get(key(db, rid), tid) != tid:
+        mapped = repo.review(db, rid)
+        if mapped is not None and mapped.review_of != tid:
             continue
         full = issue(db, rid)  # list rows can omit fields (ADR-0082)
         lbls = labels(full)
         if (
             full.get("status", "open") != "closed"
-            and full.get("title") == pending.get("title")
+            and full.get("title") == pending.title
             and "review" in lbls
-            and role_of(full) == pending.get("role")
+            and role_of(full) == pending.role
             and not HOLD_LABELS & set(lbls)
-            and str(full.get("description") or "").startswith(str(pending.get("desc")))
-            and _created_after(full, pending.get("started"))
+            and str(full.get("description") or "").startswith(pending.desc)
+            and _created_after(full, pending.started)
         ):
             found.append(rid)
     return found
@@ -1430,24 +1504,23 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     The pending record stays until the hold label is written: a crash or a failed label write
     before that leaves it for the next start, and repeating the adoption is harmless.
     """
-    pkey = key(db, tid)
-    pending = s.get("pending_reviews", {}).get(pkey)
-    if not isinstance(pending, dict):
+    repo = ticket_repo(s)
+    pending = repo.pending_review(db, tid)
+    if pending is None:
         return False
     found = _orphan_reviews(db, tid, pending, s)
     if len(found) > 1:
         log(f"{tid}: several candidate reviews ({', '.join(found)}); none adopted")
         return None
     if not found:
-        s["pending_reviews"].pop(pkey, None)
+        repo.clear_pending_review(db, tid)
         save_state(s)
         return False
     rid = found[0]
-    s.setdefault("reviews", {})[key(db, rid)] = tid
-    tstate(s, db, rid)
+    repo.link_review(db, rid, tid)
     save_state(s)
     label_add(db, tid, "awaiting-review")
-    s["pending_reviews"].pop(pkey, None)
+    repo.clear_pending_review(db, tid)
     save_state(s)
     log(f"recovered interrupted run: {tid}, adopted review {rid}")
     return True
@@ -1594,6 +1667,16 @@ def _run_summary_job(
         save_state(s)
 
 
+def _file_follow_ups(s) -> None:
+    """File and version the follow-up requests of this pass; an error is logged, never raised."""
+    try:
+        save_state(s)  # adopt the requests the subscriber wrote
+        pipeline.follow_ups(s)
+        save_state(s)
+    except Exception as ex:  # noqa: BLE001 - follow-ups never stop the loop
+        log(f"follow-up: pass failed: {type(ex).__name__}")
+
+
 def _run_pipeline_job(
     db: str,
     now: datetime,
@@ -1729,6 +1812,14 @@ def run(once=False, max_tickets=None):
             raise SystemExit(2) from None
         load_plugins()
         try:
+            pipeline.migrate_follow_ups()
+        except Exception as e:  # noqa: BLE001 - the migration never stops the start
+            log(f"follow-up: migration failed: {e!r}")
+        try:
+            app_events.drain()
+        except Exception as e:  # noqa: BLE001 - delivery never stops the start
+            log(f"events: drain failed: {e!r}")
+        try:
             pipeline.check_steps(C)
         except ConfigError as e:
             print(f"orch run: {e}", file=sys.stderr)
@@ -1793,7 +1884,7 @@ def run(once=False, max_tickets=None):
                     if _finish_merged(cdb, ctid, s):
                         recovered.add(ctid)
                         continue
-                    run_bd(cdb, "update", ctid, "--status", "open", "--assignee", "", check=False)
+                    tracker(cdb).recover_claim(ctid)
                     recovered.add(ctid)
                     log(f"recovered interrupted run: {ctid} (claim)")
             else:
@@ -1949,6 +2040,10 @@ def run(once=False, max_tickets=None):
                 serial_wait()  # one job at a time: today's order
             return job
 
+        merge_refused: dict[tuple[str, str], str] = {}
+        # New-work jobs started by this loop, job id -> ticket key: they count against wip_limit
+        # from the start, before the job thread has written its own `runs` entry.
+        new_jobs: dict[str, str] = {}
         bd_calls_at = time.monotonic()
         try:
             while (max_tickets is None or done < max_tickets) and not stop_requested[0]:
@@ -1979,6 +2074,7 @@ def run(once=False, max_tickets=None):
                     open_by_db: dict[str, list[dict]] = {}
                     _prune_expedited(s, open_by_db)
                     save_state(s)
+                    merge_waiting: dict | None = None
                     if "merges" not in act.hold and not restarts:
                         if _sync_review_requests(s):
                             save_state(s)
@@ -1989,7 +2085,21 @@ def run(once=False, max_tickets=None):
                             for x in rows:
                                 keys |= merge_keys(db, x["id"], target, s)
                             keys.update(pool.ticket_key(db, x["id"]) for x in rows)
-                            offer("merge", keys, partial(_run_merge_job, db, target, rows), db=db)
+                            mjob = offer(
+                                "merge", keys, partial(_run_merge_job, db, target, rows), db=db
+                            )
+                            if mjob is None:
+                                why = jobs.refusal("merge", keys)
+                                if not (why and why.startswith("key ")):
+                                    continue  # capacity only: not a key contention, not reported
+                                if merge_waiting is None:
+                                    merge_waiting = {"db": db, "target": target, "reason": why}
+                                if merge_refused.get((db, target)) != why:
+                                    merge_refused[(db, target)] = why
+                                    log(f"merge {db} -> {target}: queue job waits, {why}")
+                            else:
+                                merge_refused.pop((db, target), None)
+                    pool.write_refusal(C.data / "merge-refusal.json", merge_waiting)
                     _gate_debt(s)
                     flakydebt.check(s)
                     save_state(s)
@@ -2009,6 +2119,7 @@ def run(once=False, max_tickets=None):
                         pipeline.prune_agent_holds()
                         for what in pipeline.sweep_agent_holds(s, jobs.owned):
                             log(f"dispatch: dropped a stale agent block: {what}")
+                        _file_follow_ups(s)
                         if "pipeline" in act.hold:
                             pipeline.release_agent_hold()  # a held pipeline never starves agents
                         else:
@@ -2033,7 +2144,10 @@ def run(once=False, max_tickets=None):
                     pending.clear()
                     started = False
                     refused: tuple[str | None, str] | None = None
-                    started_new: set[str] = set()
+                    live = {j.id for j in jobs.running()}
+                    for jid in [k for k in new_jobs if k not in live]:
+                        del new_jobs[jid]
+                    started_new: set[str] = set(new_jobs.values())
                     while (
                         (max_tickets is None or done < max_tickets)
                         and not stop_requested[0]
@@ -2100,6 +2214,7 @@ def run(once=False, max_tickets=None):
                         started = True
                         if new:
                             started_new.add(flow.key(db, i["id"]))
+                            new_jobs[job.id] = flow.key(db, i["id"])
                         done += 1
                         if schedule.current().max_parallel == 1:
                             break  # one job per pass, as before

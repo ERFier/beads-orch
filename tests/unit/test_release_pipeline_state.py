@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import hooks, pipeline
+from beads_orch.app import events, reactions
 from beads_orch.config import C
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
@@ -20,7 +21,10 @@ def env(monkeypatch):
     out = SimpleNamespace(logs=[], journal=[], calls=[], saved=[])
     monkeypatch.setattr(pipeline, "log", out.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: out.saved.append(1))
-    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: out.journal.append(kw))
+    monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
+    monkeypatch.setattr(
+        reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
+    )
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["app"])
     monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
     monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")

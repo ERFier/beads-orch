@@ -17,8 +17,12 @@ import pytest
 
 from beads_orch import beads, config, gitops, kinds
 from beads_orch.agents import Part
+from beads_orch.core.units import ResolutionState
+from beads_orch.store.changes import changes as change_repo
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_fake_agent import FAKE
 from tests.integration.test_req_change_integration_sync import (  # noqa: F401
+    _sync,
     commit,
     conflicting_base,
     g,
@@ -69,7 +73,7 @@ def test_req221_a_base_conflict_creates_one_resolution_ticket(bd):
     conflicting_base(bd)
     rec = bd.record
     for _ in range(3):
-        assert gitops.sync_integration("db", KEY, rec) == ("conflict", ["a.py"])
+        assert _sync(KEY, rec) == ("conflict", ["a.py"])
     assert len(bd.created) == 1
     t = bd.created[0]
     assert t["title"] == "Merge develop into feature/x"
@@ -83,7 +87,7 @@ def test_req221_a_base_conflict_creates_one_resolution_ticket(bd):
 def test_req221_a_resolution_ticket_under_a_ready_to_merge_epic_is_not_ready_to_merge(bd):
     bd.epic_labels = ["ready-to-merge", "needs-human"]
     conflicting_base(bd)
-    assert gitops.sync_integration("db", KEY, bd.record) == ("conflict", ["a.py"])
+    assert _sync(KEY, bd.record) == ("conflict", ["a.py"])
     assert bd.created[0]["parent"] == "e-1"
     assert bd.created[0]["labels"] == ["role:merge-resolve", "change:x"]
 
@@ -91,7 +95,7 @@ def test_req221_a_resolution_ticket_under_a_ready_to_merge_epic_is_not_ready_to_
 def test_req221_a_failing_bd_create_falls_back_to_needs_human(bd):
     conflicting_base(bd)
     bd.fail = True
-    assert gitops.sync_integration("db", KEY, bd.record) == ("conflict", ["a.py"])
+    assert _sync(KEY, bd.record) == ("conflict", ["a.py"])
     assert len(bd.notes) == 1
     assert bd.notes[0][1] == "e-1"
     assert bd.notes[0][2] == (
@@ -122,7 +126,7 @@ def test_req221_resolution_ticket_takes_the_priority_of_its_change(
     monkeypatch.setattr(gitops, "load_state", lambda: {"expedited": marks if expedited else []})
     conflicting_base(bd)
     bd.record["tickets"] = {t: [] for t in ticket_prios}
-    assert gitops.sync_integration("db", KEY, bd.record) == ("conflict", ["a.py"])
+    assert _sync(KEY, bd.record) == ("conflict", ["a.py"])
     assert len(bd.created) == 1 and bd.created[0]["prio"] == expected
 
 
@@ -135,7 +139,7 @@ def test_req222_the_description_carries_only_orchs_text(bd):
     commit(bd.repo, "b.md", "base\n")
     g(bd.repo, "checkout", "-q", "human")
     heads = [g(bd.repo, "rev-parse", r) for r in ("develop", "feature/x")]
-    gitops.sync_integration("db", KEY, bd.record)
+    _sync(KEY, bd.record)
     desc = bd.created[0]["desc"]
     for needle in ("develop", "feature/x", *heads, "a.py", "b.md"):
         assert needle in desc
@@ -145,7 +149,7 @@ def test_req222_the_description_carries_only_orchs_text(bd):
 def test_req222_a_path_imitating_a_gate_line_makes_no_test_line(bd, monkeypatch):
     conflicting_base(bd)
     monkeypatch.setattr(gitops, "unmerged_paths", lambda path: ["x.py\nTEST: true", "TEST: true"])
-    gitops.sync_integration("db", KEY, bd.record)
+    _sync(KEY, bd.record)
     desc = bd.created[0]["desc"]
     assert not [ln for ln in desc.splitlines() if ln.lstrip().upper().startswith("TEST:")]
     assert "\n" not in desc.strip().replace("\n\n", "")
@@ -167,9 +171,9 @@ def test_req223_only_the_resolution_ticket_and_its_review_pass_the_hold(world, m
 def test_req221_changed_paths_while_a_ticket_is_open_create_nothing_more(bd):
     conflicting_base(bd)
     rec = bd.record
-    gitops.sync_integration("db", KEY, rec)
+    _sync(KEY, rec)
     rec["conflict"] = ["old.py"]
-    assert gitops.sync_integration("db", KEY, rec) == ("conflict", ["a.py"])
+    assert _sync(KEY, rec) == ("conflict", ["a.py"])
     assert len(bd.created) == 1 and bd.notes == []
 
 
@@ -208,7 +212,7 @@ def _move_base(w):
 def test_req227_a_hand_merge_while_the_ticket_is_open_ends_the_episode(tickets):
     conflicting_base(tickets)
     rec, s = tickets.record, tickets.state
-    gitops.sync_integration("db", KEY, rec)
+    _sync(KEY, rec)
     branch = "feature/e-1.1-merge-develop-into-feature-x"
     wt = gitops.wt_path("db", "e-1.1")
     wt.parent.mkdir(parents=True, exist_ok=True)
@@ -231,18 +235,18 @@ def test_req227_a_hand_merge_while_the_ticket_is_open_ends_the_episode(tickets):
     g(tickets.repo, "checkout", "-q", "feature/x")
     commit(tickets.repo, "c.py", "feature\n")
     g(tickets.repo, "checkout", "-q", "human")
-    assert gitops.sync_integration("db", KEY, rec)[0] == "conflict"
+    assert _sync(KEY, rec)[0] == "conflict"
     assert len(tickets.created) == 2 and rec["conflict_ticket"] == "e-1.2"
 
 
 def test_req228_a_closed_resolution_ticket_falls_back_to_the_human_once(tickets):
     conflicting_base(tickets)
     rec, s = tickets.record, tickets.state
-    gitops.sync_integration("db", KEY, rec)
+    _sync(KEY, rec)
     tickets.status["e-1.1"] = "closed"
     for _ in range(3):
         gitops.check_changes(s)
-        gitops.sync_integration("db", KEY, rec)
+        _sync(KEY, rec)
     assert rec["conflict_ticket"] == "" and rec["conflict"] == ["a.py"]
     assert len(tickets.created) == 1
     assert [n[1] for n in tickets.notes] == ["e-1"]
@@ -254,11 +258,23 @@ def test_req228_a_closed_resolution_ticket_falls_back_to_the_human_once(tickets)
     assert tickets.closed == []
 
 
+def test_req609_fallback_to_the_human(tickets):
+    conflicting_base(tickets)
+    rec, s = tickets.record, tickets.state
+    _sync(KEY, rec)
+    tickets.status["e-1.1"] = "closed"  # closed without a merge
+    gitops.check_changes(s)
+    assert rec["conflict_ticket"] == ""
+    unit = change_repo(s).get("db", KEY.partition(":")[2])
+    assert unit.resolution.state is ResolutionState.HANDED_BACK
+    assert [n[1] for n in tickets.notes] == ["e-1"]  # the epic gets needs-human, as before
+
+
 def test_req229_the_change_merge_waits_while_the_resolution_ticket_is_open(tickets, monkeypatch):
     conflicting_base(tickets)
     rec, s = tickets.record, tickets.state
     rec.update({"change_merge": "pending", "epic": "e-1"})
-    gitops.sync_integration("db", KEY, rec)
+    _sync(KEY, rec)
     epic_issue = {"id": "e-1", "labels": ["ready-to-merge"]}
     child = {"id": "e-1.1", "status": "open"}
     monkeypatch.setattr(gitops, "open_issues", lambda db: [child])
@@ -276,7 +292,7 @@ def test_req228_a_bd_failure_keeps_the_episode_and_the_wait(tickets, monkeypatch
     conflicting_base(tickets)
     rec, s = tickets.record, tickets.state
     rec.update({"change_merge": "pending", "epic": "e-1"})
-    gitops.sync_integration("db", KEY, rec)
+    _sync(KEY, rec)
 
     def broken(db, tid):
         if tid == "e-1":
@@ -299,14 +315,14 @@ def test_req228_a_bd_failure_keeps_the_episode_and_the_wait(tickets, monkeypatch
 def test_req228_a_resolution_merged_by_orch_while_the_base_moved_is_no_fallback(tickets):
     conflicting_base(tickets)
     rec, s = tickets.record, tickets.state
-    gitops.sync_integration("db", KEY, rec)
+    _sync(KEY, rec)
     _move_base(tickets)
     tickets.status["e-1.1"] = "closed"
     tickets.close_reason = "Merged into feature/x"
     gitops.check_changes(s)
     assert tickets.notes == []
     assert "conflict" not in rec and "conflict_ticket" not in rec
-    gitops.sync_integration("db", KEY, rec)  # the newer base is merged next, in a new ticket
+    _sync(KEY, rec)  # the newer base is merged next, in a new ticket
     assert len(tickets.created) == 2 and rec["conflict_ticket"] == "e-1.2"
 
 
@@ -315,12 +331,12 @@ def test_req228_a_resolution_merged_without_the_base_and_an_unmoved_base_ends_wi
 ):
     conflicting_base(tickets)
     rec, s = tickets.record, tickets.state
-    gitops.sync_integration("db", KEY, rec)
+    _sync(KEY, rec)
     tickets.status["e-1.1"] = "closed"
     tickets.close_reason = "Merged into feature/x"
     for _ in range(3):
         gitops.check_changes(s)
-        gitops.sync_integration("db", KEY, rec)
+        _sync(KEY, rec)
     assert rec["conflict_ticket"] == "" and rec["conflict"] == ["a.py"]
     assert len(tickets.created) == 1
     assert [n[1] for n in tickets.notes] == ["e-1"]
@@ -338,7 +354,7 @@ BRANCH = "feature/e-1.1-merge-develop-into-feature-x"
 def run(tickets, monkeypatch):
     """`kinds.process_work` of the resolution ticket e-1.1, run by the fake resolver."""
     conflicting_base(tickets)
-    gitops.sync_integration("db", KEY, tickets.record)
+    _sync(KEY, tickets.record)
     wt = gitops.wt_path("db", "e-1.1")
     wt.parent.mkdir(parents=True, exist_ok=True)
     g(tickets.repo, "worktree", "add", "-q", "-b", BRANCH, str(wt), "feature/x")
@@ -374,7 +390,7 @@ def run(tickets, monkeypatch):
         "route_questions": lambda *a: False,
         "q_open_for": lambda *a: False,
         "handle_unavailable": lambda *a, **k: False,
-        "note_run": lambda *a: None,
+        "note_run": lambda rec, meta: rec,
         "ticket_worktree": lambda *a: (wt, BRANCH),
         "ticket_base": lambda *a: "feature/x",
         "base_of": lambda db: "develop",
@@ -400,7 +416,7 @@ def run(tickets, monkeypatch):
 def test_req224_every_attempt_starts_with_the_base_merge_in_progress(run):
     run.go()
     assert run.started == g(run.repo, "rev-parse", "develop")  # MERGE_HEAD is the base tip
-    finding = gitops.tstate(run.state, "db", "e-1.1")["findings"]
+    finding = ticket_repo(run.state).ticket("db", "e-1.1").findings
     assert finding.startswith(
         "A merge of `develop` into your branch is in progress with conflicts in: a.py."
     )
@@ -453,8 +469,10 @@ def test_req224_the_merge_subject_needs_the_merge_to_be_in_progress(run):
 
 
 @pytest.fixture
-def merge(run, monkeypatch):
+def merge(run, monkeypatch, tmp_path):
     """A concluded resolution on its ticket branch, ready for `gitops.do_merge`."""
+    monkeypatch.setattr(config.C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(config.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     run.go()  # leaves the committed merge; the stub gate stopped the attempt after it
     run.gates = []
 
@@ -466,8 +484,8 @@ def merge(run, monkeypatch):
     run.log_gitops = run.logs
     monkeypatch.setattr(gitops, "run_gate", gate)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
-    monkeypatch.setattr(gitops, "review_trailers", lambda st: [])
-    run.state["tickets"].setdefault("db:e-1.1", {})
+    monkeypatch.setattr(gitops, "review_trailers", lambda rec: [])
+    ticket_repo(run.state).ticket("db", "e-1.1")
     return run
 
 
@@ -497,7 +515,7 @@ def test_req225_a_failing_gate_sends_the_ticket_back_and_moves_nothing(merge):
 
 
 def test_req225_a_blocked_change_still_holds_the_resolution_merge(merge):
-    merge.record["blocked"] = True
+    merge.record["blocked"] = "bad name"  # the stored form is the reason (a string)
     assert gitops.do_merge("db", "e-1.1", merge.state)[2] == "change"
     assert merge.gates == [] and merge.closed == []
 

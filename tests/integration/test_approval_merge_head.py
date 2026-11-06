@@ -9,6 +9,7 @@ import pytest
 
 from beads_orch import gitops
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
+from tests.integration.test_gitops import patch_vcs
 from tests.integration.test_req_merge_mechanics import (  # noqa: F401
     commit,
     env,
@@ -35,18 +36,18 @@ class Calls:
 @pytest.fixture
 def calls(monkeypatch):
     seen = Calls()
-    real_gate, real_merge = gitops.run_gate, gitops.merge_into
+    real_gate = gitops.run_gate
 
     def gate(*a, **k):
         seen.gates += 1
         return real_gate(*a, **k)
 
-    def merge(db, branch, target, **kw):
+    def merge(real, branch, target, **kw):
         seen.merges.append(branch)
-        return real_merge(db, branch, target, **kw)
+        return real.merge_into(branch, target, **kw)
 
     monkeypatch.setattr(gitops, "run_gate", gate)
-    monkeypatch.setattr(gitops, "merge_into", merge)
+    patch_vcs(monkeypatch, merge_into=merge)
     return seen
 
 

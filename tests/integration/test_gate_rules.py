@@ -12,7 +12,9 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops, journal
+from beads_orch.adapters import git as adapters_git
 from beads_orch.gitops import C
+from beads_orch.store.tickets import tickets as ticket_repo
 
 
 def g(repo, *args):
@@ -46,11 +48,14 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
     monkeypatch.setattr(C, "general", {"journal": False}, raising=False)
     monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
     monkeypatch.setenv("MARK", str(marker))
     lines: list[str] = []
     monkeypatch.setattr(gitops, "log", lambda msg, *a, **k: lines.append(str(msg)))
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(
@@ -62,7 +67,7 @@ def env(tmp_path, monkeypatch):
         "epic": "epic",
         "integration": True,
         "integration_branch": "feature/x",
-        "tickets": {"t1": {}},
+        "tickets": {"t1": []},
         "change_merge": "pending",
     }
     s = {"specs": {"db:x": rec}, "index": {}, "tickets": {}, "reviews": {}, "wps": {}}
@@ -79,7 +84,7 @@ def ticket(e, tid, files, parent="develop", checkout=False):
         (e.repo / name).write_text("x\n")
         g(e.repo, "add", "--", name)
     g(e.repo, "commit", "-qm", tid)
-    gitops.tstate(e.s, "db", tid)["branch"] = f"feature/{tid}"
+    ticket_repo(e.s).put(ticket_repo(e.s).ticket("db", tid).evolve(branch=f"feature/{tid}"))
     if not checkout:
         g(e.repo, "checkout", "-q", "develop")
 

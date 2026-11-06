@@ -9,6 +9,7 @@ import pytest
 
 from beads_orch import flow
 from beads_orch.flow import Candidate, expedite_rank, order, prune, stage
+from beads_orch.store.changes import changes as change_repo
 
 NO_HOLD = Mock(return_value=99)
 
@@ -47,14 +48,14 @@ def test_req108_c_invalid_entries_rank_nothing_among_valid_marks():
 
 def test_req108_c_prune_removes_invalid_entries():
     marks = [1, {}, {"db": "a"}]
-    kept, removed = prune(marks, {}, {}, lambda db, name: True)
+    kept, removed = prune(marks, {}, change_repo({}), lambda db, name: True)
     assert kept == []
     assert removed == marks
 
 
 @pytest.mark.parametrize("expedited", ["x", None, 7])
 def test_req108_c_prune_of_a_non_list_removes_it(expedited):
-    kept, removed = prune(expedited, {}, {}, lambda db, name: True)
+    kept, removed = prune(expedited, {}, change_repo({}), lambda db, name: True)
     assert kept == []
     assert removed == [expedited]
 
@@ -69,7 +70,7 @@ def test_req108_c_prune_of_a_non_list_removes_it(expedited):
     ],
 )
 def test_req108_c_wrong_field_types_are_invalid(mark):
-    kept, removed = prune([mark], {"a": [{"id": "t"}]}, {}, lambda db, name: True)
+    kept, removed = prune([mark], {"a": [{"id": "t"}]}, change_repo({}), lambda db, name: True)
     assert (kept, removed) == ([], [mark])
     assert expedite_rank(cand("t"), [mark], {}) == 1
 
@@ -285,8 +286,11 @@ def test_req300_quiet_order(order_loop):
         ("provider-paused", ("t", "provider-paused", "pa until 10:00, pb until 11:00")),
         ("sub-tickets", ("t", "sub-tickets", ", ".join(f"t.{n}" for n in range(1, 21)))),
         ("label-and-closed", ("t", "label", "needs-human")),
-        ("change-blocked", ("t", "change-held", "chg: branch x exists and orch did not create it")),
-        ("change-conflict", ("t", "change-held", "chg: base conflict in a.py, b/c.py")),
+        (
+            "change-blocked",
+            ("t", "change-held", "a:chg: branch x exists and orch did not create it"),
+        ),
+        ("change-conflict", ("t", "change-held", "a:chg: base conflict in a.py, b/c.py")),
     ],
 )
 def test_req301_skipped_reasons(order_loop, monkeypatch, case, expected):
@@ -311,7 +315,11 @@ def test_req301_skipped_reasons(order_loop, monkeypatch, case, expected):
         "change-conflict": {"conflict": ["a.py", "b/c.py"], "blocked": "ignored"},
     }
     if case in recs:
-        monkeypatch.setattr(loop, "held_change", lambda db, tid, s: ("chg", recs[case]))
+        monkeypatch.setattr(
+            loop,
+            "held_change",
+            lambda db, tid, s: change_repo({"specs": {"a:chg": recs[case]}}).get("a", "chg"),
+        )
     rows = [row("t", **extra.get(case, {})), row("n", role="none", status="closed")]
     skipped: list[tuple[str, str, str]] = []
     cands = loop.dispatchable(
@@ -333,3 +341,41 @@ def test_answer_ticket_goes_ahead_of_older_new_work_and_past_the_wip_hold():
     hold = Mock(return_value=0)
     assert [c.issue["id"] for c in order(rows, {}, [], [], hold)] == ["q1"]
     assert [c.issue["id"] for c in order(rows, {}, [], [], NO_HOLD)] == ["q1", "t1", "t2"]
+
+
+def _wip(review):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(review=review, queued=[], merging=[], running_new=[])
+
+
+@pytest.mark.parametrize(
+    ("marks", "limit", "review"),
+    [
+        pytest.param([], 2, [], id="no-marks"),
+        pytest.param(
+            [{"db": "a", "kind": "ticket", "id": "t2", "since": "s"}], 2, [], id="expedite-marks"
+        ),
+        pytest.param([], 1, ["r1"], id="full-wip-limit"),
+    ],
+)
+def test_order_ready_after_dispatchable_matches_dispatch_order(monkeypatch, marks, limit, review):
+    from beads_orch import loop
+    from beads_orch.config import C
+
+    rows = [cand("t1", 0), cand("t2", 1), cand("t3", 2, "review")]
+    monkeypatch.setattr(loop, "dispatchable", lambda *a, **k: list(rows))
+    monkeypatch.setattr(loop, "open_issues", lambda db: [])
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
+    monkeypatch.setattr(loop, "runs", lambda st: {})
+    monkeypatch.setattr(loop, "load_state", lambda: {})
+    monkeypatch.setattr(flow, "wip_count", lambda *a, **k: _wip(review))
+    monkeypatch.setattr(C, "general", {"wip_limit": limit}, raising=False)
+    s = {"expedited": marks} if marks else {}
+    via_loop = [
+        c.issue["id"]
+        for _, c in loop.dispatch_order(frozenset(), None, s, {"a": []}, open_by_db={}, quiet=True)
+    ]
+    free = lambda: max(0, limit - len(review))  # noqa: E731
+    direct = loop.order_ready("a", list(rows), s, [], marks, free)
+    assert via_loop == [c.issue["id"] for c in direct]

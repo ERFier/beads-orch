@@ -11,6 +11,9 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline, pool
+from beads_orch.adapters import git as adapters_git
+from beads_orch.app import events, reactions
+from beads_orch.ports.vcs import MergeOutcome
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 WAIT_S = 30  # fails a hang; nothing is timed
@@ -88,13 +91,21 @@ def env(tmp_path, monkeypatch):
     for mod in (gitops, pipeline):
         monkeypatch.setattr(mod, "C", config)
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
     monkeypatch.setattr(pipeline, "log", out.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
-    monkeypatch.setattr(pipeline, "append_pipeline", lambda **kw: out.journal.append(kw))
+    monkeypatch.setattr(
+        events,
+        "publish",
+        lambda *evs: [f(x) for x in evs for f in (reactions.notifications, reactions.journal)],
+    )
+    monkeypatch.setattr(
+        reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
+    )
     monkeypatch.setattr(gitops, "_journal_gate", lambda **kw: out.gates.append(kw))
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     hooks.step_kind("release", builtin=True)(pipeline._release)
@@ -118,18 +129,21 @@ def env(tmp_path, monkeypatch):
         return real_git(*args, **kw)
 
     monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr(adapters_git, "git", spy)
     monkeypatch.setattr(pipeline, "git", spy)
-    real_move = gitops._move_branch
+    real_move = adapters_git.GitVcs.move_branch
 
-    def move(db, target, new, old, *, allowed, msg=""):
-        out.moves.append(target)
-        return real_move(db, target, new, old, allowed=allowed, msg=msg)
+    def move(self, target, new, old, *, allowed, message=""):
+        # The old gitops patch did not see pipeline's imported alias for release moves.
+        if message.startswith("orch: merge "):
+            out.moves.append(target)
+        return real_move(self, target, new, old, allowed=allowed, message=message)
 
-    monkeypatch.setattr(gitops, "_move_branch", move)
+    monkeypatch.setattr(adapters_git.GitVcs, "move_branch", move)
     return out
 
 
-def start(env, **entry):
+def start(env, follow_ups=None, **entry):
     e = {
         "v": 1,
         "seen": [],
@@ -141,7 +155,10 @@ def start(env, **entry):
         "commit": env.tip,
     }
     e.update(entry)
-    return {"pipeline": {"sys": e}}
+    s: dict = {"pipeline": {"sys": e}}
+    if follow_ups:
+        s["follow_ups"] = follow_ups
+    return s
 
 
 def tick(s):
@@ -573,15 +590,33 @@ def moved_develop(env):
     return sha
 
 
+class _VcsProxy:
+    """The real Vcs of one repo, with merge_into replaced by `merge(real_merge, source, target, kw)`."""
+
+    def __init__(self, real, merge):
+        self._real, self._merge = real, merge
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def merge_into(self, source, target, **kw):
+        return self._merge(self._real.merge_into, source, target, kw)
+
+
+def patch_merge(monkeypatch, merge):
+    real_vcs = pipeline.vcs
+    monkeypatch.setattr(pipeline, "vcs", lambda db: _VcsProxy(real_vcs(db), merge))
+
+
 def fail_once(monkeypatch, name, result):
+    assert name == "merge_into"
     calls = []
-    real = getattr(pipeline, name)
 
-    def fn(*a, **kw):
-        calls.append(a)
-        return result if len(calls) == 1 else real(*a, **kw)
+    def merge(real, source, target, kw):
+        calls.append(source)
+        return MergeOutcome(*result) if len(calls) == 1 else real(source, target, **kw)
 
-    monkeypatch.setattr(pipeline, name, fn)
+    patch_merge(monkeypatch, merge)
 
 
 def move_after_tag(env, monkeypatch, mover=moved_develop):
@@ -711,18 +746,17 @@ def test_req285_conflict_in_the_merge_back_holds_and_changes_nothing(env, monkey
 def test_req285_base_moves_again_before_the_merge(env, monkeypatch):
     moved = []
     move_after_tag(env, monkeypatch, lambda env: moved.append(moved_develop(env)))
-    real = pipeline.merge_into
     calls = []
 
-    def move_then_merge(db, branch, target, **kw):
+    def move_then_merge(real, branch, target, kw):
         calls.append(target)
         if target == "develop" and calls.count("develop") == 1:
             git(env.repo, "checkout", "-q", "develop")
             moved.append(commit(env.repo, {"more.txt": "m\n"}, "merged again"))
             git(env.repo, "checkout", "-q", "--detach")
-        return real(db, branch, target, **kw)
+        return real(branch, target, **kw)
 
-    monkeypatch.setattr(pipeline, "merge_into", move_then_merge)
+    patch_merge(monkeypatch, move_then_merge)
     s = start(env)
     e = tick(s)
     assert e["state"] == "waiting" and e["message"] == (
@@ -830,15 +864,14 @@ def test_step_3_and_5_failure_kinds(env, monkeypatch):
     s = start(env)
     held(tick(s), "merge into main failed (checkout): dirty")
     calls = []
-    real = pipeline.merge_into
 
-    def second(db, branch, target, **kw):
+    def second(real, branch, target, kw):
         calls.append(target)
         if target == "develop":
-            return False, "env", "git exploded"
-        return real(db, branch, target, **kw)
+            return MergeOutcome(False, "env", "git exploded")
+        return real(branch, target, **kw)
 
-    monkeypatch.setattr(pipeline, "merge_into", second)
+    patch_merge(monkeypatch, second)
     e = resume(s)
     held(e, "merge into develop failed (env): git exploded")
     assert calls == ["main", "develop"]
@@ -857,15 +890,14 @@ def test_base_not_movable_at_step_5(env, monkeypatch):
 
 
 def test_tag_appears_between_steps_3_and_4(env, monkeypatch):
-    real = pipeline.merge_into
 
-    def merge_then_tag(db, branch, target, **kw):
-        res = real(db, branch, target, **kw)
+    def merge_then_tag(real, branch, target, kw):
+        res = real(branch, target, **kw)
         if target == "main":
             git(env.repo, "tag", "-a", "v0.17.0", "-m", "x", env.tip)  # not merged into develop
         return res
 
-    monkeypatch.setattr(pipeline, "merge_into", merge_then_tag)
+    patch_merge(monkeypatch, merge_then_tag)
     e = run(env)
     held(e, "tag v0.17.0 exists; the existing tag is unchanged")
     assert git(env.repo, "rev-parse", "v0.17.0^{commit}") == env.tip
@@ -969,13 +1001,12 @@ def moved_to_side_commit(env):
 
 def held_back(env, monkeypatch, fail_with=(False, "env", "boom")):
     """Run to step 5 with a moved develop, so `release.back` is set, and hold at the last merge."""
-    real = pipeline.merge_into
 
-    def merge(db, branch, target, **kw):
-        return fail_with if target == "develop" else real(db, branch, target, **kw)
+    def merge(real, branch, target, kw):
+        return MergeOutcome(*fail_with) if target == "develop" else real(branch, target, **kw)
 
     move_after_tag(env, monkeypatch)
-    monkeypatch.setattr(pipeline, "merge_into", merge)
+    patch_merge(monkeypatch, merge)
     s = start(env)
     return s, tick(s)
 
@@ -1191,6 +1222,7 @@ def test_req297_release_resume_start_lines(env, monkeypatch):
 def test_req298_release_notification(env, monkeypatch):
     sent: list[tuple] = []
     monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(reactions, "notify_event", lambda *a, **k: sent.append(a))
     assert run(env)["state"] == "done"
     assert sent == [
         (
@@ -1224,8 +1256,12 @@ def test_req298_release_notification_names_every_unreleased_change(
 ):
     sent: list[tuple] = []
     monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: sent.append(a))
-    recs = [{"ticket": f"beads-orch-a{i}", "name": x, "run": "a" * 12} for i, x in enumerate(names)]
-    assert run(env, unreleased=recs, **own)["state"] == "done"
+    monkeypatch.setattr(reactions, "notify_event", lambda *a, **k: sent.append(a))
+    recs = {
+        f"sys:{x}@{'a' * 40}": {"db": "sys", "name": x, "ticket": f"beads-orch-a{i}"}
+        for i, x in enumerate(names)
+    }
+    assert run(env, follow_ups=recs, **own)["state"] == "done"
     released = [a[1] for a in sent if a[0] == "released"]
     assert released == [f"pipeline sys: released v0.17.0, tag v0.17.0, {text}"]
 
@@ -1236,6 +1272,7 @@ def test_req298_failing_notification_leaves_the_release_done(env, monkeypatch):
         raise OSError("no bus")
 
     monkeypatch.setattr(pipeline, "notify_event", boom)
+    monkeypatch.setattr(reactions, "notify_event", boom)
     e = run(env)
     assert e["state"] == "done" and e["message"] == "released v0.17.0"
     assert "pipeline sys: notification failed: OSError" in env.logs
@@ -1268,3 +1305,125 @@ def test_req299_failing_activity_writer_and_estimate_leave_the_release_done(
     assert lines.count("progress: activity file not written: OSError") == 1
     assert not any(x.startswith("progress: heartbeat failed") for x in lines)
     assert not (tmp_path / "activity.json").exists()
+
+
+# ---------------------------------------------------------------- run events (REQ-600, REQ-602)
+
+
+def published(env, monkeypatch):
+    seen = []
+    monkeypatch.setattr(events, "publish", lambda *evs: seen.extend(evs))
+    return seen
+
+
+@pytest.mark.req("REQ-600")
+def test_req600_step_done(env, monkeypatch):
+    seen = published(env, monkeypatch)
+    env.cfg["steps"] = ["close-candidates"]
+    hooks.step_kind("close-candidates", builtin=True)(
+        lambda ctx: pipeline.Outcome("done", "closed 0")
+    )
+    run(env, steps=["close-candidates"])
+    (ev,) = [x for x in seen if x.NAME == "UnitTransitioned"]
+    assert str(ev.unit) == "pipeline-run:sys:r1"
+    assert (ev.before, ev.after) == ("close-candidates", "done")
+    assert ev.data["change"] is None and ev.data["message"] == "closed 0"
+    assert ev.data["start"] and ev.data["end"]
+    assert [x.outcome for x in seen if x.NAME == "UnitClosed"] == ["finished"]
+
+
+@pytest.mark.req("REQ-600")
+def test_req600_release(env, monkeypatch):
+    seen = published(env, monkeypatch)
+    env.cfg["version_command"] = "printf '0.60.0'"
+    run(env)
+    (ev,) = [x for x in seen if x.NAME == "UnitTransitioned" and x.after == "released"]
+    assert str(ev.unit) == "pipeline-run:sys:r1" and ev.before == "release"
+    assert (ev.data["version"], ev.data["tag"]) == ("0.60.0", "v0.60.0")
+    assert ev.data["changes"] == "change my-change"
+
+
+@pytest.mark.req("REQ-600")
+def test_req600_release_run(env, monkeypatch):
+    seen = published(env, monkeypatch)
+    env.cfg["version_command"] = "printf '0.60.0'"
+    monkeypatch.setattr(pipeline.C, "releases", {"sys": env.cfg}, raising=False)
+    monkeypatch.setattr(pipeline.C, "pipelines", {})
+    s = start(env)
+    s["release_pipeline"] = s.pop("pipeline")
+    pipeline.tick(s, NOW, **NEVER)
+    (ev,) = [x for x in seen if x.NAME == "UnitTransitioned" and x.after == "released"]
+    assert str(ev.unit) == "release-run:sys:r1" and ev.before == "release"
+    assert (ev.data["version"], ev.data["tag"]) == ("0.60.0", "v0.60.0")
+
+
+@pytest.mark.req("REQ-600")
+def test_req600_publish_fails(env, monkeypatch):
+    def boom(*evs):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(events, "publish", boom)
+    e = run(env)
+    # the run ends as a run without the error does (test_release_after_a_change)
+    assert e["state"] == "done" and e["message"] == "released v0.17.0"
+    assert e["version"] == "0.17.0" and e["tag"] == "v0.17.0"
+    assert git(env.repo, "tag", "-l") == "v0.16.0\nv0.17.0"
+    assert "pipeline sys: run event not published: RuntimeError" in env.logs
+
+
+@pytest.mark.req("REQ-602")
+def test_req602_same_line_as_before(env):
+    env.cfg.update({"steps": ["command:install"], "commands": {"install": "exit 1"}})
+    hooks.step_kind("command:", builtin=True)(pipeline._command)
+    e = run(env, steps=["command:install"])
+    assert e["state"] == "held"
+    (line,) = env.journal
+    start, end = line.pop("start"), line.pop("end")
+    assert line.pop("duration_s") == (end - start).total_seconds()
+    assert line == {
+        "kind": "pipeline",
+        "repo": "sys",
+        "run": "r1",
+        "change": None,
+        "step": "command:install",
+        "outcome": "fail",
+        "command": "exit 1",
+        "exit": 1,
+    }
+
+
+@pytest.mark.req("REQ-602")
+def test_req602_release_run_command_install_line(env, monkeypatch):
+    table = {
+        "steps": ["command:install"],
+        "release_branch": "main",
+        "commands": {"install": "exit 1"},
+    }
+    monkeypatch.setattr(pipeline.C, "releases", {"sys": table}, raising=False)
+    hooks.step_kind("command:", builtin=True)(pipeline._command)
+    e = start(env, steps=["command:install"])["pipeline"]["sys"]
+    s = {"release_pipeline": {"sys": e}}
+    pipeline.tick(s, NOW, **NEVER)
+    assert s["release_pipeline"]["sys"]["state"] == "held"
+    (line,) = env.journal
+    start_t, end_t = line.pop("start"), line.pop("end")
+    assert line.pop("duration_s") == (end_t - start_t).total_seconds()
+    assert line == {
+        "kind": "release-pipeline",
+        "repo": "sys",
+        "run": "r1",
+        "change": None,
+        "step": "command:install",
+        "outcome": "fail",
+        "command": "exit 1",
+        "exit": 1,
+    }
+
+
+@pytest.mark.req("REQ-602")
+def test_req602_sub_command_line(env):
+    env.cfg["version_command"] = "printf '0.60.0'"
+    run(env)
+    (line,) = [j for j in env.journal if j["step"] == "release:version"]
+    assert line["outcome"] == "done" and line["exit"] == 0
+    assert line["command"] == "printf '0.60.0'" and "kind" in line and line["kind"] == "pipeline"

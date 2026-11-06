@@ -16,6 +16,7 @@ import pytest
 
 from beads_orch import gitops, specs
 from beads_orch.config import C
+from beads_orch.store.changes import changes as change_repo
 
 DB = "db"
 KEY = f"{DB}:replan/x-7"
@@ -68,6 +69,8 @@ def env(tmp_path, monkeypatch):
     e = Env(repo)
     monkeypatch.setattr(C, "root", tmp_path, raising=False)
     monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
     monkeypatch.setattr(C, "general", {"branch_prefixes": {"bug": "fix"}}, raising=False)
     monkeypatch.setattr(
         C,
@@ -312,8 +315,9 @@ def test_req521_malformed_replan_record_never_stops_the_pass(env, monkeypatch, t
     monkeypatch.setattr(specs.pool, "slot0_leased", lambda: False)
     specs.sync_specs(s)
     gitops.change_of(DB, "x-7", s, held=True)
-    assert gitops.replan_record_of(DB, "x-7", s, held=True) == (KEY, rec)
-    assert gitops.integration_branch(KEY, rec) == "feature/replan-x-7"
+    found = gitops.replan_record_of(DB, "x-7", s, held=True)
+    assert found == change_repo(s).get(DB, "replan/x-7")
+    assert gitops.integration_branch(KEY, found) == "feature/replan-x-7"
     gitops.finish_closed_replans(DB, s, lambda t: False)
     assert not rec.get("done")
     gitops.finish_closed_replans(DB, s, lambda t: True)
@@ -333,3 +337,20 @@ def test_req521_open_twice_gives_the_same_record_and_one_log_line_per_run(env):
     assert json.dumps(s, sort_keys=True) == first
     assert len(env.logs) == 2 and env.logs[0] == env.logs[1]
     assert list(s["specs"]) == [KEY]
+
+
+def test_req523_epic_closed_before_its_merge_is_recorded_is_merged_not_abandoned(env, monkeypatch):
+    # the parent's close lands before `_finish_replan` records the merge (a pass reads the close
+    # first): the closed epic is merged, because its integration branch is in develop
+    monkeypatch.setattr(gitops, "_finish_replan", lambda *a: None)
+    s = fresh_state(tickets={})
+    run_mini_change(env, s)
+    assert s["specs"][KEY].get("done") is not True
+    env.logs.clear()
+    gitops.finish_closed_replans(DB, s, lambda t: t == "x-7")
+    assert s["specs"][KEY]["done"] is True
+    assert env.logs == [f"{KEY}: x-7 merged into develop; fix/replan-x-7 deleted"]
+    assert "fix/replan-x-7" not in branches(env.repo)
+    assert "own.py" in g(env.repo, "ls-tree", "--name-only", "develop")
+    gitops.finish_closed_replans(DB, s, lambda t: t == "x-7")
+    assert len(env.logs) == 1  # a replayed pass logs nothing new

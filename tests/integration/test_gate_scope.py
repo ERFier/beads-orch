@@ -14,7 +14,9 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops
+from beads_orch.adapters import git as adapters_git
 from beads_orch.gitops import C
+from beads_orch.store.tickets import tickets as ticket_repo
 
 ISSUE_DESC = "TEST: echo line >> $MARK"
 
@@ -52,9 +54,12 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
     monkeypatch.setattr(C, "general", {"journal": False}, raising=False)
     monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
     monkeypatch.setenv("MARK", str(marker))
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(
@@ -70,12 +75,12 @@ def env(tmp_path, monkeypatch):
         "epic": "epic",
         "integration": True,
         "integration_branch": "feature/x",
-        "tickets": {"t1": {}},
+        "tickets": {"t1": []},
         "change_merge": "pending",
     }
     s = {"specs": {"db:x": rec}, "index": {}, "tickets": {}, "reviews": {}, "wps": {}}
-    gitops.tstate(s, "db", "t1")["branch"] = "feature/t1"
-    gitops.tstate(s, "db", "t2")["branch"] = "feature/t2"
+    ticket_repo(s).put(ticket_repo(s).ticket("db", "t1").evolve(branch="feature/t1"))
+    ticket_repo(s).put(ticket_repo(s).ticket("db", "t2").evolve(branch="feature/t2"))
     return SimpleNamespace(repo=repo, marker=marker, cmds=cmds, s=s, rec=rec, wt=tmp_path / "wt")
 
 
@@ -203,6 +208,7 @@ def test_merge_gate_with_unknown_scope_raises_before_any_process(env, monkeypatc
 
     monkeypatch.setattr(gitops, "sh", boom)
     monkeypatch.setattr(gitops, "git", boom)
+    monkeypatch.setattr(adapters_git, "git", boom)
     with pytest.raises(ValueError):
         gitops.run_gate("db", {"id": "t"}, env.repo, merge=True, scope=scope)
     assert ran(env) == []

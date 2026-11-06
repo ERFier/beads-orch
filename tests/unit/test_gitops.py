@@ -5,6 +5,10 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import gitops
+from beads_orch.app import merge as app_merge
+from beads_orch.ports.vcs import MergeOutcome, SyncOutcome
+from beads_orch.store.changes import changes as change_repo
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gitops import TW_KEY, _s
 
 
@@ -25,8 +29,10 @@ def test_kinds_still_exports_needs_human():
 
 
 @pytest.fixture
-def dm(monkeypatch):
+def dm(monkeypatch, tmp_path):
     """do_merge with the git and Beads steps replaced by recorders."""
+    monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(gitops.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     calls = {"ensure": 0, "gate": 0, "merge_into": [], "close": [], "update-ref": 0}
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
@@ -52,11 +58,19 @@ def dm(monkeypatch):
     monkeypatch.setattr(gitops, "run_gate", gate)
     results = []
 
-    def merge_into(db, branch, target, **kw):
-        calls["merge_into"].append((branch, target))
-        return results.pop(0)
+    class Vcs:
+        def merge_into(self, branch, target, **kw):
+            calls["merge_into"].append((branch, target))
+            return MergeOutcome(*results.pop(0))
 
-    monkeypatch.setattr(gitops, "merge_into", merge_into)
+        def sync(self, checkout, target):
+            state, paths = gitops.ensure_base("db", checkout, base=target)
+            return SyncOutcome(state, tuple(paths))
+
+        def head(self, rev="HEAD", *, at=None):
+            return gitops._head(at or "/repo", rev)
+
+    monkeypatch.setattr(gitops, "vcs", lambda db: Vcs())
     monkeypatch.setattr(gitops.journal, "append_gate_discarded", lambda **e: True)
     return calls, results
 
@@ -87,19 +101,23 @@ def mc(monkeypatch, tmp_path, discards):
     gate = []
     monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: gate.append(1) or (True, "", "code"))
     results = []
-    monkeypatch.setattr(
-        gitops, "merge_into", lambda *a, **k: results.pop(0) if results else (True, "", "")
-    )
+
+    class Vcs:
+        def merge_into(self, *a, **k):
+            return MergeOutcome(*(results.pop(0) if results else (True, "", "")))
+
+    monkeypatch.setattr(gitops, "vcs", lambda db: Vcs())
     monkeypatch.setattr(gitops.decisions, "promote_change", lambda *a: None)
     monkeypatch.setattr(gitops, "ticket_text", lambda *a: "text")
-    monkeypatch.setattr(gitops, "_after_merge", lambda *a, **k: None)
+    monkeypatch.setattr(app_merge, "finish_change", lambda *a, **k: True)
     return {"gate": gate, "results": results}
 
 
 def _merge_change(tid="t-1"):
-    return gitops._merge_change(
-        "db", tid, _s(), {"id": "epic"}, "change:demo", {"integration_branch": "change/demo"}
-    )
+    s = _s()
+    s["specs"] = {"db:change/demo": {"integration_branch": "change/demo"}}
+    rec = change_repo(s).get("db", "change/demo")
+    return gitops._merge_change("db", tid, s, {"id": "epic"}, rec)
 
 
 def test_do_merge_target_moved_once_merges_after_second_base_check(dm, discards):
@@ -167,7 +185,7 @@ def test_do_merge_target_moved_twice_returns_moved(dm):
     results += [(False, "conflict", "target moved"), (False, "conflict", "target moved again")]
     assert gitops.do_merge("db", "t-1", s) == (False, "target moved again", "moved")
     assert calls["ensure"] == 2 and calls["close"] == []
-    assert gitops.tstate(s, "db", "t-1").get("sendbacks", 0) == 0
+    assert ticket_repo(s).ticket("db", "t-1").sendbacks == 0
 
 
 @pytest.mark.parametrize("kind", ["checkout", "env"])
@@ -231,12 +249,12 @@ def tw(tmp_path, monkeypatch):
         lambda db, i, st, base=None: out["worktrees"].append(base) or (tmp_path, "b"),
     )
 
-    def ensure(db, k, rec):
-        out["ensured"].append(k)
+    def ensure(db, rec, s):
+        out["ensured"].append(rec.key)
         return out["ensure_result"]
 
-    def sync(db, k, rec):
-        out["synced"].append(k)
+    def sync(db, rec, s):
+        out["synced"].append(rec.key)
         return out["sync_result"], []
 
     monkeypatch.setattr(gitops, "ensure_integration", ensure)
@@ -288,7 +306,7 @@ def test_ticket_worktree_none_for_blocked_record(tw):
 
 
 def test_ticket_worktree_none_for_conflicting_change(tw):
-    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"](conflict="x")) is None
+    assert gitops.ticket_worktree("db", {"id": "db-1.1"}, tw["state"](conflict=["x"])) is None
     assert tw["worktrees"] == []
 
 
@@ -304,3 +322,21 @@ def test_ticket_worktree_done_record_falls_back_to_base(tw):
 
 
 # ------------------------------------------------------------------ check_changes / do_merge hold
+
+
+def test_member_merge_keys_leave_the_base_key_free(monkeypatch):
+    """A member merge into its integration branch does not hold the base key (beads-orch-0gvgo)."""
+    from beads_orch import pool
+
+    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    epic = change_repo({"specs": {"db:specs/x": {"integration_branch": "change/x"}}}).get(
+        "db", "specs/x"
+    )
+    monkeypatch.setattr(gitops, "change_epic", lambda db, tid, s: epic)
+    member = gitops.merge_keys("db", "m-1", "change/x", {})
+    assert member == {pool.target_key("db", "change/x")}
+    p = pool.Pool(max_parallel=lambda: 2)
+    with p._condition:
+        p._owned.update(member)
+    base = {pool.target_key("db", "develop")}
+    assert p.refusal("merge", base) is None

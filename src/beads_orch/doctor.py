@@ -37,6 +37,7 @@ from . import (
 )
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
+from .adapters.beads import tracker
 from .config import (
     TIERS,
     Config,
@@ -992,7 +993,7 @@ def _beads_db(ctx: Context) -> list[Result]:
     db = _item(ctx)
     path = repo_path(db)
     try:
-        data = beads.bd(db, "list", "--limit", "1", js=True, check=False)
+        data = tracker(db).list_probe()
     except json.JSONDecodeError:
         return [Result("fail", "bd list returned no JSON")]
     except subprocess.TimeoutExpired:

@@ -15,7 +15,10 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import approval, gitops, loop
+from beads_orch.adapters import git as adapters_git
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.e2e.test_flow import _state_ticket
+from tests.fakes.vcs import merge_into as _vcs_merge_into
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 ISSUE = {"id": "t-1", "title": "x", "labels": ["role:impl-simple"]}
@@ -86,8 +89,12 @@ def env(tmp_path, monkeypatch):
     rec = Recorder(gitops.git)
     log = SimpleNamespace(closes=[], labels_added=[], labels_removed=[], notes=[], status=[])
     monkeypatch.setattr(gitops, "git", rec)
+    monkeypatch.setattr(adapters_git, "git", rec)
+    monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(gitops.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "wt_path", lambda db, tid: wt_root / db / tid)
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
@@ -101,7 +108,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "set_role", lambda *a: log.status.append(("role", *a)))
     monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (True, "", "code"))
     state = {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
-    gitops.tstate(state, "db", "t-1")["branch"] = "feature/x"
+    ticket_repo(state).put(ticket_repo(state).ticket("db", "t-1").evolve(branch="feature/x"))
     return SimpleNamespace(
         repo=repo, old=old, head=head, rec=rec, log=log, s=state, wt_root=wt_root, tmp=tmp_path
     )
@@ -259,7 +266,7 @@ def test_req101d_target_moves_after_base_check_no_commit_tree_then_retried(env, 
 
 def test_req101e_branch_missing_is_env(env):
     """REQ-101 (e): a missing branch is env through do_merge's merge step."""
-    ok, kind, why = gitops.merge_into("db", "feature/gone", "develop", allowed=lambda _b: True)
+    ok, kind, why = _vcs_merge_into("db", "feature/gone", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "env") and "feature/gone" in why
     assert not env.rec.commands("commit-tree") and not env.rec.commands("update-ref")
 
@@ -284,7 +291,7 @@ def test_req102a_concurrent_commit_kept_and_retry_merges(env):
     assert not (env.repo / "added").exists()  # the main checkout (docs/x) is untouched
     assert g(env.repo, "show", "develop:human-1") == "human-1"
     assert g(env.repo, "show", "develop:added") == "feature"
-    assert gitops.tstate(env.s, "db", "t-1").get("sendbacks", 0) == 0
+    assert ticket_repo(env.s).ticket("db", "t-1").sendbacks == 0
     assert env.log.closes == ["Merged into develop"]
     assert len(env.rec.commands("update-ref")) == 2
 
@@ -307,15 +314,15 @@ def test_req102b_hook_every_time_waits_with_moved(env):
     assert env.log.labels_added == ["ready-to-merge"]
     assert "needs-human" not in env.log.labels_added
     assert env.log.notes == [] and env.log.status == []
-    assert gitops.tstate(env.s, "db", "t-1").get("sendbacks", 0) == 0
-    assert gitops.tstate(env.s, "db", "t-1").get("findings") is None
+    assert ticket_repo(env.s).ticket("db", "t-1").sendbacks == 0
+    assert ticket_repo(env.s).ticket("db", "t-1").findings is None
 
 
 def test_req103a_other_branch_checkout_never_a_cwd(env):
     """REQ-103 (a): no git call uses a checkout of another branch except `worktree list`."""
     dirty_main(env.repo)
     before = snapshot(env.repo)
-    assert gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
+    assert _vcs_merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
         True,
         "",
         "",
@@ -330,7 +337,7 @@ def test_req103_target_in_two_worktrees_is_checkout_and_nothing_written(env):
     second = env.tmp / "second"
     g(env.repo, "worktree", "add", "--force", str(second), "develop")
     before_main, before_second, before_refs = snapshot(env.repo), snapshot(second), refs(env.repo)
-    ok, kind, why = gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
+    ok, kind, why = _vcs_merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "checkout")
     assert "more than one working copy" in why and str(second) in why
     assert (snapshot(env.repo), snapshot(second), refs(env.repo)) == (
@@ -391,8 +398,8 @@ def test_req10b_dirty_target_checkout_holds_without_send_back(env):
     assert gitops.route_merge_failure("db", ISSUE, env.s, why, kind) == "held"
     assert env.log.labels_added == ["ready-to-merge", "needs-human"]
     assert env.log.status == []  # no reopen, no role change
-    st = gitops.tstate(env.s, "db", "t-1")
-    assert st.get("sendbacks", 0) == 0 and st.get("findings") is None
+    st = ticket_repo(env.s).ticket("db", "t-1")
+    assert st.sendbacks == 0 and st.findings is None
     assert not env.rec.commands("update-ref") and not env.rec.commands("merge")
     # The ticket branch ref is unchanged as well; only the worktree-side refs may differ.
     assert g(env.repo, "rev-parse", "feature/x") == env.head
@@ -450,7 +457,7 @@ def test_req10d_merge_gate_that_cannot_start_is_env_hold(env, monkeypatch):
     assert not env.rec.commands("update-ref") and not env.rec.commands("commit-tree")
     assert gitops.route_merge_failure("db", ISSUE, env.s, why, kind) == "held"
     assert env.log.labels_added == ["ready-to-merge", "needs-human"]
-    assert gitops.tstate(env.s, "db", "t-1").get("sendbacks", 0) == 0
+    assert ticket_repo(env.s).ticket("db", "t-1").sendbacks == 0
 
 
 def test_req99a_always_timing_out_merge_gate_is_bound_at_three(env, monkeypatch):
@@ -462,9 +469,9 @@ def test_req99a_always_timing_out_merge_gate_is_bound_at_three(env, monkeypatch)
         ok, why, kind = run_merge(env)
         assert (ok, kind) == (False, "gate") and "timed out" in why
         assert gitops.route_merge_failure("db", ISSUE, env.s, why, kind) == "sent back"
-        st = gitops.tstate(env.s, "db", "t-1")
-        assert st["sendbacks"] == n
-        assert st["history"][-1].startswith("Sent back: ") and "timed out" in st["history"][-1]
+        st = ticket_repo(env.s).ticket("db", "t-1")
+        assert st.sendbacks == n
+        assert st.history[-1].startswith("Sent back: ") and "timed out" in st.history[-1]
         assert env.log.status.count("open") == n
     assert "needs-human" not in env.log.labels_added
     ok, why, kind = run_merge(env)
@@ -472,7 +479,7 @@ def test_req99a_always_timing_out_merge_gate_is_bound_at_three(env, monkeypatch)
     assert env.log.labels_added == ["needs-human"]
     assert env.log.labels_removed[-1] == "ready-to-merge"
     assert env.log.status.count("open") == 3, "a fourth reopen"
-    assert gitops.tstate(env.s, "db", "t-1")["sendbacks"] == 3
+    assert ticket_repo(env.s).ticket("db", "t-1").sendbacks == 3
     assert any("send-back limit reached:" in n[1] and "timed out" in n[1] for n in env.log.notes)
     assert g(env.repo, "rev-parse", "develop") == env.old
     assert env.log.closes == [] and not env.rec.commands("update-ref")
@@ -482,7 +489,7 @@ def test_req99a_always_timing_out_merge_gate_is_bound_at_three(env, monkeypatch)
 def test_req10_hold_kinds_never_touch_role_or_count(env, kind):
     assert gitops.route_merge_failure("db", ISSUE, env.s, "why", kind) == "held"
     assert env.log.status == [] and env.log.labels_removed == []
-    assert gitops.tstate(env.s, "db", "t-1").get("sendbacks", 0) == 0
+    assert ticket_repo(env.s).ticket("db", "t-1").sendbacks == 0
 
 
 # ---------------------------------------------------------------- end to end with the fake bd
@@ -589,3 +596,23 @@ def test_req10d_flow_gate_that_cannot_start_holds(workspace):
     assert g(tk, "rev-parse", "develop") == develop
     st = _state_ticket(ws, "csaf-toolkit", tid) or {}
     assert st.get("sendbacks", 0) == st_before.get("sendbacks", 0)
+
+
+def test_req596_ticket_merge_through_adapter(env, monkeypatch):
+    """REQ-596: an approved ticket merge is built by GitVcs.merge_into, a two-parent commit."""
+    calls = []
+    real = adapters_git.GitVcs.merge_into
+
+    def spy(self, branch, target, **kw):
+        calls.append((branch, target))
+        return real(self, branch, target, **kw)
+
+    monkeypatch.setattr(adapters_git.GitVcs, "merge_into", spy)
+    assert run_merge(env) == (True, "", "")
+    assert calls == [("feature/x", "develop")]
+    parents = g(env.repo, "rev-list", "--parents", "-n", "1", "develop").split()[1:]
+    assert parents == [env.old, env.head]
+    assert (
+        g(env.repo, "log", "-1", "--format=%s", "develop")
+        == "Merge branch 'feature/x' into develop"
+    )

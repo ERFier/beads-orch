@@ -56,11 +56,13 @@ gate_setup       = '. ~/.venvs/beads-orch-gate/bin/activate && export PYTHONPATH
 # Merge gate: every tier in parallel (pytest-xdist), then the serial pass (ADR-0020), then the
 # strict docs build (ADR-0058; 32.0 s median, Gate cost line of docs/adr/0058-docs-site.md). The
 # site goes only below $ORCH_GATE_REPORT, never into a tracked path.
-test_command     = 'ruff check . && ruff format --check . && mypy && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" --dist worksteal -m "not serial" --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --junitxml="$ORCH_GATE_REPORT/serial.xml" && python -m sphinx -W --keep-going -q -b html -c docs . "$ORCH_GATE_REPORT/site"'
+# Phase markers (follow-up beads-orch-jc9c, 2026-11-06): the guarded helper of docs/extending.md
+# "Gate phase markers"; orch metrics shows the time per phase.
+test_command     = 'p() { [ -z "${ORCH_GATE_PHASES:-}" ] || printf "begin %s\n" "$1" >> "$ORCH_GATE_PHASES"; }; p ruff && ruff check . && p ruff-format && ruff format --check . && p mypy && mypy && p pytest && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" --dist worksteal -m "not serial" --junitxml="$ORCH_GATE_REPORT/par.xml" && p pytest-serial && python -m pytest -q -m serial --junitxml="$ORCH_GATE_REPORT/serial.xml" && p docs && python -m sphinx -W --keep-going -q -b html -c docs . "$ORCH_GATE_REPORT/site"'
 # Ticket merges into a feature/<change> branch: only the unit tier plus the integration/e2e
 # modules affected by the change (ORCH_GATE_CHANGED); the change merge into develop and the
 # release run test_command.
-integration_test_command = 'ruff check . && ruff format --check . && mypy && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" --dist worksteal -m "not serial" --orch-affected --junitxml="$ORCH_GATE_REPORT/par.xml" && python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/serial.xml"'
+integration_test_command = 'p() { [ -z "${ORCH_GATE_PHASES:-}" ] || printf "begin %s\n" "$1" >> "$ORCH_GATE_PHASES"; }; p ruff && ruff check . && p ruff-format && ruff format --check . && p mypy && mypy && p pytest && python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" --dist worksteal -m "not serial" --orch-affected --junitxml="$ORCH_GATE_REPORT/par.xml" && p pytest-serial && python -m pytest -q -m serial --orch-affected --junitxml="$ORCH_GATE_REPORT/serial.xml"'
 # File a gate-debt ticket (role test) when the median full merge gate exceeds the target.
 # 300 -> 3600 on 2026-11-03 (user decision): per-ticket trims could not reach 300 s (four tickets
 # saved ~30 s summed while the suite grew 44 %); a hand-run e2e->integration demotion pass replaces
@@ -73,6 +75,11 @@ test_budget_e2e  = 5
 # Attempt gate without a TEST: line: unit and integration tiers in parallel, then their serial tests; the merge gate runs every tier (ADR-0020).
 # Static checks of every attempt gate, before the TEST: line or attempt_test_command (ADR-0040).
 attempt_check_command = 'ruff check . && ruff format --check . && mypy'
+# Flaky-test debt (follow-up beads-orch-0txhv, 2026-11-06): a test that flakes 3 times within
+# flaky_debt_window_days (default 7) gets a flaky-debt ticket for flaky_debt_role (default impl-complex).
+flaky_debt_threshold = 3
+# Scheduled bd gc (follow-up beads-orch-b1cc, 2026-11-06; ADR-0115): the store was 1.8 GiB.
+bd_gc = { every_h = 24 }
 attempt_test_command = 'python -m pytest -q -n "${ORCH_GATE_WORKERS:-auto}" -m "(unit or integration) and not serial" --dist worksteal && python -m pytest -q -m "(unit or integration) and serial"'
 # A failed gate is rerun once with only the failed tests; a pass is reported as flaky (ADR-0013).
 gate_rerun       = 'ruff check . && ruff format --check . && mypy && python -m pytest -q --lf --lfnf=none'
@@ -155,8 +162,8 @@ coauthor = "OpenAI Codex <noreply@openai.com>"
 tier = "frontier"
 
 [tools.codex-terra]
-cmd = ["codex", "exec", "-m", "gpt-5.6-terra", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
-model = "gpt-5.6-terra"
+cmd = ["codex", "exec", "-m", "gpt-6.1-terra", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
+model = "gpt-6.1-terra"   # user 2026-11-06: the current Terra (was gpt-5.6-terra)
 coauthor = "OpenAI Codex <noreply@openai.com>"
 tier = "standard"
 
@@ -171,21 +178,24 @@ tier = "small"
 [roles.plan]
 level = "repo"
 kind = "plan"
-tool = "claude-opus"
+tools = ["claude-opus", "codex"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "frontier"
 prompt = "planner.md"
 notes = "architect"
 
 [roles.replan]
 level = "repo"
 kind = "replan"
-tool = "claude-opus"
+tools = ["claude-opus", "codex"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "frontier"
 prompt = "replanner.md"
 notes = "architect"
 
 [roles.arch]
 level = "repo"
 kind = "work"
-tool = "claude-opus"
+tools = ["claude-opus", "codex"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "frontier"
 prompt = "architect.md"
 reference = "none"
 notes = "architect"
@@ -195,7 +205,8 @@ run_tests = false   # writes ADRs only; the merge gate still runs before the mer
 [roles.security-arch]
 level = "repo"
 kind = "work"
-tool = "claude-opus"
+tools = ["claude-opus", "codex"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "frontier"
 prompt = "security-architect.md"
 reference = "none"
 notes = "security-architect"
@@ -205,7 +216,8 @@ run_tests = false   # writes threat models only; the merge gate still runs befor
 [roles.impl-simple]
 level = "repo"
 kind = "work"
-tier = "small"   # model tiers (ADR-0088, n1oj 2026-11-02): every small tool; qwen once it has a tier
+tools = ["claude-haiku", "codex-luna"]   # user 2026-11-06: both small tools listed; qwen once it has a tier
+tier = "small"   # model tiers (ADR-0088, n1oj 2026-11-02)
 prompt = "worker.md"
 notes = "implementer"
 review_role = "review"
@@ -213,16 +225,7 @@ escalate_to = "impl-complex"
 question_triage = "answer-opus"   # agent-answerable questions go to answer-opus (ADR-0037)
 needs_human_triage = true   # limit stops go to triage first (needs-human-triage, 0.34.0)
 
-[roles.impl-codex]
-level = "repo"
-kind = "work"
-tool = "codex"
-prompt = "worker.md"
-notes = "implementer"
-review_role = "review"   # n1oj 2026-11-02: the review floor (tier of the implementing tool) replaces review-opus
-escalate_to = "impl-complex"
-question_triage = "answer-opus"   # agent-answerable questions go to answer-opus (ADR-0037)
-needs_human_triage = true   # limit stops go to triage first (needs-human-triage, 0.34.0)
+# [roles.impl-codex] removed (user 2026-11-06): impl-complex (tier standard, codex-terra) covers it
 
 [roles.impl-complex]
 level = "repo"
@@ -249,7 +252,8 @@ escalate_to = ""                           # needs-human on the resolution ticke
 [roles.test]
 level = "repo"
 kind = "work"
-tool = "claude-sonnet"
+tools = ["claude-sonnet", "codex-terra"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "standard"
 prompt = "tester.md"
 notes = "tester"
 review_role = "review-opus"
@@ -270,6 +274,7 @@ notes = "reviewer"
 level = "repo"
 kind = "review"
 tools = ["codex", "claude-opus"]
+tier = "frontier"   # user 2026-11-06: frontier floor, cross_family orders the families
 cross_family = true
 prompt = "reviewer.md"
 notes = "reviewer"
@@ -277,20 +282,24 @@ notes = "reviewer"
 [roles.security-review]
 level = "repo"
 kind = "review"
-tool = "claude-opus"
+tools = ["claude-opus", "codex"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "frontier"
 prompt = "security-review.md"
 notes = "security-reviewer"
 
 [roles.propose]
 level = "repo"
 kind = "work"
-tool = "claude-opus"
+tools = ["claude-opus", "codex"]  # tiers for every role (user 2026-11-06): codex fallback
+tier = "frontier"
 prompt = "proposer.md"
 
 [roles.rank]
 level = "repo"
 kind = "rank"
-tool = "claude-opus-readonly"
+tool = "claude-opus-readonly"  # tiers for every role (user 2026-11-06); a codex read-only fallback needs its own tool (live test pending)
+tier = "frontier"
+needs = ["read-only"]
 prompt = "ranker.md"
 
 # Candidate ranking (orch candidates, ADR-0025): report only; rank on request.
@@ -302,7 +311,9 @@ on_change_merged = true   # rank again after every finished change
 [roles.answer-opus]
 level = "repo"
 kind = "answer"
-tool = "claude-opus-readonly"
+tool = "claude-opus-readonly"  # tiers for every role (user 2026-11-06); a codex read-only fallback needs its own tool (live test pending)
+tier = "frontier"
+needs = ["read-only"]
 prompt = "answerer.md"
 notes = "architect"
 
@@ -312,7 +323,9 @@ notes = "architect"
 [roles.summary]
 level = "repo"
 kind = "summary"
-tool = "claude-opus-readonly"
+tool = "claude-opus-readonly"  # tiers for every role (user 2026-11-06); a codex read-only fallback needs its own tool (live test pending)
+tier = "frontier"
+needs = ["read-only"]
 prompt = "summary.md"
 
 [roles.spec-archive]

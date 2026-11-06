@@ -41,7 +41,7 @@ import json
 import os
 import subprocess
 
-from beads_orch import approval, gitops, hooks, util
+from beads_orch import approval, beads, gitops, hooks, util
 
 LOG = os.environ.get("PROBE_LOG")
 NOTES = os.environ.get("PROBE_NOTES")
@@ -71,15 +71,22 @@ def sh(cmd, *a, **k):
 
 util.sh = sh
 
-_merge_into = gitops.merge_into
+_vcs = gitops.vcs
 
 
-def merge_into(*a, **k):
-    rec("merge_into", args=[str(x) for x in a])
-    return _merge_into(*a, **k)
+class _SpyVcs:
+    def __init__(self, db):
+        self._db, self._real = db, _vcs(db)
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+    def merge_into(self, *a, **k):
+        rec("merge_into", args=[str(x) for x in (self._db, *a)])
+        return self._real.merge_into(*a, **k)
 
 
-gitops.merge_into = merge_into
+gitops.vcs = _SpyVcs
 
 FAULT = os.environ.get("PROBE_FAULT", "")
 if FAULT == "diff-timeout":
@@ -93,7 +100,7 @@ if FAULT == "diff-timeout":
 
     approval.git = git
 elif FAULT == "bd-fails":
-    _bd = approval.bd
+    _bd = beads.show_many
 
     def bd(*a, **k):
         old = os.environ.get("FAKE_BD_FAIL")
@@ -106,7 +113,7 @@ elif FAULT == "bd-fails":
             else:
                 os.environ["FAKE_BD_FAIL"] = old
 
-    approval.bd = bd
+    beads.show_many = bd
 elif FAULT == "decide-raises":
 
     def decide(*a, **k):

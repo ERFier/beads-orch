@@ -6,6 +6,7 @@ import subprocess
 from datetime import UTC, datetime, timedelta
 
 from beads_orch import budget, gitops, kinds
+from beads_orch.adapters import git as agit
 from beads_orch.config import C
 
 TOOLS = {"ta": {"cmd": ["x"], "provider": "pa", "context_tokens": 128000}}
@@ -26,6 +27,7 @@ def test_req529_replan_paused_refusal_keeps_the_ref(tmp_path, monkeypatch):
     g("checkout", "-q", "-b", "feature/x")
     g("commit", "-q", "--allow-empty", "-m", "work")
     monkeypatch.setattr(gitops, "ref_dir", lambda db: tmp_path)
+    monkeypatch.setattr(agit, "ref_dir", lambda db: tmp_path)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     calls: list = []
     monkeypatch.setattr(C, "tools", TOOLS, raising=False)
@@ -36,13 +38,13 @@ def test_req529_replan_paused_refusal_keeps_the_ref(tmp_path, monkeypatch):
     monkeypatch.setattr(kinds, "meta_prompt_parts", lambda *a, **k: [])
     monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: calls.append(("nh", why)))
     monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: calls.append(("status", st)))
-    monkeypatch.setattr(kinds, "tstate", lambda s, db, tid: {"history": [], "branch": "feature/x"})
     monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
     monkeypatch.setattr(kinds.specs, "spec_ref", lambda *a, **k: None)
     for name in ("claimed", "run_agent"):
         monkeypatch.setattr(kinds, name, _boom)
     until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
     s = {"paused": {"pa": {"until": until, "cls": "quota", "step": 0, "expired": False}}}
+    s["tickets"] = {"db:t1": {"history": [], "branch": "feature/x"}}
     kinds.process_replan("db", {"id": "t1"}, "planner", {"kind": "replan", "tools": ["ta"]}, s)
     assert [c[0] for c in calls] == ["nh", "status"]
     assert "over the budget 50 KiB of tool ta" in calls[0][1]

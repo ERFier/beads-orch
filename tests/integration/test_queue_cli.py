@@ -159,14 +159,14 @@ def test_req300_queue_read_only(ws):
 
 
 def run_with_skips(ws, monkeypatch, capsys, skips, *args):
-    """cli.main with dispatch_order reporting `skips` for the ticket ids it names."""
+    """cli.main with the dispatch filter reporting `skips` for the ticket ids it names."""
 
     def fake(*a, skipped=None, **kw):
         skipped.extend(skips)
-        return iter(())
+        return []
 
     monkeypatch.chdir(ws.sys)
-    monkeypatch.setattr(loop, "dispatch_order", fake)
+    monkeypatch.setattr(loop, "dispatchable", fake)
     cli.main(["queue", "--repo", REPO, *args])
     return capsys.readouterr().out
 
@@ -425,7 +425,7 @@ def test_req573_members_in_the_queue(ws):
                 "format": "bugs",
                 "integration": True,
                 "epic": "zz-1",
-                "tickets": {t: {}},
+                "tickets": {t: []},
                 "slot": "waiting",
                 "slot_since": "2026-11-01T10:00:00Z",
             }

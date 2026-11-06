@@ -8,7 +8,7 @@ import pytest
 
 from beads_orch import kinds, loop, pipeline
 from beads_orch.config import C
-from beads_orch.state import tstate
+from beads_orch.store.tickets import tickets
 
 TICKET = {"id": "a-1"}
 
@@ -82,7 +82,8 @@ def test_ticket_job_keyboard_interrupt_propagates_and_entry_removed(world):
 
 
 def _bump_attempts(db, i, role, rc, s):
-    tstate(s, db, i["id"])["attempts"] = 3
+    repo = tickets(s)
+    repo.put(repo.ticket(db, i["id"]).evolve(attempts=3))
 
 
 def _bump_then_called_process_error(db, i, role, rc, s):
@@ -103,7 +104,7 @@ def test_ticket_job_persists_processor_state_changes(world, proc):
     _, register = world
     register(proc)
     loop._run_ticket_job("a", TICKET, "r", "9-1")
-    assert tstate(loop.load_state(), "a", "a-1")["attempts"] == 3
+    assert tickets(loop.load_state()).ticket("a", "a-1").attempts == 3
 
 
 def test_ticket_job_install_changed_is_never_excused_by_a_pipeline_step(world, monkeypatch):

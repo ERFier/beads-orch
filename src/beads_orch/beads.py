@@ -267,6 +267,67 @@ def issue(db, tid):
     return one(bd(db, "show", tid, js=True))
 
 
+def show_many(db: str, ids: Sequence[str], *, check: bool = True) -> list[dict]:
+    """Show several issues with one call, preserving the caller's failure policy."""
+    rows = bd(db, "show", *ids, js=True, check=check)
+    if rows is None:
+        return []
+    return rows if isinstance(rows, list) else [rows]
+
+
+def list_issues(
+    db: str,
+    *,
+    label: str | None = None,
+    limit: int = 0,
+    include_closed: bool = True,
+    check: bool = True,
+) -> list[dict]:
+    """List issues with the same argument order as the existing raw list calls."""
+    args = ["list"]
+    if include_closed:
+        args.append("--all")
+    if label is not None:
+        args += ["--label", label]
+    args += ["--limit", str(limit)]
+    rows = bd(db, *args, js=True, check=check)
+    if rows is None:
+        return []
+    return rows.get("issues", []) if isinstance(rows, dict) else rows
+
+
+def list_probe(db: str) -> object:
+    """Raw `bd list --limit 1` result for the doctor: parsed JSON or None, exceptions pass."""
+    return bd(db, "list", "--limit", "1", js=True, check=False)
+
+
+def recover_claim(db: str, tid: str) -> object:
+    """Hand an interrupted run's claim back: open, no assignee; a failure is ignored."""
+    return bd(db, "update", tid, "--status", "open", "--assignee", "", check=False)
+
+
+def reopen(db: str, tid: str) -> None:
+    """Reopen one issue."""
+    bd(db, "reopen", tid)
+
+
+def set_assignee(db: str, tid: str, who: str) -> None:
+    """Restore or clear an assignee with the existing single-argument flag form."""
+    bd(db, "update", tid, f"--assignee={who}")
+
+
+def memories(db: str, *, check: bool = False) -> dict[str, str]:
+    """Read memories as data, accepting both Beads' mapping and row-list shapes."""
+    rows = bd(db, "memories", js=True, check=check)
+    if isinstance(rows, list):
+        rows = {
+            e.get("key", "?"): e.get("value") or e.get("body", "")
+            for e in rows
+            if isinstance(e, dict)
+        }
+    return {str(k): str(v) for k, v in rows.items()} if isinstance(rows, dict) else {}
+
+
 def labels(i):
     return i.get("labels") or []
 
@@ -592,8 +653,8 @@ def title_set(db: str, tid: str, title: str, note: str) -> None:
     bd(db, "update", tid, "--title", title, "--append-notes", note)
 
 
-def label_rm(db, tid, lb):
-    bd(db, "label", "remove", tid, lb, check=False)
+def label_rm(db, tid, lb, *, check: bool = False):
+    bd(db, "label", "remove", tid, lb, check=check)
 
 
 def set_priority(db: str, tid: str, prio: int) -> None:
@@ -902,8 +963,12 @@ def has_label(db, x, lb):
 
 
 def find_db(tid, state=None):
-    if state and tid in state.get("index", {}):
-        return state["index"][tid]
+    if state:
+        from .store.tickets import tickets
+
+        known = tickets(state).db_of(tid)
+        if known is not None:
+            return known
     for db in all_dbs():
         if one(bd(db, "show", tid, js=True, check=False)).get("id") == tid:
             return db

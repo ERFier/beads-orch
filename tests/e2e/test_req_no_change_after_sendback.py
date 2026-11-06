@@ -73,7 +73,7 @@ def test_req100_b_moved_base_merges_and_gates(workspace):
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert not _fails(st)
     assert _markers(ws, "attempt-gate-ran")
-    assert "sent_back" not in st
+    assert st.get("sent_back") is None  # the repository stores a cleared field as None
 
 
 def test_req100_c_changed_file_gates_and_removes_sent_back(workspace):
@@ -94,7 +94,7 @@ def test_req100_c_changed_file_gates_and_removes_sent_back(workspace):
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert not _fails(st)
     assert _markers(ws, "attempt-gate-ran")
-    assert "sent_back" not in st
+    assert st.get("sent_back") is None  # the repository stores a cleared field as None
 
 
 def test_req100_d_repeated_unchanged_runs_fail_then_escalate(workspace):
@@ -125,7 +125,7 @@ def test_req100_e_malformed_or_missing_sent_back_never_fires(workspace, bad):
     assert "Traceback" not in out
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert not _fails(st)
-    assert "sent_back" not in st
+    assert st.get("sent_back") is None  # the repository stores a cleared field as None
     assert _markers(ws, "attempt-gate-ran")
 
 
@@ -146,7 +146,7 @@ def test_req100_f_failed_rev_parse_stores_no_sent_back(workspace, monkeypatch, t
     # the merge gate fails and sends the ticket back while rev-parse fails
     tid = _sent_back_without_record(ws, flag)
     st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert "sent_back" not in st
+    assert st.get("sent_back") is None  # the repository stores a cleared field as None
     assert st.get("sendbacks", 0) >= 1
     flag.unlink()
     _clear(ws, "attempt-gate-ran")

@@ -500,7 +500,7 @@ flowchart LR
 
 Trust-boundary crossings that matter:
 
-- **F110 (agent output → quota or nothing).** Codex output crosses into P20. Only the one distinct non-empty line (repeats allowed; hook-trace lines `hook: <Event>[ Completed]` ignored) of stdout or stderr equal to the observed out-of-credits literal becomes `quota` (ADR-0100); everything else is dropped: no other pattern, no id (REQ-90). Generic rules (REQ-6) still apply.
+- **F110 (agent output → quota or nothing).** Codex output crosses into P20. Only the last meaningful line of stdout or of stderr (hook-trace lines `hook: <Event>[ Completed]` and the exact `tokens used` + count footer skipped; nothing before it read) equal to the observed out-of-credits literal becomes `quota` (ADR-0100, amended by beads-orch-vo030); everything else is dropped: no other pattern, no id (REQ-90). Generic rules (REQ-6) still apply.
 - **F83 → F93 → F102 → F104 (agent output → tool choice).** The only agent lever on the tool choice is the existing forged pause (AS1). With a list, it no longer makes the ticket wait but moves it to the next listed provider (R-49).
 - **F103 (agent-influenceable state → tool choice).** Only a name that is in the role's list can be returned (REQ-85).
 - **F107/F108/F109 (shared session store ↔ run).** orch never reads D16 and never asks codex to resume, so neither a human's session nor another ticket's crosses into a run through orch (REQ-90, REQ-91). An agent's own shell can still read D16 (R-48).
@@ -618,7 +618,7 @@ Data classes: ids, paths, the base name and the send-back count are TLP:CLEAR (p
 
 ### Data flow of merges, integration branches and the change merge
 
-The naming step (P34) reads the folder name (D10, F138) and the keys (D7, F139). It writes the integration fields of the record (D4, F140), creates the integration branch from the base (D19, F141), or blocks the change with `needs-human` on the epic (D2, F142). Before a member's worktree, before a member's merge and before the change merge, `sync_integration` (P35) checks whether the base (D18) is contained (F143). If not, it merges the base in the temporary worktree (D21, F144) and publishes the result through P33 (F145). On a conflict it aborts and writes `rec["conflict"]` (D4, F146) and `needs-human` with the paths on the epic (D2, F147). The loop (P37) reads `conflict`/`blocked` (F148) and skips members in dispatch and merge. To merge, P33 reads the head and the tree of the branch to merge (D22 or D19, F149), creates the merge commit, reads the checkouts of the target (D20, F151), and moves the target ref by compare-and-swap (D18 or D19, F150) or by a clean fast-forward of that checkout (D20, F152). For the change merge, the operator approves the epic (E2, F153; `require_approval` from D7, F156). P36 runs the full merge gate on the pinned integration head in D21 through P5/P6 (F154), merges through P33, then deletes the integration branch and closes the epic (F155).
+The naming step (P34) reads the folder name (D10, F138) and the keys (D7, F139). It writes the integration fields of the record (D4, F140), creates the integration branch from the base (D19, F141), or blocks the change with `needs-human` on the epic (D2, F142). Before a member's worktree, before a member's merge and before the change merge, `sync_integration` (P35) checks whether the base (D18) is contained (F143). If not, it merges the base in the temporary worktree (D21, F144) and publishes the result through P33 (F145). On a conflict it aborts and writes `rec["conflict"]` (D4, F146) and `needs-human` with the paths on the epic (D2, F147). The loop (P37) reads `conflict`/`blocked` (F148) and skips members in dispatch and merge. To merge, P33 (`adapters.git.GitVcs` in `adapters/git.py`, the single mover of branch refs) reads the head and the tree of the branch to merge (D22 or D19, F149), creates the merge commit, reads the checkouts of the target (D20, F151), and moves the target ref by compare-and-swap (D18 or D19, F150) or by a clean fast-forward of that checkout (D20, F152). For the change merge, the operator approves the epic (E2, F153; `require_approval` from D7, F156). P36 runs the full merge gate on the pinned integration head in D21 through P5/P6 (F154), merges through P33, then deletes the integration branch and closes the epic (F155).
 
 ```mermaid
 flowchart LR
@@ -631,7 +631,7 @@ flowchart LR
     D20[("D20 Human working copies: main checkout, other worktrees (not owned by orch)")]
     D21[("D21 wt_root/db/_change-name — orch-owned detached worktree")]
     P5["P5 gitops.run_gate(merge=True)"]
-    P33["P33 gitops.merge_into / _move_branch / checkouts_of / movable"]
+    P33["P33 adapters.git.GitVcs.merge_into / move_branch / checkouts / movable"]
     P34["P34 gitops.integration_branch / ensure_integration / change_of / ticket_base"]
     P35["P35 gitops.sync_integration / check_changes"]
     P36["P36 change merge: specs.sync_specs trigger, merge_or_hold, do_merge(epic), route_merge_failure"]
@@ -655,7 +655,7 @@ flowchart LR
   P34 -->|"F142 invalid / foreign name → needs-human on epic"| D2
   D18 -->|"F143 merge-base --is-ancestor refs/heads/base refs/heads/name"| P35
   P35 <-->|"F144 worktree add --detach; merge --no-edit refs/heads/base; merge --abort; worktree remove"| D21
-  P35 -->|"F145 _move_branch(name, new, old)"| P33
+  P35 -->|"F145 move_branch(name, new, old)"| P33
   P35 -->|"F146 rec.conflict = paths · untrusted names as text"| D4
   P35 -->|"F147 needs-human on epic with paths · notify"| D2
   D4 -->|"F148 conflict / blocked / change_merge → skip members, wait kind change"| P37
@@ -927,7 +927,7 @@ flowchart LR
     P8["P8 Config.load / reload_if_changed: _check_approval, _check_summary_role"]
     P14["P14 gitops._record_flaky: flaky_gates += 1"]
     P32["P32 gitops.do_merge / _merge_change: ensure_base, gate, pin head"]
-    P33["P33 gitops.merge_into / _move_branch"]
+    P33["P33 adapters.git.GitVcs.merge_into / move_branch"]
     P60["P60 approval.mode / policy: from C only"]
     P61["P61 approval.inputs / _numstat: rev-parse, merge-base, diff --numstat -z, labels, counters"]
     P62["P62 approval.evaluate / decide / fingerprint / stored: pure decision, sticky human, fail closed"]
@@ -1123,7 +1123,7 @@ flowchart LR
     P84["P84 pipeline close-candidates / change_candidates (is_candidate live check)"]
     P85["P85 cli.cmd_pipeline: display (clean, JSON) and request writes (refused in agent runs)"]
     P6["P6 gate shell process: gate_setup + command + descendants"]
-    P33["P33 gitops.merge_into / _move_branch (CAS) / movable / release_movable"]
+    P33["P33 adapters.git.GitVcs.merge_into / move_branch (CAS) / movable / release_movable"]
   end
   subgraph REPOZ["Reviewed repo content (git; trusted as far as review goes)"]
     D18[("D18 base branch ref and tree: change folders, towncrier config, fragments")]
@@ -1228,7 +1228,7 @@ flowchart LR
     P88["P88 kinds.review_avoid_family / choose_tool / pick_tool / _select_tool (avoid_family); strategies.effective_family"]
     P89["P89 kinds.process_review: review_note, notes_append, review_tool set/pop; work kind and send_back pop"]
     P90["P90 gitops.review_trailers / do_merge"]
-    P33["P33 gitops.merge_into(trailers) / _move_branch (CAS)"]
+    P33["P33 adapters.git.GitVcs.merge_into(trailers) / move_branch (CAS)"]
     P91["P91 doctor role-escalation / role-catalog (host, ok/warn, ctx.cfg only)"]
   end
   subgraph REPOZ["Reviewed repo content (git; trusted as far as review goes)"]
@@ -1519,7 +1519,7 @@ flowchart LR
     P107["P107 loop._merge_pending_ready: clean-up and approved pass"]
     P32["P32 gitops.do_merge / _merge_change (decided=tip, approved=True)"]
     P5["P5 gitops.run_gate: full merge gate"]
-    P33["P33 gitops.merge_into / _move_branch (CAS)"]
+    P33["P33 adapters.git.GitVcs.merge_into / move_branch (CAS)"]
     P108["P108 cli.cmd_pause: provider check, end, reason"]
     P109["P109 state readers: valid_approval, approval_of, OID_RE, pause_end, clean_reason, pause_entries, dispatch_pause"]
     P110["P110 kinds.handle_unavailable: manual rule"]

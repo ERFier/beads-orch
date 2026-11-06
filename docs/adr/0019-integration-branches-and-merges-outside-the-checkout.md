@@ -24,6 +24,8 @@ This ADR records Decisions 1–7 of `openspec/changes/change-integration/design.
 
 ### 1. `merge_into(db, branch, target)`: merges without a working copy
 
+*Note (2026-11-05):* [ADR-0125](0125-ports-tracker-vcs.md) moves the single mover (`merge_into`, `_move_branch`) into `adapters/git.py` (`GitVcs`); what it does is unchanged.
+
 ```python
 def merge_into(db: str, branch: str, target: str) -> tuple[bool, str, str]:
     """Merge refs/heads/<branch> into refs/heads/<target> without a working copy.

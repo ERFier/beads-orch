@@ -8,6 +8,7 @@ import pytest
 
 from beads_orch import beads, shared, state
 from beads_orch.config import C
+from beads_orch.store.tickets import tickets
 
 DB = "csaf-toolkit"
 LOCAL = ("session", "last_gate", "gate_ok", "dispatch_pause", "paused", "runs")
@@ -116,7 +117,8 @@ def test_req410_save_state_writes_after_the_lock(workspace, monkeypatch):
     tid = _ticket(ws)
     _load(ws)
     s = state.load_state()
-    state.tstate(s, DB, tid)["attempts"] = 3
+    repo = tickets(s)
+    repo.put(repo.ticket(DB, tid).evolve(attempts=3))
     held = []
     real = shared.write
 
@@ -212,3 +214,53 @@ def test_req414_migration_reads_more_than_fifty_hold_labelled_tickets(workspace,
     shared.migrate(s)
     assert DB in s["beads_migrated"]
     assert all(_record(ws, t)["attempts"] == 1 for t in ids)
+
+
+def test_req588_attempt_recorded_in_beads(workspace):
+    ws = workspace()
+    tid = _ticket(ws)
+    _load(ws)
+    s = state.load_state()
+    repo = tickets(s)
+    repo.put(repo.ticket(DB, tid).evolve(attempts=4))
+    state.save_state(s)
+    record = _record(ws, tid)
+    assert record["v"] == 1
+    assert record["attempts"] == 4
+
+
+def test_req590_beads_record_unchanged(workspace):
+    ws = workspace()
+    tid = _ticket(ws)
+    _load(ws)
+    s = state.load_state()
+    repo = tickets(s)
+    repo.put(repo.ticket(DB, tid).noted("a note"))
+    state.save_state(s)
+    record = _record(ws, tid)
+    assert set(record) == {
+        "v",
+        "attempts",
+        "review_rounds",
+        "sendbacks",
+        "replans",
+        "history",
+        "findings",
+        "branch",
+    }
+    assert record["history"] == ["a note"]
+    assert "version" not in record and "schema" not in record
+
+
+def test_req588_sent_back_record_is_written_and_does_not_stop_later_keys(workspace):
+    ws = workspace()
+    a = _ticket(ws, "a")
+    b = _ticket(ws, "b")
+    _load(ws)
+    s = state.load_state()
+    repo = tickets(s)
+    repo.put(repo.ticket(DB, a).evolve(sent_back={"tree": "t1", "base": "b1"}))
+    repo.put(repo.ticket(DB, b).evolve(attempts=2))
+    shared.write([f"{DB}:{a}", f"{DB}:{b}"], s)
+    assert _record(ws, a)["sent_back"] == {"tree": "t1", "base": "b1"}
+    assert _record(ws, b)["attempts"] == 2

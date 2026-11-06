@@ -10,6 +10,8 @@ import pytest
 
 from beads_orch import gitops, slots
 from beads_orch.config import C
+from beads_orch.core.units import BugBatchRecord, ChangeState, UnitKind, UnitRef
+from beads_orch.store.changes import changes as change_repo
 
 RUN = "a" * 12
 
@@ -105,6 +107,8 @@ def test_req571_repo_without_pipeline(pipes):
 
 def test_req571_repo_without_pipeline_members_dispatch_and_no_status_line(pipes, monkeypatch):
     from beads_orch import cli, loop, pipeline
+    from beads_orch.app import readmodel
+    from beads_orch.services.readmodel import Need
 
     monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)
     monkeypatch.setattr(C, "repos", {"lib": {}}, raising=False)
@@ -114,7 +118,11 @@ def test_req571_repo_without_pipeline_members_dispatch_and_no_status_line(pipes,
     monkeypatch.setattr(loop, "held_change", lambda *_: None)
     monkeypatch.setattr(loop, "target_red_held", lambda *_: None)
     monkeypatch.setattr(pipeline, "pipeline_repos", lambda: [])
-    monkeypatch.setattr(cli, "runs", lambda s: {})
+    monkeypatch.setattr(readmodel, "runs", lambda s: {})
+    monkeypatch.setattr(readmodel, "all_dbs", lambda: ["lib"])
+    monkeypatch.setattr(readmodel, "open_issues", lambda db: [])
+    monkeypatch.setattr(loop, "read_ready", lambda: {"lib": []})
+    monkeypatch.setattr(C, "repos", {"lib": {}}, raising=False)
     s = {
         "specs": {"lib:bug-batch/x": {"format": "bugs", "epic": "lib-1", "tickets": {"lib-10": {}}}}
     }
@@ -122,8 +130,9 @@ def test_req571_repo_without_pipeline_members_dispatch_and_no_status_line(pipes,
     got = loop.dispatchable("lib", rows, frozenset(), None, s, lambda: rows, quiet=True)
     assert [c.issue["id"] for c in got] == ["lib-10"]
     assert slots.limit("lib") is None
-    now = datetime(2026, 11, 2, tzinfo=UTC)
-    lines = cli._pipeline_lines(s, now, {"lib": rows}, {"lib": rows})
+    monkeypatch.setattr(readmodel, "open_issues", lambda db: rows)
+    monkeypatch.setattr(loop, "read_ready", lambda: {"lib": rows})
+    lines = cli._pipeline_lines(readmodel.build(s, Need.NONE))
     assert not [x for x in lines if x.startswith("Changes in flight")]
 
 
@@ -152,7 +161,14 @@ def test_req571_slots_imports():
         elif isinstance(n, ast.ImportFrom):
             mods.add(f"rel:{n.module}" if n.level else (n.module or "").split(".")[0])
     own = {m for m in mods if m.startswith("rel:")}
-    assert own <= {"rel:beads", "rel:config", "rel:flow", "rel:util"}
+    assert own <= {
+        "rel:beads",
+        "rel:config",
+        "rel:core.units",
+        "rel:flow",
+        "rel:store.changes",
+        "rel:util",
+    }
     assert mods - own <= {"__future__", "re", "dataclasses", "datetime", "collections", "typing"}
 
 
@@ -289,6 +305,31 @@ def test_req573_batch_granted(pipes, monkeypatch):
     slots.grant(s, "app", datetime(2026, 10, 19, 12, 0, tzinfo=UTC), [])
     rec = s["specs"]["app:bug-batch/late"]
     assert "slot" not in rec and "slot_since" not in rec
+
+
+def test_req609_bug_batch_waits_for_a_slot(pipes, monkeypatch):
+    """REQ-609: recorded while every slot is taken, a batch waits; the grant clears both fields."""
+    monkeypatch.setattr(C, "pipelines", {"app": {"max_changes": 3}}, raising=False)
+    s = _state()
+    assert slots.count(s, "app") == 3  # the change, the other batch and the mini change
+    repo = change_repo(s)
+    put = repo.put(
+        BugBatchRecord(
+            UnitRef(UnitKind.BUG_BATCH, "app", "bug-batch/late"),
+            tickets={"app-10": ()},
+            epic="app-9",
+            integration=True,
+            slot_waiting_since="2026-10-19T12:00:00Z",
+        )
+    )
+    stored = s["specs"]["app:bug-batch/late"]
+    assert stored["slot"] == "waiting" and stored["slot_since"] == "2026-10-19T12:00:00Z"
+    assert put.state is ChangeState.WAITING_SLOT
+    monkeypatch.setattr(C, "pipelines", {"app": {"max_changes": 4}}, raising=False)
+    slots.grant(s, "app", datetime(2026, 10, 19, 12, 0, tzinfo=UTC), [])
+    assert "slot" not in stored and "slot_since" not in stored
+    granted = repo.get("app", "bug-batch/late")
+    assert granted is not None and granted.state is ChangeState.OPEN
 
 
 def test_req574_over_the_limit_holds_new_units(pipes):

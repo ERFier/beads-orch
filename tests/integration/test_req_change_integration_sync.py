@@ -14,7 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch import config, gitops
+from beads_orch.adapters import git as adapters_git
+from beads_orch.store.changes import changes as change_repo
+from beads_orch.store.tickets import tickets
 from tests.e2e.test_flow_change_integration import (
     BRANCH,
     KEY,
@@ -32,9 +35,17 @@ from tests.e2e.test_flow_change_integration import (
     _states,
     _titled,
 )
+from tests.fakes.vcs import merge_into as _vcs_merge_into
+from tests.integration.test_gitops import patch_vcs
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 NOTE = "NOTIFY Ticket needs you"
+
+
+def _sync(key, rec):
+    """`sync_integration` over the stored entry `rec`; every write reaches `rec` itself."""
+    s = {"specs": {key: rec}}
+    return gitops.sync_integration("db", change_repo(s).get("db", key.partition(":")[2]), s)
 
 
 def _no_merge_head(ws):
@@ -232,8 +243,11 @@ def world(tmp_path, monkeypatch):
     g(repo, "checkout", "-q", "-b", "human", "develop")
     wt_root = tmp_path / "worktrees"
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=wt_root, general={}, repos={}))
+    monkeypatch.setattr(config.C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(config.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     notes: list[tuple] = []
     labels: list[tuple] = []
     monkeypatch.setattr(gitops, "needs_human", lambda *a: notes.append(a))
@@ -243,6 +257,7 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
     rec = Recorder(gitops.git)
     monkeypatch.setattr(gitops, "git", rec)
+    monkeypatch.setattr(adapters_git, "git", rec)
     rec_state = {
         "integration": True,
         "epic": "e-1",
@@ -319,7 +334,7 @@ def test_req101_sync_integration_calls_are_confined(world):
     g(world.repo, "checkout", "-q", "feature/x")
     commit(world.repo, "a.py", "feature\n")
     g(world.repo, "checkout", "-q", "human")
-    assert gitops.sync_integration("db", "db:openspec/changes/x", world.record)[0] == "merged"
+    assert _sync("db:openspec/changes/x", world.record)[0] == "merged"
     assert_only_feature_x_moved(world)
     assert_confined(world)
     assert world.rec.named("worktree", "remove", "--force")
@@ -327,7 +342,7 @@ def test_req101_sync_integration_calls_are_confined(world):
 
 
 def test_req101_member_merge_calls_are_confined(world):
-    assert gitops.merge_into("db", "feature/m", "feature/x", allowed=lambda _b: True)[0] is True
+    assert _vcs_merge_into("db", "feature/m", "feature/x", allowed=lambda _b: True)[0] is True
     assert_only_feature_x_moved(world)
     assert not [a for a, _ in world.rec.calls if "merge" in a]
     assert_confined(world)
@@ -336,7 +351,7 @@ def test_req101_member_merge_calls_are_confined(world):
 def test_req102_sync_integration_keeps_a_human_commit_and_retries(world):
     advance_base(world)
     done = inject_human_commit(world)
-    assert gitops.sync_integration("db", "db:openspec/changes/x", world.record) == ("retry", [])
+    assert _sync("db:openspec/changes/x", world.record) == ("retry", [])
     assert g(world.repo, "rev-parse", "feature/x") == done[0]
     assert world.labels == [] and world.notes == []
     assert "conflict" not in world.record
@@ -356,7 +371,6 @@ def test_req102_member_merge_loses_the_swap_and_waits_with_its_label(world, monk
     g(world.repo, "worktree", "add", "-q", str(wt), "feature/m")
     done = inject_human_commit(world)
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/m"))
     monkeypatch.setattr(gitops, "ensure_base", lambda db, path, base=None: ("ok", []))
@@ -378,8 +392,8 @@ def test_req105_unit_conflict_hold_leaves_nothing_behind(world, monkeypatch):
     conflicting_base(world)
     before = g(world.repo, "rev-parse", "feature/x")
     rec, key = world.record, "db:openspec/changes/x"
-    assert gitops.sync_integration("db", key, rec) == ("conflict", ["a.py"])
-    assert gitops.sync_integration("db", key, rec) == ("conflict", ["a.py"])
+    assert _sync(key, rec) == ("conflict", ["a.py"])
+    assert _sync(key, rec) == ("conflict", ["a.py"])
     assert len(world.notes) == 1 and "a.py" in world.notes[0][2]
     assert rec["conflict"] == ["a.py"]
     assert g(world.repo, "rev-parse", "feature/x") == before
@@ -390,10 +404,8 @@ def test_req105_unit_conflict_hold_leaves_nothing_behind(world, monkeypatch):
 
     # the hold: no worktree for a member, no merge into the integration branch
     monkeypatch.setattr(gitops, "worktree", lambda *a, **k: pytest.fail("a worktree was created"))
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is None
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     ok, _, kind = gitops.do_merge("db", "db-1.1", world.state, "feature/x")
     assert (ok, kind) == (False, "change")
@@ -412,7 +424,6 @@ def test_req105_unit_clean_base_change_is_in_the_branch_before_the_next_worktree
         ).returncode
         != 0
     )
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     created: list[str] = []
 
     def fake(db, i, st, base=None):
@@ -433,7 +444,6 @@ def test_req105_unit_busy_integration_branch_skips_the_dispatch_sync(world, monk
     from beads_orch import pool
 
     advance_base(world)
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     created: list[str] = []
     logs: list[str] = []
     monkeypatch.setattr(gitops, "log", logs.append)
@@ -447,6 +457,7 @@ def test_req105_unit_busy_integration_branch_skips_the_dispatch_sync(world, monk
     pool.install_pool(p)
     try:
         branch_tip = g(world.repo, "rev-parse", "feature/x")
+        tickets(world.state).ticket("db", "db-1.1")  # the entry the repository creates on read
         record_before = deepcopy(world.state)
         with p.claim({"target:db:feature/x"}, wait=False, stopping=lambda: False) as owned:
             assert owned
@@ -473,7 +484,7 @@ def test_req105_unit_busy_integration_branch_skips_the_dispatch_sync(world, monk
 def test_req105_unit_hold_clears_once_base_is_an_ancestor(world, monkeypatch):
     conflicting_base(world)
     rec, key = world.record, "db:openspec/changes/x"
-    gitops.sync_integration("db", key, rec)
+    _sync(key, rec)
     monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
     gitops.check_changes(world.state)
     assert rec["conflict"] == ["a.py"]
@@ -512,7 +523,7 @@ def test_edge_symlinked_change_worktree_is_refused_and_not_removed(world, tmp_pa
     (outside / "keep.txt").write_text("keep")
     (root / "_change-feature-x").symlink_to(outside, target_is_directory=True)
     with pytest.raises(ValueError, match="escapes"):
-        gitops.sync_integration("db", "db:openspec/changes/x", world.record)
+        _sync("db:openspec/changes/x", world.record)
     assert not world.rec.named("worktree")
     assert not world.rec.named("update-ref")
     assert (outside / "keep.txt").read_text() == "keep"
@@ -532,7 +543,6 @@ def test_req105_unit_member_merge_syncs_the_base_before_its_gate(world, monkeypa
     wt = world.wt_root / "wt"
     g(world.repo, "worktree", "add", "-q", str(wt), "feature/m")
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/m"))
     monkeypatch.setattr(gitops, "bd_close", lambda *a: None)
@@ -561,13 +571,42 @@ def test_req105_unit_member_merge_syncs_the_base_before_its_gate(world, monkeypa
     finally:
         pool.uninstall_pool()
     assert seen == [True]
-    assert gitops.sync_integration("db", "db:openspec/changes/x", world.record)[0] != "conflict"
+    assert _sync("db:openspec/changes/x", world.record)[0] != "conflict"
     assert (
         subprocess.run(
             ["git", "merge-base", "--is-ancestor", "develop", "feature/x"], cwd=world.repo
         ).returncode
         == 0
     )
+
+
+def test_req612_done_change_not_movable(world):
+    advance_base(world)
+    tip = g(world.repo, "rev-parse", "feature/x")
+    world.record["done"] = True  # the integration branch still exists
+    assert not gitops.movable("db", "feature/x", world.state)
+    with pytest.raises(ValueError, match="not movable"):
+        _sync("db:openspec/changes/x", world.record)
+    assert g(world.repo, "rev-parse", "feature/x") == tip
+    assert world.rec.named("update-ref") == []
+
+
+def test_req612_write_seen_by_the_guard(world, monkeypatch):
+    advance_base(world)
+    tip = g(world.repo, "rev-parse", "feature/x")
+    key = "db:openspec/changes/x"
+    s = {"specs": {key: world.record}}
+    unit = change_repo(s).get("db", "openspec/changes/x")
+
+    def finish_then_publish(real, *args, **kw):
+        # the record is written done in this pass, after the base merge was built
+        change_repo(s).put(unit.finished())
+        return real.move_branch(*args, **kw)
+
+    patch_vcs(monkeypatch, move_branch=finish_then_publish)
+    assert gitops.sync_integration("db", unit, s) == ("retry", [])
+    assert world.record["done"] is True
+    assert g(world.repo, "rev-parse", "feature/x") == tip
 
 
 def test_req105_unit_base_merge_runs_no_repo_hook_and_no_rerere(world):
@@ -579,7 +618,7 @@ def test_req105_unit_base_merge_runs_no_repo_hook_and_no_rerere(world):
     g(world.repo, "checkout", "-q", "feature/x")
     commit(world.repo, "a.py", "feature\n")
     g(world.repo, "checkout", "-q", "human")
-    assert gitops.sync_integration("db", "db:openspec/changes/x", world.record)[0] == "merged"
+    assert _sync("db:openspec/changes/x", world.record)[0] == "merged"
     merges = [a for a, _ in world.rec.calls if "merge" in a]
     assert merges
     for args in merges:

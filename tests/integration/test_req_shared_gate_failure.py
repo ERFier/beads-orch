@@ -8,6 +8,7 @@ import pytest
 
 from beads_orch import approval, gitops, loop
 from beads_orch.gitops import C
+from beads_orch.store.tickets import tickets as ticket_repo
 
 _REAL_REOPEN = gitops.reopen_after_merge_failure
 KEY = "db:openspec/changes/x"
@@ -29,7 +30,7 @@ class World:
         self.state = {
             "index": {},
             "tickets": {},
-            "specs": {KEY: {"integration": True, "tickets": {"x.24": {}, "x.22.1": {}}}},
+            "specs": {KEY: {"integration": True, "tickets": {"x.24": [], "x.22.1": []}}},
         }
         self.issues = {
             "x.24": {"id": "x.24", "labels": ["change:x"], "status": "open"},
@@ -79,7 +80,9 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "feature/x")
     w = World(repo, monkeypatch)
-    gitops.tstate(w.state, "db", "x.24")["branch"] = "feature/x-24"
+    ticket_repo(w.state).put(
+        ticket_repo(w.state).ticket("db", "x.24").evolve(branch="feature/x-24")
+    )
     return w
 
 
@@ -115,7 +118,9 @@ def test_sent_back_as_before(world, case):
     elif case == "cycle":
         world.cycle = True
     elif case == "git-fails":
-        gitops.tstate(world.state, "db", "x.24")["branch"] = "feature/missing"
+        ticket_repo(world.state).put(
+            ticket_repo(world.state).ticket("db", "x.24").evolve(branch="feature/missing")
+        )
     elif case == "refused":
         world.dep_ok = False
     assert world.route(why) == "sent back"

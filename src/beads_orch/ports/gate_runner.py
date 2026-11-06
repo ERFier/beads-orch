@@ -26,6 +26,7 @@ class GateOutcome:
     passed: bool
     seconds: float
     failure: str | None = None
+    why: str = ""  # the gate's message on failure
 
 
 class GateRunner(Protocol):

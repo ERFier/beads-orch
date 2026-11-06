@@ -8,22 +8,24 @@ import pytest
 
 from beads_orch import cli, schedule
 from beads_orch import loop as loop_mod
+from beads_orch.app import readmodel
 from beads_orch.config import C
+from beads_orch.services.readmodel import Facts, Need, RepoFacts, TicketFacts, project
 
 
 def test_ticket_with_both_labels_is_listed_once(monkeypatch, capsys):
     db = "csaf-toolkit"
-    hold = {
-        "id": "hold-1",
-        "title": "Pipeline held at release",
-        "labels": {"needs-human", "human-task"},
-    }
-    other = {"id": "task-2", "title": "Write docs", "labels": {"human-task"}}
-
-    monkeypatch.setattr(cli, "all_dbs", lambda: [db])
-    monkeypatch.setattr(cli, "open_issues", lambda d: [hold, other])
-    monkeypatch.setattr(cli, "has_label", lambda d, x, lb: lb in x["labels"])
-    monkeypatch.setattr(cli, "closed_with_labels", lambda d: [])
+    tickets = (
+        TicketFacts(
+            db=db,
+            id="hold-1",
+            title="Pipeline held at release",
+            labels=("needs-human", "human-task"),
+        ),
+        TicketFacts(db=db, id="task-2", title="Write docs", labels=("human-task",)),
+    )
+    model = project(Facts((RepoFacts(db=db, tickets=tickets),), Need.CLOSED))
+    monkeypatch.setattr(readmodel, "build", lambda s, need, **kw: model)
     monkeypatch.setattr(cli, "load_state", lambda: {})
     monkeypatch.setattr(cli, "q_all", lambda: [])
     monkeypatch.setattr(cli, "_inflight_lines", lambda *a: [])
@@ -34,7 +36,8 @@ def test_ticket_with_both_labels_is_listed_once(monkeypatch, capsys):
     monkeypatch.setattr(loop_mod, "_claimed_in_progress", lambda o: [])
     monkeypatch.setattr(cli, "_activity_lines", lambda now: [])
     monkeypatch.setattr(cli, "_refusal_line", lambda: None)
-    monkeypatch.setattr(cli, "_changes_lines", lambda s, o: [])
+    monkeypatch.setattr(cli, "_merge_refusal_line", lambda: None)
+    monkeypatch.setattr(cli, "_changes_lines", lambda m: [])
     monkeypatch.setattr(schedule, "settings_path", lambda: Path("/nonexistent/schedule.json"))
     monkeypatch.setattr(schedule, "load", lambda path: None)
     monkeypatch.setattr(C, "tools", {}, raising=False)
@@ -67,18 +70,19 @@ BUGS_WAIT = {
 
 def _flight_lines(monkeypatch, state, limit):
     """`orch status` lines for the repo `app` with a pipeline of `max_changes = limit`."""
-    from datetime import UTC, datetime
-
     from beads_orch import pipeline, slots
 
     monkeypatch.setattr(C, "pipelines", {"app": {"max_changes": limit}}, raising=False)
     monkeypatch.setattr(C, "general", {"wip_limit": 2}, raising=False)
     monkeypatch.setattr(pipeline, "pipeline_repos", lambda: ["app"])
     monkeypatch.setattr(slots, "open_issues", lambda db: [])
-    monkeypatch.setattr(cli, "runs", lambda s: {})
+    monkeypatch.setattr(C, "repos", {"app": {}}, raising=False)
+    monkeypatch.setattr(readmodel, "all_dbs", lambda: ["app"])
+    monkeypatch.setattr(readmodel, "open_issues", lambda db: [])
+    monkeypatch.setattr(readmodel, "runs", lambda s: {})
+    monkeypatch.setattr(loop_mod, "read_ready", lambda: {})
     monkeypatch.setattr(loop_mod, "dispatchable", lambda *a, **kw: [])
-    now = datetime(2026, 11, 2, tzinfo=UTC)
-    return cli._pipeline_lines(state, now, {}, {"app": []})
+    return cli._pipeline_lines(readmodel.build(state, Need.NONE))
 
 
 @pytest.mark.parametrize(

@@ -6,6 +6,8 @@ import pytest
 
 from beads_orch import decisions, gitops
 from beads_orch.config import C
+from beads_orch.store.changes import changes as change_repo
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
 from tests.integration.test_req_merge_mechanics import (  # noqa: F401
     env,
@@ -42,15 +44,16 @@ def fake(monkeypatch):
 
 
 def _state(e, decision=DEC):
-    st = gitops.tstate(e.s, "db", "t-1")
+    repo = ticket_repo(e.s)
+    rec = repo.ticket("db", "t-1")
     if decision is not None:
-        st["decision"] = dict(decision)
-    return st
+        rec = repo.put(rec.evolve(decision=dict(decision)))
+    return rec
 
 
 @pytest.mark.parametrize("case", ["merged", "not-merged", "gate-fails", "not-created"])
 def test_req360_merge(env, fake, monkeypatch, case):  # noqa: F811
-    st = _state(env)
+    _state(env)
     if case == "not-merged":
         monkeypatch.setattr(gitops, "open_descendants", lambda *a: ["t-1.1"])
         assert gitops.do_merge("db", "t-1", env.s)[2] == "children"
@@ -82,12 +85,13 @@ def test_req360_merge(env, fake, monkeypatch, case):  # noqa: F811
         None,
     )
     assert fake.closed == ["Recorded at the merge of t-1 into develop"]
-    assert st["decision"]["record"] == "rec-1"
+    assert ticket_repo(env.s).ticket("db", "t-1").decision["record"] == "rec-1"
 
 
 def test_no_decision_makes_no_decision_call(env, fake):  # noqa: F811
     assert gitops.do_merge("db", "t-1", env.s) == (True, "", "")
-    assert fake.created == [] and fake.closed == [] and "decisions" not in env.s
+    # the merge transition's save adds an empty `decisions` section; no record is registered
+    assert fake.created == [] and fake.closed == [] and decisions.registry(env.s, "db") == {}
 
 
 def test_req360_change_scope(env, fake, monkeypatch):  # noqa: F811
@@ -96,7 +100,7 @@ def test_req360_change_scope(env, fake, monkeypatch):  # noqa: F811
     env.s["specs"] = {
         "db:chg": {"integration": True, "integration_branch": "feature/chg", "epic": "e"}
     }
-    monkeypatch.setattr(gitops, "change_of", lambda *a, **k: ("db:chg", env.s["specs"]["db:chg"]))
+    monkeypatch.setattr(gitops, "change_of", lambda *a, **k: change_repo(env.s).get("db", "chg"))
     monkeypatch.setattr(gitops, "sync_integration", lambda *a: ("ok", []))
     assert gitops.do_merge("db", "t-1", env.s, target="feature/chg") == (True, "", "")
     assert decisions.registry(env.s, "db")["rec-1"]["scope"] == "change:chg"
@@ -109,7 +113,7 @@ def test_req360_change_scope_invalid_name_holds(env, fake, monkeypatch):  # noqa
     env.s["specs"] = {
         "db:a,b": {"integration": True, "integration_branch": "feature/a,b", "epic": "e"}
     }
-    monkeypatch.setattr(gitops, "change_of", lambda *a, **k: ("db:a,b", env.s["specs"]["db:a,b"]))
+    monkeypatch.setattr(gitops, "change_of", lambda *a, **k: change_repo(env.s).get("db", "a,b"))
     monkeypatch.setattr(gitops, "sync_integration", lambda *a: ("ok", []))
     before = g(env.repo, "rev-parse", "feature/a,b")
     res = gitops.do_merge("db", "t-1", env.s, target="feature/a,b")
@@ -132,7 +136,7 @@ def test_req360_change_merge_moves_entries(change_env, fake):  # noqa: F811
 
 def test_req360_dropped_integration_removes_entries(change_env, fake, monkeypatch):  # noqa: F811
     e = change_env
-    e.rec.update(blocked=True, done=False)
+    e.rec.update(blocked="bad name", done=False)
     for rid in ("r1", "r2"):
         decisions.register(
             e.s, "db", rid, sha=SHA, date="2020-01-01", adr=None, areas=[], change=None,
@@ -140,7 +144,12 @@ def test_req360_dropped_integration_removes_entries(change_env, fake, monkeypatc
         )  # fmt: skip
     monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
     monkeypatch.setattr(gitops, "labels", lambda i: [])
-    monkeypatch.setattr(gitops, "ensure_integration", lambda db, k, rec: rec.update(blocked=True))
+
+    def blocked(db, rec, s):
+        change_repo(s).put(rec.blocked_by("bad name"))
+        return False
+
+    monkeypatch.setattr(gitops, "ensure_integration", blocked)
     gitops.check_changes(e.s)
     assert list(decisions.registry(e.s, "db")) == ["r2"]
     assert any("removed r1" in x for x in fake.logs)
@@ -181,12 +190,15 @@ def test_req357_record_of_architect_ticket(workspace):
     ws = workspace()
     C.__init__()
     C.load(ws.sys / "orch.toml")
-    st = {"decision": {"text": "Import is one process", "adr": "ADR-0012", "areas": ["import"]}}
-    decisions.ensure_record("csaf-toolkit", "app-7", st, "x")
-    rid = st["decision"]["record"]
+    rec = ticket_repo({}).ticket("csaf-toolkit", "app-7")
+    rec = rec.evolve(
+        decision={"text": "Import is one process", "adr": "ADR-0012", "areas": ["import"]}
+    )
+    rec = decisions.ensure_record("csaf-toolkit", "app-7", rec, "x")
+    rid = rec.decision["record"]
     row = ws.bd("csaf-toolkit", "show", rid)
     row = row[0] if isinstance(row, list) else row
     assert row["issue_type"] == "decision" and not row.get("parent")
     assert sorted(row["labels"]) == ["area:import", "change:x", "decision"]
     assert "\n\nSource: ticket app-7, ADR ADR-0012\n\norch-key: decision:" in row["description"]
-    assert st["decision"]["sha"] == decisions.digest(row["title"], row["description"])
+    assert rec.decision["sha"] == decisions.digest(row["title"], row["description"])

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import agents, config
+from beads_orch import agents, beads, config
 from beads_orch.config import Config
 
 
@@ -516,7 +516,7 @@ def test_req20_agent_rewrites_the_record(tmp_path, monkeypatch, old, current, ex
     before = agents.guarded_state({"metadata": {"orch": old}}, False, "r")
     monkeypatch.setattr(agents, "issue", lambda *a: {"metadata": {"orch": current}})
     calls = []
-    monkeypatch.setattr(agents, "bd", lambda *a: calls.append(a))
+    monkeypatch.setattr(beads, "bd", lambda *a: calls.append(a))
 
     line = agents.restore_ticket("r", "r-1", before, False)
 
@@ -534,7 +534,7 @@ def test_req20_unchanged_orch_metadata_needs_no_write(tmp_path, monkeypatch, orc
     before = agents.guarded_state(ticket, False, "r")
     monkeypatch.setattr(agents, "issue", lambda *a: ticket)
     calls = []
-    monkeypatch.setattr(agents, "bd", lambda *a: calls.append(a))
+    monkeypatch.setattr(beads, "bd", lambda *a: calls.append(a))
 
     assert agents.restore_ticket("r", "r-1", before, False) is None
     assert calls == []

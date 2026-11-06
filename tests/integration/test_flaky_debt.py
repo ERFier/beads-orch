@@ -168,7 +168,7 @@ def test_req561_default_unchanged(env, tmp_path, monkeypatch):
     run1, rerun = lines
     variable = {
         "start", "end", "duration_s", "nice", "host", "cpus", "cpu_model",
-        "mem_mb", "peak_rss_mb", "cpu_s", "gate_workers",
+        "mem_mb", "peak_rss_mb", "cpu_s", "gate_workers", "idle_max_s",
     }  # fmt: skip
     legacy_keys = {
         "v",

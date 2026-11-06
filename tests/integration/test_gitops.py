@@ -10,12 +10,50 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops, pool
+from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import result_path
 from beads_orch.config import C
+from beads_orch.ports.vcs import MoveOutcome
+from beads_orch.store import tickets as tickets_store
+from beads_orch.store.changes import changes as change_repo
+from beads_orch.store.tickets import tickets as ticket_repo
 
 
 def g(cwd: Path, *args: str) -> subprocess.CompletedProcess:
     return subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=False)
+
+
+def patch_vcs(monkeypatch, **over):
+    """Replace methods of the Vcs of `gitops`; each override is called as fn(real, *args, **kw)."""
+    real_vcs = gitops.vcs
+
+    class Over:
+        def __init__(self, db):
+            self.real = real_vcs(db)
+
+        def __getattr__(self, name):
+            if name in over:
+                return lambda *a, **kw: over[name](self.real, *a, **kw)
+            return getattr(self.real, name)
+
+    monkeypatch.setattr(gitops, "vcs", lambda db: Over(db))
+
+
+def _unit(key: str, rec: dict):
+    """The state and the typed record of the stored entry `rec`; writes reach `rec` itself."""
+    s = {"specs": {key: rec}}
+    db, _, name = key.partition(":")
+    return s, change_repo(s).get(db, name)
+
+
+def sync(key: str, rec: dict):
+    s, unit = _unit(key, rec)
+    return gitops.sync_integration("db", unit, s)
+
+
+def ensure(key: str, rec: dict):
+    s, unit = _unit(key, rec)
+    return gitops.ensure_integration("db", unit, s)
 
 
 def commit(repo: Path, name: str, text: str, msg: str = "c") -> None:
@@ -325,13 +363,13 @@ def test_send_back_counts_and_snapshots(repo, sb):
     s, calls = sb
     why = "x" * 400 + "\nsecond"
     assert [gitops.send_back("db", ISSUE, s, why) for _ in range(3)] == [True] * 3
-    st = gitops.tstate(s, "db", "t-1")
-    assert st["sendbacks"] == 3
-    assert len(st["history"]) == 3
-    assert all(h.startswith("Sent back: ") and len(h) - 11 <= 300 for h in st["history"])
+    st = ticket_repo(s).ticket("db", "t-1")
+    assert st.sendbacks == 3
+    assert len(st.history) == 3
+    assert all(h.startswith("Sent back: ") and len(h) - 11 <= 300 for h in st.history)
     tree = g(repo, "rev-parse", "HEAD^{tree}").stdout.strip()
     base = g(repo, "rev-parse", "develop").stdout.strip()
-    assert st["sent_back"] == {"tree": tree, "base": base}
+    assert st.sent_back == {"tree": tree, "base": base}
     assert calls["label_add"] == []
 
 
@@ -340,9 +378,9 @@ def test_send_back_stops_at_limit(sb):
     for _ in range(3):
         assert gitops.send_back("db", ISSUE, s, "a")
     assert gitops.send_back("db", ISSUE, s, "last\nmore") is False
-    st = gitops.tstate(s, "db", "t-1")
-    assert st["sendbacks"] == 3
-    assert st["findings"] == "last\nmore"
+    st = ticket_repo(s).ticket("db", "t-1")
+    assert st.sendbacks == 3
+    assert st.findings == "last\nmore"
     assert calls["label_rm"] == ["ready-to-merge"]
     assert calls["label_add"] == ["needs-human"]
     assert any("send-back limit reached: last" in m for m in calls["notify"])
@@ -355,21 +393,33 @@ def test_send_back_custom_limit(sb, monkeypatch):
     assert gitops.send_back("db", ISSUE, s, "b") is False
 
 
-@pytest.mark.parametrize("bad", ["x", True, -5])
-def test_send_back_bad_count_is_limit(sb, bad):
+def test_send_back_negative_count_is_limit(sb):
     s, calls = sb
-    gitops.tstate(s, "db", "t-1")["sendbacks"] = bad
+    ticket_repo(s).put(ticket_repo(s).ticket("db", "t-1").evolve(sendbacks=-5))
     assert gitops.send_back("db", ISSUE, s, "") is False
     assert calls["label_add"] == ["needs-human"]
 
 
+@pytest.mark.parametrize(("bad", "kind"), [("x", "str"), (True, "bool")])
+def test_req587_send_back_malformed_count_reads_as_zero(sb, capsys, bad, kind):
+    # REQ-587 / design Decision 7: a malformed stored field reads as its default and is logged.
+    s, calls = sb
+    ticket_repo(s).put(ticket_repo(s).ticket("db", "t-1").evolve(sendbacks=0))  # entry exists
+    tickets_store._LOGGED.clear()  # the log line is once per process
+    s["tickets"]["db:t-1"]["sendbacks"] = bad  # raw write: the only way to store a bad value
+    assert gitops.send_back("db", ISSUE, s, "") is True
+    assert ticket_repo(s).get("db", "t-1").sendbacks == 1
+    assert "label_add" not in calls or calls["label_add"] == []
+    assert f"state: db:t-1 sendbacks malformed ({kind}); read as default" in capsys.readouterr().out
+
+
 def test_send_back_without_head_drops_snapshot(sb, monkeypatch):
     s, _ = sb
-    st = gitops.tstate(s, "db", "t-1")
-    st["sent_back"] = {"tree": "a", "base": "b"}
+    repo = ticket_repo(s)
+    repo.put(repo.ticket("db", "t-1").evolve(sent_back={"tree": "a", "base": "b"}))
     monkeypatch.setattr(gitops, "_head", lambda *a, **k: "")
     assert gitops.send_back("db", ISSUE, s, "a", path="/nowhere") is True
-    assert "sent_back" not in st
+    assert repo.ticket("db", "t-1").sent_back is None  # stored as a cleared field
 
 
 def test_reopen_below_limit(sb):
@@ -382,7 +432,7 @@ def test_reopen_below_limit(sb):
 
 def test_reopen_at_limit(sb):
     s, calls = sb
-    gitops.tstate(s, "db", "t-1")["sendbacks"] = 3
+    ticket_repo(s).put(ticket_repo(s).ticket("db", "t-1").evolve(sendbacks=3))
     gitops.reopen_after_merge_failure("db", ISSUE, s, "conflict")
     assert calls["status"] == [] and calls["role"] == []
     assert not any("sent back" in m for m in calls["notify"])
@@ -398,7 +448,7 @@ def test_route_merge_failure(sb, kind, outcome):
     if outcome == "waiting":
         assert calls["label_add"] == ["ready-to-merge"]
         assert calls["notify"] == [] and calls["status"] == []
-        assert gitops.tstate(s, "db", "t-1").get("sendbacks", 0) == 0
+        assert ticket_repo(s).ticket("db", "t-1").sendbacks == 0
     elif outcome == "held":
         assert calls["label_add"] == ["ready-to-merge", "needs-human"]
     else:
@@ -418,6 +468,7 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
     assert g(repo, "worktree", "add", "-q", str(wt), "feature/x").returncode == 0
     before = g(repo, "rev-parse", "develop").stdout
     monkeypatch.setattr(gitops, "repo_path", lambda db: str(repo))
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: str(repo))
     monkeypatch.setattr(gitops, "movable", lambda db, t, s: True)
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
@@ -431,7 +482,7 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
 
     monkeypatch.setattr(gitops, "run_gate", gate)
     seen = []
-    monkeypatch.setattr(gitops, "merge_into", lambda *a: seen.append(a))
+    patch_vcs(monkeypatch, merge_into=lambda *a, **kw: seen.append(a))
     ok, why, kind = gitops.do_merge("db", "t-1", _s())
     assert (ok, kind) == (False, "moved") and seen == []
     assert g(repo, "rev-parse", "develop").stdout == before
@@ -440,6 +491,7 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
 @pytest.fixture
 def integration(repo, tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "worktrees"))
     calls = {"human": [], "remove": [], "log": []}
     monkeypatch.setattr(gitops, "needs_human", lambda *a: calls["human"].append(a))
@@ -471,7 +523,7 @@ def test_sync_integration_already_contains_base(repo, integration, conflict):
     rec, calls = integration
     if conflict:
         rec["conflict"] = ["a.py"]
-    assert gitops.sync_integration("db", "db:change", rec) == ("ok", [])
+    assert sync("db:change", rec) == ("ok", [])
     assert "conflict" not in rec
     assert calls["remove"] == ([("db", "epic", "needs-human")] if conflict else [])
     assert calls["log"] == (["db:change: base conflict resolved"] if conflict else [])
@@ -499,7 +551,7 @@ def test_sync_integration_merges_in_detached_worktree(repo, integration, monkeyp
         return real(*args, **kw)
 
     monkeypatch.setattr(gitops, "git", spy)
-    assert gitops.sync_integration("db", "db:change", rec) == ("merged", [])
+    assert sync("db:change", rec) == ("merged", [])
     assert merges == [
         (
             *gitops._MERGE_C,
@@ -541,7 +593,7 @@ def test_sync_integration_conflict_deduplicates(repo, integration, monkeypatch):
 
     monkeypatch.setattr(gitops, "git", spy)
     for _ in range(2):
-        assert gitops.sync_integration("db", "db:change", rec) == ("conflict", ["a.py"])
+        assert sync("db:change", rec) == ("conflict", ["a.py"])
         assert rec["conflict"] == ["a.py"]
         assert g(repo, "rev-parse", "feature/x").stdout == old
         assert_integration_cleanup(repo)
@@ -560,19 +612,18 @@ def test_sync_integration_conflict_deduplicates(repo, integration, monkeypatch):
 def test_sync_integration_concurrent_commit_retries(repo, integration, monkeypatch):
     rec, calls = integration
     integration_advance(repo)
-    real_move = gitops._move_branch
     injected = []
 
-    def move(db, name, new, old, **kw):
+    def move(real, name, new, old, **kw):
         # A human publishes another commit after the detached merge was built.
         tree = g(repo, "rev-parse", f"{old}^{{tree}}").stdout.strip()
         head = g(repo, "commit-tree", tree, "-p", old, "-m", "human commit").stdout.strip()
         assert g(repo, "update-ref", f"refs/heads/{name}", head, old).returncode == 0
         injected.append(head)
-        return real_move(db, name, new, old, **kw)
+        return real.move_branch(name, new, old, **kw)
 
-    monkeypatch.setattr(gitops, "_move_branch", move)
-    assert gitops.sync_integration("db", "db:change", rec) == ("retry", [])
+    patch_vcs(monkeypatch, move_branch=move)
+    assert sync("db:change", rec) == ("retry", [])
     assert g(repo, "rev-parse", "feature/x").stdout.strip() == injected[0]
     assert calls["human"] == calls["remove"] == []
     assert_integration_cleanup(repo)
@@ -583,8 +634,8 @@ def test_sync_integration_publish_failure_retries(repo, integration, monkeypatch
     rec, calls = integration
     integration_advance(repo)
     old = g(repo, "rev-parse", "feature/x").stdout
-    monkeypatch.setattr(gitops, "_move_branch", lambda *a, **kw: (False, kind, "unavailable"))
-    assert gitops.sync_integration("db", "db:change", rec) == ("retry", [])
+    patch_vcs(monkeypatch, move_branch=lambda *a, **kw: MoveOutcome(False, kind, "unavailable"))
+    assert sync("db:change", rec) == ("retry", [])
     assert g(repo, "rev-parse", "feature/x").stdout == old
     assert calls["human"] == calls["remove"] == []
     assert bool(calls["log"]) == (kind == "env")
@@ -601,7 +652,7 @@ def test_sync_integration_dirty_target_checkout_retries(repo, integration):
     (repo / "a.py").write_text("human work\n")
     status = g(repo, "status", "--porcelain").stdout
 
-    assert gitops.sync_integration("db", "db:change", rec) == ("retry", [])
+    assert sync("db:change", rec) == ("retry", [])
     assert g(repo, "rev-parse", "HEAD").stdout == old
     assert g(repo, "status", "--porcelain").stdout == status
     assert (repo / "a.py").read_text() == "human work\n"
@@ -626,7 +677,7 @@ def test_sync_integration_removes_leftover(repo, integration, monkeypatch):
         return real(*args, **kw)
 
     monkeypatch.setattr(gitops, "git", spy)
-    assert gitops.sync_integration("db", "db:change", rec) == ("merged", [])
+    assert sync("db:change", rec) == ("merged", [])
     assert (
         commands.index(("worktree", "remove", "--force", str(path)))
         < commands.index(("worktree", "prune"))
@@ -647,14 +698,14 @@ def test_sync_integration_cleanup_failure_logged(repo, integration, monkeypatch,
         return real(*args, **kw)
 
     monkeypatch.setattr(gitops, "git", fail_remove)
-    assert gitops.sync_integration("db", "db:change", rec) == ("merged", [])
+    assert sync("db:change", rec) == ("merged", [])
     assert "not removed" in calls["log"][0]
     # The next pass can remove this registered leftover and merge a newer base.
     monkeypatch.setattr(gitops, "git", real)
     g(repo, "checkout", "-q", "develop")
     commit(repo, "later.py", "later\n")
     g(repo, "checkout", "-q", "human")
-    assert gitops.sync_integration("db", "db:change", rec) == ("merged", [])
+    assert sync("db:change", rec) == ("merged", [])
     assert_integration_cleanup(repo)
 
 
@@ -676,9 +727,9 @@ def test_sync_integration_rejects_unowned_record(repo, integration, monkeypatch,
 
         monkeypatch.setattr(gitops, "git", mutate)
     old = g(repo, "rev-parse", "feature/x").stdout
-    monkeypatch.setattr(gitops, "_move_branch", lambda *a, **kw: pytest.fail("published"))
+    patch_vcs(monkeypatch, move_branch=lambda *a, **kw: pytest.fail("published"))
     with pytest.raises(ValueError, match="not movable"):
-        gitops.sync_integration("db", key, rec)
+        sync(key, rec)
     assert g(repo, "rev-parse", "feature/x").stdout == old
     assert calls["human"] == calls["remove"] == []
     assert_integration_cleanup(repo)
@@ -708,7 +759,7 @@ def test_sync_integration_rejects_escaped_worktree(repo, integration, tmp_path, 
 
     monkeypatch.setattr(gitops, "git", spy)
     with pytest.raises(ValueError, match="escapes"):
-        gitops.sync_integration("db", "db:change", rec)
+        sync("db:change", rec)
     assert path.is_symlink()
 
 
@@ -746,11 +797,11 @@ def rev(repo, ref):
 def test_ensure_integration_creates_once(ei):
     repo, calls, humans, _ = ei
     rec = {"epic": "e-1"}
-    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is True
+    assert ensure("db:openspec/changes/x", rec) is True
     assert rec["integration_branch"] == "feature/x"
     assert rev(repo, "feature/x") == rev(repo, "develop")
     assert branch_calls(calls) == [("branch", "feature/x", "refs/heads/develop")]
-    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is True
+    assert ensure("db:openspec/changes/x", rec) is True
     assert len(branch_calls(calls)) == 1 and humans == []
 
 
@@ -758,7 +809,7 @@ def test_ensure_integration_creates_once(ei):
 def test_ensure_integration_rejects_bad_names(ei, folder):
     repo, calls, humans, _ = ei
     rec = {"epic": "e-1"}
-    assert gitops.ensure_integration("db", f"db:openspec/changes/{folder}", rec) is False
+    assert ensure(f"db:openspec/changes/{folder}", rec) is False
     assert rec["blocked"].startswith(f"change folder name {folder!r} gives no valid branch name")
     assert rec["blocked"].endswith(". Remove needs-human from e-1 to continue.")
     assert humans == [("e-1", rec["blocked"])]
@@ -772,7 +823,7 @@ def test_ensure_integration_rejects_foreign_branch(ei):
     g(repo, "checkout", "-q", "develop")
     head = rev(repo, "feature/x")
     rec = {"epic": "e-1"}
-    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is False
+    assert ensure("db:openspec/changes/x", rec) is False
     assert rec["blocked"].startswith("branch feature/x exists and was not created by orch")
     assert humans[0][0] == "e-1" and branch_calls(calls) == []
     assert rev(repo, "feature/x") == head
@@ -786,7 +837,7 @@ def test_ensure_integration_adopts_own_branch_without_record(ei):
     commit(repo, "b.txt", "b")  # develop moves on; the branch is now an ancestor of it
     assert rev(repo, "develop") != old_tip
     rec = {"epic": "e-1"}
-    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is True
+    assert ensure("db:openspec/changes/x", rec) is True
     assert rec["integration_branch"] == "feature/x" and "blocked" not in rec
     assert rev(repo, "feature/x") == old_tip
     assert branch_calls(calls) == [] and humans == []
@@ -796,7 +847,7 @@ def test_ensure_integration_adopts_named_branch(ei):
     repo, calls, humans, _ = ei
     g(repo, "branch", "feature/x", "develop")
     rec = {"epic": "e-1", "integration_branch": "feature/x"}
-    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is True
+    assert ensure("db:openspec/changes/x", rec) is True
     assert branch_calls(calls) == [] and humans == []
 
 
@@ -804,7 +855,7 @@ def test_ensure_integration_adopts_named_branch_after_crash(ei):
     # the record names a branch that does not exist: recreate it without a foreign-branch error
     repo, calls, humans, _ = ei
     rec = {"epic": "e-1", "integration_branch": "feature/x"}
-    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is True
+    assert ensure("db:openspec/changes/x", rec) is True
     assert len(branch_calls(calls)) == 1 and "blocked" not in rec
 
 
@@ -812,7 +863,7 @@ def test_ensure_integration_branch_failure(ei):
     repo, calls, humans, state = ei
     state["fail_branch"] = True
     rec = {"epic": "e-1"}
-    assert gitops.ensure_integration("db", "db:openspec/changes/x", rec) is False
+    assert ensure("db:openspec/changes/x", rec) is False
     assert "integration_branch" not in rec and "blocked" not in rec and humans == []
 
 
@@ -852,6 +903,7 @@ def test_worktree_keyword_starts_at_integration_branch(repo, tmp_path, monkeypat
     tip = make_int(repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}, wt_root=tmp_path / "wt"))
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     i = {"id": "t-1", "title": "T", "labels": []}
     st: dict = {}
     path, branch = gitops.worktree("db", i, st, base="feature/int")
@@ -869,6 +921,7 @@ def test_worktree_default_base_is_base_of(repo, tmp_path, monkeypatch):
     make_int(repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}, wt_root=tmp_path / "wt"))
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     path, _ = gitops.worktree("db", {"id": "t-2", "title": "T"}, {})
     assert g(path, "rev-parse", "HEAD").stdout == g(repo, "rev-parse", "develop").stdout
 
@@ -905,11 +958,11 @@ def test_send_back_stores_ticket_base(repo, sb):
         "db:openspec/changes/int": {
             "integration": True,
             "integration_branch": "feature/int",
-            "tickets": {"t-1": {}},
+            "tickets": {"t-1": []},
         }
     }
     assert gitops.send_back("db", ISSUE, s, "why") is True
-    assert gitops.tstate(s, "db", "t-1")["sent_back"]["base"] == tip
+    assert ticket_repo(s).ticket("db", "t-1").sent_back["base"] == tip
 
 
 def test_send_back_without_record_stores_base_of(repo, sb):
@@ -917,7 +970,7 @@ def test_send_back_without_record_stores_base_of(repo, sb):
     make_int(repo)
     assert gitops.send_back("db", ISSUE, s, "why") is True
     develop = g(repo, "rev-parse", "develop").stdout.strip()
-    assert gitops.tstate(s, "db", "t-1")["sent_back"]["base"] == develop
+    assert ticket_repo(s).ticket("db", "t-1").sent_back["base"] == develop
 
 
 # ------------------------------------------------------------------ ticket_worktree
@@ -938,12 +991,12 @@ def cc(repo, monkeypatch):
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "labels": out["labels"]})
     monkeypatch.setattr(gitops, "log", out["logs"].append)
 
-    def ensure(db, k, rec):
+    def ensure_mock(db, rec, s):
         if not out["ensure"]:
-            rec["blocked"] = "bad name"
+            change_repo(s).put(rec.blocked_by("bad name"))
         return out["ensure"]
 
-    monkeypatch.setattr(gitops, "ensure_integration", ensure)
+    monkeypatch.setattr(gitops, "ensure_integration", ensure_mock)
 
     def state(**rec):
         base = {"integration": True, "epic": "db-1", "integration_branch": "feature/x"}
@@ -998,7 +1051,7 @@ def test_check_changes_blocked_with_invalid_name_drops_the_integration_branch(cc
 
 
 def test_check_changes_blocked_keeps_record_when_branch_creation_fails(cc, monkeypatch):
-    monkeypatch.setattr(gitops, "ensure_integration", lambda db, k, rec: False)
+    monkeypatch.setattr(gitops, "ensure_integration", lambda db, rec, s: False)
     s = cc["state"](blocked="why")
     gitops.check_changes(s)
     assert s["specs"][TW_KEY]["integration"] is True and "blocked" not in s["specs"][TW_KEY]
@@ -1007,7 +1060,6 @@ def test_check_changes_blocked_keeps_record_when_branch_creation_fails(cc, monke
 @pytest.fixture
 def dmh(cc, monkeypatch):
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "labels": []})
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "movable", lambda db, target, s: True)
 
@@ -1015,7 +1067,7 @@ def dmh(cc, monkeypatch):
         raise AssertionError("must not get here")
 
     monkeypatch.setattr(gitops, "worktree", boom)
-    monkeypatch.setattr(gitops, "merge_into", boom)
+    patch_vcs(monkeypatch, merge_into=boom)
     return cc
 
 
@@ -1050,6 +1102,7 @@ def test_record_flaky_restarts_from_zero_for_a_bool_counter():
 
 def test_summary_worktree_leaves_concurrent_ref_changes_alone(repo, tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}, wt_root=tmp_path / "wt"))
     tip = g(repo, "rev-parse", "HEAD").stdout.strip()
     g(repo, "branch", "feature/x", tip)

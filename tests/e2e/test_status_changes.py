@@ -230,3 +230,66 @@ def test_records_without_text(workspace):
         "  feature/n  change n (epic )",
         f"  feature/p  change p (epic {plain})",
     ]
+
+
+def _pipeline_ws(ws, state, integration_branches):
+    """A csaf-toolkit pipeline with one change slot and the given state (REQ-619)."""
+    toml = ws.sys / "orch.toml"
+    flag = "integration_branches = true\n" if integration_branches else ""
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace(f"[repos.{REPO}]", f"[repos.{REPO}]\n{flag}")
+        + f'\n[repos.{REPO}.pipeline]\nsteps = ["propose", "plan"]\npropose_role = "impl-complex"\n',
+        encoding="utf-8",
+    )
+    path = ws.sys / ".orchestra" / "state.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(state), encoding="utf-8")
+
+
+def _in_flight(name):
+    return {
+        "name": name,
+        "key": f"{REPO}:openspec/changes/{name}",
+        "change_ticket": f"c-{name}",
+        "plan": f"p-{name}",
+        "run": "123456789abc",
+    }
+
+
+def test_req619_unit_without_a_plan_record(workspace):
+    ws = workspace()
+    _pipeline_ws(ws, {"pipeline": {REPO: {"v": 1, "in_flight": [_in_flight("y")]}}}, True)
+    out = ws.orch("status")
+    assert f"Changes in flight: {REPO} 1/1 (y)" in out.splitlines()
+    assert _changes(out) == ["  feature/y  change y: not planned yet"]
+
+
+def test_req619_repo_without_integration_branches(workspace):
+    ws = workspace()
+    epic = _epic(ws, "y", children=2)
+    state = {
+        "pipeline": {REPO: {"v": 1, "in_flight": [_in_flight("y")]}},
+        "specs": {f"{REPO}:openspec/changes/y": {"epic": epic}},
+    }
+    _pipeline_ws(ws, state, False)
+    out = ws.orch("status")
+    assert f"Changes in flight: {REPO} 1/1 (y)" in out.splitlines()
+    assert _changes(out) == [f"  -  change y (epic {epic}): 2 open tickets"]
+
+
+def test_req619_planned_change_before_its_branch(workspace):
+    ws = workspace()
+    epic = _epic(ws, "x", children=10)
+    state = {"specs": {f"{REPO}:openspec/changes/x": {"epic": epic, "integration": True}}}
+    _pipeline_ws(ws, state, True)
+    assert _changes(ws.orch("status")) == [
+        f"  feature/x  change x (epic {epic}): 10 open tickets; {NOT_STARTED}"
+    ]
+
+
+def test_req619_no_change_units_no_section(workspace):
+    ws = workspace()
+    _pipeline_ws(ws, {}, True)
+    out = ws.orch("status")
+    assert "Changes:" not in out.splitlines()
+    assert not any(line.startswith("Changes in flight:") for line in out.splitlines())
