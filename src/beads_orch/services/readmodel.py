@@ -64,6 +64,7 @@ class ApprovalFacts:
     score: float | int | None = None
     threshold: float | int | None = None
     fingerprint_current: bool = False
+    decision: Mapping[str, object] | None = field(default=None, hash=False)
 
 
 @dataclass(frozen=True)
@@ -77,6 +78,7 @@ class ApprovalView:
     approved_by: str = ""
     score: float | int | None = None
     threshold: float | int | None = None
+    decision: Mapping[str, object] | None = field(default=None, hash=False)
 
 
 _NEEDS_HUMAN: dict[str, bool] = {
@@ -118,6 +120,7 @@ def approval_need(f: ApprovalFacts) -> ApprovalView:
         f.approved_by,
         f.score,
         f.threshold,
+        decision=f.decision,
     )
 
 

@@ -82,6 +82,7 @@ def _approval_facts(db: str, x: dict, s: dict) -> ApprovalFacts:
         score=entry["score"] if entry is not None else None,
         threshold=entry["threshold"] if entry is not None else None,
         fingerprint_current=current,
+        decision=entry,
     )
 
 

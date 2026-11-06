@@ -60,6 +60,12 @@ def test_req617_approval_need_table(kw, kind, human):
     assert (v.kind, v.needs_human) == (kind, human)
 
 
+def test_req618_approval_view_carries_decision():
+    e = {"v": 1, "human": False, "score": 1, "threshold": 5}
+    assert approval_need(af(has_decision=True, decision=e)).decision is e
+    assert approval_need(af()).decision is None
+
+
 def test_req617_view_carries_text_data():
     v = approval_need(
         af(has_decision=True, fingerprint_current=True, score=1, threshold=5, target="main")
