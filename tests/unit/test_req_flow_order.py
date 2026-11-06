@@ -333,3 +333,41 @@ def test_answer_ticket_goes_ahead_of_older_new_work_and_past_the_wip_hold():
     hold = Mock(return_value=0)
     assert [c.issue["id"] for c in order(rows, {}, [], [], hold)] == ["q1"]
     assert [c.issue["id"] for c in order(rows, {}, [], [], NO_HOLD)] == ["q1", "t1", "t2"]
+
+
+def _wip(review):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(review=review, queued=[], merging=[], running_new=[])
+
+
+@pytest.mark.parametrize(
+    ("marks", "limit", "review"),
+    [
+        pytest.param([], 2, [], id="no-marks"),
+        pytest.param(
+            [{"db": "a", "kind": "ticket", "id": "t2", "since": "s"}], 2, [], id="expedite-marks"
+        ),
+        pytest.param([], 1, ["r1"], id="full-wip-limit"),
+    ],
+)
+def test_order_ready_after_dispatchable_matches_dispatch_order(monkeypatch, marks, limit, review):
+    from beads_orch import loop
+    from beads_orch.config import C
+
+    rows = [cand("t1", 0), cand("t2", 1), cand("t3", 2, "review")]
+    monkeypatch.setattr(loop, "dispatchable", lambda *a, **k: list(rows))
+    monkeypatch.setattr(loop, "open_issues", lambda db: [])
+    monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
+    monkeypatch.setattr(loop, "runs", lambda st: {})
+    monkeypatch.setattr(loop, "load_state", lambda: {})
+    monkeypatch.setattr(flow, "wip_count", lambda *a, **k: _wip(review))
+    monkeypatch.setattr(C, "general", {"wip_limit": limit}, raising=False)
+    s = {"expedited": marks} if marks else {}
+    via_loop = [
+        c.issue["id"]
+        for _, c in loop.dispatch_order(frozenset(), None, s, {"a": []}, open_by_db={}, quiet=True)
+    ]
+    free = lambda: max(0, limit - len(review))  # noqa: E731
+    direct = loop.order_ready("a", list(rows), s, [], marks, free)
+    assert via_loop == [c.issue["id"] for c in direct]
