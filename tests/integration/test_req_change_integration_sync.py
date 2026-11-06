@@ -33,6 +33,7 @@ from tests.e2e.test_flow_change_integration import (
     _states,
     _titled,
 )
+from tests.fakes.vcs import merge_into as _vcs_merge_into
 
 HEX40 = re.compile(r"[0-9a-f]{40}")
 NOTE = "NOTIFY Ticket needs you"
@@ -330,7 +331,7 @@ def test_req101_sync_integration_calls_are_confined(world):
 
 
 def test_req101_member_merge_calls_are_confined(world):
-    assert gitops.merge_into("db", "feature/m", "feature/x", allowed=lambda _b: True)[0] is True
+    assert _vcs_merge_into("db", "feature/m", "feature/x", allowed=lambda _b: True)[0] is True
     assert_only_feature_x_moved(world)
     assert not [a for a, _ in world.rec.calls if "merge" in a]
     assert_confined(world)

@@ -44,8 +44,52 @@ def raw_bd_calls(module: str, source: str) -> list[Finding]:
     return found
 
 
-#: Every check maps (module name, source) to findings; the Vcs check is added here later.
-CHECKS: dict[str, Callable[[str, str], list[Finding]]] = {"tracker-bd": raw_bd_calls}
+GIT_ADAPTER = "beads_orch.adapters.git"
+REF_WRITERS = ("update-ref", "commit-tree")
+MOVERS = ("merge_into", "_move_branch")
+VCS_CLASSES = ("GitVcs", "Vcs", "MemoryVcs")
+
+
+def ref_writes(module: str, source: str) -> list[Finding]:
+    """Return (line, text) for a ref-writing git verb passed to a call, or a mover def/import."""
+    if module == GIT_ADAPTER:
+        return []
+    tree = ast.parse(source)
+    methods = {
+        id(item)
+        for c in ast.walk(tree)
+        if isinstance(c, ast.ClassDef) and c.name in VCS_CLASSES
+        for item in c.body
+    }  # only a method of the Vcs port or its implementations is the mover itself
+    found: list[Finding] = []
+    seen: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            for arg in [*node.args, *(k.value for k in node.keywords)]:
+                for sub in ast.walk(arg):  # also inside lists, tuples and starred arguments
+                    if (
+                        isinstance(sub, ast.Constant)
+                        and sub.value in REF_WRITERS
+                        and id(sub) not in seen
+                    ):
+                        seen.add(id(sub))
+                        found.append((sub.lineno, f"git {sub.value}"))
+        elif (
+            isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in MOVERS
+            and id(node) not in methods
+        ):
+            found.append((node.lineno, f"def {node.name}"))
+        elif isinstance(node, ast.ImportFrom):
+            found += [(node.lineno, f"import {a.name}") for a in node.names if a.name in MOVERS]
+    return found
+
+
+#: Every check maps (module name, source) to findings.
+CHECKS: dict[str, Callable[[str, str], list[Finding]]] = {
+    "tracker-bd": raw_bd_calls,
+    "vcs-refs": ref_writes,
+}
 
 
 def tree_findings(check: Callable[[str, str], list[Finding]], root: Path = SOURCE) -> list[str]:
@@ -123,3 +167,42 @@ def test_req594_findings_carry_module_and_line(tmp_path):
     (root / "bad.py").write_text("from .beads import bd\n\nbd(1)\n")
     (root / "ok.py").write_text("def bd(x):\n    return x\n\nbd(1)\n")
     assert tree_findings(raw_bd_calls, root) == ["beads_orch.bad:3: bd(...)"]
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "def f():\n    git('update-ref', 'refs/heads/x', new, old, cwd=rp)\n",
+        "def f():\n    git('commit-tree', tree, '-p', old)\n",
+        "from .gitops import merge_into\n",
+        "def _move_branch(db):\n    pass\n",
+        "def f():\n    sh(['git', 'update-ref', 'refs/heads/x', n, o], cwd=rp)\n",
+        "def f():\n    git(*('commit-tree', t))\n",
+        "class Foo:\n    def merge_into(self):\n        pass\n",
+    ],
+    ids=[
+        "update-ref",
+        "commit-tree",
+        "import-merge-into",
+        "def-move-branch",
+        "sh-list",
+        "starred-tuple",
+        "other-class-method",
+    ],
+)
+def test_req596_ref_write_outside_adapter(source):
+    found = ref_writes("beads_orch.gitops", source)
+    assert len(found) == 1
+    assert found[0][0] == (2 if source.startswith(("def f", "class")) else 1)
+    assert ref_writes(GIT_ADAPTER, source) == []
+
+
+def test_req596_findings_carry_module_and_line(tmp_path):
+    root = tmp_path / "beads_orch"
+    root.mkdir()
+    (root / "bad.py").write_text("x = 1\ngit('update-ref', 'r')\n")
+    assert tree_findings(ref_writes, root) == ["beads_orch.bad:2: git update-ref"]
+
+
+def test_req596_tree_clean():
+    assert tree_findings(ref_writes) == []

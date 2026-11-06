@@ -16,6 +16,7 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
+from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.integration.test_gitops import patch_vcs
 
 
@@ -100,7 +101,7 @@ def test_req270_merges_into_one_branch_run_one_after_another(repo, monkeypatch):
 
     def merge(tag):
         return lambda: results.__setitem__(
-            tag, gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
+            tag, _vcs_merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
         )
 
     events = hold.run(merge("first"), merge("second"), second_finishes_while_held=False)
@@ -117,7 +118,7 @@ def test_req270_merges_into_two_branches_may_overlap(repo, monkeypatch):
 
     def merge(tag, target):
         return lambda: results.__setitem__(
-            tag, gitops.merge_into("db", "feature/x", target, allowed=lambda _b: True)
+            tag, _vcs_merge_into("db", "feature/x", target, allowed=lambda _b: True)
         )
 
     events = hold.run(
@@ -164,7 +165,7 @@ def test_req270_sync_integration_and_merge_into_on_one_branch_are_ordered(repo, 
     results: dict[str, tuple] = {}
 
     def merge():
-        results["merge"] = gitops.merge_into("db", "other", "feature/x", allowed=lambda _b: True)
+        results["merge"] = _vcs_merge_into("db", "other", "feature/x", allowed=lambda _b: True)
 
     events = hold.run(_sync(rec), merge, second_finishes_while_held=False)
     names = [n for n, _ in events]
@@ -181,7 +182,7 @@ def test_req270_sync_integration_and_merge_into_on_two_branches_may_overlap(repo
     results: dict[str, tuple] = {}
 
     def merge():
-        results["merge"] = gitops.merge_into("db", "feature/x", "release", allowed=lambda _b: True)
+        results["merge"] = _vcs_merge_into("db", "feature/x", "release", allowed=lambda _b: True)
 
     # the sync thread stands inside the move of feature/x while another merge into release ends
     hold.run(_sync(rec), merge, second_finishes_while_held=True)
@@ -201,7 +202,7 @@ def test_req270_target_moved_by_another_process_still_fails_the_swap(repo, monke
 
     monkeypatch.setattr(gitops, "git", git)
     monkeypatch.setattr(adapters_git, "git", git)
-    ok, kind, why = gitops.merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
+    ok, kind, why = _vcs_merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "conflict") and why.startswith("target moved:")
     assert g(repo, "rev-parse", "develop") == other
     # the failed move released the branch lock: the next call is not blocked
@@ -210,7 +211,7 @@ def test_req270_target_moved_by_another_process_still_fails_the_swap(repo, monke
     done = []
     t = threading.Thread(
         target=lambda: done.append(
-            gitops.merge_into("db", "feature/x", "release", allowed=lambda _b: True)
+            _vcs_merge_into("db", "feature/x", "release", allowed=lambda _b: True)
         )
     )
     t.start()
