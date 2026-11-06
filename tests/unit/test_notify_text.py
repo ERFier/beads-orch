@@ -19,6 +19,8 @@ from beads_orch.notify import Notification
 from beads_orch.schedule import Active
 from beads_orch.store.questions import question_from
 
+from .ranking_view import record
+
 
 def _question_repo(rows):
     """A question repository over stored dicts, filtered like `FileQuestions.questions`."""
@@ -35,8 +37,6 @@ def _question_repo(rows):
 
     return SimpleNamespace(questions=questions)
 
-
-from .ranking_view import record
 
 SRC = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
 CUT = " [cut by orch]"
