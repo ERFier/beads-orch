@@ -11,6 +11,7 @@ After every agent run and every gate, while the loop runs. A failed write is log
 
 ## What you see
 
+- A subscriber of the event bus writes the pipeline and release-pipeline lines for each run step result; the line types are unchanged.
 - `orch logs` shows recent runs and their output.
 - `orch metrics` sums the journal per change, ticket, role, tool and day, including usage and cost where the tool reports them.
 - `runs.jsonl` in the workspace state directory, readable with any JSON tool.

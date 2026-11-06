@@ -13,7 +13,7 @@ On every loop pass, for each repo that lists `pipeline.steps`. A step runs once 
 
 - A change ticket, then the proposal and the planned tickets below it.
 - `orch pipeline` shows each repo's current step; `orch plan` turns a request or a spec into tickets.
-- The `release` step builds the changelog, merges the release branch, creates the tag `v<version>` and never pushes. `follow-up` then files a ticket for the change's follow-up checks.
+- The `release` step builds the changelog, merges the release branch, creates the tag `v<version>` and never pushes. The follow-up ticket for a change's follow-up checks is filed at the change merge, keyed to the merge commit, retried each pass if filing fails, and versioned by the next release that contains the commit. The `follow-up` step is only the opt-in and is done at once.
 - Log lines: `run <run> parked: batch <b> yields to expedited batch <x>`, `resumed parked proposal <ticket>`, `parked proposal <ticket> dropped: <reason>`. `orch pipeline` shows `parked: <batch> (<proposal ticket>)`.
 - Log lines for the slots: `waiting for a change slot: <n> of <max> in flight (<names>)`, `<key>: change slot granted (<n> of <max>)`, and `(mini change, change slot <n> of <max>)` for a mini change.
 - `orch pipeline` shows `In flight (<n> of <max>): <names>` and `Waiting for a slot: <names>`; `orch status` shows `Changes in flight: <db> <n>/<max> (<names>); waiting: <names>`.

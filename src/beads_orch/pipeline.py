@@ -3896,7 +3896,9 @@ hooks.register_feature(
         "0.39.0",
         ("repos.*.pipeline.steps",),
         docs="docs/guide/how/change-pipeline.md, docs/extending.md",
-        summary="a repo pipeline lists the follow-up step",
+        summary=(
+            "a repo pipeline lists the follow-up step; the follow-up is filed at the change merge"
+        ),
         applies=_follow_up_applies,
         configured=_follow_up_configured,
     ),
