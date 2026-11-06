@@ -43,7 +43,7 @@ STATUS = """\
    Waiting for an answer:
      csaf-toolkit-005: csaf-toolkit-006 (human) Which?
 == csaf-pipeline: 0 open, 0 ready to merge (0 need your approval), 0 need you, 0 human tasks, 0 backlog
-Pipeline: review 1 (oldest ?), rework 0, in flight 0, new 3 (oldest ?)
+Pipeline: review 1 (oldest ?), rework 0, in flight 0, new 2 (oldest ?)
 in review 1, queued for merge 1, new running 0, limit 1: new work held
 Open questions for you: 1
 Tools:
@@ -84,7 +84,12 @@ QUEUE = {
             ],
             "waiting": [
                 {"id": MEMBER, "role": "impl-simple", "reason": "wip", "detail": WIP},
-                {"id": QUESTIONED, "role": "impl-simple", "reason": "wip", "detail": WIP},
+                {
+                    "id": QUESTIONED,
+                    "role": "impl-simple",
+                    "reason": "question",
+                    "detail": f"{QUESTION} (human)",
+                },
                 {"id": NEW, "role": "impl-complex", "reason": "wip", "detail": WIP},
                 {"id": BLOCKED, "role": "impl-simple", "reason": "blocked", "detail": QUESTIONED},
             ],
@@ -118,6 +123,7 @@ def fixture_ws(workspace):
     assert mk("New work", "role:impl-complex") == NEW
     assert mk("Blocked one", "role:impl-simple") == BLOCKED
     ws.bd(REPO, "dep", "add", BLOCKED, QUESTIONED)
+    ws.bd(REPO, "update", QUESTIONED, "--status", "blocked")
     orchestra = ws.sys / ".orchestra"
     orchestra.mkdir(exist_ok=True)
     state = {
