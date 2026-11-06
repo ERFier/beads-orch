@@ -1137,8 +1137,9 @@ def replay(store, monkeypatch):
 
 def test_hold_ticket_replay_reuses_an_open_ticket_only(replay):
     from beads_orch import pipeline
+    from beads_orch.core.units import PipelineRunRecord
 
-    e = {"run": "r1", "name": "x", "index": 3}
+    e = PipelineRunRecord(db="db", run="r1", name="x", index=3)
     site = lambda: pipeline._hold_ticket("db", e, "gate", "m", "o")  # noqa: E731
     assert replay([pipeline], site, False) == "orch-key: hold:r1:gate:3"
 

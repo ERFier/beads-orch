@@ -136,7 +136,13 @@ class _Pl:
         self.pl.tick(self.s, self.now, started_at=self.now, halt=lambda: None)
 
     def request(self, action):
-        self.pl._apply_one("sys", {"action": action}, self.e, self.now)
+        self.apply({"action": action})
+
+    def apply(self, request):
+        rec = self.pl._record_of_entry(self.pl.CHANGE, "sys", self.e)
+        why, rec = self.pl._apply_one("sys", request, rec, self.now)
+        self.pl._assign(self.e, rec)
+        return why
 
 
 @pytest.mark.req("REQ-277")
@@ -288,7 +294,7 @@ def test_req278_skip_clears_and_pause_keeps_the_check(monkeypatch):
     assert p.e["close_check"] == check
     p.request("pause")
     assert p.e["paused"] is True and p.e["close_check"] == check
-    p.pl._apply_one("sys", {"action": "skip", "step": "human:check"}, p.e, p.now)
+    p.apply({"action": "skip", "step": "human:check"})
     assert p.e["close_check"] is None and p.e["index"] == 1
 
 

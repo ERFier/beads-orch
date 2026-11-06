@@ -10,6 +10,8 @@ import pytest
 from beads_orch import hooks, pipeline
 from beads_orch.app import events, reactions
 from beads_orch.config import C
+from beads_orch.core.units import PipelineRunRecord, ReleaseRunRecord
+from beads_orch.store.runs import stored
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 SHA = "b" * 40
@@ -50,6 +52,13 @@ def env(monkeypatch):
     for name in ("rel-a", "rel-b", "chg-a"):
         step(name)
     return out
+
+
+def _blank(kind):
+    """The stored form of a run entry that has never run (what `pipeline._defaults` was)."""
+    return stored(
+        ReleaseRunRecord(db="app") if kind is pipeline.RELEASE else PipelineRunRecord(db="app")
+    )
 
 
 def trigger(source, after=None, at="2026-11-03T11:00:00Z"):
@@ -95,7 +104,7 @@ def test_req511_request_during_a_run(env):
 
 
 def test_a_held_run_keeps_its_pending_request(env):
-    e = pipeline._defaults(pipeline.RELEASE)
+    e = _blank(pipeline.RELEASE)
     e.update(run="r", steps=["rel-a"], state="held", since="2026-11-03T11:00:00Z", commit=SHA)
     e["hold"] = {"ticket": "h-1", "step": "rel-a", "index": 0, "since": e["since"], "reason": "x"}
     s = state(trigger("t-9"), release_pipeline={"app": e})
@@ -306,14 +315,14 @@ def test_req158_g_change_tick_exception_does_not_stop_the_release_tick(env, monk
 
 
 def _running(kind_steps, **extra):
-    e = pipeline._defaults(pipeline.CHANGE)
+    e = _blank(pipeline.CHANGE)
     e.update(run="r", steps=kind_steps, state="running", since="2026-11-03T11:00:00Z")
     e.update(extra)
     return e
 
 
 def _rel(kind_steps, **extra):
-    e = pipeline._defaults(pipeline.RELEASE)
+    e = _blank(pipeline.RELEASE)
     e.update(run="r", steps=kind_steps, state="running", since="2026-11-03T11:00:00Z")
     e.update(extra)
     return e

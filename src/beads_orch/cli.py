@@ -20,7 +20,6 @@ import sys
 import tempfile
 import time
 import tomllib
-import uuid
 import weakref
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime, timedelta
@@ -90,6 +89,7 @@ from .config import (
     tool_model,
     tool_strategy,
 )
+from .core.units import RunRequest
 from .flow import check_change_name, one_line
 from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
@@ -119,8 +119,11 @@ from .state import (
     questions_since_replan,
     record_answer,
     reusable_answer,
+    run_dbs,
     save_state,
 )
+from .store.runs import runs as run_repo
+from .store.runs import stored as run_stored
 from .store.tickets import tickets as ticket_repo
 from .util import git, parse_time, utc_z
 
@@ -2401,14 +2404,22 @@ def _pl_status(e: dict, i: int) -> str | None:
     return e["state"] if i == e["index"] else None
 
 
-def _pl_requests(s, db: str) -> list[dict]:
-    sec = s.get("pipeline_requests")
+def _run_view(s, db: str, kind: str = "pipeline") -> dict:
+    """The run record of `db` in its stored form, for the tables and the JSON."""
+    return run_stored(run_repo(s).run("release" if kind == "release" else "pipeline", db))
+
+
+def _requests_of(s, kind: str, db: str, keys: tuple[str, ...]) -> list[dict]:
+    """The requests of `db` as shown: each key as a string, else None (key order)."""
     out = []
-    for k in sorted(k for k in sec if isinstance(k, str)) if isinstance(sec, dict) else []:
-        r = sec[k]
-        if k.startswith(f"{db}:") and isinstance(r, dict) and r.get("db") == db:
-            out.append({x: r.get(x) if isinstance(r.get(x), str) else None for x in _PL_REQ_KEYS})
+    for r in run_repo(s).requests("release" if kind == "release" else "pipeline", db):
+        if r.db == db:
+            out.append({x: getattr(r, x) or None for x in keys})
     return out
+
+
+def _pl_requests(s, db: str) -> list[dict]:
+    return _requests_of(s, "pipeline", db, _PL_REQ_KEYS)
 
 
 _PL_REQ_KEYS = ("action", "batch", "step", "at")
@@ -2440,7 +2451,7 @@ def _pl_info(e: dict, step: str, status: str | None) -> str:
 
 def _pl_next(s, db: str, e: dict) -> tuple[str | None, str]:
     autonomy = C.candidates["autonomy"]
-    name, _ = pipeline.next_batch(s, db, live=False)
+    name, _ = pipeline.next_batch(s, db, run_repo(s).run("pipeline", db), live=False)
     if name:
         why = (
             "chosen with orch pipeline start"
@@ -2454,7 +2465,7 @@ def _pl_next(s, db: str, e: dict) -> tuple[str | None, str]:
 
 
 def _pl_table(s, db: str, configured: bool) -> list[str]:
-    e = pipeline.entry(s, db)
+    e = _run_view(s, db)
     d = _pl_text(db, 80)
     if not configured:
         return [f"Pipeline of {d}: not configured"]
@@ -2529,13 +2540,17 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
 
 
 def _pl_json(s, db: str, configured: bool) -> dict:
-    e = pipeline.entry(s, db)
+    e = _run_view(s, db)
     steps = (
         e["steps"]
         if e["run"] and e["state"] != "done"
         else (C.pipelines[db]["steps"] if configured else [])
     )
-    nxt = pipeline.next_batch(s, db, live=False)[0] if configured else None
+    nxt = (
+        pipeline.next_batch(s, db, run_repo(s).run("pipeline", db), live=False)[0]
+        if configured
+        else None
+    )
     keys = ("run", "change", "name", "started", "state", "paused", "index")
     return {
         "db": db,
@@ -2583,8 +2598,7 @@ def _pl_json(s, db: str, configured: bool) -> dict:
 
 def _pipeline_show(a) -> int:
     s = load_state()
-    sec = s.get("pipeline")
-    extra = sorted(k for k in sec if isinstance(k, str)) if isinstance(sec, dict) else []
+    extra = run_dbs(s)
     rows = [(db, db in C.pipelines) for db in all_dbs() if db in C.pipelines]
     rows += [(db, False) for db in extra if db not in C.pipelines]
     if a.json:
@@ -2640,7 +2654,7 @@ def _pipeline_repo(a, s) -> tuple[str | None, int]:
 
 def _pipeline_refusal(a, s, db: str) -> str | None:
     """Why the request cannot work (the table's checks `tick` repeats), or None."""
-    e = pipeline.entry(s, db)
+    e = _run_view(s, db)
     if a.action == "start" and "propose" not in C.pipelines[db]["steps"]:
         return f"orch pipeline start: the pipeline of {_pl_text(db, 80)} has no propose step"
     confirming = (e["close_check"] or {}).get("state") == "unconfirmed"
@@ -2682,15 +2696,17 @@ def _pipeline_write(a) -> int:
         print(why, file=sys.stderr)
         return 1
     now = datetime.now(UTC)
-    key = f"{db}:{now.strftime('%Y%m%dT%H%M%S%f')}Z:{uuid.uuid4().hex[:8]}"
-    req = {"db": db, "action": a.action, "at": candidates.iso(now)}
-    if a.action == "start":
-        req["batch"] = a.batch
-    if a.action == "skip":
-        req["step"] = a.step
-    if not isinstance(s.get("pipeline_requests"), dict):
-        s["pipeline_requests"] = {}
-    s["pipeline_requests"][key] = req
+    run_repo(s).add_request(
+        "pipeline",
+        RunRequest(
+            "",
+            db,
+            a.action,
+            candidates.iso(now),
+            batch=a.batch if a.action == "start" else None,
+            step=a.step if a.action == "skip" else None,
+        ),
+    )
     save_state(s)
     print(
         f"Requested {a.action} for the pipeline of {_pl_text(db, 80)}; "
@@ -2707,7 +2723,7 @@ def cmd_pipeline(a) -> None:
 
 
 def _rl_json(s, db: str) -> dict:
-    e = pipeline.entry(s, db, pipeline.RELEASE)
+    e = _run_view(s, db, "release")
     active = bool(e["run"]) and e["state"] != "done"
     step = e["steps"][e["index"]] if active and e["index"] < len(e["steps"]) else None
     return {
@@ -2726,13 +2742,7 @@ def _rl_json(s, db: str) -> dict:
 
 
 def _rl_requests(s, db: str) -> list[dict]:
-    sec = s.get(pipeline.RELEASE.requests)
-    out = []
-    for k in sorted(k for k in sec if isinstance(k, str)) if isinstance(sec, dict) else []:
-        r = sec[k]
-        if k.startswith(f"{db}:") and isinstance(r, dict) and r.get("db") == db:
-            out.append({x: r.get(x) if isinstance(r.get(x), str) else None for x in _RL_REQ_KEYS})
-    return out
+    return _requests_of(s, "release", db, _RL_REQ_KEYS)
 
 
 _RL_REQ_KEYS = ("action", "step", "at")
@@ -2825,7 +2835,7 @@ def _release_repo(a) -> tuple[str | None, int]:
 
 
 def _release_refusal(a, s, db: str) -> str | None:
-    e = pipeline.entry(s, db, pipeline.RELEASE)
+    e = _run_view(s, db, "release")
     name = _pl_text(db, 80)
     if a.action == "resume" and not (e["paused"] or e["state"] == "held"):
         return f"orch release resume: the release pipeline of {name} is neither paused nor held"
@@ -2850,14 +2860,12 @@ def _release_write(a) -> int:
         print(why, file=sys.stderr)
         return 1
     now = datetime.now(UTC)
-    key = f"{db}:{now.strftime('%Y%m%dT%H%M%S%f')}Z:{uuid.uuid4().hex[:8]}"
-    req = {"db": db, "action": a.action, "at": candidates.iso(now)}
-    if a.action == "skip":
-        req["step"] = a.step
-    section = pipeline.RELEASE.requests
-    if not isinstance(s.get(section), dict):
-        s[section] = {}
-    s[section][key] = req
+    run_repo(s).add_request(
+        "release",
+        RunRequest(
+            "", db, a.action, candidates.iso(now), step=a.step if a.action == "skip" else None
+        ),
+    )
     save_state(s)
     print(
         f"Requested {a.action} for the release pipeline of {_pl_text(db, 80)}; "
@@ -4840,9 +4848,9 @@ def _complete_steps(parsed_args) -> list[str]:
     release = getattr(parsed_args, "cmd", None) == "release"
     for db in _complete_dbs(parsed_args):
         if release:
-            e = pipeline.entry(s, db, pipeline.RELEASE) if db in C.releases else None
+            e = _run_view(s, db, "release") if db in C.releases else None
         else:
-            e = pipeline.entry(s, db) if db in C.pipelines else None
+            e = _run_view(s, db) if db in C.pipelines else None
         if e and e["state"] != "done" and e["index"] < len(e["steps"]):
             out.append(e["steps"][e["index"]])
     return list(dict.fromkeys(out))
