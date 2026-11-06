@@ -86,7 +86,7 @@ In the target architecture:
 | P1 (done) | `beads-orch-1yw7` ports-tracker-vcs | Beads and git adapters; fakes implement the same ports; contract tests; the single branch mover moves into `adapters/git.py` ([ADR-0125](adr/0125-ports-tracker-vcs.md)) |
 | A2 (done) | `beads-orch-s7a3` event-reactions | release trigger, merge and run notifications, pipeline journal lines and the Workflow follow-up as subscribers ([ADR-0129](adr/0129-event-reactions.md)) |
 | C2 (done) | `beads-orch-xnby` unit-records-changes | Change, MiniChange, BugBatch, Archive and Resolution records ([ADR-0131](adr/0131-unit-records-changes.md)) |
-| E1 | `beads-orch-gdpg` read-model | one projection for `orch status`, `pending` and `queue` |
+| E1 (done) | `beads-orch-gdpg` read-model | one projection for `orch status`, `pending` and `queue` ([ADR-0132](adr/0132-read-model.md)) |
 | B1 (done) | `beads-orch-ycti` merge-service | `MergeService` and `MergeSpec`; the ticket merges move onto it ([ADR-0133](adr/0133-merge-service.md)) |
 | B2 | `beads-orch-ox4y` merge-service-changes | change merge and mini change through the merge service |
 | C3 | `beads-orch-yb73` unit-records-runs | pipeline runs, release runs, rankings and proposals as records |
