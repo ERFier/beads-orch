@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, loop
+from beads_orch import loop
 from beads_orch.beads import label_add
 from beads_orch.config import C
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_req_approval_head import (
     DB,
     _commit_on_branch,
@@ -22,7 +23,7 @@ def _unit(e, priority, name):
     branch = f"feature/{name}"
     g(e.repo, "branch", branch, "develop")
     _commit_on_branch(e.repo, branch, e.tmp / f"seed-{name}", f"{name}.txt", name)
-    gitops.tstate(e.s, DB, tid)["branch"] = branch
+    ticket_repo(e.s).put(ticket_repo(e.s).ticket(DB, tid).evolve(branch=branch))
     label_add(DB, tid, "ready-to-merge")
     return tid, branch
 

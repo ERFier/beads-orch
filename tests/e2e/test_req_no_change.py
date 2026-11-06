@@ -95,7 +95,7 @@ def test_base_moved(workspace):
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert not any("no change after send-back" in h for h in st["history"])
     assert _markers(ws, "attempt-gate-ran")
-    assert "sent_back" not in st
+    assert st.get("sent_back") is None  # the repository stores a cleared field as None
     assert "ready-to-merge" in ws.issues("csaf-toolkit")[tid]["labels"]
 
 
@@ -117,4 +117,4 @@ def test_run_that_changes_a_file_runs_gate_and_clears_sent_back(workspace):
     ws.orch("run", "--once")
     st = _state_ticket(ws, "csaf-toolkit", tid)
     assert _markers(ws, "attempt-gate-ran")
-    assert "sent_back" not in st
+    assert st.get("sent_back") is None  # the repository stores a cleared field as None

@@ -40,6 +40,8 @@ Each part of the outside world gets a `typing.Protocol` in `ports/`: the tracker
 
 Repositories in `store/` read and write the unit records and the outbox over today's storage (`state.json` and the Beads orch record). One admission manager decides whether a unit may start. One read model per pass feeds every status view.
 
+> **Note (2026-11-05):** [ADR-0124](0124-unit-records-tickets.md) implements this decision for the Ticket and Review units (typed, versioned records behind `store/tickets.py`).
+
 ### Decision 6: Layers with an import check in the gate
 
 The packages `core`, `ports`, `services`, `store`, `adapters` and `app` are layers with fixed import rules. All other modules form the `legacy` layer, which may import anything. `tests/unit/test_import_boundaries.py` checks every import against the layer map in [docs/architecture-target.md](../architecture-target.md) and compares its rules with that table. `core`, `ports` and `services` use the standard library only.

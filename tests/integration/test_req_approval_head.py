@@ -16,6 +16,7 @@ import pytest
 from beads_orch import approval, gitops, loop
 from beads_orch.adapters import git as adapters_git
 from beads_orch.config import C
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gitops import patch_vcs
 from tests.integration.test_req_merge_mechanics import Recorder, commit, g, human_commit
 
@@ -95,7 +96,8 @@ def _ticket(env, branch="feature/t", readme="readme change\n"):
     g(env.repo, "branch", branch, "develop")
     scratch = env.tmp / "seed"
     tip = _commit_on_branch(env.repo, branch, scratch, "README", readme)
-    gitops.tstate(env.s, DB, tid)["branch"] = branch
+    repo = ticket_repo(env.s)
+    repo.put(repo.ticket(DB, tid).evolve(branch=branch))
     return tid, tip
 
 

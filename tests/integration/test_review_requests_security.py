@@ -19,6 +19,7 @@ from beads_orch.beads import label_add
 from beads_orch.config import C
 from beads_orch.reviewreq import Approval, Provider, Request
 from beads_orch.state import approval_of, load_state, save_state
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.fakes.review_host import ReviewHost
 from tests.integration.test_req_approval_head import (  # noqa: F401
     DB,
@@ -385,7 +386,8 @@ def test_req460_req467_repo_without_the_table_gets_no_request_and_no_push(rr, ho
     g(other_repo, "config", "commit.gpgsign", "false")
     oid = rr.ws.bd(other, "create", "Other work", "-t", "task", "-l", "role:impl-simple")["id"]
     g(other_repo, "branch", "feature/o", "develop")
-    gitops.tstate(rr.s, other, oid)["branch"] = "feature/o"
+    repo = ticket_repo(rr.s)
+    repo.put(repo.ticket(other, oid).evolve(branch="feature/o"))
     label_add(other, oid, "ready-to-merge")
     tid, tip = rr.unit()
     save_state(rr.s)

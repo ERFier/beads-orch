@@ -27,3 +27,10 @@ QUESTIONS = [
 def test_a_question_blocking_the_resolution_ticket_passes_the_hold(monkeypatch, tid, held):
     monkeypatch.setattr(gitops, "q_all", lambda: QUESTIONS)
     assert (gitops.held_change("db", tid, STATE) is not None) is held
+
+
+def test_the_review_of_the_resolution_ticket_passes_the_hold(monkeypatch):
+    monkeypatch.setattr(gitops, "q_all", lambda: [])
+    s = {**STATE, "reviews": {"db:e-1.9": "e-1.1"}}
+    assert gitops.held_change("db", "e-1.9", s) is None  # ADR-0038
+    assert gitops.held_change("db", "e-1.3", s) is not None

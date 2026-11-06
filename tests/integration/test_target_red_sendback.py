@@ -135,7 +135,7 @@ def test_sendback_target_red_spends_no_attempt_until_the_target_moves(workspace)
     _commit_on_base(ws)
     ws.orch("run", "--once")
     st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert "target_red" not in st
+    assert st.get("target_red") is None  # the repository stores a cleared field as None
     assert _markers(ws, "attempt-gate-ran")  # dispatched again once the target moved
 
 

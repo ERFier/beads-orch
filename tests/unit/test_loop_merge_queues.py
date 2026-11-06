@@ -175,7 +175,6 @@ def test_req264_integration_sync_waits_while_the_change_merge_holds_the_key(monk
     )
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     s: dict = {"tickets": {}}
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     p = pool.Pool(max_parallel=lambda: 2)
     pool.install_pool(p)
     try:

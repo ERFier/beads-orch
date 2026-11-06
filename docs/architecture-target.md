@@ -82,7 +82,7 @@ In the target architecture:
 | Step | Candidate | Moves |
 |---|---|---|
 | A1 (done) | `beads-orch-2c40` events-outbox | typed events, persisted outbox, subscriber registry; plugin hooks `merged` and `closed_unchanged` are delivered by a subscriber ([ADR-0122](adr/0122-events-outbox.md)) |
-| C1 | `beads-orch-td2a` unit-records-tickets | Ticket and Review records behind a repository |
+| C1 (done) | `beads-orch-td2a` unit-records-tickets | Ticket and Review records behind a repository ([ADR-0124](adr/0124-unit-records-tickets.md)) |
 | P1 (done) | `beads-orch-1yw7` ports-tracker-vcs | Beads and git adapters; fakes implement the same ports; contract tests; the single branch mover moves into `adapters/git.py` ([ADR-0125](adr/0125-ports-tracker-vcs.md)) |
 | A2 | `beads-orch-s7a3` event-reactions | release trigger, notifications and journal as subscribers |
 | C2 | `beads-orch-xnby` unit-records-changes | Change, MiniChange, BugBatch, Archive and Resolution records |

@@ -16,6 +16,7 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
+from beads_orch.store.tickets import tickets
 from tests.e2e.test_flow_change_integration import (
     BRANCH,
     KEY,
@@ -360,7 +361,6 @@ def test_req102_member_merge_loses_the_swap_and_waits_with_its_label(world, monk
     g(world.repo, "worktree", "add", "-q", str(wt), "feature/m")
     done = inject_human_commit(world)
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/m"))
     monkeypatch.setattr(gitops, "ensure_base", lambda db, path, base=None: ("ok", []))
@@ -394,10 +394,8 @@ def test_req105_unit_conflict_hold_leaves_nothing_behind(world, monkeypatch):
 
     # the hold: no worktree for a member, no merge into the integration branch
     monkeypatch.setattr(gitops, "worktree", lambda *a, **k: pytest.fail("a worktree was created"))
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     assert gitops.ticket_worktree("db", {"id": "db-1.1"}, world.state) is None
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     ok, _, kind = gitops.do_merge("db", "db-1.1", world.state, "feature/x")
     assert (ok, kind) == (False, "change")
@@ -416,7 +414,6 @@ def test_req105_unit_clean_base_change_is_in_the_branch_before_the_next_worktree
         ).returncode
         != 0
     )
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     created: list[str] = []
 
     def fake(db, i, st, base=None):
@@ -437,7 +434,6 @@ def test_req105_unit_busy_integration_branch_skips_the_dispatch_sync(world, monk
     from beads_orch import pool
 
     advance_base(world)
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     created: list[str] = []
     logs: list[str] = []
     monkeypatch.setattr(gitops, "log", logs.append)
@@ -451,6 +447,7 @@ def test_req105_unit_busy_integration_branch_skips_the_dispatch_sync(world, monk
     pool.install_pool(p)
     try:
         branch_tip = g(world.repo, "rev-parse", "feature/x")
+        tickets(world.state).ticket("db", "db-1.1")  # the entry the repository creates on read
         record_before = deepcopy(world.state)
         with p.claim({"target:db:feature/x"}, wait=False, stopping=lambda: False) as owned:
             assert owned
@@ -536,7 +533,6 @@ def test_req105_unit_member_merge_syncs_the_base_before_its_gate(world, monkeypa
     wt = world.wt_root / "wt"
     g(world.repo, "worktree", "add", "-q", str(wt), "feature/m")
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "tstate", lambda s, db, tid: {})
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/m"))
     monkeypatch.setattr(gitops, "bd_close", lambda *a: None)

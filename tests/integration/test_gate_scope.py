@@ -16,6 +16,7 @@ import pytest
 from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
 from beads_orch.gitops import C
+from beads_orch.store.tickets import tickets as ticket_repo
 
 ISSUE_DESC = "TEST: echo line >> $MARK"
 
@@ -76,8 +77,8 @@ def env(tmp_path, monkeypatch):
         "change_merge": "pending",
     }
     s = {"specs": {"db:x": rec}, "index": {}, "tickets": {}, "reviews": {}, "wps": {}}
-    gitops.tstate(s, "db", "t1")["branch"] = "feature/t1"
-    gitops.tstate(s, "db", "t2")["branch"] = "feature/t2"
+    ticket_repo(s).put(ticket_repo(s).ticket("db", "t1").evolve(branch="feature/t1"))
+    ticket_repo(s).put(ticket_repo(s).ticket("db", "t2").evolve(branch="feature/t2"))
     return SimpleNamespace(repo=repo, marker=marker, cmds=cmds, s=s, rec=rec, wt=tmp_path / "wt")
 
 

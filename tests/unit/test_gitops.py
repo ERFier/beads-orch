@@ -6,6 +6,7 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.ports.vcs import MergeOutcome
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gitops import TW_KEY, _s
 
 
@@ -172,7 +173,7 @@ def test_do_merge_target_moved_twice_returns_moved(dm):
     results += [(False, "conflict", "target moved"), (False, "conflict", "target moved again")]
     assert gitops.do_merge("db", "t-1", s) == (False, "target moved again", "moved")
     assert calls["ensure"] == 2 and calls["close"] == []
-    assert gitops.tstate(s, "db", "t-1").get("sendbacks", 0) == 0
+    assert ticket_repo(s).ticket("db", "t-1").sendbacks == 0
 
 
 @pytest.mark.parametrize("kind", ["checkout", "env"])

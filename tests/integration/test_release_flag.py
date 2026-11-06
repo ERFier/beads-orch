@@ -13,11 +13,17 @@ import pytest
 from beads_orch import gitops, hooks, pipeline, specs
 from beads_orch.adapters import git as adapters_git
 from beads_orch.config import C
+from beads_orch.store.tickets import tickets
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
 FLAG = {"release_after_merge": "true"}
 CHANGE_KEY = "app:openspec/changes/x"
+
+
+def set_branch(s, tid, branch):
+    repo = tickets(s)
+    repo.put(repo.ticket("app", tid).evolve(branch=branch))
 
 
 def g(repo: Path, *args: str) -> str:
@@ -89,7 +95,7 @@ def ticket_branch(e, tid: str, base: str) -> None:
     g(e.repo, "worktree", "add", "-q", str(wt), branch)
     commit(wt, f"{tid}.py")
     g(e.repo, "worktree", "remove", "--force", str(wt))
-    gitops.tstate(e.s, "app", tid)["branch"] = branch
+    set_branch(e.s, tid, branch)
 
 
 def release_tick(e):
@@ -288,7 +294,7 @@ def reopen_branch(e, tid: str) -> None:
     g(e.repo, "worktree", "add", "-q", str(wt), branch)
     commit(wt, f"{tid}-again.py")
     g(e.repo, "worktree", "remove", "--force", str(wt))
-    gitops.tstate(e.s, "app", tid)["branch"] = branch
+    set_branch(e.s, tid, branch)
 
 
 @pytest.mark.req("REQ-515")

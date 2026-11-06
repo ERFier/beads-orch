@@ -26,6 +26,7 @@ SHARED_FIELDS = (
     "sent_back",
     "questions_at_replan",
 )
+_ALWAYS = ("attempts", "review_rounds", "sendbacks", "replans", "history", "findings", "branch")
 HISTORY_KEEP = 20
 MAX_BYTES = 16 * 1024
 METADATA_KEY = "orch"
@@ -123,6 +124,25 @@ def record_of(entry: dict, review_of: str | None = None) -> str:
     return text
 
 
+def _entry_of(rec: object, raw: object) -> dict:
+    """The shared fields of a ticket record as the plain entry `record_of` reads.
+
+    Presence follows the stored entry `raw`, so the written text matches the stored one; values
+    come from the record, thawed to plain dicts and lists for JSON.
+    """
+    from .store.tickets import _thaw
+
+    entry: dict = {}
+    for f in SHARED_FIELDS:
+        if isinstance(raw, dict):
+            if f not in raw:
+                continue
+        elif getattr(rec, f) is None and f not in _ALWAYS:
+            continue
+        entry[f] = _thaw(getattr(rec, f))
+    return entry
+
+
 def write(changed: Iterable[str], s: dict) -> None:
     """Write the shared record of each changed ticket key to Beads; never raises (Decision 4).
 
@@ -131,17 +151,20 @@ def write(changed: Iterable[str], s: dict) -> None:
     """
     from . import beads  # beads imports this module for the instance id
 
-    tickets = s.get("tickets") if isinstance(s, dict) else None
-    if not isinstance(tickets, dict):
+    if not isinstance(s, dict) or not isinstance(s.get("tickets"), dict):
         return
+    from .store.tickets import tickets
+
+    repo = tickets(s)
     reviews = s.get("reviews")
     if not isinstance(reviews, dict):
         reviews = {}
     keys = sorted(set(changed) | _retry)
     for k in keys:
-        entry = tickets.get(k)
         db, _, tid = k.partition(":")
-        if not isinstance(entry, dict) or not tid:
+        rec = repo.get(db, tid) if tid else None
+        entry = _entry_of(rec, s["tickets"].get(k)) if rec is not None else None
+        if entry is None:
             _retry.discard(k)
             continue
         if db in _unsupported:
@@ -180,9 +203,12 @@ def migrate(s: dict) -> None:
     from . import beads
     from .config import all_dbs
 
-    tickets = s.get("tickets")
-    if not isinstance(tickets, dict):
+    if not isinstance(s.get("tickets"), dict):
         return
+    from .store.tickets import tickets
+
+    repo = tickets(s)
+    held = {f"{r.ref.db}:{r.ref.key}" for r in repo.tickets()}
     done = s.get("beads_migrated")
     if not isinstance(done, dict):
         done = s["beads_migrated"] = {}
@@ -195,7 +221,7 @@ def migrate(s: dict) -> None:
         if db in done:
             continue
         rows: list = []
-        if any(k.startswith(f"{db}:") for k in tickets):
+        if any(k.startswith(f"{db}:") for k in held):
             try:
                 rows = beads.open_issues(db) + beads.closed_with_labels(
                     db, sorted(beads.HOLD_LABELS)
@@ -207,7 +233,7 @@ def migrate(s: dict) -> None:
         for row in rows:
             tid = row.get("id") if isinstance(row, dict) else None
             k = f"{db}:{tid}"
-            if isinstance(tid, str) and isinstance(tickets.get(k), dict) and parse(row) is None:
+            if isinstance(tid, str) and k in held and parse(row) is None:
                 todo.append(k)
         write(todo, s)
         if any(k in _retry or k not in _last_written for k in todo) or db in _unsupported:
@@ -280,26 +306,28 @@ def adopt(s: dict, db: str, row: dict) -> None:
     tid = row.get("id") if isinstance(row, dict) else None
     if not record or not isinstance(tid, str) or not tid:
         return
-    from .state import tstate
+    from .store.tickets import tickets
 
+    repo = tickets(s)
+    before = repo.get(db, tid)
+    fresh = before is None or not before.history
+    rec = repo.ticket(db, tid)
     k = f"{db}:{tid}"
-    existing = s["tickets"].get(k) if isinstance(s.get("tickets"), dict) else None
-    fresh = not isinstance(existing, dict) or not existing.get("history")
-    st = tstate(s, db, tid)
+    changes: dict = {}
     for f in _COUNTERS:
         if f not in record:
             continue
-        local = st.get(f, 0)
+        local = getattr(rec, f)
         local = local if _is_int(local) else 0
         if record[f] > local:
-            st[f] = record[f]
+            changes[f] = record[f]
         elif record[f] < local and (k, f) not in _logged:
             _logged.add((k, f))
             log(f"state: {tid} {f} in Beads ({record[f]}) below local ({local}); kept {local}")
     name = record.get("branch")
-    if isinstance(name, str) and name != st.get("branch"):
-        if st.get("branch") is None and _branch_ok(db, tid, name):
-            st["branch"] = name
+    if isinstance(name, str) and name != rec.branch:
+        if rec.branch is None and _branch_ok(db, tid, name):
+            changes["branch"] = name
         else:
             from .flow import one_line
 
@@ -307,11 +335,16 @@ def adopt(s: dict, db: str, row: dict) -> None:
     if fresh:
         for f in ("history", "findings", "sent_back"):
             if f in record:
-                st[f] = (
+                changes[f] = (
                     {"tree": record[f]["tree"], "base": record[f]["base"]}
                     if f == "sent_back"
                     else record[f]
                 )
+    from .store.tickets import _thaw
+
+    changes = {f: v for f, v in changes.items() if _thaw(getattr(rec, f)) != v}
+    if changes:
+        repo.put(rec.evolve(**changes))
 
 
 def review_of(row: dict) -> str | None:
