@@ -15,6 +15,7 @@ from beads_orch import config, gitops, kinds, pipeline
 from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import Part
 from beads_orch.config import C
+from beads_orch.services import merge as merge_service
 from beads_orch.store.tickets import StateTickets, tickets
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
@@ -93,16 +94,18 @@ def _is_merge_into(node: ast.Call) -> bool:
 
 @pytest.mark.req("REQ-166")
 def test_only_ticket_and_change_merges_pass_trailers():
-    tree = ast.parse(inspect.getsource(gitops))
-    owners = {}
-    for fn in ast.walk(tree):
-        if isinstance(fn, ast.FunctionDef) and fn.name != "merge_into":  # not the thin delegate
-            for node in ast.walk(fn):
-                if isinstance(node, ast.Call) and _is_merge_into(node):
-                    owners[(fn.name, node.lineno)] = [k.arg for k in node.keywords]
-    passing = {name for (name, _), kws in owners.items() if "trailers" in kws}
-    assert passing == {"do_merge", "_merge_change"}
-    assert {name for name, _ in owners} >= {"do_merge", "_merge_change"}
+    # the ticket merge moved to the merge service (REQ-622); `gitops` keeps the change merge
+    for module, expected in ((gitops, {"_merge_change"}), (merge_service, {"merge"})):
+        tree = ast.parse(inspect.getsource(module))
+        owners = {}
+        for fn in ast.walk(tree):
+            if isinstance(fn, ast.FunctionDef) and fn.name != "merge_into":  # not the delegate
+                for node in ast.walk(fn):
+                    if isinstance(node, ast.Call) and _is_merge_into(node):
+                        owners[(fn.name, node.lineno)] = [k.arg for k in node.keywords]
+        passing = {name for (name, _), kws in owners.items() if "trailers" in kws}
+        assert passing == expected
+        assert {name for name, _ in owners} >= expected
 
 
 # ---------------------------------------------------------------- review note and review_tool

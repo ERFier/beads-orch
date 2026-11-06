@@ -49,6 +49,8 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "worktrees"))
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
     e = SimpleNamespace(repo=repo, gates=[], gate=(True, "", "code"), closed=[], labels=[], logs=[])
     e.close_error = None
     e.on_gate = lambda: None

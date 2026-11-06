@@ -27,10 +27,28 @@ class MergeOutcome:
     commit: str | None = None  # the merge commit when ok, else None
 
 
+@dataclass(frozen=True)
+class SyncOutcome:
+    state: str  # "ok", "merged" or "conflict" (today's states of gitops.ensure_base)
+    paths: tuple[str, ...] = ()  # the unmerged or blocking paths on a conflict
+
+
 @runtime_checkable
 class Vcs(Protocol):
     def resolve(self, rev: str, *, at: Path | None = None) -> str | None: ...
     def is_ancestor(self, old: str, new: str) -> bool: ...
+    def base_merge_on(self, head: str, accepted: frozenset[str] | set[str], target: str) -> bool:
+        """True only when `head` is orch's own base merge onto a decided head (REQ-130 a).
+
+        That is (a) a commit with exactly two parents whose first parent is in `accepted` and
+        whose second parent is an ancestor of `refs/heads/<target>`, or (b) a commit that has an
+        accepted tip as ancestor and is itself an ancestor of the target (a fast-forward with no
+        own commit). Fails closed: any error gives False.
+        """
+        ...
+
+    def head(self, rev: str = "HEAD", *, at: Path | None = None) -> str: ...  # "" on failure
+    def sync(self, checkout: Path, target: str) -> SyncOutcome: ...
     def checkouts(self, branch: str) -> tuple[Path, ...]: ...  # raises VcsError
     def worktree(self, path: Path, branch: str, base: str) -> Path: ...
     def update_ref(self, ref: str, new: str, old: str | None, message: str = "") -> bool: ...

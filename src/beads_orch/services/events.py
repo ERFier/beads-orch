@@ -61,17 +61,17 @@ class EventBus:
         self._memory_marks: dict[str, set[str]] = {}
 
     def publish(self, *events: Event) -> None:
-        """Assign one new version per unit, store all entries, then drain (REQ-581)."""
+        """Keep a positive version, number version 0 once per unit, store, then drain (REQ-581)."""
         with self._lock:
             versions: dict[UnitRef, int] = {}
             try:
                 for event in events:
-                    if event.unit not in versions:
+                    if event.version == 0 and event.unit not in versions:
                         versions[event.unit] = self._outbox.highest_version(event.unit) + 1
             except (OSError, RuntimeError) as error:
                 keys: list[str] = []
                 for event in events:
-                    event = replace(event, version=1)
+                    event = replace(event, version=event.version or 1)
                     entry = Entry(event.key, event, tuple(self._registry.for_event(event.NAME)), ())
                     self._write_failed(entry, error)
                     self._deliver(entry, in_memory=True)
@@ -81,11 +81,17 @@ class EventBus:
                         self._memory_marks.pop(key, None)
                 return
             fallback: dict[str, Entry] = {}
+            batch: set[str] = set()
             for event in events:
-                event = replace(event, version=versions[event.unit])
+                if event.version == 0:
+                    event = replace(event, version=versions[event.unit])
                 entry = Entry(event.key, event, tuple(self._registry.for_event(event.NAME)), ())
+                if entry.key in batch:
+                    continue  # the same event twice in one call is one event
+                batch.add(entry.key)
                 try:
-                    self._outbox.add(entry)
+                    if not self._outbox.add(entry):
+                        self._log(f"events: {entry.key} already stored; not published again")
                 except (OSError, RuntimeError) as error:
                     self._write_failed(entry, error)
                     fallback.setdefault(entry.key, entry)

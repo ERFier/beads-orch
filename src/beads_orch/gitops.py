@@ -2447,96 +2447,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         if err is not None:
             return False, err, "env"
         return _merge_change(db, tid, s, i, ce, decided=decided, approved=approved)
-    found = change_of(db, tid, s, held=True)
-    k = found.key if found is not None else ""
-    # the resolution ticket's own merge ends the conflict, so the hold and the base sync, which
-    # would only report that conflict again, do not apply to it (ADR-0038 Decision 3)
-    resolving = found is not None and resolution_of(db, tid, s) is not None
-    if found is not None:
-        if found.blocked or (_conflict_of(found) and not resolving):
-            return False, f"Change {k} is held; the merge waits.", "change"
-    if found is not None and not resolving:
-        state_ = sync_integration(db, found, s)[0]
-        if state_ in ("conflict", "retry"):
-            return (
-                False,
-                f"Merging {base_of(db)} into {target} did not finish ({state_}).",
-                "change" if state_ == "conflict" else "moved",
-            )
-    scope = "integration" if found is not None and target != base_of(db) else "full"
-    path, branch = _worktree_of(s, db, i, target)
-    rp = ref_dir(db)
-    outside = _proposal_outside(db, tid, s, target, branch)
-    if outside is not None:
-        return False, outside, "proposal"  # held with needs-human by route_merge_failure
-    uncovered = _proposal_coverage(db, tid, s, branch)
-    if uncovered is not None:
-        return False, uncovered, "proposal"
-    accepted = {decided} if decided is not None else None
-    dscope = "base"
-    if ticket_repo(s).ticket(db, tid).decision:
-        if found is not None and target != base_of(db):
-            dscope = f"change:{PurePosixPath(k.split(':', 1)[1]).name}"
-            if not change_value_ok(dscope[7:]):
-                return False, "decision record not created: invalid change name", "env"
-        err = _prepare_decision(s, db, tid, i, dscope)
-        if err is not None:
-            return False, err, "env"
-    for attempt in range(2):
-        # ensure_base, not sync_with_base: a dirty worktree is refused, never skipped.
-        state_, paths = ensure_base(db, path, base=target)
-        if state_ == "conflict":
-            why = (
-                f"Merging {target} into {branch} conflicts in: {paths_text(paths)}. "
-                "Merge it and resolve the conflicts."
-            )
-            return False, why, "conflict"
-        # Pin the head the gate runs on; the branch ref must still be there afterwards (REQ-101).
-        pinned = _head(path)
-        if accepted is not None:
-            if state_ == "merged" and _base_merge_on(rp, pinned, accepted, target):
-                accepted.add(pinned)
-            if pinned not in accepted:
-                if approved:
-                    why = f"{branch} moved after the approval; run orch approve again."
-                    return False, why, "approval-moved"
-                why = f"{branch} moved after the approval decision; it is decided again."
-                return False, why, "moved"
-        ok, why, gate_kind = _gate_of(
-            s, db, tid, i, path, merge=True, scope=scope, changed_base=f"refs/heads/{target}"
-        )
-        if not ok:
-            kind = "env" if gate_kind == "env" else "gate"
-            return False, f"After merging {target}: {why}", kind
-        if not pinned or _head(rp, f"refs/heads/{branch}") != pinned:
-            return False, f"{branch} changed while the merge gate ran.", "moved"
-        merged = vcs(db).merge_into(
-            branch,
-            target,
-            allowed=lambda b: movable(db, b, s),
-            trailers=review_trailers(ticket_repo(s).ticket(db, tid)),
-        )
-        ok, kind, why = merged.ok, merged.kind, merged.why
-        if ok:
-            break
-        if kind == "conflict":
-            moved_to = _head(rp, f"refs/heads/{target}")
-            reason = f"{target} moved to {moved_to[:12]}"
-            _journal_discarded(
-                ticket=str(tid), repo=db, target=target, commit=moved_to, reason=reason
-            )
-            if attempt == 0:
-                log(f"{tid}: merge gate passed, but {reason}; updating the branch and gating again")
-                continue
-            log(f"{tid}: merge gate passed, but {reason} again; the merge waits")
-        return False, why, "moved" if kind == "conflict" else kind
-    if _after_merge(
-        db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}",
-        change_key=k if found is not None else None,
-    ):  # fmt: skip
-        _finish_replan(db, tid, s, target)
-    remove_worktree(db, tid, branch)
-    return True, "", ""
+    from .app import merge as app_merge  # inside: app.merge imports gitops
+
+    return app_merge.merge_ticket(db, tid, s, target, decided=decided, approved=approved)
 
 
 def _merged_into(rp, branch: str, target: str) -> bool:
@@ -2574,18 +2487,9 @@ def finish_merged(db: str, tid: str, s: dict) -> bool:
     target = ticket_base(db, i, s)
     if not _merged_into(rp, branch, target):
         return False
-    dscope = "base"
-    found = change_of(db, tid, s, held=True)
-    if found is not None and target != base_of(db):
-        dscope = f"change:{PurePosixPath(found.ref.key).name}"
-    if not _after_merge(
-        db, tid, i, branch, target, s=s, dscope=dscope, close_reason=f"Merged into {target}",
-        change_key=found.key if found is not None else None, what="recovered: ",
-    ):  # fmt: skip
-        return False
-    _finish_replan(db, tid, s, target)
-    remove_worktree(db, tid, branch)
-    return True
+    from .app import merge as app_merge  # inside: app.merge imports gitops
+
+    return app_merge.finish_ticket(db, tid, s, target)
 
 
 def _prepare_decision(s: dict, db: str, tid: str, i: dict, dscope: str) -> str | None:
@@ -2602,93 +2506,6 @@ def _prepare_decision(s: dict, db: str, tid: str, i: dict, dscope: str) -> str |
     if nxt is not rec:
         repo.put(nxt)
     return None
-
-
-def _after_merge(
-    db: str,
-    tid: str,
-    issue: dict,
-    branch: str,
-    target: str,
-    *,
-    s: dict,
-    dscope: str,
-    close_reason: str,
-    before_close: Callable[[], None] | None = None,
-    change_key: str | None = None,
-    change_merge: bool = False,
-    what: str = "",
-) -> bool:
-    """The epilogue both merge paths share once `merge_into` moved the target.
-
-    Registers the ticket's decision, drops the merge labels, runs `before_close`, writes the
-    closes the ticket (a failure is logged, never raised: the branch has moved already), then
-    logs, publishes `UnitMerged`, `UnitClosed` (outcome `merged`) and, when the ticket is the
-    archive ticket of its change, `ChangeArchived` (REQ-585). The `release-trigger` subscriber
-    writes the release trigger of a flagged ticket from `UnitMerged` after the close (REQ-599;
-    `change_key` is the change of a merge into an integration branch) and `notifications` sends
-    `change-merged` (REQ-601). `change_merge` (a change merge) makes the unit the change, not the
-    ticket. Returns False when the close failed; nothing is published then.
-    """
-    rec = ticket_repo(s).ticket(db, tid)
-    if rec.decision:
-        decisions.register_merged(s, db, tid, rec, dscope, target)
-    label_rm(db, tid, "ready-to-merge")
-    label_rm(db, tid, "needs-human")
-    if before_close is not None:
-        before_close()
-    try:
-        bd_close(db, tid, close_reason)
-    except (OSError, subprocess.SubprocessError) as e:
-        log(f"{tid}: could not close the ticket after the merge: {e}")
-        return False
-    log(f"{tid}: {what}merged into {db}/{target}")
-    _publish_merged(db, tid, issue, branch, target, s, close_reason, change_key, change_merge)
-    return True
-
-
-def _publish_merged(
-    db: str,
-    tid: str,
-    issue: dict,
-    branch: str,
-    target: str,
-    s: dict,
-    close_reason: str,
-    change_key: str | None,
-    change_merge: bool,
-) -> None:
-    """Publish the events of a merge that closed its ticket (REQ-585)."""
-    from .app import events as app_events  # inside: app.events imports hooks and the stores
-    from .core.events import ChangeArchived, UnitClosed, UnitMerged
-
-    at = utc_z()
-    cname = PurePosixPath(change_key.split(":", 1)[1]).name if change_key else ""
-    unit = (
-        UnitRef(UnitKind.CHANGE, db, cname)
-        if change_merge and cname
-        else UnitRef(UnitKind.TICKET, db, str(tid))
-    )
-    tip = _head(ref_dir(db), f"refs/heads/{target}")
-    archived: tuple[ChangeArchived, ...] = ()
-    archive = getattr(_record_at(s, change_key), "archive", None) if change_key else None
-    if change_key and cname and archive is not None and archive.ticket == tid:
-        archived = (
-            ChangeArchived(UnitRef(UnitKind.CHANGE, db, cname), 0, at, target=target, commit=tip),
-        )
-    try:
-        app_events.publish(
-            UnitMerged(
-                unit, 0, at, source=branch, target=target, commit=tip,
-                change=change_key or "", row=issue,
-            ),
-            UnitClosed(
-                unit, 0, at, reason=close_reason, outcome="merged", target=target, row=issue
-            ),
-            *archived,
-        )  # fmt: skip
-    except Exception as e:  # noqa: BLE001 - merge and close are done; never stop the loop
-        log(f"{tid}: could not publish the merge events: {e}")
 
 
 def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> str | None:
@@ -2822,20 +2639,9 @@ def _finish_change_merge(
     k = rec.key
     rec = _apply(s, rec, lambda r: r.merged())
     decisions.promote_change(s, db, PurePosixPath(rec.ref.key).name)
-    if not _after_merge(
-        db,
-        tid,
-        epic_issue,
-        name,
-        base,
-        s=s,
-        dscope="base",
-        close_reason=f"Change merged into {base}",
-        before_close=lambda: _test_budget(db, tid, rec, s),
-        change_key=k,
-        change_merge=True,
-        what=f"{what}change {name} ",
-    ):
+    from .app import merge as app_merge  # inside: app.merge imports gitops
+
+    if not app_merge.finish_change(db, tid, s, epic_issue, k, rec, name, base, what=what):
         return False
     _apply(s, rec, lambda r: r.finished())
     r = git("branch", "-D", name, cwd=repo_path(db), check=False)

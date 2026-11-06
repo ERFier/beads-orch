@@ -113,7 +113,9 @@ def _outcome(ws, tid, before=()):
     st = _state_ticket(ws, DB, tid)
     issues = ws.issues(DB)
     labels = sorted(issues[tid]["labels"])
-    history = [h.replace(tid, "T") for h in st["history"]]
+    history = [
+        re.sub(r" at [0-9a-f]{12}$", " at <commit>", h.replace(tid, "T")) for h in st["history"]
+    ]
     others = sorted(
         (i["title"].replace(tid, "T"), i["status"], tuple(sorted(i["labels"])))
         for k, i in issues.items()
@@ -248,7 +250,7 @@ def _run_ticket(ws):
 GENERIC_OUTCOME = {
     "status": "closed",
     "labels": ["role:impl-simple"],
-    "history": [],
+    "history": ["Merged into develop at <commit>"],
     "attempts": 0,
     "others": [("Review Update readme", "closed", ("review", "role:review"))],
 }

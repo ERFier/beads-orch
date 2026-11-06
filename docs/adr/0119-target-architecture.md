@@ -30,6 +30,8 @@ Every transition that others react to emits a typed **domain event** (`core.even
 
 ### Decision 3: One merge service
 
+**Amendment (2026-11-06, `beads-orch-s624l.3`):** [ADR-0133](0133-merge-service.md) implements this decision for the ticket merges into the base and into a change branch (B1) and changes the epilogue order to close, transition, emit, so that nothing is published for a ticket whose close failed.
+
 `services.merge.MergeService.merge(unit, MergeSpec)` runs the one fixed sequence: sync, gate scope, gate, approval, `merge_into` (compare-and-swap), emit `UnitMerged`, transition, close. A `MergeSpec` per merge kind describes source, target, gate scope, approval policy, conflict handling and after-effects. Every merge kind emits exactly one `UnitMerged`.
 
 ### Decision 4: Ports and adapters
