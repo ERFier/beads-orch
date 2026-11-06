@@ -1589,11 +1589,10 @@ def _threat_change(db, tid, s, t):
     found = change_of(db, tid, s, held=True)
     if found is None:
         return None
-    k, rec = found
-    epic = rec.get("epic")
-    if not epic or rec.get("change_merge"):
+    epic = found.epic
+    if not epic or getattr(found, "change_merge", None):
         return None
-    return issue(db, epic), k.split(":", 1)[1].rstrip("/").rsplit("/", 1)[-1]
+    return issue(db, epic), found.ref.key.rstrip("/").rsplit("/", 1)[-1]
 
 
 def _file_new_threats(db, rid, tid, impl, res, s=None):

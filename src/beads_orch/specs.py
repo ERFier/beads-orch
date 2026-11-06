@@ -47,6 +47,7 @@ from .config import (
     repo_path,
     root_of,
 )
+from .store.changes import changes as change_repo
 from .store.tickets import tickets
 from .util import bug_batch_of, git, log, replan_of
 
@@ -528,6 +529,15 @@ def _finish(s, repo, k, rec, why):
     log(f"{k}: {why}")
 
 
+def _unit(s, k):
+    """The typed record of the state key `k`, read from the entry as it is now."""
+    repo, _, key = k.partition(":")
+    unit = change_repo(s).get(repo, key)
+    if unit is None:
+        raise KeyError(k)
+    return unit
+
+
 def _change_merge(s, repo, k, rec, why):
     """Finish a folder; with an integration branch the epic first goes through the change merge."""
     if not rec.get("integration_branch"):
@@ -540,7 +550,8 @@ def _change_merge(s, repo, k, rec, why):
         _finish(s, repo, k, rec, f"Change merged into {base_of(repo)}")
         return
     epic = rec["epic"]
-    rec["change_merge"] = "pending"
+    unit = _unit(s, k)
+    change_repo(s).put(unit.merge_pending())  # written first: merge_or_hold reads it
     store = tickets(s)
     store.put(store.ticket(repo, epic).evolve(branch=rec["integration_branch"]))
     log(f"{k}: all tickets merged into {rec['integration_branch']} → change merge")
@@ -620,7 +631,7 @@ def sync_specs(s):
                 _change_merge(s, repo, k, rec, "Change archived; living specs updated")
             else:  # the change's priority may have risen since the ticket was filed
                 gitops.raise_priority(
-                    repo, rec["archive_ticket"], gitops.merge_priority(repo, rec, name, s)
+                    repo, rec["archive_ticket"], gitops.merge_priority(repo, _unit(s, k), name, s)
                 )
             continue
         role = "system-spec-archive" if level_of(repo) == "system" else "spec-archive"
@@ -635,7 +646,7 @@ def sync_specs(s):
                 "branch:docs",
                 *([lbl] if (lbl := change_label(Ref(repo, path))) else []),
             ],
-            gitops.merge_priority(repo, rec, name, s),
+            gitops.merge_priority(repo, _unit(s, k), name, s),
             rec.get("epic"),
             "chore",
             create=bd_create,

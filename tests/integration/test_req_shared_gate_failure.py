@@ -30,7 +30,7 @@ class World:
         self.state = {
             "index": {},
             "tickets": {},
-            "specs": {KEY: {"integration": True, "tickets": {"x.24": {}, "x.22.1": {}}}},
+            "specs": {KEY: {"integration": True, "tickets": {"x.24": [], "x.22.1": []}}},
         }
         self.issues = {
             "x.24": {"id": "x.24", "labels": ["change:x"], "status": "open"},

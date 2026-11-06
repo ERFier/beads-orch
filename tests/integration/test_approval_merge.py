@@ -171,8 +171,8 @@ def test_req185_d_a_member_of_a_held_change_keeps_its_entry_and_does_not_merge(r
     run.s["specs"][f"{DB}:openspec/changes/x"] = {
         "integration": True,
         "integration_branch": "feature/change-x",
-        "conflict": True,
-        "tickets": {run.tid: {}},
+        "conflict": ["a.py"],
+        "tickets": {run.tid: []},
     }
     run.pass_()
     assert f"{DB}:{run.tid}" in run.s["approvals"]

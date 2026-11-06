@@ -9,6 +9,7 @@ import pytest
 
 from beads_orch import flow
 from beads_orch.flow import Candidate, expedite_rank, order, prune, stage
+from beads_orch.store.changes import changes as change_repo
 
 NO_HOLD = Mock(return_value=99)
 
@@ -285,8 +286,11 @@ def test_req300_quiet_order(order_loop):
         ("provider-paused", ("t", "provider-paused", "pa until 10:00, pb until 11:00")),
         ("sub-tickets", ("t", "sub-tickets", ", ".join(f"t.{n}" for n in range(1, 21)))),
         ("label-and-closed", ("t", "label", "needs-human")),
-        ("change-blocked", ("t", "change-held", "chg: branch x exists and orch did not create it")),
-        ("change-conflict", ("t", "change-held", "chg: base conflict in a.py, b/c.py")),
+        (
+            "change-blocked",
+            ("t", "change-held", "a:chg: branch x exists and orch did not create it"),
+        ),
+        ("change-conflict", ("t", "change-held", "a:chg: base conflict in a.py, b/c.py")),
     ],
 )
 def test_req301_skipped_reasons(order_loop, monkeypatch, case, expected):
@@ -311,7 +315,11 @@ def test_req301_skipped_reasons(order_loop, monkeypatch, case, expected):
         "change-conflict": {"conflict": ["a.py", "b/c.py"], "blocked": "ignored"},
     }
     if case in recs:
-        monkeypatch.setattr(loop, "held_change", lambda db, tid, s: ("chg", recs[case]))
+        monkeypatch.setattr(
+            loop,
+            "held_change",
+            lambda db, tid, s: change_repo({"specs": {"a:chg": recs[case]}}).get("a", "chg"),
+        )
     rows = [row("t", **extra.get(case, {})), row("n", role="none", status="closed")]
     skipped: list[tuple[str, str, str]] = []
     cands = loop.dispatchable(
