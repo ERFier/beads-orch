@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from beads_orch import beads, gitops, specs
+from beads_orch.store.changes import changes as change_repo
 from tests.integration.test_change_merge import commit, env, g, rev  # noqa: F401  (fixture)
 
 _find_keyed = beads.find_keyed
@@ -103,6 +104,13 @@ def budget(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(beads, "find_keyed", lambda db, key, closed_ok: next(iter(e.keyed), None))
     monkeypatch.setattr(gitops, "has_label", lambda db, x, lb: lb in x.get("labels", []))
     return e
+
+
+def run_budget(e, tid, key=K, *, state=True):
+    """`_test_budget` over the record `e.rec`; `state=False` leaves the pipeline state out."""
+    s = {**e.s, "specs": {key: e.rec}} if state else {"specs": {key: e.rec}}
+    db, _, name = key.partition(":")
+    gitops._test_budget("db", tid, change_repo(s).get(db, name), s)
 
 
 def merge(e):
@@ -420,7 +428,7 @@ def test_test_debt_replay_with_lost_state_reuses_the_keyed_ticket(bdlog):
     row["labels"] = []  # the label scan misses it; only the marker finds it
     e.bd.clear()
     del e.rec["test_budget"]  # lost state: the check runs again
-    gitops._test_budget("db", "epic", K, e.rec, s=e.s)
+    run_budget(e, "epic")
     assert [c for c in e.bd if c[1] == "create"] == []
     notes = [c for c in e.bd if c[1] == "update" and c[2] == row["id"]]
     assert len(notes) == 1
@@ -460,7 +468,7 @@ def test_req179_a_check_runs_once_before_close_and_not_in_finish(bdlog, monkeypa
     monkeypatch.setattr(specs, "issue", lambda db, tid: {"status": "open"})
     monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: e.bd.append((db, "close", tid)))
     monkeypatch.setattr(specs, "base_of", lambda db: "develop")
-    specs._change_merge(e.s, "db", K, e.rec, "why")
+    specs._change_merge(e.s, "db", K, "why")
     assert e.rec["done"] is True and [c[1] for c in e.bd].count("spy") == 1
     assert len(e.reads) == reads and e.bd[-1] == ("db", "close", "epic")
     assert [c[1] for c in e.bd].index("close") > spy
@@ -473,7 +481,7 @@ def test_req179_b_journal_off_does_nothing(bdlog):
     assert "test_budget" not in e.rec and e.reads == [] and steps(e) == OWN
 
 
-@pytest.mark.parametrize("value", [{}, "junk"])
+@pytest.mark.parametrize("value", [{}, {"est_s": None}])
 def test_req179_c_recorded_field_skips_the_journal(bdlog, value):
     e = bdlog
     e.rec["test_budget"] = value
@@ -493,7 +501,7 @@ def test_req179_d_result_is_stored_before_any_write_and_not_retried(bdlog):
     assert merge(e) == (True, "", "")
     assert seen[0] is True and e.rec["test_budget"]["added_s"] == 60.0
     writes, reads = list(e.bd), len(e.reads)
-    gitops._test_budget("db", "epic", K, e.rec)
+    run_budget(e, "epic", state=False)
     assert e.bd == writes and len(e.reads) == reads
 
 
@@ -620,9 +628,9 @@ def test_req177_e_req179_g_test_debt_measured_note(bdlog, case):
             line["ticket"] = ticket
             line["tests"]["groups"] = names + [["tests/e2e", 1.0, 1]]
     if case == "no-state":
-        gitops._test_budget("db", "epic", K, e.rec)
+        run_budget(e, "epic", state=False)
     elif case == "hostile":
-        gitops._test_budget("db", "a b", "db:openspec/changes/chg", e.rec, s=e.s)
+        run_budget(e, "a b", "db:openspec/changes/chg")
     else:
         assert merge(e) == (True, "", "")
     (note,) = measured(e) if case in ("paid", "paid-in-budget", "hostile", "order") else (None,)

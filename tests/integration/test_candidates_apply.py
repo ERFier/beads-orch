@@ -9,6 +9,7 @@ import pytest
 from beads_orch import candidates
 from beads_orch.candidates import apply, auto_keys, entry
 from beads_orch.config import C
+from beads_orch.store.changes import changes as change_repo
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.integration.test_candidates_cli import RANK_ROLE, _cand, _put, _run
 
@@ -890,6 +891,8 @@ def test_req505_batch_applied(python_bd, env, monkeypatch):
         "tasks": {},
         "epic": epic["id"],
         "integration": True,
+        "version": 1,
+        "schema": 1,
     }
 
 
@@ -1008,6 +1011,14 @@ def test_req503_injected_tr_key_out_of_range_or_malformed_writes_nothing(env):
     assert s["candidates"]["applied"] == []
 
 
+def _ensure(key, rec):
+    """`ensure_integration` over the stored entry `rec`; every write reaches `rec` itself."""
+    from beads_orch import gitops
+
+    s = {"specs": {key: rec}}
+    return gitops.ensure_integration(DB, change_repo(s).get(DB, key.partition(":")[2]), s)
+
+
 def _bug_batch_rec(a, b, epic, **extra):
     return {
         "format": "bugs",
@@ -1109,7 +1120,7 @@ def test_req506_foreign_fix_branch_blocks_the_record_and_is_not_reset(python_bd,
     )
     _git(repo, "update-ref", "refs/heads/fix/bugs-gate-bugs", own)
     before = _git(repo, "rev-parse", "fix/bugs-gate-bugs")
-    assert gitops.ensure_integration(DB, key, rec) is False
+    assert _ensure(key, rec) is False
     assert rec["blocked"].startswith("branch fix/bugs-gate-bugs exists and was not created by orch")
     assert "integration_branch" not in rec
     assert "needs-human" in issue(env, rec["epic"])["labels"]
@@ -1120,7 +1131,6 @@ def test_req506_foreign_fix_branch_blocks_the_record_and_is_not_reset(python_bd,
 def test_req506_bad_batch_name_blocks_the_record_and_creates_no_branch(
     python_bd, env, monkeypatch, name
 ):
-    from beads_orch import gitops
 
     a, b = two_bugs(env)
     epic = env.bd(DB, "create", "Bug batch x", "-t", "epic")["id"]
@@ -1128,7 +1138,7 @@ def test_req506_bad_batch_name_blocks_the_record_and_creates_no_branch(
     rec = _bug_batch_rec(a, b, epic)
     repo = _repo_of(env)
     heads = _git(repo, "branch", "--list")
-    assert gitops.ensure_integration(DB, key, rec) is False
+    assert _ensure(key, rec) is False
     assert "gives no valid branch name" in rec["blocked"]
     assert "needs-human" in issue(env, epic)["labels"]
     assert _git(repo, "branch", "--list") == heads and "integration_branch" not in rec
@@ -1151,7 +1161,7 @@ def test_req506_bug_batch_merge_never_pushes_or_tags(python_bd, env, monkeypatch
         return real(*args, **kw)
 
     monkeypatch.setattr(gitops, "git", spy)
-    assert gitops.ensure_integration(DB, key, rec) is True
+    assert _ensure(key, rec) is True
     assert rec["integration_branch"] == "fix/bugs-gate-bugs"
     _git(repo, "checkout", "-q", "fix/bugs-gate-bugs")
     (repo / "bug.txt").write_text("fix\n")

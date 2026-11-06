@@ -125,6 +125,7 @@ from .state import (
     runs,
     save_state,
 )
+from .store.changes import changes as change_repo
 from .store.tickets import tickets as ticket_repo
 from .util import git, parse_time, utc_z
 
@@ -944,45 +945,44 @@ def _local_until(until) -> str:
 
 def _changes_lines(s: dict, open_by_db: dict[str, list[dict]] | None = None) -> list[str]:
     """One line per open integration record, sorted by key (ADR-0019 Decision 6)."""
-    specs = s.get("specs") or {}
+    repo = change_repo(s)
     issues: dict[str, list[dict]] = open_by_db if open_by_db is not None else {}
     lines = []
-    for k in sorted(specs):
-        rec = specs[k]
-        if not isinstance(rec, dict) or rec.get("done"):
+    for rec in repo.changes():
+        if rec.done:
             continue
-        planned = rec.get("integration") is True
-        if not rec.get("integration_branch") and not rec.get("blocked") and not planned:
+        db, k = rec.ref.db, f"{rec.ref.db}:{rec.ref.key}"
+        planned = rec.integration
+        if not rec.integration_branch and not rec.blocked and not planned:
             continue
-        db = k.split(":", 1)[0]
         if db not in issues:
             issues[db] = open_issues(db)
-        epic = rec.get("epic") or ""
+        epic = rec.epic or ""
         parts = []
         n = len(open_descendants(epic, issues[db])) if epic else 0
         if n:
             parts.append(f"{n} open ticket" + ("" if n == 1 else "s"))
-        if not rec.get("integration_branch") and not rec.get("blocked"):
+        if not rec.integration_branch and not rec.blocked:
             # planned change: ensure_integration creates its branch with the first ticket
             parts.append("not started (branch created with the first ticket)")
         epic_issue = next((x for x in issues[db] if x["id"] == epic), None)
         human = epic_issue is not None and has_label(db, epic_issue, "needs-human")
         ready = epic_issue is not None and has_label(db, epic_issue, "ready-to-merge")
-        if rec.get("conflict"):
-            text = f"held — base conflict in {paths_text(rec['conflict'])}"
-            ct = rec.get("conflict_ticket")
+        if rec.resolution is not None and rec.resolution.paths:
+            text = f"held — base conflict in {paths_text(list(rec.resolution.paths))}"
+            ct = rec.resolution.ticket
             if isinstance(ct, str) and ct:
                 text += f"; resolving in {one_line(ct, 80)}"
             parts.append(text)
-        elif rec.get("blocked"):
-            parts.append(f"held — {rec['blocked']}")
-        elif rec.get("change_merge") == "pending":
+        elif rec.blocked:
+            parts.append(f"held — {rec.blocked}")
+        elif getattr(rec, "change_merge", None) == "pending":
             if epic_issue is not None and ready:
                 parts.append(_marker_once(db, epic_issue, s)[1])
             elif human:
                 parts.append("held — needs human")
         name = PurePosixPath(k.split(":", 1)[1]).name
-        branch = rec.get("integration_branch") or integration_branch(k, rec)
+        branch = rec.integration_branch or integration_branch(k, rec)
         text = "; ".join(parts)
         lines.append(
             f"  {branch}  change {name} (epic {one_line(epic, 80)})" + (f": {text}" if text else "")
