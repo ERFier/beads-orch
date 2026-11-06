@@ -47,7 +47,6 @@ from .config import (
     repo_path,
     root_of,
 )
-from .state import flagged, write_release_trigger
 from .store.tickets import tickets
 from .util import bug_batch_of, git, log, replan_of
 
@@ -495,13 +494,36 @@ def _closed(repo, tid):
     return issue(repo, tid).get("status") == "closed"
 
 
+def _publish_finished(repo, k, why, row):
+    """Publish `UnitClosed` (outcome `finished`) of a change closed without a change merge."""
+    from .app import events as app_events  # inside: app.events imports hooks and the stores
+    from .core.events import UnitClosed
+    from .core.units import UnitKind, UnitRef
+    from .util import utc_z
+
+    name = PurePosixPath(k.split(":", 1)[1]).name
+    try:
+        app_events.publish(
+            UnitClosed(
+                UnitRef(UnitKind.CHANGE, repo, name),
+                0,
+                utc_z(),
+                reason=why,
+                outcome="finished",
+                row=row,
+            )  # fmt: skip
+        )
+    except Exception as e:  # noqa: BLE001 - the ticket is closed; never stop the loop
+        log(f"{k}: could not publish the close event: {e}")
+
+
 def _finish(s, repo, k, rec, why):
     epic = rec.get("epic")
     if epic and not _closed(repo, epic):
-        # a change merged through its integration branch wrote the trigger in _after_merge
-        if flagged(issue(repo, epic)) and not rec.get("change_merge"):
-            write_release_trigger(s, repo, str(epic), None)
+        row = issue(repo, epic)
         bd_close(repo, epic, why)
+        if not rec.get("change_merge"):  # a change merge published its own events
+            _publish_finished(repo, k, why, row)
     rec["done"] = True
     log(f"{k}: {why}")
 

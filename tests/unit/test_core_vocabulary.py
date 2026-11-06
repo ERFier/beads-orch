@@ -90,18 +90,35 @@ def test_req581_round_trip_every_event_type(event_type, has_parent):
         "target": "develop",
         "commit": "abc123",
         "reason": "Completed",
-        "outcome": "merged",
+        "outcome": "finished",
+        "change": "db:openspec/changes/c",
     }
     event = event_type(
         ref,
         3,
         "2026-11-05T10:00:00Z",
         row={"labels": ["ready"], "dependencies": [{"id": "db-2", "type": "blocks"}]},
+        data={"s": "x", "n": 3, "none": None},
     )
     event = dataclasses.replace(
         event, **{f.name: values[f.name] for f in dataclasses.fields(event) if f.name in values}
     )
     assert event_from_record(json.loads(json.dumps(event.to_record()))) == event
+
+
+def test_event_record_without_data_loads_with_empty_data():
+    event = UnitClosed(UnitRef(UnitKind.TICKET, "db", "db-1"), 1, "t")
+    record = event.to_record()
+    del record["data"]
+    assert event_from_record(record).data == {}
+
+
+@pytest.mark.parametrize("data", [{"k": ["x"]}, {"k": True}, {1: "x"}, ["x"], {"k": 1.5}], ids=str)
+def test_req586_bad_data_value(data):
+    record = UnitClosed(UnitRef(UnitKind.TICKET, "db", "db-1"), 1, "t").to_record()
+    record["data"] = data
+    with pytest.raises(ValueError, match="event data must map"):
+        event_from_record(record)
 
 
 def test_req581_event_row_is_read_only_and_copied():

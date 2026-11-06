@@ -155,6 +155,8 @@ Rejected:
 
 ### Decision 6: The flag is issue metadata, set only through `orch release after` (REQ-514, REQ-515)
 
+**Amendment (2026-11-06, `beads-orch-s7a3`):** [ADR-0129](0129-event-reactions.md) makes the subscriber `release-trigger` the one writer of the trigger, after the ticket's close (from `UnitMerged`, or `UnitClosed` outcome `finished` for a change closed without a change merge); `gitops._after_merge` and `specs._finish` no longer write it.
+
 `orch release after <id> [--repo R] [--off]` checks four things: the ticket's repo has a release pipeline; the ticket is open; `metadata_support(db)` is true; the command does not run inside an agent run (`REFUSED_ACTIONS_IN_AGENT_RUN` gets `("release", "start")`, `("release", "after")`, `("release", "pause")`, `("release", "resume")` and `("release", "skip")`). Then it runs `set_metadata(db, id, "release_after_merge", "true")` and reads it back, or `unset_metadata` with `--off`.
 
 Evaluation reads only the string `"true"` or the JSON boolean `true` (real bd stores a bare `release_after_merge=true` as a boolean; the read-back after `orch release after` accepts both too); every other value is false:

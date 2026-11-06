@@ -40,6 +40,7 @@ _DICT_SECTIONS = (
     "release_requests",
     "release_triggers",
     "release_requested",
+    "follow_ups",
     "approvals",
     "runs",
     "ids",
