@@ -89,7 +89,7 @@ from .config import (
     tool_model,
     tool_strategy,
 )
-from .core.units import RunRequest
+from .core.units import RankingRecord, RankOpen, RunRequest
 from .flow import check_change_name, one_line
 from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
@@ -122,6 +122,8 @@ from .state import (
     run_dbs,
     save_state,
 )
+from .store.ranking import ranking as ranking_repo
+from .store.ranking import thaw
 from .store.runs import runs as run_repo
 from .store.runs import stored as run_stored
 from .store.tickets import tickets as ticket_repo
@@ -2173,10 +2175,10 @@ def _note_unranked(s: dict, ids: list[str]) -> None:
     """Say that a ranking is requested for open candidates no ranking holds (REQ-552)."""
     if candidates.rank_role_problem() is not None:
         return
-    e = candidates.entry(s)
-    held = {c for b in e["batches"] for c in b["candidates"]}
+    e = ranking_repo(s).ranking()
+    held = {c for b in thaw(e.batches) for c in b["candidates"]}
     for i in dict.fromkeys(ids):
-        if i not in held and i not in e["asked"] and _open_candidate(i):
+        if i not in held and i not in e.asked and _open_candidate(i):
             print(f"{i} is not in the ranking; orch requests a ranking at its next poll")
 
 
@@ -2211,16 +2213,16 @@ def cmd_unexpedite(a) -> int:
     return 0
 
 
-def _ranking_needs_human(o: dict | None) -> bool:
+def _ranking_needs_human(o: RankOpen | None) -> bool:
     if o is None:
         return False
     try:
-        return "needs-human" in labels(issue(o["db"], o["id"]) or {})
+        return "needs-human" in labels(issue(o.db, o.id) or {})
     except (OSError, subprocess.SubprocessError, ValueError):
         return False
 
 
-def _spent_pins(e: dict) -> list[tuple[str, str]]:
+def _spent_pins(e: RankingRecord) -> list[tuple[str, str]]:
     """Pins outside the stored batches that Beads shows as used up, with the reason."""
     spent: list[tuple[str, str]] = []
     for cid in candidates.missing_pinned(e):
@@ -2245,29 +2247,26 @@ def _spent_pins(e: dict) -> list[tuple[str, str]]:
 def _candidates_show(a) -> int:
     s = load_state()
     candidates.open_ticket(s)  # drops a closed ticket from the entry
-    e = candidates.entry(s)
+    e = ranking_repo(s).ranking()
     lines = candidates.drop_pins(s, _spent_pins(e))
     with contextlib.redirect_stdout(sys.stderr) if a.json else contextlib.nullcontext():
         for line in lines:
             log(line)  # on stderr with --json, so stdout stays one JSON document
-    if e["ticket"] is not None and candidates.settle_closed(s):
+    if e.ticket is not None and candidates.settle_closed(s):
         save_state(s)  # housekeeping closes that are already done are not asked of the operator
-        e = candidates.entry(s)
+        e = ranking_repo(s).ranking()
     elif lines:
-        e = candidates.entry(s)
+        e = ranking_repo(s).ranking()
     marks = candidates._expedited(s)
     rs = candidates.rows(e, marks)
     autonomy = C.candidates["autonomy"]
-    kw = {"autonomy": autonomy, "expedited": marks, "needs_human": _ranking_needs_human(e["open"])}
+    kw = {"autonomy": autonomy, "expedited": marks, "needs_human": _ranking_needs_human(e.open)}
     if a.json:
         print(json.dumps(candidates.render_json(e, rs, **kw), ensure_ascii=False))
     else:
         print("\n".join(candidates.render_table(e, rs, **kw)))
-    if e["ticket"] is not None:
-        if not isinstance(s.get("candidates"), dict):
-            s["candidates"] = {}
-        s["candidates"]["v"] = 1
-        s["candidates"]["shown"] = candidates.shown_binding(e, rs)
+    if e.ticket is not None:
+        candidates.put_ranking(s, e.shown_set(candidates.shown_binding(e, rs)))
         save_state(s)
     elif lines:
         save_state(s)
@@ -2318,7 +2317,7 @@ def _candidates_pin(a) -> int:
     s = load_state()
     pinned: list[str] = []
     if not a.clear:
-        stored = {b["name"]: b["candidates"] for b in candidates.entry(s)["batches"]}
+        stored = {b["name"]: b["candidates"] for b in thaw(ranking_repo(s).ranking().batches)}
         for n in a.names:
             if _open_candidate(n):
                 pinned.append(n)
@@ -2336,11 +2335,7 @@ def _candidates_pin(a) -> int:
                 )
                 return 1
         pinned = list(dict.fromkeys(pinned))
-    if not isinstance(s.get("candidates"), dict):
-        s["candidates"] = {}
-    s["candidates"]["v"] = 1
-    s["candidates"]["pins"] = pinned
-    s["candidates"]["pinned"] = []  # the legacy list of batch names
+    candidates.put_ranking(s, ranking_repo(s).ranking().pins_set(pinned))
     save_state(s)
     print("Pins cleared." if a.clear else "Pinned: " + ", ".join(pinned))
     _note_unranked(s, pinned)
@@ -2356,11 +2351,13 @@ def _candidates_accept(a) -> int:
         print("orch candidates accept: give row numbers or all", file=sys.stderr)
         return 2
     s = load_state()
-    keys, refusal = candidates.accept_keys(candidates.entry(s), C.candidates["autonomy"], items)
+    keys, refusal = candidates.accept_keys(
+        ranking_repo(s).ranking(), C.candidates["autonomy"], items
+    )
     if refusal:
         print(refusal, file=sys.stderr)
         return 1
-    shown = candidates.entry(s)["shown"]["keys"]
+    shown = ranking_repo(s).ranking().shown.keys  # type: ignore[union-attr]
     result = candidates.apply(s, keys, stale=items == ["all"], path="accept")
     bad = False
     for k, outcome in result:
@@ -2629,8 +2626,9 @@ def _pipeline_repo(a, s) -> tuple[str | None, int]:
             return None, 1
         return a.repo, 0
     if action == "start":
-        batch = next(b for b in candidates.entry(s)["batches"] if b["name"] == a.batch)
-        where = candidates.entry(s)["where"]
+        rec = ranking_repo(s).ranking()
+        batch = next(b for b in thaw(rec.batches) if b["name"] == a.batch)
+        where = rec.where
         dbs = {where.get(tid) for tid in batch["candidates"]}
         db = next(iter(dbs)) if len(dbs) == 1 else None
         if db in C.pipelines and "propose" in C.pipelines[db]["steps"]:
@@ -2681,7 +2679,7 @@ def _pipeline_refusal(a, s, db: str) -> str | None:
 def _pipeline_write(a) -> int:
     s = load_state()
     if a.action == "start":
-        names = {b["name"] for b in candidates.entry(s)["batches"]}
+        names = {b["name"] for b in thaw(ranking_repo(s).ranking().batches)}
         if not (candidates.NAME_RE.fullmatch(a.batch) and a.batch in names):
             print(
                 f"orch pipeline start: no batch {_pl_text(a.batch, 80)} in the current ranking",
@@ -4726,17 +4724,17 @@ def _complete_candidate_rows(parsed_args) -> dict[str, str]:
     if C.candidates["autonomy"] == 0:
         return {}  # accept refuses everything at autonomy 0
     s = load_state()
-    e = candidates.entry(s)
-    shown = e["shown"]
-    if e["ticket"] is None or shown is None:
+    e = ranking_repo(s).ranking()
+    shown = e.shown
+    if e.ticket is None or shown is None:
         return {}
-    if shown["ticket"] != e["ticket"] or shown["at"] != e["at"]:
+    if shown.ticket != e.ticket or shown.at != e.at:
         return {}  # accept refuses a stale table
     typed = [t for t in (getattr(parsed_args, "items", None) or []) if isinstance(t, str)]
     if "all" in typed:
         return {}
     by_key = {r.key: r for r in candidates.rows(e, candidates._expedited(s))}
-    keys = shown["keys"]
+    keys = shown.keys
     if any(k not in by_key for k in keys):
         return {}  # accept refuses a table whose rows changed
     taken = {int(t) for t in typed if t.isascii() and t.isdigit()}
@@ -4838,7 +4836,7 @@ def _complete_secrets() -> list[str]:
 
 @_completer()
 def _complete_batches() -> list[str]:
-    return [b["name"] for b in candidates.entry(load_state())["batches"]]
+    return [b["name"] for b in thaw(ranking_repo(load_state()).ranking().batches)]
 
 
 @_completer(with_args=True)

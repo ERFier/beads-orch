@@ -35,11 +35,21 @@ from .beads import (
     set_priority,
 )
 from .config import C, Config, all_dbs, integration_branches, root_of
-from .core.units import BugBatchRecord, UnitKind, UnitRef
+from .core.units import (
+    BugBatchRecord,
+    RankingRecord,
+    RankOpen,
+    ShownRanking,
+    StaleRecord,
+    UnitKind,
+    UnitRef,
+)
 from .flow import one_line, valid_mark
 from .ports.units import ChangeUnit
 from .state import save_state
 from .store.changes import changes as change_repo
+from .store.ranking import legacy_pins_dropped, thaw
+from .store.ranking import ranking as ranking_repo
 from .store.tickets import tickets as ticket_repo
 from .util import change_name_of, log, parse_time, replan_of, utc_z
 
@@ -384,77 +394,24 @@ def pin_spent(cid: str, issues: Iterable[object]) -> str | None:
 
 def drop_pins(s: dict, spent: Iterable[tuple[str, str]]) -> list[str]:
     """Remove used-up pins from the state; one log line per pin that was dropped."""
-    raw = s.get("candidates")
-    if not isinstance(raw, dict) or ("v" in raw and (type(raw["v"]) is not int or raw["v"] != 1)):
-        return []
-    pins = _pins(raw)
-    reasons = {cid: why for cid, why in spent if cid in pins}
+    repo = ranking_repo(s)
+    rec = repo.ranking()
+    reasons = {cid: why for cid, why in spent if cid in rec.pins}
     if not reasons:
         return []
-    raw["v"] = 1
-    raw["pins"] = [c for c in pins if c not in reasons]
-    raw["pinned"] = []
-    return [f"candidates: pin of {c} used up ({reasons[c]})" for c in pins if c in reasons]
+    put_ranking(s, rec.pins_dropped(reasons))
+    return [f"candidates: pin of {c} used up ({reasons[c]})" for c in rec.pins if c in reasons]
 
 
-def entry(s: object) -> dict:
-    """The normalised copy of s["candidates"]; never raises (ADR-0025 Decision 5)."""
-    raw = s.get("candidates") if isinstance(s, dict) else None
-    if not isinstance(raw, dict):
-        raw = {}
-    if "v" in raw and (type(raw["v"]) is not int or raw["v"] != 1):
-        key = repr(raw["v"])
-        if key not in _warned_versions:
-            _warned_versions.add(key)
-            log(f"state: candidates entry of version {raw['v']} ignored")
-        raw = {}
+def put_ranking(s: dict, rec: RankingRecord) -> RankingRecord:
+    """Write the next version of the ranking record read from `s`.
+
+    An absent or ignored entry holds no version, so its first write is version 1."""
+    repo = ranking_repo(s)
     try:
-        dbs = list(all_dbs())
-    except AttributeError:  # config not loaded yet: no database is known
-        dbs = []
-    where = raw.get("where")
-    bw = raw.get("bug_where")
-    bo = raw.get("bug_origin")
-    applied, seen = raw.get("applied"), raw.get("done_seen")
-    asked = raw.get("asked")
-    return {
-        "v": 1,
-        "at": _str_or_none(raw.get("at")),
-        "db": raw.get("db") if raw.get("db") in dbs else None,
-        "ticket": _id_or_none(raw.get("ticket")),
-        "requested_at": _str_or_none(raw.get("requested_at")),
-        "batches": _batches(raw.get("batches")),
-        "housekeeping": _housekeeping(raw.get("housekeeping")),
-        "bug_batches": _bug_batches(raw.get("bug_batches")),
-        "triage": _triage(raw.get("triage")),
-        "overlaps": _overlaps(raw.get("overlaps")),
-        "bug_where": {
-            k: v
-            for k, v in (bw.items() if isinstance(bw, dict) else [])
-            if id_ok(k) and isinstance(v, str) and v in dbs
-        },
-        "bug_origin": {
-            k: v
-            for k, v in (bo.items() if isinstance(bo, dict) else [])
-            if id_ok(k) and v in ("agent", "human")
-        },
-        "where": {
-            k: v
-            for k, v in (where.items() if isinstance(where, dict) else [])
-            if id_ok(k) and isinstance(v, str) and v in dbs
-        },
-        "previous": _previous(raw.get("previous")),
-        "asked": [x for x in asked if id_ok(x)][-ASKED_MAX:] if isinstance(asked, list) else [],
-        "pinned": _pins(raw),
-        "applied": [x for x in applied if isinstance(x, str) and KEY_RE.fullmatch(x)]
-        if isinstance(applied, list)
-        else [],
-        "shown": _shown(raw.get("shown")),
-        "open": _open(raw.get("open"), dbs),
-        "done_seen": sorted(x for x in seen if isinstance(x, str))
-        if isinstance(seen, list)
-        else None,
-    }
+        return repo.put(rec)
+    except StaleRecord:
+        return repo.put(dataclasses.replace(rec, version=1))
 
 
 def diff(prev: list[dict], new: list[dict]) -> list[str]:
@@ -525,38 +482,27 @@ def store(
     bug_origin: dict[str, str] | None = None,
 ) -> list[str]:
     """Write a validated ranking into s["candidates"]; return the log lines."""
-    old = entry(s)
-    e = s.get("candidates")
-    if not isinstance(e, dict):
-        e = s["candidates"] = {}
-    dropped: list[str] = []
-    _pins(e, dropped)
-    previous = None
-    if old["at"] is not None:
-        previous = {
-            "at": old["at"],
-            "ticket": old["ticket"],
-            "batches": [
-                {"name": b["name"], "candidates": list(b["candidates"])} for b in old["batches"]
-            ],
-        }
-    e["previous"] = previous
-    e["v"] = 1
-    e["at"] = iso(now)
-    e["db"] = db
-    e["ticket"] = tid
-    e["batches"] = copy.deepcopy(ranking.batches)
-    e["housekeeping"] = copy.deepcopy(ranking.housekeeping)
-    e["bug_batches"] = copy.deepcopy(ranking.bug_batches)
-    e["triage"] = copy.deepcopy(ranking.triage)
-    e["overlaps"] = copy.deepcopy(ranking.overlaps)
+    old = ranking_repo(s).ranking()
+    dropped = legacy_pins_dropped(s)
     known = _known_dbs()
-    e["bug_where"] = {k: v for k, v in ranking.bug_where.items() if known is None or v in known}
-    e["bug_origin"] = {k: v for k, v in (bug_origin or {}).items() if k in e["bug_where"]}
-    e["where"] = {k: v for k, v in ranking.where.items() if known is None or v in known}
-    e["applied"] = []
-    e["pins"] = list(old["pinned"])  # also converts a legacy `pinned` list of batch names
-    e["pinned"] = []
+    rec = put_ranking(
+        s,
+        old.stored(
+            db=db,
+            ticket=tid,
+            now=iso(now),
+            batches=copy.deepcopy(ranking.batches),
+            housekeeping=copy.deepcopy(ranking.housekeeping),
+            bug_batches=copy.deepcopy(ranking.bug_batches),
+            triage=copy.deepcopy(ranking.triage),
+            overlaps=copy.deepcopy(ranking.overlaps),
+            bug_where=ranking.bug_where,
+            bug_origin=bug_origin or {},
+            where=ranking.where,
+            known=known,
+        ),
+    )
+    previous = rec.previous
     proposals = len(ranking.housekeeping)
     bug_part = ""
     if ranking.bug_batches or ranking.triage:
@@ -566,8 +512,8 @@ def store(
         f"{bug_part}{proposals} proposals"
     ]
     if previous is not None:
-        lines += diff(previous["batches"], ranking.batches)
-        lines += _bug_diff(old["bug_batches"], ranking.bug_batches)
+        lines += diff(thaw(previous["batches"]), ranking.batches)
+        lines += _bug_diff(thaw(old.bug_batches), ranking.bug_batches)
     lines += [
         f"candidates: legacy pin of batch {_lg(n)} dropped: not in the stored ranking"
         for n in dropped
@@ -575,7 +521,7 @@ def store(
     kept = {c for b in ranking.batches for c in b["candidates"]}
     lines += [
         f"candidates: pinned candidate {p} is not in ranking {tid}"
-        for p in old["pinned"]
+        for p in old.pins
         if p not in kept
     ]
     unknown = sorted(k for k, v in ranking.where.items() if known is not None and v not in known)
@@ -1210,19 +1156,18 @@ def _set_parent(db: str, tid: str, epic: str) -> None:
 
 def open_ticket(s: dict) -> tuple[str, str] | None:
     """The open ranking ticket as (db, id), failing safe on a bd error (ADR-0025 Decision 2)."""
-    o = entry(s)["open"]
+    rec = ranking_repo(s).ranking()
+    o = rec.open
     if o is None:
         return None
-    db, tid = o["db"], o["id"]
+    db, tid = o.db, o.id
     try:
         x = issue(db, tid)
     except (OSError, subprocess.SubprocessError, ValueError) as e:
         log(f"candidates: could not read ranking ticket {tid}: {type(e).__name__}")
         return db, tid
     if not x or x.get("status") == "closed":
-        if not isinstance(s.get("candidates"), dict):
-            s["candidates"] = {}
-        s["candidates"]["open"] = None
+        put_ranking(s, rec.rank_closed())
         return None
     return db, tid
 
@@ -1241,10 +1186,10 @@ def rank_role_problem() -> str | None:
     )
 
 
-def unranked(e: dict, marks: object) -> list[tuple[str, str, str | None]]:
+def unranked(e: RankingRecord, marks: object) -> list[tuple[str, str, str | None]]:
     """(id, "expedited" | "pinned", db) of marked or pinned ids no batch holds and none asked."""
-    held = {c for b in e["batches"] for c in b["candidates"]}
-    skip = held | set(e["asked"])
+    held = {c for b in thaw(e.batches) for c in b["candidates"]}
+    skip = held | set(e.asked)
     out: list[tuple[str, str, str | None]] = []
     seen: set[str] = set()
 
@@ -1256,8 +1201,8 @@ def unranked(e: dict, marks: object) -> list[tuple[str, str, str | None]]:
     for m in marks if isinstance(marks, list) else []:
         if valid_mark(m) and m["kind"] == "ticket":
             add(m["id"], "expedited", m["db"])
-    for p in e["pinned"]:
-        add(p, "pinned", e["where"].get(p))
+    for p in e.pins:
+        add(p, "pinned", e.where.get(p))
     return out
 
 
@@ -1268,12 +1213,7 @@ def request(
     o = open_ticket(s)
     if o is not None:
         return False, o[0], o[1]
-    if not isinstance(s.get("candidates"), dict):
-        s["candidates"] = {}
-    c = s["candidates"]
-    have = entry(s)["asked"]
-    c["v"] = 1
-    c["requested_at"] = iso(now)
+    rec = put_ranking(s, ranking_repo(s).ranking().evolve(requested_at=iso(now)))
     cfg = C.candidates
     tid = ensure_ticket(
         C.system,
@@ -1288,14 +1228,15 @@ def request(
         create=bd_create,
         closed_ok=False,
     )
-    c["asked"] = [*have, *(x for x in dict.fromkeys(asked) if x not in have)][-ASKED_MAX:]
-    c["open"] = {"db": C.system, "id": tid, "since": iso(now), "trigger": trigger}
+    put_ranking(s, rec.rank_opened(RankOpen(C.system, tid, iso(now), trigger), asked, iso(now)))
     return True, C.system, tid
 
 
-def due(e: dict, cfg: dict, done_keys: list[str], now: datetime) -> tuple[str | None, list[str]]:
+def due(
+    e: RankingRecord, cfg: dict, done_keys: list[str], now: datetime
+) -> tuple[str | None, list[str]]:
     """(trigger text or None, the new done_seen); pure (ADR-0025 Decision 9)."""
-    seen = e.get("done_seen")
+    seen = e.done_seen
     done_keys = [k for k in done_keys if replan_of(k) is None]  # ADR-0105
     new_seen = sorted(done_keys)
     new = [] if seen is None else sorted(set(done_keys) - set(seen))
@@ -1305,7 +1246,7 @@ def due(e: dict, cfg: dict, done_keys: list[str], now: datetime) -> tuple[str | 
         return f"change finished: {text}", new_seen
     hours = cfg.get("every_h")
     if hours:
-        times = [t for t in (parse_time(e.get("at")), parse_time(e.get("requested_at"))) if t]
+        times = [t for t in (parse_time(e.at), parse_time(e.requested_at)) if t]
         if not times or now - max(times) >= timedelta(hours=hours):
             return f"every_h: the last ranking is older than {hours} h", new_seen
     return None, new_seen
@@ -1539,14 +1480,14 @@ def _expedited(s: dict) -> list[dict]:
     ]
 
 
-def _previous_doc(e: dict) -> dict | None:
-    if e["at"] is None and not e["batches"]:
+def _previous_doc(e: RankingRecord) -> dict | None:
+    if e.at is None and not thaw(e.batches):
         return None
     return {
-        "at": e["at"],
+        "at": e.at,
         "batches": [
             {"name": b["name"], "candidates": list(b["candidates"]), "size": b["size"]}
-            for b in e["batches"]
+            for b in thaw(e.batches)
         ],
     }
 
@@ -1647,10 +1588,12 @@ def _split_open(
     return details, omitted, rest
 
 
-def _live_pins(e: dict, rows: list[tuple[str, dict]]) -> tuple[list[str], list[tuple[str, str]]]:
+def _live_pins(
+    e: RankingRecord, rows: list[tuple[str, dict]]
+) -> tuple[list[str], list[tuple[str, str]]]:
     spent: list[tuple[str, str]] = []
     live: list[str] = []
-    for cid in e["pinned"]:
+    for cid in e.pins:
         why = pin_spent(cid, [r for _, r in rows if r.get("id") == cid])
         if why is None:
             live.append(cid)
@@ -1663,8 +1606,8 @@ def _head(
     s: dict, now: datetime, rows: list[tuple[str, dict]], seed: dict[str, dict[str, str]]
 ) -> tuple[dict, list[tuple[str, str]]]:
     """The parts both input forms share, and the pins used up."""
-    e = entry(s)
-    in_batch = {cid: b["name"] for b in reversed(e["batches"]) for cid in b["candidates"]}
+    e = ranking_repo(s).ranking()
+    in_batch = {cid: b["name"] for b in reversed(thaw(e.batches)) for cid in b["candidates"]}
     cfg = getattr(C, "candidates", {})
     live, spent = _live_pins(e, rows)
     return {
@@ -2286,7 +2229,7 @@ def _pin_index(b: dict, pinned: list[str]) -> int | None:
     return min(found) if found else None
 
 
-def rows(e: dict, expedited: list) -> list[Row]:
+def rows(e: RankingRecord, expedited: list) -> list[Row]:
     """The shown rows: expedited, pinned, rest batches, bug batches, verdicts, housekeeping.
 
     A batch is pinned when it holds a pinned candidate, ordered by its earliest pin.
@@ -2296,10 +2239,10 @@ def rows(e: dict, expedited: list) -> list[Row]:
         for m in (expedited if isinstance(expedited, list) else [])
         if valid_mark(m) and m["kind"] == "ticket"
     ]
-    batches = e["batches"]
-    idx = [_mark_index(b, e["where"], marks) for b in batches]
+    batches = thaw(e.batches)
+    idx = [_mark_index(b, dict(e.where), marks) for b in batches]
     expd = sorted((i for i in range(len(batches)) if idx[i] is not None), key=lambda i: idx[i] or 0)
-    pinned = e["pinned"]
+    pinned = list(e.pins)
     pidx = [_pin_index(b, pinned) for b in batches]
     pin = sorted(
         (i for i in range(len(batches)) if idx[i] is None and pidx[i] is not None),
@@ -2312,24 +2255,24 @@ def rows(e: dict, expedited: list) -> list[Row]:
         b = batches[i]
         key = "batch:" + b["name"]
         out.append(
-            Row(len(out) + 1, key, b, pidx[i] is not None, idx[i] is not None, key in e["applied"])
+            Row(len(out) + 1, key, b, pidx[i] is not None, idx[i] is not None, key in e.applied)
         )
-    for p in e.get("bug_batches", []):
+    for p in thaw(e.bug_batches):
         key = "bugs:" + p["name"]
-        out.append(Row(len(out) + 1, key, p, False, False, key in e["applied"]))
-    for i, p in enumerate(e.get("triage", [])):
+        out.append(Row(len(out) + 1, key, thaw(p), False, False, key in e.applied))
+    for i, p in enumerate(e.triage):
         key = f"tr:{i}"
-        out.append(Row(len(out) + 1, key, p, False, False, key in e["applied"]))
-    for i, p in enumerate(e["housekeeping"]):
+        out.append(Row(len(out) + 1, key, thaw(p), False, False, key in e.applied))
+    for i, p in enumerate(e.housekeeping):
         key = f"hk:{i}"
-        out.append(Row(len(out) + 1, key, p, False, False, key in e["applied"]))
+        out.append(Row(len(out) + 1, key, thaw(p), False, False, key in e.applied))
     return out
 
 
-def missing_pinned(e: dict) -> list[str]:
+def missing_pinned(e: RankingRecord) -> list[str]:
     """Pinned candidate ids that are in no stored batch, in pin order."""
-    kept = {c for b in e["batches"] for c in b["candidates"]}
-    return [p for p in e["pinned"] if p not in kept]
+    kept = {c for b in thaw(e.batches) for c in b["candidates"]}
+    return [p for p in e.pins if p not in kept]
 
 
 # --- commands: table, JSON, shown binding and accept refusals (ADR-0025 Decision 8) ---
@@ -2374,7 +2317,7 @@ def _hk_text(p: dict) -> str:
 _NEEDS = "needs accept"
 
 
-def _auto_set(e: dict, autonomy: int) -> set[str]:
+def _auto_set(e: RankingRecord, autonomy: int) -> set[str]:
     """The keys orch applies by itself at this level (auto_keys at levels 2 and 3)."""
     return set(auto_keys(e)) if autonomy >= 2 else set()
 
@@ -2412,22 +2355,21 @@ def _footer(rs: list[Row], states: dict[str, str], autonomy: int) -> list[str]:
     return out
 
 
-def _open_line(o: dict | None, needs_human: bool) -> str | None:
+def _open_line(o: RankOpen | None, needs_human: bool) -> str | None:
     if o is None:
         return None
     if needs_human:
         return (
-            f"Ranking ticket {_s(o['id'])} is open and needs a human "
+            f"Ranking ticket {_s(o.id)} is open and needs a human "
             "(remove needs-human to retry, or close it)."
         )
     return (
-        f"Ranking ticket {_s(o['id'])} is open since {_when(o['since'])} "
-        f"(trigger: {_s(o['trigger'], 200)})."
+        f"Ranking ticket {_s(o.id)} is open since {_when(o.since)} (trigger: {_s(o.trigger, 200)})."
     )
 
 
 def render_table(
-    e: dict,
+    e: RankingRecord,
     rs: list[Row],
     *,
     autonomy: int,
@@ -2436,17 +2378,16 @@ def render_table(
 ) -> list[str]:
     """The lines of `orch candidates`; every agent string cleaned and on one line."""
     out: list[str] = []
-    if e["ticket"] is None:
+    if e.ticket is None:
         out.append("No candidate ranking yet. Run `orch candidates rank` to create one.")
-        line = _open_line(e["open"], needs_human)
+        line = _open_line(e.open, needs_human)
         if line:
             out.append(line)
         return out
     out.append(
-        f"Candidate ranking of {_when(e['at'])} "
-        f"(ranking ticket {_s(e['ticket'])}; autonomy {autonomy})"
+        f"Candidate ranking of {_when(e.at)} (ranking ticket {_s(e.ticket)}; autonomy {autonomy})"
     )
-    line = _open_line(e["open"], needs_human)
+    line = _open_line(e.open, needs_human)
     if line:
         out.append(line)
     if expedited:
@@ -2460,14 +2401,14 @@ def render_table(
         return [] if line is None else [line]
 
     batches = [r for r in rs if r.key.startswith("batch:")]
-    if batches or e["pinned"]:
+    if batches or e.pins:
         out.append("Batches:")
     for r in batches:
         b = r.item
         marker = "pinned" if r.pinned else "expedited" if r.expedited else ""
         out.append(
             f"{r.n:>3}  {_s(b['name']):<14}  {_s(b['size']) or '-'}  {marker:<9}  "
-            f"{_ids_text(b['candidates'], e['pinned'])}" + ("  applied" if r.applied else "")
+            f"{_ids_text(b['candidates'], e.pins)}" + ("  applied" if r.applied else "")
         )
         if b["blocked_by"]:
             out.append(f"        blocked by: {_ids_text(b['blocked_by'])}")
@@ -2495,9 +2436,9 @@ def render_table(
         if r.item["reason"]:
             out.append(f"        {_reason(r.item['reason'])}")
         out += tail(r)
-    if e.get("overlaps"):
+    if thaw(e.overlaps):
         out.append("Overlaps (information only, no key):")
-    for o in e.get("overlaps", []):
+    for o in thaw(e.overlaps):
         line = f"     {_s(o['id'])} overlaps {_s(o['with'])}"
         out.append(line + (f": {_reason(o['reason'])}" if o["reason"] else ""))
     hk = [r for r in rs if r.key.startswith("hk:")]
@@ -2514,7 +2455,7 @@ def render_table(
 
 
 def render_json(
-    e: dict,
+    e: RankingRecord,
     rs: list[Row],
     *,
     autonomy: int,
@@ -2522,7 +2463,7 @@ def render_json(
     needs_human: bool = False,
 ) -> dict:
     """The object of `orch candidates --json`; strings cleaned like the table's."""
-    o = e["open"]
+    o = e.open
     auto = _auto_set(e, autonomy)
     states = {r.key: _state(r, auto) for r in rs}
     rows_out: list[dict] = []
@@ -2543,7 +2484,7 @@ def render_json(
                 "type": "batch",
                 "name": _s(p["name"]),
                 "candidates": [_s(i) for i in p["candidates"]],
-                "pinned_candidates": [_s(i) for i in p["candidates"] if i in e["pinned"]],
+                "pinned_candidates": [_s(i) for i in p["candidates"] if i in e.pins],
                 "size": _s(p["size"]) or None,
                 "blocked_by": [_s(i) for i in p["blocked_by"]],
                 "reason": _reason(p["reason"]),
@@ -2577,20 +2518,20 @@ def render_json(
     return {
         "v": 1,
         "autonomy": autonomy,
-        "ranking": {"at": _s(e["at"]), "db": _s(e["db"]), "ticket": _s(e["ticket"])}
-        if e["ticket"] is not None
+        "ranking": {"at": _s(e.at), "db": _s(e.db), "ticket": _s(e.ticket)}
+        if e.ticket is not None
         else None,
         "open": {
-            "db": _s(o["db"]),
-            "id": _s(o["id"]),
-            "since": _s(o["since"]),
-            "trigger": _s(o["trigger"], 200),
+            "db": _s(o.db),
+            "id": _s(o.id),
+            "since": _s(o.since),
+            "trigger": _s(o.trigger, 200),
             "needs_human": needs_human,
         }
         if o is not None
         else None,
         "expedited": [{k: _s(m[k]) for k in ("db", "kind", "id", "since")} for m in expedited],
-        "pinned": [_s(x) for x in e["pinned"]],
+        "pinned": [_s(x) for x in e.pins],
         "missing_pinned": [_s(x) for x in missing_pinned(e)],
         "needs_accept": [r["n"] for r in rows_out if r["needs_accept"]],
         "rows": rows_out,
@@ -2598,29 +2539,29 @@ def render_json(
         "triage": [r for r in rows_out if r["key"].startswith("tr:")],
         "overlaps": [
             {"id": _s(o["id"]), "with": _s(o["with"]), "reason": _reason(o["reason"])}
-            for o in e.get("overlaps", [])
+            for o in thaw(e.overlaps)
         ],
     }
 
 
-def shown_binding(e: dict, rs: list[Row]) -> dict:
+def shown_binding(e: RankingRecord, rs: list[Row]) -> ShownRanking:
     """What the display shows `accept` numbers to: ticket, ranking time and keys in order."""
-    return {"ticket": e["ticket"], "at": e["at"], "keys": [r.key for r in rs]}
+    return ShownRanking(e.ticket or "", e.at, tuple(r.key for r in rs))
 
 
-def accept_keys(e: dict, autonomy: int, args: list[str]) -> tuple[list[str], str | None]:
+def accept_keys(e: RankingRecord, autonomy: int, args: list[str]) -> tuple[list[str], str | None]:
     """Resolve `accept` arguments ("all" or row numbers) to keys, or the refusal message."""
     if autonomy == 0:
         return [], (
             _RULE_LINE + "autonomy 0 writes nothing to candidates; "
             "set [candidates] autonomy = 1 or 2"
         )
-    if e["ticket"] is None:
+    if e.ticket is None:
         return [], _RULE_LINE + "no ranking yet; run orch candidates rank"
-    shown = e["shown"]
-    if shown is None or shown["ticket"] != e["ticket"] or shown["at"] != e["at"]:
+    shown = e.shown
+    if shown is None or shown.ticket != e.ticket or shown.at != e.at:
         return [], CHANGED_MSG
-    keys = shown["keys"]
+    keys = shown.keys
     picked: list[str] = []
     if args == ["all"]:
         picked = list(keys)
@@ -2631,10 +2572,10 @@ def accept_keys(e: dict, autonomy: int, args: list[str]) -> tuple[list[str], str
                 return [], _RULE_LINE + f"no row {n}"
             if keys[n - 1] not in picked:
                 picked.append(keys[n - 1])
-    live = {"batch:" + b["name"] for b in e["batches"]}
-    live |= {f"hk:{i}" for i in range(len(e["housekeeping"]))}
-    live |= {"bugs:" + b["name"] for b in e.get("bug_batches", [])}
-    live |= {f"tr:{i}" for i in range(len(e.get("triage", [])))}
+    live = {"batch:" + b["name"] for b in thaw(e.batches)}
+    live |= {f"hk:{i}" for i in range(len(e.housekeeping))}
+    live |= {"bugs:" + b["name"] for b in thaw(e.bug_batches)}
+    live |= {f"tr:{i}" for i in range(len(e.triage))}
     if any(k not in live for k in keys):
         return [], CHANGED_MSG
     return picked, None
@@ -2647,20 +2588,20 @@ CLOSE_REASON_MAX = 600
 _ERRORS = (OSError, subprocess.SubprocessError, ValueError, RuntimeError, TypeError, KeyError)
 
 
-def auto_keys(e: dict) -> list[str]:
+def auto_keys(e: RankingRecord) -> list[str]:
     """The keys levels 2 and 3 apply by themselves (ADR-0025 Decision 7, ADR-0097 Decision 5).
 
     Every batch, every `link`, and every bug batch and verdict whose tickets are all agent-filed.
     """
-    keys = ["batch:" + b["name"] for b in e["batches"]]
-    keys += [f"hk:{i}" for i, p in enumerate(e["housekeeping"]) if p["type"] == "link"]
-    origin_of = e.get("bug_origin", {})
+    keys = ["batch:" + b["name"] for b in thaw(e.batches)]
+    keys += [f"hk:{i}" for i, p in enumerate(e.housekeeping) if p["type"] == "link"]
+    origin_of = e.bug_origin
 
     def agent_only(ids: list[str]) -> bool:
         return all(origin_of.get(x) == "agent" for x in ids)
 
-    keys += ["bugs:" + b["name"] for b in e.get("bug_batches", []) if agent_only(b["bugs"])]
-    keys += [f"tr:{i}" for i, t in enumerate(e.get("triage", [])) if agent_only([t["id"]])]
+    keys += ["bugs:" + b["name"] for b in thaw(e.bug_batches) if agent_only(b["bugs"])]
+    keys += [f"tr:{i}" for i, t in enumerate(thaw(e.triage)) if agent_only([t["id"]])]
     return keys
 
 
@@ -2789,10 +2730,10 @@ def _apply_split(p: dict, where: dict[str, str], tid: str) -> None:
     )
 
 
-def _apply_bug_batch(s: dict, name: str, b: dict, e: dict, tid: str) -> None:
+def _apply_bug_batch(s: dict, name: str, b: dict, e: RankingRecord, tid: str) -> None:
     """Move re-checked bugs below an epic and record a plan record of format `bugs` (D7)."""
     ids = [x for x in dict.fromkeys(b["bugs"]) if id_ok(x)]
-    dbs = {e["bug_where"].get(x) for x in ids}
+    dbs = {e.bug_where.get(x) for x in ids}
     db = next(iter(dbs)) if len(dbs) == 1 else None
     if db is None or db not in list(all_dbs()):
         raise _Skip("its bugs have no single known repo")
@@ -2919,9 +2860,9 @@ def _live_bug(s: dict, db: str, bid: str) -> dict:
     return row
 
 
-def _apply_triage(s: dict, n: int, t: dict, e: dict, tid: str) -> None:
+def _apply_triage(s: dict, n: int, t: dict, e: RankingRecord, tid: str) -> None:
     bid = t["id"]
-    db = e["bug_where"].get(bid)
+    db = e.bug_where.get(bid)
     if not id_ok(bid) or db not in list(all_dbs()):
         raise _Skip(f"{_lg(bid)} has no known repo")
     row = _live_bug(s, db, bid)
@@ -2940,7 +2881,7 @@ def _apply_triage(s: dict, n: int, t: dict, e: dict, tid: str) -> None:
             _remove_label(db, bid, lb)
     if LABEL not in lbls:
         _add_label(db, bid, LABEL)
-    agent = e["bug_origin"].get(bid) == "agent" and (partial or live_origin == "agent")
+    agent = e.bug_origin.get(bid) == "agent" and (partial or live_origin == "agent")
     if agent and row.get("priority") != 1:
         _set_priority(db, bid, 1)
 
@@ -2965,18 +2906,16 @@ def _all_closed(where: dict[str, str], ids: object) -> bool:
 
 def settle_closed(s: dict) -> list[str]:
     """Record every unapplied housekeeping close whose candidates are all closed as applied."""
-    e = entry(s)
+    e = ranking_repo(s).ranking()
     settled = [
         f"hk:{i}"
-        for i, p in enumerate(e["housekeeping"])
+        for i, p in enumerate(thaw(e.housekeeping))
         if p["type"] == "close"
-        and f"hk:{i}" not in e["applied"]
-        and _all_closed(e["where"], p["ids"])
+        and f"hk:{i}" not in e.applied
+        and _all_closed(dict(e.where), p["ids"])
     ]
     if settled:
-        if not isinstance(s.get("candidates"), dict):
-            s["candidates"] = {}
-        s["candidates"]["applied"] = list(e["applied"]) + settled
+        put_ranking(s, e.applied_noted([*e.applied, *settled]))
     return settled
 
 
@@ -3005,9 +2944,9 @@ def _apply_hk(i: int, p: dict, where: dict[str, str], tid: str) -> None:
         raise _Skip("unknown type")
 
 
-def _stale(e: dict, where: dict[str, str]) -> None:
+def _stale(e: RankingRecord, where: dict[str, str]) -> None:
     """Remove batch labels from open candidates that are in no batch."""
-    kept = {c for b in e["batches"] for c in b["candidates"]}
+    kept = {c for b in thaw(e.batches) for c in b["candidates"]}
     for db in all_dbs():
         for row in all_issues(db):
             rid = row.get("id")
@@ -3024,10 +2963,10 @@ def _stale(e: dict, where: dict[str, str]) -> None:
 
 def apply(s: dict, keys: list[str], *, stale: bool, path: str) -> list[tuple[str, str]]:
     """Apply stored actions to live candidates, one key at a time (ADR-0025 Decision 7)."""
-    e = entry(s)
-    tid = e["ticket"]
+    e = ranking_repo(s).ranking()
+    tid = e.ticket
     out: list[tuple[str, str]] = []
-    done = list(e["applied"])
+    done = list(e.applied)
     for key in keys:
         if key in done:
             out.append((key, "already applied"))
@@ -3036,31 +2975,29 @@ def apply(s: dict, keys: list[str], *, stale: bool, path: str) -> list[tuple[str
             if tid is None:
                 raise _Skip("no ranking yet")
             if key.startswith("batch:"):
-                b = next((x for x in e["batches"] if "batch:" + x["name"] == key), None)
+                b = next((x for x in thaw(e.batches) if "batch:" + x["name"] == key), None)
                 if b is None:
                     raise _Skip("no such batch")
-                _apply_batch(b["name"], b, e["where"])
+                _apply_batch(b["name"], thaw(b), dict(e.where))
             elif key.startswith("bugs:"):
-                bb = next((x for x in e["bug_batches"] if "bugs:" + x["name"] == key), None)
+                bb = next((x for x in thaw(e.bug_batches) if "bugs:" + x["name"] == key), None)
                 if bb is None:
                     raise _Skip("no such bug batch")
-                _apply_bug_batch(s, bb["name"], bb, e, tid)
+                _apply_bug_batch(s, bb["name"], thaw(bb), e, tid)
             elif key.startswith("tr:"):
                 n = int(key[3:]) if KEY_RE.fullmatch(key) else -1
-                if not 0 <= n < len(e["triage"]):
+                if not 0 <= n < len(e.triage):
                     raise _Skip("no such verdict")
-                _apply_triage(s, n, e["triage"][n], e, tid)
+                _apply_triage(s, n, thaw(e.triage[n]), e, tid)
             else:
                 m = KEY_RE.fullmatch(key)
                 n = int(key[3:]) if m else -1
-                if not 0 <= n < len(e["housekeeping"]):
+                if not 0 <= n < len(e.housekeeping):
                     raise _Skip("no such action")
-                _apply_hk(n, e["housekeeping"][n], e["where"], tid)
+                _apply_hk(n, thaw(e.housekeeping[n]), dict(e.where), tid)
         except _Done:
             done.append(key)
-            if not isinstance(s.get("candidates"), dict):
-                s["candidates"] = {}
-            s["candidates"]["applied"] = list(done)
+            put_ranking(s, ranking_repo(s).ranking().applied_noted(done))
             save_state(s)
             log(f"candidates: {_lg(key)} already done ({path}, ranking {tid})")
             out.append((key, "already done"))
@@ -3074,15 +3011,13 @@ def apply(s: dict, keys: list[str], *, stale: bool, path: str) -> list[tuple[str
             out.append((key, f"failed ({type(x).__name__})"))
             continue
         done.append(key)
-        if not isinstance(s.get("candidates"), dict):
-            s["candidates"] = {}
-        s["candidates"]["applied"] = list(done)
+        put_ranking(s, ranking_repo(s).ranking().applied_noted(done))
         save_state(s)
         log(f"candidates: {key} applied ({path}, ranking {tid})")
         out.append((key, "applied"))
     if stale and tid is not None and any(k.startswith("batch:") for k in keys):
         try:
-            _stale(e, e["where"])
+            _stale(e, dict(e.where))
         except _ERRORS as x:
             log(f"candidates: stale batch labels failed: {type(x).__name__}")
     return out
@@ -3132,27 +3067,19 @@ def stored_bug_step(s: dict, digest: str, inp: RankInput) -> tuple[BugPart | Non
     """The stored bug step result when its digest is `digest`, revalidated against `inp`.
 
     Returns the part (None when nothing is stored or valid) and the validation messages."""
-    e = s.get("candidates")
-    stored = e.get("bug_step") if isinstance(e, dict) else None
-    if not isinstance(stored, dict) or stored.get("digest") != digest:
+    stored = ranking_repo(s).ranking().bug_step
+    if stored is None or stored.get("digest") != digest:
         return None, []
-    return validate_bugs(stored.get("result"), inp)
+    return validate_bugs(thaw(stored.get("result")), inp)
 
 
 def keep_bug_step(s: dict, digest: str, tid: str, now: datetime, part: BugPart) -> None:
     """Store a valid bug step result under the digest of its input (replaces an older entry)."""
-    e = s.get("candidates")
-    if not isinstance(e, dict):
-        e = s["candidates"] = {}
-    e["bug_step"] = {
-        "digest": digest,
-        "at": iso(now),
-        "ticket": tid,
-        "result": {
-            "status": "done",
-            "fold": copy.deepcopy(part.fold),
-            "bug_batches": copy.deepcopy(part.bug_batches),
-            "triage": copy.deepcopy(part.triage),
-            "overlaps": copy.deepcopy(part.overlaps),
-        },
+    result = {
+        "status": "done",
+        "fold": copy.deepcopy(part.fold),
+        "bug_batches": copy.deepcopy(part.bug_batches),
+        "triage": copy.deepcopy(part.triage),
+        "overlaps": copy.deepcopy(part.overlaps),
     }
+    put_ranking(s, ranking_repo(s).ranking().bug_step_kept(digest, tid, iso(now), result))

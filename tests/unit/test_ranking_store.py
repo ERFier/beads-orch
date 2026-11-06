@@ -68,15 +68,70 @@ _ENTRIES = [
 ]
 
 
+_NORMAL = {
+    "at": None,
+    "db": None,
+    "ticket": None,
+    "requested_at": None,
+    "batches": [],
+    "housekeeping": [],
+    "bug_batches": [],
+    "triage": [],
+    "overlaps": [],
+    "bug_where": {},
+    "bug_origin": {},
+    "where": {},
+    "previous": None,
+    "asked": [],
+    "applied": [],
+    "shown": None,
+    "open": None,
+    "done_seen": None,
+    "pins": [],
+}
+# What the normalised entry of each `_ENTRIES` item was before `candidates.entry` was removed,
+# written out as literals so that the test does not compare the record with itself.
+_EXPECTED = [
+    {},
+    {},
+    {"pins": ["x-1"]},
+    {"batches": [BATCH], "pins": ["x-1"]},
+    {
+        "at": "2026-11-01T10:00:00Z",
+        "db": "x",
+        "ticket": "x-9",
+        "requested_at": "t",
+        "batches": [BATCH],
+        "housekeeping": [
+            {"type": "close", "ids": ["x-5"], "target": None, "parts": None, "reason": ""}
+        ],
+        "bug_batches": [{"name": "bb", "bugs": ["x-2"], "reason": ""}],
+        "triage": [{"id": "x-3", "verdict": "design-sized", "reason": "r"}],
+        "overlaps": [{"id": "x-1", "with": "x-4", "reason": ""}],
+        "bug_where": {"x-2": "y"},
+        "bug_origin": {"x-2": "agent"},
+        "where": {"x-1": "x"},
+        "previous": {
+            "at": "t",
+            "ticket": "x-8",
+            "batches": [{"name": "b0", "candidates": ["x-7"]}],
+        },
+        "asked": ["x-1", "x-2"],
+        "applied": ["batch:b1"],
+        "shown": {"ticket": "x-9", "at": "t", "keys": ["batch:b1"]},
+        "open": {"db": "x", "id": "x-9", "since": "t", "trigger": "tr"},
+        "done_seen": ["a", "b"],
+    },
+    {},
+]
+
+
 @pytest.mark.req("REQ-628")
-@pytest.mark.parametrize("raw", _ENTRIES)
-def test_req628_ranking_holds_the_values_of_the_entry_today(raw):
-    s = {"candidates": dict(raw)}
-    today = cand.entry(s)
-    flat = _flat(ranking(s).ranking())
-    assert flat.pop("pins") == today.pop("pinned")
+@pytest.mark.parametrize("raw, expected", list(zip(_ENTRIES, _EXPECTED, strict=True)))
+def test_req628_ranking_holds_the_values_of_the_entry_today(raw, expected):
+    flat = _flat(ranking({"candidates": dict(raw)}).ranking())
     flat.pop("bug_step")
-    assert flat == {k: v for k, v in today.items() if k != "v"}
+    assert flat == _NORMAL | expected
 
 
 @pytest.mark.req("REQ-628")
