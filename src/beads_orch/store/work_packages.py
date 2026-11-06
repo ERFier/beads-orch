@@ -53,6 +53,10 @@ class StateWorkPackages:
     def get(self, sys_tid: str) -> WorkPackageRecord | None:
         return self._build(sys_tid, self._read().get(sys_tid))
 
+    def has(self, sys_tid: str) -> bool:
+        """True when the `wps` section is a dict with this key, whatever the value is."""
+        return sys_tid in self._read()
+
     def packages(self) -> Iterator[WorkPackageRecord]:
         sec = self._read()
         for tid in sorted(k for k in sec if isinstance(k, str)):

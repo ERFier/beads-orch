@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
+from beads_orch import kinds, loop
 from beads_orch.config import C
 from beads_orch.core.units import StaleRecord, WorkPackageRecord
 from beads_orch.store import _fields
@@ -67,3 +70,64 @@ def test_finish_removes_the_entry():
     repo.finish("sys-1")
     repo.finish("sys-1")
     assert s["wps"] == {} and repo.get("sys-1") is None
+
+
+@pytest.mark.parametrize(
+    ("s", "expected"),
+    [
+        ({"wps": {"sys-1": {"db": "a", "epic": "e"}}}, True),
+        ({"wps": {"sys-1": {}}}, True),
+        ({"wps": {"sys-1": "app"}}, True),
+        ({"wps": {"sys-2": {}}}, False),
+        ({}, False),
+        ({"wps": ["sys-1"]}, False),
+    ],
+    ids=[
+        "well-formed",
+        "empty-entry",
+        "non-dict-entry",
+        "missing-key",
+        "no-section",
+        "bad-section",
+    ],
+)
+def test_has_is_presence_only(s, expected):
+    before = copy.deepcopy(s)
+    assert StateWorkPackages(s).has("sys-1") is expected
+    assert s == before  # reading creates and changes nothing
+
+
+def test_req635_delegation_hook(monkeypatch):
+    s: dict = {}
+    events: list = []
+    monkeypatch.setattr(C, "repos", {"sys": {}, "app": {}}, raising=False)
+    monkeypatch.setattr(kinds, "is_system_level", lambda r: r == "sys")
+    monkeypatch.setattr(kinds, "claimed", lambda db, tid: True)
+    monkeypatch.setattr(kinds, "ensure_ticket", lambda *a, **k: "app-7")
+    monkeypatch.setattr(kinds, "label_add", lambda *a: None)
+    monkeypatch.setattr(kinds, "log", lambda m: None)
+    monkeypatch.setattr(kinds, "emit", lambda name, **kw: events.append((name, kw)))
+    row = {"id": "sys-1", "title": "T", "labels": ["repo:app"]}
+    kinds.process_delegate("sys", row, "delegate", {}, s)
+    assert s["wps"] == {"sys-1": {"db": "app", "epic": "app-7"}}
+    assert events == [("delegated", {"db": "sys", "ticket": row, "target": "app", "epic": "app-7"})]
+
+
+def test_req633_work_package_finished(monkeypatch):
+    s = {"wps": {"sys-1": {"db": "app", "epic": "app-7"}, "sys-2": {"db": "app", "epic": "app-8"}}}
+    calls: list = []
+    logs: list = []
+    monkeypatch.setattr(loop, "open_issues", lambda db: [{"id": "app-8.1"}, {"id": "app-70"}])
+    monkeypatch.setattr(
+        loop, "bd_close", lambda db, tid, why: calls.append(("close", db, tid, why))
+    )
+    monkeypatch.setattr(loop, "label_rm", lambda db, tid, lab: calls.append(("rm", db, tid, lab)))
+    monkeypatch.setattr(loop, "log", logs.append)
+    loop.sync_work_packages(s)
+    assert calls == [
+        ("close", "app", "app-7", "All tickets done"),
+        ("rm", "sys", "sys-1", "awaiting-repo"),
+        ("close", "sys", "sys-1", "Done in app (epic app-7)"),
+    ]
+    assert s["wps"] == {"sys-2": {"db": "app", "epic": "app-8"}}
+    assert logs == ["sys-1: work package finished in app"]

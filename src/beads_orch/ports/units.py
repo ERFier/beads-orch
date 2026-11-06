@@ -141,6 +141,10 @@ class WorkPackageRepository(Protocol):
         """Return the record, or None for no entry or a skipped one; creates nothing."""
         ...
 
+    def has(self, sys_tid: str) -> bool:
+        """True when the section is a dict with this key, whatever the value; no validation."""
+        ...
+
     def packages(self) -> Iterator[WorkPackageRecord]:
         """Yield the records in key order, skipping entries that are not dicts or malformed."""
         ...

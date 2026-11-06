@@ -69,7 +69,7 @@ from .config import (
     root_of,
     tool_tier,
 )
-from .core.units import PendingReview, QuestionRecord, TicketRecord
+from .core.units import PendingReview, QuestionRecord, TicketRecord, WorkPackageRecord
 from .flow import one_line
 from .gitops import (
     KeepError,
@@ -121,6 +121,7 @@ from .store.changes import changes as change_repo
 from .store.questions import questions as question_repo
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
+from .store.work_packages import StateWorkPackages
 from .strategies import effective_family, provider_of
 from .util import git, log
 
@@ -2546,7 +2547,7 @@ def process_delegate(db, i, role, rc, s):
         epic,
         create=bd_create,
     )
-    s["wps"][tid] = {"db": target, "epic": epic}
+    StateWorkPackages(s).delegate(WorkPackageRecord(db=C.system, key=tid, target=target, epic=epic))
     label_add(db, tid, "awaiting-repo")
     log(f"{tid}: delegated to {target} as epic {epic} (planning {plan})")
     emit("delegated", db=db, ticket=i, target=target, epic=epic)
