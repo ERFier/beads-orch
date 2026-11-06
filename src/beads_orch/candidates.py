@@ -1691,8 +1691,12 @@ def trim_bugs(inp: RankInput, limit: int, template: int) -> None:
     Order: bug rows from the end into omitted_bugs, index rows from the end into nothing,
     omitted_bugs from the end.
     """
-    doc = inp.doc
-    bugs, omitted_bugs, cands = doc.get("bugs"), doc.get("omitted_bugs"), doc.get("candidates")
+    rank_doc = inp.doc
+    bugs, omitted_bugs, cands = (
+        rank_doc.get("bugs"),
+        rank_doc.get("omitted_bugs"),
+        rank_doc.get("candidates"),
+    )
     if not (isinstance(bugs, list) and isinstance(omitted_bugs, list) and isinstance(cands, list)):
         return
 
@@ -1970,12 +1974,12 @@ def trim_shortlist(inp: RankInput, limit: int, template: int) -> None:
     A blocked pinned or expedited row is trimmed like any other (blocked wins, as in
     `_ready_forced`): it can never reach the final step, so it must not hold the budget.
     """
-    doc = inp.doc
-    rows_ = doc.get("candidates")
+    rank_doc = inp.doc
+    rows_ = rank_doc.get("candidates")
     if not isinstance(rows_, list):
         return
     blocked = {r["id"] for r in rows_ if r.get("blocked")}
-    keep = set(_forced(doc, {r["id"] for r in rows_})) - blocked
+    keep = set(_forced(rank_doc, {r["id"] for r in rows_})) - blocked
     while template + len(input_text(inp).encode()) > limit:
         at = next((i for i in range(len(rows_) - 1, -1, -1) if rows_[i]["id"] not in keep), None)
         if at is None:
@@ -2110,11 +2114,15 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
     below the floor, the omitted rows are trimmed from the end, and the cap is lowered toward
     SUMMARY_MIN. expedited and pinned are never trimmed.
     """
-    doc = inp.doc
-    closed, changes, omitted = doc.get("closed_recently"), doc.get("changes"), doc.get("omitted")
+    rank_doc = inp.doc
+    closed, changes, omitted = (
+        rank_doc.get("closed_recently"),
+        rank_doc.get("changes"),
+        rank_doc.get("omitted"),
+    )
     if not (isinstance(closed, list) and isinstance(changes, list) and isinstance(omitted, list)):
         return
-    now = parse_time(doc.get("now"))
+    now = parse_time(rank_doc.get("now"))
     details = inp.details
     keep = len(details)
     del closed[CLOSED_MAX:]
@@ -2142,7 +2150,7 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
             else:
                 shown.append(sm)
                 clipped += titled[n] and sm.get("title") != full[n]
-        doc["candidates"] = shown
+        rank_doc["candidates"] = shown
         return template + len(input_text(inp).encode())
 
     def title_cap() -> int | None:
@@ -2163,7 +2171,7 @@ def trim_final(inp: RankInput, limit: int, template: int) -> None:
             changes.pop(0)
         elif not previous_short:
             previous_short = True
-            _short_previous(doc.get("previous"))
+            _short_previous(rank_doc.get("previous"))
         else:
             break
     share = limit // OMITTED_SHARE  # omitted rows may not push top candidates out
