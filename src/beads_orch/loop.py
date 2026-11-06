@@ -112,6 +112,7 @@ from .state import (
     save_state,
     valid_approval,
 )
+from .store.changes import changes as change_repo
 from .store.tickets import tickets as ticket_repo
 from .strategies import provider_of
 from .util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
@@ -640,7 +641,7 @@ def _prune_expedited(s: dict, open_by_db: dict[str, list[dict]]) -> None:
             return False
         return db in C.repos and (repo_path(db) / "openspec" / "changes" / name).is_dir()
 
-    kept, removed = flow.prune(marks, open_by_db, s.get("specs") or {}, folder_exists)
+    kept, removed = flow.prune(marks, open_by_db, change_repo(s), folder_exists)
     if not removed:
         return
     for m in removed:
@@ -834,7 +835,7 @@ def _rank_triggers(s, now):
     """Create one ranking ticket when a trigger is due; never stops the loop (ADR-0025 D9)."""
     try:
         e = candidates.entry(s)
-        done_keys = sorted(k for k, r in (s.get("specs") or {}).items() if r.get("done") is True)
+        done_keys = sorted(f"{r.ref.db}:{r.ref.key}" for r in change_repo(s).changes() if r.done)
         reason, seen = candidates.due(e, C.candidates, done_keys, now)
         changed = seen != e["done_seen"]
         if changed:
