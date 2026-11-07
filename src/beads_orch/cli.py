@@ -2892,11 +2892,12 @@ def _release_after(a) -> int:
     if stored == a.off:
         print(f"orch release after: {tid} did not read back as expected", file=sys.stderr)
         return 1
-    print(
-        f"{tid}: release after merge removed"
-        if a.off
-        else f"{tid}: a release starts after it merges"
-    )
+    if a.off:
+        print(f"{tid}: release after merge removed")
+    elif "openspec-candidate" in (i.get("labels") or []):
+        print(f"{tid}: a release starts after the change that takes it merges")
+    else:
+        print(f"{tid}: a release starts after it merges")
     return 0
 
 
