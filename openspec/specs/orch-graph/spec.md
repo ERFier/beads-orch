@@ -48,7 +48,7 @@ Every instance SHALL be one Beads row with `id` `<repo>:<bead id>`, `title` cut 
 - **THEN** the document has the instances `a:x-1` and `b:x-1` and validates
 
 ### Requirement: Every instance links to the flow step it stands at
-Every instance's `step` SHALL be chosen by the fixed table of design Decision 4 from the row's status, hold labels, close reason prefix, role kind, question file and the repos' pipeline runs, and SHALL name a node of the document. (REQ-432)
+Every instance's `step` SHALL be chosen by the fixed table of design Decision 4 from the row's status, hold labels, close reason prefix, role kind, question file and the repos' pipeline runs, and SHALL name a node of the document. A `ready-to-merge` row without `needs-human` SHALL stand at the step its approval decision gives (read-model REQ-660). (REQ-432)
 
 #### Scenario: Merged ticket
 - **WHEN** row `app-1` is closed with the close reason `Merged into develop`
@@ -77,6 +77,10 @@ Every instance's `step` SHALL be chosen by the fixed table of design Decision 4 
 #### Scenario: Change with open tickets
 - **WHEN** change ticket `app-4` is open, the pipeline does not stand at it, and its open descendants have roles of kind `work`
 - **THEN** its step is `change:tickets`
+
+#### Scenario: Change member ready to merge
+- **WHEN** row `app-4.2` is open, labelled `ready-to-merge`, and merges into the change branch of its change without approval
+- **THEN** its step is `ticket:merge`, not `ticket:approval`
 
 ### Requirement: Relations come from Beads, state and questions
 The document SHALL hold one relation per link of design Decision 5: `parent`, every Beads dependency except `parent-child` (from the row holding it, named by its type), `reviews`, `plans`, `delegates`, `asks` and `mirrors`. Duplicates SHALL be dropped and relations SHALL be sorted by `from`, `rel`, `to`. (REQ-433)
@@ -113,11 +117,15 @@ An instance with a shared or local ticket record SHALL carry `loops`, the counts
 - **THEN** its instance has no `loops` and no `path` key
 
 ### Requirement: Instances carry their dispatch queue position
-An instance that the loop would start now SHALL carry `queue`, its 1-based position in the order of `loop.dispatch_order` over all repos, which is the order `orch queue` prints. Other instances SHALL not carry `queue`. (REQ-435)
+An instance that the loop would start now SHALL carry `queue`, its 1-based position in the read model's dispatch order over all repos, repo after repo, which is the order `orch queue` prints. A ticket below a running ticket is not in that order. Other instances SHALL not carry `queue`. (REQ-435)
 
 #### Scenario: Same order as orch queue
 - **WHEN** `app-3` and `app-5` are ready and change `x` holding `app-5` is expedited
 - **THEN** `app:app-5` has `queue` 1 and `app:app-3` has `queue` 2
+
+#### Scenario: Below a running ticket
+- **WHEN** `app-6` runs and its ready child `app-6.1` would pass the dispatch filter
+- **THEN** `app:app-6.1` carries no `queue`, and `orch queue` does not list `app-6.1`
 
 ### Requirement: orch graph renders with the flow renderers
 `orch graph` SHALL render through `flowrender.render`: `text` as a tree by `parent` with kind, status, role, step, queue position, loop counts, other relations and path; `mermaid` and `dot` as the instance graph, one cluster per repo; `bpmn` as the flow levels with a text annotation per node listing its instances; `json` as the document. The output SHALL validate before it is printed, and a document without instances SHALL render as before. (REQ-436)

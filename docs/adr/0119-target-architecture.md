@@ -53,6 +53,8 @@ Repositories in `store/` read and write the unit records and the outbox over tod
 > **Note (2026-11-06):** [ADR-0135](0135-unit-records-runs.md) implements this decision for the PipelineRun, ReleaseRun, Ranking and Proposal units (typed, versioned records behind `store/runs.py` and `store/ranking.py`).
 
 > **Note (2026-11-06):** [ADR-0132](0132-read-model.md) implements the read-model part of this decision for `orch status`, `pending` and `queue` (step E1). `orch graph` and `orch flow show` (E2, `beads-orch-elp4`) stay open.
+>
+> **Note (2026-11-07):** [ADR-0143](0143-read-model-graph.md) implements the read-model part of this decision for `orch graph` (step E2, `beads-orch-elp4`), whose instance layer is the one `orch flow show` leaves empty. E2 is done.
 
 ### Decision 6: Layers with an import check in the gate
 
