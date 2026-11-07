@@ -120,6 +120,8 @@ Rejected:
 - **A new instance key per state machine:** the link of an instance to a flow step is the point of the schema; a second key per machine would be a second contract.
 - **`ticket:human-approval` for `ready-to-merge`:** it needs the approval rules of `gitops.hold_for_approval` to tell whether a human must approve; `ticket:approval` is where the ticket waits either way.
 
+> **Note (2026-11-07):** The `ready-to-merge` row follows [ADR-0143](0143-read-model-graph.md) Decision 4: it stands at `ticket:human-approval`, `ticket:merge` or `ticket:approval` by the read model's approval decision (REQ-660, bug `beads-orch-uono`).
+
 ### Decision 5: Relations (REQ-433)
 
 `{"from": A, "to": B, "rel": R}`, read "A R B". A Beads dependency keeps Beads' direction: A holds the dependency on B, so for `blocks` B blocks A, and for `discovered-from` A was found from B.
@@ -149,6 +151,8 @@ Rejected:
 
 - **Estimates:** a separate candidate (`beads-orch-esx`); `path` holds measured past durations only.
 - **Wait reasons:** `orch queue --all` has them and they need more reads; `queue` holds only the position.
+
+> **Note (2026-11-07):** The queue positions follow [ADR-0143](0143-read-model-graph.md) Decision 5: they number the read model's dispatch order, which leaves out tickets below a running ticket, as `orch queue` does (REQ-435).
 
 ### Decision 7: Validation of the optional keys (REQ-438)
 

@@ -1383,14 +1383,6 @@ def _queue_reason_text(reason: str, detail: str) -> str:
     return f"{QUEUE_REASONS[reason]}: {text}" if text else QUEUE_REASONS[reason]
 
 
-def pause_inputs(s, now: datetime) -> tuple[frozenset[str], dict[str, str]]:
-    """The paused repos and their `until` texts that `loop.dispatch_order` takes; reads only."""
-    from .loop import _until_text
-
-    active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
-    return frozenset(active), {p: _until_text(e["until"]) for p, e in active.items()}
-
-
 def cmd_queue(a):
     """Print the dispatch order and, with --all, why other tickets wait; writes nothing."""
     from . import schedule  # lazy: agentcli imports cli and must not load schedule (REQ-255)
