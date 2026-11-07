@@ -30,6 +30,7 @@ from ..store.changes import changes as change_repo
 from ..store.tickets import tickets
 from ..util import utc_z
 from . import events as app_events
+from . import flowshadow
 
 
 def _change_name(key: str) -> str:
@@ -129,6 +130,19 @@ def change_spec(
 
 
 _CHANGE_KINDS = (MergeKind.CHANGE_MERGE, MergeKind.BUG_BATCH)
+
+
+def _observe_merged(db: str, tid: str, s: dict, spec: MergeSpec) -> None:
+    # F2 (beads-orch-r28a): the ticket is merged and closed; a failing read never stops the loop.
+    try:
+        record = gitops.ticket_repo(s).get(db, tid)
+    except Exception:  # noqa: BLE001 - the shadow only watches
+        record = None
+    integration = spec.kind is MergeKind.TICKET_INTO_CHANGE_BRANCH
+    flowshadow.observe(
+        db, tid, "merge", "merged", "merged",
+        record=record, flags=("integration",) if integration else (),
+    )  # fmt: skip
 
 
 class GitMergeEffects:
@@ -242,6 +256,7 @@ class GitMergeEffects:
 
     def after_close(self, spec: MergeSpec) -> None:
         s, db = self.s, self.db
+        _observe_merged(db, self.tid, s, spec)
         if spec.kind in _CHANGE_KINDS:
             key = spec.after.change_key
             held = gitops._record_at(s, key)

@@ -443,7 +443,9 @@ def test_req224_a_union_resolution_is_committed_as_the_base_merge(run):
 
 def test_req224_a_base_moving_during_the_run_is_a_send_back(run, monkeypatch):
     sent, seen = [], []
-    monkeypatch.setattr(kinds, "send_back", lambda db, i, s, why, path: sent.append(why) or True)
+    monkeypatch.setattr(
+        kinds, "send_back", lambda db, i, s, why, path, **_kw: sent.append(why) or True
+    )
     monkeypatch.setattr(
         kinds,
         "ensure_base",

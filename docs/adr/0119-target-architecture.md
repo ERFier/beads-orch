@@ -20,6 +20,8 @@ Tests monkeypatch module attributes. A rewrite or a big module move would break 
 
 Everything orch drives is a **unit** of a known kind (`core.units.UnitKind`). It has a reference (`UnitRef`) and a versioned record (`UnitRecord`: state, version, data, schema). A unit changes state only by a transition of its kind's state machine. `flowdef` describes these state machines today. A flow engine will run them (candidates F1–F3).
 
+> **Note (2026-11-06):** [ADR-0139](0139-flow-engine-shadow.md) implements this decision in shadow mode for the Ticket and Review units (step F1): a pure flow engine computes every ticket-level transition from `flowdef.TICKET` beside the code, decides nothing, and reports differences as `flow-drift` journal lines and in `orch flow drift`. F2 (`beads-orch-r28a`) lets the engine drive and removes the shadow.
+
 ### Decision 2: Domain events with an outbox
 
 **Amendment (2026-11-05, `beads-orch-2c40`):** [ADR-0122](0122-events-outbox.md) Decision 4 sets a provisional version rule until unit records exist (C1, `beads-orch-td2a`): an event's version is one more than the highest stored version of that unit in the outbox, or 1; events of one publish call for one unit share it.
