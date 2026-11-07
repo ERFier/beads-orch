@@ -5,6 +5,8 @@ Features: `parallel-dispatch`, `schedule-profiles`
 
 `orch run` starts several jobs at once: agents, gates and merges. A pool limits how many run together and lets a start wait until the host has room. Schedule profiles change those limits by time of day.
 
+A waiting release gate goes first. While it waits for `max_gates` or the gate CPU share, no other gate (attempt, rerun, merge, pipeline command) starts; running gates and agent runs are not stopped.
+
 ## When it acts
 
 Every pass of `orch run`, before a job starts. A start that has to wait gives its slot back, so other work is not blocked behind it. A profile applies from the moment its window opens.
@@ -14,6 +16,7 @@ Every pass of `orch run`, before a job starts. A start that has to wait gives it
 - `orch status` shows the running jobs, the active profile and why a start waits.
 - `orch queue` shows which tickets start next and, with `--all`, why others wait.
 - The run journal records each admission wait.
+- A gate that waits behind a waiting release gate shows `waiting for release gate`.
 - A start with no estimate of its own uses an estimate of the same work or type in the repo, and the waiting line names it, for example `memory: need 625 MB (estimate from review runs of any tool), …`.
 
 ## What you can decide
@@ -24,4 +27,4 @@ Every pass of `orch run`, before a job starts. A start that has to wait gives it
 
 ## Details
 
-[ADR-0046](../../adr/0046-parallel-dispatch.md), [ADR-0072](../../adr/0072-gate-cpu-share.md), [ADR-0098](../../adr/0098-pool-admission.md) and the spec [parallel-dispatch](../../../openspec/specs/parallel-dispatch/spec.md).
+[ADR-0046](../../adr/0046-parallel-dispatch.md), [ADR-0072](../../adr/0072-gate-cpu-share.md), [ADR-0098](../../adr/0098-pool-admission.md) [ADR-0146](../../adr/0146-release-gate-first.md) (a waiting release gate goes first), and the spec [parallel-dispatch](../../../openspec/specs/parallel-dispatch/spec.md).
