@@ -102,6 +102,7 @@ from .notify import safe, ticket_text
 from .services.admission import AdmissionFacts, Drain, Wip
 from .shared import INSTANCE_RE, adopt, instance_id, migrate
 from .state import (
+    _rewrite_state,
     add_run,
     approval_of,
     clean_reason,
@@ -951,6 +952,41 @@ def _unranked(s, e) -> tuple[str | None, list[str], bool]:
 _DRAIN_SEEN: list[bool] = [False]
 
 
+def _store_complete(s: dict, before: object, after: object) -> None:
+    """Write only `complete` of the drain, under the state lock, if the same drain is still set.
+
+    The pass read the state before it asked Beads; an `orch undrain` or a new `orch drain` that
+    landed meanwhile must win, so the disk entry is re-checked here (ADR-0138 Decision 8).
+    """
+    ident = ("by", "since", "reason")
+    mine = after if isinstance(after, dict) else {}
+
+    def apply(disk: dict) -> dict:
+        cur = disk.get("drain")
+        if not isinstance(cur, dict) or any(cur.get(k) != mine.get(k) for k in ident):
+            log("drain: changed on disk meanwhile; kept the operator's change")
+            return disk
+        new = {k: v for k, v in cur.items() if k != "complete"}
+        if mine.get("complete") is not None:
+            new["complete"] = mine["complete"]
+        disk["drain"] = new
+        return disk
+
+    _rewrite_state(apply, "drain")
+    # Adopt the disk value so a later save_state of s sees no change of its own.
+    disk_now = load_state().get("drain")
+    if disk_now is None:
+        s.pop("drain", None)
+    else:
+        s["drain"] = disk_now
+    base = getattr(s, "_base", None)
+    if isinstance(base, dict):
+        if disk_now is None:
+            base.pop("drain", None)
+        else:
+            base["drain"] = copy.deepcopy(disk_now)
+
+
 def _drain_pass(s: dict, now: datetime, facts: AdmissionFacts, running: int) -> None:
     """Log the start of a drain once and let the drain write or clear `complete`."""
     if facts.drain is None:
@@ -962,8 +998,9 @@ def _drain_pass(s: dict, now: datetime, facts: AdmissionFacts, running: int) -> 
     try:
         before = s.get("drain")
         drain_progress(s, admission_facts(s, now), running, now=now)
-        if s.get("drain") != before:
-            save_state(s)
+        after = s.get("drain")
+        if after != before:
+            _store_complete(s, before, after)
     except Exception as e:  # noqa: BLE001 - a drain never stops the loop
         log(f"drain: progress failed: {type(e).__name__}")
 
