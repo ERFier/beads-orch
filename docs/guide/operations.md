@@ -52,7 +52,7 @@ The fix is usually to split the ticket or shorten its description. Raise `contex
 
 ### The argv ceiling
 
-A tool whose command passes the prompt as one argument (`{prompt}` in its command) is limited by the operating system: on Linux one argument may hold about 128 KiB. At the default budget (51 200 bytes) a prompt is far below that. A large window raises the budget, but the default caps still bound the cuttable parts to about 80 000 bytes together, so only a core above about 50 000 bytes (a very large ticket description) can reach the limit. ADR-0107 decides that such a tool's budget is clamped to 120 000 bytes, so an oversized core becomes the needs-human case above instead of an argument-size error. That clamp is decided but not yet built; until it is, a core that large fails at the argument limit, and the fix is the same: split the ticket.
+A tool whose command passes the prompt as one argument (`{prompt}` in its command) is limited by the operating system: on Linux one argument may hold about 128 KiB. At the default budget (51 200 bytes) a prompt is far below that. A large window raises the budget, but the default caps still bound the cuttable parts to about 80 000 bytes together, so only a core above about 50 000 bytes (a very large ticket description) can reach the limit. Such a tool's budget is therefore capped at 120 000 bytes (ADR-0107, REQ-657), and a core above it gets the needs-human reason above, with `M` taken from the clamped budget, instead of failing at the argument limit. The fix is the same: split the ticket.
 
 ### How to check it
 
