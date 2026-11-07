@@ -307,7 +307,7 @@ def written(e):
     for _, *a in e.bd:
         if a[0] == "create":
             out.append(a[a.index("-d") + 1])
-        elif a[0] == "update":
+        elif a[0] == "update" and "--append-notes" in a:
             out.append(a[a.index("--append-notes") + 1])
     return out
 
