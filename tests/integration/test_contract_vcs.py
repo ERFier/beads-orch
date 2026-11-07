@@ -12,7 +12,7 @@ import pytest
 from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.git import GitVcs
-from beads_orch.ports.vcs import SyncOutcome, Vcs, VcsError
+from beads_orch.ports.vcs import AutoMerge, SyncOutcome, Vcs, VcsError
 from tests.fakes.vcs import MemoryVcs
 
 
@@ -121,6 +121,45 @@ def test_merge_commit(repo):
     assert (out.ok, out.kind, out.why) == (True, "", "")
     assert out.commit == port.resolve("target") and out.commit not in (old, head)
     assert port.is_ancestor(old, out.commit) and port.is_ancestor(head, out.commit)
+
+
+def test_merge_commit_of_a_merged_and_an_unmerged_tip(repo):
+    port, _, old, head = repo
+    assert port.merge_commit_of(head, "target") is None
+    out = port.merge_into("source", "target", allowed=lambda _: True)
+    if isinstance(port, MemoryVcs):
+        port.merge_commits[(head, "target")] = out.commit
+    assert port.merge_commit_of(head, "target") == out.commit
+    assert port.merge_commit_of(old, "target") is None
+    assert port.merge_commit_of("0" * 40, "target") is None
+
+
+def _refs(root):
+    return g(root, "for-each-ref")
+
+
+def test_auto_merge_returns_tree_and_conflicts_and_leaves_nothing(repo, tmp_path, monkeypatch):
+    port, root, old, head = repo
+    if isinstance(port, MemoryVcs):
+        conflict = AutoMerge("f" * 40, ("tracked",))
+        port.auto_merges[("ours", "source")] = conflict
+        assert port.auto_merge("ours", "source") == conflict
+        assert port.auto_merge("ours", "absent") is None
+        return
+    monkeypatch.setattr(adapters_git.C, "wt_root", tmp_path / "wt", raising=False)
+    g(root, "checkout", "-q", "-b", "ours", old)
+    (root / "tracked").write_text("ours")
+    g(root, "commit", "-qam", "ours")
+    g(root, "checkout", "-q", "human")
+    refs = _refs(root)
+    out = port.auto_merge("ours", "source")
+    assert out is not None and out.paths == ("tracked",)
+    assert g(root, "cat-file", "-t", out.tree) == "tree"
+    assert "<<<<<<<" in g(root, "show", f"{out.tree}:tracked")
+    assert port.auto_merge("absent", "source") is None  # git fails
+    assert _refs(root) == refs
+    assert g(root, "worktree", "list").count("\n") == 0
+    assert not list((tmp_path / "wt").glob("*/_automerge-*"))
 
 
 def test_resolve_and_ancestry(repo):
