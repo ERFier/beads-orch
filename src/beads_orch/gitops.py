@@ -24,6 +24,7 @@ from typing import Any, NamedTuple, TypeGuard
 
 from . import approval, confkeys, decisions, flow, hooks, journal, pool
 from .adapters.git import vcs
+from .app import flowshadow
 from .beads import (
     all_issues,
     bd_close,
@@ -3412,9 +3413,13 @@ def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> No
                 log(f"{rec.key}: could not delete {name}: {res.stderr[-300:]}")
             else:
                 log(f"{rec.key}: {epic} merged into {base}; {name} deleted")
+            # F2 (beads-orch-r28a): the replan is finished; its sub-tickets carry the work.
+            flowshadow.observe(db, epic, "replan", "replan-done", "closed")
             continue
         _apply(s, rec, lambda r: r.finished())
         log(f"{rec.key}: {epic} closed without a merge; {name} kept")
+        # F2 (beads-orch-r28a): the replan is finished; its sub-tickets carry the work.
+        flowshadow.observe(db, epic, "replan", "replan-done", "closed")
 
 
 def open_replan_change(db: str, i: dict, s: dict) -> str | None:
