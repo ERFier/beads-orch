@@ -45,13 +45,13 @@ from . import (
     progress,
     secrets,
     skills,
-    slots,
     speckit,
     specs,
     strategies,
     util,
 )
 from .adapters.beads import tracker
+from .app import admission as _admission
 from .app import readmodel as _read_model
 from .beads import (
     RELEASE_AFTER_KEY,
@@ -98,6 +98,7 @@ from .gitops import (
 )
 from .hooks import load_plugins
 from .notify import event as notify_event
+from .services.admission import rank_key
 from .services.questions import AlreadyAnswered, AskRequest
 from .services.readmodel import UNPLANNED, ApprovalView, Need, ReadModel, RepoView
 from .state import (
@@ -830,6 +831,32 @@ def _local_until(until) -> str:
     return f"{until.astimezone():%Y-%m-%d %H:%M} (local)"
 
 
+def _drain_lines(s: dict, open_rows: Mapping[str, list[dict]]) -> list[str]:
+    """The drain line of `orch status` (ADR-0138 Decision 8); nothing without a drain."""
+    entry = _admission.drain_entry(s)
+    if entry is None:
+        return []
+    since = parse_time(entry["since"])
+    when = f"{since.astimezone():%Y-%m-%d %H:%M} (local)" if since else one_line(entry["since"], 32)
+    done = entry.get("complete")
+    if isinstance(done, str):
+        t = parse_time(done)
+        shown = f"{t.astimezone():%Y-%m-%d %H:%M} (local)" if t else one_line(done, 32)
+        return [f"Drained since {shown}"]
+    try:
+        left = _admission.started_left(s, _admission.facts(s, datetime.now(UTC)), open_rows)
+        count = str(left)
+    except Exception:  # noqa: BLE001 - an unreadable repo shows the count as unknown
+        count = "?"
+    reason = clean_reason(entry["reason"])
+    by = one_line(entry["by"], 64)
+    return [
+        f"Draining (set by {by} since {when}"
+        + (f", {reason}" if reason else "")
+        + f"): {count} started units left"
+    ]
+
+
 def _changes_lines(model: ReadModel) -> list[str]:
     """One line per change unit, sorted by state key (ADR-0019 Decision 6, REQ-619)."""
     rows = [(r, c) for r in model.repos for c in r.changes]
@@ -1161,6 +1188,8 @@ def cmd_status(a):
     for db, i, who in foreign:
         print(f"Claimed by another orch instance {who}: {i['id']} ({db})")
     active = [(p, e) for p, e in sorted(pause_entries(s, datetime.now(UTC)).items()) if e["active"]]
+    for line in _drain_lines(s, model.open_rows):
+        print(line)
     dp = dispatch_pause(s, datetime.now(UTC))
     if dp is not None and dp["active"]:
         reason = clean_reason(dp["reason"])
@@ -1325,6 +1354,7 @@ QUEUE_REASONS = {
     "sub-tickets": "open sub-tickets",
     "change-held": "change held",
     "change-slot": "waiting for a change slot",
+    "drain": "drain",
     "ancestor-running": "waiting for the running job of",
 }
 
@@ -1338,8 +1368,8 @@ def _queue_detail(reason: str, detail: str) -> str:
 
 def _queue_reason_text(reason: str, detail: str) -> str:
     text = _queue_detail(reason, detail)
-    if reason == "wip":
-        return text
+    if reason in ("wip", "drain"):
+        return text if reason == "wip" else "drain"
     if reason == "change-slot" and text.startswith(QUEUE_REASONS[reason]):
         return text
     if reason == "in-progress":
@@ -1970,6 +2000,32 @@ def cmd_unpause(a) -> int:
     return 0
 
 
+def _caller() -> str:
+    try:
+        return one_line(getpass.getuser(), 64) or "unknown"
+    except Exception:  # noqa: BLE001 - any failure of the user lookup means unknown
+        return "unknown"
+
+
+def cmd_drain(a) -> int:
+    s = load_state()
+    entry = _admission.set_drain(s, _caller(), a.reason)
+    save_state(s)
+    why = f": {entry['reason']}" if entry["reason"] else ""
+    print(f"draining: no new work starts; started work finishes{why}")
+    return 0
+
+
+def cmd_undrain(a) -> int:
+    s = load_state()
+    if not _admission.clear_drain(s):
+        print("not draining")
+        return 0
+    save_state(s)
+    print("drain ended")
+    return 0
+
+
 def cmd_pause(a) -> int:
     if a.provider and a.all_:
         print("orch pause: give a provider or --all, not both", file=sys.stderr)
@@ -2421,21 +2477,22 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
                 f"  Retry: close {tid} or orch pipeline resume --repo {d}; "
                 f"continue: orch pipeline skip {_pl_text(step, 60)} --repo {d}"
             )
-    flying = slots.units(s, db)
+    slot_repo = _admission.slot_repo(s, db)
+    flying = slot_repo.units
     if flying:
-        maximum = C.pipelines[db].get("max_changes", 1)
+        maximum = slot_repo.limit
         shown_changes = ", ".join(
             f"{_pl_text(u.name, 100)} ("
             + {
                 "change": f"plan {_pl_text(u.plan or '', 80)}",
                 "bugs": "bug batch",
                 "replan": "mini change",
-            }[u.kind]
+            }[_admission.kind_word(u.kind)]
             + ")"
             for u in flying
         )
         lines.append(f"In flight ({len(flying)} of {maximum}): {shown_changes}")
-    queue = sorted(slots.waiting(s, db), key=slots._rank)
+    queue = sorted(slot_repo.waiting, key=_slot_rank)
     if queue:
         lines.append("Waiting for a slot: " + ", ".join(_pl_text(u.name, 100) for u in queue))
     for x in e["parked"]:
@@ -2457,8 +2514,13 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
     return lines
 
 
+def _slot_rank(u):
+    return rank_key(u.priority, u.since, u.key)
+
+
 def _pl_json(s, db: str, configured: bool) -> dict:
     e = _run_view(s, db)
+    slot_repo = _admission.slot_repo(s, db)
     steps = (
         e["steps"]
         if e["run"] and e["state"] != "done"
@@ -2475,25 +2537,25 @@ def _pl_json(s, db: str, configured: bool) -> dict:
         "configured": configured,
         **{k: e[k] for k in keys},
         "early": e["early"],
-        "max_changes": C.pipelines.get(db, {}).get("max_changes", 1),
+        "max_changes": slot_repo.limit,
         "in_flight": [
             {
                 **next((x for x in e["in_flight"] if x["key"] == u.key), {}),
                 "name": u.name,
                 "key": u.key,
-                "kind": u.kind,
+                "kind": _admission.kind_word(u.kind),
             }
-            for u in slots.units(s, db)
+            for u in slot_repo.units
         ],
         "slot_waiting": [
             {
                 "key": u.key,
                 "name": u.name,
-                "kind": u.kind,
+                "kind": _admission.kind_word(u.kind),
                 "priority": u.priority,
                 "since": u.since,
             }
-            for u in sorted(slots.waiting(s, db), key=slots._rank)
+            for u in sorted(slot_repo.waiting, key=_slot_rank)
         ],
         "parked": [
             {
@@ -3675,6 +3737,14 @@ def build_parser():
     _arg(x, "paused", "provider", nargs="?", help="provider to unpause (default: all)")
     x.set_defaults(f=cmd_unpause)
     x = sub.add_parser(
+        "drain",
+        help="start no new work and let the started work finish, until orch undrain",
+    )
+    _arg(x, "none", "--reason", metavar="TEXT", default="", help="why, shown by orch status")
+    x.set_defaults(f=cmd_drain)
+    x = sub.add_parser("undrain", help="end a drain: new work starts again")
+    x.set_defaults(f=cmd_undrain)
+    x = sub.add_parser(
         "pause",
         help="pause one provider, or with --all every new ticket, until orch unpause "
         "or the given end",
@@ -4838,7 +4908,19 @@ _COMPLETERS = {
 
 
 REFUSED_IN_AGENT_RUN = frozenset(
-    {"run", "plan", "approve", "answer", "notify", "unpause", "pause", "secret", "decisions"}
+    {
+        "run",
+        "plan",
+        "approve",
+        "answer",
+        "notify",
+        "unpause",
+        "pause",
+        "drain",
+        "undrain",
+        "secret",
+        "decisions",
+    }
 )
 REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
     {

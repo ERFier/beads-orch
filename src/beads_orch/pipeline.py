@@ -23,9 +23,10 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TypeGuard
 
-from . import __version__, agents, candidates, config, confkeys, hooks, pool, progress, slots
+from . import __version__, agents, candidates, config, confkeys, hooks, pool, progress
 from .adapters.git import vcs
 from .agents import install_fingerprint
+from .app import admission
 from .approval import clean
 from .beads import (
     all_issues,
@@ -56,6 +57,7 @@ from .config import (
     integration_branches,
     repo_path,
 )
+from .core.admission import StartRequest
 from .core.units import (
     CloseCheck,
     InFlightChange,
@@ -68,6 +70,8 @@ from .core.units import (
     RunState,
     SlotWait,
     StaleRecord,
+    UnitKind,
+    UnitRef,
 )
 from .flow import check_change_name, one_line, valid_mark
 from .gitops import (
@@ -97,7 +101,7 @@ from .journal import iso
 from .notify import event as notify_event
 from .notify import safe
 from .ports.units import RunKind, RunRecord
-from .slots import change_merge_priority
+from .services.admission import AdmissionFacts, change_merge_priority
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import _read_state_doc, _rewrite_state, flagged_dbs, run_dbs, save_state
 from .store.changes import changes as change_repo
@@ -641,7 +645,6 @@ def _run_event(
     try:
         from .app import events
         from .core.events import UnitTransitioned
-        from .core.units import UnitKind, UnitRef
 
         unit = UnitKind.RELEASE_RUN if kind is RELEASE else UnitKind.PIPELINE_RUN
         events.publish(
@@ -665,7 +668,6 @@ def _run_closed(db: str, rec: RunRecord, kind: Kind) -> None:
     try:
         from .app import events
         from .core.events import UnitClosed
-        from .core.units import UnitKind, UnitRef
 
         unit = UnitKind.RELEASE_RUN if kind is RELEASE else UnitKind.PIPELINE_RUN
         events.publish(
@@ -812,7 +814,7 @@ def _begin(
     if early:
         text = (
             f"run {rec.run} started for a free change slot: {len(rec.in_flight)} of "
-            f"{C.pipelines[db].get('max_changes', 1)} changes in flight"
+            f"{admission.limit(db) or 1} changes in flight"
         )
         log(f"pipeline {db}: {text}")
         _run_event(db, rec, kind, "", "started", message=text)
@@ -1274,6 +1276,13 @@ def _record(s, key: str):
     return change_repo(s).get(db, path)
 
 
+def _drained(s, now: datetime) -> bool:
+    """A drain refuses a new pipeline run (ADR-0138 Decision 7); a queued start stays queued."""
+    facts = admission.facts(s, now, with_slots=False)
+    request = StartRequest(UnitKind.PIPELINE_RUN, "", new=True)
+    return admission.manager().decide(request, facts) is not None
+
+
 def _start_condition(s, db: str, rec: RunRecord, now: datetime) -> RunRecord:
     done_keys = sorted(
         r.key for r in change_repo(s).changes(db) if r.done and replan_of(r.key) is None
@@ -1295,7 +1304,7 @@ def _start_condition(s, db: str, rec: RunRecord, now: datetime) -> RunRecord:
         log(f"pipeline {db}: run {rec.run} for a free slot ended: change {name} finished first")
         rec = rec.finished()
         _run_closed(db, rec, CHANGE)
-    if rec.run_state is RunState.DONE and rec.queue:
+    if rec.run_state is RunState.DONE and rec.queue and not _drained(s, now):
         first, rest = rec.queue[0], rec.queue[1:]
         rec = _begin(rec.evolve(queue=rest), db, first, 0, now)
     return rec
@@ -1329,12 +1338,14 @@ def _early_start(s, db: str, rec: RunRecord, now: datetime) -> RunRecord:
         or "propose" not in steps
         or "plan" not in steps
         or C.candidates["autonomy"] != 3
+        or _drained(s, now)
     ):
         return rec
 
     def slot(run: RunRecord) -> bool:
-        n, limit = slots.count(s, db, run=run), cfg.get("max_changes", 1)
-        return n < limit and (n >= 1 or run.skipped_propose)
+        repo = admission.slot_repo(s, db, run=run)
+        n = len(repo.held)
+        return n < repo.limit and (n >= 1 or run.skipped_propose)
 
     if not slot(rec):
         return rec
@@ -1563,9 +1574,9 @@ def pipeline_repos() -> list[str]:
 
 def _grant_slots(s: dict, db: str, now: datetime) -> None:
     """Give free change slots once per pass (REQ-572, design Decision 3)."""
-    before = slots.count(s, db)
-    slots.grant(s, db, now)
-    if slots.count(s, db) != before:
+    before = admission.count(s, db)
+    admission.grant(s, db, now)
+    if admission.count(s, db) != before:
         save_state(s)
 
 
@@ -3145,12 +3156,12 @@ def _propose_gate(ctx: StepContext) -> Outcome | None:
     last = plans[-1] if plans else ctx.index  # no later `plan`: skip `propose` alone
     try:
         rec = ctx.record = _prune_in_flight(s, db, ctx.record, read_tickets=True)
-        limit = C.pipelines[db].get("max_changes", 1)
-        n = slots.count(s, db, read_tickets=True, run=rec)
+        repo = admission.slot_repo(s, db, read_tickets=True, run=rec)
+        limit, n = repo.limit, len(repo.held)
         if n < limit or _next_holds_expedited(ctx):
             ctx.record = ctx.record.evolve(skipped_propose=False)
             return None
-        names = ", ".join(u.name[:100] for u in slots.units(s, db, read_tickets=True, run=rec))
+        names = ", ".join(u.name[:100] for u in repo.units)
     except (OSError, subprocess.SubprocessError, ValueError) as ex:
         return Outcome("wait", f"waiting for batch eligibility check ({type(ex).__name__})")
     log(f"pipeline {db}: run {rec.run} skips propose: {n} of {limit} changes in flight ({names})")
@@ -3170,6 +3181,8 @@ def _propose(ctx: StepContext) -> Outcome:
         if resumed is not None:
             ctx.record = ctx.record.evolve(skipped_propose=False)
             return resumed
+        if _drained(ctx.s, ctx.now):
+            return Outcome("wait", "drain")
         batch, out = _chosen_batch(ctx)
         if out is not None:
             return out
@@ -3225,31 +3238,28 @@ def _slot_wait(ctx: StepContext) -> Outcome | None:
     db, s = ctx.db, ctx.s
     rec = ctx.record = _prune_in_flight(s, db, ctx.record, read_tickets=True)
     cands = [c for c in (rec.proposal.candidates if rec.proposal else ()) if isinstance(c, str)]
-    name = slots.plan_name(rec)
+    name = admission.plan_name(rec)
     if _expedited_ids(s, db, cands) or change_expedited(
         s.get("expedited"), db, name or "", rec.change_ticket
     ):
         ctx.record = rec.slot_cleared()
         return None
-    limit = C.pipelines[db].get("max_changes", 1)
-    n = slots.count(s, db, read_tickets=True, run=rec)
-    if n < limit and not slots.waiting(s, db, run=rec):
+    repo = admission.slot_repo(s, db, read_tickets=True, run=rec)
+    limit, n = repo.limit, len(repo.held)
+    if n < limit and not repo.waiting:
         ctx.record = rec.slot_cleared()
         return None
     if rec.slot_wait is None:
         prio = change_merge_priority(None, _open_priorities(db, cands), False)
         rec = ctx.record = rec.slot_waiting(SlotWait(prio, utc_z(ctx.now)))
     sw = rec.slot_wait
-    if (
-        sw is not None
-        and n < limit
-        and slots.may_plan(
-            s, db, sw.priority, sw.since, False, key=f"{db}:{name}" if name else "", run=rec
-        )
-    ):
-        ctx.record = rec.slot_cleared()
-        return None
-    names = ", ".join(u.name[:100] for u in slots.units(s, db, read_tickets=True, run=rec))
+    if sw is not None and n < limit:
+        key = f"{db}:{name}" if name else ""
+        request = admission.plan_request(db, sw.priority, sw.since, False, key)
+        if admission.manager().decide(request, AdmissionFacts(slots={db: repo})) is None:
+            ctx.record = rec.slot_cleared()
+            return None
+    names = ", ".join(u.name[:100] for u in repo.units)
     return Outcome("wait", f"waiting for a change slot: {n} of {limit} in flight ({names})")
 
 
@@ -3361,6 +3371,8 @@ def _plan(ctx: StepContext) -> Outcome:
     folder = p.folder or ""
     batch = rec.batch or p.change
     intro = f"Planned by the change pipeline of {db} (run {rec.run}, batch {batch})."
+    if _drained(ctx.s, ctx.now):
+        return Outcome("wait", "drain")
     if rec.change or rec.early:
         waiting = _slot_wait(ctx)
         if waiting is not None:

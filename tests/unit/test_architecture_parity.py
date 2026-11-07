@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import pytest
 
+from beads_orch.core.admission import CLASS_OF
 from beads_orch.core.events import EVENT_TYPES, UnitMerged
 from beads_orch.core.merge import AfterEffects, MergeKind
 from beads_orch.core.units import UnitKind
@@ -69,7 +70,7 @@ def merge_events(kind: str) -> list[UnitMerged]:
 
 def admission_class(kind: UnitKind) -> str:
     """Return the admission class (limit) that a started unit of `kind` counts against."""
-    raise NotImplementedError(f"{kind}: no admission manager yet (beads-orch-uyhw)")
+    return CLASS_OF[kind]
 
 
 @pytest.mark.parametrize(
@@ -93,7 +94,6 @@ def test_req624_every_merge_kind_emits_unit_merged(kind):
     assert isinstance(events[0], UnitMerged)
 
 
-@pytest.mark.xfail(raises=NotImplementedError, strict=True, reason="admission manager")
 @pytest.mark.parametrize("kind", list(UnitKind))
 def test_every_unit_kind_counts_in_admission(kind):
     assert admission_class(kind)
