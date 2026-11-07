@@ -2,7 +2,7 @@
 
 Pure: it is given facts and answers; it reads no file, calls no process and never blocks.
 Five questions: `hold` (pass-wide), `decide` (one start), `room` (WIP), `grant` (change slots)
-and `resource` (agent runs and gates). Imports only core (ADR-0119); nothing calls it yet.
+and `resource` (agent runs and gates). Imports only core (ADR-0119).
 """
 
 from __future__ import annotations
@@ -64,15 +64,20 @@ class SlotUnit:
     priority: int = 2
     since: str | None = None
     expedited: bool = False
+    plan: str | None = None  # the plan ticket of a held planned change
 
 
 @dataclass(frozen=True)
 class RepoSlots:
-    """The change slots of one repo with a pipeline: `max_changes`, holders and waiting units."""
+    """The change slots of one repo with a pipeline: `max_changes`, holders and waiting units.
+
+    `held` has the keys of the holders, `units` the same holders with name, kind and plan.
+    """
 
     limit: int
     held: tuple[str, ...] = ()
     waiting: tuple[SlotUnit, ...] = ()
+    units: tuple[SlotUnit, ...] = ()
 
 
 def _no_wip() -> Wip:
