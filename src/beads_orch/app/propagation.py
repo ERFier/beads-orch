@@ -95,8 +95,7 @@ def on_event(event: Event) -> None:
         ):
             log(f"flags: dropped a malformed request for {ticket!r} in {db!r}")
             continue
-        if _request(db, ticket, role, parent if isinstance(parent, str) else None, sources):
-            log(f"flags: {ticket} requested ({role})")
+        _request(db, ticket, role, parent if isinstance(parent, str) else None, sources)
 
 
 def _read(db: str, tid: str | None) -> dict | None:
@@ -287,7 +286,6 @@ def _migrate(s: dict) -> None:
                 s[SECTION] = {}
             s[SECTION][key(rec.ref.db, tid)] = _record(rec.ref.db, tid, role, rec.epic, [])
             have = s[SECTION]
-            log(f"flags: {tid} requested ({role}, standing)")
 
 
 def apply(s: dict) -> None:
