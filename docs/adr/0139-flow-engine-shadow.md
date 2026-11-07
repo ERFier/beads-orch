@@ -92,6 +92,8 @@ Rejected:
 
 ### Decision 3: Observation sites call `observe` after the code acted
 
+*Amendment 2026-11-07:* superseded by [ADR-0144](0144-flow-engine-tickets.md) Decisions 2, 3 and 8. The observation calls and `OBSERVED` are removed. Each site reports an outcome to `app.ticketflow.fire`, and the engine makes the transition.
+
 `app.flowshadow.observe(db, unit, before, outcome, after, *, record, flags)` is called once per transition, after the code has made it (label set, status changed, record saved). It returns `None`. Its body runs inside one `try` that catches `Exception`, logs `flow shadow: <ExceptionType>` once per type and process, and returns. So a wrong rule, a missing value or a bug in the shadow cannot change what the code does next (REQ-649).
 
 `app.flowshadow.OBSERVED` maps every ticket-level edge id to its observation site (a code reference such as `kinds._process_work`) or to `None` with the reason `human` for an edge a human makes outside orch (`needs-human>closed:closed`). A unit test checks that `OBSERVED` and `flowdef.TICKET` have the same edge ids and that every code reference resolves, as `flowdef.drift()` does for node references.
@@ -119,6 +121,8 @@ Rejected:
 
 ### Decision 4: Review units on the review node
 
+*Amendment 2026-11-07:* superseded by [ADR-0144](0144-flow-engine-tickets.md) Decision 6. Review units run their own level `review`, keyed `review:<db>:<rid>` by the review ticket, and fire the verdict for the reviewed ticket.
+
 A review unit has no level of its own in `flowdef`. The shadow treats it as standing at the ticket-level node `review` for its whole life:
 
 - **Created.** Where the code creates a review ticket (`kinds._process_work` after `create_child`, and `loop._recover_review` when it adopts one), it observes `start → review` with the outcome `review-requested` for the review unit (`review:<db>:<id>`). The shadow checks that the reviewed ticket's last seen node is `review`; otherwise it reports `out-of-step` for the review unit.
@@ -130,6 +134,8 @@ Rejected:
 - **Shadowing only the ticket.** The candidate names Review units, and a review created for a ticket that is not at `review` (for example a duplicate after recovery) would stay unseen.
 
 ### Decision 5: Four drift kinds and an in-memory last-seen node
+
+*Amendment 2026-11-07:* superseded by [ADR-0144](0144-flow-engine-tickets.md) Decisions 1 and 5. The record stores its node, and the only difference left is a refused transition (kind `no-rule`). The last-seen memory is removed.
 
 For each observation the shadow reports:
 
@@ -148,6 +154,8 @@ Rejected:
 - **Remembering the engine's node instead of the code's.** One drift would then repeat at every later transition of the unit.
 
 ### Decision 6: Journal every drift, rate-limit the log
+
+*Amendment 2026-11-07:* superseded by [ADR-0144](0144-flow-engine-tickets.md) Decision 5. The engine journals each refused transition as a `flow-drift` line of kind `no-rule` and keeps the log limit of 20 signatures. Older lines of the other kinds are still reported.
 
 Each drift is one journal line of the new type `flow-drift`, written by `journal.append_flow_drift`:
 
