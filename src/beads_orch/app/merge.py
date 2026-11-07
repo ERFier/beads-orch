@@ -32,7 +32,7 @@ from ..ports.tracker import Issue
 from ..ports.units import ChangeUnit, TicketRepository
 from ..ports.vcs import AutoMerge, SyncOutcome
 from ..services.merge import MergeService
-from ..state import save_state
+from ..state import load_state, save_state
 from ..store.changes import changes as change_repo
 from ..store.merges import steps as merge_steps
 from ..store.runs import set_release_commit
@@ -426,8 +426,16 @@ def change_ready(s: dict, db: str, k: str) -> ChangeUnit:
     epic = rec.epic
     if epic is None:
         raise KeyError("epic")
-    if state == "merged" or merge_steps(s).get(UnitRef(UnitKind.TICKET, db, epic)) is not None:
+    unit = UnitRef(UnitKind.TICKET, db, epic)
+    if merge_steps(s).get(unit) is not None:
         return rec  # merged already: `resume_all` finishes it, never a second change merge
+    if state == "merged":
+        # merged, but no step is stored (its save failed or it was dropped): derive one
+        step = _change_step(s, db, unit, rec, utc_z())
+        if step is not None:
+            _SafeSteps(merge_steps(s), s).put(step)
+            gitops.log(f"{k}: merged without a stored step: derived one")
+        return rec
     change_repo(s).put(rec.merge_pending())  # written first: merge_or_hold reads it
     store = tickets(s)
     store.put(store.ticket(db, epic).evolve(branch=rec.integration_branch))
@@ -683,7 +691,6 @@ def _ticket_branch_ok(db: str, tid: str, s: dict, branch: str, target: str) -> b
         and not branch.startswith("refs/")
         and not branch.endswith((".lock", "/"))
         and branch == gitops.branch_name(gitops.issue(db, tid))
-        and branch == gitops.branch_name(gitops.issue(db, tid))
         and branch != target
         and not gitops.movable(db, branch, s)
     )
@@ -711,14 +718,17 @@ def _resume_ticket(s: dict, step: MergeStep) -> bool | None:
     db, tid = step.unit.db, step.unit.key
     i = gitops.issue(db, tid)
     if not i:
+        gitops.log(f"{step.unit}: dropped the merge step: the ticket is gone")
         return None
     if step.kind in _CHANGE_KINDS:
         rec = _epic_record(s, db, tid, merged=True)
         if rec is None:
+            gitops.log(f"{step.unit}: dropped the merge step: no open change record")
             return None
         spec = change_spec(db, tid, s, rec, decided=None, approved=False, what="recovered: ")
         expected = gitops.base_of(db)
         if spec.kind is not step.kind:
+            gitops.log(f"{step.unit}: dropped the merge step: its kind is not the change's")
             return None
     else:
         expected = gitops.ticket_base(db, i, s)
@@ -759,6 +769,7 @@ def _resume_release(s: dict, step: MergeStep) -> bool | None:
 
     found = _release_context(s, step)
     if found is None:
+        gitops.log(f"{step.unit}: dropped the merge step: no run record of it")
         return None
     ctx, rel = found
     rb = ctx.cfg.get("release_branch")
@@ -797,7 +808,8 @@ def resume_all(s: dict, *, busy: set[str]) -> None:
             with pool.claim({key}, wait=False, stopping=lambda: False) as ok:
                 if not ok:
                     continue
-                if steps.get(step.unit) != step:
+                # the stored section, not the pass's copy: a job may have finished the step
+                if _stored_step(s, step) != step:
                     continue  # finished or replaced since the snapshot (a pipeline job)
                 if step.kind in _RELEASE_KINDS:
                     done = _resume_release(s, step)
@@ -809,6 +821,14 @@ def resume_all(s: dict, *, busy: set[str]) -> None:
                 gitops.log(f"{step.unit}: merge step not finished yet")
         except Exception as e:  # noqa: BLE001 - a failing step never stops the loop or the rest
             gitops.log(f"{step.unit}: could not resume the merge step: {one_line(str(e))}")
+
+
+def _stored_step(s: dict, step: MergeStep) -> MergeStep | None:
+    """The step as stored now (a job may have finished it since the pass loaded `s`)."""
+    try:
+        return merge_steps(load_state()).get(step.unit)
+    except Exception:  # noqa: BLE001 - an unreadable state: trust the snapshot
+        return merge_steps(s).get(step.unit)
 
 
 def _drop(s: dict, step: MergeStep) -> None:

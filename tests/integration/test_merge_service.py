@@ -683,9 +683,13 @@ def test_req656_target_busy(merge_env, monkeypatch):
 def test_req656_state_of_an_older_orch(merge_env, monkeypatch, tmp_path):
     e = merge_env
     e.s = _loaded(e.s, monkeypatch, tmp_path)
+    e.s._base = {}
+    state_mod.save_state(e.s)  # the state of the older orch is on disk
+    e.s.pop("merges", None)  # ... without a `merges` section
     gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
     assert "merges" not in e.s
     app_merge.migrate_steps(e.s, [("db", "t-1")])
+    state_mod.save_state(e.s)  # the loop saves it before `resume_all`
     assert [str(x.unit) for x in merge_store.steps(e.s).all()] == ["ticket:db:t-1"]
     app_merge.resume_all(e.s, busy=set())
     assert e.log.closes == ["Merged into develop"]
@@ -722,3 +726,29 @@ def test_req656_step_with_a_foreign_branch_is_dropped(merge_env):
     put_step(e, source="refs/tags/v1")
     app_merge.resume_all(e.s, busy=set())
     assert merge_store.steps(e.s).all() == () and e.log.closes == []
+
+
+def test_req656_snapshot_taken_mid_merge_does_not_run_the_epilogue_again(
+    merge_env, monkeypatch, tmp_path
+):
+    """A pass whose state was loaded while a job merged must not finish the step a second time."""
+    e = merge_env
+    e.s = _loaded(e.s, monkeypatch, tmp_path)
+    snap = []
+    from beads_orch.store import merges as merges_mod
+
+    real_put = merges_mod.StateMergeSteps.put
+
+    def put(self, step):
+        real_put(self, step)
+        state_mod.save_state(self._s)
+        snap.append(state_mod._State(json.loads(json.dumps(dict(self._s)))))
+
+    monkeypatch.setattr(merges_mod.StateMergeSteps, "put", put)
+    assert run_merge(e)[0] is True
+    assert e.log.closes == ["Merged into develop"]
+    assert merge_store.steps(e.s).all() == ()
+    stale = snap[0]
+    assert len(merge_store.steps(stale).all()) == 1  # the pass's copy still has the step
+    app_merge.resume_all(stale, busy=set())
+    assert e.log.closes == ["Merged into develop"] and len(_unit_merged(e)) == 1
