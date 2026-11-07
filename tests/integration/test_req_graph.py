@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 
 from beads_orch import flowdef
+from tests.integration.test_req_approval_head import DB, _change, env  # noqa: F401
+from tests.integration.test_req_merge_mechanics import g
 
 REPO = "csaf-toolkit"
 
@@ -30,3 +32,47 @@ def test_req430_graph_json_with_fake_bd(workspace):
     assert {"from": f"{REPO}:{finding}", "to": f"{REPO}:{child}", "rel": "discovered-from"} in (
         doc["relations"]
     )
+
+
+def test_req659_same_document(workspace):
+    ws = workspace()
+    change = ws.bd(REPO, "create", "Change", "-t", "epic", "-l", "change:demo")["id"]
+    child = ws.bd(REPO, "create", "Child", "-t", "task", "-l", "role:impl-simple",
+                  "--parent", change)["id"]  # fmt: skip
+    review = ws.bd(REPO, "create", "Review", "-t", "task", "-l", "role:review",
+                   "--parent", child)["id"]  # fmt: skip
+    first = json.loads(ws.orch("graph", "--change", "demo", "--format", "json"))
+    again = json.loads(ws.orch("graph", "--change", "demo", "--format", "json"))
+    assert first == again
+    assert first["schema"] == "orch-flow" and first["repo"]
+    by_id = {i["id"]: i for i in first["instances"]}
+    assert [i["id"] for i in first["instances"]] == sorted(by_id)
+    for tid, kind, role in ((change, "change", None), (child, "ticket", "impl-simple"),
+                            (review, "review", "review")):  # fmt: skip
+        inst = by_id[f"{REPO}:{tid}"]
+        assert (inst["kind"], inst["repo"], inst["role"]) == (kind, REPO, role)
+        assert inst["title"] and inst["status"] and inst["step"]
+    rels = first["relations"]
+    assert rels == sorted(rels, key=lambda r: (r["from"], r["rel"], r["to"]))
+
+
+def test_req660_change_member(env, monkeypatch, capsys):  # noqa: F811
+    from beads_orch import cli, state
+    from beads_orch.store.tickets import tickets as ticket_repo
+
+    eid, branch, _ = _change(env)
+    member = env.ws.bd(DB, "create", "Member", "-t", "task", "-l", "role:impl-simple,ready-to-merge",
+                       "--parent", eid)["id"]  # fmt: skip
+    g(env.repo, "branch", "feature/m", branch)
+    repo = ticket_repo(env.s)
+    repo.put(repo.ticket(DB, member).evolve(branch="feature/m"))
+    monkeypatch.setattr(state, "load_state", lambda: env.s)
+    monkeypatch.setattr(cli, "load_state", lambda: env.s)
+
+    cli.main(["--config", str(env.ws.sys / "orch.toml"), "graph", "--format", "json"])
+    doc = json.loads(capsys.readouterr().out)
+    steps = {i["id"]: i["step"] for i in doc["instances"]}
+    assert steps[f"{DB}:{member}"] == "ticket:merge"
+
+    cli.main(["--config", str(env.ws.sys / "orch.toml"), "pending"])
+    assert "no approval needed: merges into its change branch" in capsys.readouterr().out
