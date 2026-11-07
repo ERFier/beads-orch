@@ -12,9 +12,11 @@ import subprocess
 import pytest
 
 from beads_orch import gitops, hooks, specs
+from beads_orch import state as state_mod
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
 from beads_orch.app import merge as app_merge
+from beads_orch.config import C
 from beads_orch.ports.vcs import MergeOutcome
 from beads_orch.store import merges as merge_store
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -459,33 +461,44 @@ def test_req639_merge_into_is_only_mover(change_env, monkeypatch, tmp_path):  # 
 
 
 def _steps_at_merge(monkeypatch, state):
-    """Patch `merge_into` to copy the `merges` section as it is when the target moves."""
+    """Patch `merge_into` to copy the `merges` section of state.json as the target moves."""
     seen: list[dict] = []
-    patch_vcs(
-        monkeypatch,
-        merge_into=lambda real, *a, **kw: (
-            seen.append(json.loads(json.dumps(state.get("merges", {}))))
-            or real.merge_into(*a, **kw)
-        ),
-    )
+
+    def on_disk(real, *a, **kw):
+        doc = json.loads(C.state_file.read_text()) if C.state_file.exists() else {}
+        seen.append(doc.get("merges", {}))
+        return real.merge_into(*a, **kw)
+
+    patch_vcs(monkeypatch, merge_into=on_disk)
     return seen
+
+
+def _loaded(s, monkeypatch, tmp_path):
+    """`s` as `load_state` returns it (with a merge base), so a drop is saved as a drop."""
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
+    s = state_mod._State(s)
+    s._base = json.loads(json.dumps(dict(s)))
+    return s
 
 
 def _ticket_case(request, monkeypatch):
     e = request.getfixturevalue("merge_env")
+    e.s = _loaded(e.s, monkeypatch, request.getfixturevalue("tmp_path"))
     seen = _steps_at_merge(monkeypatch, e.s)
     return e.s, seen, lambda: run_merge(e)[0], "ticket-into-base"
 
 
 def _change_case(request, monkeypatch):
     e = request.getfixturevalue("change_env")
+    e.s = _loaded(e.s, monkeypatch, request.getfixturevalue("tmp_path"))
     seen = _steps_at_merge(monkeypatch, e.s)
     return e.s, seen, lambda: gitops.do_merge("db", "epic", e.s)[0], "change-merge"
 
 
 def _release_case(request, monkeypatch):
     e = request.getfixturevalue("release_env")
-    s = release_start(e)
+    s = _loaded(release_start(e), monkeypatch, request.getfixturevalue("tmp_path"))
     seen = _steps_at_merge(monkeypatch, s)
     return s, seen, lambda: release_tick(s)["state"] == "done", "release-into-release-branch"
 
@@ -507,6 +520,7 @@ def test_req655_step_dropped_after_the_merge(name, request, monkeypatch):
     s, seen, do, kind = CASES[name](request, monkeypatch)
     assert do()
     assert s.get("merges", {}) == {}
+    assert json.loads(C.state_file.read_text()).get("merges", {}) == {}
 
 
 def test_req655_failing_step_save_is_logged_and_the_merge_goes_on(merge_env, monkeypatch):

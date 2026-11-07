@@ -29,6 +29,7 @@ from ..ports.tracker import Issue
 from ..ports.units import ChangeUnit, TicketRepository
 from ..ports.vcs import AutoMerge, SyncOutcome
 from ..services.merge import MergeService
+from ..state import save_state
 from ..store.changes import changes as change_repo
 from ..store.merges import steps as merge_steps
 from ..store.runs import set_release_commit
@@ -331,8 +332,9 @@ class _SafeSteps:
     The step then only lacks its recovery (REQ-655, like `_SafeTickets`).
     """
 
-    def __init__(self, inner: MergeSteps) -> None:
+    def __init__(self, inner: MergeSteps, s: dict) -> None:
         self._inner = inner
+        self._s = s
 
     def get(self, unit: UnitRef) -> MergeStep | None:
         return self._inner.get(unit)
@@ -340,12 +342,14 @@ class _SafeSteps:
     def put(self, step: MergeStep) -> None:
         try:
             self._inner.put(step)
+            save_state(self._s)
         except Exception as e:  # noqa: BLE001 - the merge goes on without its recovery step
             gitops.log(f"{step.unit}: could not save the merge step: {e}")
 
     def drop(self, unit: UnitRef) -> None:
         try:
             self._inner.drop(unit)
+            save_state(self._s)
         except Exception as e:  # noqa: BLE001 - the merge goes on without its recovery step
             gitops.log(f"{unit}: could not save the merge step: {e}")
 
@@ -366,7 +370,7 @@ def _service(
         app_events.publish,
         lambda *a: gitops.log(*a),
         utc_z,
-        steps=_SafeSteps(merge_steps(s)),
+        steps=_SafeSteps(merge_steps(s), s),
         allowed=lambda b: gitops.movable(db, b, s),
         trailers=lambda t: gitops.review_trailers(repo.ticket(db, t)),
     )
@@ -658,7 +662,7 @@ def merge_release(
         publish,
         log,
         utc_z,
-        steps=_SafeSteps(merge_steps(ctx.s)),
+        steps=_SafeSteps(merge_steps(ctx.s), ctx.s),
         allowed=allowed,
     )
     result = service.merge(UnitRef(UnitKind.RELEASE_RUN, db, run), spec)
