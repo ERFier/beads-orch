@@ -487,6 +487,7 @@ class ReleaseMergeEffects:
     def __init__(self, ctx: Any, rel: dict, paths: tuple[str, str] | None = None) -> None:
         self.ctx, self.rel, self._paths = ctx, rel, paths
         self.failure = ""  # the text of the sync that did not finish
+        self.merged: str | None = None  # the merge commit the service published
 
     def _towncrier(self) -> tuple[str, str]:
         from .. import pipeline
@@ -566,6 +567,12 @@ class ReleaseMergeEffects:
         if out is not None:
             self.failure = out.message
             return SyncOutcome("conflict")
+        branch = self.rel["branch"]
+        tip = pipeline._rev(self.ctx.db, f"refs/heads/{branch}")
+        if tip != self.rel.get("back"):  # only the release commit and its sync may go back
+            moved = pipeline._moved(f"refs/heads/{branch}", str(self.rel.get("back")), tip)
+            self.failure = moved.message
+            return SyncOutcome("conflict")
         return SyncOutcome("merged")
 
     def discarded(self, spec: MergeSpec, commit: str, reason: str) -> None:
@@ -575,7 +582,7 @@ class ReleaseMergeEffects:
         return None
 
     def after_close(self, spec: MergeSpec) -> None:
-        commit = gitops.vcs(spec.db).head(f"refs/heads/{spec.target}")
+        commit = self.merged or gitops.vcs(spec.db).head(f"refs/heads/{spec.target}")
         field = (
             "main_merge" if spec.kind is MergeKind.RELEASE_INTO_RELEASE_BRANCH else "merged_back"
         )
@@ -605,14 +612,26 @@ def merge_release(
     else:
         allowed = lambda b: gitops.movable(db, b, ctx.s)  # noqa: E731
     run = str(ctx.record.run or "")
+
+    def publish(*events: Any) -> None:
+        for event in events:
+            if getattr(event, "NAME", "") == "UnitMerged":
+                effects.merged = event.commit  # the epilogue records this, not a re-read head
+        app_events.publish(*events)
+
+    def log(*a: Any) -> None:
+        # no gate ran: the service's "merge gate passed, but ..." lines would be false
+        if not (a and isinstance(a[0], str) and "merge gate passed, but" in a[0]):
+            gitops.log(*a)
+
     service = MergeService(
         gitops.vcs(db),
         _NoGate(),
         _GitopsTracker(db),
         _SafeTickets(tickets(ctx.s)),  # type: ignore[arg-type]
         effects,
-        app_events.publish,
-        lambda *a: gitops.log(*a),
+        publish,
+        log,
         utc_z,
         steps=_NoSteps(),
         allowed=allowed,

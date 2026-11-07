@@ -1476,6 +1476,8 @@ def test_req653_merge_back_after_a_moved_base(env, monkeypatch):
 def test_req653_merge_back_conflicts(env, monkeypatch):
     move_after_tag(env, monkeypatch, moved_fragment)
     seen = published(env, monkeypatch)
+    logged = []
+    monkeypatch.setattr(gitops, "log", lambda *a: logged.append(" ".join(map(str, a))))
     e = tick(start(env))
     dev = rev(env, "develop")
     held(
@@ -1484,7 +1486,9 @@ def test_req653_merge_back_conflicts(env, monkeypatch):
         "changelog.d/+c.added.md; merge chore/release-0.17.0 into develop by hand, "
         "then orch pipeline skip release",
     )
-    assert "merged_back" not in e["release"] and git(env.repo, "log", "-1", "--format=%s", dev)
+    assert "merged_back" not in e["release"]
+    assert git(env.repo, "log", "-1", "--format=%s", dev).strip() == "edits fragment"
+    assert not [m for m in logged if "merge gate passed" in m]
     assert [x.target for x in seen if x.NAME == "UnitMerged"] == ["main"]
 
 
