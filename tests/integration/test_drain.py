@@ -156,3 +156,26 @@ def test_req646_undrain_between_load_and_save_stays_ended(workspace, monkeypatch
     loop._drain_pass(s, datetime.now(UTC), facts, 0)
     assert "drain" not in _read(ws)
     assert "drain" not in s
+
+
+def test_req646_an_expedited_new_ticket_is_refused_by_the_drain(workspace):
+    ws = workspace()
+    tid = _ticket(ws)
+    ws.orch("expedite", tid)
+    ws.orch("drain")
+    out = ws.orch("run", "--once")
+    assert ws.issues(REPO)[tid]["status"] == "open"
+    assert "drain: started" in out
+    ws.orch("undrain")
+    ws.orch("run", "--once")
+    assert ws.issues(REPO)[tid]["status"] != "open"
+
+
+@pytest.mark.parametrize("raw", ["ops", ["x"], {"by": "ops", "reason": "r"}])
+def test_req646_a_malformed_drain_entry_is_logged_once_and_work_starts(workspace, raw):
+    ws = workspace()
+    tid = _ticket(ws)
+    _seed(ws, drain=raw)
+    out = ws.orch("run", "--once")
+    assert out.count("state: malformed drain; treated as absent") == 1
+    assert ws.issues(REPO)[tid]["status"] != "open"

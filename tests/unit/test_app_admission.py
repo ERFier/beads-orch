@@ -12,6 +12,7 @@ from beads_orch import gitops
 from beads_orch.app import admission
 from beads_orch.app import admission as adm
 from beads_orch.config import C
+from beads_orch.core.admission import StartRequest
 from beads_orch.core.units import BugBatchRecord, ChangeState, UnitKind, UnitRef
 from beads_orch.services.admission import change_merge_priority
 from beads_orch.store.changes import changes as change_repo
@@ -115,6 +116,58 @@ def test_set_drain_strips_control_characters_and_cuts(world):
     assert admission.facts(s, NOW).drain.by == "me"
     assert admission.clear_drain(s) is True
     assert admission.clear_drain(s) is False
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "ops",
+        ["ops", "2026-11-06T00:00:00Z"],
+        {"by": "ops", "reason": "x"},
+        {"by": "o", "since": "no", "reason": ""},
+    ],
+    ids=["string", "list", "missing-since", "bad-since"],
+)
+def test_req646_malformed_drain_entry_is_logged_once_and_never_holds_work(world, raw):
+    s = {"drain": raw}
+    for _ in range(3):
+        f = admission.facts(s, NOW)
+        assert f.drain is None
+        assert adm.manager().decide(StartRequest(UnitKind.TICKET, "app", stage=4), f) is None
+    assert world.logs == ["state: malformed drain; treated as absent"]
+
+
+def test_req647_a_long_reason_with_line_breaks_is_data_and_starts_no_process(world):
+    reason = "$(id); --force\r\n\x85\u2028\x00" + "y" * 1000
+    s: dict = {}
+    entry = admission.set_drain(s, "ops\n" + "b" * 100, reason, NOW)
+    assert len(entry["reason"]) == 200 and len(entry["by"]) <= 64
+    assert not any(c in entry["reason"] + entry["by"] for c in "\r\n\x85\u2028\x00")
+    assert entry["reason"].startswith("$(id); --forcey")  # kept as plain text, never run
+    f = admission.facts(s, NOW)  # the unit-tier guard fails any process start
+    assert f.drain is not None and f.drain.reason == entry["reason"]
+    assert admission.drain_progress(s, f, 0, now=NOW) == 0
+
+
+def test_req646_a_failing_facts_read_refuses_new_work_and_admits_started_work(world, monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("bd down")
+
+    monkeypatch.setattr(adm, "units", boom)
+    f = admission.facts(_state(), NOW)
+    m = adm.manager()
+    started = [
+        StartRequest(UnitKind.REVIEW, "app", stage=1),
+        StartRequest(UnitKind.TICKET, "app", stage=3),
+        StartRequest(UnitKind.CHANGE, "app"),  # a change merge
+        StartRequest(UnitKind.BUG_BATCH, "app", holds_slot=True),
+    ]
+    assert [m.decide(r, f) for r in started] == [None] * 4
+    new = StartRequest(UnitKind.CHANGE, "app", new=True, asks_slot=True, key="app:c")
+    refusal = m.decide(new, f)
+    assert refusal is not None and refusal.code == "change-slot"
+    batch = StartRequest(UnitKind.BUG_BATCH, "app", waiting_record=True)
+    assert m.decide(batch, f) is not None
 
 
 _RUN = {"steps": ["plan", "work"], "index": 1, "state": "running", "run": RUN}
