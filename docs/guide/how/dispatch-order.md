@@ -34,6 +34,7 @@ Where an expedited unit waits on its way to the base branch:
 - `general.wip_limit` caps the work waiting for review and merge; tickets in review, queued for merge and running new work must stay below it, or new work waits. The ticket being merged right now does not count. Raise it to start more; `0` turns it off.
 - `wip_limit` does not apply to ranking tickets.
 - `orch expedite <id>` puts work first (an expedited, unranked candidate also requests a ranking); `orch unexpedite <id>` takes the mark away.
+- A change ticket takes the expedite mark of its candidates and passes it on to its tickets: [Flag propagation](flag-propagation.md).
 - The key is in [Configuration](../../reference/configuration.md), the commands `expedite`, `unexpedite` and `queue` in [CLI](../../reference/cli.md).
 
 ## Details

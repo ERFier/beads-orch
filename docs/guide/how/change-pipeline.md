@@ -23,7 +23,7 @@ On every loop pass, for each repo that lists `pipeline.steps`. A step runs once 
 ## What you can decide
 
 - `repos.<db>.pipeline.steps` and the other `pipeline` keys choose the steps, the release command and the timeouts.
-- Expedite a candidate or its batch to let its change pass a waiting one; a run of `orch pipeline start` never yields.
+- Expedite a candidate or its batch to let its change pass a waiting one; a run of `orch pipeline start` never yields. The change ticket takes its candidates' best priority, their expedite mark and their release flag; see [Flag propagation](flag-propagation.md).
 - `max_changes` (default 1) counts every unit that ends in its own merge into the base branch: planned changes, bug batches that hold a slot and open mini changes. A free slot goes to the most urgent waiting unit by priority, across kinds. A mini change (a replan of one ticket) and an expedited unit go over the limit and never wait; running work is never stalled by it.
 - `repos.<db>.openspec_validate` is the command that checks a proposal.
 - Keys: [Configuration](../../reference/configuration.md). `repos.<db>.release` configures the separate release pipeline. Commands `pipeline`, `plan` and `release`: [CLI](../../reference/cli.md).

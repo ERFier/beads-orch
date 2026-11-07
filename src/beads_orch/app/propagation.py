@@ -11,7 +11,7 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable, Iterable
 
-from .. import state
+from .. import hooks, state
 from ..beads import (
     RELEASE_AFTER_KEY,
     issue,
@@ -355,3 +355,16 @@ def apply(s: dict) -> None:
         if done:
             del section[k]
     state.save_state(s)
+
+
+hooks.register_feature(
+    hooks.Feature(
+        "flag-propagation",
+        "0.59.0",
+        keys=(),
+        default_on=True,
+        docs="docs/guide/how/flag-propagation.md",
+        summary="a created unit takes over its parent's priority, expedite mark and release flag",
+    ),
+    module=__name__,
+)
