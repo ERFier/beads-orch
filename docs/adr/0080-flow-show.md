@@ -42,6 +42,8 @@ Functional rules live in OpenSpec specs (ADR-0044 Decision 5). The ADDED require
 
 `src/beads_orch/flowdef.py` holds the definition as Python data (tuples of frozen dataclasses `Node`, `Edge`, `Bound`, `Guard`) and `build(cfg, db, levels=None) -> dict`, which returns the graph document of Decision 3 for one repo. The loop, the kinds and the pipeline keep their code; nothing in them reads `flowdef`. The definition only describes the flow, and Decision 2 keeps it honest.
 
+*Amendment 2026-11-06:* amended by [ADR-0139](0139-flow-engine-shadow.md): while the flow runs, the definition is read only by the shadow flow engine (`app/flowshadow.py`), which decides nothing; the loop, the kinds and the pipeline still make every transition (MODIFIED REQ-399).
+
 **Level `ticket`** (one ticket of kind `work`):
 
 | Node | Type | Actor | Code |

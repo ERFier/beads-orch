@@ -199,3 +199,36 @@ def test_req400_bound_default_differs():
     assert "max_attempts" in problems[0]
     assert "default 3" in problems[0]
     assert "value 2" in problems[0]
+
+
+def test_req399_only_shadow_reads_definition():
+    import ast
+    from pathlib import Path
+
+    import beads_orch
+
+    src = Path(beads_orch.__file__).parent
+    importers: set[str] = set()
+    for path in src.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        module = ".".join(path.relative_to(src).with_suffix("").parts)
+        for node in ast.walk(tree):
+            names: list[str] = []
+            if isinstance(node, ast.ImportFrom):
+                names = [(node.module or "")] + [a.name for a in node.names]
+            elif isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            if any(n.split(".")[-1] == "flowdef" for n in names):
+                importers.add(module)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "observe":
+                func = node.func
+                if (
+                    isinstance(func, ast.Attribute)
+                    and getattr(func.value, "id", "") == "flowshadow"
+                ):
+                    parents = [
+                        p for p in ast.walk(tree) if any(c is node for c in ast.iter_child_nodes(p))
+                    ]
+                    assert all(isinstance(p, ast.Expr) for p in parents), module
+    assert importers == {"cli", "graph", "app.flowshadow"}

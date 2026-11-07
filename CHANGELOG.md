@@ -6,6 +6,18 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.58.0] - 2026-11-07
+
+### Added
+
+- orch runs the ticket flow through a flow engine in shadow mode, and `orch flow drift` reports where the flow definition and the code differ.
+
+### Fixed
+
+- The flow shadow no longer reports drift when a ticket is dispatched again after a red gate or requested changes.
+- orch ready queue: `bd ready` returns at most 100 rows by default, so orch never dispatched tickets past row 100; ready() now asks for all rows.
+
+
 ## [0.57.0] - 2026-11-07
 
 ### Added
