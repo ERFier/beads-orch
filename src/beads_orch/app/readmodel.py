@@ -16,8 +16,10 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from .. import approval, flow, kinds, pipeline, specs
+from .. import approval, beads, flow, flowdef, journal, kinds, pipeline, shared, specs
+from ..adapters.beads import tracker
 from ..beads import (
+    all_issues,
     closed_with_labels,
     has_label,
     labels,
@@ -27,9 +29,10 @@ from ..beads import (
     role_of,
 )
 from ..beads import issue as bd_issue
-from ..config import C, ConfigError, all_dbs, base_of, integration_branches, level_of
+from ..config import C, ConfigError, all_dbs, base_of, integration_branches, level_of, root_of
 from ..core.units import UnitKind, UnitRef
-from ..gitops import approval_tip, change_epic, integration_branch, ticket_base
+from ..gitops import _ID_OK, approval_tip, change_epic, integration_branch, ticket_base
+from ..services import flowview
 from ..services.admission import AdmissionFacts, rank_key
 from ..services.readmodel import (
     ApprovalFacts,
@@ -47,11 +50,13 @@ from ..services.readmodel import (
 from ..state import approval_of, dispatch_pause, pause_entries, runs
 from ..store.changes import changes as change_repo
 from ..store.questions import questions as question_repo
+from ..store.runs import runs as run_repo
 from ..store.tickets import tickets as ticket_repo
 from ..store.work_packages import StateWorkPackages
 from ..util import change_name_of
 
 _READ_ERRORS = (ConfigError, OSError, subprocess.SubprocessError)
+_BD_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
 
 
 def _approval_facts(db: str, x: dict, s: dict) -> ApprovalFacts:
@@ -213,8 +218,17 @@ def _change_facts(
     )
 
 
-def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
-    """Gather every fact once and project the read model (REQ-614)."""
+def build(
+    s: dict | None, need: Need, *, repo: str | None = None, scope: flowview.Scope | None = None
+) -> ReadModel:
+    """Gather every fact once and project the read model (REQ-614).
+
+    `s is None` loads the state here, so a renderer that may not import `state` can ask (REQ-661).
+    """
+    if s is None:
+        from ..state import load_state
+
+        s = load_state()
     from ..loop import AGENTLESS_KINDS, _until_text, dispatchable, order_ready, read_ready
     from .admission import facts as admission_facts  # inside: it imports schedule (REQ-255)
     from .admission import manager
@@ -222,15 +236,35 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
     now = datetime.now(UTC)
     dbs = [repo] if repo is not None else list(all_dbs())
     # WIP counts every repo, so every repo's open rows are read, each once.
-    open_by_db = {db: open_issues(db) for db in all_dbs()}
-    if repo is not None and repo not in open_by_db:
-        open_by_db[repo] = open_issues(repo)
+    problems: list[str] = []
+    failed: set[str] = set()
+    all_rows: dict[str, list[dict]] = {}
+    if Need.GRAPH in need:
+        # One `bd list --all` per repo serves the graph and the open rows (ADR-0143 Decision 3).
+        for db in [*all_dbs(), *([repo] if repo is not None and repo not in all_dbs() else [])]:
+            try:
+                all_rows[db] = all_issues(db)
+            except _BD_ERRORS as exc:
+                failed.add(db)
+                problems.append(f"graph: {db}: {_reason(exc)}")
+        open_by_db = {
+            db: [x for x in rows if x.get("status") != "closed"] for db, rows in all_rows.items()
+        }
+    else:
+        open_by_db = {db: open_issues(db) for db in all_dbs()}
+        if repo is not None and repo not in open_by_db:
+            open_by_db[repo] = open_issues(repo)
     # The dispatch order, its stages, the WIP hold and the ready flags need the ready set; the
     # other needs do not, and reading it brings repo lookups of its own (beads-orch-hmpvf).
     flow_needed = bool(need & (Need.WAITING | Need.TOOLS | Need.FLOW))
     ready_by_db: dict[str, list[dict]] = {}
     if flow_needed:
-        ready_by_db = {repo: ready(repo)} if repo is not None else read_ready()
+        if repo is not None:
+            ready_by_db = {repo: ready(repo)}
+        elif failed:
+            ready_by_db = {db: ready(db) for db in all_dbs() if db not in failed}
+        else:
+            ready_by_db = read_ready()
     # `orch queue` (Need.TOOLS) shows no approval markers; the tip lookup of each ready-to-merge
     # ticket starts a `git rev-parse` it did not start before (beads-orch-hmpvf).
     with_approvals = Need.TOOLS not in need
@@ -251,16 +285,15 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
     job_of = {
         (e.get("db"), e["tid"]): job for job, e in all_runs.items() if e.get("tid") and e.get("db")
     }
-    questions = (
-        [q.stored() for q in question_repo().questions() if not q.answer]
-        if Need.WAITING in need
-        else []
-    )
+    q_records = list(question_repo().questions()) if need & (Need.WAITING | Need.GRAPH) else []
+    questions = [q.stored() for q in q_records if not q.answer] if Need.WAITING in need else []
     approvals: dict[tuple[str, str], ApprovalFacts] = {}
     wp_repo = StateWorkPackages(s)
     repos: list[RepoFacts] = []
     all_cands: list[flow.Candidate] = []
     for db in dbs:
+        if db in failed:
+            continue
         rows = open_by_db.get(db, [])
         skipped: list[tuple[str, str, str]] = []
 
@@ -398,6 +431,10 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
     paused = (
         f"{dp['by']} until {_until_text(dp['until'])}" if dp is not None and dp["active"] else None
     )
+    graph = None
+    if Need.GRAPH in need:
+        scope = scope if scope is not None else flowview.Scope()
+        graph = _graph_facts(s, all_rows, failed, problems, scope, q_records)
     return project(
         Facts(
             tuple(repos),
@@ -415,8 +452,225 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
                 any(r.wip.held for r in repos),
             ),
             open_by_db,
+            graph,
+            scope if scope is not None else flowview.Scope(),
+            tuple(problems),
         )
     )
+
+
+def _reason(exc: Exception) -> str:
+    return flow.one_line(str(exc) or type(exc).__name__, 200)
+
+
+def _ok(value: object) -> bool:
+    return isinstance(value, str) and bool(_ID_OK.fullmatch(value)) and not value.startswith("-")
+
+
+def _str_or_none(value: object) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _row_facts(
+    db: str,
+    x: dict,
+    s: dict,
+    wp_repo: StateWorkPackages,
+    dependencies: object,
+) -> flowview.RowFacts | None:
+    """One row as data; ids that fail the id check are dropped from every link."""
+    tid = x.get("id")
+    if not isinstance(tid, str):
+        return None
+    raw_labels = x.get("labels")
+    lbls = (
+        tuple(v for v in raw_labels if isinstance(v, str)) if isinstance(raw_labels, list) else ()
+    )
+    role = role_of({"labels": list(lbls)})
+    role = role if isinstance(role, str) else None
+    cfg = C.roles.get(role) if role is not None else None
+    kind = cfg.get("kind") if isinstance(cfg, dict) else None
+    deps: list[tuple[str, str]] = []
+    for dep in dependencies if isinstance(dependencies, list) else []:
+        target = dep.get("id") if isinstance(dep, dict) else None
+        dtype = dep.get("dependency_type") if isinstance(dep, dict) else None
+        if not _ok(target) or not isinstance(dtype, str) or dtype == "parent-child":
+            continue
+        cut = flow.one_line(dtype, 40)
+        if cut:
+            deps.append((str(target), cut))
+    parent = x.get("parent")
+    reviewed = shared.review_of(x)
+    held = ticket_repo(s).get(db, tid) if _ok(tid) else None
+    linked = ticket_repo(s).review(db, tid) if _ok(tid) else None
+    local = (
+        {f: getattr(held, f) for f in ("attempts", "review_rounds", "sendbacks", "replans")}
+        if held is not None
+        else None
+    )
+    return flowview.RowFacts(
+        db=db,
+        id=tid,
+        title=_str_or_none(x.get("title")) or "",
+        status=_str_or_none(x.get("status")),
+        labels=lbls,
+        issue_type=str(x.get("issue_type", x.get("type")) or ""),
+        parent=parent if _ok(parent) else None,
+        close_reason=_str_or_none(x.get("close_reason")),
+        dependencies=tuple(deps),
+        role=role,
+        role_kind=kind if isinstance(kind, str) else None,
+        shared_loops=shared.parse(x),
+        local_loops=local,
+        reviews=reviewed if _ok(reviewed) else None,
+        local_review_of=linked.review_of if linked is not None and _ok(linked.review_of) else None,
+        local_reviews=tuple(r for r in ticket_repo(s).reviews_of(db, tid) if _ok(r))
+        if _ok(tid)
+        else (),
+        is_work_package=wp_repo.has(tid),
+    )
+
+
+def _number(value: object) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value
+
+
+def _journal_steps(lines: list[dict]) -> tuple[flowview.JournalStep, ...]:
+    """Journal lines as steps; a line whose fields have the wrong type is dropped."""
+    out = []
+    for line in lines:
+        if not isinstance(line, dict):
+            continue
+        texts = {
+            f: line.get(f)
+            for f in ("repo", "type", "ticket", "kind", "change", "step", "start", "end")
+        }
+        duration = line.get("duration_s")
+        if any(v is not None and not isinstance(v, str) for v in texts.values()) or (
+            duration is not None and _number(duration) is None
+        ):
+            continue
+        status, outcome = line.get("status"), line.get("outcome")
+        out.append(
+            flowview.JournalStep(
+                repo=texts["repo"],
+                type=texts["type"],
+                ticket=texts["ticket"],
+                agent_kind=texts["kind"],
+                change=texts["change"],
+                step=texts["step"],
+                gate_scope=journal.gate_scope(line) if texts["type"] == "gate" else None,
+                start=texts["start"],
+                end=texts["end"],
+                duration_s=duration,
+                outcome=status if isinstance(status, str) else _str_or_none(outcome),
+            )
+        )
+    return tuple(out)
+
+
+def _graph_facts(
+    s: dict,
+    all_rows: dict[str, list[dict]],
+    failed: set[str],
+    problems: list[str],
+    scope: flowview.Scope,
+    q_records: list,
+) -> flowview.GraphFacts:
+    """The facts of `flowview` (ADR-0143 Decision 3); `bd show` only for selected rows."""
+    wp_repo = StateWorkPackages(s)
+    root_db = None
+    if scope.ticket is not None:
+        root = root_of(scope.ticket) or scope.ticket
+        if not _ok(root):
+            raise LookupError(scope.ticket)
+        try:
+            root_db = beads.find_db(root, s)
+        except _BD_ERRORS as exc:
+            problems.append(f"graph: {_reason(exc)}")
+        if root_db is not None and root_db not in all_rows:
+            root_db = None
+    rows = {
+        db: tuple(f for x in xs if (f := _row_facts(db, x, s, wp_repo, x.get("dependencies"))))
+        for db, xs in all_rows.items()
+    }
+    changes = tuple(
+        flowview.ChangeRecord(
+            db=rec.ref.db,
+            key=rec.ref.key,
+            change_ticket=ticket if _ok(ticket := getattr(rec, "change_ticket", None)) else None,
+            integration=bool(rec.integration),
+            tickets=tuple(t for t in rec.tickets if _ok(t)),
+        )
+        for rec in change_repo(s).changes()
+    )
+    packages = tuple(
+        flowview.WorkPackage(wp.key, _str_or_none(wp.epic), _str_or_none(wp.target))
+        for wp in wp_repo.packages()
+    )
+    questions = tuple(
+        flowview.QuestionFacts(
+            db=q.db,
+            id=q.id,
+            answerer=q.answerer,
+            answered=bool(q.answer),
+            blocks=q.blocks or None,
+            mirror_db=q.mirror.db if q.mirror is not None else None,
+            mirror_id=q.mirror.id if q.mirror is not None else None,
+        )
+        for q in q_records
+    )
+    runs_ = []
+    for db in all_rows:
+        run = run_repo(s).run("pipeline", db)
+        step = run.steps[run.index] if 0 <= run.index < len(run.steps) else None
+        runs_.append(flowview.PipelineRun(db, run.change_ticket, step))
+    doc = flowdef.build(C, C.system)
+    steps = frozenset(f"{lv['level']}:{n['id']}" for lv in doc["levels"] for n in lv["nodes"])
+    nodes = tuple(n["id"] for lv in doc["levels"] if lv["level"] == "pipeline" for n in lv["nodes"])
+    facts = flowview.GraphFacts(
+        rows=rows,
+        root_db=root_db,
+        system=C.system,
+        changes=changes,
+        runs=tuple(runs_),
+        questions=questions,
+        work_packages=packages,
+        journal=_journal_steps(journal.read()),
+        steps=steps,
+        pipeline_nodes=nodes,
+        problems=tuple(problems),
+    )
+    try:
+        selected = flowview.select(facts, scope)
+    except LookupError:
+        if not problems:
+            raise
+        selected = {}
+    for db, picked in selected.items():
+        ids = [
+            r.id
+            for r in picked
+            if "dependencies" not in _by_id(all_rows[db]).get(r.id, {}) and _ok(r.id)
+        ]
+        if not ids:
+            continue
+        try:
+            shown = tracker(db).get_many(ids)
+        except _BD_ERRORS as exc:
+            problems.append(f"graph: {db}: {_reason(exc)}")
+            continue
+        found = {x.get("id"): x.get("dependencies") for x in shown if isinstance(x, dict)}
+        by_id = _by_id(all_rows[db])
+        updated = {tid: _row_facts(db, by_id[tid], s, wp_repo, found.get(tid) or []) for tid in ids}
+        rows[db] = tuple(updated.get(r.id) or r for r in rows[db])
+    return replace(facts, rows=rows, problems=tuple(problems))
+
+
+def _by_id(rows: list[dict]) -> dict[str, dict]:
+    return {x["id"]: x for x in rows if isinstance(x.get("id"), str)}
 
 
 def _tool(s: dict, db: str, tid: str, rc: dict, agentless: object) -> str:
