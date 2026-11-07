@@ -13,11 +13,11 @@ After the code has made a transition, such as a ticket moving from the attempt g
 
 - A `flow drift:` log line the first time a kind of difference appears, for example `flow drift: other-target T-1 attempt-gate --gate-red--> needs-human (flowdef: implement)`. After 20 kinds, one line says `more signatures`.
 - A `flow-drift` line in the journal for every difference (unless `[general] journal = false`).
-- `orch flow drift` reports the journal lines (added by a later ticket of this change).
+- `orch flow drift` groups the journal lines by signature, most frequent first. It takes `--repo DB` and `--format text|json`. It reads only the journal. Exit codes: 0 no drift (or the journal is off), 1 drift recorded, 2 unknown repo.
 
 ## What you can decide
 
-- Read the report and file a ticket for each drift: either the code or the flow definition is wrong.
+- Read the report of `orch flow drift` and file a ticket for each drift: either the code or the flow definition is wrong. The graph the shadow checks is described in [Flow graph](flow-graph.md); the lines it writes are part of the [Run journal](run-journal.md).
 - Nothing to configure: the shadow has no key.
 
 ## Details

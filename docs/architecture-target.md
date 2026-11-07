@@ -92,7 +92,7 @@ In the target architecture:
 | C3 (done) | `beads-orch-yb73` unit-records-runs | pipeline runs, release runs, rankings and proposals as records ([ADR-0135](adr/0135-unit-records-runs.md)) |
 | Q1 (done) | `beads-orch-491p` unit-records-questions | Question and WorkPackage records; one question-routing service; the agent channel unchanged ([ADR-0136](adr/0136-unit-records-questions.md)) |
 | D1 | `beads-orch-uyhw` admission-manager | all work limits in one place, plus a drain mode |
-| F1 | `beads-orch-26ha` flow-engine-shadow | the flowdef state machines run beside the ticket flow and report drift |
+| F1 (done) | `beads-orch-26ha` flow-engine-shadow | the flowdef state machines run beside the ticket flow and report drift ([ADR-0139](adr/0139-flow-engine-shadow.md)) |
 | B3 | `beads-orch-un4i` merge-service-rest | release merges, merge-back, resolutions, one generic recovery |
 | E2 | `beads-orch-elp4` read-model-graph | `orch graph` and `orch flow show` from the read model |
 | F2 | `beads-orch-r28a` flow-engine-tickets | the engine drives Ticket and Review |
