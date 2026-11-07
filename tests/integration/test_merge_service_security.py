@@ -9,6 +9,7 @@ import pytest
 
 from beads_orch import gitops, hooks, state
 from beads_orch.app import events as app_events
+from beads_orch.app import merge as app_merge
 from beads_orch.ports.vcs import MergeOutcome
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_events_outbox import stored
@@ -17,6 +18,7 @@ from tests.integration.test_merge_service import (
     _record,
     merge_env,  # noqa: F401
     published,  # noqa: F401
+    put_step,
 )
 from tests.integration.test_req_merge_mechanics import ISSUE, env, g, refs, run_merge  # noqa: F401
 
@@ -101,8 +103,9 @@ def test_req622_recovery_twice_closes_and_publishes_once(merge_env, monkeypatch)
         "issue",
         lambda db, tid: {**ISSUE, "id": tid, "status": "closed" if e.log.closes else "open"},
     )
-    assert gitops.finish_merged("db", "t-1", e.s) is True
-    assert gitops.finish_merged("db", "t-1", e.s) is False  # already closed: nothing again
+    put_step(e)
+    app_merge.resume_all(e.s, busy=set())
+    app_merge.resume_all(e.s, busy=set())  # the step is gone: nothing again
     assert e.log.closes == ["Merged into develop"]
     merged = [x for x in e.published if x.NAME == "UnitMerged"]
     assert len(merged) == 1 and len(e.delivered) == 1

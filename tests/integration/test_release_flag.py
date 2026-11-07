@@ -13,6 +13,7 @@ import pytest
 from beads_orch import gitops, hooks, pipeline, specs, state
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
+from beads_orch.app import merge as app_merge
 from beads_orch.app import reactions
 from beads_orch.config import C
 from beads_orch.services.events import EventBus
@@ -441,7 +442,7 @@ def test_req599_close_fails(env, monkeypatch):
     assert gitops.do_merge("app", "app-7", env.s)[0] is True
     assert triggers(env) == {}  # a merge whose ticket stays open writes no trigger
     monkeypatch.setattr(gitops, "bd_close", ok)
-    assert gitops.finish_merged("app", "app-7", env.s) is True
+    app_merge.resume_all(env.s, busy=set())  # the step the failed close left
     assert list(triggers(env)) == ["app:app-7"]
 
 
