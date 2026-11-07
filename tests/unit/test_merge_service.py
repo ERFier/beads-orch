@@ -394,6 +394,31 @@ def test_req655_failed_merge_into(merges):
     assert w.seen_at_merge[0] == {UNIT: STEP} and w.stored == {}
 
 
+@pytest.mark.xfail(strict=True, reason="beads-orch-0p8zk")
+def test_req655_raising_merge_into_drops_the_step():
+    w = World()
+
+    def boom(*a, **kw):
+        raise OSError("git gone")
+
+    w.merge_into = boom  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        service(w).merge(UNIT, spec())
+    assert w.stored == {}
+
+
+@pytest.mark.xfail(strict=True, reason="beads-orch-ja6il")
+def test_req655_raising_put_does_not_stop_the_merge():
+    w = World()
+
+    def boom(step):
+        raise OSError("state.json unwritable")
+
+    w.put = boom  # type: ignore[method-assign]
+    assert service(w).merge(UNIT, spec()).ok
+    assert "merge_into" in w.calls
+
+
 def test_req655_failed_close_keeps_the_step():
     w = World()
     w.close_error = OSError("bd down")
