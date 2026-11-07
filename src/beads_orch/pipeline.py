@@ -2965,6 +2965,12 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
     )
     linkable = [cid for cid in kept if _id_or_none(cid) is not None]
     change_ticket = rec.change_ticket
+    from .app import propagation as flags  # inside: app imports pipeline
+    from .services import propagation as carry_policy
+
+    open_sources = [
+        flags.source_of(i, str(i.get("id"))) for i in issues if i.get("status") != "closed"
+    ]
     if change_ticket is None:
         # Candidate text stays out of the description, which must hold no `Spec:`/`TEST:` line.
         desc = (
@@ -2978,7 +2984,13 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
                 f"Change {batch}",
                 desc,
                 [f"change:{batch}"] if change_value_ok(batch) else [],
-                2,
+                flags.first_priority(
+                    carry_policy.CHANGE_TICKET,
+                    carry_policy.Parent(None),
+                    open_sources,
+                    ctx.s,
+                    db=db,
+                ),
                 None,
                 "epic",
                 create=bd_create,
@@ -2986,6 +2998,14 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
         except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
             return Outcome("fail", f"change ticket not created: {type(ex).__name__}")
         rec = ctx.record = rec.evolve(change_ticket=change_ticket)
+        flags.publish_created(
+            "pipeline",
+            db,
+            change_ticket,
+            carry_policy.CHANGE_TICKET,
+            None,
+            [s.id for s in open_sources],
+        )
         _carry_expedite(ctx.s, db, ranked["candidates"], change_ticket)
     for cid in linkable:
         try:
@@ -2995,12 +3015,20 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
         if not linked:
             log(f"pipeline {db}: link {cid} → {change_ticket} failed")
     try:
+        parent_row = issue(db, change_ticket)
+    except Exception:  # noqa: BLE001 - an unreadable parent gives the cap of the role
+        parent_row = None
+    propose_prio = flags.first_priority(
+        carry_policy.PROPOSE,
+        carry_policy.Parent(change_ticket, (parent_row or {}).get("priority")),
+    )
+    try:
         tid, _ = create_child(
             db,
             f"Propose {batch}",
             text,
             [f"role:{ctx.cfg['propose_role']}", "branch:docs"],
-            2,
+            propose_prio,
             change_ticket,
             "task",
             None,
@@ -3009,6 +3037,7 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
         )
     except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
         return Outcome("fail", f"proposal not created: {type(ex).__name__}")
+    flags.publish_created("pipeline", db, tid, carry_policy.PROPOSE, change_ticket)
     if in_field and not read_back_metadata(db, tid, "test", cmd):
         write_gate_command(db, tid, cmd)  # retries the field, else the TEST: line; never raises
     if "approve-proposal" in rec.steps[rec.index + 1 :]:
