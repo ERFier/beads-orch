@@ -1,1 +1,0 @@
-The prompt budget of every tool that passes the prompt as one command-line argument is now capped at 120 000 bytes, so a tool with a very large `context_tokens` no longer fails at the operating system's argument limit; a ticket too large for it stops as needs-human with a reason.
