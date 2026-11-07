@@ -34,6 +34,8 @@ Goals: one module holds every work-limit rule and every caller asks it; every un
 
 Non-goals: moving the job slots or the key ownership out of the pool (Decision 6); moving the dispatch order or the ticket's own blocks (hold labels, missing programs, open sub-tickets, held changes, red targets) out of `loop` (the flow engine F1–F3 does that); new limits, new keys or a new order of starts; preempting running work for expedited units ([ADR-0117](0117-work-limits.md) Decision 7 stays); a drain that also stops orch once drained; a notification event for the drain's end.
 
+*Amendment 2026-11-07:* Amended by [ADR-0146](0146-release-gate-first.md) (release gate first): for gate admission only, the goal "starts, holds and merges exactly what it does today" and the non-goal "a new order of starts" no longer hold. A waiting release gate goes first (REQ-673), and other gates wait with `waiting for release gate` while it waits for gate room (REQ-674); both are rules of `AdmissionManager` (REQ-644 modified). Every other start keeps today's order.
+
 ### Requirement numbers
 
 Functional rules live in OpenSpec specs (ADR-0044 Decision 5): [`openspec/changes/admission-manager`](https://github.com/tommylehmann/beads-orch/tree/develop/openspec/changes/admission-manager). The ids are the reserved ones of the new capability `admission`. Their index lines in the security requirements are written by the security architect's ticket of this change.
