@@ -80,7 +80,6 @@ from .flow import one_line
 from .gitops import (
     KeepError,
     _head,
-    auto_merge,
     change_candidate_ids,
     change_of,
     commit_all,
@@ -1209,7 +1208,9 @@ def merge_resolution_section(db, tid: str, s: dict, *, base: str, path) -> str:
         return ""
     head = git("merge-base", "HEAD", f"refs/heads/{base_of(db)}", cwd=path, check=False)
     theirs = head.stdout.strip() if head.returncode == 0 else ""
-    built = auto_merge(db, f"refs/heads/{base}", theirs) if theirs else None
+    from .app.merge import resolution_preview
+
+    built = resolution_preview(db, tid, s, theirs) if theirs else None
     intro = (
         f"This ticket merges `{base_of(db)}` into `{base}`. The commits of `{base_of(db)}` were "
         "reviewed when they reached it; review only what the resolution adds to the merge.\n\n"
@@ -1221,7 +1222,7 @@ def merge_resolution_section(db, tid: str, s: dict, *, base: str, path) -> str:
             + "The automatic merge could not be built. Review the full diff of the conflicted "
             f"paths, with `git diff {base}...HEAD`.\n"
         )
-    tree, conflicted = built
+    tree, conflicted = built.tree, list(built.paths)
     r = git("diff", "--name-only", "--no-renames", "-z", tree, "HEAD", cwd=path, check=False)
     differing = [p for p in r.stdout.split("\0") if p] if r.returncode == 0 else []
     beyond = [p for p in differing if p not in conflicted]
