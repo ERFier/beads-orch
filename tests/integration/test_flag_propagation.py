@@ -418,3 +418,66 @@ def test_req670_candidate_without_a_mark(ws):
     out = ws.orch("run", "--once")
     assert _marked(ws) == [other]
     assert "expedite:" not in out
+
+
+# ---------------------------------------------------------------- release flag (REQ-671)
+
+RELEASE = (
+    '\n[repos.app.release]\nsteps = ["human:approve", "release"]\n'
+    '\n[repos.app.release.human]\napprove = "Check the release."\n'
+)
+
+
+def _flagged(ws, tid):
+    meta = ws.issues("app")[tid].get("metadata") or {}
+    return meta.get("release_after_merge") in (True, "true")
+
+
+def _with_release(ws):
+    toml = ws.sys / "orch.toml"
+    toml.write_text(toml.read_text(encoding="utf-8") + RELEASE, encoding="utf-8")
+
+
+def test_req671_flagged_candidate(ws):
+    _with_release(ws)
+    cand, other, chg = (_ticket(ws, 2) for _ in range(3))
+    out = ws.orch("release", "after", cand)
+    assert "a release starts after it merges" in out  # no openspec-candidate label here
+    _seed(ws, carries=_request("app", chg, "change-ticket", None, [other, cand]))
+    out = ws.orch("run", "--once")
+    assert _flagged(ws, chg) and not _flagged(ws, other)
+    assert f"{chg}: release flag carried over from {cand}" in out
+    assert _state(ws)["carries"] == {}
+
+
+def test_req671_flagged_bug(ws):
+    member, epic = _ticket(ws, 2), _ticket(ws, 2)
+    ws.bd("app", "update", member, "--set-metadata", "release_after_merge=true")
+    _seed(ws, carries=_request("app", epic, "bug-batch-epic", None, [member]))
+    out = ws.orch("run", "--once")
+    assert _flagged(ws, epic)
+    assert f"{epic}: release flag carried over from {member}" in out
+
+
+def test_req671_source_flag_removed_later(ws):
+    _with_release(ws)
+    cand, chg = _ticket(ws, 2), _ticket(ws, 2)
+    ws.orch("release", "after", cand)
+    _seed(ws, carries=_request("app", chg, "change-ticket", None, [cand]))
+    ws.orch("run", "--once")
+    ws.orch("release", "after", cand, "--off")
+    ws.orch("run", "--once")
+    assert _flagged(ws, chg) and not _flagged(ws, cand)
+    ws.orch("release", "after", chg, "--off")
+    assert not _flagged(ws, chg)
+
+
+def test_req671_no_issue_metadata(ws, monkeypatch):
+    cand, chg = _ticket(ws, 2), _ticket(ws, 2)
+    ws.bd("app", "update", cand, "--set-metadata", "release_after_merge=true")
+    _seed(ws, carries=_request("app", chg, "change-ticket", None, [cand]))
+    monkeypatch.setenv("ORCH_FAKE_BD_NO_METADATA", "1")
+    out = ws.orch("run", "--once")
+    assert f"flags: {chg} not carried: no issue metadata" in out
+    assert not _flagged(ws, chg)
+    assert _state(ws)["carries"] == {}

@@ -3,8 +3,7 @@
 The subscriber records one request per target ticket in the `carries` section of `state.json`;
 `apply` runs once per pass for every repo after the spec sync and before dispatch, gathers the
 rows, asks `services.propagation.carry` and writes the result. The policy stays in the service;
-this module only gathers rows and writes. The release part is added by a later ticket
-(see `_apply_one`).
+this module only gathers rows and writes. The release flag is copied once (REQ-671).
 """
 
 from __future__ import annotations
@@ -13,7 +12,14 @@ import subprocess
 from collections.abc import Callable, Iterable
 
 from .. import state
-from ..beads import issue, set_priority
+from ..beads import (
+    RELEASE_AFTER_KEY,
+    issue,
+    metadata_support,
+    read_back_metadata,
+    set_metadata,
+    set_priority,
+)
 from ..config import all_dbs, key
 from ..core.events import Event
 from ..core.units import MiniChangeRecord, UnitKind, UnitRef
@@ -152,9 +158,9 @@ def merge_parent(
 def source_of(row: dict | None, tid: str) -> policy.Source:
     """The policy view of a source row (priority and release flag, raw)."""
     r = row or {}
-    return policy.Source(
-        tid, r.get("priority"), (r.get("metadata") or {}).get("release_after_merge")
-    )
+    # real bd stores a bare `true` as the JSON boolean; the policy counts the string "true"
+    flag = "true" if state.flagged(r) else None
+    return policy.Source(tid, r.get("priority"), flag)
 
 
 def first_priority(
@@ -234,6 +240,17 @@ def _insert_mark(s: dict, db: str, ticket: str, candidate: str) -> None:
     log(f"expedite: {candidate} -> change {ticket}")
 
 
+def _carry_release(db: str, ticket: str, source: str) -> None:
+    """Copy the release flag once (REQ-671); a failed write keeps the request (raises)."""
+    if not metadata_support(db):
+        log(f"flags: {ticket} not carried: no issue metadata")
+        return
+    set_metadata(db, ticket, RELEASE_AFTER_KEY, "true")
+    if not read_back_metadata(db, ticket, RELEASE_AFTER_KEY, "true"):
+        raise RuntimeError("release flag did not read back")
+    log(f"{ticket}: release flag carried over from {source}")
+
+
 def _apply_one(s: dict, req: dict) -> bool:
     """Apply one request; True when it is done (the request is dropped unless standing)."""
     db, ticket, role = req["db"], req["ticket"], req["role"]
@@ -256,7 +273,8 @@ def _apply_one(s: dict, req: dict) -> bool:
         log(f"{ticket}: priority {row.get('priority')} -> {new} (from {parent})")
     if result.expedite:
         _insert_mark(s, db, ticket, result.expedite)
-    # The release flag (result.release) is added by a later ticket.
+    if result.release:
+        _carry_release(db, ticket, result.release)
     return not result.standing
 
 
