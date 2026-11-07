@@ -25,7 +25,7 @@ from ..core.merge import (
 from ..core.units import BugBatchRecord, ChangeRecord, TicketRecord, UnitKind, UnitRef
 from ..ports.tracker import Issue
 from ..ports.units import ChangeUnit, TicketRepository
-from ..ports.vcs import SyncOutcome
+from ..ports.vcs import AutoMerge, SyncOutcome
 from ..services.merge import MergeService
 from ..store.changes import changes as change_repo
 from ..store.tickets import tickets
@@ -49,12 +49,15 @@ def _ticket_spec(
     approved: bool,
     what: str = "",
     mini: bool = False,
+    resolution: bool = False,
 ) -> MergeSpec:
     member = found_key is not None and target != gitops.base_of(db)
     dscope = f"change:{_change_name(found_key)}" if member and found_key else "base"
     kind = MergeKind.TICKET_INTO_CHANGE_BRANCH if member else MergeKind.TICKET_INTO_BASE
     if mini and not member:
         kind = MergeKind.MINI_CHANGE
+    if resolution and member:
+        kind = MergeKind.RESOLUTION
     return MergeSpec(
         kind=kind,
         db=db,
@@ -62,7 +65,7 @@ def _ticket_spec(
         target=target,
         checkout=checkout,
         gate_scope="integration" if member else "full",
-        sync="base",
+        sync="none" if kind is MergeKind.RESOLUTION else "base",
         approval=ApprovalPolicy(frozenset({decided}) if decided is not None else None, approved),
         conflict=ConflictHandling(),
         after=AfterEffects(
@@ -86,7 +89,15 @@ def ticket_spec(
     return _ticket_spec(
         db, s, target, branch, path, found.key if found else None,
         decided=decided, approved=approved, mini=_is_mini(db, tid, s, target),
+        resolution=found is not None and gitops.resolution_of(db, tid, s) is not None,
     )  # fmt: skip
+
+
+def resolution_preview(db: str, tid: str, s: dict, theirs: str) -> AutoMerge | None:
+    """Git's automatic merge of `theirs` into the integration branch of a resolution ticket."""
+    target = gitops.ticket_base(db, gitops.issue(db, tid), s)
+    spec = ticket_spec(db, tid, s, target, decided=None, approved=False)
+    return _service(db, tid, s, gitops.issue(db, tid), target).preview(spec, theirs)
 
 
 def _is_mini(db: str, tid: str, s: dict, target: str) -> bool:
@@ -147,16 +158,16 @@ class GitMergeEffects:
             why = f"Open sub-tickets: {', '.join(kids)}. Close them before merging."
             return MergeResult(False, why, "children")
         found = gitops.change_of(db, tid, s, held=True)
-        resolving = found is not None and gitops.resolution_of(db, tid, s) is not None
         if found is not None:
-            k = found.key
-            if found.blocked or (gitops._conflict_of(found) and not resolving):
-                return MergeResult(False, f"Change {k} is held; the merge waits.", "change")
-            if not resolving:
-                state = gitops.sync_integration(db, found, s)[0]
-                if state in ("conflict", "retry"):
-                    why = f"Merging {gitops.base_of(db)} into {target} did not finish ({state})."
-                    return MergeResult(False, why, "change" if state == "conflict" else "moved")
+            held = MergeResult(False, f"Change {found.key} is held; the merge waits.", "change")
+            if gitops.resolution_of(db, tid, s) is not None:
+                return held if found.blocked else None  # no integration sync for a resolution
+            if found.blocked or gitops._conflict_of(found):
+                return held
+            state = gitops.sync_integration(db, found, s)[0]
+            if state in ("conflict", "retry"):
+                why = f"Merging {gitops.base_of(db)} into {target} did not finish ({state})."
+                return MergeResult(False, why, "change" if state == "conflict" else "moved")
         return None
 
     def _check_change(self, spec: MergeSpec) -> MergeResult | None:
