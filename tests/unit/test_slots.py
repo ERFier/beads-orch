@@ -393,6 +393,29 @@ def test_dispatchable_skips_a_member_of_a_waiting_record(pipes, monkeypatch):
     assert [c.issue["id"] for c in run(None)] == ["app-10"]
 
 
+def test_dispatch_queue_lists_change_slot_before_the_tickets_own_blocks(pipes, monkeypatch):
+    """A bug-batch member that waits for a slot and has an open sub-ticket shows `change-slot`."""
+    from beads_orch import loop
+
+    monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)
+    monkeypatch.setattr(C, "repos", {"app": {}}, raising=False)
+    monkeypatch.setattr(loop, "log", lambda *_: None)
+    monkeypatch.setattr(loop, "_full", lambda db, r: r)
+    monkeypatch.setattr(loop, "held_change", lambda *_: None)
+    monkeypatch.setattr(loop, "target_red_held", lambda *_: None)
+    s = _waiting_state()
+    rows = [
+        {"id": "app-10", "status": "open", "labels": ["role:impl"]},
+        {"id": "app-10.1", "status": "open", "labels": []},
+    ]
+    skipped: list = []
+    got = loop.dispatchable(
+        "app", rows[:1], frozenset(), None, s, lambda: rows, quiet=True, skipped=skipped
+    )
+    assert got == []
+    assert skipped == [("app-10", "change-slot", "waiting for a change slot: 3 of 3")]
+
+
 def test_req571_single_ticket_takes_no_slot(monkeypatch):
     from beads_orch import loop
 

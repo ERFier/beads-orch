@@ -182,3 +182,35 @@ def test_fit_linear_growth():
     small = notes()
     large = part("ticket-notes", budget._split(small.text)[1] * 10, "Ticket notes")
     assert elapsed(large) <= 20 * elapsed(small)
+
+
+def test_req657_argv_clamp():
+    config.C.general = {"prompt_share_pct": 10}
+    config.C.tools = {
+        "argv": {
+            "agent": "claude-code",
+            "cmd": ["claude", "-p", "{prompt}"],
+            "context_tokens": 10**6,
+        },
+        "gen": {"agent": "generic", "cmd": ["x", "{prompt}"], "context_tokens": 10**6},
+        "stdin": {"agent": "generic", "cmd": ["x"], "context_tokens": 10**6},
+        "small": {"agent": "codex", "cmd": ["codex", "{prompt}"], "context_tokens": 20000},
+    }
+    assert budget.budget_of("argv") == 30000
+    assert budget.budget_of("gen") == 30000
+    assert budget.budget_of("stdin") == 100000
+    assert budget.budget_of("small") == 2000
+
+
+def test_req657_core_over_clamped_budget_reports_clamped_m():
+    from beads_orch import kinds
+
+    config.C.general = {"prompt_share_pct": 10}
+    config.C.tools = {
+        "argv": {"agent": "claude-code", "cmd": ["claude", "{prompt}"], "context_tokens": 10**6}
+    }
+    why = kinds._over_why(31250, "argv")
+    assert why == (
+        "ticket context 122.1 KiB over the budget 117.2 KiB of tool argv; "
+        "split or compact the ticket"
+    )

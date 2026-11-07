@@ -4,7 +4,8 @@
 the drain, the change slots of every repo with a pipeline and a lazy WIP count. It reads `bd`
 only where the code it replaces does: the slot enumeration (with `read_tickets`) and the open
 rows for the WIP count, and those only when a stage-4 ticket asks for room. A failing read is
-logged and means "refuse new work, admit started work" for that pass. Nothing calls it yet.
+logged and means "refuse new work, admit started work" for that pass. `loop` and the read model
+call it.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from datetime import datetime
 
 from .. import flow, schedule, slots
 from ..beads import has_label, open_issues
-from ..config import C, all_dbs
+from ..config import C, all_dbs, key
 from ..core.units import RunState, UnitKind
 from ..services.admission import (
     AdmissionFacts,
@@ -150,10 +151,12 @@ def _pause_of(s: dict, now: datetime) -> Pause | None:
     return Pause(dp["by"], utc_z(until) if until is not None else "unpause", dp["reason"])
 
 
-def _repo_slots(s: dict, db: str, limit: int, read_tickets: bool) -> RepoSlots:
+def _repo_slots(
+    s: dict, db: str, limit: int, read_tickets: bool, rows: list[dict] | None = None
+) -> RepoSlots:
     held = slots.units(s, db, read_tickets=read_tickets)
     wait = []
-    for u in slots.waiting(s, db):
+    for u in slots.waiting(s, db, rows):
         expedited = u.kind == "bugs" and slots.batch_marked(s, db, u.key)
         wait.append(SlotUnit(u.key, u.name, _kind(u.kind), u.priority, u.since, expedited))
     return RepoSlots(limit, tuple(u.key for u in held), tuple(wait))
@@ -163,21 +166,57 @@ def _kind(k: str) -> UnitKind:
     return UnitKind.BUG_BATCH if k == "bugs" else UnitKind.CHANGE
 
 
+def count_wip(open_by_db: Mapping[str, list[dict]], run_entries: dict[str, dict]) -> Wip:
+    """The WIP of the open rows and the `runs` entries (REQ-576), keys sorted.
+
+    `review` holds the `awaiting-review` tickets, `merging` the `ready-to-merge` tickets that the
+    `merging` field of a running merge job's entry names, `queued` the other `ready-to-merge`
+    tickets and `running_new` the tickets of a running new-work job (`new` is True) not already
+    counted. The WIP count is `review + queued + running_new`.
+    """
+    named = {
+        key(e["db"], e["merging"])
+        for e in run_entries.values()
+        if isinstance(e, dict)
+        and e.get("kind") == "merge"
+        and isinstance(e.get("db"), str)
+        and isinstance(e.get("merging"), str)
+    }
+    review: list[str] = []
+    queued: list[str] = []
+    merging: list[str] = []
+    for db, rows in open_by_db.items():
+        for x in rows:
+            k = key(db, x["id"])
+            if has_label(db, x, "awaiting-review"):
+                review.append(k)
+            elif has_label(db, x, "ready-to-merge"):
+                (merging if k in named else queued).append(k)
+    seen = set(review) | set(queued) | set(merging)
+    running = {
+        key(e["db"], e["tid"])
+        for e in run_entries.values()
+        if isinstance(e, dict)
+        and e.get("kind") == "ticket"
+        and e.get("new") is True
+        and isinstance(e.get("db"), str)
+        and isinstance(e.get("tid"), str)
+    }
+    return Wip(
+        review=tuple(sorted(review)),
+        queued=tuple(sorted(queued)),
+        running_new=tuple(sorted(running - seen)),
+        merging=tuple(sorted(merging)),
+    )
+
+
 def _lazy_wip(s: dict, open_by_db: Mapping[str, list[dict]] | None) -> Callable[[], Wip]:
     cache: list[Wip] = []
 
     def wip() -> Wip:
         if not cache:
             rows = open_by_db if open_by_db is not None else _open_rows()
-            got = flow.wip_count(dict(rows), runs(s), has_label)
-            cache.append(
-                Wip(
-                    review=tuple(got.review),
-                    queued=tuple(got.queued),
-                    running_new=tuple(got.running_new),
-                    merging=tuple(got.merging),
-                )
-            )
+            cache.append(count_wip(dict(rows), runs(s)))
         return cache[0]
 
     return wip
@@ -189,8 +228,13 @@ def facts(
     *,
     read_tickets: bool = False,
     open_by_db: Mapping[str, list[dict]] | None = None,
+    with_slots: bool = True,
 ) -> AdmissionFacts:
-    """Gather the facts of one pass; the WIP count is read when `wip()` is first called."""
+    """Gather the facts of one pass; the WIP count is read when `wip()` is first called.
+
+    `open_by_db` serves the WIP count and the priorities of waiting units (read only when a unit
+    waits); `with_slots=False` skips the slot facts for a caller that asks only `hold`.
+    """
     paused_providers = {
         p: utc_z(e["until"]) if e["until"] is not None else "unpause"
         for p, e in pause_entries(s, now).items()
@@ -199,12 +243,13 @@ def facts(
     entry = drain_entry(s)
     drain = Drain(entry["by"], entry["since"], entry["reason"]) if entry else None
     per_repo: dict[str, RepoSlots] = {}
-    for db in getattr(C, "pipelines", {}):
+    for db in getattr(C, "pipelines", {}) if with_slots else ():
         lim = slots.limit(db)
         if lim is None:
             continue
         try:
-            per_repo[db] = _repo_slots(s, db, lim, read_tickets)
+            rows = open_by_db.get(db) if open_by_db is not None else None
+            per_repo[db] = _repo_slots(s, db, lim, read_tickets, rows)
         except Exception as e:  # noqa: BLE001 - a failing read refuses new work this pass
             if db not in _LOGGED_FAILS:
                 _LOGGED_FAILS.add(db)
@@ -216,7 +261,7 @@ def facts(
         schedule_hold=frozenset(schedule.current().hold),
         drain=drain,
         paused_providers=paused_providers,
-        wip_limit=C.general.get("wip_limit", 2),
+        wip_limit=getattr(C, "general", {}).get("wip_limit", 2),
         wip=_lazy_wip(s, open_by_db),
         slots=per_repo,
     )

@@ -3,17 +3,20 @@
 `build` gathers every fact of one command once, with the legacy readers, and hands them to the
 pure `services.readmodel.project`. It is read-only: no state write, no lock, no push, no branch
 move, no hook event. Blockers and questions are gathered only with `Need.WAITING`, tool choices
-only with `Need.TOOLS` and closed rows only with `Need.CLOSED`. Titles, change names and
-question texts stay data; `cli` cleans and cuts them when it renders.
+only with `Need.TOOLS`, closed rows only with `Need.CLOSED`, the dispatch order, stages and WIP
+hold only with `Need.FLOW`. The ready set is read only for those needs, so `orch pending`
+starts no `bd ready`. Titles, change names and question texts stay
+data; `cli` cleans and cuts them when it renders.
 """
 
 from __future__ import annotations
 
 import subprocess
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from .. import approval, flow, kinds, pipeline, slots, specs
+from .. import approval, flow, kinds, pipeline, specs
 from ..beads import (
     closed_with_labels,
     has_label,
@@ -27,6 +30,7 @@ from ..beads import issue as bd_issue
 from ..config import C, ConfigError, all_dbs, base_of, integration_branches, level_of
 from ..core.units import UnitKind, UnitRef
 from ..gitops import approval_tip, change_epic, integration_branch, ticket_base
+from ..services.admission import AdmissionFacts, rank_key
 from ..services.readmodel import (
     ApprovalFacts,
     ChangeFacts,
@@ -45,6 +49,7 @@ from ..store.changes import changes as change_repo
 from ..store.questions import questions as question_repo
 from ..store.tickets import tickets as ticket_repo
 from ..store.work_packages import StateWorkPackages
+from ..util import change_name_of
 
 _READ_ERRORS = (ConfigError, OSError, subprocess.SubprocessError)
 
@@ -120,16 +125,20 @@ def _change_facts(
     s: dict,
     rows: list[dict],
     approvals: dict[tuple[str, str], ApprovalFacts],
+    admission: AdmissionFacts,
+    with_approvals: bool = True,
 ) -> tuple[tuple[ChangeFacts, ...], tuple[UnitRef, ...], tuple[UnitRef, ...]]:
     """Slot units and the records `_changes_lines` lists, one entry per unit (Decision 6).
 
-    Also the refs of the units holding a slot (`slots.units` order) and of the waiting units
-    (dispatch-rank order), from the one `slots.units`/`slots.waiting` call of the repo.
+    Also the refs of the units holding a slot (the manager's facts order) and of the waiting
+    units (dispatch-rank order).
     """
-    holding_units = slots.units(s, db)
-    queue_units = sorted(slots.waiting(s, db, rows), key=slots._rank)
-    holding = {u.key: u for u in holding_units}
-    queued = {u.key: u for u in queue_units}
+    repo_slots = admission.slots.get(db)
+    holding = {k: change_name_of(k) for k in (repo_slots.held if repo_slots else ())}
+    queue_units = sorted(
+        repo_slots.waiting if repo_slots else (), key=lambda u: rank_key(u.priority, u.since, u.key)
+    )
+    queued = {u.key: u.name for u in queue_units}
     records = {
         rec.key: rec
         for rec in change_repo(s).changes(db)
@@ -147,13 +156,13 @@ def _change_facts(
         rec = records.get(key)
         slot: Slot = "holding" if key in holding else "waiting" if key in queued else "none"
         unit = holding.get(key) or queued.get(key)
-        slot_name = unit.name if unit is not None else ""
+        slot_name = unit if unit is not None else ""
         if rec is None:
             unit = holding.get(key) or queued[key]
             branch = None
             if integration_branches(db):
                 branch = integration_branch(key)
-            facts = ChangeFacts(db, unit.name, "", branch, None, slot, key=key, slot_name=slot_name)
+            facts = ChangeFacts(db, unit, "", branch, None, slot, key=key, slot_name=slot_name)
             out.append(facts)
             ref_of[key] = UnitRef(UnitKind.CHANGE, db, facts.name)
             continue
@@ -168,7 +177,12 @@ def _change_facts(
         epic_row = by_id.get(epic)
         pending = getattr(rec, "change_merge", None) == "pending"
         epic_approval = None
-        if epic_row is not None and pending and has_label(db, epic_row, "ready-to-merge"):
+        if (
+            with_approvals
+            and epic_row is not None
+            and pending
+            and has_label(db, epic_row, "ready-to-merge")
+        ):
             epic_approval = approvals.get((db, epic))
             if epic_approval is None:
                 epic_approval = approvals[(db, epic)] = _approval_facts(db, epic_row, s)
@@ -194,7 +208,7 @@ def _change_facts(
     changes = tuple(sorted(out, key=lambda c: c.key))
     return (
         changes,
-        tuple(ref_of[u.key] for u in holding_units),
+        tuple(ref_of[k] for k in holding),
         tuple(ref_of[u.key] for u in queue_units),
     )
 
@@ -202,6 +216,8 @@ def _change_facts(
 def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
     """Gather every fact once and project the read model (REQ-614)."""
     from ..loop import AGENTLESS_KINDS, _until_text, dispatchable, order_ready, read_ready
+    from .admission import facts as admission_facts  # inside: it imports schedule (REQ-255)
+    from .admission import manager
 
     now = datetime.now(UTC)
     dbs = [repo] if repo is not None else list(all_dbs())
@@ -209,19 +225,25 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
     open_by_db = {db: open_issues(db) for db in all_dbs()}
     if repo is not None and repo not in open_by_db:
         open_by_db[repo] = open_issues(repo)
-    ready_by_db = {repo: ready(repo)} if repo is not None else read_ready()
+    # The dispatch order, its stages, the WIP hold and the ready flags need the ready set; the
+    # other needs do not, and reading it brings repo lookups of its own (beads-orch-hmpvf).
+    flow_needed = bool(need & (Need.WAITING | Need.TOOLS | Need.FLOW))
+    ready_by_db: dict[str, list[dict]] = {}
+    if flow_needed:
+        ready_by_db = {repo: ready(repo)} if repo is not None else read_ready()
+    # `orch queue` (Need.TOOLS) shows no approval markers; the tip lookup of each ready-to-merge
+    # ticket starts a `git rev-parse` it did not start before (beads-orch-hmpvf).
+    with_approvals = Need.TOOLS not in need
     active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
     until = {p: _until_text(e["until"]) for p, e in active.items()}
     raw_marks = s.get("expedited")
     order_marks: list[dict] = raw_marks if isinstance(raw_marks, list) else []
     marks = [m for m in order_marks if flow.valid_mark(m)]
-    limit = C.general.get("wip_limit", 2)
-    wip = flow.wip_count(open_by_db, runs(s), has_label)
-    room = (
-        1 << 30
-        if limit == 0
-        else max(0, limit - len(wip.review) - len(wip.queued) - len(wip.running_new))
-    )
+    admission = admission_facts(s, now, open_by_db=open_by_db)
+    limit = admission.wip_limit
+    wip = admission.wip()
+    room = manager().room(admission)
+    dispatch_facts = replace(admission, paused_providers=dict(until))
     all_runs = runs(s)
     running = {
         (e["db"], e["tid"]) for e in all_runs.values() if e.get("tid") and e.get("kind") != "merge"
@@ -245,12 +267,14 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
         def opened(rows: list[dict] = rows) -> list[dict]:
             return rows
 
-        cands = dispatchable(
-            db, ready_by_db.get(db, []), frozenset(active), until, s, opened,
-            quiet=True, skipped=skipped,
-        )  # fmt: skip
+        cands: list[flow.Candidate] = []
+        if flow_needed:
+            cands = dispatchable(
+                db, ready_by_db.get(db, []), frozenset(active), until, s, opened,
+                quiet=True, skipped=skipped, facts=dispatch_facts,
+            )  # fmt: skip
         all_cands += cands
-        ordered = order_ready(db, cands, s, rows, order_marks, lambda: room) if cands else []
+        ordered = order_ready(db, cands, s, rows, order_marks, admission) if cands else []
         kept: list[flow.Candidate] = []
         for c in ordered:
             tid = str(c.issue["id"])
@@ -294,7 +318,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
             ):
                 blockers = tuple(open_blockers(db, x if "dependencies" in x else bd_issue(db, tid)))
             approval_facts = None
-            if has_label(db, x, "ready-to-merge"):
+            if with_approvals and has_label(db, x, "ready-to-merge"):
                 approval_facts = approvals.get((db, tid))
                 if approval_facts is None:
                     approval_facts = approvals[(db, tid)] = _approval_facts(db, x, s)
@@ -326,8 +350,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
                 )
             )
         held = bool(
-            limit != 0
-            and len(wip.review) + len(wip.queued) + len(wip.running_new) >= limit
+            room == 0
             and any(
                 flow.stage(c, s, rows) == 4 and flow.expedite_rank(c, marks, s) == len(marks)
                 for c in cands
@@ -341,7 +364,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
             if Need.CLOSED in need
             else ()
         )
-        changes, holding, queue = _change_facts(db, s, rows, approvals)
+        changes, holding, queue = _change_facts(db, s, rows, approvals, admission, with_approvals)
         repos.append(
             RepoFacts(
                 db=db,
@@ -355,7 +378,7 @@ def build(s: dict, need: Need, *, repo: str | None = None) -> ReadModel:
                     limit,
                     held,
                 ),
-                slot_limit=slots.limit(db),
+                slot_limit=admission.slots[db].limit if db in admission.slots else None,
                 order=tuple(str(c.issue["id"]) for c in kept),
                 stages=_stages(cands, s, open_by_db, now),
                 closed=closed,
