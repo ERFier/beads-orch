@@ -6,6 +6,25 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.57.0] - 2026-11-07
+
+### Added
+
+- Explained in the user guide how the context window of each tool (`tools.*.context_tokens`) sets the start budget of a run, what is cut first and what never is, how to check the budget with `orch prompts show`, and when to raise `general.prompt_share_pct`. The argument-size ceiling is described as decided in ADR-0107 and not yet built.
+- `orch drain` and `orch undrain` finish started work and start nothing new.
+
+### Changed
+
+- One admission manager now decides every work limit. A ticket with two waiting reasons can now be listed with `change-slot` in `orch queue --all`.
+- Questions and work packages are read and written through typed records, and question routing is one service with today's rules. Question files gain `version` and `schema` and are written atomically under the state lock, and an unreadable question file is now logged. `orch-agent` and the hook payloads are unchanged.
+
+### Fixed
+
+- Fixed `orch pending` starting a `bd ready` call and the repo lookups behind it; it now reads only the facts it shows.
+- Fixed a flaky test that failed when the gate's journal line carried the optional `idle_max_s` field.
+- The prompt budget of every tool that passes the prompt as one command-line argument is now capped at 120 000 bytes, so a tool with a very large `context_tokens` no longer fails at the operating system's argument limit; a ticket too large for it stops as needs-human with a reason.
+
+
 ## [0.56.0] - 2026-11-06
 
 ### Changed
