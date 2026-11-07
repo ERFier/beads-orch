@@ -16,11 +16,15 @@ from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
 from beads_orch.app import merge as app_merge
 from beads_orch.ports.vcs import MergeOutcome
+from beads_orch.store import merges as merge_store
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_change_merge import commit, replan, rev  # noqa: F401
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
 from tests.integration.test_events_outbox import stored
 from tests.integration.test_gitops import patch_vcs
+from tests.integration.test_pipeline_release import env as release_env  # noqa: F401
+from tests.integration.test_pipeline_release import start as release_start
+from tests.integration.test_pipeline_release import tick as release_tick
 from tests.integration.test_req_empty_branch import _noop, _workspace
 from tests.integration.test_req_merge_mechanics import env, g, run_merge  # noqa: F401
 
@@ -449,3 +453,70 @@ def test_req639_merge_into_is_only_mover(change_env, monkeypatch, tmp_path):  # 
     parents = gitops.git("rev-list", "--parents", "-n1", "develop", cwd=e.repo).stdout.split()
     assert parents[1:] == [base, tip] and rev(e, "develop") != base
     assert _tags(e) == "" and remote() == refs
+
+
+# --- the merge step in state.json (REQ-655) ---
+
+
+def _steps_at_merge(monkeypatch, state):
+    """Patch `merge_into` to copy the `merges` section as it is when the target moves."""
+    seen: list[dict] = []
+    patch_vcs(
+        monkeypatch,
+        merge_into=lambda real, *a, **kw: (
+            seen.append(json.loads(json.dumps(state.get("merges", {}))))
+            or real.merge_into(*a, **kw)
+        ),
+    )
+    return seen
+
+
+def _ticket_case(request, monkeypatch):
+    e = request.getfixturevalue("merge_env")
+    seen = _steps_at_merge(monkeypatch, e.s)
+    return e.s, seen, lambda: run_merge(e)[0], "ticket-into-base"
+
+
+def _change_case(request, monkeypatch):
+    e = request.getfixturevalue("change_env")
+    seen = _steps_at_merge(monkeypatch, e.s)
+    return e.s, seen, lambda: gitops.do_merge("db", "epic", e.s)[0], "change-merge"
+
+
+def _release_case(request, monkeypatch):
+    e = request.getfixturevalue("release_env")
+    s = release_start(e)
+    seen = _steps_at_merge(monkeypatch, s)
+    return s, seen, lambda: release_tick(s)["state"] == "done", "release-into-release-branch"
+
+
+CASES = {"ticket": _ticket_case, "change": _change_case, "release": _release_case}
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_req655_step_saved_before_the_target_moves(name, request, monkeypatch):
+    s, seen, do, kind = CASES[name](request, monkeypatch)
+    assert do()
+    assert seen and all(len(sec) == 1 for sec in seen), seen
+    (step,) = seen[0].values()
+    assert step["kind"] == kind and step["source"] and step["pinned"] and step["target"]
+
+
+@pytest.mark.parametrize("name", list(CASES))
+def test_req655_step_dropped_after_the_merge(name, request, monkeypatch):
+    s, seen, do, kind = CASES[name](request, monkeypatch)
+    assert do()
+    assert s.get("merges", {}) == {}
+
+
+def test_req655_failing_step_save_is_logged_and_the_merge_goes_on(merge_env, monkeypatch):
+    e = merge_env
+    logs: list = []
+    monkeypatch.setattr(gitops, "log", lambda *a: logs.append(a[0]))
+
+    def boom(self, step):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(merge_store.StateMergeSteps, "put", boom, raising=False)
+    assert run_merge(e) == (True, "", "")
+    assert "ticket:db:t-1: could not save the merge step: disk full" in logs

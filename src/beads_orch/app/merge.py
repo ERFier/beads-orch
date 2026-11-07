@@ -24,11 +24,13 @@ from ..core.merge import (
     MergeStep,
 )
 from ..core.units import BugBatchRecord, ChangeRecord, TicketRecord, UnitKind, UnitRef
+from ..ports.merge import MergeSteps
 from ..ports.tracker import Issue
 from ..ports.units import ChangeUnit, TicketRepository
 from ..ports.vcs import AutoMerge, SyncOutcome
 from ..services.merge import MergeService
 from ..store.changes import changes as change_repo
+from ..store.merges import steps as merge_steps
 from ..store.runs import set_release_commit
 from ..store.tickets import tickets
 from ..util import utc_z
@@ -323,20 +325,32 @@ class _SafeTickets:
             return record
 
 
-class _NoSteps:
-    """A merge-step store that keeps nothing: callers see no change until the store is wired."""
+class _SafeSteps:
+    """The merge steps of a merge: a failed save is logged and never stops the merge.
+
+    The step then only lacks its recovery (REQ-655, like `_SafeTickets`).
+    """
+
+    def __init__(self, inner: MergeSteps) -> None:
+        self._inner = inner
 
     def get(self, unit: UnitRef) -> MergeStep | None:
-        return None
+        return self._inner.get(unit)
 
     def put(self, step: MergeStep) -> None:
-        return None
+        try:
+            self._inner.put(step)
+        except Exception as e:  # noqa: BLE001 - the merge goes on without its recovery step
+            gitops.log(f"{step.unit}: could not save the merge step: {e}")
 
     def drop(self, unit: UnitRef) -> None:
-        return None
+        try:
+            self._inner.drop(unit)
+        except Exception as e:  # noqa: BLE001 - the merge goes on without its recovery step
+            gitops.log(f"{unit}: could not save the merge step: {e}")
 
     def all(self) -> tuple[MergeStep, ...]:
-        return ()
+        return self._inner.all()
 
 
 def _service(
@@ -352,7 +366,7 @@ def _service(
         app_events.publish,
         lambda *a: gitops.log(*a),
         utc_z,
-        steps=_NoSteps(),
+        steps=_SafeSteps(merge_steps(s)),
         allowed=lambda b: gitops.movable(db, b, s),
         trailers=lambda t: gitops.review_trailers(repo.ticket(db, t)),
     )
@@ -644,7 +658,7 @@ def merge_release(
         publish,
         log,
         utc_z,
-        steps=_NoSteps(),
+        steps=_SafeSteps(merge_steps(ctx.s)),
         allowed=allowed,
     )
     result = service.merge(UnitRef(UnitKind.RELEASE_RUN, db, run), spec)
