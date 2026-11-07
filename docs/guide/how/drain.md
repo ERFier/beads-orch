@@ -23,4 +23,4 @@ From `orch drain` until `orch undrain`, also across a restart. While the drain i
 
 ## Details
 
-[ADR-0138](../../adr/0138-admission-manager.md) (Decisions 7 and 8) and the spec [admission](../../../openspec/changes/admission-manager/specs/admission/spec.md) (REQ-646, REQ-647).
+[ADR-0138](../../adr/0138-admission-manager.md) (Decisions 7 and 8) and the spec `admission` (`openspec/changes/admission-manager/specs/admission/spec.md`) (REQ-646, REQ-647).
