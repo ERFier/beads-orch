@@ -160,6 +160,8 @@ Place in the dependency direction: `config`/`util` ← `beads` ← `slots`, with
 
 Rejected: **putting the count in `pipeline.py`.** `candidates` and `gitops` would then import `pipeline`, which imports both.
 
+*Amendment 2026-11-06:* amended by [ADR-0138](0138-admission-manager.md) Decision 9: the change-slot rules of Decisions 1–8 move into the admission manager (`services/admission.py`, with the unit enumeration in `app/admission.py`), unchanged, and `slots.py` is removed; `change_merge_priority` moves to `services/admission.py`, and `gitops` re-exports it.
+
 ### Non-goals
 
 - Counting single tickets in a change slot (Decision 2); `wip_limit` keeps limiting them.

@@ -7,7 +7,9 @@ import copy
 import pytest
 
 from beads_orch import flow, loop
+from beads_orch.app import admission
 from beads_orch.config import C
+from beads_orch.services.admission import AdmissionFacts
 from beads_orch.state import is_new
 from beads_orch.state import runs as state_runs
 
@@ -43,9 +45,21 @@ def world(monkeypatch):
     monkeypatch.setattr(loop, "_WIP", None)
     monkeypatch.setattr(loop, "all_dbs", lambda: [DB])
     monkeypatch.setattr(loop, "open_issues", lambda db: [{"id": t} for t in w.labels])
-    monkeypatch.setattr(loop, "has_label", lambda db, x, lb: lb in w.labels.get(x["id"], set()))
     monkeypatch.setattr(loop, "log", w.logs.append)
     monkeypatch.setattr(loop, "load_state", lambda: {"runs": copy.deepcopy(w.state_runs)})
+    monkeypatch.setattr(
+        admission, "has_label", lambda db, x, lb: lb in w.labels.get(x["id"], set())
+    )
+
+    def facts(s, now, **k):
+        """The facts of the world: its labels and runs, the configured limit."""
+        rows = {DB: [{"id": t} for t in w.labels]}
+        return AdmissionFacts(
+            wip_limit=C.general.get("wip_limit", 2),
+            wip=lambda: admission.count_wip(rows, copy.deepcopy(w.state_runs)),
+        )
+
+    monkeypatch.setattr(loop, "admission_facts", facts)
 
     def dispatchable(db, rows, *a, **k):
         return [
@@ -129,10 +143,8 @@ def test_req109_hold_is_logged_once_per_change_of_the_counted_set(world):
 def test_req548_counted_once_as_waiting(world):
     _reviews(world, 1)
     world.state_runs = {"j1": {"kind": "ticket", "db": DB, "tid": "r0", "new": True}}
-    got = flow.wip_count(
-        {DB: [{"id": "r0"}]}, state_runs({"runs": world.state_runs}), loop.has_label
-    )
-    assert got == ([f"{DB}:r0"], [], [], [])
+    got = admission.count_wip({DB: [{"id": "r0"}]}, state_runs({"runs": world.state_runs}))
+    assert got == admission.Wip(review=(f"{DB}:r0",))
     world.add("n1")
     assert world.order(["n1"]) == ["n1"]  # 1 of 2 places used, not 2
 

@@ -25,6 +25,8 @@ from typing import Any, NamedTuple, TypeGuard
 from . import approval, confkeys, decisions, flow, hooks, journal, pool
 from .adapters.git import vcs
 from .app import flowshadow
+from .app.admission import count as slot_count
+from .app.admission import limit as slot_limit
 from .beads import (
     all_issues,
     bd_close,
@@ -82,9 +84,7 @@ from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .ports.units import ChangeUnit
-from .slots import change_merge_priority
-from .slots import count as slot_count
-from .slots import limit as slot_limit
+from .services.admission import change_merge_priority
 from .state import (
     OID_RE,
     IdNumber,
