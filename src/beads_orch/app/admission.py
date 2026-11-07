@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
-from .. import flow, schedule
+from .. import flow
 from ..beads import has_label, issue, open_issues
 from ..config import C, all_dbs, key
 from ..core.admission import StartRequest
@@ -579,6 +579,8 @@ def facts(
                 why = flow.one_line(str(e), 200)
                 log(f"{db}: admission facts unreadable: {type(e).__name__}: {why}")
             per_repo[db] = RepoSlots(lim, ("?",) * lim)  # full: nothing new, started work goes on
+    from .. import schedule  # lazy: agentcli imports gitops and must not load it (REQ-255)
+
     return AdmissionFacts(
         paused=_pause_of(s, now),
         schedule_hold=frozenset(schedule.current().hold),
