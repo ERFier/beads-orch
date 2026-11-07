@@ -8,6 +8,8 @@ into `RowFacts` and `GraphFacts`, the way the builder gathers them (labels check
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from beads_orch.config import Config
@@ -932,3 +934,72 @@ def test_req435_below_a_running_ticket():
     rows = {"app": [lrow("app-6"), lrow("app-6.1", "in_progress")]}
     view = project_graph(facts_of(rows), {}, [("app", ("app-6",))], Scope())
     assert queue_of(view) == {"app:app-6": 1, "app:app-6.1": None}
+
+
+# --- security and edge cases of the finished change (REQ-437, REQ-659, REQ-660) ---
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Conflict, then Merged into develop",
+        " Merged into develop",
+        "merged into develop",
+        "Not Merged into develop",
+        "x\nMerged into develop",
+        "Change merged into",
+    ],
+)
+def test_req437_close_reason_is_compared_by_its_prefix_only(reason):
+    assert step(row(status="closed", close_reason=reason)) == "ticket:closed"
+
+
+def test_req660_closed_ready_to_merge_row_without_approval_view_stands_at_approval():
+    r = row(status="closed", labels=["ready-to-merge"])
+    assert step(r, approval=None) == "ticket:approval"
+
+
+def test_req437_ids_failing_the_check_never_become_a_relation_end():
+    bad = ("-evil", "--all", "bad id;rm", "a\nb")
+    keep = lrow("app-2")
+    rows = {"app": [lrow("app-1"), keep], "sys": [lrow("sys-1")]}
+    for b in bad:
+        rows["app"] += [
+            lrow(b, parent="app-1", dependencies=[{"id": "app-1", "dependency_type": "blocks"}])
+        ]
+        rows["app"][0]["dependencies"] = [
+            *rows["app"][0].get("dependencies", ()),
+            {"id": b, "dependency_type": "blocks"},
+        ]
+        rows["sys"].append(lrow(b))
+    rows["app"][0]["dependencies"].append({"id": "app-2", "dependency_type": "blocks"})
+    rows["app"][0]["parent"] = bad[0]
+    facts = facts_of(
+        rows,
+        questions=[
+            {"id": "app-2", "db": "app", "blocks": b, "mirror": {"db": "app", "id": b}} for b in bad
+        ]
+        + [
+            {"id": b, "db": "app", "blocks": "app-1", "mirror": {"db": "app", "id": "app-1"}}
+            for b in bad
+        ],
+    )
+    reviews_bad = {
+        db: tuple(replace(r, reviews=bad[0]) if r.id == "app-1" else r for r in rs)
+        for db, rs in facts.rows.items()
+    }
+    facts = replace(
+        facts,
+        rows=reviews_bad,
+        changes=tuple(
+            ChangeRecord("app", f"k{n}", b, False, (b, "app-2")) for n, b in enumerate(bad)
+        )
+        + (ChangeRecord("app", "ok", "app-1", False, (*bad, "app-2")),),
+        work_packages=tuple(WorkPackage(b, "app-1", "app") for b in bad)
+        + tuple(WorkPackage("sys-1", b, "app") for b in bad),
+    )
+    relations = closure(facts, facts.rows)[1]
+    assert set(relations) == {
+        Relation("app:app-1", "blocks", "app:app-2"),
+        Relation("app:app-1", "plans", "app:app-2"),
+    }

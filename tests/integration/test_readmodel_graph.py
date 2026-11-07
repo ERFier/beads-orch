@@ -18,7 +18,9 @@ from beads_orch.app import readmodel as builder
 from beads_orch.config import all_dbs
 from beads_orch.services.flowview import Scope
 from beads_orch.services.readmodel import Need
+from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_req_approval_head import DB, _ticket, env  # noqa: F401
+from tests.integration.test_req_merge_mechanics import g
 
 OTHER = "csaf-pipeline"
 
@@ -133,3 +135,87 @@ def test_req658_graph_build_writes_nothing_and_takes_no_lock(env, monkeypatch): 
         sorted(p for p in env.ws.root.rglob("*") if p.is_file() and ".beads" not in p.parts)
         == files
     )
+
+
+def test_req658_graph_makes_only_reading_calls(env, bd_calls, monkeypatch):  # noqa: F811
+    import subprocess
+
+    git_cmds: list[list[str]] = []
+    real_run, real_popen = subprocess.run, subprocess.Popen
+
+    def note(cmd):
+        if isinstance(cmd, (list, tuple)) and cmd and str(cmd[0]).rsplit("/", 1)[-1] == "git":
+            git_cmds.append([str(c) for c in cmd[1:]])
+
+    def run(cmd, *a, **k):
+        note(cmd)
+        return real_run(cmd, *a, **k)
+
+    class Popen(real_popen):  # type: ignore[misc, valid-type]
+        def __init__(self, cmd, *a, **k):
+            note(cmd)
+            super().__init__(cmd, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "Popen", Popen)
+    tid = env.ws.bd(DB, "create", "Ready", "-t", "task", "-l", "role:impl-simple,ready-to-merge")[
+        "id"
+    ]
+    g(env.repo, "branch", "feature/a", "develop")
+    repo = ticket_repo(env.s)
+    repo.put(repo.ticket(DB, tid).evolve(branch="feature/a"))
+    bd_calls.clear()
+    env.rec.calls.clear()
+    git_cmds.clear()
+
+    model = builder.build(env.s, Need.GRAPH | Need.FLOW, scope=Scope())
+
+    assert {i.id for i in model.graph.instances} >= {f"{DB}:{tid}"}
+    assert {a[0] for _, a in bd_calls} <= {"list", "ready", "show"}
+    assert all("--all" in a for _, a in bd_calls if a[0] == "list")
+    assert git_cmds and {c[0] for c in git_cmds} == {"rev-parse"}
+    assert {args[0] for args, _ in env.rec.calls} <= {"rev-parse"}
+
+
+def test_req434_malformed_journal_lines_are_dropped_from_path(env):  # noqa: F811
+    from beads_orch import journal
+
+    tid, _ = _ticket(env, branch="feature/a")
+    good = {
+        "v": journal.SCHEMA_VERSION,
+        "type": "agent",
+        "ticket": tid,
+        "repo": DB,
+        "kind": "work",
+        "start": "2026-10-31T01:00:00Z",
+        "end": "2026-10-31T01:02:00Z",
+        "duration_s": 120,
+        "outcome": "done",
+    }
+    bad = [
+        {**good, "duration_s": -5},
+        {**good, "duration_s": "120"},
+        {**good, "duration_s": True},
+        {**good, "ticket": 7},
+        {**good, "start": ["x"]},
+        {**good, "repo": {"a": 1}},
+        [1, 2],
+    ]
+    p = journal.path()
+    p.parent.mkdir(parents=True, exist_ok=True)
+    text = "\n".join(
+        [json.dumps(b) for b in bad]
+        + [
+            "{not json",
+            '{"duration_s": NaN, "type": "agent"}',
+            json.dumps({**good, "duration_s": 1e999}),
+        ]
+        + [json.dumps(good)]
+    )
+    p.write_text(text + "\n", encoding="utf-8")
+
+    model = builder.build(env.s, Need.GRAPH | Need.FLOW, scope=Scope())
+
+    inst = next(i for i in model.graph.instances if i.id == f"{DB}:{tid}")
+    assert inst.path is not None and len(inst.path) == 1
+    assert dict(inst.path[0])["duration_s"] == 120
