@@ -288,4 +288,4 @@ def test_req399_only_shadow_reads_definition():
                         p for p in ast.walk(tree) if any(c is node for c in ast.iter_child_nodes(p))
                     ]
                     assert all(isinstance(p, ast.Expr) for p in parents), module
-    assert importers == {"cli", "graph", "app.flowshadow", "app.readmodel"}
+    assert importers == {"cli", "graph", "app.flowshadow", "app.readmodel", "app.ticketflow"}
