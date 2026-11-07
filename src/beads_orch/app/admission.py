@@ -10,13 +10,23 @@ call it.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime
 
-from .. import flow, schedule, slots
-from ..beads import has_label, open_issues
+from .. import flow, schedule
+from ..beads import has_label, issue, open_issues
 from ..config import C, all_dbs, key
-from ..core.units import RunState, UnitKind
+from ..core.admission import StartRequest
+from ..core.units import (
+    BugBatchRecord,
+    MiniChangeRecord,
+    PipelineRunRecord,
+    ReleaseRunRecord,
+    RunState,
+    UnitKind,
+)
+from ..flow import check_change_name, one_line, valid_mark
 from ..services.admission import (
     AdmissionFacts,
     AdmissionManager,
@@ -25,10 +35,14 @@ from ..services.admission import (
     RepoSlots,
     SlotUnit,
     Wip,
+    change_merge_priority,
+    rank_key,
 )
 from ..state import clean_reason, dispatch_pause, pause_entries, runs
+from ..store.changes import changes as change_repo
+from ..store.runs import _ID_OK
 from ..store.runs import runs as run_repo
-from ..util import log, parse_time, utc_z
+from ..util import bug_batch_of, change_name_of, log, parse_time, replan_of, utc_z
 
 _MALFORMED: set[str] = set()
 _LOGGED_FAILS: set[str] = set()
@@ -151,19 +165,328 @@ def _pause_of(s: dict, now: datetime) -> Pause | None:
     return Pause(dp["by"], utc_z(until) if until is not None else "unpause", dp["reason"])
 
 
+# ---------------------------------------------------------------- the change slots
+# The unit enumeration of the former `slots.py` (REQ-571); the rules are in the manager.
+
+
+@dataclass(frozen=True)
+class Unit:
+    key: str
+    name: str
+    kind: str  # "change" | "bugs" | "replan"
+    plan: str | None
+    waiting: bool
+    since: str | None
+    priority: int = 2
+
+
+def _id_or_none(v: object) -> str | None:
+    if isinstance(v, str) and _ID_OK.fullmatch(v) and not v.startswith("-"):
+        return v
+    return None
+
+
+def limit(db: str) -> int | None:
+    """`max_changes` of the repo's pipeline; None when the repo has no pipeline."""
+    pipes = getattr(C, "pipelines", {})
+    if db not in pipes:
+        return None
+    return pipes[db].get("max_changes", 1)
+
+
+def _closed(db: str, tid: object) -> bool:
+    tid = _id_or_none(tid)
+    if tid is None:
+        return False
+    try:
+        return (issue(db, tid) or {}).get("status") == "closed"
+    except Exception as e:  # noqa: BLE001 - a bd failure keeps the unit
+        log(f"{db}:{tid}: status unreadable: {type(e).__name__}: {one_line(str(e), 200)}")
+        return False
+
+
+_Held = BugBatchRecord | MiniChangeRecord
+RunRecord = PipelineRunRecord | ReleaseRunRecord
+
+
+def _records(s: dict, db: str, *, read_tickets: bool) -> list[tuple[str, _Held]]:
+    """Open bug-batch and mini-change records of `db`, by key."""
+    out: list[tuple[str, _Held]] = []
+    if not isinstance(s, dict):
+        return out
+    for rec in change_repo(s).changes(db):
+        if not isinstance(rec, _Held) or rec.done:
+            continue
+        k = rec.key
+        ok = bug_batch_of(k) if isinstance(rec, BugBatchRecord) else replan_of(k)
+        if ok is None or _id_or_none(rec.epic) is None:
+            continue
+        if read_tickets and _closed(db, rec.epic):
+            continue
+        out.append((k, rec))
+    return out
+
+
+def _is_waiting(rec: _Held) -> bool:
+    return isinstance(rec, BugBatchRecord) and rec.slot_waiting_since is not None
+
+
+def _merged(s: dict, k: str) -> bool:
+    """The change's spec record is done: its merge freed the slot, the entry is pruned later."""
+    if not isinstance(s, dict):
+        return False
+    db, _, name = k.partition(":")
+    rec = change_repo(s).get(db, name)
+    return rec is not None and rec.done
+
+
+def _run_of(s: dict, db: str) -> RunRecord:
+    return run_repo(s if isinstance(s, dict) else {}).run("pipeline", db)
+
+
+def units(
+    s: dict, db: str, *, read_tickets: bool = False, run: RunRecord | None = None
+) -> list[Unit]:
+    """Planned changes in `in_flight` order, then holding records by key.
+
+    `run` is the repo's change run record when the caller holds one that is not stored yet.
+    """
+    flight = (run if run is not None else _run_of(s, db)).in_flight
+    out = [
+        Unit(i.key, i.name, "change", i.plan, False, None)
+        for i in flight
+        if not _merged(s, i.key)
+        and not (read_tickets and i.change_ticket is not None and _closed(db, i.change_ticket))
+    ]
+    for k, rec in _records(s, db, read_tickets=read_tickets):
+        if _is_waiting(rec):
+            continue
+        kind = "bugs" if isinstance(rec, BugBatchRecord) else "replan"
+        out.append(Unit(k, change_name_of(k), kind, None, False, None))
+    return out
+
+
+def plan_name(run: RunRecord) -> str | None:
+    """The normalised change name that the run's `plan` step would plan, if valid."""
+    raw = run.proposal.change if run.proposal is not None else None
+    try:
+        return check_change_name(change_name_of(raw)) if isinstance(raw, str) else None
+    except ValueError:
+        return None
+
+
+def _plan_unit(s: dict, db: str, run: RunRecord | None = None) -> Unit | None:
+    """The `plan` step of the pipeline entry that waits for a slot."""
+    run = run if run is not None else _run_of(s, db)
+    name = plan_name(run)
+    if run.slot_wait is None or name is None:
+        return None
+    sw = run.slot_wait
+    return Unit(f"{db}:{name}", name, "change", None, True, sw.since, sw.priority)
+
+
+def _marked(s: dict, db: str, name: str, epic: str, members: list[str]) -> bool:
+    """An expedite mark covers the batch's change name, its epic or a member (ticket tree)."""
+    marks = s.get("expedited") if isinstance(s, dict) else None
+    for m in marks if isinstance(marks, list) else []:
+        if not valid_mark(m) or m["db"] != db:
+            continue
+        if m["kind"] == "change" and m["id"] == name:
+            return True
+        if m["kind"] == "ticket" and any(
+            t == m["id"] or t.startswith(m["id"] + ".") for t in [epic, *members]
+        ):
+            return True
+    return False
+
+
+def ticket_marked(s: dict, db: str, ids: Iterable[str]) -> bool:
+    """A valid ticket mark of `db` covers one of `ids` (its tree)."""
+    marks = s.get("expedited") if isinstance(s, dict) else None
+    ids = list(ids)
+    return any(
+        valid_mark(m)
+        and m["db"] == db
+        and m["kind"] == "ticket"
+        and any(t == m["id"] or t.startswith(m["id"] + ".") for t in ids)
+        for m in (marks if isinstance(marks, list) else [])
+    )
+
+
+def _record_ids(rec: _Held) -> list[str]:
+    epic = _id_or_none(rec.epic)
+    return ([epic] if epic else []) + list(rec.tickets)
+
+
+def batch_marked(s: dict, db: str, k: str) -> bool:
+    """An expedite mark covers the open bug batch `k`: its change name or its ticket tree."""
+    for rk, rec in _records(s, db, read_tickets=False):
+        if rk == k and isinstance(rec, BugBatchRecord):
+            name = change_name_of(k)
+            marks = s.get("expedited") if isinstance(s, dict) else None
+            return ticket_marked(s, db, _record_ids(rec)) or any(
+                valid_mark(m) and m["db"] == db and m["kind"] == "change" and m["id"] == name
+                for m in (marks if isinstance(marks, list) else [])
+            )
+    return False
+
+
+def _bug_priority(s: dict, db: str, k: str, rec: _Held, by_id: dict[str, object]) -> int:
+    epic = _id_or_none(rec.epic) or ""
+    members = [t for t in rec.tickets if t != epic]
+    prios = [by_id.get(t) for t in members]
+    name = change_name_of(k)
+    return change_merge_priority(by_id.get(epic), prios, _marked(s, db, name, epic, members))
+
+
+def waiting(
+    s: dict, db: str, rows: list[dict] | None = None, *, run: RunRecord | None = None
+) -> list[Unit]:
+    """The bug batches waiting for a slot, and the `plan` step that waits for one."""
+    recs = [(k, rec) for k, rec in _records(s, db, read_tickets=False) if _is_waiting(rec)]
+    by_id: dict[str, object] = {}
+    if recs:
+        try:
+            got = rows if rows is not None else open_issues(db)
+        except Exception as e:  # noqa: BLE001 - a bd failure leaves the default priority
+            log(f"{db}: priorities unreadable: {type(e).__name__}: {one_line(str(e), 200)}")
+            got = []
+        by_id = {str(x["id"]): x.get("priority") for x in got if isinstance(x, dict) and "id" in x}
+    out = [
+        Unit(
+            k,
+            change_name_of(k),
+            "bugs",
+            None,
+            True,
+            rec.slot_waiting_since if isinstance(rec, BugBatchRecord) else None,
+            _bug_priority(s, db, k, rec, by_id),
+        )
+        for k, rec in recs
+    ]
+    plan = _plan_unit(s, db, run)
+    return out + ([plan] if plan else [])
+
+
+def _rank(u: Unit) -> tuple[int, int, datetime, str]:
+    return rank_key(u.priority, u.since, u.key)
+
+
+def count(s: dict, db: str, *, read_tickets: bool = False, run: RunRecord | None = None) -> int:
+    return len(units(s, db, read_tickets=read_tickets, run=run))
+
+
+_KIND = {"change": UnitKind.CHANGE, "bugs": UnitKind.BUG_BATCH, "replan": UnitKind.MINI_CHANGE}
+_WORD = {v: k for k, v in _KIND.items()}
+
+
+def kind_word(kind: UnitKind) -> str:
+    """The word `orch status` and `orch pipeline --json` show for a unit kind."""
+    return _WORD.get(kind, "change")
+
+
 def _repo_slots(
-    s: dict, db: str, limit: int, read_tickets: bool, rows: list[dict] | None = None
+    s: dict,
+    db: str,
+    lim: int,
+    read_tickets: bool,
+    rows: list[dict] | None = None,
+    run: RunRecord | None = None,
 ) -> RepoSlots:
-    held = slots.units(s, db, read_tickets=read_tickets)
+    held = units(s, db, read_tickets=read_tickets, run=run)
     wait = []
-    for u in slots.waiting(s, db, rows):
-        expedited = u.kind == "bugs" and slots.batch_marked(s, db, u.key)
-        wait.append(SlotUnit(u.key, u.name, _kind(u.kind), u.priority, u.since, expedited))
-    return RepoSlots(limit, tuple(u.key for u in held), tuple(wait))
+    for u in waiting(s, db, rows, run=run):
+        expedited = u.kind == "bugs" and batch_marked(s, db, u.key)
+        wait.append(SlotUnit(u.key, u.name, _KIND[u.kind], u.priority, u.since, expedited))
+    return RepoSlots(
+        lim,
+        tuple(u.key for u in held),
+        tuple(wait),
+        tuple(SlotUnit(u.key, u.name, _KIND[u.kind], plan=u.plan) for u in held),
+    )
 
 
-def _kind(k: str) -> UnitKind:
-    return UnitKind.BUG_BATCH if k == "bugs" else UnitKind.CHANGE
+def slot_repo(
+    s: dict,
+    db: str,
+    *,
+    read_tickets: bool = False,
+    run: RunRecord | None = None,
+    rows: list[dict] | None = None,
+) -> RepoSlots:
+    """The change slots of `db`; a repo without a pipeline shows the default limit 1.
+
+    A failing read raises, as the slot checks of the pipeline did.
+    """
+    lim = limit(db)
+    return _repo_slots(s, db, lim if lim is not None else 1, read_tickets, rows, run)
+
+
+def slot_facts(
+    s: dict,
+    db: str,
+    *,
+    read_tickets: bool = False,
+    run: RunRecord | None = None,
+    rows: list[dict] | None = None,
+) -> AdmissionFacts:
+    """Facts with the change slots of `db` only, for a caller that asks `decide` about them."""
+    if limit(db) is None:
+        return AdmissionFacts()
+    repo = slot_repo(s, db, read_tickets=read_tickets, run=run, rows=rows)
+    return AdmissionFacts(slots={db: repo})
+
+
+def may_plan(
+    s: dict,
+    db: str,
+    priority: int,
+    since: str,
+    expedited: bool,
+    *,
+    key: str = "",
+    rows: list[dict] | None = None,
+    run: RunRecord | None = None,
+) -> bool:
+    """Whether the waiting `plan` step takes a slot now (REQ-572, REQ-575)."""
+    facts = slot_facts(s, db, run=run, rows=rows)
+    return manager().decide(plan_request(db, priority, since, expedited, key), facts) is None
+
+
+def plan_request(db: str, priority: int, since: str, expedited: bool, k: str) -> StartRequest:
+    """The request of the `plan` step that asks for a new slot."""
+    return StartRequest(
+        UnitKind.CHANGE,
+        db,
+        k,
+        expedited=expedited,
+        new=True,
+        asks_slot=True,
+        priority=priority,
+        since=since,
+    )
+
+
+def grant(s: dict, db: str, now: datetime, rows: list[dict] | None = None) -> None:
+    """Give free slots to the waiting bug batches that the manager grants (REQ-572)."""
+    if limit(db) is None:
+        return
+    try:
+        facts = slot_facts(s, db, rows=rows)
+        repo = facts.slots[db]
+        repo_records = change_repo(s)
+        n = len(repo.held)
+        paths = {u.name: u.key.split(":", 1)[1] for u in repo.waiting}
+        for ref in manager().grant(facts):
+            path = paths[ref.key]
+            held = repo_records.get(db, path)
+            if not isinstance(held, BugBatchRecord):
+                return
+            repo_records.put(held.slot_granted())
+            n += 1
+            log(f"{path}: change slot granted ({n} of {repo.limit})")
+    except Exception as e:  # noqa: BLE001 - a grant must never stop the pass
+        log(f"{db}: slot grant failed: {type(e).__name__}: {one_line(str(e), 200)}")
 
 
 def count_wip(open_by_db: Mapping[str, list[dict]], run_entries: dict[str, dict]) -> Wip:
@@ -244,7 +567,7 @@ def facts(
     drain = Drain(entry["by"], entry["since"], entry["reason"]) if entry else None
     per_repo: dict[str, RepoSlots] = {}
     for db in getattr(C, "pipelines", {}) if with_slots else ():
-        lim = slots.limit(db)
+        lim = limit(db)
         if lim is None:
             continue
         try:

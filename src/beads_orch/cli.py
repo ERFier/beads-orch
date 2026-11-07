@@ -45,13 +45,13 @@ from . import (
     progress,
     secrets,
     skills,
-    slots,
     speckit,
     specs,
     strategies,
     util,
 )
 from .adapters.beads import tracker
+from .app import admission as _admission
 from .app import readmodel as _read_model
 from .beads import (
     RELEASE_AFTER_KEY,
@@ -98,6 +98,7 @@ from .gitops import (
 )
 from .hooks import load_plugins
 from .notify import event as notify_event
+from .services.admission import rank_key
 from .services.questions import AlreadyAnswered, AskRequest
 from .services.readmodel import UNPLANNED, ApprovalView, Need, ReadModel, RepoView
 from .state import (
@@ -2414,21 +2415,22 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
                 f"  Retry: close {tid} or orch pipeline resume --repo {d}; "
                 f"continue: orch pipeline skip {_pl_text(step, 60)} --repo {d}"
             )
-    flying = slots.units(s, db)
+    slot_repo = _admission.slot_repo(s, db)
+    flying = slot_repo.units
     if flying:
-        maximum = C.pipelines[db].get("max_changes", 1)
+        maximum = slot_repo.limit
         shown_changes = ", ".join(
             f"{_pl_text(u.name, 100)} ("
             + {
                 "change": f"plan {_pl_text(u.plan or '', 80)}",
                 "bugs": "bug batch",
                 "replan": "mini change",
-            }[u.kind]
+            }[_admission.kind_word(u.kind)]
             + ")"
             for u in flying
         )
         lines.append(f"In flight ({len(flying)} of {maximum}): {shown_changes}")
-    queue = sorted(slots.waiting(s, db), key=slots._rank)
+    queue = sorted(slot_repo.waiting, key=_slot_rank)
     if queue:
         lines.append("Waiting for a slot: " + ", ".join(_pl_text(u.name, 100) for u in queue))
     for x in e["parked"]:
@@ -2450,8 +2452,13 @@ def _pl_table(s, db: str, configured: bool) -> list[str]:
     return lines
 
 
+def _slot_rank(u):
+    return rank_key(u.priority, u.since, u.key)
+
+
 def _pl_json(s, db: str, configured: bool) -> dict:
     e = _run_view(s, db)
+    slot_repo = _admission.slot_repo(s, db)
     steps = (
         e["steps"]
         if e["run"] and e["state"] != "done"
@@ -2468,25 +2475,25 @@ def _pl_json(s, db: str, configured: bool) -> dict:
         "configured": configured,
         **{k: e[k] for k in keys},
         "early": e["early"],
-        "max_changes": C.pipelines.get(db, {}).get("max_changes", 1),
+        "max_changes": slot_repo.limit,
         "in_flight": [
             {
                 **next((x for x in e["in_flight"] if x["key"] == u.key), {}),
                 "name": u.name,
                 "key": u.key,
-                "kind": u.kind,
+                "kind": _admission.kind_word(u.kind),
             }
-            for u in slots.units(s, db)
+            for u in slot_repo.units
         ],
         "slot_waiting": [
             {
                 "key": u.key,
                 "name": u.name,
-                "kind": u.kind,
+                "kind": _admission.kind_word(u.kind),
                 "priority": u.priority,
                 "since": u.since,
             }
-            for u in sorted(slots.waiting(s, db), key=slots._rank)
+            for u in sorted(slot_repo.waiting, key=_slot_rank)
         ],
         "parked": [
             {

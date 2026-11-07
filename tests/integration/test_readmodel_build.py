@@ -182,7 +182,7 @@ def test_req614_build_leaves_state_json_byte_identical(env):  # noqa: F811
 
 
 def test_req615_build_names_slot_units_and_keeps_the_slot_order(env, monkeypatch):  # noqa: F811
-    from beads_orch import slots
+    from beads_orch.app import admission as slots
 
     monkeypatch.setattr(C, "pipelines", {DB: {"max_changes": 2}}, raising=False)
     env.s["specs"] = {

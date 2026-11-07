@@ -16,7 +16,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TypeGuard
 
-from . import hooks, journal, slots, specs
+from . import hooks, journal, specs
+from .app import admission
 from .approval import clean
 from .beads import (
     HOLD_LABELS,
@@ -35,6 +36,7 @@ from .beads import (
     set_priority,
 )
 from .config import C, Config, all_dbs, integration_branches, root_of
+from .core.admission import StartRequest
 from .core.units import (
     BugBatchRecord,
     RankingRecord,
@@ -46,6 +48,7 @@ from .core.units import (
 )
 from .flow import one_line, valid_mark
 from .ports.units import ChangeUnit
+from .services.admission import AdmissionFacts
 from .state import save_state
 from .store.changes import changes as change_repo
 from .store.ranking import legacy_pins_dropped, thaw
@@ -2800,12 +2803,16 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: RankingRecord, tid: str) ->
         )
     else:
         since = None
-        lim = slots.limit(db)
-        if (
-            lim is not None
-            and slots.count(s, db) >= lim
-            and not slots.ticket_marked(s, db, [epic, *rows])
-        ):
+        request = StartRequest(
+            UnitKind.BUG_BATCH,
+            db,
+            f"{db}:{path}",
+            expedited=admission.ticket_marked(s, db, [epic, *rows]),
+            new=True,
+            asks_slot=True,
+        )
+        facts = AdmissionFacts(slots={db: admission.slot_repo(s, db)})
+        if admission.limit(db) is not None and admission.manager().decide(request, facts):
             since = utc_z(datetime.now(UTC))
         repo.put(
             BugBatchRecord(
