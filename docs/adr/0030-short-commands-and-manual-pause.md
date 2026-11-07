@@ -261,6 +261,8 @@ While `held`:
 
 **Bare command.** `orch pause` without a provider and without `--all` exits 2 with the usage (Decision 4, step 1).
 
+*Amendment 2026-11-06:* amended by [ADR-0138](0138-admission-manager.md) Decision 7: beside the dispatch pause there is a drain (`orch drain [--reason TEXT]`, `orch undrain`, state field `drain`), which starts no new work but finishes started work; `orch pause --all` keeps its meaning and holds more, and `orch unpause` does not end a drain. The dispatch pause and the schedule holds are answered by `AdmissionManager.hold` (ADR-0138 Decision 1), with the same effect as described here.
+
 ### 6. Unpause, status, pending and completion (design Decision 6)
 
 **`cmd_unpause(a) -> int`:**

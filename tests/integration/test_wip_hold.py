@@ -6,6 +6,7 @@ import os
 from datetime import datetime
 
 from beads_orch import flow, loop
+from beads_orch.app.admission import count_wip
 from beads_orch.config import C
 from beads_orch.state import add_run, load_state, runs, save_state
 
@@ -88,7 +89,7 @@ def test_req553_running_ranking_ticket_does_not_count(workspace, monkeypatch):
     assert "new" not in runs(load_state())["job-rank"]
     ready = {DB: [r for r in loop.read_ready()[DB] if r["id"] != rank]}
     open_rows = {DB: loop.open_issues(DB)}
-    wip = flow.wip_count(open_rows, runs(load_state()), loop.has_label)
+    wip = count_wip(open_rows, runs(load_state()))
     assert (len(wip.review), len(wip.queued), len(wip.running_new)) == (1, 0, 0)
     _db, issue, _role = loop.next_ticket(ready_by_db=ready)
     assert issue["id"] == impl
@@ -115,3 +116,19 @@ def test_req576_burst_after_a_merge_starts_while_a_ticket_merges(workspace, monk
     )
     save_state(s)
     assert loop.next_ticket()[1] is not None  # the merging ticket is not counted: 1 of 2 used
+
+
+def test_req642_same_starts_as_before_outside_a_drain(workspace, monkeypatch, capsys):
+    """Outside a drain the manager gives the room `wip_limit` minus the counted work: the same
+    starts and the same hold line as before the manager."""
+    ws, ids = _setup(workspace, monkeypatch, 2)
+    assert loop.next_ticket()[1] is None  # two reviews fill wip_limit 2
+    assert capsys.readouterr().out.count(LINE.format(2)) == 1
+    ws.bd(DB, "label", "remove", ids[0], "awaiting-review")
+    started = loop.next_ticket()[1]
+    assert started is not None  # one place is free: one new ticket starts
+    key = flow.key(DB, started["id"])
+    assert loop.next_ticket(held=False)[1] is not None
+    _db, nxt, _role, new = loop.pick_ticket(started=frozenset({key}))
+    assert nxt is None and new is None  # the started ticket takes the last place
+    assert "1 new running" in capsys.readouterr().out
