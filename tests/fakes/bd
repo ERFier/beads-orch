@@ -179,8 +179,10 @@ elif c == "dep":
 elif c == "memories": out(d.get("mem", {}))
 elif c == "remember": d.setdefault("mem", {})[opt("--key")] = a[1]; save()
 elif c == "ready":
-    out(sorted([i for i in d["i"].values() if i["status"] == "open" and i["issue_type"] != "epic"
-                and all(d["i"][x]["status"] == "closed" for x in i["deps"])], key=lambda i: i["priority"]))
+    rows = sorted([i for i in d["i"].values() if i["status"] == "open" and i["issue_type"] != "epic"
+                   and all(d["i"][x]["status"] == "closed" for x in i["deps"])], key=lambda i: i["priority"])
+    lim = int(opt("--limit", "100"))  # like the real bd ready: 100 rows by default, 0 = unlimited
+    out(rows[:lim] if lim else rows)
 elif c == "list":
     want = [l for l in opt("--label-any", "").split(",") if l]
     label = opt("--label")
