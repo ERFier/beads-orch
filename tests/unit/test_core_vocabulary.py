@@ -16,7 +16,10 @@ from beads_orch.core.flow import (
     Expectation,
     FlowEdge,
     FlowMachine,
+    FlowState,
     Observation,
+    Refusal,
+    Transition,
 )
 from beads_orch.core.units import (
     RECORD_SCHEMA,
@@ -1108,10 +1111,18 @@ def test_run_record_caps_equal_the_readers_caps():
 
 def test_flow_types_are_frozen_with_stable_drift_kinds():
     assert [k.value for k in DriftKind] == ["no-edge", "out-of-step", "no-rule", "other-target"]
-    for cls in (FlowEdge, FlowMachine, Observation, Expectation, Drift):
+    classes = (FlowEdge, FlowMachine, Observation, Expectation, Drift, FlowState, Transition)
+    for cls in (*classes, Refusal):
         assert cls.__dataclass_params__.frozen  # type: ignore[attr-defined]
     edge = FlowEdge("a", "b", "x")
     assert edge.id == "a>b:x"
+    state = FlowState("ticket", "start", {"attempts": 1})
+    done = Transition(edge, "b", {"attempts": 2})
+    assert (state.node, done.after, Refusal(DriftKind.NO_RULE).reason) == ("start", "b", "no-rule")
+    with pytest.raises(TypeError):
+        state.counters["attempts"] = 3  # type: ignore[index]
+    with pytest.raises(TypeError):
+        done.counters["attempts"] = 3  # type: ignore[index]
     machine = FlowMachine("ticket", (edge,), {"attempts": 2})
     with pytest.raises(TypeError):
         machine.bounds["attempts"] = 3  # type: ignore[index]

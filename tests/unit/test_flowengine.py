@@ -5,8 +5,16 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import flowdef
-from beads_orch.core.flow import DriftKind, FlowEdge, FlowMachine, Observation
-from beads_orch.services.flowengine import RULES, FlowEngine
+from beads_orch.core.flow import (
+    DriftKind,
+    FlowEdge,
+    FlowMachine,
+    FlowState,
+    Observation,
+    Refusal,
+    Transition,
+)
+from beads_orch.services.flowengine import PRE_COUNT, REVIEW_RULES, RULES, FlowEngine
 
 DEFAULTS = {b.id: b.default for b in flowdef.BOUNDS}
 
@@ -15,8 +23,21 @@ def _edges() -> tuple[FlowEdge, ...]:
     return tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.TICKET.edges)
 
 
+def _review_edges() -> tuple[FlowEdge, ...]:
+    return tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.REVIEW.edges)
+
+
 def _machine(**bounds: int) -> FlowMachine:
-    return FlowMachine("ticket", _edges(), {**DEFAULTS, **bounds})
+    return FlowMachine("ticket", _edges(), {**DEFAULTS, "escalations": 2, **bounds})
+
+
+def _review_machine(**bounds: int) -> FlowMachine:
+    return FlowMachine("review", _review_edges(), {**DEFAULTS, "escalations": 2, **bounds})
+
+
+def _fire(machine, node, outcome, counters=None, flags=()):
+    state = FlowState(machine.level, node, counters or {})
+    return FlowEngine(machine).fire(state, outcome, frozenset(flags))
 
 
 def _obs(before, outcome, counters=None, flags=()):
@@ -28,16 +49,44 @@ def _expect(machine, before, outcome, counters=None, flags=()):
 
 
 def test_req648_retry_within_attempts_bound():
+    got = _fire(_machine(attempts=2), "attempt-gate", "gate-red", {"attempts": 0})
+    assert isinstance(got, Transition)
+    assert (got.edge.id, got.after, got.counters["attempts"]) == (
+        "attempt-gate>implement:red",
+        "implement",
+        1,
+    )
+
+
+def test_req648_expect_retry_within_attempts_bound():
     got = _expect(_machine(attempts=2), "attempt-gate", "gate-red", {"attempts": 1})
     assert got.edge is not None and got.edge.id == "attempt-gate>implement:red"
 
 
 def test_req648_attempts_used_up():
+    got = _fire(
+        _machine(), "attempt-gate", "gate-red", {"attempts": 1, "replans": 0}, ("escalate-replan",)
+    )
+    assert isinstance(got, Transition)
+    assert got.edge.id == "attempt-gate>replan:attempts used up"
+
+
+def test_req648_expect_attempts_used_up():
     got = _expect(_machine(), "attempt-gate", "gate-red", {"attempts": 2, "replans": 0})
     assert got.edge is not None and got.edge.id == "attempt-gate>replan:attempts used up"
 
 
 def test_req648_configured_bound():
+    machine = _machine(**{"review-rounds": 4})
+    got = _fire(machine, "review", "changes-requested", {"review_rounds": 3})
+    assert isinstance(got, Transition)
+    assert (got.edge.id, got.counters["review_rounds"]) == (
+        "review>implement:changes_requested",
+        4,
+    )
+
+
+def test_req648_expect_configured_bound():
     got = _expect(
         _machine(**{"review-rounds": 4}), "review", "changes-requested", {"review_rounds": 3}
     )
@@ -47,74 +96,310 @@ def test_req648_configured_bound():
 def test_req648_rules_match_definition():
     ids = {e.id for e in _edges()}
     assert set(RULES) == ids, f"rules differ from definition: {set(RULES) ^ ids}"
-    extra = FlowMachine("ticket", (*_edges(), FlowEdge("a", "b", "x")), DEFAULTS)
-    with pytest.raises(ValueError, match="a>b:x"):
-        FlowEngine(extra)
+    review = {e.id for e in _review_edges()}
+    assert set(REVIEW_RULES) == review, f"rules differ: {set(REVIEW_RULES) ^ review}"
+    for level, edges in (("ticket", _edges()), ("review", _review_edges())):
+        extra = FlowMachine(level, (*edges, FlowEdge("a", "b", "x")), DEFAULTS)
+        with pytest.raises(ValueError, match="a>b:x"):
+            FlowEngine(extra)
+        with pytest.raises(ValueError, match="without an edge"):
+            FlowEngine(FlowMachine(level, edges[1:], DEFAULTS))
 
 
 def test_req648_no_rule_fits():
+    assert _fire(_machine(), "approval", "gate-red") == Refusal(DriftKind.NO_RULE)
     got = _expect(_machine(), "approval", "gate-red")
     assert (got.edge, got.reason) == (None, DriftKind.NO_RULE)
 
 
-# edge id, outcome, counters, flags
+# edge id, outcome, counters before, flags, counter changes
 CASES = [
-    ("start>dispatch:ready", "selected", {}, ()),
-    ("dispatch>implement:dispatched", "dispatched", {}, ()),
-    ("implement>post-run-checks:done", "agent-done", {}, ()),
-    ("post-run-checks>attempt-gate:checked", "checks-passed", {}, ()),
-    ("post-run-checks>implement:base conflict", "base-conflict", {"sendbacks": 2}, ()),
-    ("attempt-gate>implement:red", "gate-red", {"attempts": 1}, ()),
-    ("attempt-gate>replan:attempts used up", "gate-red", {"attempts": 2, "replans": 0}, ()),
+    ("start>dispatch:ready", "selected", {}, (), {}),
+    ("dispatch>implement:dispatched", "dispatched", {}, (), {}),
+    ("dispatch>needs-human:cannot run", "cannot-run", {}, (), {}),
+    ("implement>post-run-checks:done", "agent-done", {}, (), {}),
+    ("implement>attempt-gate:failed", "agent-failed", {}, (), {}),
+    ("implement>needs-human:cannot run", "cannot-run", {}, (), {}),
+    (
+        "implement>replan:questions routed",
+        "questions-routed",
+        {"attempts": 2, "review_rounds": 1},
+        (),
+        {"attempts": 0, "review_rounds": 0},
+    ),
+    ("post-run-checks>attempt-gate:checked", "checks-passed", {}, (), {}),
+    ("post-run-checks>attempt-gate:failed", "checks-failed", {}, (), {}),
+    (
+        "post-run-checks>implement:base conflict",
+        "base-conflict",
+        {"sendbacks": 2},
+        (),
+        {"sendbacks": 3},
+    ),
+    ("post-run-checks>needs-human:send-backs used up", "base-conflict", {"sendbacks": 3}, (), {}),
+    ("post-run-checks>implement:target red", "target-red", {"sendbacks": 1}, (), {}),
+    ("attempt-gate>implement:red", "gate-red", {"attempts": 0}, (), {"attempts": 1}),
+    (
+        "attempt-gate>implement:escalated",
+        "gate-red",
+        {"attempts": 1, "review_rounds": 2, "escalations": 1},
+        ("escalate-role",),
+        {"attempts": 0, "review_rounds": 0, "escalations": 2},
+    ),
+    (
+        "attempt-gate>replan:attempts used up",
+        "gate-red",
+        {"attempts": 1, "replans": 0, "review_rounds": 1},
+        ("escalate-replan",),
+        {"attempts": 0, "review_rounds": 0},
+    ),
     (
         "attempt-gate>needs-human:replans used up or env failure",
         "gate-red",
-        {"attempts": 2, "replans": 1},
+        {"attempts": 1, "replans": 1},
+        ("escalate-replan",),
+        {"attempts": 2},
+    ),
+    (
+        "attempt-gate>needs-human:replans used up or env failure",
+        "gate-red",
+        {"attempts": 1},
         (),
+        {"attempts": 2},
+    ),
+    (
+        "attempt-gate>needs-human:replans used up or env failure",
+        "gate-red",
+        {"attempts": 1, "escalations": 2},
+        ("escalate-role",),
+        {"attempts": 2},
     ),
     (
         "attempt-gate>needs-human:replans used up or env failure",
         "gate-red",
         {"attempts": 0},
         ("env-failure",),
+        {},
     ),
-    ("attempt-gate>review:green", "gate-green", {}, ("review-role",)),
-    ("attempt-gate>approval:no review_role", "gate-green", {}, ()),
-    ("replan>closed:sub-tickets carry the work", "replan-done", {}, ()),
-    ("review>implement:changes_requested", "changes-requested", {"review_rounds": 1}, ()),
-    ("review>implement:base conflict", "base-conflict", {"sendbacks": 0}, ()),
-    ("review>needs-human:rounds used up", "changes-requested", {"review_rounds": 2}, ()),
-    ("review>approval:approved", "approved", {}, ()),
-    ("approval>merge:no human needed", "approval-decided", {}, ()),
-    ("approval>human-approval:human needed", "approval-decided", {}, ("human-needed",)),
-    ("human-approval>merge:orch approve", "human-approved", {}, ()),
-    ("merge>implement:send-back", "merge-failed", {"sendbacks": 2}, ()),
-    ("merge>needs-human:send-backs used up", "merge-failed", {"sendbacks": 3}, ()),
-    ("merge>merged:into base", "merged", {}, ()),
-    ("merge>merged:into integration branch", "merged", {}, ("integration",)),
-    ("needs-human>dispatch:label removed", "selected", {}, ()),
-    ("needs-human>closed:closed", "closed", {}, ()),
+    ("attempt-gate>review:green", "gate-green", {}, ("review-role",), {}),
+    ("attempt-gate>approval:no review_role", "gate-green", {}, (), {}),
+    ("attempt-gate>closed:no change", "no-change", {}, (), {}),
+    ("replan>closed:sub-tickets carry the work", "replan-done", {}, (), {}),
+    (
+        "replan>replan:replanned",
+        "replanned",
+        {"replans": 0, "attempts": 2, "review_rounds": 2},
+        (),
+        {"replans": 1, "attempts": 0, "review_rounds": 0},
+    ),
+    (
+        "review>implement:changes_requested",
+        "changes-requested",
+        {"review_rounds": 1},
+        (),
+        {"review_rounds": 2},
+    ),
+    (
+        "review>implement:escalated",
+        "changes-requested",
+        {"review_rounds": 2, "attempts": 1},
+        ("escalate-role",),
+        {"review_rounds": 0, "attempts": 0, "escalations": 1},
+    ),
+    (
+        "review>replan:rounds used up",
+        "changes-requested",
+        {"review_rounds": 2, "replans": 0},
+        ("escalate-replan",),
+        {"review_rounds": 0, "attempts": 0},
+    ),
+    ("review>implement:base conflict", "base-conflict", {"sendbacks": 0}, (), {"sendbacks": 1}),
+    ("review>needs-human:send-backs used up", "base-conflict", {"sendbacks": 3}, (), {}),
+    (
+        "review>needs-human:rounds used up",
+        "changes-requested",
+        {"review_rounds": 2},
+        (),
+        {"review_rounds": 3},
+    ),
+    (
+        "review>needs-human:rounds used up",
+        "changes-requested",
+        {"review_rounds": 2, "replans": 1},
+        ("escalate-replan",),
+        {"review_rounds": 3},
+    ),
+    ("review>approval:approved", "approved", {}, (), {}),
+    ("approval>merge:no human needed", "approval-decided", {}, (), {}),
+    ("approval>human-approval:human needed", "approval-decided", {}, ("human-needed",), {}),
+    ("human-approval>merge:orch approve", "human-approved", {}, (), {}),
+    ("merge>implement:send-back", "merge-failed", {"sendbacks": 2}, (), {"sendbacks": 3}),
+    ("merge>needs-human:send-backs used up", "merge-failed", {"sendbacks": 3}, (), {}),
+    ("merge>merged:into base", "merged", {}, (), {}),
+    ("merge>merged:into integration branch", "merged", {}, ("integration",), {}),
+    ("needs-human>dispatch:label removed", "selected", {}, (), {}),
+    (
+        "needs-human>dispatch:attempts reset",
+        "attempts-reset",
+        {"attempts": 2, "review_rounds": 1},
+        (),
+        {"attempts": 0},
+    ),
+    (
+        "needs-human>dispatch:review rounds reset",
+        "rounds-reset",
+        {"attempts": 2, "review_rounds": 3},
+        (),
+        {"review_rounds": 0},
+    ),
+    ("needs-human>closed:closed", "closed", {}, (), {}),
+]
+
+REVIEW_CASES = [
+    ("start>run:dispatched", "dispatched", {}, (), {}),
+    ("start>closed:base conflict", "base-conflict", {}, (), {}),
+    ("start>needs-human:cannot run", "cannot-run", {}, (), {}),
+    ("run>run:failed", "agent-failed", {"attempts": 0}, (), {"attempts": 1}),
+    ("run>needs-human:attempts used up", "agent-failed", {"attempts": 1}, (), {"attempts": 2}),
+    ("run>needs-human:cannot run", "cannot-run", {}, (), {}),
+    ("run>closed:base conflict", "base-conflict", {}, (), {}),
+    ("run>approved:approved", "approved", {}, (), {}),
+    ("run>changes-requested:changes requested", "changes-requested", {}, (), {}),
+    ("needs-human>run:label removed", "selected", {}, (), {}),
+    ("needs-human>closed:closed", "closed", {}, (), {}),
 ]
 
 
 def test_req648_cases_cover_every_edge():
     assert {c[0] for c in CASES} == {e.id for e in _edges()}
+    assert {c[0] for c in REVIEW_CASES} == {e.id for e in _review_edges()}
 
 
-@pytest.mark.parametrize(("edge_id", "outcome", "counters", "flags"), CASES)
-def test_req648_each_edge_is_the_only_one_expected(edge_id, outcome, counters, flags):
+def _check_fire(machine, rules, case):
+    edge_id, outcome, counters, flags, changes = case
     before = edge_id.split(">")[0]
-    got = _expect(_machine(), before, outcome, counters, flags)
-    assert got.edge is not None and got.edge.id == edge_id and got.reason is None
+    got = _fire(machine, before, outcome, counters, flags)
+    assert isinstance(got, Transition) and got.edge.id == edge_id
+    assert got.after == got.edge.to
+    assert dict(got.counters) == {**counters, **changes}
     # no other edge out of the same node fits: the engine found exactly one
-    others = [
-        e.id for e in _edges() if e.frm == before and e.id != edge_id and RULES[e.id][0] == outcome
-    ]
-    for other in others:
-        assert not RULES[other][1](counters, _machine().bounds, frozenset(flags))
+    pre = dict(counters)
+    key = (machine.level, before, outcome)
+    if key in PRE_COUNT and "env-failure" not in flags:
+        pre[PRE_COUNT[key]] = pre.get(PRE_COUNT[key], 0) + 1
+    for other in machine.edges:
+        if other.frm == before and other.id != edge_id and rules[other.id].outcome == outcome:
+            assert not rules[other.id].condition(pre, machine.bounds, frozenset(flags)), other.id
+
+
+@pytest.mark.parametrize("case", CASES, ids=[f"{c[0]}|{c[3]}|{c[2]}" for c in CASES])
+def test_req648_each_ticket_edge_is_the_only_one_fired(case):
+    _check_fire(_machine(), RULES, case)
+
+
+@pytest.mark.parametrize("case", REVIEW_CASES, ids=[c[0] for c in REVIEW_CASES])
+def test_req648_each_review_edge_is_the_only_one_fired(case):
+    _check_fire(_review_machine(), REVIEW_RULES, case)
+
+
+# the shadow's expectation keeps its arithmetic: counters before the code's own increment
+SHADOW_CASES = [
+    ("attempt-gate>implement:red", "gate-red", {"attempts": 1}, ()),
+    ("attempt-gate>replan:attempts used up", "gate-red", {"attempts": 2, "replans": 0}, ()),
+    (
+        "attempt-gate>needs-human:replans used up or env failure",
+        "gate-red",
+        {"attempts": 0},
+        ("env-failure",),
+    ),
+    ("review>implement:changes_requested", "changes-requested", {"review_rounds": 1}, ()),
+    ("review>needs-human:rounds used up", "changes-requested", {"review_rounds": 2}, ()),
+    ("post-run-checks>implement:base conflict", "base-conflict", {"sendbacks": 2}, ()),
+    ("merge>needs-human:send-backs used up", "merge-failed", {"sendbacks": 3}, ()),
+    ("needs-human>closed:closed", "closed", {}, ()),
+]
+
+
+@pytest.mark.parametrize(("edge_id", "outcome", "counters", "flags"), SHADOW_CASES)
+def test_req648_expect_keeps_the_shadow_arithmetic(edge_id, outcome, counters, flags):
+    got = _expect(_machine(), edge_id.split(">")[0], outcome, counters, flags)
+    assert got.edge is not None and got.edge.id == edge_id and got.reason is None
+
+
+def _walk(machine, node, outcome, counter, stay, step):
+    """Fire until the edge leaves `stay`; return (stays, counters after the last firing)."""
+    seen = 0
+    while True:
+        got = _fire(machine, node, outcome, {counter: seen})
+        assert isinstance(got, Transition)
+        if got.edge.to != stay:
+            return seen, got.counters[counter]
+        seen = step(got, seen)
+
+
+@pytest.mark.parametrize("bound", [1, 2, 4])
+def test_req648_bound_arithmetic(bound):
+    """Each bound gives the tries the code gives today (design Context)."""
+    # a red attempt counts, then a retry needs attempts < max
+    seen, last = _walk(
+        _machine(attempts=bound),
+        "attempt-gate",
+        "gate-red",
+        "attempts",
+        "implement",
+        lambda got, n: n + 1,
+    )
+    assert (seen, last) == (bound - 1, bound)
+    # a review round counts, then another round needs review_rounds <= max
+    seen, last = _walk(
+        _machine(**{"review-rounds": bound}),
+        "review",
+        "changes-requested",
+        "review_rounds",
+        "implement",
+        lambda got, n: n + 1,
+    )
+    assert (seen, last) == (bound, bound + 1)
+    # a send-back is checked against sendbacks < max, then counts
+    seen, last = _walk(
+        _machine(sendbacks=bound),
+        "merge",
+        "merge-failed",
+        "sendbacks",
+        "implement",
+        lambda got, n: got.counters["sendbacks"],
+    )
+    assert (seen, last) == (bound, bound)
+    # a failed review run counts, then a retry needs attempts < max
+    seen, last = _walk(
+        _review_machine(attempts=bound),
+        "run",
+        "agent-failed",
+        "attempts",
+        "run",
+        lambda got, n: n + 1,
+    )
+    assert (seen, last) == (bound - 1, bound)
+
+
+def test_req648_escalations_are_bounded():
+    machine = _machine(escalations=2)
+    flags = ("escalate-role",)
+    first = _fire(machine, "attempt-gate", "gate-red", {"attempts": 1, "escalations": 1}, flags)
+    last = _fire(machine, "attempt-gate", "gate-red", {"attempts": 1, "escalations": 2}, flags)
+    assert isinstance(first, Transition) and first.edge.label == "escalated"
+    assert isinstance(last, Transition) and last.edge.to == "needs-human"
 
 
 def test_req648_two_fitting_rules_give_no_rule():
-    twin = (FlowEdge("start", "dispatch", "ready"), FlowEdge("start", "dispatch", "ready"))
-    got = FlowEngine(FlowMachine("t", twin, {})).expect(_obs("start", "selected"))
+    machine = FlowMachine("ticket", (*_edges(), FlowEdge("start", "dispatch", "ready")), DEFAULTS)
+    assert _fire(machine, "start", "selected") == Refusal(DriftKind.NO_RULE)
+    got = FlowEngine(machine).expect(_obs("start", "selected"))
     assert (got.edge, got.reason) == (None, DriftKind.NO_RULE)
+
+
+def test_req648_fire_changes_nothing_it_was_given():
+    counters = {"attempts": 0}
+    state = FlowState("ticket", "attempt-gate", counters)
+    FlowEngine(_machine()).fire(state, "gate-red", frozenset())
+    assert counters == {"attempts": 0} and dict(state.counters) == {"attempts": 0}
