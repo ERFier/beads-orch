@@ -212,6 +212,27 @@ def test_req641_failed_close_retried(change_env, published, monkeypatch):  # noq
     assert budgets == ["epic"]
 
 
+def test_req656_merged_change_left_alone_while_its_step_waits(
+    change_env,  # noqa: F811
+    published,
+    monkeypatch,
+):
+    e = change_env
+    k = _folder(e)
+    e.close_error = subprocess.CalledProcessError(1, "bd")
+    assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
+    assert e.rec["change_merge"] == "merged"
+    started = []
+    monkeypatch.setattr(gitops, "merge_or_hold", lambda db, i, s: started.append(i["id"]))
+    app_merge.resume_all(e.s, busy={pool.target_key("db", "develop")})
+    app_merge.change_ready(e.s, "db", k)
+    assert e.rec["change_merge"] == "merged" and started == [] and e.closed == []
+    e.close_error = None
+    app_merge.resume_all(e.s, busy=set())
+    assert e.closed == [("epic", "Change merged into develop")]
+    assert [x.NAME for x in published].count("UnitMerged") == 1
+
+
 def test_req641_epic_closed_by_hand(change_env, published, monkeypatch):  # noqa: F811
     e = change_env
     _folder(e)
@@ -594,6 +615,7 @@ def test_req656_crash_before_the_merge(merge_env, monkeypatch):
 def test_req656_failed_close_retried_at_the_next_pass(merge_env, monkeypatch, tmp_path):
     e = merge_env
     e.s = _loaded(e.s, monkeypatch, tmp_path)
+    monkeypatch.setattr(gitops, "branch_name", lambda i: "feature/x")  # the unit's own branch
     ok = gitops.bd_close
 
     def broken(db, tid, why):

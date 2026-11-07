@@ -1535,8 +1535,7 @@ def _interrupted_tickets(s: dict, stale: list[tuple[str, dict]]) -> list[tuple[s
         db, tid = entry.get("db"), entry.get("tid")
         if not (isinstance(db, str) and isinstance(tid, str) and tid and db):
             continue
-        holds = HOLD_LABELS & set(labels(issue(db, tid)))
-        if not holds or holds == {"awaiting-review"}:
+        if not HOLD_LABELS & set(labels(issue(db, tid))):  # as the old `_finish_merged` call sites
             out.append((db, tid))
     mine = instance_id()
     try:

@@ -426,6 +426,8 @@ def change_ready(s: dict, db: str, k: str) -> ChangeUnit:
     epic = rec.epic
     if epic is None:
         raise KeyError("epic")
+    if state == "merged" or merge_steps(s).get(UnitRef(UnitKind.TICKET, db, epic)) is not None:
+        return rec  # merged already: `resume_all` finishes it, never a second change merge
     change_repo(s).put(rec.merge_pending())  # written first: merge_or_hold reads it
     store = tickets(s)
     store.put(store.ticket(db, epic).evolve(branch=rec.integration_branch))
@@ -680,6 +682,8 @@ def _ticket_branch_ok(db: str, tid: str, s: dict, branch: str, target: str) -> b
         and ".." not in branch
         and not branch.startswith("refs/")
         and not branch.endswith((".lock", "/"))
+        and branch == gitops.branch_name(gitops.issue(db, tid))
+        and branch == gitops.branch_name(gitops.issue(db, tid))
         and branch != target
         and not gitops.movable(db, branch, s)
     )
@@ -793,6 +797,8 @@ def resume_all(s: dict, *, busy: set[str]) -> None:
             with pool.claim({key}, wait=False, stopping=lambda: False) as ok:
                 if not ok:
                     continue
+                if steps.get(step.unit) != step:
+                    continue  # finished or replaced since the snapshot (a pipeline job)
                 if step.kind in _RELEASE_KINDS:
                     done = _resume_release(s, step)
                 else:
