@@ -20,6 +20,7 @@ from ..core.merge import (
     MergeKind,
     MergeResult,
     MergeSpec,
+    MergeStep,
 )
 from ..core.units import BugBatchRecord, ChangeRecord, TicketRecord, UnitKind, UnitRef
 from ..ports.tracker import Issue
@@ -309,6 +310,22 @@ class _SafeTickets:
             return record
 
 
+class _NoSteps:
+    """A merge-step store that keeps nothing: callers see no change until the store is wired."""
+
+    def get(self, unit: UnitRef) -> MergeStep | None:
+        return None
+
+    def put(self, step: MergeStep) -> None:
+        return None
+
+    def drop(self, unit: UnitRef) -> None:
+        return None
+
+    def all(self) -> tuple[MergeStep, ...]:
+        return ()
+
+
 def _service(
     db: str, tid: str, s: dict, issue: dict, target: str, effects: GitMergeEffects | None = None
 ) -> MergeService:
@@ -322,6 +339,7 @@ def _service(
         app_events.publish,
         lambda *a: gitops.log(*a),
         utc_z,
+        steps=_NoSteps(),
         allowed=lambda b: gitops.movable(db, b, s),
         trailers=lambda t: gitops.review_trailers(repo.ticket(db, t)),
     )
