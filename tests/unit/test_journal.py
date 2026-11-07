@@ -914,3 +914,17 @@ def test_req547_rank_lines_with_and_without_step_count_under_the_ticket(jd):
     (before,) = journal.summarize([old], lambda ln: ln["ticket"], gates=False)
     assert row["runs"] == 2 and before["runs"] == 1
     assert row["agent_s"] == 2 * before["agent_s"] and row["input"] == 2 * before["input"]
+
+
+def test_flow_drift_line_kept_malformed_skipped_and_cut(jd):
+    long = "x" * 500
+    assert journal.append_flow_drift(
+        repo=long, unit=long, kind="other-target", frm="a", outcome="o", to="b", expected=None
+    )
+    journal.append({"type": "flow-drift", "bad": float("nan")})  # not serializable: skipped
+    (jd / "runs.jsonl").open("a").write("{not json\n")
+    got = journal.read()
+    assert len(got) == 1 and got[0]["type"] == "flow-drift"
+    assert got[0]["level"] == "ticket" and got[0]["expected"] is None
+    assert len(got[0]["repo"]) == 200 and len(got[0]["unit"]) == 200
+    assert {"at", "kind", "from", "outcome", "to"} <= set(got[0])
