@@ -1,1 +1,0 @@
-Questions and work packages are read and written through typed records, and question routing is one service with today's rules. Question files gain `version` and `schema` and are written atomically under the state lock, and an unreadable question file is now logged. `orch-agent` and the hook payloads are unchanged.
