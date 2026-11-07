@@ -10,6 +10,14 @@ from types import MappingProxyType, SimpleNamespace
 import pytest
 
 from beads_orch.core.events import EVENT_TYPES, Event, UnitClosed, UnitMerged, event_from_record
+from beads_orch.core.flow import (
+    Drift,
+    DriftKind,
+    Expectation,
+    FlowEdge,
+    FlowMachine,
+    Observation,
+)
 from beads_orch.core.units import (
     RECORD_SCHEMA,
     ArchiveRecord,
@@ -1095,3 +1103,14 @@ def test_run_record_caps_equal_the_readers_caps():
         pipeline.PENDING_MAX,
     )
     assert (units.IN_FLIGHT_MAX, units.ASKED_MAX) == (slots.IN_FLIGHT_MAX, candidates.ASKED_MAX)
+
+
+def test_flow_types_are_frozen_with_stable_drift_kinds():
+    assert [k.value for k in DriftKind] == ["no-edge", "out-of-step", "no-rule", "other-target"]
+    for cls in (FlowEdge, FlowMachine, Observation, Expectation, Drift):
+        assert cls.__dataclass_params__.frozen  # type: ignore[attr-defined]
+    edge = FlowEdge("a", "b", "x")
+    assert edge.id == "a>b:x"
+    machine = FlowMachine("ticket", (edge,), {"attempts": 2})
+    with pytest.raises(TypeError):
+        machine.bounds["attempts"] = 3  # type: ignore[index]
