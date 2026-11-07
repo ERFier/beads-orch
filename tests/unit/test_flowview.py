@@ -12,7 +12,6 @@ import pytest
 
 from beads_orch.config import Config
 from beads_orch.flowdef import build, validate
-from beads_orch.graph import instance
 from beads_orch.services.flowview import (
     ChangeRecord,
     GraphFacts,
@@ -728,8 +727,15 @@ def orow(tid="app-3", **fields):
 
 
 def checked_instance(document, r, *, db="app", kind="ticket", **overlays):
-    legacy = dict(id=r.id, title=r.title, status="open", labels=[])
-    result = instance(db, legacy, kind, "ticket:start")
+    result = {
+        "id": f"{db}:{r.id}",
+        "kind": kind,
+        "repo": db,
+        "title": r.title,
+        "status": "open",
+        "step": "ticket:start",
+        "role": None,
+    }
     result.update({name: value for name, value in overlays.items() if value is not None})
     document["instances"] = [result]
     assert validate(document) == []

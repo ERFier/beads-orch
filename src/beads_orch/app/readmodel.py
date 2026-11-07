@@ -219,9 +219,16 @@ def _change_facts(
 
 
 def build(
-    s: dict, need: Need, *, repo: str | None = None, scope: flowview.Scope | None = None
+    s: dict | None, need: Need, *, repo: str | None = None, scope: flowview.Scope | None = None
 ) -> ReadModel:
-    """Gather every fact once and project the read model (REQ-614)."""
+    """Gather every fact once and project the read model (REQ-614).
+
+    `s is None` loads the state here, so a renderer that may not import `state` can ask (REQ-661).
+    """
+    if s is None:
+        from ..state import load_state
+
+        s = load_state()
     from ..loop import AGENTLESS_KINDS, _until_text, dispatchable, order_ready, read_ready
     from .admission import facts as admission_facts  # inside: it imports schedule (REQ-255)
     from .admission import manager

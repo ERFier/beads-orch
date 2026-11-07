@@ -3,28 +3,27 @@ moved to test_flowview.py (ADR-0143)."""
 
 from __future__ import annotations
 
-from beads_orch.graph import relations
+from types import SimpleNamespace
+
+from beads_orch import graph
+from beads_orch.graph import Mode
+from beads_orch.services.flowview import GraphView, Relation
 
 
-def row(tid, status="open", labels=(), **kwargs):
-    return {"id": tid, "title": tid, "status": status, "labels": list(labels), **kwargs}
-
-
-def rel(frm, to, kind):
-    return {"from": frm, "to": to, "rel": kind}
-
-
-def full(rows_by_db, *, state=None, questions=(), system="sys"):
-    return relations(rows_by_db, rows_by_db, state=state or {}, questions=questions, system=system)
-
-
-def test_dependency_filtering_and_type_cut():
-    deps = [
-        {"id": "app-1", "dependency_type": "parent-child"},
-        {"id": "-x", "dependency_type": "blocks"},
-        {"id": "a b", "dependency_type": "blocks"},
-        {"id": "app-1", "dependency_type": "x" * 60 + "\nrm -rf"},
+def test_dependency_type_cut_dedupes_and_sorts(monkeypatch):
+    rels = (
+        Relation("app:app-2", "x" * 60 + "\nrm -rf", "app:app-1"),
+        Relation("app:app-2", "x" * 70, "app:app-1"),
+        Relation("app:app-0", "blocks", "app:app-1"),
+        Relation("app:app-3", "\n", "app:app-1"),
+    )
+    model = SimpleNamespace(graph=GraphView((), rels), problems=("graph: b: down",))
+    monkeypatch.setattr(graph, "build", lambda *a, **k: model)
+    monkeypatch.setattr(graph.flowdef, "build", lambda c, system: {"levels": []})
+    monkeypatch.setattr(graph.C, "system", "s", raising=False)
+    doc, problems = graph.collect(Mode())
+    assert doc["relations"] == [
+        {"from": "app:app-0", "rel": "blocks", "to": "app:app-1"},
+        {"from": "app:app-2", "rel": "x" * 40, "to": "app:app-1"},
     ]
-    rows = {"app": [row("app-1"), row("app-2", dependencies=deps)]}
-    out = full(rows)
-    assert out == [rel("app:app-2", "app:app-1", "x" * 40)]
+    assert problems == ["graph: b: down"]
