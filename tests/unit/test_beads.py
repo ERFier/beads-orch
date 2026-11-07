@@ -274,3 +274,13 @@ def test_req248_first_create_never_inherits_fallback_does(monkeypatch):
     creates, links, _ = _child_calls(monkeypatch)
     assert beads.create_child("db", "t", "d", [], 2, "p", "task", "f") == ("new1", True)
     assert creates == [{"parent": "p", "inherit": False}] and links == []
+
+
+def test_ready_asks_bd_for_all_rows(monkeypatch):
+    """bd ready returns 100 rows unless --limit 0 is given; ready() must ask for all of them."""
+    from beads_orch import beads
+
+    calls = []
+    monkeypatch.setattr(beads, "bd", lambda db, *a, **kw: calls.append(a) or {"issues": []})
+    assert beads.ready("proj") == []
+    assert calls == [("ready", "--limit", "0")]
