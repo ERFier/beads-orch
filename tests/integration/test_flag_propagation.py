@@ -11,7 +11,7 @@ from beads_orch import candidates, gitops, pipeline, specs
 from beads_orch.app import events as app_events
 from beads_orch.app import propagation
 from beads_orch.config import C
-from beads_orch.core.events import UnitCreated
+from beads_orch.core.events import ChangePlanned, UnitCreated
 from beads_orch.core.units import ChangeRecord, RankingRecord, UnitKind, UnitRef
 from beads_orch.store.changes import changes as change_repo
 from tests.unit.entry_ctx import EntryContext
@@ -481,3 +481,241 @@ def test_req671_no_issue_metadata(ws, monkeypatch):
     assert f"flags: {chg} not carried: no issue metadata" in out
     assert not _flagged(ws, chg)
     assert _state(ws)["carries"] == {}
+
+
+# ---------------------------------------------------------------- security and edge cases
+
+
+def _bdlog(monkeypatch, tmp_path):
+    log = tmp_path / "bd.log"
+    monkeypatch.setenv("FAKE_BD_LOG", str(log))
+    return log
+
+
+def _calls(log):
+    if not log.exists():
+        return []
+    return [json.loads(x)["argv"] for x in log.read_text(encoding="utf-8").splitlines()]
+
+
+def _writes(log, start=0):
+    """The bd calls after `start` that change something."""
+    return [a for a in _calls(log)[start:] if a and a[0] in {"update", "create", "close", "reopen"}]
+
+
+def _deliver_event(ws, monkeypatch, event):
+    monkeypatch.setattr(C, "data", ws.sys / ".orchestra", raising=False)
+    monkeypatch.setattr(C, "state_file", _state_file(ws), raising=False)
+    propagation.on_event(event)
+
+
+@pytest.mark.req("REQ-668")
+@pytest.mark.parametrize("bad", ["-x", "a b", "a\nb", "a;touch x", "$(id)", "x" * 300])
+def test_req668_untrusted_event_ids_never_reach_bd(ws, monkeypatch, tmp_path, bad):
+    log = _bdlog(monkeypatch, tmp_path)
+    tid = _ticket(ws, 2)
+    unit = UnitRef(UnitKind.TICKET, "app", tid)
+    for ticket, parent, sources in [(bad, None, ""), (tid, bad, ""), (tid, None, f"{tid},{bad}")]:
+        data = {"ticket": ticket, "role": "change-ticket", "sources": sources}
+        ref = UnitRef(UnitKind.TICKET, "app", "app-1") if parent is None else None
+        ev = UnitCreated(unit, 0, "2026-11-07T10:00:00Z", parent=ref, data=data)
+        if parent is not None:
+            data["parent"] = parent
+        _deliver_event(ws, monkeypatch, ev)
+    # a list of tickets with one bad id: only the good one is requested
+    planned = ChangePlanned(
+        UnitRef(UnitKind.CHANGE, "app", "x"),
+        0,
+        "2026-11-07T10:00:00Z",
+        data={"epic": bad, "tickets": f"{tid},{bad}"},
+    )
+    _deliver_event(ws, monkeypatch, planned)
+    assert bad not in json.dumps(_state(ws).get("carries", {}))
+    start = len(_calls(log))
+    ws.orch("run", "--once")
+    assert not any(bad in arg for call in _calls(log) for arg in call)
+    assert _writes(log, start) == []
+
+
+@pytest.mark.req("REQ-668")
+def test_req668_malformed_stored_carries_are_dropped_and_others_apply(ws, tmp_path, monkeypatch):
+    epic, good = _ticket(ws, 1), _ticket(ws, 2)
+    log = _bdlog(monkeypatch, tmp_path)
+    ok = _request("app", good, "planned", epic)
+    base = ok[f"app:{good}"]
+    bad = {
+        "list": [1, 2],
+        "str": "text",
+        "none": None,
+        "num": 7,
+        "nokeys": {},
+        "nodb": {k: v for k, v in base.items() if k != "db"},
+        "notticket": {k: v for k, v in base.items() if k != "ticket"},
+        "norole": {k: v for k, v in base.items() if k != "role"},
+        "roleint": {**base, "role": 5},
+        "ticketint": {**base, "ticket": 5, "db": "app"},
+        "dash": {**base, "ticket": "-x"},
+        "dbspace": {**base, "db": "a b"},
+        "sourcestr": {**base, "sources": "app-1"},
+        "sourcebad": {**base, "sources": ["-s"]},
+        "parentint": {**base, "parent": 3},
+        "badkey": {**base},  # key does not match db:ticket
+    }
+    _seed(ws, carries={**bad, **ok})
+    out = ws.orch("run", "--once")
+    assert out.count("flags: dropped a malformed request") == len(bad)
+    assert _prio(ws, good) == 1  # the valid request still applied
+    assert _state(ws)["carries"] == {}
+    assert not any("-x" in call for call in _calls(log))
+
+
+@pytest.mark.req("REQ-668")
+def test_req668_unknown_role_is_logged_and_kept_out_of_the_way(ws):
+    epic, good, odd = _ticket(ws, 1), _ticket(ws, 2), _ticket(ws, 2)
+    _seed(
+        ws,
+        carries={
+            **_request("app", odd, "no-such-role", epic),
+            **_request("app", good, "planned", epic),
+        },
+    )
+    out = ws.orch("run", "--once")
+    assert f"flags: {odd} not carried: ValueError; retried next pass" in out
+    assert _prio(ws, good) == 1 and _prio(ws, odd) == 2
+    assert list(_state(ws)["carries"]) == [f"app:{odd}"]
+
+
+@pytest.mark.req("REQ-668")
+def test_req668_one_failing_request_does_not_block_the_next(ws, monkeypatch):
+    epic = _ticket(ws, 1)
+    a, b = _ticket(ws, 2), _ticket(ws, 2)
+    _seed(
+        ws,
+        carries={**_request("app", a, "planned", epic), **_request("app", b, "planned", epic)},
+    )
+    monkeypatch.setenv("FAKE_BD_FAIL", f"update {a}")
+    out = ws.orch("run", "--once")
+    assert f"flags: {a} not carried" in out
+    assert _prio(ws, b) == 1 and _prio(ws, a) == 2
+    assert list(_state(ws)["carries"]) == [f"app:{a}"]
+
+
+@pytest.mark.req("REQ-669")
+@pytest.mark.parametrize("role", ["planned", "archive", "test-debt", "resolution"])
+def test_req669_target_at_p0_stays_p0(ws, tmp_path, monkeypatch, role):
+    log = _bdlog(monkeypatch, tmp_path)
+    epic = _ticket(ws, 3)
+    tid = _ticket(ws, 0, epic)
+    _seed(ws, specs=_change(epic), carries=_request("app", tid, role, epic))
+    start = len(_calls(log))
+    ws.orch("run", "--once")
+    assert _prio(ws, tid) == 0
+    assert _writes(log, start) == []
+
+
+@pytest.mark.req("REQ-669")
+def test_req669_a_source_lowered_later_does_not_lower_the_target(ws):
+    epic = _ticket(ws, 1)
+    tid = _ticket(ws, 3, epic)
+    _seed(ws, specs=_change(epic), carries=_request("app", tid, "archive", epic))
+    ws.orch("run", "--once")
+    assert _prio(ws, tid) == 1
+    ws.bd("app", "update", epic, "--priority", "4")
+    ws.orch("run", "--once")
+    assert _prio(ws, tid) == 1  # standing request, parent lowered: the target stays
+
+
+@pytest.mark.req("REQ-668")
+def test_req668_closed_target_is_dropped_without_a_write(ws, tmp_path, monkeypatch):
+    log = _bdlog(monkeypatch, tmp_path)
+    epic, tid = _ticket(ws, 1), _ticket(ws, 3)
+    ws.bd("app", "close", tid)
+    _seed(ws, carries=_request("app", tid, "planned", epic))
+    start = len(_calls(log))
+    ws.orch("run", "--once")
+    assert _state(ws)["carries"] == {}
+    assert _prio(ws, tid) == 3
+    assert _writes(log, start) == []
+
+
+@pytest.mark.req("REQ-668")
+def test_req668_standing_request_is_dropped_once_the_ticket_closes(ws, tmp_path, monkeypatch):
+    epic = _ticket(ws, 2)
+    tid = _ticket(ws, 2, epic)
+    _seed(ws, specs=_change(epic), carries=_request("app", tid, "archive", epic))
+    ws.orch("run", "--once")
+    assert list(_state(ws)["carries"]) == [f"app:{tid}"]
+    ws.bd("app", "close", tid)
+    ws.bd("app", "update", epic, "--priority", "0")
+    log = _bdlog(monkeypatch, tmp_path)
+    ws.orch("run", "--once")
+    assert _state(ws)["carries"] == {}
+    assert _prio(ws, tid) == 2
+    assert not any(a[:2] == ["update", tid] for a in _calls(log))
+
+
+@pytest.mark.req("REQ-668")
+def test_req668_replayed_event_is_one_request_and_one_write(ws, tmp_path, monkeypatch):
+    log = _bdlog(monkeypatch, tmp_path)
+    epic, tid = _ticket(ws, 1), _ticket(ws, 3)
+    unit = UnitRef(UnitKind.TICKET, "app", tid)
+    parent = UnitRef(UnitKind.TICKET, "app", epic)
+    data = {"ticket": tid, "role": "planned", "sources": ""}
+    for _ in range(2):
+        ev = UnitCreated(unit, 0, "2026-11-07T10:00:00Z", parent=parent, data=data)
+        _deliver_event(ws, monkeypatch, ev)
+    assert list(_state(ws)["carries"]) == [f"app:{tid}"]
+    ws.orch("run", "--once")
+    ws.orch("run", "--once")
+    assert _prio(ws, tid) == 1
+    assert [a for a in _writes(log) if a[:2] == ["update", tid]] == [
+        ["update", tid, "--priority", "1"]
+    ]
+
+
+def _refs(repo):
+    import subprocess
+
+    def git(*a):
+        return subprocess.run(
+            ["git", "-C", str(repo), *a], capture_output=True, text=True, check=True
+        ).stdout
+
+    return git("for-each-ref"), git("tag", "--list"), git("remote")
+
+
+@pytest.mark.req("REQ-672")
+def test_req672_a_pass_with_requests_only_writes_priority_metadata_and_state(
+    ws, tmp_path, monkeypatch
+):
+    _with_release(ws)
+    log = _bdlog(monkeypatch, tmp_path)
+    first, cand, chg, epic = (_ticket(ws, 2) for _ in range(4))
+    plan = _ticket(ws, 3, epic)
+    ws.bd("app", "update", epic, "--priority", "1")
+    ws.orch("release", "after", cand)
+    start = len(_calls(log))
+    _seed(
+        ws,
+        expedited=_marks(first, cand),
+        carries={
+            **_request("app", chg, "change-ticket", None, [cand]),
+            **_request("app", plan, "planned", epic),
+        },
+    )
+    repos = [ws.root / "app", ws.sys]
+    before = [_refs(r) for r in repos]
+    ws.orch("run", "--once")
+    assert [_refs(r) for r in repos] == before  # no branch moved, no tag, no remote
+    assert _prio(ws, plan) == 1 and _flagged(ws, chg) and _marked(ws) == [first, chg, cand]
+    after = _calls(log)[start:]
+    for a in after:
+        if a and a[0] in {"update", "create", "close", "reopen", "delete", "dep", "label"}:
+            assert a[0] == "update" and all(
+                x.startswith(("--priority", "--set-metadata", "release_after_merge=", "app-"))
+                or x.isdigit()
+                or x == "update"
+                for x in a
+            ), a
+    state = _state(ws)
+    assert state["carries"] == {}
