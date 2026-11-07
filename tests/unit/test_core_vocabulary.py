@@ -1086,8 +1086,9 @@ def test_run_ref_and_to_unit():
 
 
 def test_run_record_caps_equal_the_readers_caps():
-    from beads_orch import candidates, pipeline, slots
+    from beads_orch import candidates, pipeline
     from beads_orch.core import units
+    from beads_orch.store import runs as slots
 
     assert (units.PROPOSED_MAX, units.PARKED_MAX, units.PENDING_MAX) == (
         pipeline.PROPOSED_MAX,

@@ -26,6 +26,7 @@ Where an expedited unit waits on its way to the base branch:
 | WIP hold | Skips it: expedited tickets are exempt. |
 | Job slots (`max_parallel`) | Goes to the front: expedited tickets dispatch first. It does not preempt a running job. |
 | Gate slots (`max_gates`, gate CPU share) | Waits as before. A gate slot frees within one gate run. |
+| Drain | Waits: a drain starts no new work, expedited or not, outside a change that already holds a slot; see [Drain](drain.md). |
 | Merge queue | Goes to the front of its queue. It does not interrupt a running merge. |
 
 ## What you can decide

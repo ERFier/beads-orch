@@ -4,7 +4,7 @@
 knows how the sections `pipeline`, `release_pipeline`, `pipeline_requests`, `release_requests`,
 `release_triggers` and `release_requested` are laid out. Module-level imports stay at `core`,
 `ports`, `config` and `util` so that legacy modules can import it without cycles; the id and
-name checks of `flow` and `slots` are imported inside the reading functions.
+name checks of `flow` are imported inside the reading functions.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ from ..core.units import (
     StaleRecord,
 )
 from ..ports.units import RunKind, RunRecord
-from ..util import clean_text, log, utc_z
+from ..util import clean_text, log, parse_time, utc_z
 from ._fields import malformed, read_fields, thaw
 
 MESSAGE_MAX = 300
@@ -129,9 +129,11 @@ def _json_ok(v: object) -> bool:
     return True
 
 
-def _id_or_none(v: object) -> str | None:
-    from ..slots import _ID_OK
+_ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")  # same shape as gitops._ID_OK
+IN_FLIGHT_MAX = 20
 
+
+def _id_or_none(v: object) -> str | None:
     if isinstance(v, str) and _ID_OK.fullmatch(v) and not v.startswith("-"):
         return v
     return None
@@ -286,10 +288,49 @@ def _list_field(entry_key: str, name: str, raw: Mapping[str, object]) -> object:
     return v
 
 
+def in_flight_of(v: object, db: str) -> list[dict]:
+    """The valid `in_flight` entries of a pipeline state entry (the last IN_FLIGHT_MAX)."""
+    from ..flow import check_change_name
+
+    out = []
+    for x in v if isinstance(v, list) else []:
+        if not isinstance(x, dict):
+            continue
+        if not {"name", "key", "change_ticket", "plan", "run"} <= x.keys():
+            continue
+        name, key, run = x.get("name"), x.get("key"), x.get("run")
+        plan = _id_or_none(x.get("plan"))
+        change_ticket = _id_or_none(x.get("change_ticket"))
+        if not isinstance(name, str) or not isinstance(key, str) or not key.startswith(f"{db}:"):
+            continue
+        if plan is None or (x["change_ticket"] is not None and change_ticket is None):
+            continue
+        if not isinstance(run, str) or not re.fullmatch(r"[0-9a-f]{12}", run):
+            continue
+        try:
+            check_change_name(name)
+        except ValueError:
+            continue
+        out.append(
+            {"name": name, "key": key, "change_ticket": change_ticket, "plan": plan, "run": run}
+        )
+    return out[-IN_FLIGHT_MAX:]
+
+
+def slot_wait_of(v: object) -> dict | None:
+    """A valid `slot_wait` of a pipeline entry: priority int 0-4 and a time; else None."""
+    if not isinstance(v, dict):
+        return None
+    p, since = v.get("priority"), v.get("since")
+    usable = isinstance(p, int) and not isinstance(p, bool) and 0 <= p <= 4
+    if not usable or not isinstance(since, str) or parse_time(since) is None:
+        return None
+    return {"priority": p, "since": since}
+
+
 def _values(kind: RunKind, db: str, raw: dict) -> dict[str, Any]:
     """The constructor fields of the record of `kind` read from a stored entry of this schema."""
     from ..flow import one_line
-    from ..slots import in_flight_of, slot_wait_of
 
     entry_key = f"{_SECTION[kind]}:{db}"
     # `version` is the release version here, `v` the schema and `record_version` the version.
