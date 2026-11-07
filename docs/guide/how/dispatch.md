@@ -27,4 +27,4 @@ Every pass of `orch run`, before a job starts. A start that has to wait gives it
 
 ## Details
 
-[ADR-0046](../../adr/0046-parallel-dispatch.md), [ADR-0072](../../adr/0072-gate-cpu-share.md), [ADR-0098](../../adr/0098-pool-admission.md) [ADR-0146](../../adr/0146-release-gate-first.md) (a waiting release gate goes first), and the spec [parallel-dispatch](../../../openspec/specs/parallel-dispatch/spec.md).
+[ADR-0046](../../adr/0046-parallel-dispatch.md), [ADR-0072](../../adr/0072-gate-cpu-share.md), [ADR-0098](../../adr/0098-pool-admission.md), [ADR-0146](../../adr/0146-release-gate-first.md) (a waiting release gate goes first), and the spec [parallel-dispatch](../../../openspec/specs/parallel-dispatch/spec.md).
