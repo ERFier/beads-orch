@@ -1661,7 +1661,9 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     return True
 
 
-def _interrupted_tickets(s: dict, stale: list[tuple[str, dict]]) -> list[tuple[str, str]]:
+def _interrupted_tickets(
+    stale: list[tuple[str, dict]], claimed: list[tuple[str, dict, str]]
+) -> list[tuple[str, str]]:
     """The tickets an interrupted run left that a merge may have finished (REQ-656 migration)."""
     out: list[tuple[str, str]] = []
     for _, entry in stale:
@@ -1671,11 +1673,6 @@ def _interrupted_tickets(s: dict, stale: list[tuple[str, dict]]) -> list[tuple[s
         if not HOLD_LABELS & set(labels(issue(db, tid))):
             out.append((db, tid))
     mine = instance_id()
-    try:
-        claimed = _claimed_in_progress()
-    except Exception as e:  # noqa: BLE001 - a failing bd read never stops the loop
-        log(f"claim scan skipped: {e}")
-        claimed = []
     for cdb, ci, who in claimed:
         if who == mine and not HOLD_LABELS & set(labels(ci)) and (cdb, ci["id"]) not in out:
             out.append((cdb, ci["id"]))
@@ -1990,8 +1987,14 @@ def run(once=False, max_tickets=None):
         old = s.get("running")
         if isinstance(old, dict):
             stale.append(("running", old))
+        mine = instance_id()
+        try:
+            claimed = _claimed_in_progress()  # one scan, for the migration and the recovery
+        except Exception as e:  # noqa: BLE001 - a failing bd read never stops the loop
+            log(f"claim scan skipped: {e}")
+            claimed = []
         if "merges" not in s:
-            app_merge.migrate_steps(s, _interrupted_tickets(s, stale))
+            app_merge.migrate_steps(s, _interrupted_tickets(stale, claimed))
         app_merge.resume_all(s, busy=set())
         for stale_id, entry in stale:
             # We hold the lock and only the lock holder writes entries, so they are stale.
@@ -2016,12 +2019,6 @@ def run(once=False, max_tickets=None):
         if stale:
             s.pop("running", None)
             save_state(s)
-        mine = instance_id()
-        try:
-            claimed = _claimed_in_progress()
-        except Exception as e:  # noqa: BLE001 - a failing bd read never stops the loop
-            log(f"claim scan skipped: {e}")
-            claimed = []
         for cdb, ci, who in claimed:
             ctid = ci["id"]
             if ctid in recovered:
