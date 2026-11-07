@@ -25,7 +25,7 @@ TBD - created by archiving change runtime-visibility. Update Purpose after archi
 - **THEN** `orch queue` exits 0 and `state.json` is byte-identical afterwards
 
 ### Requirement: orch queue shows why tickets wait
-With `--all`, `orch queue` SHALL also list each open ticket with a role of the repo's level that it does not start now, with the first reason that applies: hold label, not open, provider paused, open sub-tickets, change held, WIP limit, in progress, waiting for an answer, blocked by open tickets, or not ready in Beads. `--json` SHALL print the same as a document with `"v": 1` and a reason code per ticket.
+With `--all`, `orch queue` SHALL also list each open ticket with a role of the repo's level that it does not start now, with the first reason that applies: hold label, not open, program missing, the admission manager's refusal (drain, provider paused, change slot), open sub-tickets, change held, target red, WIP limit, in progress, waiting for an answer, blocked by open tickets, or not ready in Beads. `--json` SHALL print the same as a document with `"v": 1` and a reason code per ticket.
 
 #### Scenario: Blocked ticket
 - **WHEN** `app-7` has the role `worker` and is blocked by the open ticket `app-6`
@@ -42,6 +42,14 @@ With `--all`, `orch queue` SHALL also list each open ticket with a role of the r
 #### Scenario: Provider paused
 - **WHEN** every tool of `app-10`'s role belongs to a paused provider
 - **THEN** `orch queue --all` lists `app-10` with `provider paused` and the provider with its end, and `--json` gives the reason `provider-paused`
+
+#### Scenario: Drain
+- **WHEN** a drain is set and `app-11` is a ready new ticket in no started change
+- **THEN** `orch queue --all` lists `app-11` with `drain`, and `--json` gives the reason `drain`
+
+#### Scenario: Change slot before the ticket's own blocks
+- **WHEN** `app-12` is a member of a bug batch that waits for a change slot and also has an open sub-ticket
+- **THEN** `orch queue --all` lists `app-12` with `change-slot`
 
 ### Requirement: The WIP-limit reason names the count
 In `orch queue --all`, the reason of a ticket held by the WIP limit SHALL name the tickets in review, the tickets queued for merge, the tickets being merged when there are any (REQ-576), the running new work (REQ-548) and `wip_limit`, as in `1 in review, 0 queued for merge, 1 new running, wip_limit 2`. `--json` SHALL keep the reason code `wip` with that text as its detail. The count SHALL be the one the loop uses. (REQ-549)

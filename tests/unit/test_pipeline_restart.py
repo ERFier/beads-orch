@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, hooks, loop, pipeline, slots
+from beads_orch import beads, hooks, loop, pipeline
+from beads_orch.app import admission as slots
 from beads_orch.app import events, reactions
 from beads_orch.config import C
 from tests.unit.test_loop_stalled_ticket import world  # noqa: F401 - the scheduler fixture

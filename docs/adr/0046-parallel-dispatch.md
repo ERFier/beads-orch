@@ -141,6 +141,8 @@ Rejected:
 
 Amended by [ADR-0110](0110-dispatch-hold.md) (2026-11-03): with the fallback chain of Decision 5, only a repo without any measured line of the start's type (agent run or gate) keeps the "unknown need" rule, "waits until nothing else runs"; every other start is checked against its own or its fallback estimate.
 
+*Amendment 2026-11-06:* amended by [ADR-0138](0138-admission-manager.md) Decision 5: the resource checks of this decision and the count checks of `max_gates` and the tool `max_parallel` (Decision 3) move from `pool.Admission._reason` into `AdmissionManager.resource`, unchanged in order and text; `pool.Admission` keeps the wait, the parking and the queue file, and `pool.Pool` keeps the job slots (`max_parallel`) and the key ownership.
+
 ### 7. Waiting is logged once and shown (REQ-268, REQ-274)
 
 A start that waits logs one line when it starts to wait and again only when its reason changes: `<ticket>: <agent run|attempt gate|merge gate|…> waits: <reason>`, with reasons `max_parallel 2 reached`, `max_gates 1 reached`, `tool claude-opus at max_parallel 1`, `memory: need 1400 MB, free 900 MB above reserve 512 MB`, `cpu: busy 10.5 of 12 cores, need 3.0, target 90 %`, `swap use growing`, `no estimate yet, waits until nothing else runs`. A ticket that cannot start because the job slots are full is not logged per pass; `orch status` shows it.

@@ -304,7 +304,6 @@ def test_req301_skipped_reasons(order_loop, monkeypatch, case, expected):
     if case == "provider-paused":
         monkeypatch.setitem(loop.C.roles["r"], "tools", ["x", "y"])
         monkeypatch.setattr(loop, "role_tools", lambda rc: rc["tools"])
-        monkeypatch.setattr(loop, "choose_tool", lambda tools, paused: None)
         monkeypatch.setattr(loop, "provider_of", lambda name: {"x": "pa", "y": "pb"}[name])
     if case == "sub-tickets":
         monkeypatch.setattr(
@@ -343,12 +342,6 @@ def test_answer_ticket_goes_ahead_of_older_new_work_and_past_the_wip_hold():
     assert [c.issue["id"] for c in order(rows, {}, [], [], NO_HOLD)] == ["q1", "t1", "t2"]
 
 
-def _wip(review):
-    from types import SimpleNamespace
-
-    return SimpleNamespace(review=review, queued=[], merging=[], running_new=[])
-
-
 @pytest.mark.parametrize(
     ("marks", "limit", "review"),
     [
@@ -361,21 +354,19 @@ def _wip(review):
 )
 def test_order_ready_after_dispatchable_matches_dispatch_order(monkeypatch, marks, limit, review):
     from beads_orch import loop
-    from beads_orch.config import C
+    from beads_orch.services.admission import AdmissionFacts, Wip
 
     rows = [cand("t1", 0), cand("t2", 1), cand("t3", 2, "review")]
     monkeypatch.setattr(loop, "dispatchable", lambda *a, **k: list(rows))
     monkeypatch.setattr(loop, "open_issues", lambda db: [])
     monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
-    monkeypatch.setattr(loop, "runs", lambda st: {})
     monkeypatch.setattr(loop, "load_state", lambda: {})
-    monkeypatch.setattr(flow, "wip_count", lambda *a, **k: _wip(review))
-    monkeypatch.setattr(C, "general", {"wip_limit": limit}, raising=False)
+    facts = AdmissionFacts(wip_limit=limit, wip=lambda: Wip(review=tuple(review)))
+    monkeypatch.setattr(loop, "admission_facts", lambda s, now, **k: facts)
     s = {"expedited": marks} if marks else {}
     via_loop = [
         c.issue["id"]
         for _, c in loop.dispatch_order(frozenset(), None, s, {"a": []}, open_by_db={}, quiet=True)
     ]
-    free = lambda: max(0, limit - len(review))  # noqa: E731
-    direct = loop.order_ready("a", list(rows), s, [], marks, free)
+    direct = loop.order_ready("a", list(rows), s, [], marks, facts)
     assert via_loop == [c.issue["id"] for c in direct]

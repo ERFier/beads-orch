@@ -38,13 +38,14 @@ from . import (  # noqa: F401 - register the built-in kinds
     schedule,
     secrets,
     shared,
-    slots,
     specs,
     util,
 )
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
 from .app import events as app_events
+from .app.admission import count_wip, drain_entry, drain_progress, manager
+from .app.admission import facts as admission_facts
 from .beads import (
     HOLD_LABELS,
     bd_close,
@@ -75,7 +76,8 @@ from .config import (
     repo_path,
     role_tools,
 )
-from .core.units import PendingReview
+from .core.admission import StartRequest
+from .core.units import PendingReview, UnitKind
 from .flow import one_line
 from .gitops import (
     change_epic,
@@ -94,11 +96,13 @@ from .gitops import (
     ticket_base,
 )
 from .hooks import KINDS, Feature, emit, load_plugins, register_feature
-from .kinds import NO_CHANGE_REASON, choose_tool, usable_tools
+from .kinds import NO_CHANGE_REASON, usable_tools
 from .notify import event as notify_event
 from .notify import safe, ticket_text
+from .services.admission import AdmissionFacts, Drain, Wip
 from .shared import INSTANCE_RE, adopt, instance_id, migrate
 from .state import (
+    _rewrite_state,
     add_run,
     approval_of,
     clean_reason,
@@ -515,13 +519,17 @@ def dispatchable(
     *,
     quiet: bool = False,
     skipped: list[tuple[str, str, str]] | None = None,
+    facts: AdmissionFacts | None = None,
 ) -> list[flow.Candidate]:
     """Return every row of *db* that passes the dispatch filters, as candidates.
 
     With *quiet* nothing is logged and the log-once memos stay untouched. A *skipped* list
-    receives `(id, reason, detail)` for each filtered row that has a role of this level.
+    receives `(id, reason, detail)` for each filtered row that has a role of this level. The
+    admission manager decides drain, provider pause and change slot (ADR-0138) on *facts*, which
+    default to the facts of *s* with the provider pauses of *paused* and *paused_until*.
     """
     cands: list[flow.Candidate] = []
+    fx = facts
     for index, r in enumerate(rows):
         i = _full(db, r)
         status = i.get("status", "open")
@@ -549,23 +557,46 @@ def dispatchable(
                 continue
             if not quiet:
                 _NO_PROGRAM.discard(key(db, i["id"]))
-            if (
-                rc.get("kind") not in AGENTLESS_KINDS
-                and tools
-                and choose_tool(tools, paused) is None
-            ):
-                provs = tuple(dict.fromkeys(provider_of(x) for x in tools))
-                untils = tuple((paused_until or {}).get(p, "") for p in provs)
+            if fx is None:
+                fx = _admission_facts(s, paused, paused_until, {db: _LazyRows(opened)})
+            provs = (
+                tuple(dict.fromkeys(provider_of(x) for x in tools))
+                if rc.get("kind") not in AGENTLESS_KINDS and tools
+                else ()
+            )
+            waiting_rec = change_of(db, i["id"], s) if s is not None else None
+            has_slot = (
+                waiting_rec is not None
+                and getattr(waiting_rec, "slot_waiting_since", None) is not None
+            )
+            ref = specs.spec_ref(i, db)
+            cand = flow.Candidate(db, i, role, rc.get("kind", ""), index, ref.key if ref else None)
+            refusal = manager().decide(
+                StartRequest(
+                    UnitKind.TICKET,
+                    db,
+                    str(i["id"]),
+                    providers=provs,
+                    stage=flow.stage(cand, s or {}, opened()) if fx.drain is not None else 0,
+                    holds_slot=waiting_rec is not None and not has_slot,
+                    waiting_record=has_slot,
+                ),
+                fx,
+            )
+            if refusal is not None:
                 if skipped is not None:
-                    shown = ", ".join(f"{p} until {u}" for p, u in zip(provs, untils, strict=True))
-                    skipped.append((i["id"], "provider-paused", shown))
-                if not quiet:
+                    skipped.append((i["id"], refusal.code, refusal.detail))
+                if quiet:
+                    pass
+                elif refusal.code == "provider-paused":
+                    untils = tuple((paused_until or {}).get(p, "") for p in provs)
                     if _WAITING.get(provs) != untils:
                         _WAITING[provs] = untils
-                        shown = ", ".join(
-                            f"{p} until {u}" for p, u in zip(provs, untils, strict=True)
-                        )
-                        log(f"waiting for {shown}")
+                        log(f"waiting for {refusal.detail}")
+                elif refusal.code == "change-slot" and waiting_rec is not None:
+                    if (db, waiting_rec.key) not in _SLOT_WAIT:
+                        _SLOT_WAIT.add((db, waiting_rec.key))
+                        log(f"{i['id']}: {refusal.detail}")
                 continue
             if not is_epic(i):
                 kids = open_descendants(i["id"], opened())
@@ -596,24 +627,6 @@ def dispatchable(
                 continue
             if not quiet:
                 _CHANGE_HELD.pop((db, i["id"]), None)
-            waiting_rec = change_of(db, i["id"], s) if s is not None else None
-            if (
-                s is not None
-                and waiting_rec is not None
-                and getattr(waiting_rec, "slot_waiting_since", None) is not None
-            ):
-                lim = slots.limit(db)
-                why = (
-                    f"waiting for a change slot: {slots.count(s, db)} of {lim}"
-                    if lim is not None
-                    else "waiting for a change slot"
-                )
-                if skipped is not None:
-                    skipped.append((i["id"], "change-slot", why))
-                if not quiet and (db, waiting_rec.key) not in _SLOT_WAIT:
-                    _SLOT_WAIT.add((db, waiting_rec.key))
-                    log(f"{i['id']}: {why}")
-                continue
             red = target_red_held(db, i, s) if s is not None else None
             if red is not None:
                 if skipped is not None:
@@ -624,10 +637,7 @@ def dispatchable(
                 continue
             if not quiet:
                 _TARGET_RED.pop((db, i["id"]), None)
-            ref = specs.spec_ref(i, db)
-            cands.append(
-                flow.Candidate(db, i, role, rc.get("kind", ""), index, ref.key if ref else None)
-            )
+            cands.append(cand)
     return cands
 
 
@@ -688,21 +698,92 @@ class _LazyRows(list):
         return super().__getitem__(i)
 
 
+class _OpenRows(Mapping):
+    """The open rows of every repo, each read through *load* only when first looked at."""
+
+    def __init__(self, load: Callable[[str], list[dict]]) -> None:
+        self._load = load
+
+    def __getitem__(self, db: str) -> list[dict]:
+        if db not in all_dbs():
+            raise KeyError(db)
+        return _LazyRows(partial(self._load, db))
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(all_dbs())
+
+    def __len__(self) -> int:
+        return len(all_dbs())
+
+
+def _admission_facts(
+    s: dict | None,
+    paused: frozenset[str],
+    paused_until: dict | None,
+    open_by_db: Mapping[str, list[dict]] | None = None,
+) -> AdmissionFacts:
+    """The facts of one dispatch pass; the provider pauses are *paused* with their texts."""
+    fx = admission_facts(s or {}, datetime.now(UTC), open_by_db=open_by_db)
+    return replace(fx, paused_providers={p: (paused_until or {}).get(p, "") for p in paused or ()})
+
+
+def _note_room(facts: AdmissionFacts, started: frozenset[str], room: int) -> None:
+    """Log `new work waits: …` when the room is used up and its state changed (log once)."""
+    global _WIP
+    if facts.wip_limit == 0:
+        return
+    if room > 0:
+        _WIP = None
+        return
+    wip = facts.wip()
+    counted_keys = set(wip.review) | set(wip.queued) | set(wip.running_new)
+    extra = started - counted_keys - set(wip.merging)
+    memo = (
+        tuple(wip.review),
+        tuple(wip.queued),
+        tuple(wip.merging),
+        tuple(wip.running_new),
+        started,
+    )
+    if memo != _WIP:
+        _WIP = memo
+        aside = f" (+{len(wip.merging)} merging, not counted)" if wip.merging else ""
+        log(
+            f"new work waits: {len(wip.review)} in review, "
+            f"{len(wip.queued)} queued for merge{aside}, "
+            f"{len(wip.running_new) + len(extra)} new running, wip_limit {facts.wip_limit}"
+        )
+
+
 def order_ready(
     db: str,
     cands: list[flow.Candidate],
     s: dict | None,
     open_rows: list[dict],
     marks: list[dict],
-    free: Callable[[], int],
+    facts: AdmissionFacts,
+    started: frozenset[str] = frozenset(),
+    *,
+    quiet: bool = True,
 ) -> list[flow.Candidate]:
-    """Order the dispatchable candidates of one repo; *free* is the lazy WIP room."""
-    limit = C.general.get("wip_limit", 2)
+    """Order the dispatchable candidates of one repo; the WIP room comes from the manager.
+
+    Unless *quiet*, the first look at the room logs the `new work waits` line.
+    """
+    looked: list[int] = []
+
+    def free() -> int:
+        room = manager().room(facts, started)
+        if not quiet and not looked:
+            looked.append(room)
+            _note_room(facts, started, room)
+        return room
+
     # nothing to order: the lone row only asks for a free place when it is unexpedited stage 4
     if len(cands) == 1 and (
         not flow.held_kind(cands[0])
         or is_epic(cands[0].issue)
-        or limit == 0
+        or facts.wip_limit == 0
         or flow.expedite_rank(cands[0], marks, s or {}) < len(marks)
         or flow.stage(cands[0], s or {}, open_rows) != 4
         or free() > 0
@@ -734,53 +815,44 @@ def dispatch_order(
             open_by_db[db] = open_issues(db)
         return open_by_db[db]
 
-    limit = C.general.get("wip_limit", 2)
-    counted: list[int] = []
+    open_rows = _OpenRows(_open)
+    facts = _admission_facts(s, paused, paused_until, open_rows)
+    if s is None:  # no state given: the running jobs are the ones of the state file
+        counted: list[Wip] = []
 
-    def free() -> int:
-        global _WIP
-        if limit == 0:
-            return 1 << 30
-        if not counted:
-            wip = flow.wip_count({d: _open(d) for d in all_dbs()}, runs(load_state()), has_label)
-            counted_keys = set(wip.review) | set(wip.queued) | set(wip.running_new)
-            extra = started - counted_keys - set(wip.merging)
-            room = max(
-                0, limit - len(wip.review) - len(wip.queued) - len(wip.running_new) - len(extra)
-            )
-            counted.append(room)
-            if quiet:
-                pass
-            elif room > 0:
-                _WIP = None
-            else:
-                memo = (
-                    tuple(wip.review),
-                    tuple(wip.queued),
-                    tuple(wip.merging),
-                    tuple(wip.running_new),
-                    started,
-                )
-                if memo != _WIP:
-                    _WIP = memo
-                    aside = f" (+{len(wip.merging)} merging, not counted)" if wip.merging else ""
-                    log(
-                        f"new work waits: {len(wip.review)} in review, "
-                        f"{len(wip.queued)} queued for merge{aside}, "
-                        f"{len(wip.running_new) + len(extra)} new running, wip_limit {limit}"
-                    )
-        return counted[0]
+        def wip() -> Wip:
+            if not counted:
+                counted.append(count_wip(dict(open_rows), runs(load_state())))
+            return counted[0]
 
+        facts = replace(facts, wip=wip)
     marks = (s or {}).get("expedited")
     marks = marks if isinstance(marks, list) else []
     for db, rows in ready_by_db.items():
         cands = dispatchable(
-            db, rows, paused, paused_until, s, partial(_open, db), quiet=quiet, skipped=skipped
+            db,
+            rows,
+            paused,
+            paused_until,
+            s,
+            partial(_open, db),
+            quiet=quiet,
+            skipped=skipped,
+            facts=facts,
         )
         if cands:
             yield from (
                 (db, c)
-                for c in order_ready(db, cands, s, _LazyRows(partial(_open, db)), marks, free)
+                for c in order_ready(
+                    db,
+                    cands,
+                    s,
+                    _LazyRows(partial(_open, db)),
+                    marks,
+                    facts,
+                    started,
+                    quiet=quiet,
+                )
             )
 
 
@@ -877,9 +949,70 @@ def _unranked(s, e) -> tuple[str | None, list[str], bool]:
     return reason, [i for i, _k in live], changed
 
 
+_DRAIN_SEEN: list[bool] = [False]
+
+
+def _store_complete(s: dict, before: object, after: object) -> None:
+    """Write only `complete` of the drain, under the state lock, if the same drain is still set.
+
+    The pass read the state before it asked Beads; an `orch undrain` or a new `orch drain` that
+    landed meanwhile must win, so the disk entry is re-checked here (ADR-0138 Decision 8).
+    """
+    ident = ("by", "since", "reason")
+    mine = after if isinstance(after, dict) else {}
+
+    def apply(disk: dict) -> dict:
+        cur = disk.get("drain")
+        if not isinstance(cur, dict) or any(cur.get(k) != mine.get(k) for k in ident):
+            log("drain: changed on disk meanwhile; kept the operator's change")
+            return disk
+        new = {k: v for k, v in cur.items() if k != "complete"}
+        if mine.get("complete") is not None:
+            new["complete"] = mine["complete"]
+        disk["drain"] = new
+        return disk
+
+    _rewrite_state(apply, "drain")
+    # Adopt the disk value so a later save_state of s sees no change of its own.
+    disk_now = load_state().get("drain")
+    if disk_now is None:
+        s.pop("drain", None)
+    else:
+        s["drain"] = disk_now
+    base = getattr(s, "_base", None)
+    if isinstance(base, dict):
+        if disk_now is None:
+            base.pop("drain", None)
+        else:
+            base["drain"] = copy.deepcopy(disk_now)
+
+
+def _drain_pass(s: dict, now: datetime, facts: AdmissionFacts, running: int) -> None:
+    """Log the start of a drain once and let the drain write or clear `complete`."""
+    if facts.drain is None:
+        _DRAIN_SEEN[0] = False
+        return
+    if not _DRAIN_SEEN[0]:
+        _DRAIN_SEEN[0] = True
+        log("drain: started")
+    try:
+        before = s.get("drain")
+        drain_progress(s, admission_facts(s, now), running, now=now)
+        after = s.get("drain")
+        if after != before:
+            _store_complete(s, before, after)
+    except Exception as e:  # noqa: BLE001 - a drain never stops the loop
+        log(f"drain: progress failed: {type(e).__name__}")
+
+
 def _rank_triggers(s, now):
     """Create one ranking ticket when a trigger is due; never stops the loop (ADR-0025 D9)."""
     try:
+        entry = drain_entry(s)
+        drain = Drain(entry["by"], entry["since"], entry["reason"]) if entry else None
+        request = StartRequest(UnitKind.RANKING, "", new=True)
+        if manager().decide(request, AdmissionFacts(drain=drain)) is not None:
+            return  # a drain starts no new ranking (ADR-0138 Decision 7)
         e = ranking_repo(s).ranking()
         done_keys = sorted(f"{r.ref.db}:{r.ref.key}" for r in change_repo(s).changes() if r.done)
         reason, seen = candidates.due(e, C.candidates, done_keys, now)
@@ -1956,9 +2089,9 @@ def run(once=False, max_tickets=None):
 
         def offer_pipelines(skipped: set[str]) -> None:
             """Offer one tick per repo with a pipeline; a tick refused for a slot is logged once."""
-            if "pipeline" in schedule.current().hold:
-                return
             now = datetime.now(UTC)
+            if manager().hold("pipeline", admission_facts(s, now, with_slots=False)):
+                return
             pipeline.drop_orphans(s)
             for db in pipeline.pipeline_repos():
                 if stop_requested[0] or restarts:
@@ -2052,7 +2185,7 @@ def run(once=False, max_tickets=None):
                 with beads.pass_cache():
                     C.reload_if_changed()
                     schedule.reload_if_changed()
-                    act = schedule.update(datetime.now(UTC))
+                    schedule.update(datetime.now(UTC))
                     s = load_state()
                     now = datetime.now(UTC)
                     _expire_pauses(s, now)
@@ -2066,7 +2199,9 @@ def run(once=False, max_tickets=None):
                     dp = dispatch_pause(s, now)
                     paused = dp is not None and dp["active"]
                     _log_dispatch_hold(dp if paused else None)
-                    held = paused or "tickets" in act.hold
+                    hold_facts = admission_facts(s, now, with_slots=False)
+                    held = manager().hold("tickets", hold_facts) is not None
+                    _drain_pass(s, now, hold_facts, len(jobs.running()))
                     active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
                     paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
                     sync_work_packages(s)
@@ -2076,7 +2211,7 @@ def run(once=False, max_tickets=None):
                     _prune_expedited(s, open_by_db)
                     save_state(s)
                     merge_waiting: dict | None = None
-                    if "merges" not in act.hold and not restarts:
+                    if manager().hold("merges", hold_facts) is None and not restarts:
                         if _sync_review_requests(s):
                             save_state(s)
                         queues = _merge_queues(s)
@@ -2121,7 +2256,7 @@ def run(once=False, max_tickets=None):
                         for what in pipeline.sweep_agent_holds(s, jobs.owned):
                             log(f"dispatch: dropped a stale agent block: {what}")
                         _file_follow_ups(s)
-                        if "pipeline" in act.hold:
+                        if manager().hold("pipeline", hold_facts) is not None:
                             pipeline.release_agent_hold()  # a held pipeline never starves agents
                         else:
                             offer_pipelines(skipped_ticks)
