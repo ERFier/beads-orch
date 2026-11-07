@@ -14,6 +14,7 @@ from contextlib import contextmanager
 from dataclasses import fields as _dc_fields
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any
 
 from . import approval, budget, candidates, confkeys, decisions, shared, specs
@@ -31,6 +32,7 @@ from .agents import (
     ticket_context,  # noqa: F401  (kept: tests and plugins patch it here)
     ticket_context_parts,
 )
+from .app import flowshadow
 from .beads import (
     HOLD_LABELS,
     all_issues,
@@ -229,18 +231,44 @@ def _stop_human(db, tid, role, rc, st, cause, why, reason):
     needs_human(db, tid, reason + (f" (after triage {earlier})" if earlier else ""))
 
 
+def _counts(st: dict) -> SimpleNamespace:
+    """The counters of a working copy, as the flow shadow reads a record (values as they stand)."""
+    names = ("attempts", "review_rounds", "sendbacks", "replans")
+    return SimpleNamespace(**{k: st.get(k, 0) for k in names})
+
+
+def _held_by_gate_or_review(db, tid, cause, st) -> None:
+    # F2 (beads-orch-r28a): the shadow only watches; the engine decides nothing yet.
+    review = cause == "review-rounds"
+    flowshadow.observe(
+        db,
+        tid,
+        "review" if review else "attempt-gate",
+        "changes-requested" if review else "gate-red",
+        "needs-human",
+        record=_counts(st),
+    )
+
+
 def escalate(db, tid, role, rc, st, why, cause):
     nxt = rc.get("escalate_to", "")
     if nxt:
         if C.roles.get(nxt, {}).get("kind") == "replan" and st.get("replans", 0) >= C.general.get(
             "max_replans", 1
         ):
-            return _stop_human(db, tid, role, rc, st, cause, why, "replan limit reached")
+            _stop_human(db, tid, role, rc, st, cause, why, "replan limit reached")
+            _held_by_gate_or_review(db, tid, cause, st)
+            return None
+        counts = _counts(st)
         set_role(db, tid, role, nxt)
         st.update(attempts=0, review_rounds=0)
         log(f"{tid}: escalated {role} → {nxt} ({why})")
+        if cause == "attempts" and C.roles.get(nxt, {}).get("kind") == "replan":
+            # F2 (beads-orch-r28a): the counters are those the decision compared.
+            flowshadow.observe(db, tid, "attempt-gate", "gate-red", "replan", record=counts)
     else:
         _stop_human(db, tid, role, rc, st, cause, why, why)
+        _held_by_gate_or_review(db, tid, cause, st)
 
 
 def _replan_role(rc: dict) -> str | None:
@@ -288,9 +316,14 @@ def _fail(db, i, role, rc, w, reason):
     st["attempts"] += 1
     st["history"].append(f"Attempt with {role}: {_bound(reason)}")
     log(f"{tid}: failed attempt {st['attempts']} ({role})")
-    if st["attempts"] >= C.general.get("max_attempts", 2):
+    retry = st["attempts"] < C.general.get("max_attempts", 2)
+    if not retry:
         escalate(db, tid, role, rc, st, "too many failed attempts", "attempts")
     set_status(db, tid, "open")
+    if retry:
+        # F2 (beads-orch-r28a): a red attempt below the limit goes back to the implementer;
+        # the counters are those the decision compared.
+        flowshadow.observe(db, tid, "attempt-gate", "gate-red", "implement", record=_counts(st))
 
 
 def note_run(rec: TicketRecord, meta: dict) -> TicketRecord:
@@ -770,6 +803,8 @@ def _process_work(db, i, role, rc, s, w):
     # the claim follows the worktree on purpose: a ticket without one is not set in_progress
     if not claimed(db, tid):
         return
+    # F2 (beads-orch-r28a): the worktree is ready and the ticket claimed: dispatch is done.
+    flowshadow.observe(db, tid, "dispatch", "dispatched", "implement", record=_counts(st))
     worktree_path, branch = got
     path = str(worktree_path)
     base = ticket_base(db, i, s)
@@ -906,6 +941,8 @@ def _process_work(db, i, role, rc, s, w):
     else:
         commit_all(path, subject, body)
 
+    # F2 (beads-orch-r28a): the agent's result is accepted and committed.
+    flowshadow.observe(db, tid, "implement", "agent-done", "post-run-checks", record=_counts(st))
     sb = st.get("sent_back")
     if (
         isinstance(sb, dict)
@@ -931,6 +968,7 @@ def _process_work(db, i, role, rc, s, w):
             f"Merging {merge_base} into your branch conflicts after your run in: "
             f"{paths_text(conflicts)}.",
             path,
+            frm="post-run-checks",
         )
         log(
             f"{tid}: merging {merge_base} conflicts after the run, "
@@ -939,6 +977,10 @@ def _process_work(db, i, role, rc, s, w):
         set_status(db, tid, "open")
         return
 
+    # F2 (beads-orch-r28a): the post-run checks passed; the attempt gate follows.
+    flowshadow.observe(
+        db, tid, "post-run-checks", "checks-passed", "attempt-gate", record=_counts(st)
+    )
     if rc.get("run_tests", True):
         # a bd list/ready row has no metadata; the gate reads the field from a bd show row
         ok, why, gate_kind = run_gate(
@@ -950,6 +992,11 @@ def _process_work(db, i, role, rc, s, w):
                 st["history"].append(f"Environment failure in gate: {cause[-1500:]}")
                 needs_human(db, tid, cause)
                 set_status(db, tid, "open")
+                # F2 (beads-orch-r28a): an environment fault holds the ticket whatever the counts.
+                flowshadow.observe(
+                    db, tid, "attempt-gate", "gate-red", "needs-human",
+                    record=_counts(st), flags=("env-failure",),
+                )  # fmt: skip
                 return
             return w.call(fail, db, i, role, rc, s, why)
     else:
@@ -1029,7 +1076,19 @@ def _process_work(db, i, role, rc, s, w):
         w.repo.clear_pending_review(db, tid)
         save_state(s)
         log(f"{tid}: done, review {rid} ({review_role})")
+        # F2 (beads-orch-r28a): the gate is green and a review is requested; the review unit is
+        # keyed by the reviewed ticket (the key the verdict observes too).
+        flowshadow.observe(
+            db, tid, "attempt-gate", "gate-green", "review",
+            record=_counts(st), flags=("review-role",),
+        )  # fmt: skip
+        flowshadow.observe(
+            db, f"review:{db}:{tid}", "start", "review-requested", "review",
+            record=_counts(st), flags=("review-role",),
+        )  # fmt: skip
     else:
+        # F2 (beads-orch-r28a): the gate is green and no review role applies.
+        flowshadow.observe(db, tid, "attempt-gate", "gate-green", "approval", record=_counts(st))
         w.call(merge_or_hold, db, i, s)
 
 
@@ -1324,8 +1383,10 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
             s,
             f"Merging {base} into {branch} conflicts in: {paths_text(conflicts)}.",
             path,
+            frm="review",
         ):
             log(f"{tid}: {base} conflicts with the branch, sent back before review")
+        _observe_unit(db, tid, "base-conflict", "implement")
         set_status(db, tid, "open")
         return
     tool = _choose_for(
@@ -1431,6 +1492,7 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
     if res["status"] == "approved":
         st_impl["review_tool"] = tool
         bd_close(db, rid, "Approved")
+        _observe_verdict(db, tid, "approved", "approval", _counts(st_impl))
         return call(merge_or_hold, db, impl, s)
 
     findings = "\n".join(
@@ -1442,6 +1504,7 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
     bd_close(db, rid, "Changes requested")
     st_impl.pop("review_tool", None)
     st_impl["findings"] = findings
+    counts = _counts(st_impl)  # before the code's own increment
     st_impl["review_rounds"] += 1
     impl_role = role_of(impl)
     log(f"{tid}: review requests changes (round {st_impl['review_rounds']})")
@@ -1456,6 +1519,27 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
             "review-rounds",
         )
     set_status(db, tid, "open")
+    beyond = counts.review_rounds >= C.general.get("max_review_rounds", 2) and bool(impl_role)
+    if beyond and st_impl["review_rounds"] > 0:
+        # escalate observed the ticket's hold (review>needs-human); the unit leaves `review` too
+        _observe_unit(db, tid, "changes-requested", "needs-human")
+    else:
+        # an escalation to another role starts with fresh rounds: the counters the decision saw
+        _observe_verdict(
+            db, tid, "changes-requested", "implement", _counts(st_impl) if beyond else counts
+        )
+
+
+def _observe_unit(db, tid, outcome, after) -> None:
+    # F2 (beads-orch-r28a): the review unit leaves `review`; the shadow forgets it afterwards.
+    flowshadow.observe(db, f"review:{db}:{tid}", "review", outcome, after)
+
+
+def _observe_verdict(db, tid, outcome, after, counts) -> None:
+    # F2 (beads-orch-r28a): the verdict, for the reviewed ticket and for the review unit
+    # (outcome names are the code's own, never text of the review result).
+    flowshadow.observe(db, tid, "review", outcome, after, record=counts)
+    _observe_unit(db, tid, outcome, after)
 
 
 def _threat_change(db, tid, s, t):
