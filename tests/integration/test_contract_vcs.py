@@ -6,6 +6,7 @@ import inspect
 import re
 import subprocess
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -160,6 +161,128 @@ def test_auto_merge_returns_tree_and_conflicts_and_leaves_nothing(repo, tmp_path
     assert _refs(root) == refs
     assert g(root, "worktree", "list").count("\n") == 0
     assert not list((tmp_path / "wt").glob("*/_automerge-*"))
+
+
+@pytest.fixture
+def automerge_repo(repo, tmp_path, monkeypatch):
+    """The git adapter with branches `ours` (conflicts with `source`) and `clean` (does not)."""
+    port, root, old, head = repo
+    if isinstance(port, MemoryVcs):
+        pytest.skip("only the git adapter builds a worktree")
+    monkeypatch.setattr(adapters_git.C, "wt_root", tmp_path / "wt", raising=False)
+    g(root, "checkout", "-q", "-b", "ours", old)
+    (root / "tracked").write_text("ours")
+    g(root, "commit", "-qam", "ours")
+    g(root, "checkout", "-q", "-b", "clean", old)
+    (root / "other").write_text("other")
+    g(root, "add", ".")
+    g(root, "commit", "-qm", "other")
+    g(root, "checkout", "-q", "human")
+    return port, root, tmp_path / "wt"
+
+
+def _snapshot(root):
+    return _refs(root), g(root, "worktree", "list", "--porcelain")
+
+
+@pytest.mark.parametrize(
+    ("ours", "theirs", "conflicts"),
+    [
+        ("refs/heads/clean", "source", ()),
+        ("refs/heads/ours", "source", ("tracked",)),
+        ("refs/heads/ours", "no-such-branch", None),
+    ],
+)
+def test_req654_auto_merge_moves_no_ref_and_leaves_no_worktree(
+    automerge_repo, ours, theirs, conflicts
+):
+    port, root, wt = automerge_repo
+    before = _snapshot(root)
+    out = port.auto_merge(ours, theirs)
+    assert (out if out is None else out.paths) == conflicts
+    assert _snapshot(root) == before
+    assert not list(wt.glob("*/_automerge-*"))
+
+
+def test_req654_auto_merge_worktree_is_below_the_worktree_root(automerge_repo, monkeypatch):
+    port, root, wt = automerge_repo
+    seen = []
+    real = adapters_git.git
+
+    def spy(*args, **kw):
+        if args[:2] == ("worktree", "add"):
+            seen.append(Path(args[-2]))
+        return real(*args, **kw)
+
+    monkeypatch.setattr(adapters_git, "git", spy)
+    assert port.auto_merge("refs/heads/ours", "source") is not None
+    assert len(seen) == 1 and seen[0].resolve().is_relative_to((wt / "db").resolve())
+
+
+def test_req654_auto_merge_cleans_up_after_a_failure_in_the_middle(automerge_repo, monkeypatch):
+    port, root, wt = automerge_repo
+    before = _snapshot(root)
+    real = adapters_git.git
+    added = []
+
+    def failing(*args, **kw):
+        if added and args[:1] == ("write-tree",):
+            raise OSError("disk gone")
+        if args[:2] == ("worktree", "add"):
+            added.append(args)
+        return real(*args, **kw)
+
+    monkeypatch.setattr(adapters_git, "git", failing)
+    assert port.auto_merge("refs/heads/ours", "source") is None
+    assert added
+    assert _snapshot(root) == before
+    assert not list(wt.glob("*/_automerge-*"))
+
+
+@pytest.mark.xfail(strict=True, reason="beads-orch-22s2z")
+@pytest.mark.parametrize("name", ["-f", "--upload-pack=x", "a..b", "../x"])
+def test_req654_auto_merge_hostile_branch_name_runs_no_merge(automerge_repo, monkeypatch, name):
+    port, root, wt = automerge_repo
+    before = _snapshot(root)
+    calls = []
+    real = adapters_git.git
+    monkeypatch.setattr(adapters_git, "git", lambda *a, **kw: (calls.append(a), real(*a, **kw))[1])
+    merges = []
+    real_merge = gitops.merge_base_into
+    monkeypatch.setattr(
+        gitops, "merge_base_into", lambda *a, **kw: (merges.append(a), real_merge(*a, **kw))[1]
+    )
+    assert port.auto_merge("refs/heads/ours", name) is None
+    assert port.auto_merge(name, "source") is None
+    assert merges == []
+    assert not any(a[:1] == ("merge",) for a in calls)
+    assert _snapshot(root) == before
+
+
+def test_req655_merge_commit_of_ignores_fast_forward_and_first_parent_only(repo):
+    port, root, old, head = repo
+    if isinstance(port, MemoryVcs):
+        pytest.skip("the memory fake answers from a table")
+    # fast-forward: the target moves to the tip without a merge commit
+    g(root, "branch", "ff", "target")
+    g(root, "update-ref", "refs/heads/ff", head)
+    assert port.merge_commit_of(head, "ff") is None
+    # the tip merged as the first parent only: a merge commit whose second parent is something else
+    g(root, "checkout", "-q", "-b", "side", old)
+    (root / "side").write_text("s")
+    g(root, "add", ".")
+    g(root, "commit", "-qm", "side")
+    side = g(root, "rev-parse", "HEAD")
+    g(root, "checkout", "-q", "-b", "first", head)
+    g(root, "merge", "-q", "--no-ff", "-m", "m", "side")
+    assert port.merge_commit_of(head, "first") is None
+    assert port.merge_commit_of(side, "first") == g(root, "rev-parse", "first")
+
+
+@pytest.mark.parametrize("tip", ["zzzz", "-x", "--all", "deadbeef" * 5, "a..b", ""])
+def test_req655_merge_commit_of_an_unknown_or_hostile_tip_is_none(repo, tip):
+    port, _, _, _ = repo
+    assert port.merge_commit_of(tip, "target") is None
 
 
 def test_resolve_and_ancestry(repo):
