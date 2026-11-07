@@ -6,6 +6,7 @@ import pytest
 
 from beads_orch import hooks
 from beads_orch.app import events as app_events
+from beads_orch.app import reactions
 from beads_orch.config import C
 from beads_orch.core.events import ChangeArchived, UnitClosed, UnitMerged
 from beads_orch.core.units import UnitKind, UnitRef
@@ -53,6 +54,28 @@ def test_req584_unit_merged_calls_merged_hook_with_db_ticket_branch():
     calls = record("merged")
     app_events.publish(merged())
     assert calls == [{"db": "db", "ticket": ROW, "branch": "feature/x"}]
+
+
+def test_req584_unit_merged_of_a_change_calls_merged_hook():
+    calls = record("merged")
+    change = UnitRef(UnitKind.CHANGE, "db", "c-1")
+    app_events.publish(UnitMerged(change, 1, AT, source="feature/c", target="develop", row=ROW))
+    assert calls == [{"db": "db", "ticket": ROW, "branch": "feature/c"}]
+
+
+def test_req584_no_merged_hook_for_a_release_merge(monkeypatch):
+    calls = record("merged")
+    release = UnitRef(UnitKind.RELEASE_RUN, "db", "r-1")
+    event = UnitMerged(release, 1, AT, source="release/1.0", target="main", row=ROW)
+    notified = []
+    writes = []
+    monkeypatch.setattr(reactions, "notify_event", lambda *a, **kw: notified.append(a))
+    monkeypatch.setattr(reactions, "_write", lambda *a: writes.append(a))
+    monkeypatch.setattr(reactions, "base_of", lambda db: "main")
+    assert hooks.plugin_hooks(event) is None
+    reactions.release_trigger(event)
+    reactions.notifications(event)
+    assert calls == [] and notified == [] and writes == []
 
 
 def test_req584_unit_closed_unchanged_calls_closed_unchanged_with_target():
