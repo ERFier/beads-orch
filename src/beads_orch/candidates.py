@@ -2752,6 +2752,10 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: RankingRecord, tid: str) ->
         raise _Skip(f"{_lg(db)} has no integration branches")
     repo = change_repo(s)
     rec = repo.get(db, f"bug-batch/{name}")
+    if not (isinstance(rec, BugBatchRecord) and rec.epic is not None):
+        drain = admission.facts(s, datetime.now(UTC), with_slots=False)
+        if admission.manager().decide(StartRequest(UnitKind.BUG_BATCH, db, new=True), drain):
+            raise _Skip("drain")  # the key stays unapplied; `orch accept` applies it after undrain
     rows: dict[str, dict] = {}
     dropped: list[str] = []
     for bid in ids:
