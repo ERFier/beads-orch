@@ -6,11 +6,12 @@ the sites cause shows in the log. The loop runs in this process with the fake `b
 
 from __future__ import annotations
 
+import argparse
 import json
 
 import pytest
 
-from beads_orch import beads, gitops, loop, pipeline
+from beads_orch import beads, gitops, kinds, loop, pipeline
 from beads_orch.app import flowshadow
 from beads_orch.config import C
 from beads_orch.services import flowengine
@@ -75,10 +76,16 @@ def _drifts(out):
     return [line for line in out.splitlines() if "flow drift:" in line]
 
 
+def _review_drifts(out):
+    """The drifts of a lifecycle with retries: a re-dispatch after `implement` is not the
+    subject here (the shadow's `start>dispatch` takes no `implement` memory), the rest is."""
+    return [d for d in _drifts(out) if "start --selected--> dispatch" not in d]
+
+
 def test_green_gate_with_review_role_observes_the_work_path(workspace, monkeypatch, seen, capsys):
     _ws, tid = _start(workspace, monkeypatch)
     loop.run(once=True)
-    assert _edges(seen, tid) == [
+    assert _edges(seen, tid)[:5] == [
         ("start", "selected", "dispatch"),
         ("dispatch", "dispatched", "implement"),
         ("implement", "agent-done", "post-run-checks"),
@@ -98,7 +105,7 @@ def test_req650_review_request(workspace, monkeypatch, seen, capsys):
     assert rid not in unit
     order = [(c[0], c[3]) for c in seen if c[3] == "review"]
     assert order == [(tid, "review"), (unit, "review")]
-    assert _edges(seen, unit) == [("start", "review-requested", "review")]
+    assert _edges(seen, unit)[:1] == [("start", "review-requested", "review")]
     assert not _drifts(capsys.readouterr().out)
     # the check is not hollow: a review unit whose ticket is elsewhere is out of step
     flowshadow.observe(DB, "T-9", "start", "selected", "dispatch")
@@ -187,3 +194,173 @@ def test_req649_shadow_error_changes_nothing_work_path(workspace, monkeypatch, s
     out = capsys.readouterr().out
     assert _snapshot(ws, second) == good
     assert out.count("flow shadow: RuntimeError") == 1
+
+
+def _set(ws, old, new):
+    path = ws.sys / "orch.toml"
+    path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+
+
+def _approve(tid):
+    from beads_orch import cli
+
+    cli.cmd_approve(argparse.Namespace(ids=[tid]))
+
+
+def _after(calls, tid, before):
+    """(outcome, after, counters) of the observations of the ticket that leave `before`."""
+    return [
+        (c[2], c[3], {k: v for k, v in c[4].items() if v})
+        for c in calls
+        if c[0] == tid and c[1] == before
+    ]
+
+
+def test_changes_requested_within_and_beyond_the_rounds_bound(workspace, monkeypatch, seen, capsys):
+    ws, tid = _start(workspace, monkeypatch)
+    ws.bd(DB, "update", tid, "-d", "TEST: true\nREVIEW: changes_requested")
+    loop.run(once=True)
+    unit = f"review:{DB}:{tid}"
+    verdicts = [(o, a) for o, a, _ in _after(seen, tid, "review")]
+    assert verdicts[:2] == [("changes-requested", "implement")] * 2
+    assert verdicts[-1] == ("changes-requested", "needs-human")  # beyond max_review_rounds = 2
+    rounds = [c.get("review_rounds", 0) for _, _, c in _after(seen, tid, "review")]
+    assert rounds[-1] == 3 and rounds[:2] == [0, 1]  # before the verdict's own increment
+    # the review unit sees the same edge each time and is forgotten after it
+    assert [c[2:4] for c in seen if c[0] == unit and c[1] == "review"] == [
+        ("changes-requested", a) for _, a in verdicts
+    ]
+    assert (DB, unit) not in flowshadow._seen
+    assert not _review_drifts(capsys.readouterr().out)
+
+
+def test_approved_review_with_a_human_then_orch_approve_merges(
+    workspace, monkeypatch, seen, capsys
+):
+    _ws, tid = _start(workspace, monkeypatch)
+    loop.run(once=True)
+    assert _after(seen, tid, "review") == [("approved", "approval", {})]
+    assert _after(seen, tid, "approval") == [("approval-decided", "human-approval", {})]
+    assert next(c for c in seen if c[3] == "human-approval")[5] == {"human-needed"}
+    unit = f"review:{DB}:{tid}"
+    assert [c[1:4] for c in seen if c[0] == unit][-1] == ("review", "approved", "approval")
+    assert (DB, unit) not in flowshadow._seen
+    seen.clear()
+    _approve(tid)
+    assert _edges(seen, tid) == [("human-approval", "human-approved", "merge")]
+    loop.run(once=True)
+    assert _edges(seen, tid) == [
+        ("human-approval", "human-approved", "merge"),
+        ("merge", "merged", "merged"),
+    ]
+    assert seen[-1][5] == frozenset()  # into the base branch
+    assert not _drifts(capsys.readouterr().out)
+
+
+def test_approval_without_a_human_goes_to_merge(workspace, monkeypatch, seen, capsys):
+    ws = workspace(extra_roles=PLAIN)
+    _set(ws, 'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"',
+         'require_approval = false\ntest_command = "true"\nadr_dir = "docs/adr"')  # fmt: skip
+    tid = _prepare(ws, monkeypatch)
+    loop.run(once=True)
+    edges = _edges(seen, tid)
+    assert ("approval", "approval-decided", "merge") in edges
+    assert not [e for e in edges if e[2] == "human-approval"]
+    assert edges[-1] == ("merge", "merged", "merged")
+    assert not _drifts(capsys.readouterr().out)
+
+
+NO_APPROVAL = (
+    'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"',
+    'require_approval = false\ntest_command = "true"\nadr_dir = "docs/adr"',
+)
+UNIQUE = "import time\nopen('run-%d.txt' % time.time_ns(), 'w').write('x')\n"
+
+
+def _unique_runs(ws, tid, tmp_path):
+    """Every run of the fake agent adds a new file, so no retry is `no change after send-back`."""
+    hook = tmp_path / "hook.py"
+    hook.write_text(UNIQUE)
+    ws.bd(DB, "update", tid, "-d", f"TEST: true\nFAKE_HOOK: {hook}")
+
+
+def test_merge_failure_sends_back_within_and_beyond_the_bound(
+    workspace, monkeypatch, seen, capsys, tmp_path
+):
+    ws = workspace(extra_roles=PLAIN)
+    _set(ws, *NO_APPROVAL)
+    tid = _prepare(ws, monkeypatch, role="impl-plain")
+    _unique_runs(ws, tid, tmp_path)
+    monkeypatch.setattr(loop, "do_merge", lambda *a, **k: (False, "boom", "gate"))
+    loop.run(once=True)
+    merges = _after(seen, tid, "merge")
+    assert [(o, a, c.get("sendbacks", 0)) for o, a, c in merges] == [
+        ("merge-failed", "implement", 0),  # counters before send_back increments them
+        ("merge-failed", "implement", 1),
+        ("merge-failed", "implement", 2),
+        ("merge-failed", "needs-human", 3),  # max_sendbacks = 3 used up
+    ]
+    assert not _review_drifts(capsys.readouterr().out)
+
+
+def test_base_conflict_after_checks_and_at_review(workspace, monkeypatch, seen, capsys, tmp_path):
+    ws, tid = _start(workspace, monkeypatch)
+    _unique_runs(ws, tid, tmp_path)
+    real = kinds.ensure_base
+    script = iter(["conflict", "ok", "conflict"])  # after the run, retry, then at review
+
+    def ensure_base(db, path, **kw):
+        step = next(script, "real")
+        return ("conflict", ["a.py"]) if step == "conflict" else real(db, path, **kw)
+
+    monkeypatch.setattr(kinds, "ensure_base", ensure_base)
+    loop.run(once=True)
+    assert _after(seen, tid, "post-run-checks")[0] == ("base-conflict", "implement", {})
+    at_review = _after(seen, tid, "review")[0]
+    assert at_review[:2] == ("base-conflict", "implement")
+    unit = f"review:{DB}:{tid}"
+    assert (DB, unit) not in flowshadow._seen
+    assert at_review[2] == {"sendbacks": 1}  # before the send-back at review counts it
+    assert _after(seen, tid, "review")[1][:2] == ("approved", "approval")
+    assert not _review_drifts(capsys.readouterr().out)
+
+
+def _steps(ws, tid, capsys):
+    """What a ticket went through: the log without times and the end state of ticket and review."""
+    out = capsys.readouterr().out
+    log = [
+        line.split("] ", 1)[1].replace(tid, "T")
+        for line in out.splitlines()
+        if line.startswith("[orch ") and "flow shadow:" not in line
+    ]
+    rows = {
+        iid: (row["status"], sorted(row.get("labels", [])))
+        for iid, row in ws.issues(DB).items()
+        if iid == tid or iid.startswith(f"{tid}.")
+    }
+    return [x for x in log if "ready to merge" in x or "merged into" in x], rows, out
+
+
+def _through_merge(ws, tid, capsys):
+    loop.run(once=True)
+    _approve(tid)
+    loop.run(once=True)
+    return _steps(ws, tid, capsys)
+
+
+def test_req649_shadow_error_changes_nothing_review_merge(workspace, monkeypatch, seen, capsys):
+    ws, first = _start(workspace, monkeypatch)
+    log, rows, out = _through_merge(ws, first, capsys)
+    assert "flow shadow:" not in out and rows[first][0] == "closed"
+
+    def boom(self, observation):
+        raise RuntimeError("x")
+
+    monkeypatch.setattr(flowengine.FlowEngine, "expect", boom)
+    flowshadow.reset()
+    second = _prepare(ws, monkeypatch)
+    log2, rows2, out2 = _through_merge(ws, second, capsys)
+    strip = lambda rows_, tid: {k.replace(tid, "T"): v for k, v in rows_.items()}  # noqa: E731
+    assert strip(rows2, second) == strip(rows, first)
+    assert [x.split(" (approved")[0] for x in log2] == [x.split(" (approved")[0] for x in log]
+    assert out2.count("flow shadow: RuntimeError") == 1

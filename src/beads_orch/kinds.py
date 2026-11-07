@@ -968,6 +968,7 @@ def _process_work(db, i, role, rc, s, w):
             f"Merging {merge_base} into your branch conflicts after your run in: "
             f"{paths_text(conflicts)}.",
             path,
+            frm="post-run-checks",
         )
         log(
             f"{tid}: merging {merge_base} conflicts after the run, "
@@ -1382,8 +1383,10 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
             s,
             f"Merging {base} into {branch} conflicts in: {paths_text(conflicts)}.",
             path,
+            frm="review",
         ):
             log(f"{tid}: {base} conflicts with the branch, sent back before review")
+        _observe_unit(db, tid, "base-conflict", "implement")
         set_status(db, tid, "open")
         return
     tool = _choose_for(
@@ -1489,6 +1492,7 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
     if res["status"] == "approved":
         st_impl["review_tool"] = tool
         bd_close(db, rid, "Approved")
+        _observe_verdict(db, tid, "approved", "approval", _counts(st_impl))
         return call(merge_or_hold, db, impl, s)
 
     findings = "\n".join(
@@ -1500,6 +1504,7 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
     bd_close(db, rid, "Changes requested")
     st_impl.pop("review_tool", None)
     st_impl["findings"] = findings
+    counts = _counts(st_impl)  # before the code's own increment
     st_impl["review_rounds"] += 1
     impl_role = role_of(impl)
     log(f"{tid}: review requests changes (round {st_impl['review_rounds']})")
@@ -1514,6 +1519,27 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
             "review-rounds",
         )
     set_status(db, tid, "open")
+    beyond = counts.review_rounds >= C.general.get("max_review_rounds", 2) and bool(impl_role)
+    if beyond and st_impl["review_rounds"] > 0:
+        # escalate observed the ticket's hold (review>needs-human); the unit leaves `review` too
+        _observe_unit(db, tid, "changes-requested", "needs-human")
+    else:
+        # an escalation to another role starts with fresh rounds: the counters the decision saw
+        _observe_verdict(
+            db, tid, "changes-requested", "implement", _counts(st_impl) if beyond else counts
+        )
+
+
+def _observe_unit(db, tid, outcome, after) -> None:
+    # F2 (beads-orch-r28a): the review unit leaves `review`; the shadow forgets it afterwards.
+    flowshadow.observe(db, f"review:{db}:{tid}", "review", outcome, after)
+
+
+def _observe_verdict(db, tid, outcome, after, counts) -> None:
+    # F2 (beads-orch-r28a): the verdict, for the reviewed ticket and for the review unit
+    # (outcome names are the code's own, never text of the review result).
+    flowshadow.observe(db, tid, "review", outcome, after, record=counts)
+    _observe_unit(db, tid, outcome, after)
 
 
 def _threat_change(db, tid, s, t):
