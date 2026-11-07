@@ -35,9 +35,9 @@ def collect(mode: Mode) -> tuple[dict, list[str]]:
     when a ticket or change selects nothing and no repo failed.
     """
     with contextlib.redirect_stdout(sys.stderr):  # util.log and the parsers print to stdout
-        model = build(None, Need.GRAPH | Need.FLOW, scope=Scope(mode.ticket, mode.change))
+        rm = build(None, Need.GRAPH | Need.FLOW, scope=Scope(mode.ticket, mode.change))
         doc = flowdef.build(C, C.system)
-    view = model.graph
+    view = rm.graph
     instances = []
     for v in view.instances:
         inst: dict = {
@@ -60,7 +60,7 @@ def collect(mode: Mode) -> tuple[dict, list[str]]:
     rels = {(r.frm, cut, r.to) for r in view.relations if (cut := one_line(r.rel, 40))}
     doc["instances"] = instances
     doc["relations"] = [{"from": a, "rel": b, "to": c} for a, b, c in sorted(rels)]
-    return doc, list(model.problems)
+    return doc, list(rm.problems)
 
 
 register_feature(
