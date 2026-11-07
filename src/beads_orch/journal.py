@@ -24,7 +24,16 @@ from .util import log, parse_time
 SCHEMA_VERSION = 1
 FILE_NAME = "runs.jsonl"
 _MAX_LINE = 2**20
-_TYPES = ("agent", "gate", "pipeline", "release-pipeline", "gate_discarded", "bd-gc", "bd-calls")
+_TYPES = (
+    "agent",
+    "gate",
+    "pipeline",
+    "release-pipeline",
+    "gate_discarded",
+    "bd-gc",
+    "bd-calls",
+    "flow-drift",
+)
 SCOPES = ("attempt", "integration", "full")
 _NAME = 200
 _TEST_ID = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")  # same as gatebackends._ID_OK
@@ -662,6 +671,28 @@ def append_bd_calls(
             "cache_hits": int(cache_hits),
             "run_s": round(run_s, 1),
             "wait_s": round(wait_s, 1),
+        }
+    )
+
+
+def append_flow_drift(
+    *, repo: str, unit: str, kind: str, frm: str, outcome: str, to: str, expected: str | None
+) -> bool:
+    """Append one flow-drift line: a transition the flow definition does not expect (ADR-0139)."""
+    if not enabled():
+        return False
+    return append(
+        {
+            "type": "flow-drift",
+            "at": iso(now()),
+            "repo": _cut(repo, _NAME),
+            "unit": _cut(unit, _NAME),
+            "level": "ticket",
+            "kind": _cut(kind, 32),
+            "from": _cut(frm, _NAME),
+            "outcome": _cut(outcome, _NAME),
+            "to": _cut(to, _NAME),
+            "expected": _cut(expected, _NAME),
         }
     )
 
