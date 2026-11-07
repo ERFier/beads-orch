@@ -97,4 +97,4 @@ In the target architecture:
 | E2 (done) | `beads-orch-elp4` read-model-graph | `orch graph` from the read model ([ADR-0143](adr/0143-read-model-graph.md)) |
 | F2 | `beads-orch-r28a` flow-engine-tickets | the engine drives Ticket and Review |
 | F3 | `beads-orch-j1ot` flow-engine-changes | the engine drives the change-level units |
-| A3 | `beads-orch-ajoz` flag-propagation | priority, expedite and release flag carried from parent to units |
+| A3 (done) | `beads-orch-ajoz` flag-propagation | priority, expedite and release flag carried from parent to units ([ADR-0145](adr/0145-flag-propagation.md)) |

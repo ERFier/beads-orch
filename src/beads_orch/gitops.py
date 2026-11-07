@@ -49,7 +49,6 @@ from .beads import (
     ready,
     related,
     role_of,
-    set_priority,
     set_role,
     set_status,
 )
@@ -84,7 +83,7 @@ from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .ports.units import ChangeUnit
-from .services.admission import change_merge_priority
+from .services.admission import change_merge_priority  # noqa: F401 - re-export (tests, ADR-0117)
 from .state import (
     OID_RE,
     IdNumber,
@@ -2744,13 +2743,23 @@ def _test_budget(db: str, tid: str, rec: ChangeUnit, s: dict) -> None:
                 None,
             )
 
+        from .app import propagation as flags  # inside: app imports gitops
+        from .services import propagation as carry_policy
+
         new = ensure_ticket(
             db,
             f"test-debt:{db}:{tid}",
             f"Pay test debt of change {name}",
             test_debt_text(db, tid, name, res, budget_s, budget_e2e, data),
             ["openspec-candidate", TEST_DEBT_LABEL],
-            merge_priority(db, rec, name, s),
+            flags.first_priority(
+                carry_policy.TEST_DEBT,
+                flags.merge_parent(
+                    db, rec, name, s, tolerant=True, reader=lambda d, t: issue(d, t)
+                ),
+                (),
+                s,
+            ),
             None,
             "task",
             create=bd_create,
@@ -2759,6 +2768,7 @@ def _test_budget(db: str, tid: str, rec: ChangeUnit, s: dict) -> None:
         )
         if new not in before:  # an open ticket of this debt is reused, never created twice
             log(f"{db}: filed {new} (test budget of change {name} exceeded)")
+            flags.publish_created("gitops", db, new, carry_policy.TEST_DEBT, tid)
         else:
             block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
             notes_append(
@@ -3988,27 +3998,6 @@ def change_expedited(marks: object, db: str, name: str | None, epic: str | None)
     return False
 
 
-def merge_priority(db: str, rec: ChangeUnit, name: str | None, s: dict | None) -> int:
-    """`change_merge_priority` for the change of spec record `rec` (beads-orch-hfyu)."""
-    epic = rec.epic or None
-    ids = [str(t) for t in rec.tickets if t != epic]
-    epic_prio = _priority_or_none(db, epic) if epic else None
-    ticket_prios = [_priority_or_none(db, t) for t in ids]
-    marks = s.get("expedited") if s is not None else None
-    return change_merge_priority(epic_prio, ticket_prios, change_expedited(marks, db, name, epic))
-
-
-def raise_priority(db: str, tid: str, prio: int) -> None:
-    """Raise `tid` to `prio` when it is lower now (never lowers); a failed bd call is logged."""
-    try:
-        cur = _priority_or_none(db, tid)
-        if not _usable_priority(cur) or prio < cur:
-            set_priority(db, tid, prio)
-            log(f"{db}:{tid}: priority {cur} -> {prio} (change merge)")
-    except Exception as e:  # noqa: BLE001 - the priority never blocks the sync pass
-        log(f"{db}:{tid}: priority not raised: {type(e).__name__}: {flow.one_line(str(e), 200)}")
-
-
 def _create_resolution(
     db: str, rec: ChangeUnit, s: dict, role: str, base: str, name: str, paths: list[str]
 ) -> bool:
@@ -4032,7 +4021,17 @@ def _create_resolution(
         except Exception as e:  # noqa: BLE001 - an unreadable state only drops the expedite mark
             log(f"{db}:{k}: state unreadable for priority: {type(e).__name__}")
             marks_state = None
-        prio = merge_priority(db, rec, change, marks_state)
+        from .app import propagation as flags  # inside: app imports gitops
+        from .services import propagation as carry_policy
+
+        prio = flags.first_priority(
+            carry_policy.RESOLUTION,
+            flags.merge_parent(
+                db, rec, change, marks_state, tolerant=True, reader=lambda d, t: issue(d, t)
+            ),
+            (),
+            marks_state,
+        )
         desc = (
             f"Merging {flow.one_line(base, 200)} ({heads[0]}) into "
             f"{flow.one_line(name, 200)} ({heads[1]}) conflicts in: {shown}."
@@ -4053,6 +4052,7 @@ def _create_resolution(
     except Exception as e:  # noqa: BLE001
         log(f"{k}: resolution ticket not created: {type(e).__name__}: {flow.one_line(str(e), 200)}")
         return False
+    flags.publish_created("gitops", db, tid, carry_policy.RESOLUTION, rec.epic)
     _apply(s, rec, lambda r: r.resolving(tid))
     log(f"{k}: base conflict in {shown} \u2192 {tid} ({role})")
     return True

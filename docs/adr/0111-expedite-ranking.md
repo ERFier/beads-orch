@@ -28,6 +28,8 @@ Code facts this decision fits (design "Context", develop `27f04171`):
 - **WIP hold.** `flow.stage` puts review and answer tickets in stage 1. The ranking ticket (role kind `rank`) is stage 4, so `flow.order` holds it while the WIP limit holds new work. ADR-0110 changes how the hold counts and spends its budget, but keeps the stage-based exemptions.
 - `_carry_expedite` marks a new change ticket when its batch holds an expedited candidate (`beads-orch-xcpp`), so the proposal and plan tickets of that batch are expedited.
 
+> **Note (2026-11-07):** [ADR-0145](0145-flag-propagation.md) moves this carry to the per-pass worker `app/propagation.apply`, with the same rule and log line; `_carry_expedite` is removed.
+
 ### Requirement numbers
 
 Functional rules live in OpenSpec specs (ADR-0044 Decision 5): [`openspec/changes/expedite-ranking`](https://github.com/tommylehmann/beads-orch/tree/develop/openspec/changes/expedite-ranking). The ADDED requirements have the reserved ids REQ-552..REQ-555; the modified requirements keep their names and numbers.
