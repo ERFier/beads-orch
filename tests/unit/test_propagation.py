@@ -103,3 +103,51 @@ def test_req671_flagged_candidate():
 def test_unknown_role():
     with pytest.raises(ValueError):
         carry("nope", Parent(None), [])
+
+
+@pytest.mark.parametrize("bad", [True, False, "1", 5, -1, 1.0, None, [1], {}])
+def test_req669_untrusted_priority_values_never_reach_a_write(bad):
+    for role in (CHANGE_TICKET, BUG_BATCH_EPIC):
+        got = carry(role, Parent("p"), [Source("a", bad)])
+        assert got.priority == 2
+    assert carry(PLANNED, Parent("c", bad), []).priority is None
+    assert carry(ARCHIVE, Parent("c", merge=(bad, [bad], False)), []).priority in (None, 2)
+    assert raised(bad, 1) == 1  # an unusable current priority never blocks a valid rise
+
+
+@pytest.mark.parametrize("role", [CHANGE_TICKET, PROPOSE, PLAN, PLANNED, BUG_BATCH_EPIC])
+@pytest.mark.parametrize("wanted", [0, 1, 2, 3, 4])
+def test_req669_a_target_at_p0_stays_p0(role, wanted):
+    assert raised(0, wanted) is None
+
+
+@pytest.mark.parametrize("role", [ARCHIVE, TEST_DEBT, RESOLUTION])
+def test_req669_merge_role_target_at_p0_stays_p0_when_source_lowered(role):
+    high = carry(role, Parent("c", merge=(0, [0], False)), []).priority
+    low = carry(role, Parent("c", merge=(3, [4], False)), []).priority
+    assert high == 0
+    assert raised(high, low) is None
+    assert raised(1, low) is None
+
+
+def test_req669_a_source_lowered_later_does_not_lower_the_target():
+    first = carry(CHANGE_TICKET, Parent("p"), [Source("a", 1)]).priority
+    later = carry(CHANGE_TICKET, Parent("p"), [Source("a", 4)]).priority
+    assert (first, later) == (1, 4)
+    assert raised(first, later) is None
+
+
+@pytest.mark.parametrize("bad", ["True", " true", "true ", "TRUE", "yes", "1", True, 1, None, ""])
+def test_req671_only_the_exact_string_true_carries(bad):
+    for role in (CHANGE_TICKET, BUG_BATCH_EPIC):
+        assert carry(role, Parent("p"), [Source("a", release=bad)]).release is None
+
+
+@pytest.mark.parametrize("bad", ["True", " true", "yes", "false", "1", None])
+def test_req671_source_rows_with_untrusted_metadata_carry_no_flag(bad):
+    from beads_orch.app.propagation import source_of
+
+    row = {"priority": 2, "metadata": {"release_after_merge": bad}}
+    assert source_of(row, "a").release is None
+    assert source_of(None, "a") == Source("a", None, None)
+    assert source_of({"priority": "1", "metadata": "{not json"}, "a").release is None
