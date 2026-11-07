@@ -368,3 +368,53 @@ def test_req667_resolution_ticket(ws, seen, monkeypatch):
     )
     (created,) = _named(seen, "UnitCreated")
     assert created.data["role"] == "resolution" and created.parent.key == epic
+
+
+# ------------------------------------------------------------- expedite carry (REQ-670)
+
+
+def _marks(*ids, db="app"):
+    return [{"db": db, "kind": "ticket", "id": i, "since": "2026-11-01T00:00:00Z"} for i in ids]
+
+
+def _marked(ws):
+    return [m["id"] for m in _state(ws)["expedited"]]
+
+
+def test_req670_expedited_candidate(ws):
+    first, cand, chg = (_ticket(ws, 2) for _ in range(3))
+    _seed(
+        ws,
+        expedited=_marks(first, cand),
+        carries=_request("app", chg, "change-ticket", None, [cand]),
+    )
+    out = ws.orch("run", "--once")
+    assert _marked(ws) == [first, chg, cand]
+    mark = _state(ws)["expedited"][1]
+    assert (mark["db"], mark["kind"]) == ("app", "ticket") and mark["since"]
+    assert f"expedite: {cand} -> change {chg}" in out
+    assert _state(ws)["carries"] == {}
+
+
+def test_req670_already_marked(ws):
+    cand, chg = (_ticket(ws, 2) for _ in range(2))
+    _seed(
+        ws,
+        expedited=_marks(chg, cand),
+        carries=_request("app", chg, "change-ticket", None, [cand]),
+    )
+    out = ws.orch("run", "--once")
+    assert _marked(ws) == [chg, cand]
+    assert "expedite:" not in out
+
+
+def test_req670_candidate_without_a_mark(ws):
+    other, cand, chg = (_ticket(ws, 2) for _ in range(3))
+    _seed(
+        ws,
+        expedited=_marks(other),
+        carries=_request("app", chg, "change-ticket", None, [cand]),
+    )
+    out = ws.orch("run", "--once")
+    assert _marked(ws) == [other]
+    assert "expedite:" not in out
