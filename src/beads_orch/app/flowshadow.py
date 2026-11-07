@@ -8,11 +8,12 @@ acted on. Memory of where each unit was last seen lives in this process only.
 from __future__ import annotations
 
 import threading
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 
 from .. import flowdef, journal
 from ..config import C
 from ..core.flow import Drift, DriftKind, FlowEdge, FlowMachine, Observation
+from ..flow import one_line
 from ..hooks import Feature, register_feature
 from ..services.flowengine import FlowEngine
 from ..util import log
@@ -199,6 +200,61 @@ def observe(
             _errors.add(name)
         if first:
             log(f"flow shadow: {name}")
+
+
+def _field(line: Mapping, key: str, n: int = 64) -> str:
+    v = line.get(key)
+    return one_line(v, n) if isinstance(v, str) else ""
+
+
+def report(lines: Iterable[Mapping], repo: str | None) -> list[dict]:
+    """Group the flow-drift journal lines of `repo` (all when None) by signature, most frequent
+    first; a malformed line is skipped. Every value is made one printable line."""
+    groups: dict[tuple[str, ...], dict] = {}
+    for line in lines:
+        if not isinstance(line, Mapping) or line.get("type") != "flow-drift":
+            continue
+        if repo is not None and line.get("repo") != repo:
+            continue
+        unit = _field(line, "unit")
+        if not unit:
+            continue
+        unit_kind = "review" if unit.startswith("review:") else "ticket"
+        sig = (
+            _field(line, "kind", 32),
+            unit_kind,
+            _field(line, "from"),
+            _field(line, "outcome"),
+            _field(line, "to"),
+            _field(line, "expected"),
+        )
+        g = groups.setdefault(
+            sig,
+            {
+                "count": 0,
+                "kind": sig[0],
+                "unit_kind": sig[1],
+                "from": sig[2],
+                "outcome": sig[3],
+                "to": sig[4],
+                "expected": sig[5] or None,
+                "last_unit": "",
+                "last_at": "",
+            },
+        )
+        g["count"] += 1
+        g["last_unit"] = unit
+        g["last_at"] = _field(line, "at")
+    return sorted(groups.values(), key=lambda g: -g["count"])
+
+
+def render_report(drifts: Iterable[Mapping]) -> str:
+    """One text line per signature, as `report` orders them."""
+    return "\n".join(
+        f"{g['count']}x {g['kind']} {g['unit_kind']} {g['from']} --{g['outcome']}--> {g['to']} "
+        f"(flowdef: {g['expected'] or 'none'}) last {g['last_unit']} at {g['last_at'] or '?'}"
+        for g in drifts
+    )
 
 
 register_feature(

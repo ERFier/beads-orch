@@ -3067,7 +3067,27 @@ def _show_text(parts, run_time: list[str], sizes=None, budget_line: str | None =
 
 
 def cmd_flow(a):
+    if a.action == "drift":
+        return cmd_flow_drift(a)
     return cmd_flow_show(a)
+
+
+def cmd_flow_drift(a):
+    """Group the flow-drift journal lines by signature; no state, lock, bd or process."""
+    from .app import flowshadow
+
+    if a.repo is not None and a.repo not in all_dbs():
+        print(f"flow drift: unknown repo {one_line(a.repo, 64)!r}", file=sys.stderr)
+        return 2
+    if not journal.enabled():
+        print("flow drift: the run journal is off ([general] journal = false)")
+        return 0
+    drifts = flowshadow.report(journal.read(), a.repo)
+    if a.format == "json":
+        print(json.dumps({"schema": "orch-flow-drift", "v": 1, "drifts": drifts}, indent=2))
+    else:
+        print(flowshadow.render_report(drifts) if drifts else "flow drift: no drift recorded")
+    return 1 if drifts else 0
 
 
 def cmd_flow_show(a):
@@ -4002,6 +4022,23 @@ def build_parser():
         "none",
         "--format",
         choices=["text", "mermaid", "dot", "bpmn", "json"],
+        default="text",
+        help="output format (default: text)",
+    )
+    y = fs.add_parser(
+        "drift",
+        help="group the recorded flow drift by signature",
+        description=(
+            "Read-only: reads the run journal only, takes no lock, reads no state and starts "
+            "no process. Exits 1 when drift is recorded, 0 when none, 2 for an unknown repo."
+        ),
+    )
+    _arg(y, "repos", "--repo", metavar="DB", help="only this repo (default: all repos)")
+    _arg(
+        y,
+        "none",
+        "--format",
+        choices=["text", "json"],
         default="text",
         help="output format (default: text)",
     )
