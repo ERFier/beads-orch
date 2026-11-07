@@ -1,0 +1,130 @@
+"""REQ-646 and REQ-647: `orch drain`, `orch undrain` and what `status` and `queue` show of it."""
+
+from __future__ import annotations
+
+import json
+import re
+import subprocess
+import sys
+
+import pytest
+
+REPO = "csaf-toolkit"
+MESSAGE = "dispatcher commands are not available inside an agent run"
+
+
+def _state(ws):
+    return ws.sys / ".orchestra" / "state.json"
+
+
+def _read(ws) -> dict:
+    return json.loads(_state(ws).read_text(encoding="utf-8"))
+
+
+def _seed(ws, **fields):
+    _state(ws).parent.mkdir(exist_ok=True)
+    _state(ws).write_text(json.dumps(fields), encoding="utf-8")
+
+
+def _run(ws, *args):
+    return subprocess.run(
+        [sys.executable, "-m", "beads_orch", *args],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+
+
+def _ticket(ws, *labels):
+    lbls = ",".join(["role:impl-simple", *labels])
+    return ws.bd(REPO, "create", "T", "-t", "task", "-l", lbls, "-p", "1")["id"]
+
+
+def test_req646_drain_writes_the_state_and_undrain_removes_it(workspace):
+    ws = workspace()
+    out = ws.orch("drain", "--reason", "release window")
+    assert "draining" in out
+    entry = _read(ws)["drain"]
+    assert entry["by"] and entry["reason"] == "release window"
+    assert re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", entry["since"])
+    assert "complete" not in entry
+    assert "drain ended" in ws.orch("undrain")
+    assert "drain" not in _read(ws)
+    assert "not draining" in ws.orch("undrain")
+
+
+@pytest.mark.parametrize("cmd", ["drain", "undrain"])
+def test_req646_refused_inside_an_agent_run(workspace, monkeypatch, cmd):
+    ws = workspace()
+    _seed(ws, drain={"by": "me", "since": "2026-11-01T00:00:00Z", "reason": "x"})
+    before = _state(ws).read_bytes()
+    monkeypatch.setenv("ORCH_AGENT_CONFIG", str(ws.sys / "orch.toml"))
+    r = _run(ws, cmd)
+    assert r.returncode == 2 and MESSAGE in r.stderr
+    assert _state(ws).read_bytes() == before
+
+
+def test_req646_unpause_leaves_the_drain(workspace):
+    ws = workspace()
+    ws.orch("drain")
+    ws.orch("pause", "--all")
+    ws.orch("unpause")
+    s = _read(ws)
+    assert "dispatch_pause" not in s and "drain" in s
+
+
+def test_req647_status_shows_who_since_when_reason_and_units_left(workspace):
+    ws = workspace()
+    _ticket(ws, "awaiting-review")
+    ws.orch("drain", "--reason", "release window")
+    by = _read(ws)["drain"]["by"]
+    lines = ws.orch("status").splitlines()
+    shown = next(x for x in lines if x.startswith("Draining"))
+    assert re.fullmatch(
+        rf"Draining \(set by {re.escape(by)} since \d{{4}}-\d\d-\d\d \d\d:\d\d \(local\), "
+        r"release window\): 1 started units left",
+        shown,
+    )
+    ws.orch("pause", "--all")
+    lines = ws.orch("status").splitlines()
+    assert lines.index(shown) < next(i for i, x in enumerate(lines) if "Dispatch paused" in x)
+
+
+def test_req647_status_shows_a_finished_drain(workspace):
+    ws = workspace()
+    _seed(
+        ws,
+        drain={
+            "by": "me",
+            "since": "2026-11-01T10:00:00Z",
+            "reason": "x",
+            "complete": "2026-11-01T11:00:00Z",
+        },
+    )
+    out = ws.orch("status")
+    assert re.search(r"^Drained since \d{4}-\d\d-\d\d \d\d:\d\d \(local\)$", out, re.M)
+    assert "Draining" not in out
+
+
+def test_req647_queue_lists_a_held_ticket_with_drain(workspace):
+    ws = workspace()
+    tid = _ticket(ws)
+    ws.orch("drain")
+    out = ws.orch("queue", "--repo", REPO, "--all")
+    assert re.search(rf"^\s+{re.escape(tid)} impl-simple: drain$", out, re.M)
+    doc = json.loads(ws.orch("queue", "--repo", REPO, "--all", "--json"))
+    waiting = doc["repos"][0]["waiting"]
+    assert [w["reason"] for w in waiting if w["id"] == tid] == ["drain"]
+    assert doc["repos"][0]["next"] == []
+
+
+def test_req647_reason_is_clean_and_cut_to_200(workspace):
+    ws = workspace()
+    ws.orch("drain", "--reason", "a\x1b[31mb\u200bc\n" + "z" * 300)
+    reason = _read(ws)["drain"]["reason"]
+    assert reason.startswith("a[31mbc") and len(reason) == 200
+    out = ws.orch("status")
+    shown = next(x for x in out.splitlines() if x.startswith("Draining"))
+    assert "\x1b" not in out and "\u200b" not in out
+    assert reason in shown

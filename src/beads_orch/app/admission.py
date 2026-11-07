@@ -14,7 +14,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
-from .. import flow
+from .. import flow, hooks
 from ..beads import has_label, issue, open_issues
 from ..config import C, all_dbs, key
 from ..core.admission import StartRequest
@@ -109,6 +109,20 @@ def _open_rows() -> dict[str, list[dict]]:
     return {d: open_issues(d) for d in all_dbs()}
 
 
+def started_left(s: dict, facts: AdmissionFacts, rows: Mapping[str, list[dict]]) -> int:
+    """The started units left of a drain, from the open rows of every repo; writes nothing."""
+    left = sum(len(r.held) for r in facts.slots.values()) + _started_runs(s)
+    for db, db_rows in rows.items():
+        for x in db_rows:
+            if has_label(db, x, "awaiting-review") or has_label(db, x, "ready-to-merge"):
+                left += 1
+                continue
+            cand = flow.Candidate(db, x, "", "work", 0, None)
+            if flow.stage(cand, s, db_rows) < 4:
+                left += 1
+    return left
+
+
 def drain_progress(
     s: dict,
     facts: AdmissionFacts,
@@ -131,15 +145,7 @@ def drain_progress(
     except Exception as e:  # noqa: BLE001 - a bd failure never ends a drain
         log(f"drain: open tickets unreadable: {type(e).__name__}: {flow.one_line(str(e), 200)}")
         return 1
-    left = sum(len(r.held) for r in facts.slots.values()) + _started_runs(s)
-    for db, db_rows in rows.items():
-        for x in db_rows:
-            if has_label(db, x, "awaiting-review") or has_label(db, x, "ready-to-merge"):
-                left += 1
-                continue
-            cand = flow.Candidate(db, x, "", "work", 0, None)
-            if flow.stage(cand, s, db_rows) < 4:
-                left += 1
+    left = started_left(s, facts, rows)
     done = left == 0 and jobs_running == 0
     if done and entry.get("complete") is None:
         s["drain"] = {**entry, "complete": utc_z(now if now is not None else _now())}
@@ -590,3 +596,17 @@ def facts(
         wip=_lazy_wip(s, open_by_db),
         slots=per_repo,
     )
+
+
+hooks.register_feature(
+    hooks.Feature(
+        "drain",
+        since="0.57.0",
+        keys=(),
+        docs="docs/guide/how/drain.md, docs/reference/cli.md",
+        summary="orch drain starts no new work and lets the started work finish",
+        default_on=True,
+        commands=("drain", "undrain"),
+    ),
+    module=__name__,
+)

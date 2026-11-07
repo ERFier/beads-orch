@@ -824,6 +824,32 @@ def _local_until(until) -> str:
     return f"{until.astimezone():%Y-%m-%d %H:%M} (local)"
 
 
+def _drain_lines(s: dict, open_rows: Mapping[str, list[dict]]) -> list[str]:
+    """The drain line of `orch status` (ADR-0138 Decision 8); nothing without a drain."""
+    entry = _admission.drain_entry(s)
+    if entry is None:
+        return []
+    since = parse_time(entry["since"])
+    when = f"{since.astimezone():%Y-%m-%d %H:%M} (local)" if since else one_line(entry["since"], 32)
+    done = entry.get("complete")
+    if isinstance(done, str):
+        t = parse_time(done)
+        shown = f"{t.astimezone():%Y-%m-%d %H:%M} (local)" if t else one_line(done, 32)
+        return [f"Drained since {shown}"]
+    try:
+        left = _admission.started_left(s, _admission.facts(s, datetime.now(UTC)), open_rows)
+        count = str(left)
+    except Exception:  # noqa: BLE001 - an unreadable repo shows the count as unknown
+        count = "?"
+    reason = clean_reason(entry["reason"])
+    by = one_line(entry["by"], 64)
+    return [
+        f"Draining (set by {by} since {when}"
+        + (f", {reason}" if reason else "")
+        + f"): {count} started units left"
+    ]
+
+
 def _changes_lines(model: ReadModel) -> list[str]:
     """One line per change unit, sorted by state key (ADR-0019 Decision 6, REQ-619)."""
     rows = [(r, c) for r in model.repos for c in r.changes]
@@ -1155,6 +1181,8 @@ def cmd_status(a):
     for db, i, who in foreign:
         print(f"Claimed by another orch instance {who}: {i['id']} ({db})")
     active = [(p, e) for p, e in sorted(pause_entries(s, datetime.now(UTC)).items()) if e["active"]]
+    for line in _drain_lines(s, model.open_rows):
+        print(line)
     dp = dispatch_pause(s, datetime.now(UTC))
     if dp is not None and dp["active"]:
         reason = clean_reason(dp["reason"])
@@ -1319,6 +1347,7 @@ QUEUE_REASONS = {
     "sub-tickets": "open sub-tickets",
     "change-held": "change held",
     "change-slot": "waiting for a change slot",
+    "drain": "drain",
     "ancestor-running": "waiting for the running job of",
 }
 
@@ -1332,8 +1361,8 @@ def _queue_detail(reason: str, detail: str) -> str:
 
 def _queue_reason_text(reason: str, detail: str) -> str:
     text = _queue_detail(reason, detail)
-    if reason == "wip":
-        return text
+    if reason in ("wip", "drain"):
+        return text if reason == "wip" else "drain"
     if reason == "change-slot" and text.startswith(QUEUE_REASONS[reason]):
         return text
     if reason == "in-progress":
@@ -1961,6 +1990,32 @@ def cmd_unpause(a) -> int:
     if not ended:
         print("nothing paused")
     save_state(s)
+    return 0
+
+
+def _caller() -> str:
+    try:
+        return one_line(getpass.getuser(), 64) or "unknown"
+    except Exception:  # noqa: BLE001 - any failure of the user lookup means unknown
+        return "unknown"
+
+
+def cmd_drain(a) -> int:
+    s = load_state()
+    entry = _admission.set_drain(s, _caller(), a.reason)
+    save_state(s)
+    why = f": {entry['reason']}" if entry["reason"] else ""
+    print(f"draining: no new work starts; started work finishes{why}")
+    return 0
+
+
+def cmd_undrain(a) -> int:
+    s = load_state()
+    if not _admission.clear_drain(s):
+        print("not draining")
+        return 0
+    save_state(s)
+    print("drain ended")
     return 0
 
 
@@ -3655,6 +3710,14 @@ def build_parser():
     _arg(x, "paused", "provider", nargs="?", help="provider to unpause (default: all)")
     x.set_defaults(f=cmd_unpause)
     x = sub.add_parser(
+        "drain",
+        help="start no new work and let the started work finish, until orch undrain",
+    )
+    _arg(x, "none", "--reason", metavar="TEXT", default="", help="why, shown by orch status")
+    x.set_defaults(f=cmd_drain)
+    x = sub.add_parser("undrain", help="end a drain: new work starts again")
+    x.set_defaults(f=cmd_undrain)
+    x = sub.add_parser(
         "pause",
         help="pause one provider, or with --all every new ticket, until orch unpause "
         "or the given end",
@@ -4801,7 +4864,19 @@ _COMPLETERS = {
 
 
 REFUSED_IN_AGENT_RUN = frozenset(
-    {"run", "plan", "approve", "answer", "notify", "unpause", "pause", "secret", "decisions"}
+    {
+        "run",
+        "plan",
+        "approve",
+        "answer",
+        "notify",
+        "unpause",
+        "pause",
+        "drain",
+        "undrain",
+        "secret",
+        "decisions",
+    }
 )
 REFUSED_ACTIONS_IN_AGENT_RUN = frozenset(
     {

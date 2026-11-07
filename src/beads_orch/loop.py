@@ -44,7 +44,7 @@ from . import (  # noqa: F401 - register the built-in kinds
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
 from .app import events as app_events
-from .app.admission import count_wip, manager
+from .app.admission import count_wip, drain_entry, drain_progress, manager
 from .app.admission import facts as admission_facts
 from .beads import (
     HOLD_LABELS,
@@ -99,7 +99,7 @@ from .hooks import KINDS, Feature, emit, load_plugins, register_feature
 from .kinds import NO_CHANGE_REASON, usable_tools
 from .notify import event as notify_event
 from .notify import safe, ticket_text
-from .services.admission import AdmissionFacts, Wip
+from .services.admission import AdmissionFacts, Drain, Wip
 from .shared import INSTANCE_RE, adopt, instance_id, migrate
 from .state import (
     add_run,
@@ -948,9 +948,34 @@ def _unranked(s, e) -> tuple[str | None, list[str], bool]:
     return reason, [i for i, _k in live], changed
 
 
+_DRAIN_SEEN: list[bool] = [False]
+
+
+def _drain_pass(s: dict, now: datetime, facts: AdmissionFacts, running: int) -> None:
+    """Log the start of a drain once and let the drain write or clear `complete`."""
+    if facts.drain is None:
+        _DRAIN_SEEN[0] = False
+        return
+    if not _DRAIN_SEEN[0]:
+        _DRAIN_SEEN[0] = True
+        log("drain: started")
+    try:
+        before = s.get("drain")
+        drain_progress(s, admission_facts(s, now), running, now=now)
+        if s.get("drain") != before:
+            save_state(s)
+    except Exception as e:  # noqa: BLE001 - a drain never stops the loop
+        log(f"drain: progress failed: {type(e).__name__}")
+
+
 def _rank_triggers(s, now):
     """Create one ranking ticket when a trigger is due; never stops the loop (ADR-0025 D9)."""
     try:
+        entry = drain_entry(s)
+        drain = Drain(entry["by"], entry["since"], entry["reason"]) if entry else None
+        request = StartRequest(UnitKind.RANKING, "", new=True)
+        if manager().decide(request, AdmissionFacts(drain=drain)) is not None:
+            return  # a drain starts no new ranking (ADR-0138 Decision 7)
         e = ranking_repo(s).ranking()
         done_keys = sorted(f"{r.ref.db}:{r.ref.key}" for r in change_repo(s).changes() if r.done)
         reason, seen = candidates.due(e, C.candidates, done_keys, now)
@@ -2139,6 +2164,7 @@ def run(once=False, max_tickets=None):
                     _log_dispatch_hold(dp if paused else None)
                     hold_facts = admission_facts(s, now, with_slots=False)
                     held = manager().hold("tickets", hold_facts) is not None
+                    _drain_pass(s, now, hold_facts, len(jobs.running()))
                     active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
                     paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
                     sync_work_packages(s)
