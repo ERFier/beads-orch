@@ -6,7 +6,7 @@ TBD - created by archiving change flow-show. Update Purpose after archive.
 ## Requirements
 
 ### Requirement: Today's flow is defined as data at three levels
-orch SHALL hold a built-in definition of today's flow at the levels `pipeline` (a repo's configured steps), `change` (proposal, plan, decision tickets, tickets, replan, archive, change merge) and `ticket` (dispatch, implement, post-run checks, attempt gate, review, approval, merge, and the attempt, replan, review-round and send-back loops). The definition SHALL only describe the flow; no code that runs the flow SHALL read it. (REQ-399)
+orch SHALL hold a built-in definition of today's flow at the levels `pipeline` (a repo's configured steps), `change` (proposal, plan, decision tickets, tickets, replan, archive, change merge) and `ticket` (dispatch, implement, post-run checks, attempt gate, review, approval, merge, and the attempt, replan, review-round and send-back loops). While the flow runs, only the shadow flow engine (REQ-649) SHALL read it, and it SHALL decide nothing. (REQ-399)
 
 #### Scenario: Ticket level
 - **WHEN** the ticket level is built with default configuration
@@ -19,6 +19,10 @@ orch SHALL hold a built-in definition of today's flow at the levels `pipeline` (
 #### Scenario: Change level links to the ticket level
 - **WHEN** the change level is built
 - **THEN** its node `tickets` has the sub-level `ticket`
+
+#### Scenario: Only the shadow reads the definition at run time
+- **WHEN** the source of `src/beads_orch` is scanned for imports of `flowdef`
+- **THEN** the only importers are `cli`, `graph` and `app/flowshadow`, and no value returned by `app.flowshadow` is used by its callers
 
 ### Requirement: The flow definition stays in step with the code
 `flowdef.drift()` SHALL return one line per mismatch between definition and code: a built-in step kind without a pipeline template or a template naming no built-in step kind, a code reference that does not resolve, a bound key its module does not read or the bundled `orch.toml` template does not show, a bound default that differs from the template. The test suite SHALL assert it returns nothing. (REQ-400)

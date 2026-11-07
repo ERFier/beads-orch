@@ -20,6 +20,7 @@ Only when you run one of the two commands. The loop never calls them.
 - Choose a repo, a level and an output format with the options of `orch flow show` and `orch graph`, listed in [CLI](../../reference/cli.md).
 - The bounds follow your settings in [Configuration](../../reference/configuration.md).
 - The JSON contract is in [Flow graph](../../reference/flow-graph.md).
+- `orch flow drift` reports where this definition and the code differ; see [Flow shadow](flow-shadow.md).
 
 ## Details
 
