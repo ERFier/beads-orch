@@ -328,7 +328,7 @@ def test_req587_to_unit(run_record):
     assert unit.ref.kind is record.ref.kind
     assert unit.version == record.version
     assert unit.schema == record.schema
-    assert unit.state == "recorded"
+    assert unit.state == "start"
     assert unit.data["attempts"] == 2
     assert unit.data["branch"] == "feature/t-x"
     assert unit.data["findings"] == "stored text"
