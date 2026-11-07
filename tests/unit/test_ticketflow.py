@@ -124,6 +124,20 @@ def test_effect_runs_before_the_save(monkeypatch):
     assert seen == [("t-1", "attempt-gate")] and record().node == "review"
 
 
+def test_effect_changes_to_the_record_survive_the_save(monkeypatch):
+    def write_branch(db, tid, t, work):
+        s = state.load_state()
+        repo = tickets(s)
+        repo.commit(repo.ticket(db, tid).evolve(branch="feature/by-effect"))
+
+    monkeypatch.setitem(ticketflow.EFFECTS, GREEN, write_branch)
+    seed("attempt-gate")
+    ticketflow.fire("db", "t-1", "gate-green", flags=["review-role"])
+    rec = record()
+    assert (rec.node, rec.branch) == ("review", "feature/by-effect")
+    assert published[0].version == rec.version
+
+
 def test_refusal_log_limit(capsys):
     # "merged" fits no edge from any node before `merge`: 21 distinct (node, outcome) signatures
     outcomes = ["merged", "closed", "human-approved"]

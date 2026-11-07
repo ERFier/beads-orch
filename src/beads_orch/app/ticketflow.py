@@ -189,7 +189,11 @@ def fire(
             work.reload()
             record = work.rec
         else:
+            # the effect saved its own changes through its own state: read them afresh
+            repo = tickets(load_state())
             record = repo.review(db, tid) if kind is UnitKind.REVIEW else repo.ticket(db, tid)
+            if record is None:
+                raise ValueError(f"no record for {kind.value} {tid} of {db}")
     changes: dict[str, Any] = {
         name: value
         for name, value in result.counters.items()
@@ -205,6 +209,7 @@ def fire(
         from ..state import save_state  # lazy: state is legacy
 
         save_state(repo._s)
-        saved = repo.review(db, tid) if kind is UnitKind.REVIEW else repo.get(db, tid)
+        repo = tickets(load_state())
+        saved = repo.review(db, tid) if kind is UnitKind.REVIEW else repo.ticket(db, tid)
     _publish(saved.ref, saved.version, node, result.after)
     return result
