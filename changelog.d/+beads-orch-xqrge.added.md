@@ -1,1 +1,0 @@
-Explained in the user guide how the context window of each tool (`tools.*.context_tokens`) sets the start budget of a run, what is cut first and what never is, how to check the budget with `orch prompts show`, and when to raise `general.prompt_share_pct`. The argument-size ceiling is described as decided in ADR-0107 and not yet built.

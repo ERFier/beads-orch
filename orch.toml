@@ -120,6 +120,7 @@ cmd = ["claude", "-p", "{prompt}", "--model", "opus",
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
 tier = "frontier"
+context_tokens = 1_000_000   # model window (Claude API model table, 2026-11-06); budget = 10 % (ADR-0107, argv clamp 120 000 B)
 
 [tools.claude-opus-readonly]
 cmd = ["claude", "-p", "{prompt}", "--model", "opus",
@@ -128,6 +129,7 @@ cmd = ["claude", "-p", "{prompt}", "--model", "opus",
 add_dir_flag = "--add-dir"
 coauthor = "Claude Opus <noreply@anthropic.com>"
 tier = "frontier"
+context_tokens = 1_000_000   # model window (Claude API model table, 2026-11-06); budget = 10 % (ADR-0107, argv clamp 120 000 B)
 capabilities = ["read-only"]
 
 [tools.claude-sonnet]
@@ -136,6 +138,7 @@ cmd = ["claude", "-p", "{prompt}", "--model", "sonnet",
 add_dir_flag = "--add-dir"
 coauthor = "Claude Sonnet <noreply@anthropic.com>"
 tier = "standard"
+context_tokens = 1_000_000   # model window (Claude API model table, 2026-11-06); budget = 10 % (ADR-0107, argv clamp 120 000 B)
 
 [tools.claude-haiku]
 cmd = ["claude", "-p", "{prompt}", "--model", "haiku",
@@ -143,6 +146,7 @@ cmd = ["claude", "-p", "{prompt}", "--model", "haiku",
 add_dir_flag = "--add-dir"
 coauthor = "Claude Haiku <noreply@anthropic.com>"
 tier = "small"
+context_tokens = 1_000_000   # model window (Claude API model table, 2026-11-06); budget = 10 % (ADR-0107, argv clamp 120 000 B)
 
 # impl-simple's local model; not used until Ollama and an opencode ollama provider exist.
 # No tier yet (model-tiers follow-up beads-orch-n1oj, 2026-11-02): opencode is on PATH, so
@@ -160,18 +164,21 @@ cmd = ["codex", "exec", "-m", "gpt-6.1-sol", "--dangerously-bypass-approvals-and
 model = "gpt-6.1-sol"
 coauthor = "OpenAI Codex <noreply@openai.com>"
 tier = "frontier"
+context_tokens = 500_000   # model window (~/.codex/models_cache.json context_window, 2026-11-06); budget = 10 % (ADR-0107, argv clamp 120 000 B)
 
 [tools.codex-terra]
 cmd = ["codex", "exec", "-m", "gpt-6.1-terra", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
 model = "gpt-6.1-terra"   # user 2026-11-06: the current Terra (was gpt-5.6-terra)
 coauthor = "OpenAI Codex <noreply@openai.com>"
 tier = "standard"
+context_tokens = 500_000   # model window (~/.codex/models_cache.json context_window, 2026-11-06); budget = 10 % (ADR-0107, argv clamp 120 000 B)
 
 [tools.codex-luna]
 cmd = ["codex", "exec", "-m", "gpt-6-luna", "--dangerously-bypass-approvals-and-sandbox", "{prompt}"]
 model = "gpt-6-luna"
 coauthor = "OpenAI Codex <noreply@openai.com>"
 tier = "small"
+context_tokens = 272_000   # model window (~/.codex/models_cache.json context_window, 2026-11-06); budget = 10 % (ADR-0107, argv clamp 120 000 B)
 
 # ---------------------------------------------------------------- repo roles
 

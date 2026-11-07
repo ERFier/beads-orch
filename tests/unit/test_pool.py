@@ -1031,3 +1031,12 @@ def test_req550_new_tool_key_under_load(harness):
                 entered, _ = h.start(need)
                 assert entered.wait(5)
     assert source == "work"
+
+
+def test_req644_pool_names_core_types_and_has_no_reason():
+    from beads_orch.core.admission import Readings as CoreReadings
+    from beads_orch.core.admission import ResourceNeed
+
+    assert pool.Need is ResourceNeed
+    assert pool.Readings is CoreReadings
+    assert not hasattr(pool.Admission, "_reason")

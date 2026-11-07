@@ -8,21 +8,30 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import mean
 from typing import TYPE_CHECKING
 
 from . import hooks, journal, util
+from .core.admission import Readings as CoreReadings
+from .core.admission import ResourceLimits, ResourceNeed
 
 if TYPE_CHECKING:
     from . import schedule
+    from .services.admission import AdmissionManager
 
 
 def _current_limits() -> schedule.Active:
     from . import schedule  # lazy: agentcli must not import it (REQ-255)
 
     return schedule.current()
+
+
+def manager() -> AdmissionManager:
+    from .app.admission import manager as _manager  # lazy: it imports schedule and config
+
+    return _manager()
 
 
 SUMMARY_KEY = "summary"
@@ -424,32 +433,8 @@ class Estimates:
         return estimate(self.lines(), work, repo, tool, profile)
 
 
-@dataclass(frozen=True)
-class Need:
-    work: str
-    repo: str
-    tool: str
-    gate: bool
-    mem_mb: float | None
-    cores: float | None
-    source: str = ""
-
-
-def _source_note(need: Need) -> str:
-    """The admission reason's note naming a fallback estimate source (REQ-551)."""
-    if need.source == "work":
-        return f" (estimate from {need.work} runs of any tool)"
-    if need.source == "type":
-        return f" (estimate from {'gate' if need.gate else 'agent'} runs)"
-    return ""
-
-
-@dataclass(frozen=True)
-class Readings:
-    mem_available_mb: float | None
-    swap_used_mb: float | None
-    load1: float | None
-    cpus: int
+Need = ResourceNeed
+Readings = CoreReadings
 
 
 def read_readings(proc_root: Path = Path("/proc")) -> Readings:
@@ -527,57 +512,17 @@ class Admission:
     def slots_free(self, running_jobs: int) -> bool:
         return running_jobs < self.limits().max_parallel
 
-    def _reason(self, start: _Start, limits: schedule.Active, r: Readings, swap: bool) -> str:
-        need = start.need
-        if need.gate and sum(s.need.gate for s in self._running) >= limits.max_gates:
-            return f"max_gates {limits.max_gates} reached"
-        if not need.gate and start.tool_limit is not None:
-            count = sum(not s.need.gate and s.need.tool == need.tool for s in self._running)
-            if count >= start.tool_limit:
-                return f"tool {need.tool} at max_parallel {start.tool_limit}"
-        share = limits.gate_cpu_target if need.gate else None
-        cpu_check = share is not None or limits.cpu_target is not None
-        if not self._running:
-            return ""
-        if limits.memory_reserve_mb is None and not cpu_check:
-            return ""
-        if need.mem_mb is None or need.cores is None:
-            return "no estimate yet, waits until nothing else runs"
-        note = _source_note(need)
-        if limits.memory_reserve_mb is not None:
-            if r.mem_available_mb is not None:
-                headroom = sum(
-                    max(0, s.need.mem_mb - (self.rss(s.thread_id) or 0))
-                    for s in self._running
-                    if s.need.mem_mb is not None
-                )
-                free = r.mem_available_mb - headroom
-                if free - need.mem_mb < limits.memory_reserve_mb:
-                    return (
-                        f"memory: need {need.mem_mb:g} MB{note}, free {free:g} MB "
-                        f"above reserve {limits.memory_reserve_mb} MB"
-                    )
-            if swap:
-                return "swap use growing"
-        if r.load1 is not None:
-            if share is not None:
-                # the gate share counts only running gates; agents and outside load do not count
-                gates = sum(s.need.cores or 0 for s in self._running if s.need.gate)
-                cap = r.cpus * share / 100
-                if gates + need.cores > cap:
-                    return (
-                        f"cpu: gates {gates:.1f} of {cap:.1f} cores, need {need.cores:.1f}{note}, "
-                        f"gate share {share} %"
-                    )
-            cpu_target = limits.cpu_target
-            if cpu_target is not None:
-                busy = max(r.load1, sum(s.need.cores or 0 for s in self._running))
-                if busy + need.cores > r.cpus * cpu_target / 100:
-                    return (
-                        f"cpu: busy {busy:.1f} of {r.cpus} cores, need {need.cores:.1f}{note}, "
-                        f"target {cpu_target} %"
-                    )
-        return ""
+    def _running_needs(self, limits: schedule.Active) -> list[ResourceNeed]:
+        """The running starts as needs, with their resident memory (the headroom reading)."""
+        read_rss = limits.memory_reserve_mb is not None
+        return [
+            replace(
+                s.need,
+                tool_limit=s.tool_limit,
+                rss_mb=self.rss(s.thread_id) if read_rss else None,
+            )
+            for s in self._running
+        ]
 
     @contextmanager
     def admit(self, need: Need, label: str, *, tool_limit: int | None = None) -> Iterator[None]:
@@ -598,7 +543,19 @@ class Admission:
                         and readings.swap_used_mb - self._swap > SWAP_GROWTH_MB
                     )
                     self._swap = readings.swap_used_mb
-                    reasons = [self._reason(s, limits, readings, swap) for s in self._waiting]
+                    running = self._running_needs(limits)
+                    caps = ResourceLimits(
+                        limits.max_gates,
+                        limits.memory_reserve_mb,
+                        limits.cpu_target,
+                        limits.gate_cpu_target,
+                    )
+                    reasons = [
+                        manager().resource(
+                            replace(s.need, tool_limit=s.tool_limit), running, caps, readings, swap
+                        )
+                        for s in self._waiting
+                    ]
                     own = reasons[self._waiting.index(start)]
                     if start.slot_wait and own:
                         release_slot()  # the checks refuse again: give the reservation back
