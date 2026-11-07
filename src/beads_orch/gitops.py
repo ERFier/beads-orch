@@ -2871,6 +2871,12 @@ def hold_for_approval(
         if status != "pending":
             notify_ready(db, i, s)
         log(f"{tid}: ready to merge, waiting for approval ({_why(decision)})")
+    if not sticky:  # the merge queue's re-check of a held unit is no new transition
+        # F2 (beads-orch-r28a): the approval gate holds the unit for a human.
+        flowshadow.observe(
+            db, tid, "approval", "approval-decided", "human-approval",
+            record=ticket_repo(s).get(db, tid), flags=("human-needed",),
+        )  # fmt: skip
     return True, decision
 
 
@@ -3012,6 +3018,10 @@ def merge_or_hold(db, i, s):
     # decided tips apply there.
     label_add(db, tid, "ready-to-merge")
     log(f"{tid}: ready to merge into {target}, queued for the merge queue")
+    # F2 (beads-orch-r28a): no human is needed (the held case is observed in hold_for_approval).
+    flowshadow.observe(
+        db, tid, "approval", "approval-decided", "merge", record=ticket_repo(s).get(db, tid)
+    )
 
 
 def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | None:
@@ -3122,8 +3132,18 @@ def needs_human(db, tid, why, title: str | None = None):
     hold_human(db, tid, why, text=text)
 
 
-def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> bool:
-    """Count a send-back of i to its implementer; False (needs-human, nothing sent) at the limit."""
+def _observe_send_back(db: str, tid: str, frm: str, rec: object, after: str) -> None:
+    # F2 (beads-orch-r28a): the counters are those before the code's own increment.
+    outcome = "merge-failed" if frm == "merge" else "base-conflict"
+    flowshadow.observe(db, tid, frm, outcome, after, record=rec)
+
+
+def send_back(
+    db: str, i: dict, s: dict, why: str, path: str | None = None, *, frm: str = "merge"
+) -> bool:
+    """Count a send-back of i to its implementer; False (needs-human, nothing sent) at the limit.
+
+    `frm` is the flow node the ticket is sent back from (for the flow shadow only)."""
     tid = i["id"]
     repo = ticket_repo(s)
     rec = repo.ticket(db, tid)
@@ -3138,12 +3158,14 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
     if not isinstance(count, int) or isinstance(count, bool) or count < 0 or count >= limit:
         label_rm(db, tid, "ready-to-merge")
         needs_human(db, tid, f"send-back limit reached: {first}", i.get("title"))
+        _observe_send_back(db, tid, frm, rec, "needs-human")
         return False
     p = path or wt_path(db, tid)
     tree = _head(p, "HEAD^{tree}")
     base = _head(p, f"refs/heads/{ticket_base(db, i, s)}")
     sent_back = {"tree": tree, "base": base} if tree and base else None
     repo.put(rec.evolve(sendbacks=count + 1, sent_back=sent_back))
+    _observe_send_back(db, tid, frm, rec, "implement")
     return True
 
 

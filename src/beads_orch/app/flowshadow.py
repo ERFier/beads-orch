@@ -40,8 +40,8 @@ OBSERVED: Mapping[str, str | None] = {
     "human-approval>merge:orch approve": "cli.cmd_approve",
     "merge>implement:send-back": "gitops.send_back",
     "merge>needs-human:send-backs used up": "gitops.send_back",
-    "merge>merged:into base": "app.merge.finish_ticket",
-    "merge>merged:into integration branch": "app.merge.finish_ticket",
+    "merge>merged:into base": "app.merge._observe_merged",
+    "merge>merged:into integration branch": "app.merge._observe_merged",
     "needs-human>dispatch:label removed": "loop._run_ticket_job",
     "needs-human>closed:closed": None,  # human: closed outside orch
 }

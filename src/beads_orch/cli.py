@@ -762,6 +762,7 @@ def cmd_pending(a):
 def cmd_approve(a):
     s = load_state()
     approved: list[str] = []
+    approved_in: list[tuple[str, str]] = []
     held: list[tuple[str, str]] = []
     tips: dict[str, str] = {}
     stored = False
@@ -796,6 +797,7 @@ def cmd_approve(a):
         }
         stored = True
         approved.append(tid)
+        approved_in.append((db, tid))
         tips[tid] = tip
         if "needs-human" in lb:
             held.append((db, tid))
@@ -803,6 +805,11 @@ def cmd_approve(a):
         save_state(s)
     for db, tid in held:
         label_rm(db, tid, "needs-human")
+    from .app import flowshadow
+
+    for db, tid in approved_in:
+        # F2 (beads-orch-r28a): the approval is stored; the merge follows at the next pass.
+        flowshadow.observe(db, tid, "human-approval", "human-approved", "merge")
     for tid in approved:
         print(f"{tid}: approved at {tips[tid][:12]}; orch run merges it at its next pass.")
 
