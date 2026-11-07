@@ -64,6 +64,8 @@ BOUNDS = (
     Bound("review-rounds", "general.max_review_rounds", 2, "kinds.process_review"),
     Bound("replans", "general.max_replans", 1, "kinds.process_replan"),
     Bound("sendbacks", "general.max_sendbacks", 3, "gitops.send_back"),
+    # No orch.toml key: the value is the number of configured roles (ADR-0144 Decision 4).
+    Bound("escalations", None, 0, None),
 )
 _BASE_GUARDS = ("base-check", "merge-gate", "approval", "merge-into")
 _INTEGRATION_GUARDS = ("base-check", "merge-gate", "merge-into")
@@ -72,15 +74,41 @@ _RELEASE_GUARDS = ("release-gate", "merge-into")
 TICKET = Level(
     nodes=(
         Node("start", "start", "orch", "start", "loop.next_ticket"),
-        Node("dispatch", "task", "orch", "dispatch", "gitops.ticket_worktree"),
-        Node("implement", "task", "agent", "implement", "agents.run_agent"),
+        Node(
+            "dispatch",
+            "task",
+            "orch",
+            "dispatch (stays when no tool, worktree or claim is possible)",
+            "gitops.ticket_worktree",
+        ),
+        Node(
+            "implement",
+            "task",
+            "agent",
+            "implement (stays when the provider is unavailable, an answer or fix is awaited, "
+            "or a run was interrupted)",
+            "agents.run_agent",
+        ),
         Node("post-run-checks", "task", "orch", "post-run checks", "kinds.process_work"),
         Node("attempt-gate", "gate", "orch", "attempt gate", "gitops.run_gate"),
         Node("replan", "task", "agent", "replan", "kinds.process_replan"),
-        Node("review", "task", "agent", "review", "kinds.process_review"),
+        Node(
+            "review",
+            "task",
+            "agent",
+            "review (stays when no tool is chosen or the provider is unavailable)",
+            "kinds.process_review",
+            "review",
+        ),
         Node("approval", "gate", "orch", "approval", "gitops.hold_for_approval"),
         Node("human-approval", "wait", "human", "human approval", "cli.cmd_approve"),
-        Node("merge", "task", "orch", "merge", "gitops.do_merge"),
+        Node(
+            "merge",
+            "task",
+            "orch",
+            "merge (stays while the target moved, a change is not ready or a shared fix is ahead)",
+            "gitops.do_merge",
+        ),
         Node("needs-human", "wait", "human", "needs human", "gitops.needs_human"),
         Node("merged", "end", "orch", "merged", "gitops.do_merge"),
         Node("closed", "end", "human", "closed", None),
@@ -88,15 +116,67 @@ TICKET = Level(
     edges=(
         Edge("start", "dispatch", "ready", "ticket selected"),
         Edge("dispatch", "implement", "dispatched", "worktree ready"),
+        Edge(
+            "dispatch",
+            "needs-human",
+            "cannot run",
+            "no usable tool fits the prompt, or its size cannot be estimated",
+        ),
         Edge("implement", "post-run-checks", "done", "agent returned"),
+        Edge("implement", "attempt-gate", "failed", "run failed or returned no done result"),
+        Edge(
+            "implement",
+            "needs-human",
+            "cannot run",
+            "environment or tool failure, or prompt core over budget after the claim",
+        ),
+        Edge("implement", "replan", "questions routed", "question routing chose the replan"),
         Edge("post-run-checks", "attempt-gate", "checked", "post-run checks passed"),
+        Edge(
+            "post-run-checks",
+            "attempt-gate",
+            "failed",
+            "invalid decision, unresolved base merge or no change after a send-back",
+        ),
         Edge("post-run-checks", "implement", "base conflict", "send-back", bound="sendbacks"),
+        Edge(
+            "post-run-checks",
+            "needs-human",
+            "send-backs used up",
+            "base merge conflicts at the send-back limit",
+        ),
+        Edge(
+            "post-run-checks",
+            "implement",
+            "target red",
+            "no change after a send-back and the target is red through the same tests",
+            bound="sendbacks",
+        ),
         Edge("attempt-gate", "implement", "red", "gate failed (code)", bound="attempts"),
         Edge(
-            "attempt-gate", "replan", "attempts used up", "attempt limit reached", bound="replans"
+            "attempt-gate",
+            "implement",
+            "escalated",
+            "attempt limit reached, escalated to another role",
+            bound="escalations",
+        ),
+        Edge(
+            "attempt-gate",
+            "replan",
+            "attempts used up",
+            "attempt limit reached, escalated to a replan role",
+            bound="replans",
         ),
         Edge("attempt-gate", "needs-human", "replans used up or env failure", "cannot retry"),
+        Edge("attempt-gate", "closed", "no change", "green branch changes nothing over its base"),
         Edge("replan", "closed", "sub-tickets carry the work", "replan complete"),
+        Edge(
+            "replan",
+            "replan",
+            "replanned",
+            "replan run created its tickets",
+            bound="replans",
+        ),
         Edge("attempt-gate", "review", "green", "gate passed or run_tests = false"),
         Edge("attempt-gate", "approval", "no review_role", "no review role configured"),
         Edge(
@@ -107,7 +187,21 @@ TICKET = Level(
             bound="review-rounds",
         ),
         Edge("review", "implement", "base conflict", "send-back before review", bound="sendbacks"),
-        Edge("review", "needs-human", "rounds used up", "no escalate_to configured"),
+        Edge(
+            "review",
+            "implement",
+            "escalated",
+            "review rounds used up, escalated to another role",
+            bound="escalations",
+        ),
+        Edge("review", "replan", "rounds used up", "review rounds used up, escalated to a replan"),
+        Edge(
+            "review",
+            "needs-human",
+            "send-backs used up",
+            "base conflicts before the review at the send-back limit",
+        ),
+        Edge("review", "needs-human", "rounds used up", "no escalation applies"),
         Edge("review", "approval", "approved", "review approved"),
         Edge(
             "approval",
@@ -129,7 +223,33 @@ TICKET = Level(
             "integration",
         ),
         Edge("needs-human", "dispatch", "label removed", "human unblocked ticket"),
+        Edge("needs-human", "dispatch", "attempts reset", "triage answered an attempts stop"),
+        Edge("needs-human", "dispatch", "review rounds reset", "triage answered a rounds stop"),
         Edge("needs-human", "closed", "closed", "human closed ticket"),
+    ),
+)
+
+REVIEW = Level(
+    nodes=(
+        Node("start", "start", "orch", "start", "kinds.process_review"),
+        Node("run", "task", "agent", "run", "kinds.process_review"),
+        Node("needs-human", "wait", "human", "needs human", "gitops.needs_human"),
+        Node("approved", "end", "orch", "approved", "kinds.process_review"),
+        Node("changes-requested", "end", "orch", "changes requested", "kinds.process_review"),
+        Node("closed", "end", "human", "closed", None),
+    ),
+    edges=(
+        Edge("start", "run", "dispatched", "claimed, the reviewer runs"),
+        Edge("start", "closed", "base conflict", "reviewed branch conflicts with its base"),
+        Edge("start", "needs-human", "cannot run", "no usable tool fits the review prompt"),
+        Edge("run", "run", "failed", "review run failed", bound="attempts"),
+        Edge("run", "needs-human", "attempts used up", "attempt limit reached"),
+        Edge("run", "needs-human", "cannot run", "environment or tool failure of the run"),
+        Edge("run", "closed", "base conflict", "base conflict before the run, on a retry"),
+        Edge("run", "approved", "approved", "review approved"),
+        Edge("run", "changes-requested", "changes requested", "review requests changes"),
+        Edge("needs-human", "run", "label removed", "human unblocked review"),
+        Edge("needs-human", "closed", "closed", "human closed review"),
     ),
 )
 
@@ -199,7 +319,7 @@ class Definition:
     guards: tuple[Guard, ...]
 
 
-DEFINITION = Definition(tuple(STEP_TEMPLATES.items()), (TICKET, CHANGE), BOUNDS, GUARDS)
+DEFINITION = Definition(tuple(STEP_TEMPLATES.items()), (TICKET, CHANGE, REVIEW), BOUNDS, GUARDS)
 
 
 def drift(definition: Definition | None = None) -> list[str]:
@@ -352,6 +472,8 @@ def _document_level(name: str, level: Level, cfg: Config) -> dict:
                 "key": bound.key,
                 "value": cfg.general.get(bound.key.removeprefix("general."), bound.default)
                 if bound.key is not None
+                else len(cfg.roles)
+                if bound.id == "escalations"
                 else bound.default,
                 "default": bound.default,
             }
@@ -364,7 +486,12 @@ def _document_level(name: str, level: Level, cfg: Config) -> dict:
 
 def build(cfg: Config, db: str, levels: Sequence[str] | None = None) -> dict:
     """Build an orch-flow v1 document for one repo without running any flow code."""
-    definitions = {"pipeline": _pipeline(cfg, db), "change": CHANGE, "ticket": TICKET}
+    definitions = {
+        "pipeline": _pipeline(cfg, db),
+        "change": CHANGE,
+        "ticket": TICKET,
+        "review": REVIEW,
+    }
     return {
         "schema": "orch-flow",
         "v": 1,

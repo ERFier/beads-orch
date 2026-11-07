@@ -3,7 +3,8 @@
 Types only. A `FlowMachine` is the shape of one level (its edges and the configured bound
 values), an `Observation` is one transition the code made, an `Expectation` is what the engine
 expects for it, and a `Drift` is a difference between the two. The engine lives in
-`services.flowengine`; the machine is built from the legacy flow definition by an adapter, so
+`services.flowengine`; `FlowState`, `Transition` and `Refusal` are the input and result of
+`FlowEngine.fire` (ADR-0144); the machine is built from the legacy flow definition by an adapter, so
 nothing here imports it.
 """
 
@@ -83,3 +84,34 @@ class Drift:
     outcome: str
     actual: str
     expected: str | None
+
+
+@dataclass(frozen=True)
+class FlowState:
+    """Where a unit is: a level, a node of it and the unit's counters (ADR-0144)."""
+
+    level: str
+    node: str
+    counters: Mapping[str, int]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "counters", MappingProxyType(dict(self.counters)))
+
+
+@dataclass(frozen=True)
+class Transition:
+    """The one edge an outcome takes, its target node and the counters after it (ADR-0144)."""
+
+    edge: FlowEdge
+    after: str
+    counters: Mapping[str, int]
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "counters", MappingProxyType(dict(self.counters)))
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """No edge fits, or several do; the engine never guesses (ADR-0144)."""
+
+    reason: DriftKind
