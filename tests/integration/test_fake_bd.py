@@ -644,6 +644,16 @@ class TestPythonFakeLifecycle:
 
         return run
 
+    def test_ready_returns_100_rows_unless_limit_zero(self, bd):
+        """bd ready caps its output at 100 rows like the real bd; --limit 0 lifts the cap."""
+        for n in range(105):
+            bd("create", f"T{n}", "-p", "2")
+        capped = bd("ready")
+        assert len(capped) == 100
+        everything = bd("ready", "--limit", "0")
+        assert len(everything) == 105
+        assert everything[-1]["title"] == "T104"
+
     def test_new_issue_has_empty_assignee(self, bd):
         bd("create", "A")
         shown = bd("show", f"{_PARITY_PREFIX}-001")
