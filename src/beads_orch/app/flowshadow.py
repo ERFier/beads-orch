@@ -1,0 +1,215 @@
+"""The flow shadow: checks each ticket transition against the flow definition (ADR-0139).
+
+`observe` is called once per transition, after the code has made it. It returns None, its
+caller never uses anything from it, and it never raises: a drift is logged and journaled, never
+acted on. Memory of where each unit was last seen lives in this process only.
+"""
+
+from __future__ import annotations
+
+import threading
+from collections.abc import Collection, Mapping
+
+from .. import flowdef, journal
+from ..config import C
+from ..core.flow import Drift, DriftKind, FlowEdge, FlowMachine, Observation
+from ..hooks import Feature, register_feature
+from ..services.flowengine import FlowEngine
+from ..util import log
+
+#: Edge id -> observation site, or None for an edge a human makes outside orch (reason: human).
+OBSERVED: Mapping[str, str | None] = {
+    "start>dispatch:ready": "loop.pick_ticket",
+    "dispatch>implement:dispatched": "gitops.ticket_worktree",
+    "implement>post-run-checks:done": "kinds._process_work",
+    "post-run-checks>attempt-gate:checked": "kinds._process_work",
+    "post-run-checks>implement:base conflict": "gitops.send_back",
+    "attempt-gate>implement:red": "kinds._process_work",
+    "attempt-gate>replan:attempts used up": "kinds._fail",
+    "attempt-gate>needs-human:replans used up or env failure": "kinds.escalate",
+    "attempt-gate>review:green": "kinds._process_work",
+    "attempt-gate>approval:no review_role": "kinds._process_work",
+    "replan>closed:sub-tickets carry the work": "gitops.finish_closed_replans",
+    "review>implement:changes_requested": "kinds._process_review",
+    "review>implement:base conflict": "gitops.send_back",
+    "review>needs-human:rounds used up": "kinds.escalate",
+    "review>approval:approved": "kinds._process_review",
+    "approval>merge:no human needed": "gitops.merge_or_hold",
+    "approval>human-approval:human needed": "gitops.hold_for_approval",
+    "human-approval>merge:orch approve": "cli.cmd_approve",
+    "merge>implement:send-back": "gitops.send_back",
+    "merge>needs-human:send-backs used up": "gitops.send_back",
+    "merge>merged:into base": "app.merge.finish_ticket",
+    "merge>merged:into integration branch": "app.merge.finish_ticket",
+    "needs-human>dispatch:label removed": "loop.pick_ticket",
+    "needs-human>closed:closed": None,  # human: closed outside orch
+}
+
+MAX_SIGNATURES = 20
+_END = frozenset({"merged", "closed"})
+_COUNTERS = ("attempts", "review_rounds", "sendbacks", "replans")
+
+_lock = threading.Lock()
+_machine: FlowMachine | None = None
+_engine: FlowEngine | None = None
+_seen: dict[tuple[str, str], str] = {}
+_signatures: set[tuple[str, ...]] = set()
+_capped = [False]
+_errors: set[str] = set()
+
+
+def machine() -> FlowMachine:
+    """The ticket machine with the configured bound values, built once per process."""
+    global _machine
+    if _machine is None:
+        bounds = {
+            b.id: int(C.general.get(b.key.removeprefix("general."), b.default))
+            if b.key is not None
+            else b.default
+            for b in flowdef.BOUNDS
+        }
+        edges = tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.TICKET.edges)
+        _machine = FlowMachine("ticket", edges, bounds)
+    return _machine
+
+
+def _engine_for() -> FlowEngine:
+    global _engine
+    if _engine is None:
+        _engine = FlowEngine(machine())
+    return _engine
+
+
+def reset() -> None:
+    """Clear the memory, the signatures, the error types and the cached machine (tests)."""
+    global _machine, _engine
+    with _lock:
+        _machine = None
+        _engine = None
+        _seen.clear()
+        _signatures.clear()
+        _capped[0] = False
+        _errors.clear()
+
+
+def _counters(record: object | None) -> dict[str, int]:
+    out: dict[str, int] = {}
+    for name in _COUNTERS:
+        value = getattr(record, name, 0)
+        out[name] = value if isinstance(value, int) and not isinstance(value, bool) else 0
+    return out
+
+
+def _check(obs: Observation) -> Drift | None:
+    """Return the drift of one observation against the definition, or None."""
+    m = machine()
+    expectation = _engine_for().expect(obs)
+    if not any(e.frm == obs.before and e.to == obs.after for e in m.edges):
+        expected = expectation.edge.to if expectation.edge is not None else None
+        return Drift(obs.unit, DriftKind.NO_EDGE, obs.before, obs.outcome, obs.after, expected)
+    if expectation.edge is None:
+        return Drift(obs.unit, DriftKind.NO_RULE, obs.before, obs.outcome, obs.after, None)
+    if expectation.edge.to != obs.after:
+        return Drift(
+            obs.unit,
+            DriftKind.OTHER_TARGET,
+            obs.before,
+            obs.outcome,
+            obs.after,
+            expectation.edge.to,
+        )
+    return None
+
+
+def _report(db: str, d: Drift) -> None:
+    unit_kind = "review" if d.unit.startswith("review:") else "ticket"
+    signature = (d.kind.value, unit_kind, d.before, d.outcome, d.actual, d.expected or "")
+    with _lock:
+        new = signature not in _signatures
+        if new and len(_signatures) >= MAX_SIGNATURES:
+            say = None if _capped[0] else "flow drift: more signatures, see orch flow drift"
+            _capped[0] = True
+        else:
+            if new:
+                _signatures.add(signature)
+            say = (
+                f"flow drift: {d.kind.value} {d.unit} {d.before} --{d.outcome}--> {d.actual} "
+                f"(flowdef: {d.expected or 'none'})"
+                if new
+                else None
+            )
+    journal.append_flow_drift(
+        repo=db,
+        unit=d.unit,
+        kind=d.kind.value,
+        frm=d.before,
+        outcome=d.outcome,
+        to=d.actual,
+        expected=d.expected,
+    )
+    if say:
+        log(say)
+
+
+def _observe_review(db: str, unit: str, before: str, outcome: str, after: str) -> None:
+    key = (db, unit)
+    if before != "start":  # the verdict: the review unit is forgotten
+        _seen.pop(key, None)
+        return
+    ticket = unit.removeprefix("review:").removeprefix(f"{db}:")
+    last = _seen.get((db, ticket))
+    _seen[key] = after
+    if last is not None and last != "review":
+        _report(db, Drift(unit, DriftKind.OUT_OF_STEP, before, outcome, after, last))
+
+
+def observe(
+    db: str,
+    unit: str,
+    before: str,
+    outcome: str,
+    after: str,
+    *,
+    record: object | None = None,
+    flags: Collection[str] = (),
+) -> None:
+    """Shadow one transition the code made; never raises, returns None (ADR-0139)."""
+    try:
+        if unit.startswith("review:"):
+            _observe_review(db, unit, before, outcome, after)
+            return
+        key = (db, unit)
+        last = _seen.get(key)
+        if before == "start" and last == "needs-human":
+            before = "needs-human"
+        _seen[key] = after
+        if after in _END:
+            _seen.pop(key, None)
+        if last is not None and last != before:
+            _report(db, Drift(unit, DriftKind.OUT_OF_STEP, before, outcome, after, last))
+            return
+        obs = Observation(unit, before, outcome, after, _counters(record), frozenset(flags))
+        drift = _check(obs)
+        if drift is not None:
+            _report(db, drift)
+    except Exception as e:  # noqa: BLE001 - the shadow never stops the loop
+        name = type(e).__name__
+        with _lock:
+            first = name not in _errors
+            _errors.add(name)
+        if first:
+            log(f"flow shadow: {name}")
+
+
+register_feature(
+    Feature(
+        "flow-shadow",
+        since="0.57.0",
+        keys=(),
+        docs="docs/guide/how/flow-shadow.md, docs/reference/cli.md",
+        summary="orch checks every ticket and review transition against its flow definition",
+        default_on=True,
+        commands=(),
+    ),
+    module=__name__,
+)
