@@ -63,7 +63,7 @@ In the target architecture:
 
 - **Question and WorkPackage are units** (`UnitKind.QUESTION`, `UnitKind.WORK_PACKAGE`) with records and state machines like every other unit.
 - **`orch-agent` is the inbound adapter of the agent channel.** Its commands, their JSON input on stdin and the result file are one contract. A migration step keeps them unchanged unless its own ADR says otherwise (migration rule 6).
-- **Question routing becomes one service** over the Tracker port, with today's rules unchanged. The asker names the answerer (`--answerer`: an answer role, `system`, or `human`). A question for the human is first triaged to an answer role (ADR-0037), which answers or escalates, so only some questions reach the operator. A literal repeat is answered from the earlier answer. A ticket that piles up human questions is routed to a replan (`kinds.route_questions`). Today these rules live in `cli.cmd_ask`, `kinds` and `state`.
+- **Question routing is one service** (`services/questions.py`, ADR-0136) over the Tracker port, with today's rules unchanged. The asker names the answerer (`--answerer`: an answer role, `system`, or `human`). A question for the human is first triaged to an answer role (ADR-0037), which answers or escalates, so only some questions reach the operator. A literal repeat is answered from the earlier answer. A ticket that piles up human questions is routed to a replan (`kinds.route_questions`). Today these rules live in `cli.cmd_ask`, `kinds` and `state`.
 - **Everything an agent sends is untrusted data.** That stays true when the channel moves: the adapter validates the input, and no answer or backlog text becomes code or arguments.
 
 ## Migration rules
@@ -90,8 +90,8 @@ In the target architecture:
 | B1 (done) | `beads-orch-ycti` merge-service | `MergeService` and `MergeSpec`; the ticket merges move onto it ([ADR-0133](adr/0133-merge-service.md)) |
 | B2 (done) | `beads-orch-ox4y` merge-service-changes | change merge, bug batch merge and mini change through the merge service ([ADR-0137](adr/0137-merge-service-changes.md)) |
 | C3 (done) | `beads-orch-yb73` unit-records-runs | pipeline runs, release runs, rankings and proposals as records ([ADR-0135](adr/0135-unit-records-runs.md)) |
-| Q1 | `beads-orch-491p` unit-records-questions | Question and WorkPackage records; one question-routing service; the agent channel unchanged |
-| D1 | `beads-orch-uyhw` admission-manager | all work limits in one place, plus a drain mode |
+| Q1 (done) | `beads-orch-491p` unit-records-questions | Question and WorkPackage records; one question-routing service; the agent channel unchanged ([ADR-0136](adr/0136-unit-records-questions.md)) |
+| D1 (done) | `beads-orch-uyhw` admission-manager | all work limits in one place, plus a drain mode ([ADR-0138](adr/0138-admission-manager.md)) |
 | F1 | `beads-orch-26ha` flow-engine-shadow | the flowdef state machines run beside the ticket flow and report drift |
 | B3 | `beads-orch-un4i` merge-service-rest | release merges, merge-back, resolutions, one generic recovery |
 | E2 | `beads-orch-elp4` read-model-graph | `orch graph` and `orch flow show` from the read model |

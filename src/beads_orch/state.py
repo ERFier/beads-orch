@@ -17,10 +17,10 @@ from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
 
 from . import util
-from .beads import bd_close, bd_create, ensure_ticket, issue, label_add, label_rm, label_value
+from .beads import bd_create, ensure_ticket, issue, label_value
 from .config import C, is_system_level, key, repo_path, root_of
 from .flow import one_line
-from .hooks import Feature, emit, register_feature
+from .hooks import Feature, register_feature
 from .util import log
 
 # ------------------------------------------------------------------ state
@@ -324,7 +324,7 @@ def load_state() -> _State:
     # No lock: writers replace the file atomically, so a read sees a whole document.
     raw = _read_state_doc("state")
     s = _State(raw)
-    for k in ("tickets", "reviews", "wps", "index"):
+    for k in ("tickets", "reviews", "index"):
         s.setdefault(k, {})
     s.setdefault("notified", [])
     if not isinstance(s.get("bd_gc"), dict):
@@ -977,107 +977,14 @@ def save_state(s):
 # ------------------------------------------------------------------ questions
 
 
-def q_file(db, qid):
-    return C.qdir / f"{db}__{qid}.json"
-
-
-def q_save(q):
-    C.qdir.mkdir(parents=True, exist_ok=True)
-    q_file(q["db"], q["id"]).write_text(
-        json.dumps(q, indent=2, ensure_ascii=False), encoding="utf-8"
-    )
-
-
-def q_all():
-    if not C.qdir.exists():
-        return []
-    out = []
-    for p in sorted(C.qdir.glob("*.json")):
-        try:
-            q = json.loads(p.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        if isinstance(q, dict):
-            out.append(q)
-    return out
-
-
 QUESTION_ROUTE_AT = 3
 STOP_CAUSES = ("attempts", "review-rounds")
-
-
-def question_total(db: str, tid: str) -> int:
-    """Agent-asked questions in q_all() with this db and blocks, answered or not."""
-    return sum(
-        1
-        for q in q_all()
-        if q["db"] == db and q["blocks"] == tid and q.get("stop") not in STOP_CAUSES
-    )
-
-
-def questions_since_replan(db: str, tid: str, st: Mapping | None) -> int:
-    """question_total minus st["questions_at_replan"] (an int >= 0, not bool; else 0)."""
-    at = (st or {}).get("questions_at_replan")
-    if not isinstance(at, int) or isinstance(at, bool) or at < 0:
-        at = 0
-    return max(question_total(db, tid) - at, 0)
-
-
-def q_open_for(db, tid):
-    return [q for q in q_all() if q["db"] == db and q["blocks"] == tid and not q.get("answer")]
-
-
-def q_by_ticket(db, tid):
-    for q in q_all():
-        m = q.get("mirror") or {}
-        if (q["db"] == db and q["id"] == tid) or (m.get("db") == db and m.get("id") == tid):
-            return q
-    return None
-
-
-def q_by_any_id(tid):
-    return next((q for q in q_all() if tid in (q["id"], (q.get("mirror") or {}).get("id"))), None)
 
 
 def normalise_question(text) -> str:
     """Compare form of a question: NFKC, casefolded, one space, no trailing ?.! or spaces."""
     t = unicodedata.normalize("NFKC", str(text or "")).casefold()
     return re.sub(r"\s+", " ", t).strip().rstrip("?.! ").strip()
-
-
-def reusable_answer(db, tid, text):
-    """The newest answered question on this ticket with the same normalised text, or None.
-
-    Not eligible: answered by orch (routed to replan, earlier reuses) and answers that a
-    question already reused (`reused_from`).
-    """
-    want = normalise_question(text)
-    qs = [q for q in q_all() if q["db"] == db and q["blocks"] == tid]
-    taken = {q["reused_from"] for q in qs if q.get("reused_from")}
-    best = None
-    for q in qs:
-        if (
-            q.get("answer")
-            and q.get("answered_by") != "orch"
-            and q["id"] not in taken
-            and normalise_question(q.get("question")) == want
-            and (
-                best is None
-                or (q.get("answered_at") or "", q.get("asked_at") or "")
-                >= (best.get("answered_at") or "", best.get("asked_at") or "")
-            )
-        ):
-            best = q
-    return best
-
-
-def triage_question(q, role):
-    """Hand a human question to the answer role `role` instead of the human."""
-    label_rm(q["db"], q["id"], "answer:human")
-    label_add(q["db"], q["id"], f"role:{role}")
-    q.update(answerer="opus", triage_role=role, notify_deferred=False)
-    q_save(q)
-    log(f"{q['id']}: question for the human on {q['blocks']} triaged to {role}")
 
 
 def q_format(q):
@@ -1127,25 +1034,6 @@ def q_clean(q: Mapping) -> dict:
 def q_display(q: Mapping) -> str:
     """q_format of a cleaned question: the text to print, never the stored one."""
     return q_format(q_clean(q))
-
-
-def record_answer(q, answer, by, note=None, general=False):
-    k = (answer or "").strip().upper()
-    text = f"{k}) {q['options'][k]}" if k in q.get("options", {}) else (answer or "").strip()
-    if note:
-        text += f" — {note}"
-    q.update(
-        answer=text, answered_by=by, answered_at=time.strftime("%Y-%m-%d %H:%M"), general=general
-    )
-    q_save(q)
-    bd_close(q["db"], q["id"], f"Answered ({by}): {text[:200]}")
-    if q.get("mirror"):
-        bd_close(q["mirror"]["db"], q["mirror"]["id"], f"Answered ({by}): {text[:200]}")
-    if general:
-        add_pending_decision(q, text)
-    # a reused answer reaches the agent once, through cmd_ask's cleaned reuse line
-    log(f"{q['id']} answered ({by})" + ("" if q.get("reused_from") else f": {one_line(text, 500)}"))
-    emit("answered", question=q, by=by)
 
 
 # ------------------------------------------------------------------ decisions

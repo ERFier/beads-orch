@@ -7,11 +7,22 @@ import json
 import pytest
 
 from beads_orch import state as S
+from beads_orch.adapters.beads import BeadsTracker
+from beads_orch.app.questions import LegacyQuestionEffects
 from beads_orch.config import C
+from beads_orch.services.questions import QuestionRouter, QuestionSettings
+from beads_orch.store.questions import FileQuestions
 from tests.integration.test_req_question_triage import DB, ask, make_env, qfile, qid_of, sent
 
 TRIAGE = 'question_triage = "answer-opus"\nneeds_human_triage = true\n'
 OLD_TRIAGE = 'question_triage = "answer-opus"\n'
+
+
+def _router():
+    """The router over the question folder; counting reads no configuration."""
+    return QuestionRouter(
+        FileQuestions(), BeadsTracker, LegacyQuestionEffects(), QuestionSettings()
+    )
 
 
 @pytest.fixture
@@ -280,7 +291,7 @@ def test_req280_e_ask_by_an_agent_has_no_stop_and_is_counted(env, who, monkeypat
     q = qfile(ws, qid_of(r))
     assert "stop" not in q
     monkeypatch.setattr(C, "qdir", ws.sys / ".orchestra" / "questions", raising=False)
-    assert S.question_total(DB, tid) == 1
+    assert _router().total(DB, tid) == 1
 
 
 @pytest.mark.req("REQ-280")
@@ -292,7 +303,7 @@ def test_req280_f_unknown_stop_value_does_not_use_up_the_triage(env, monkeypatch
     run(ws)
     assert len(stops(ws, "attempts")) == 1
     monkeypatch.setattr(C, "qdir", ws.sys / ".orchestra" / "questions", raising=False)
-    assert S.question_total(DB, tid) == 1  # only the "other" one; the real stop is not counted
+    assert _router().total(DB, tid) == 1  # only the "other" one; the real stop is not counted
 
 
 NEEDS_HUMAN_SPY = """

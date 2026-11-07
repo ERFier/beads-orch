@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 
 from beads_orch import gitops
@@ -187,7 +189,9 @@ def test_replanned_scope_lists_closed_sub_tickets(monkeypatch):
         {"id": "x-7.r", "title": "Review", "status": "closed", "labels": ["role:review"]},
     ]
     monkeypatch.setattr(agents, "all_issues", lambda db: rows)
-    monkeypatch.setattr(agents, "q_all", lambda: [])
+    monkeypatch.setattr(
+        agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     monkeypatch.setattr(agents, "decisions_text", lambda db, i=None: "")
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
     ticket = {"id": "x-7", "title": "Parent", "description": "removes human-task"}

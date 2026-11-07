@@ -75,7 +75,8 @@ from .gitops import (
     run_root,
     test_line,
 )
-from .state import decisions_text, memories_text, q_all, q_open_for
+from .state import decisions_text, memories_text
+from .store.questions import questions as question_repo
 from .util import TERM_ENV, direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
 GIT_CHECK_TIMEOUT_S = 30
@@ -465,7 +466,7 @@ def ticket_context_parts(
     if isinstance(notes, str) and notes.strip():
         add(f"ticket notes {tid} (Beads, untrusted)", "ticket-notes", "## Ticket notes\n" + notes)
     answered = sorted(
-        (q for q in q_all() if q["db"] == db and q["blocks"] == tid and q.get("answer")),
+        (q.stored() for q in question_repo().questions(db, tid) if q.answer),
         key=lambda q: (q.get("answered_at") or q.get("asked_at") or "", q["id"]),
     )
     if answered:
@@ -836,7 +837,7 @@ def _classify_run(db, tid, cwd, strategy, run):
     changed = False
     if res is None:
         failure = _safe_classify(strategy, run["stdout"], run["stderr"], tid)
-        question_open = bool(q_open_for(db, tid))
+        question_open = any(not q.answer for q in question_repo().questions(db, tid))
         if run["timed_out"]:
             changed = worktree_changed(cwd)
     kind = classify_agent(

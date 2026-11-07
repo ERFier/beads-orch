@@ -18,6 +18,7 @@ from .hooks import Feature, register_feature
 from .store.changes import changes as change_repo
 from .store.runs import runs as run_repo
 from .store.tickets import tickets as ticket_repo
+from .store.work_packages import StateWorkPackages
 
 _BD_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
 HOLD_ORDER = ("needs-human", "awaiting-review", "ready-to-merge", "awaiting-repo")
@@ -105,8 +106,7 @@ def kind_of(
         return "ticket"
     if _questions_for(db, tid, questions):
         return "question"
-    wps = state.get("wps")
-    if db == system and isinstance(wps, dict) and tid in wps:
+    if db == system and StateWorkPackages(state).has(tid):
         return "work-package"
     parent = row.get("parent")
     if (
@@ -455,12 +455,9 @@ def _all_relations(
         for t in rec.tickets:
             if _id_ok(t):
                 add(instance_id(sdb, change), "plans", instance_id(sdb, t))
-    wps = state.get("wps")
-    for wtid, wp in (wps if isinstance(wps, dict) else {}).items():
-        if isinstance(wp, dict) and _id_ok(wtid) and _id_ok(wp.get("epic")):
-            target = wp.get("db")
-            if isinstance(target, str):
-                add(instance_id(system, wtid), "delegates", instance_id(target, wp["epic"]))
+    for wp in StateWorkPackages(state).packages():
+        if _id_ok(wp.key) and _id_ok(wp.epic) and isinstance(wp.target, str):
+            add(instance_id(system, wp.key), "delegates", instance_id(wp.target, str(wp.epic)))
     for q in questions if isinstance(questions, (list, tuple)) else []:
         if not isinstance(q, dict):
             continue
@@ -599,12 +596,13 @@ def collect(mode: Mode) -> tuple[dict, list[str]]:
     value holds one `graph: <repo>: <reason>` line per repo whose bd call failed. Raises
     `LookupError(name)` when a ticket or change selects nothing and no repo failed.
     """
-    from .state import load_state, q_all
+    from .state import load_state
+    from .store.questions import questions as question_repo
 
     problems: list[str] = []
     with contextlib.redirect_stdout(sys.stderr):  # util.log and the parsers print to stdout
         state = load_state()
-        questions = q_all()
+        questions = [q.stored() for q in question_repo().questions()]
         rows_by_db: dict[str, list[dict]] = {}
         failed: set[str] = set()
         for db in all_dbs():

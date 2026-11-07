@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pipeline, slots
+from beads_orch import pipeline
+from beads_orch.app import admission as slots
 from beads_orch.app import events, reactions
 from beads_orch.config import C
 from beads_orch.core.events import UnitClosed

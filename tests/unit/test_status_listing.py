@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -27,7 +28,9 @@ def test_ticket_with_both_labels_is_listed_once(monkeypatch, capsys):
     model = project(Facts((RepoFacts(db=db, tickets=tickets),), Need.CLOSED))
     monkeypatch.setattr(readmodel, "build", lambda s, need, **kw: model)
     monkeypatch.setattr(cli, "load_state", lambda: {})
-    monkeypatch.setattr(cli, "q_all", lambda: [])
+    monkeypatch.setattr(
+        cli, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     monkeypatch.setattr(cli, "_inflight_lines", lambda *a: [])
     monkeypatch.setattr(cli, "_pipeline_lines", lambda *a: [])
     monkeypatch.setattr(cli, "_job_lines", lambda s: ([], set()))
@@ -70,7 +73,8 @@ BUGS_WAIT = {
 
 def _flight_lines(monkeypatch, state, limit):
     """`orch status` lines for the repo `app` with a pipeline of `max_changes = limit`."""
-    from beads_orch import pipeline, slots
+    from beads_orch import pipeline
+    from beads_orch.app import admission as slots
 
     monkeypatch.setattr(C, "pipelines", {"app": {"max_changes": limit}}, raising=False)
     monkeypatch.setattr(C, "general", {"wip_limit": 2}, raising=False)
@@ -112,7 +116,8 @@ def test_changes_in_flight_line(monkeypatch, state, limit, expected):
 
 
 def test_pipeline_shows_every_kind_and_the_waiting_unit(monkeypatch):
-    from beads_orch import pipeline, slots
+    from beads_orch import pipeline
+    from beads_orch.app import admission as slots
 
     monkeypatch.setattr(
         C, "pipelines", {"app": {"steps": ["plan"], "max_changes": 3}}, raising=False
@@ -149,3 +154,121 @@ def test_pipeline_shows_every_kind_and_the_waiting_unit(monkeypatch):
             "since": "2026-11-01T10:00:00Z",
         }
     ]
+
+
+# The question folder of the previous release: one file per question, no `version` or `schema`
+# key, some keys absent (REQ-636). The golden text below was printed by that release.
+OLDER_QUESTIONS = [
+    {
+        "id": "csaf-q1",
+        "db": "csaf",
+        "blocks": "csaf-1",
+        "question": "Keep the old API?",
+        "context": "Two callers use it.",
+        "options": {"A": "keep", "B": "drop"},
+        "suggest": "A",
+        "answerer": "human",
+        "asked_for": "human",
+        "asked_at": "2026-11-01 09:00",
+        "answer": None,
+        "mirror": None,
+    },
+    {
+        "id": "csaf-q2",
+        "db": "csaf",
+        "blocks": "csaf-2",
+        "question": "Which flag name?",
+        "options": {},
+        "suggest": "",
+        "answerer": "human",
+        "asked_for": "human",
+        "asked_at": "2026-11-01 10:00",
+        "answer": None,
+        "mirror": None,
+        "notify_deferred": True,
+        "triage_role": "answer-opus",
+    },
+    {
+        "id": "csaf-q3",
+        "db": "csaf",
+        "blocks": "csaf-1",
+        "question": "May I edit a.py?",
+        "options": {},
+        "suggest": "",
+        "answerer": "opus",
+        "asked_for": "human",
+        "asked_at": "2026-11-01 11:00",
+        "answer": "A) yes",
+        "answered_by": "architect",
+        "answered_at": "2026-11-01 11:05",
+        "general": False,
+        "mirror": None,
+        "triage_role": "answer-opus",
+        "notify_deferred": False,
+    },
+    {
+        "id": "csaf-q4",
+        "db": "csaf",
+        "blocks": "csaf-1",
+        "question": "May I edit a.py?",
+        "options": {},
+        "suggest": "",
+        "answerer": "human",
+        "asked_for": "human",
+        "asked_at": "2026-11-02 08:00",
+        "answer": "same as csaf-q3: A) yes",
+        "answered_by": "orch",
+        "answered_at": "2026-11-02 08:00",
+        "general": False,
+        "mirror": None,
+        "reused_from": "csaf-q3",
+    },
+    {
+        "id": "csaf-q5",
+        "db": "csaf",
+        "blocks": "csaf-3",
+        "question": "Ship it?",
+        "options": {},
+        "suggest": "",
+        "answerer": "human",
+        "asked_for": "human",
+        "asked_at": "2026-11-02 09:00",
+        "answer": "yes",
+        "answered_by": "human",
+        "answered_at": "2026-11-02 09:30",
+        "general": False,
+        "mirror": None,
+    },
+]
+
+OLDER_ALL = """\
+[csaf-q1] (csaf, blocks csaf-1) Keep the old API?
+  Context: Two callers use it.
+  A) keep
+  B) drop
+  Suggested: A
+
+[csaf-q2] (csaf, blocks csaf-2) Which flag name?
+  Asked for: human (triaged to answer-opus)"""
+
+OLDER_TRIAGED = """\
+[csaf-q4] (csaf, blocks csaf-1) May I edit a.py?
+  Answer (orch, 2026-11-02 08:00): same as csaf-q3: A) yes
+
+[csaf-q3] (csaf, blocks csaf-1) May I edit a.py?
+  Asked for: human (triaged to answer-opus)
+  Answer (architect, 2026-11-01 11:05): A) yes"""
+
+
+@pytest.mark.req("REQ-636")
+def test_req636_files_of_an_older_orch(tmp_path, monkeypatch, capsys):
+    import json
+
+    monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
+    C.qdir.mkdir()
+    for q in OLDER_QUESTIONS:
+        (C.qdir / f"{q['db']}__{q['id']}.json").write_text(json.dumps(q), encoding="utf-8")
+    cli.cmd_questions(SimpleNamespace(triaged=False, all=True))
+    assert capsys.readouterr().out.strip() == OLDER_ALL
+    cli.cmd_questions(SimpleNamespace(triaged=True, all=False))
+    assert capsys.readouterr().out.strip() == OLDER_TRIAGED

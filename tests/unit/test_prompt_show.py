@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -183,7 +184,9 @@ def big(ws, monkeypatch):
     monkeypatch.setattr(kinds, "issue", lambda db, tid: ticket, raising=False)
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
     monkeypatch.setattr(specs, "spec_ref", lambda i, db: None)
-    monkeypatch.setattr(agents, "q_all", lambda: [])
+    monkeypatch.setattr(
+        agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+    )
     monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "")
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
     return ticket

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import json
 import sys
 import types
 import urllib.error
@@ -11,7 +12,9 @@ import pytest
 from beads_orch import hooks as hooks_module
 from beads_orch import loop
 from beads_orch import notify as notify_module
+from beads_orch.app import questions as app_questions
 from beads_orch.config import C
+from beads_orch.store.questions import FileQuestions, question_from
 
 
 @pytest.fixture
@@ -254,23 +257,35 @@ def test_req207_d_notify_module_starts_no_process() -> None:
     assert "sh" not in imported
 
 
+def _question_env(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
+    monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
+    monkeypatch.setattr(C, "roles", {}, raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"r": {}}, raising=False)
+    monkeypatch.setattr(C, "system", "r", raising=False)
+
+
+def _save_question(q: dict) -> None:
+    C.qdir.mkdir(parents=True, exist_ok=True)
+    (C.qdir / f"{q['db']}__{q['id']}.json").write_text(json.dumps(q), encoding="utf-8")
+
+
 def test_req270_notification_claimed_once(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
 
     from beads_orch import kinds
-    from beads_orch.state import q_save
 
-    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
-    monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
+    _question_env(tmp_path, monkeypatch)
     q = {"id": "q1", "db": "r", "blocks": "t-1", "question": "Why?", "answer": None}
-    q_save({**q, "notify_deferred": True})
+    _save_question({**q, "notify_deferred": True})
     sent: list[str] = []
     monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: sent.append(text))
     barrier = threading.Barrier(2)
 
     def run() -> None:
         barrier.wait()
-        kinds.notify_deferred([{**q, "notify_deferred": True}])
+        app_questions.router().release([question_from({**q, "notify_deferred": True})])
 
     threads = [threading.Thread(target=run) for _ in range(2)]
     for t in threads:
@@ -279,7 +294,7 @@ def test_req270_notification_claimed_once(tmp_path, monkeypatch: pytest.MonkeyPa
         t.join()
 
     assert len(sent) == 1
-    assert kinds.q_by_ticket("r", "q1")["notify_deferred"] is False
+    assert FileQuestions().of_ticket("r", "q1").notify_deferred is False
 
 
 def test_emit_with_raising_hook_returns_and_logs(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -323,11 +338,9 @@ def test_emit_from_two_threads_never_interleaves_a_hook(monkeypatch: pytest.Monk
 def test_req270_claim_does_not_nest_the_state_lock(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from beads_orch import kinds, state
-    from beads_orch.state import q_save
+    from beads_orch import state
 
-    monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
-    monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
+    _question_env(tmp_path, monkeypatch)
     real = state._acquire_lock
 
     def acquire(lock_path):  # a nested take fails at once instead of after 10 s
@@ -337,12 +350,13 @@ def test_req270_claim_does_not_nest_the_state_lock(
 
     monkeypatch.setattr(state, "_acquire_lock", acquire)
     q = {"id": "q1", "db": "r", "blocks": "t-1", "question": "Why?", "answer": None}
-    q_save(q)
-    kinds.set_notify_deferred(q, True)
-    assert kinds.q_by_ticket("r", "q1")["notify_deferred"] is True
-    claimed = kinds.claim_deferred(q)
-    assert claimed is not None and claimed["notify_deferred"] is False
-    assert kinds.claim_deferred(q) is None  # not ours any more
+    _save_question(q)
+    repo = FileQuestions()
+    repo.update("r", "q1", lambda cur: cur.deferred())
+    assert repo.of_ticket("r", "q1").notify_deferred is True
+    claimed = repo.claim("r", "q1")
+    assert claimed is not None and claimed.notify_deferred is False
+    assert repo.claim("r", "q1") is None  # not ours any more
     assert not (C.data / "state.lock").exists()
 
 

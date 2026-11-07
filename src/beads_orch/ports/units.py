@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Literal, Protocol
 
 from ..core.units import (
@@ -11,12 +11,14 @@ from ..core.units import (
     MiniChangeRecord,
     PendingReview,
     PipelineRunRecord,
+    QuestionRecord,
     RankingRecord,
     ReleaseRunRecord,
     ReleaseTrigger,
     ReviewRecord,
     RunRequest,
     TicketRecord,
+    WorkPackageRecord,
 )
 
 #: The records of the `specs` section: a change, a bug batch or the replan of one ticket.
@@ -97,6 +99,72 @@ class ChangeRepository(Protocol):
 
     def changes(self, db: str | None = None) -> Iterator[ChangeUnit]:
         """Yield the records in key order, skipping entries that are not dicts."""
+        ...
+
+
+class QuestionRepository(Protocol):
+    """Read and write the question files, one record per file (ADR-0136)."""
+
+    def get(self, db: str, qid: str) -> QuestionRecord | None:
+        """Return the record, or None for no readable file; creates nothing."""
+        ...
+
+    def find(self, any_id: str) -> QuestionRecord | None:
+        """Return the first record whose id or mirror id is `any_id`, in file-name order."""
+        ...
+
+    def of_ticket(self, db: str, tid: str) -> QuestionRecord | None:
+        """Return the record whose id or mirror id in that database is `tid`."""
+        ...
+
+    def questions(
+        self, db: str | None = None, blocks: str | None = None
+    ) -> Iterator[QuestionRecord]:
+        """Yield the records in file-name order, skipping files that are not JSON objects."""
+        ...
+
+    def put(self, record: QuestionRecord) -> QuestionRecord:
+        """Write the whole file under the state lock; raise `StaleRecord` unless the version
+        is the one on disk (0 for no file) + 1."""
+        ...
+
+    def update(
+        self,
+        db: str,
+        qid: str,
+        change: Callable[[QuestionRecord | None], QuestionRecord | None],
+    ) -> QuestionRecord | None:
+        """Read the file under the state lock, apply `change` and write its result at the disk
+        version + 1; return the written record, or None when `change` returned None."""
+        ...
+
+    def claim(self, db: str, qid: str) -> QuestionRecord | None:
+        """Release a question that is still deferred and unanswered; only the claimer gets
+        the record back."""
+        ...
+
+
+class WorkPackageRepository(Protocol):
+    """Read and write the delegated work packages of the `wps` section (ADR-0136)."""
+
+    def get(self, sys_tid: str) -> WorkPackageRecord | None:
+        """Return the record, or None for no entry or a skipped one; creates nothing."""
+        ...
+
+    def has(self, sys_tid: str) -> bool:
+        """True when the section is a dict with this key, whatever the value; no validation."""
+        ...
+
+    def packages(self) -> Iterator[WorkPackageRecord]:
+        """Yield the records in key order, skipping entries that are not dicts or malformed."""
+        ...
+
+    def delegate(self, record: WorkPackageRecord) -> WorkPackageRecord:
+        """Write a new entry; keep an equal one; raise `StaleRecord` for one with other values."""
+        ...
+
+    def finish(self, sys_tid: str) -> None:
+        """Remove the entry when there is one."""
         ...
 
 

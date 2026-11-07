@@ -101,6 +101,11 @@ def wf(**kw):
         ({"question": ("q1", "opus"), "blockers": ("a",)}, WaitReason("question", "q1 (opus)")),
         ({"blockers": ("a", "b")}, WaitReason("blocked", "a, b")),
         ({}, WaitReason("not-ready", "")),
+        # an admission refusal is the dispatch filter's skip: it comes before every other reason
+        (
+            {"skip": ("change-slot", "waiting for a change slot: 3 of 3"), "ready": True},
+            WaitReason("change-slot", "waiting for a change slot: 3 of 3"),
+        ),
     ],
 )
 def test_req616_waiting_order_and_codes(kw, want):

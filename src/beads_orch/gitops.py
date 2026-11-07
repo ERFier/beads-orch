@@ -24,6 +24,8 @@ from typing import Any, NamedTuple, TypeGuard
 
 from . import approval, confkeys, decisions, flow, hooks, journal, pool
 from .adapters.git import vcs
+from .app.admission import count as slot_count
+from .app.admission import limit as slot_limit
 from .beads import (
     all_issues,
     bd_close,
@@ -81,17 +83,15 @@ from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .ports.units import ChangeUnit
-from .slots import change_merge_priority
-from .slots import count as slot_count
-from .slots import limit as slot_limit
+from .services.admission import change_merge_priority
 from .state import (
     OID_RE,
     IdNumber,
     load_state,
-    q_all,
     save_state,
 )
 from .store.changes import changes as change_repo
+from .store.questions import questions as question_repo
 from .store.runs import runs as run_repo
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
@@ -3512,9 +3512,7 @@ def held_change(db: str, tid: str, s: dict) -> ChangeUnit | None:
     rv = ticket_repo(s).review(db, tid) if ct and tid != ct else None
     if ct and (tid == ct or (rv is not None and rv.review_of == ct)):
         return None  # the resolution ticket and its review pass the hold (ADR-0038)
-    if ct and any(
-        q.get("db") == db and q.get("id") == tid and q.get("blocks") == ct for q in q_all()
-    ):
+    if ct and any(q.id == tid for q in question_repo().questions(db, ct)):
         return None  # a question that blocks the resolution ticket must run, or both wait
     return found
 
