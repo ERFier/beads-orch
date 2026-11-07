@@ -81,6 +81,15 @@ def test_req621_plain_ticket(stub):
     assert spec.approval.accepted is None
 
 
+def test_req654_resolution_ticket_spec(stub, monkeypatch):
+    stub["found"] = _found(f"{DB}:openspec/changes/c")
+    monkeypatch.setattr(gitops, "resolution_of", lambda db, tid, s: stub["found"])
+    spec = app_merge.ticket_spec(DB, "t-2", {}, "feature/c", decided=None, approved=False)
+    assert spec.kind is MergeKind.RESOLUTION
+    assert (spec.sync, spec.gate_scope, spec.target) == ("none", "integration", "feature/c")
+    assert spec.after.close_reason == "Merged into feature/c"
+
+
 @pytest.mark.parametrize("approved", [False, True])
 def test_req621_policy_merge(stub, approved):
     spec = app_merge.ticket_spec(DB, "t-1", {}, None, decided="a", approved=approved)

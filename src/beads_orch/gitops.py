@@ -3785,50 +3785,6 @@ def _change_worktree(db: str, name: str) -> Path:
     return path
 
 
-def _automerge_worktree(db: str, ours: str) -> Path:
-    """Temporary worktree of `auto_merge`, confined to this repo's worktree directory."""
-    root = C.wt_root / db
-    name = re.sub(r"[^A-Za-z0-9._-]+", "-", ours.removeprefix("refs/heads/")).strip("-.") or "x"
-    path = root / f"_automerge-{name}"
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError(f"Automerge worktree escapes {root}: {path}")
-    return path
-
-
-def auto_merge(db: str, ours: str, theirs: str) -> tuple[str, list[str]] | None:
-    """Git's automatic merge of `theirs` into `ours` as a tree id, plus the conflicted paths.
-
-    Runs `git merge --no-commit --no-ff` in a detached, orch-owned worktree and writes the tree
-    with the conflict markers left in the files. Moves no ref and removes the worktree in a
-    `finally`, so nothing of it survives, also when the merge fails. None on any git failure
-    (ADR-0019, ADR-0038).
-    """
-    rp = repo_path(db)
-    try:
-        path = _automerge_worktree(db, ours)
-    except ValueError:
-        return None
-    try:
-        if path.exists():
-            git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
-            shutil.rmtree(path, ignore_errors=True)
-        git("worktree", "prune", cwd=rp, check=False)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        git("worktree", "add", "--detach", str(path), ours, cwd=rp)
-        # the review needs the merge with conflict markers left in the files
-        state, paths = merge_base_into(path, theirs, no_commit=True, keep_conflict=True)
-        if state != "merged" and not paths:
-            return None  # a failure other than a conflict
-        git("add", "-A", cwd=path)
-        return git("write-tree", cwd=path).stdout.strip(), paths
-    except (OSError, subprocess.SubprocessError):
-        return None
-    finally:
-        git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
-        shutil.rmtree(path, ignore_errors=True)
-        git("worktree", "prune", cwd=rp, check=False)
-
-
 def _conflict_role(db: str) -> str:
     """The repo's `integration_conflict_role`; "" when it is unset or no config is loaded."""
     try:
