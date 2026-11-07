@@ -36,7 +36,7 @@ REQ-615: The read model SHALL give each open ticket its labels, status, dispatch
 - **THEN** the change view of `x` has the state `conflict`
 
 ### Requirement: One waiting rule
-REQ-616: The read model SHALL give each open ticket with a role of its repo's level that is not in the dispatch order one waiting reason. The reason SHALL be the first that applies, in this order: dispatch filter skip, running ancestor, WIP limit, in progress, waiting for an answer, blocked by open tickets, not ready in Beads. The codes and details SHALL be those `orch queue --all` and `--json` print today.
+REQ-616: The read model SHALL give each open ticket with a role of its repo's level that is not in the dispatch order one waiting reason. The reason SHALL be the first that applies, in this order: dispatch filter skip (the admission refusal of drain, provider pause or change slot before the ticket's own blocks), running ancestor, WIP limit, in progress, waiting for an answer, blocked by open tickets, not ready in Beads. The codes and details SHALL be those `orch queue --all` and `--json` print.
 
 #### Scenario: Skip reason first
 - **WHEN** `app-9` belongs to a change held by a base conflict and is also blocked by `app-6`
@@ -45,6 +45,10 @@ REQ-616: The read model SHALL give each open ticket with a role of its repo's le
 #### Scenario: WIP detail
 - **WHEN** `wip_limit` is 2, one ticket carries `awaiting-review`, one new ticket runs, and `app-4` is a ready new ticket
 - **THEN** the waiting reason of `app-4` is `wip` with the detail `1 in review, 0 queued for merge, 1 new running, wip_limit 2`
+
+#### Scenario: Drain detail
+- **WHEN** a drain is set and `app-4` is a ready new ticket in no started change
+- **THEN** the waiting reason of `app-4` is `drain`
 
 ### Requirement: One approval decision
 REQ-617: The read model SHALL decide for each ready-to-merge row, with one pure function over gathered facts, whether a human must approve it now. The kinds are `hold`, `change-branch`, `approved`, `required`, `off`, `undecided`, `policy-human` and `policy-auto`, checked in that order. The decision SHALL agree with the merge decision for the same facts. Views SHALL print today's marker text for each kind.
