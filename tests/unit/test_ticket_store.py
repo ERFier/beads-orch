@@ -267,3 +267,74 @@ def test_req623_two_jobs_advance_the_same_ticket(st):
     merged = rb.commit(rb.get(DB, "t-1").evolve(sendbacks=1))
     assert merged.version == 9
     assert _disk(st)["tickets"]["db:t-1"]["version"] == 9
+
+
+# -- the flow node in the record (REQ-662)
+
+
+def _rows(labels, status="open"):
+    return lambda db, tid: (labels, status)
+
+
+def test_req662_node_in_the_unit_view():
+    s = {"tickets": {"db:t": {"node": "attempt-gate"}}}
+    rec = tickets(s).get(DB, "t")
+    assert rec.node == "attempt-gate"
+    assert rec.to_unit().state == "attempt-gate"
+    assert tickets({"tickets": {"db:t": {}}}).get(DB, "t").to_unit().state == "start"
+
+
+def test_req662_record_from_an_older_orch():
+    s = {"tickets": {"db:t": {"attempts": 1, "version": 2}}, "index": {"t": DB}}
+    repo = tickets(s, _rows(["awaiting-review"]))
+    rec = repo.get(DB, "t")
+    assert rec.node == "review" and rec.version == 2
+    repo.put(rec.evolve(attempts=2))
+    assert s["tickets"]["db:t"]["node"] == "review"
+
+
+@pytest.mark.parametrize(
+    ("labels", "status", "approval", "pending", "node"),
+    [
+        (["needs-human", "ready-to-merge"], "open", None, False, "needs-human"),
+        (["ready-to-merge"], "open", {"human": True}, False, "human-approval"),
+        (["ready-to-merge"], "open", {"human": False}, False, "merge"),
+        (["ready-to-merge"], "open", None, False, "merge"),
+        (["awaiting-review"], "open", None, False, "review"),
+        ([], "open", None, True, "review"),
+        ([], "in_progress", None, False, "implement"),
+        ([], "open", None, False, "start"),
+    ],
+)
+def test_req662_derivation_rules(labels, status, approval, pending, node):
+    entry = {} if approval is None else {"approval": approval}
+    s = {"tickets": {"db:t": entry}}
+    if pending:
+        s["pending_reviews"] = {"db:t": {"title": "a", "role": "r", "desc": "d", "started": "x"}}
+    assert tickets(s, _rows(labels, status)).get(DB, "t").node == node
+
+
+def test_req662_review_record_starts_at_start():
+    s = {"tickets": {"db:r": {}}, "reviews": {"db:r": "t"}}
+    assert tickets(s, _rows(["needs-human"])).review(DB, "r").node == "start"
+
+
+def test_req662_no_row_leaves_node_missing():
+    rec = tickets({"tickets": {"db:t": {}}}).get(DB, "t")
+    assert rec.node is None
+
+
+def test_req662_node_and_escalations_round_trip():
+    s = {"tickets": {}}
+    repo = tickets(s)
+    rec = repo.ticket(DB, "t")
+    repo.put(rec.evolve(node="merge", escalations=2, extra={"future": 1}))
+    got = repo.get(DB, "t")
+    assert (got.node, got.escalations, got.extra["future"]) == ("merge", 2, 1)
+    assert s["tickets"]["db:t"]["node"] == "merge"
+
+
+@pytest.mark.parametrize("bad", ["nowhere", 5, "run"])
+def test_req662_malformed_node_is_derived(bad):
+    s = {"tickets": {"db:t": {"node": bad}}}
+    assert tickets(s, _rows(["needs-human"])).get(DB, "t").node == "needs-human"
