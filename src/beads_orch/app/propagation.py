@@ -10,12 +10,13 @@ this module only gathers rows and writes. Expedite and release parts are added b
 from __future__ import annotations
 
 import subprocess
+from collections.abc import Callable, Iterable
 
 from .. import state
 from ..beads import issue, set_priority
 from ..config import all_dbs, key
 from ..core.events import Event
-from ..core.units import MiniChangeRecord, UnitKind
+from ..core.units import MiniChangeRecord, UnitKind, UnitRef
 from ..ports.units import ChangeUnit
 from ..services import propagation as policy
 from ..store.changes import changes as change_repo
@@ -113,23 +114,104 @@ def _change_of(s: dict, db: str, epic: str | None) -> ChangeUnit | None:
     return next((r for r in change_repo(s).changes(db) if r.epic == epic), None)
 
 
-def _merge_facts(s: dict, db: str, parent: str | None) -> tuple | None:
-    """`(epic priority, ticket priorities, expedited)` of the change whose epic is `parent`."""
+def merge_parent(
+    db: str,
+    rec: ChangeUnit,
+    name: str | None,
+    s: dict | None,
+    *,
+    tolerant: bool = False,
+    reader: Callable[[str, str], object] | None = None,
+) -> policy.Parent:
+    """The merge facts of the change `rec` as a `Parent`: the one gathering of sites and worker.
+
+    `tolerant`: a ticket that cannot be read counts as having no priority (creation sites);
+    the worker lets the error through so the request is retried. `reader` is the caller's
+    `issue` (a site reads through its own module); the worker uses this module's.
+    """
     from ..gitops import change_expedited  # inside: gitops imports app
 
-    rec = _change_of(s, db, parent)
-    if rec is None:
-        return None
-    epic_row = _read(db, rec.epic)
-    ids = [str(t) for t in rec.tickets if t != rec.epic]
-    prios = [(_read(db, t) or {}).get("priority") for t in ids]
-    name = change_name_of(rec.ref.key) if rec.ref.kind is UnitKind.CHANGE else None
-    marks = s.get("expedited")
-    return (
-        (epic_row or {}).get("priority"),
-        prios,
-        change_expedited(marks, db, name, rec.epic),
+    def read(tid: str | None) -> dict | None:
+        try:
+            if reader is None or not tid:
+                return _read(db, tid)
+            row = reader(db, tid)
+            return row if isinstance(row, dict) else None
+        except Exception:  # noqa: BLE001 - a creation site never fails on a priority read
+            if tolerant:
+                return None
+            raise
+
+    epic = rec.epic or None
+    ids = [str(t) for t in rec.tickets if t != epic]
+    prios = [(read(t) or {}).get("priority") for t in ids]
+    marks = s.get("expedited") if s is not None else None
+    facts = ((read(epic) or {}).get("priority"), prios, change_expedited(marks, db, name, epic))
+    return policy.Parent(epic, None, facts)
+
+
+def source_of(row: dict | None, tid: str) -> policy.Source:
+    """The policy view of a source row (priority and release flag, raw)."""
+    r = row or {}
+    return policy.Source(
+        tid, r.get("priority"), (r.get("metadata") or {}).get("release_after_merge")
     )
+
+
+def first_priority(
+    role: str,
+    parent: policy.Parent,
+    sources: list[policy.Source] | tuple = (),
+    s: dict | None = None,
+    *,
+    db: str = "",
+) -> int:
+    """The priority a unit created in `role` gets at creation (what `carry` answers)."""
+    marks = (s.get("expedited") if s is not None else None) or ()
+    prio = policy.carry(role, parent, list(sources), marks, db=db).priority
+    return policy.DEFAULT_PRIORITY if prio is None else prio
+
+
+def publish_created(
+    site: str,
+    db: str,
+    ticket: str,
+    role: str,
+    parent: str | None = None,
+    sources: Iterable[object] = (),
+) -> None:
+    """Publish `UnitCreated` of `ticket`; a failure is logged and never fails the creation."""
+    try:
+        from ..core.events import UnitCreated
+        from . import events  # inside: events imports this module
+
+        if not _id_ok(ticket):
+            return
+        ids = ",".join(x for x in sources if isinstance(x, str) and _id_ok(x))
+        unit = UnitRef(UnitKind.TICKET, db, ticket)
+        pref = UnitRef(UnitKind.TICKET, db, parent) if parent and _id_ok(parent) else None
+        data = {"ticket": ticket, "role": role, "sources": ids}
+        events.publish(UnitCreated(unit, 0, utc_z(), parent=pref, data=data))
+    except Exception as ex:  # noqa: BLE001 - the unit exists; never fail the creation
+        log(f"{site}: UnitCreated not published: {type(ex).__name__}")
+
+
+def publish_planned(
+    site: str, db: str, name: str, epic: str | None, tickets: Iterable[object]
+) -> None:
+    """Publish `ChangePlanned` of change `name` for newly recorded `tickets` (none: nothing)."""
+    try:
+        from ..core.events import ChangePlanned
+        from . import events  # inside: events imports this module
+
+        ids = [x for x in tickets if isinstance(x, str) and _id_ok(x)]
+        if not ids or not isinstance(epic, str) or not _id_ok(epic):
+            return
+        unit = UnitRef(UnitKind.CHANGE, db, name)
+        data = {"epic": epic, "tickets": ",".join(ids)}
+        events.publish(ChangePlanned(unit, 0, utc_z(), data=data))
+    except Exception as ex:  # noqa: BLE001 - the plan is recorded; never fail it
+        log(f"{site}: ChangePlanned not published: {type(ex).__name__}")
 
 
 def _apply_one(s: dict, req: dict) -> bool:
@@ -140,17 +222,13 @@ def _apply_one(s: dict, req: dict) -> bool:
     if row is None or row.get("status") == "closed":
         return True
     parent_row = _read(db, parent) if role not in _MERGE_ROLES else None
-    sources = [
-        policy.Source(
-            i,
-            (r or {}).get("priority"),
-            ((r or {}).get("metadata") or {}).get("release_after_merge"),
-        )
-        for i in req.get("sources", [])
-        for r in (_read(db, i),)
-    ]
-    merge = _merge_facts(s, db, parent) if role in _MERGE_ROLES else None
-    pr = policy.Parent(parent, (parent_row or {}).get("priority"), merge)
+    sources = [source_of(_read(db, i), i) for i in req.get("sources", [])]
+    rec = _change_of(s, db, parent) if role in _MERGE_ROLES else None
+    if rec is not None:
+        name = change_name_of(rec.ref.key) if rec.ref.kind is UnitKind.CHANGE else None
+        pr = merge_parent(db, rec, name, s)
+    else:
+        pr = policy.Parent(parent, (parent_row or {}).get("priority"), None)
     result = policy.carry(role, pr, sources, s.get("expedited") or (), db=db, target=ticket)
     new = policy.raised(row.get("priority"), result.priority)
     if new is not None:

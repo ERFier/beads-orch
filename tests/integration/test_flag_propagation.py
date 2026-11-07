@@ -3,13 +3,18 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import pytest
 
+from beads_orch import candidates, gitops, pipeline, specs
+from beads_orch.app import events as app_events
 from beads_orch.app import propagation
 from beads_orch.config import C
 from beads_orch.core.events import UnitCreated
-from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.core.units import ChangeRecord, RankingRecord, UnitKind, UnitRef
+from beads_orch.store.changes import changes as change_repo
+from tests.unit.entry_ctx import EntryContext
 
 
 @pytest.fixture
@@ -145,3 +150,221 @@ def test_a_failing_worker_never_stops_the_loop(ws, monkeypatch):
     out = ws.orch("run", "--once")
     assert "flags: dropped a malformed request" in out
     assert _state(ws)["carries"] == {}
+
+
+# ---------------------------------------------------------------- creation sites (REQ-667)
+
+
+@pytest.fixture
+def seen(ws, monkeypatch):
+    """The workspace loaded in-process; the events published at the creation sites, kept."""
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    events = []
+    real = app_events.publish
+    monkeypatch.setattr(app_events, "publish", lambda *evs: (events.extend(evs), real(*evs))[0])
+    return events
+
+
+def _named(events, name):
+    return [e for e in events if e.NAME == name]
+
+
+def _propose(ws, monkeypatch, prios):
+    """The propose step of run r1 for batch x over one candidate per priority."""
+    cands = [_ticket(ws, p) for p in prios]
+    ranking = RankingRecord(
+        batches=({"name": "x", "candidates": cands},), where=dict.fromkeys(cands, "app")
+    )
+    monkeypatch.setattr(
+        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: ranking)
+    )
+    monkeypatch.setattr(
+        pipeline, "_proposal_target", lambda c, b: ("openspec", "openspec/changes/x", "true")
+    )
+    monkeypatch.setattr(pipeline, "metadata_support", lambda db: False)
+    monkeypatch.setattr(pipeline, "write_gate_command", lambda *a: None)
+    entry = {
+        "batch": "x",
+        "run": "r1",
+        "proposal": None,
+        "ticket": None,
+        "change_ticket": None,
+        "steps": ["propose"],
+        "index": 0,
+    }
+    ctx = EntryContext(
+        db="app",
+        step="propose",
+        arg="",
+        index=0,
+        entry=entry,
+        data={},
+        cfg={"propose_role": "proposer"},
+        s={},
+        now=None,
+    )
+    assert pipeline._create_proposal(ctx, "x") is None
+    return cands, entry["change_ticket"], entry["ticket"]
+
+
+def test_req667_change_ticket_of_a_batch(ws, seen, monkeypatch):
+    cands, change, propose = _propose(ws, monkeypatch, [2, 2])
+    created = _named(seen, "UnitCreated")
+    first = next(e for e in created if e.data["role"] == "change-ticket")
+    assert dict(first.data) == {
+        "ticket": change,
+        "role": "change-ticket",
+        "sources": ",".join(cands),
+    }
+    assert first.parent is None and str(first.unit) == f"ticket:app:{change}"
+    second = next(e for e in created if e.data["role"] == "propose")
+    assert second.data["ticket"] == propose and second.parent.key == change
+
+
+def test_req669_p1_candidate(ws, seen, monkeypatch):
+    _, change, propose = _propose(ws, monkeypatch, [1, 3])
+    assert (_prio(ws, change), _prio(ws, propose)) == (1, 1)
+
+
+def test_req669_never_lowered(ws, seen, monkeypatch):
+    epic = _ticket(ws, 3)
+    s: dict = {}
+    ref = specs.Ref("app", "openspec/changes/x")
+    monkeypatch.setattr(specs, "on_base", lambda r: None)
+    monkeypatch.setattr(specs, "title_of", lambda r: "X")
+    monkeypatch.setattr(specs, "format_on_base", lambda r: "openspec")
+    monkeypatch.setattr(specs, "integration_branches", lambda db: False)
+    tid = specs.plan_change(s, "app", ref.path, change_ticket=epic)
+    assert (_prio(ws, epic), _prio(ws, tid)) == (3, 1)  # the plan ticket never takes the 3
+    plan = next(e for e in _named(seen, "UnitCreated") if e.data["role"] == "plan")
+    assert plan.data["ticket"] == tid and plan.parent.key == epic
+
+
+def test_req667_planned_tickets_recorded(ws, seen, monkeypatch):
+    ref = specs.Ref("app", "openspec/changes/x")
+    monkeypatch.setattr(specs, "integration_branches", lambda db: False)
+    monkeypatch.setattr(specs, "base_commit", lambda repo: "c0ffee")
+    view = ("openspec", {"1.1": "a", "1.2": "b"})
+    acc = {
+        "app-9.1": {"description": "Spec tasks: 1.1", "labels": []},
+        "app-9.2": {"description": "Spec tasks: 1.2", "labels": []},
+    }
+    specs.record_plan({}, ref, "app", "p", acc, view)
+    (planned,) = _named(seen, "ChangePlanned")
+    assert str(planned.unit) == "change:app:x"
+    assert dict(planned.data) == {"epic": "app-9", "tickets": "app-9.1,app-9.2"}
+
+
+def test_req667_publish_fails(ws, seen, monkeypatch):
+    epic = _ticket(ws, 2)
+    child = _ticket(ws, 2, epic)
+    ws.bd("app", "close", child)
+    s: dict = {}
+    change_repo(s).put(
+        ChangeRecord(
+            UnitRef(UnitKind.CHANGE, "app", "openspec/changes/x"),
+            format="openspec",
+            epic=epic,
+            tickets={child: []},
+        )
+    )
+    logs = []
+    monkeypatch.setattr(specs, "log", logs.append)
+    monkeypatch.setattr(propagation, "log", logs.append)
+
+    def broken(*events):
+        raise OSError("outbox full")
+
+    monkeypatch.setattr(app_events, "publish", broken)
+    monkeypatch.setattr(specs.pool, "slot0_leased", lambda: False)
+    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
+    specs.sync_specs(s)
+    archive = change_repo(s).get("app", "openspec/changes/x").archive.ticket
+    assert archive in ws.issues("app")
+    assert "specs: UnitCreated not published: OSError" in logs
+
+
+def test_req667_change_ticket_of_a_folder(ws, seen):
+    tid = specs._change_ticket("app", specs.Ref("app", "openspec/changes/x"), None)
+    (created,) = _named(seen, "UnitCreated")
+    assert dict(created.data) == {"ticket": tid, "role": "change-ticket", "sources": ""}
+
+
+def test_req667_archive_ticket(ws, seen, monkeypatch):
+    epic = _ticket(ws, 2)
+    child = _ticket(ws, 1, epic)
+    ws.bd("app", "close", child)
+    s: dict = {}
+    change_repo(s).put(
+        ChangeRecord(
+            UnitRef(UnitKind.CHANGE, "app", "openspec/changes/x"),
+            format="openspec",
+            epic=epic,
+            tickets={child: []},
+        )
+    )
+    monkeypatch.setattr(specs.pool, "slot0_leased", lambda: False)
+    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
+    specs.sync_specs(s)
+    (created,) = _named(seen, "UnitCreated")
+    assert created.data["role"] == "archive" and created.parent.key == epic
+    assert _prio(ws, created.data["ticket"]) == 1  # the change's best priority
+
+
+def test_req667_bug_batch_epic(ws, seen, monkeypatch):
+    a, b = _ticket(ws, 3), _ticket(ws, 1)
+    rows = {a: {"id": a, "priority": 3}, b: {"id": b, "priority": 1}}
+    ranking = RankingRecord(bug_where=dict.fromkeys(rows, "app"))
+    s: dict = {}
+    monkeypatch.setattr(candidates, "integration_branches", lambda db: ["develop"])
+    monkeypatch.setattr(candidates, "_live_bug_member", lambda s_, db, bid, rec: rows[bid])
+    monkeypatch.setattr(candidates, "_set_parent", lambda db, bid, epic: None)
+    monkeypatch.setattr(candidates.admission, "limit", lambda db: None)
+    monkeypatch.setattr(
+        candidates.admission, "manager", lambda: SimpleNamespace(decide=lambda *a: None)
+    )
+    candidates._apply_bug_batch(s, "bb", {"bugs": [a, b]}, ranking, "app-rank")
+    (created,) = _named(seen, "UnitCreated")
+    assert created.data["role"] == "bug-batch-epic" and created.parent is None
+    assert created.data["sources"] == f"{a},{b}"
+    assert _prio(ws, created.data["ticket"]) == 1
+
+
+def test_req667_test_debt_ticket(ws, seen, monkeypatch):
+    epic = _ticket(ws, 2)
+    s: dict = {}
+    rec = change_repo(s).put(
+        ChangeRecord(
+            UnitRef(UnitKind.CHANGE, "app", "openspec/changes/x"), format="openspec", epic=epic
+        )
+    )
+    res = {"est_s": 99.0, "added_s": 1.0, "added_e2e": 0, "noise_s": 0.1}
+    monkeypatch.setitem(C.repos["app"], "test_budget_s", 1)
+    monkeypatch.setattr(gitops.journal, "enabled", lambda: True)
+    monkeypatch.setattr(gitops.journal, "read", lambda: [])
+    monkeypatch.setattr(gitops.journal, "budget_gates", lambda *a: ({}, []))
+    monkeypatch.setattr(gitops.journal, "_budget_pick", lambda *a: None)
+    monkeypatch.setattr(gitops.journal, "test_budget", lambda *a: res)
+    monkeypatch.setattr(gitops.journal, "budget_suffix", lambda r: "")
+    monkeypatch.setattr(gitops, "test_debt_text", lambda *a: "debt")
+    gitops._test_budget("app", epic, rec, s)
+    (created,) = _named(seen, "UnitCreated")
+    assert created.data["role"] == "test-debt" and created.parent.key == epic
+
+
+def test_req667_resolution_ticket(ws, seen, monkeypatch):
+    epic = _ticket(ws, 2)
+    s: dict = {}
+    rec = change_repo(s).put(
+        ChangeRecord(
+            UnitRef(UnitKind.CHANGE, "app", "openspec/changes/x"), format="openspec", epic=epic
+        )
+    )
+    monkeypatch.setattr(gitops, "git", lambda *a, **k: SimpleNamespace(stdout="abc\n"))
+    monkeypatch.setattr(gitops, "_apply", lambda s_, r, f: None)
+    assert gitops._create_resolution(
+        "app", rec, s, "merge-resolve", "develop", "feature/x", ["a.py"]
+    )
+    (created,) = _named(seen, "UnitCreated")
+    assert created.data["role"] == "resolution" and created.parent.key == epic
