@@ -45,6 +45,7 @@ from . import (  # noqa: F401 - register the built-in kinds
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
 from .app import events as app_events
+from .app import flowshadow
 from .beads import (
     HOLD_LABELS,
     bd_close,
@@ -1524,6 +1525,11 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     repo.clear_pending_review(db, tid)
     save_state(s)
     log(f"recovered interrupted run: {tid}, adopted review {rid}")
+    # F2 (beads-orch-r28a): the adopted review is a review unit, keyed by the reviewed ticket.
+    flowshadow.observe(
+        db, f"review:{db}:{tid}", "start", "review-requested", "review",
+        record=repo.ticket(db, tid), flags=("review-role",),
+    )  # fmt: skip
     return True
 
 
@@ -1600,6 +1606,13 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str, *, new: bool = Fal
             needs_human(db, i["id"], f"no processor for kind {rc.get('kind')!r}", i.get("title"))
         else:
             adopt(s, db, i)
+            if rc.get("kind") == "work":
+                # F2 (beads-orch-r28a): the chosen ticket starts (after a needs-human stop, the
+                # shadow's memory turns this into needs-human>dispatch).
+                flowshadow.observe(
+                    db, i["id"], "start", "selected", "dispatch",
+                    record=ticket_repo(s).get(db, i["id"]),
+                )  # fmt: skip
             proc(db, i, role, rc, s)
     except InstallChanged as e:
         set_status(db, i["id"], "open")

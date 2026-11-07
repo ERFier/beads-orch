@@ -19,12 +19,12 @@ from ..util import log
 
 #: Edge id -> observation site, or None for an edge a human makes outside orch (reason: human).
 OBSERVED: Mapping[str, str | None] = {
-    "start>dispatch:ready": "loop.pick_ticket",
-    "dispatch>implement:dispatched": "gitops.ticket_worktree",
+    "start>dispatch:ready": "loop._run_ticket_job",
+    "dispatch>implement:dispatched": "kinds._process_work",
     "implement>post-run-checks:done": "kinds._process_work",
     "post-run-checks>attempt-gate:checked": "kinds._process_work",
     "post-run-checks>implement:base conflict": "gitops.send_back",
-    "attempt-gate>implement:red": "kinds._process_work",
+    "attempt-gate>implement:red": "kinds._fail",
     "attempt-gate>replan:attempts used up": "kinds._fail",
     "attempt-gate>needs-human:replans used up or env failure": "kinds.escalate",
     "attempt-gate>review:green": "kinds._process_work",
@@ -41,7 +41,7 @@ OBSERVED: Mapping[str, str | None] = {
     "merge>needs-human:send-backs used up": "gitops.send_back",
     "merge>merged:into base": "app.merge.finish_ticket",
     "merge>merged:into integration branch": "app.merge.finish_ticket",
-    "needs-human>dispatch:label removed": "loop.pick_ticket",
+    "needs-human>dispatch:label removed": "loop._run_ticket_job",
     "needs-human>closed:closed": None,  # human: closed outside orch
 }
 
