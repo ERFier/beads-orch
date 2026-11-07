@@ -2894,28 +2894,6 @@ def _proposal_target(ctx: StepContext, batch: str) -> tuple[str, str, str] | Out
     return fmt, folder, cmd
 
 
-def _carry_expedite(s: dict, db: str, candidate_ids: list, change_ticket: str | None) -> None:
-    """Mark the new change ticket where the first expedited candidate of its batch is marked."""
-    marks = s.get("expedited")
-    if not isinstance(marks, list) or not isinstance(change_ticket, str):
-        return
-    ids = {c for c in candidate_ids if isinstance(c, str)}
-    for i, m in enumerate(marks):
-        if not (valid_mark(m) and m["db"] == db and m["kind"] == "ticket" and m["id"] in ids):
-            continue
-        if any(
-            valid_mark(x) and (x["db"], x["kind"], x["id"]) == (db, "ticket", change_ticket)
-            for x in marks
-        ):
-            return
-        since = iso(datetime.now(UTC))
-        mark = {"db": db, "kind": "ticket", "id": change_ticket, "since": since}
-        s["expedited"] = [*marks[:i], mark, *marks[i:]]
-        save_state(s)
-        log(f"expedite: {m['id']} -> change {change_ticket}")
-        return
-
-
 def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
     rec, db = ctx.record, ctx.db
     run = rec.run or ""
@@ -3006,7 +2984,6 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
             None,
             [s.id for s in open_sources],
         )
-        _carry_expedite(ctx.s, db, ranked["candidates"], change_ticket)
     for cid in linkable:
         try:
             linked = dep_add(db, cid, change_ticket, "related")

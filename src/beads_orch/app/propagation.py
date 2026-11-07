@@ -3,7 +3,7 @@
 The subscriber records one request per target ticket in the `carries` section of `state.json`;
 `apply` runs once per pass for every repo after the spec sync and before dispatch, gathers the
 rows, asks `services.propagation.carry` and writes the result. The policy stays in the service;
-this module only gathers rows and writes. Expedite and release parts are added by later tickets
+this module only gathers rows and writes. The release part is added by a later ticket
 (see `_apply_one`).
 """
 
@@ -213,6 +213,27 @@ def publish_planned(
         log(f"{site}: ChangePlanned not published: {type(ex).__name__}")
 
 
+def _insert_mark(s: dict, db: str, ticket: str, candidate: str) -> None:
+    """Mark `ticket` right before the mark of `candidate` in this pass's state (REQ-670)."""
+    marks = s.get("expedited")
+    if not isinstance(marks, list):
+        return
+    at = next(
+        (
+            i
+            for i, m in enumerate(marks)
+            if isinstance(m, dict)
+            and (m.get("db"), m.get("kind"), m.get("id")) == (db, "ticket", candidate)
+        ),
+        None,
+    )
+    if at is None:
+        return
+    mark = {"db": db, "kind": "ticket", "id": ticket, "since": utc_z()}
+    s["expedited"] = [*marks[:at], mark, *marks[at:]]
+    log(f"expedite: {candidate} -> change {ticket}")
+
+
 def _apply_one(s: dict, req: dict) -> bool:
     """Apply one request; True when it is done (the request is dropped unless standing)."""
     db, ticket, role = req["db"], req["ticket"], req["role"]
@@ -233,7 +254,9 @@ def _apply_one(s: dict, req: dict) -> bool:
     if new is not None:
         set_priority(db, ticket, new)
         log(f"{ticket}: priority {row.get('priority')} -> {new} (from {parent})")
-    # Expedite mark and release flag (result.expedite, result.release) are added by later tickets.
+    if result.expedite:
+        _insert_mark(s, db, ticket, result.expedite)
+    # The release flag (result.release) is added by a later ticket.
     return not result.standing
 
 
