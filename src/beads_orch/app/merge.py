@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from .. import decisions, gitops
 from ..adapters.beads import BeadsTracker
@@ -28,6 +29,7 @@ from ..ports.units import ChangeUnit, TicketRepository
 from ..ports.vcs import SyncOutcome
 from ..services.merge import MergeService
 from ..store.changes import changes as change_repo
+from ..store.runs import set_release_commit
 from ..store.tickets import tickets
 from ..util import utc_z
 from . import events as app_events
@@ -439,3 +441,183 @@ def change_ready(s: dict, db: str, k: str) -> ChangeUnit:
     if after is None:
         raise KeyError(k)
     return after
+
+
+# ---------------------------------------------------------------- the release merges (REQ-653)
+
+_RELEASE_KINDS = (MergeKind.RELEASE_INTO_RELEASE_BRANCH, MergeKind.RELEASE_MERGE_BACK)
+
+
+def release_spec(ctx: Any, rel: dict, kind: MergeKind, source: str, target: str) -> MergeSpec:
+    """The spec of a release merge: no gate, no close; the merge-back may sync the release branch.
+
+    A merge-back from the release branch (not the fast path: `source` is not the release
+    target) first merges a moved base into it, so its sync rule is `release`.
+    """
+    if kind not in _RELEASE_KINDS:
+        raise ValueError(f"not a release merge kind: {kind}")
+    rb = ctx.cfg.get("release_branch")
+    back = kind is MergeKind.RELEASE_MERGE_BACK
+    sync = "release" if back and source != rb and _needs_sync(ctx.db, rel, target) else "none"
+    return MergeSpec(
+        kind=kind,
+        db=ctx.db,
+        source=source,
+        target=target,
+        checkout=None,
+        gate_scope="none",
+        sync=sync,
+        approval=ApprovalPolicy(None, False),
+        conflict=ConflictHandling(retries=0, moved_kind="conflict"),
+        after=AfterEffects(close_reason="", decision_scope="base", what="release "),
+        detached=True,  # the pinned head is the tip of the source, as the merge reads it
+    )
+
+
+def _needs_sync(db: str, rel: dict, base: str) -> bool:
+    from .. import pipeline
+
+    back = rel.get("back")
+    return back is None or not pipeline._is_ancestor(db, f"refs/heads/{base}", back)
+
+
+class ReleaseMergeEffects:
+    """`MergeEffects` of the release merges: today's checks and sync of `pipeline`, no close."""
+
+    def __init__(self, ctx: Any, rel: dict, paths: tuple[str, str] | None = None) -> None:
+        self.ctx, self.rel, self._paths = ctx, rel, paths
+        self.failure = ""  # the text of the sync that did not finish
+
+    def _towncrier(self) -> tuple[str, str]:
+        from .. import pipeline
+
+        if self._paths is None:
+            self._paths = pipeline._towncrier_paths(self.ctx.db, self.ctx.record.commit)
+        return self._paths
+
+    def check(self, spec: MergeSpec) -> MergeResult | None:
+        from .. import pipeline
+
+        out: Any = None
+        try:
+            if spec.kind is MergeKind.RELEASE_INTO_RELEASE_BRANCH:
+                out = self._check_main(spec, *self._towncrier())
+            else:
+                out = self._check_back(spec)
+        except ValueError as ex:
+            out = pipeline._fail(pipeline.one_line(pipeline.clean(str(ex)), 200))
+        return MergeResult(False, out.message, "check") if out is not None else None
+
+    def _check_main(self, spec: MergeSpec, directory: str, filename: str) -> Any:
+        from .. import pipeline
+
+        ctx, rel, db = self.ctx, self.rel, self.ctx.db
+        run_commit, branch, commit = ctx.record.commit, rel["branch"], rel["commit"]
+        tip = pipeline._rev(db, f"refs/heads/{branch}")
+        if tip != commit:
+            return pipeline._moved(f"refs/heads/{branch}", commit, tip)
+        r = pipeline.git(
+            "rev-list", "--parents", "-n", "1", commit, cwd=pipeline.ref_dir(db), check=False
+        )
+        parents = (r.stdout or "").split()[1:]
+        if parents != [run_commit]:
+            return pipeline._moved(
+                f"parent of {commit}", str(run_commit), " ".join(parents) or None
+            )
+        bad = pipeline._diff_violation(db, str(run_commit), commit, directory, filename)
+        if bad is not None:
+            return pipeline._fail(
+                bad[1:]
+                if bad.startswith("!")
+                else f"release commit changes {bad} outside the changelog"
+            )
+        if not pipeline._rb_movable(ctx, spec.target):
+            return pipeline._fail(f"{spec.target} is not a branch orch may move")
+        return None
+
+    def _check_back(self, spec: MergeSpec) -> Any:
+        from .. import pipeline
+
+        ctx, rel, db, base = self.ctx, self.rel, self.ctx.db, spec.target
+        rb = ctx.cfg.get("release_branch")
+        tip = pipeline._rev(db, f"refs/heads/{rb}")
+        if tip != rel["main_merge"]:
+            return pipeline._moved(f"refs/heads/{rb}", rel["main_merge"], tip)
+        if not gitops.movable(db, base, ctx.s):
+            return pipeline._fail(f"{base} is not a branch orch may move")
+        if spec.sync != "release" and spec.source != rb:
+            branch = rel["branch"]
+            tip = pipeline._rev(db, f"refs/heads/{branch}")
+            if tip != rel["back"]:
+                return pipeline._moved(f"refs/heads/{branch}", rel["back"], tip)
+        return None
+
+    def sync(self, spec: MergeSpec) -> SyncOutcome:
+        from .. import pipeline
+
+        try:
+            directory, filename = self._towncrier()
+        except ValueError as ex:
+            self.failure = pipeline.one_line(pipeline.clean(str(ex)), 200)
+            return SyncOutcome("conflict")
+        out = pipeline._merge_base_into_release(
+            self.ctx, self.rel, spec.target, directory, filename
+        )
+        if out is not None:
+            self.failure = out.message
+            return SyncOutcome("conflict")
+        return SyncOutcome("merged")
+
+    def discarded(self, spec: MergeSpec, commit: str, reason: str) -> None:
+        return None  # no gate ran: nothing was discarded, and no journal line (as before)
+
+    def before_close(self, spec: MergeSpec) -> None:
+        return None
+
+    def after_close(self, spec: MergeSpec) -> None:
+        commit = gitops.vcs(spec.db).head(f"refs/heads/{spec.target}")
+        field = (
+            "main_merge" if spec.kind is MergeKind.RELEASE_INTO_RELEASE_BRANCH else "merged_back"
+        )
+        set_release_commit(self.rel, field, commit)
+
+    def extra_events(self, spec: MergeSpec, commit: str) -> tuple[Event, ...]:
+        return ()
+
+
+class _NoGate:
+    """The gate runner of a release merge: its specs have gate scope `none`."""
+
+    def run(self, request: Any) -> Any:
+        raise RuntimeError("a release merge runs no gate")
+
+
+def merge_release(
+    ctx: Any, rel: dict, spec: MergeSpec, *, paths: tuple[str, str] | None = None
+) -> MergeResult:
+    """Run a release merge through the merge service; kind `sync` carries the sync's own text."""
+    from .. import pipeline
+
+    db = ctx.db
+    effects = ReleaseMergeEffects(ctx, rel, paths)
+    if spec.kind is MergeKind.RELEASE_INTO_RELEASE_BRANCH:
+        allowed = lambda b: pipeline._rb_movable(ctx, b)  # noqa: E731
+    else:
+        allowed = lambda b: gitops.movable(db, b, ctx.s)  # noqa: E731
+    run = str(ctx.record.run or "")
+    service = MergeService(
+        gitops.vcs(db),
+        _NoGate(),
+        _GitopsTracker(db),
+        _SafeTickets(tickets(ctx.s)),  # type: ignore[arg-type]
+        effects,
+        app_events.publish,
+        lambda *a: gitops.log(*a),
+        utc_z,
+        steps=_NoSteps(),
+        allowed=allowed,
+    )
+    result = service.merge(UnitRef(UnitKind.RELEASE_RUN, db, run), spec)
+    if result.kind == "sync":
+        return MergeResult(False, effects.failure, "sync")
+    return result
