@@ -231,3 +231,43 @@ def test_req437_show_failure_for_one_repo_reports_and_continues(ws, capsys, monk
     lines = [x for x in err.splitlines() if x]
     assert len(lines) == 1 and lines[0].startswith("graph: app: ")
     assert [a for d, a in ws.calls if a[0] == "show" and d == "app"] == [("show", "app-1", "app-2")]
+
+
+@pytest.mark.parametrize("fmt", ["text", "json"])
+def test_req437_hostile_text_stays_data_and_is_cut(ws, capsys, fmt):
+    hostile = "-" + "\x1b[31m\x07" + "A" * 1000 + "\nsecond line"
+    ws.rows["app"][0].update(
+        title=hostile,
+        status="closed",
+        close_reason="x" * 1000 + " Merged into develop",
+        dependencies=[{"id": "app-2", "dependency_type": "-" + "\x07T\n" + "y" * 1000}],
+    )
+    ws.rows["app"][1]["title"] = "-" + "B" * 1000
+    rc, out, _ = graph(capsys, ws, "--format", fmt)
+    assert rc == 0
+    assert "\x1b" not in out and "\x07" not in out and "second line" not in out
+    assert "A" * 100 not in out and "y" * 100 not in out and "B" * 100 not in out
+    if fmt == "json":
+        doc = json.loads(out)
+        assert flowdef.validate(doc) == []
+        by_id = {i["id"]: i for i in doc["instances"]}
+        assert len(by_id["app:app-1"]["title"]) <= 80
+        assert by_id["app:app-1"]["step"] != "ticket:merged"
+        assert [(r["from"], r["to"]) for r in doc["relations"]] == [("app:app-1", "app:app-2")]
+        assert len(doc["relations"][0]["rel"]) <= 40
+
+
+def test_req437_hostile_parent_and_question_ids_reach_no_show_and_no_relation(ws, capsys):
+    ws.rows["app"][0]["parent"] = "-evil"
+    ws.rows["app"].append(row("-evil", parent="app-1"))
+    ws.qdir.mkdir(parents=True, exist_ok=True)
+    (ws.qdir / "q1.json").write_text(
+        json.dumps(
+            {"id": "app-2", "db": "app", "blocks": "-evil", "mirror": {"db": "app", "id": "--all"}}
+        )
+    )
+    rc, out, _ = graph(capsys, ws, "--format", "json")
+    assert rc == 0
+    assert json.loads(out)["relations"] == []
+    shown = [i for _, args in ws.calls if args[0] == "show" for i in args[1:]]
+    assert shown and not [i for i in shown if i.startswith("-")]
