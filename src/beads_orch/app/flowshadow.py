@@ -183,6 +183,8 @@ def observe(
         last = _seen.get(key)
         if before == "start" and last == "needs-human":
             before = "needs-human"
+        elif before == "start" and last == "implement":
+            last = None  # sent back to implement (red gate, changes, conflict): dispatched anew
         _seen[key] = after
         if after in _END:
             _seen.pop(key, None)
