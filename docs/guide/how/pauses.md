@@ -19,6 +19,7 @@ When a run's output shows a quota or rate limit, and when you pause by hand. A p
 
 - `tools.*.provider` groups tools that share one limit; it is inferred when unset.
 - `orch pause <provider>` pauses by hand, `orch pause --all` holds every new ticket, `orch unpause` ends the pauses.
+- `orch pause --all` holds every new agent run, including reviews and rework. To finish what has started and start nothing new, use `orch drain` instead; see [Drain](drain.md).
 - The key is in [Configuration](../../reference/configuration.md), the commands `pause` and `unpause` in [CLI](../../reference/cli.md).
 
 ## Details
