@@ -885,7 +885,7 @@ def closed_with_labels(db: str, lbls=UNMERGED_LABELS) -> list[dict]:
 
 
 def ready(db):
-    d = bd(db, "ready", js=True) or []
+    d = bd(db, "ready", "--limit", "0", js=True) or []  # bd ready defaults to 100 rows
     return d.get("issues", []) if isinstance(d, dict) else d
 
 
