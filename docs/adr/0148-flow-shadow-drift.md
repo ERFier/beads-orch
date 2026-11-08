@@ -44,6 +44,8 @@ The `start`-after-`implement` rule of commit `6835a081` stays unchanged: a `star
 
 Rejected: **taking a re-pick from `implement` as a continuation without a `start` observation** (F2's model). It means changing `loop._run_ticket_job` to skip the `start` observation, a code path F2 task 5.1 replaces.
 
+*Amendment 2026-11-08:* Extended by [ADR-0152](0152-flow-shadow-followup.md) (the retry rule also covers `attempt-gate` and `replan`: a `start` of a ticket last seen at either node is a new dispatch, as commit `641623ab` has it).
+
 ### What this amends
 
 - [ADR-0139](0139-flow-engine-shadow.md) Decision 5: besides `start` after `needs-human` (the edge `needs-human>dispatch`), the shadow reads `gate-red` from `attempt-gate` after `implement` or `post-run-checks` as a failure before the gate (no `out-of-step`, the engine check stays) and `start` after `implement` as a new dispatch. ADR-0139 carries an amendment note. Its other decisions stay.
