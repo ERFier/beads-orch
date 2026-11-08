@@ -158,7 +158,11 @@ def test_approved_review_with_a_human_then_orch_approve_merges(
     assert _after(seen, tid, "approval") == [("approval-decided", "human-approval", {})]
     assert next(c for c in seen if c[3] == "human-approval")[5] == {"human-needed"}
     seen.clear()
+    memory = dict(flowshadow._seen)  # the dispatcher's memory, as orch approve runs elsewhere
     _approve(tid)
+    flowshadow._seen.clear()
+    flowshadow._seen.update(memory)
+    assert flowshadow._seen[(DB, tid)] == "human-approval"
     assert _edges(seen, tid) == [("human-approval", "human-approved", "merge")]
     loop.run(once=True)
     assert _edges(seen, tid) == [
@@ -167,6 +171,7 @@ def test_approved_review_with_a_human_then_orch_approve_merges(
     ]
     assert seen[-1][5] == frozenset()  # into the base branch
     assert not _drifts(capsys.readouterr().out)
+    assert (DB, tid) not in flowshadow._seen
 
 
 def test_approval_without_a_human_goes_to_merge(workspace, monkeypatch, seen, capsys):
