@@ -68,37 +68,37 @@ flowchart LR
     pipeline_start(["finished change queued"])
     pipeline_1_close_candidates["close-candidates"]
     pipeline_hold_1[/"hold close-candidates"/]
-    pipeline_2_propose["propose"]
-    pipeline_hold_2[/"hold propose"/]
-    pipeline_3_approve_proposal[/"approve-proposal"/]
-    pipeline_hold_3[/"hold approve-proposal"/]
-    pipeline_4_plan["plan"]
-    pipeline_hold_4[/"hold plan"/]
-    pipeline_5_release["release"]
-    pipeline_hold_5[/"hold release"/]
+    pipeline_2_release["release"]
+    pipeline_hold_2[/"hold release"/]
+    pipeline_3_propose["propose"]
+    pipeline_hold_3[/"hold propose"/]
+    pipeline_4_approve_proposal[/"approve-proposal"/]
+    pipeline_hold_4[/"hold approve-proposal"/]
+    pipeline_5_plan["plan"]
+    pipeline_hold_5[/"hold plan"/]
     pipeline_6_restart_self["restart-self"]
     pipeline_hold_6[/"hold restart-self"/]
     pipeline_done(["done"])
     pipeline_start -->|"start"| pipeline_1_close_candidates
-    pipeline_1_close_candidates -->|"done"| pipeline_2_propose
+    pipeline_1_close_candidates -->|"done"| pipeline_2_release
     pipeline_1_close_candidates -->|"fail"| pipeline_hold_1
     pipeline_hold_1 -->|"resume"| pipeline_1_close_candidates
-    pipeline_hold_1 -->|"skip"| pipeline_2_propose
-    pipeline_2_propose -->|"done"| pipeline_3_approve_proposal
-    pipeline_2_propose -->|"fail"| pipeline_hold_2
-    pipeline_hold_2 -->|"resume"| pipeline_2_propose
-    pipeline_hold_2 -->|"skip"| pipeline_3_approve_proposal
-    pipeline_3_approve_proposal -->|"done"| pipeline_4_plan
-    pipeline_3_approve_proposal -->|"fail"| pipeline_hold_3
-    pipeline_hold_3 -->|"resume"| pipeline_3_approve_proposal
-    pipeline_hold_3 -->|"skip"| pipeline_4_plan
-    pipeline_4_plan -->|"done"| pipeline_5_release
-    pipeline_4_plan -->|"fail"| pipeline_hold_4
-    pipeline_hold_4 -->|"resume"| pipeline_4_plan
-    pipeline_hold_4 -->|"skip"| pipeline_5_release
-    pipeline_5_release -->|"done"| pipeline_6_restart_self
-    pipeline_5_release -->|"fail"| pipeline_hold_5
-    pipeline_hold_5 -->|"resume"| pipeline_5_release
+    pipeline_hold_1 -->|"skip"| pipeline_2_release
+    pipeline_2_release -->|"done"| pipeline_3_propose
+    pipeline_2_release -->|"fail"| pipeline_hold_2
+    pipeline_hold_2 -->|"resume"| pipeline_2_release
+    pipeline_hold_2 -->|"skip"| pipeline_3_propose
+    pipeline_3_propose -->|"done"| pipeline_4_approve_proposal
+    pipeline_3_propose -->|"fail"| pipeline_hold_3
+    pipeline_hold_3 -->|"resume"| pipeline_3_propose
+    pipeline_hold_3 -->|"skip"| pipeline_4_approve_proposal
+    pipeline_4_approve_proposal -->|"done"| pipeline_5_plan
+    pipeline_4_approve_proposal -->|"fail"| pipeline_hold_4
+    pipeline_hold_4 -->|"resume"| pipeline_4_approve_proposal
+    pipeline_hold_4 -->|"skip"| pipeline_5_plan
+    pipeline_5_plan -->|"done"| pipeline_6_restart_self
+    pipeline_5_plan -->|"fail"| pipeline_hold_5
+    pipeline_hold_5 -->|"resume"| pipeline_5_plan
     pipeline_hold_5 -->|"skip"| pipeline_6_restart_self
     pipeline_6_restart_self -->|"done"| pipeline_done
     pipeline_6_restart_self -->|"fail"| pipeline_hold_6

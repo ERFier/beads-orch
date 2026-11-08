@@ -59,10 +59,10 @@ def test_req402_builtin_flow_is_valid(tmp_path, configured):
         steps = (
             [
                 "close-candidates",
+                "release",
                 "propose",
                 "approve-proposal",
                 "plan",
-                "release",
                 "follow-up",
                 "restart-self",
                 "command:x",
