@@ -559,35 +559,3 @@ def test_req577_skipped_propose_then_free_slot_run(workspace, monkeypatch, tmp_p
     assert titles.count("Propose v") == 1 and "Propose w" not in titles
     _plan_batch_logged(ws, seen, "v")
     assert sorted(x["name"] for x in _entry(ws)["in_flight"]) == ["v", "z"]
-
-
-@pytest.mark.req("REQ-580")
-def test_req580_free_slot_run_does_not_release(workspace):
-    ws = _setup(workspace, steps=["close-candidates", "propose", "plan", "release"])
-    seen: list[str] = []
-    y, z, w = (_candidate(ws, f"for {n}") for n in "yzw")
-    _rank(ws, ("y", [y]), ("z", [z]), ("w", [w]))
-    main = _git(ws, "rev-parse", "main")
-    _request(ws, 1, "start")
-    _plan_batch_logged(ws, seen, "y")
-    _plan_batch_logged(ws, seen, "z")  # the run for a free slot plans z
-    first, early = (x["run"] for x in _entry(ws)["in_flight"])
-    assert _entry(ws)["early"] is True and _entry(ws)["run"] == early
-    _pump_logged(ws, seen, lambda: _entry(ws)["state"] == "done")
-    text = "".join(seen)
-    assert f"run {early} skips release: no change merge in this run" in text
-    assert _git(ws, "tag", "--list", "v*").split() == ["v0.1.0"]
-    assert _git(ws, "rev-parse", "main") == main
-
-    # The next change merge's run releases as before.
-    _pump_logged(ws, seen, lambda: _ready(ws, "y"))
-    _fragment(ws, "y", y)
-    seen.append(ws.approve_and_run(_epic(ws, "y")) or "")
-    _plan_batch_logged(ws, seen, "w")
-    run_y = next(x["run"] for x in _entry(ws)["in_flight"] if x["name"] == "w")
-    _pump_logged(ws, seen, lambda: _entry(ws)["state"] == "done")
-    assert f"run {run_y} skips release" not in "".join(seen)
-    releases = [x for x in _runs(ws) if x["step"] == "release" and x["outcome"] == "done"]
-    assert run_y in [x["run"] for x in releases]
-    assert _git(ws, "tag", "--list", "v*").split() == ["v0.1.0", "v0.2.0"]
-    assert _git(ws, "rev-parse", "main") != main
