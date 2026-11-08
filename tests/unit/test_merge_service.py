@@ -107,6 +107,9 @@ class World:
     def drop(self, unit):
         self.stored.pop(unit, None)
 
+    def drop_misfiled(self):
+        return ()
+
     # GateRunner
     def run(self, request):
         self.calls.append("gate")
