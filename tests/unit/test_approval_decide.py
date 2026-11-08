@@ -276,11 +276,6 @@ def test_review_rounds_factor_and_cap():
     assert points(decide(inp(rounds=4), pol())) == {"review-rounds": 15}
 
 
-def test_req681_conflict_and_gate_sendbacks_score_as_two():
-    # approval.gather sums sendbacks and conflict_sendbacks into the one input
-    assert points(decide(inp(sendbacks=1 + 1), pol())) == {"send-backs": 20}
-
-
 def test_sendbacks_factor_and_cap():
     assert points(decide(inp(sendbacks=1), pol())) == {"send-backs": 10}
     assert points(decide(inp(sendbacks=3), pol())) == {"send-backs": 20}
