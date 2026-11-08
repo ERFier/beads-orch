@@ -519,12 +519,6 @@ KEYS: tuple[Key, ...] = (
         )
         for name, value in config.PIPELINE_DEFAULTS.items()
     ),
-    Key(
-        "repos.*.pipeline.propose_early",
-        "policy",
-        help="Removed; ignored with a warning (ADR-0118).",
-        since="0.45.0",
-    ),
     Key("repos.*.pipeline.steps", "policy", help="Ordered pipeline steps.", since="0.17.0"),
     Key(
         "repos.*.pipeline.timeout_s",
