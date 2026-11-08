@@ -526,6 +526,8 @@ class Admission:
 
     @contextmanager
     def admit(self, need: Need, label: str, *, tool_limit: int | None = None) -> Iterator[None]:
+        from .services.admission import holds_gates, is_release_gate  # lazy, as manager()
+
         start = _Start(need, label, tool_limit, threading.get_ident())
         try:
             with self.condition:
@@ -550,12 +552,24 @@ class Admission:
                         limits.cpu_target,
                         limits.gate_cpu_target,
                     )
-                    reasons = [
-                        manager().resource(
-                            replace(s.need, tool_limit=s.tool_limit), running, caps, readings, swap
-                        )
-                        for s in self._waiting
-                    ]
+                    adm = manager()
+                    # release gates first, each in its waiting order (REQ-673); the list keeps
+                    # that order for the next check and for pool.json
+                    order = adm.order([s.need for s in self._waiting])
+                    self._waiting[:] = [self._waiting[i] for i in order]
+
+                    needs = [replace(s.need, tool_limit=s.tool_limit) for s in self._waiting]
+                    reasons = [adm.resource(n, running, caps, readings, swap) for n in needs]
+                    if any(
+                        is_release_gate(n) and holds_gates(reason)
+                        for n, reason in zip(needs, reasons, strict=True)
+                    ):  # a release gate waits for gate room: it holds the other gates (REQ-674)
+                        reasons = [
+                            reason
+                            if is_release_gate(n)
+                            else adm.resource(n, running, caps, readings, swap, release_waits=True)
+                            for n, reason in zip(needs, reasons, strict=True)
+                        ]
                     own = reasons[self._waiting.index(start)]
                     if start.slot_wait and own:
                         release_slot()  # the checks refuse again: give the reservation back

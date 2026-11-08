@@ -253,3 +253,10 @@ def test_req615_project_keeps_the_slot_order_and_names_of_every_kind_of_unit():
     by_ref = {c.ref: c.slot_name for c in view.changes}
     assert [by_ref[r] for r in view.holding] == ["y", "replan-app-7"]
     assert [by_ref[r] for r in view.waiting] == ["bugs-z", "bugs-gate-output"]
+
+
+def test_req658_graph_need_not_gathered():
+    m = project(Facts(repos=(RepoFacts("app"),)))
+    with pytest.raises(LookupError, match="Need.GRAPH"):
+        _ = m.graph
+    assert m.problems == ()

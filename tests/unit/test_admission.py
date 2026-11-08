@@ -14,6 +14,7 @@ from beads_orch.core.admission import (
 )
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.services.admission import (
+    RELEASE_HOLD,
     AdmissionFacts,
     AdmissionManager,
     Drain,
@@ -22,6 +23,8 @@ from beads_orch.services.admission import (
     SlotUnit,
     Wip,
     change_merge_priority,
+    holds_gates,
+    is_release_gate,
     rank_key,
 )
 
@@ -42,8 +45,8 @@ def bug(name, priority=2, since=None, expedited=False):
     return SlotUnit(f"app:{name}", name, UnitKind.BUG_BATCH, priority, since, expedited)
 
 
-def need(gate=False, mem=100.0, cores=1.0, **kw):
-    return ResourceNeed("w", "r", "claude", gate, mem, cores, **kw)
+def need(gate=False, mem=100.0, cores=1.0, work="w", **kw):
+    return ResourceNeed(work, "r", "claude", gate, mem, cores, **kw)
 
 
 READ = Readings(mem_available_mb=10000, swap_used_mb=0, load1=0.0, cpus=8)
@@ -127,6 +130,49 @@ def test_req644_nothing_runs_admits():
     assert M.resource(need(mem=None, cores=None), [], limits, READ, False) == ""
     why = M.resource(need(mem=None, cores=None), [need()], limits, READ, False)
     assert why == "no estimate yet, waits until nothing else runs"
+
+
+def test_req673_release_first():
+    merge_gate = need(gate=True, work="merge")
+    agent = need()
+    release_a = need(gate=True, work="release")
+    release_b = need(gate=True, work="release")
+    attempt = need(gate=True, work="attempt")
+    waiting = [merge_gate, agent, release_a, release_b, attempt]
+    assert M.order(waiting) == [2, 3, 0, 1, 4]
+    assert M.order([need(), need(gate=True, work="attempt")]) == [0, 1]
+    assert M.order([]) == []
+    assert is_release_gate(release_a) and not is_release_gate(agent)
+    assert not is_release_gate(need(gate=True, work="merge"))
+
+
+def test_req674_hold_reasons():
+    holding = [
+        "max_gates 2 reached",
+        "cpu: gates 4.0 of 3.6 cores, need 4.4, gate share 60 %",
+    ]
+    not_holding = [
+        "",
+        "memory: need 100 MB, free 50 MB above reserve 500 MB",
+        "swap use growing",
+        "cpu: busy 6.0 of 8 cores, need 1.0, target 50 %",
+        "no estimate yet, waits until nothing else runs",
+        "waiting for earlier start",
+    ]
+    assert [holds_gates(r) for r in holding] == [True, True]
+    assert [holds_gates(r) for r in not_holding] == [False] * len(not_holding)
+
+
+def test_req674_resource_holds_other_gates():
+    limits = ResourceLimits(max_gates=4)
+    for work in ("attempt", "rerun", "merge", "pipeline"):
+        gate = need(gate=True, work=work)
+        assert M.resource(gate, [], limits, READ, False, release_waits=True) == RELEASE_HOLD
+    assert M.resource(need(), [], limits, READ, False, release_waits=True) == ""
+    release = need(gate=True, work="release")
+    limits = ResourceLimits(max_gates=1)
+    why = M.resource(release, [need(gate=True)], limits, READ, False, release_waits=True)
+    assert why == "max_gates 1 reached"
 
 
 def test_req644_tool_limit_memory_swap_and_cpu_target_in_order():

@@ -191,7 +191,7 @@ def test_req634_no_production_caller_puts_or_catches_stale_record():
             checked.add(rel)
         offenders += _question_store_offenders(source, rel)
     # the scan really reaches the modules that use the store, whatever alias they import it by
-    assert {"kinds.py", "cli.py", "agents.py", "loop.py", "gitops.py", "graph.py"} <= checked
+    assert {"kinds.py", "cli.py", "agents.py", "loop.py", "gitops.py"} <= checked
     assert offenders == []
 
 

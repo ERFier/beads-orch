@@ -73,6 +73,17 @@ def test_req514_flag_set(workspace):
 
 
 @pytest.mark.req("REQ-514")
+def test_req514_flag_on_a_candidate(workspace):
+    ws = _setup(workspace)
+    tid = ws.bd(
+        REPO, "create", "Cand", "-t", "task", "-d", "d", "-p", "2", "-l", "openspec-candidate"
+    )["id"]
+    out = ws.orch("release", "after", tid)
+    assert f"{tid}: a release starts after the change that takes it merges" in out
+    assert flagged(ws.issues(REPO)[tid])
+
+
+@pytest.mark.req("REQ-514")
 def test_req514_flag_removed(workspace):
     ws = _setup(workspace)
     tid = _ticket(ws)

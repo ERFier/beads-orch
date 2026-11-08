@@ -185,16 +185,6 @@ def prune(
     return kept, removed
 
 
-def waiting(open_by_db: dict[str, list[dict]], has: Callable[[str, dict, str], bool]) -> list[str]:
-    """Return the sorted keys of open tickets awaiting review or merge in every database."""
-    return sorted(
-        key(db, x["id"])
-        for db, rows in open_by_db.items()
-        for x in rows
-        if has(db, x, "awaiting-review") or has(db, x, "ready-to-merge")
-    )
-
-
 _CHANGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
 
 

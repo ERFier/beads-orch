@@ -835,8 +835,9 @@ def _classify_run(db, tid, cwd, strategy, run):
     failure = None
     question_open = False
     changed = False
-    if res is None:
+    if res is None or (run["returncode"] != 0 and run["exc"] is None and not run["timed_out"]):
         failure = _safe_classify(strategy, run["stdout"], run["stderr"], tid)
+    if res is None:
         question_open = any(not q.answer for q in question_repo().questions(db, tid))
         if run["timed_out"]:
             changed = worktree_changed(cwd)
@@ -847,7 +848,7 @@ def _classify_run(db, tid, cwd, strategy, run):
         run["stderr"],
         run["seconds"],
         result_error=run["result_error"],
-        failure=failure,
+        failure=failure if res is None else None,
         question_open=question_open,
         timed_out=run["timed_out"],
         worktree_changed=changed,
@@ -1144,6 +1145,22 @@ def _run_agent(
         meta["detail"] = detail
     if kind == "quota" and failure.until is not None:
         meta["until"] = failure.until
+    ok = run["ok"]
+    res = run["res"]
+    if (
+        kind == "agent"
+        and failure is not None
+        and failure.cls in ("quota", "network")
+        and isinstance(res, dict)
+        and res.get("status") == "done"
+    ):
+        # A done result then the provider's limit (exit != 0): the result is the outcome;
+        # only the pause is recorded (kinds.handle_unavailable), the ticket is not requeued.
+        ok = True
+        meta["unavailable"] = failure.cls
+        meta["detail"] = failure.detail
+        if failure.cls == "quota" and failure.until is not None:
+            meta["until"] = failure.until
     if first:
         meta["continued"] = first
     runs = [run1, run] if first else [run]
@@ -1156,7 +1173,7 @@ def _run_agent(
     restored = [r["restored"] for r in runs if r["restored"]]
     if restored:
         meta["restored"] = "; ".join(restored)
-    return run["ok"], run["res"], meta
+    return ok, res, meta
 
 
 def _check_install(tid, before, rf):

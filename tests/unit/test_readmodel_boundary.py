@@ -1,4 +1,7 @@
-"""cli.py renders from the read model and calls no computing function (REQ-618, Decision 7)."""
+"""cli.py renders from the read model and calls no computing function (REQ-618, Decision 7).
+
+graph.py only renders the read model too, and the helpers that classified rows are gone (REQ-661).
+"""
 
 from __future__ import annotations
 
@@ -6,7 +9,11 @@ import ast
 from collections.abc import Iterable
 from pathlib import Path
 
+import pytest
+
 CLI = Path(__file__).resolve().parents[2] / "src" / "beads_orch" / "cli.py"
+GRAPH = CLI.parent / "graph.py"
+FLOW = CLI.parent / "flow.py"
 
 #: Functions that compute state; a view function must read the read model instead.
 COMPUTING = (
@@ -85,3 +92,142 @@ def test_req618_old_computation_found() -> None:
 
     attr = "def cmd_queue(s):\n    return loop.dispatchable(s)\n"
     assert [(v, n) for v, _, n in forbidden_calls(attr)] == [("cmd_queue", "dispatchable")]
+
+
+#: Modules graph.py may not import: the Beads, state, store, journal, loop, cli and gitops layers.
+FORBIDDEN_MODULES = (
+    "beads",
+    "shared",
+    "journal",
+    "state",
+    "loop",
+    "cli",
+    "gitops",
+    "adapters.beads",
+    "store",
+)
+#: Names of the old row classification; graph.py takes them from the read model (REQ-661).
+REMOVED_NAMES = frozenset(
+    "kind_of step_of status_of HOLD_ORDER instance instance_id loops_of path_of queue_positions "
+    "select closure relations _all_relations _with_dependencies _queue _rows _labels _role "
+    "_role_kind _questions_for _is_open _id _id_ok".split()
+)
+#: The one module whose `select` graph.py may call: the read-model view helper, not a classifier.
+FLOWVIEW = "services.flowview"
+
+
+def _forbidden(name: str) -> bool:
+    return any(name == m or name.startswith(m + ".") for m in FORBIDDEN_MODULES)
+
+
+def _module(node: ast.ImportFrom) -> str:
+    """The module of a `from` import below `beads_orch` (`""` for `from . import x`)."""
+    mod = node.module or ""
+    if node.level == 0:
+        return "" if mod == "beads_orch" else mod.removeprefix("beads_orch.")
+    return mod
+
+
+def graph_findings(source: str) -> list[str]:
+    """Forbidden imports, definitions of removed names and calls of them in a graph.py source."""
+    tree = ast.parse(source)
+    found: list[tuple[int, str]] = []
+    aliases: dict[str, str] = {}  # local name -> dotted name it stands for
+    from_flowview: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                name = a.name.removeprefix("beads_orch.")
+                aliases[a.asname or a.name.split(".")[0]] = name
+                if _forbidden(name):
+                    found.append((node.lineno, f"import {name}"))
+        elif isinstance(node, ast.ImportFrom):
+            mod = _module(node)
+            for a in node.names:
+                local = a.asname or a.name
+                full = f"{mod}.{a.name}" if mod else a.name
+                aliases[local] = full
+                if mod == FLOWVIEW:
+                    from_flowview.add(local)
+            if _forbidden(mod):
+                found.append((node.lineno, f"import {mod}"))
+            else:
+                for a in node.names:
+                    full = f"{mod}.{a.name}" if mod else a.name
+                    if _forbidden(full):
+                        found.append((node.lineno, f"import {full}"))
+    for node in tree.body:
+        targets: list[ast.expr] = []
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            if node.name in REMOVED_NAMES:
+                found.append((node.lineno, f"defines {node.name}"))
+        elif isinstance(node, ast.Assign):
+            targets = list(node.targets)
+        elif isinstance(node, ast.AnnAssign):
+            targets = [node.target]
+        for t in targets:
+            if isinstance(t, ast.Name) and t.id in REMOVED_NAMES:
+                found.append((node.lineno, f"defines {t.id}"))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        dotted = _dotted(node.func)
+        if dotted is None:
+            continue
+        head, _, rest = dotted.partition(".")
+        full = aliases.get(head, head) + (f".{rest}" if rest else "")
+        if _forbidden(full):
+            found.append((node.lineno, f"calls {dotted}"))
+        elif "." not in dotted and dotted in REMOVED_NAMES and dotted not in from_flowview:
+            found.append((node.lineno, f"calls {dotted}"))
+    return [f"line {ln}: {text}" for ln, text in sorted(found, key=lambda f: f[0])]
+
+
+def removed_helpers() -> list[str]:
+    """The removed helpers still defined at the top level of cli.py or flow.py."""
+    gone = {CLI: "pause_inputs", FLOW: "waiting"}
+    found: list[str] = []
+    for path, name in gone.items():
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        if any(isinstance(n, ast.FunctionDef) and n.name == name for n in tree.body):
+            found.append(f"{path.name} defines {name}")
+    return found
+
+
+def test_req661_boundary_check_on_the_tree() -> None:
+    found = graph_findings(GRAPH.read_text(encoding="utf-8"))
+    assert not found, "; ".join(f"graph.py {f}" for f in found)
+    gone = removed_helpers()
+    assert not gone, "; ".join(gone)
+
+
+@pytest.mark.parametrize(
+    ("snippet", "expected"),
+    [
+        pytest.param(
+            "from . import beads\n\ndef collect(m):\n    return beads.all_issues('a')\n",
+            ["line 1: import beads", "line 4: calls beads.all_issues"],
+            id="beads-import-and-call",
+        ),
+        pytest.param("def select(x):\n    return x\n", ["line 1: defines select"], id="defines"),
+        pytest.param(
+            "x = _with_dependencies(r)\n", ["line 1: calls _with_dependencies"], id="bare-call"
+        ),
+        pytest.param(
+            "from .store.changes import changes\n",
+            ["line 1: import store.changes"],
+            id="store-import",
+        ),
+        pytest.param(
+            "from .adapters.beads import tracker\n",
+            ["line 1: import adapters.beads"],
+            id="adapter-import",
+        ),
+        pytest.param(
+            "from .services.flowview import select\nselect(f, s)\n", [], id="flowview-select"
+        ),
+    ],
+)
+def test_req661_old_classification_found(snippet: str, expected: list[str]) -> None:
+    found = graph_findings(snippet)
+    assert found == expected

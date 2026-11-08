@@ -252,8 +252,9 @@ def harness(monkeypatch, tmp_path):
         h.close()
 
 
-def _need(mem=1500, cores=3, gate=True, tool=""):
-    return pool.Need("attempt" if gate else "implement", "app", tool, gate, mem, cores)
+def _need(mem=1500, cores=3, gate=True, tool="", work=None, repo="app"):
+    work = work or ("attempt" if gate else "implement")
+    return pool.Need(work, repo, tool, gate, mem, cores)
 
 
 def test_req267_memory_would_not_fit(harness):
@@ -478,6 +479,272 @@ def test_req268_fifo(harness):
     assert not second.is_set()
     release.set()
     assert second.wait(5)
+
+
+def _release(**kw):
+    return _need(work="release", **kw)
+
+
+def test_req673_release_passes_earlier_merge_gate(harness):
+    h = harness(max_gates=1)
+    with h.adm.admit(_need(), "A: attempt gate"):
+        merge, merge_release = h.start(_need(work="merge"), "app-7: merge gate")
+        h.waiting()
+        rel, rel_release = h.start(_release(), "app: release gate")
+        h.waiting(2)
+        assert [r["label"] for r in pool.read_waiting(h.path)] == [
+            "app: release gate",
+            "app-7: merge gate",
+        ]
+    assert rel.wait(5)
+    assert not merge.is_set()
+    assert "app-7: merge gate waits: waiting for release gate" in h.logs
+    rel_release.set()
+    assert merge.wait(5)
+
+
+def test_req673_two_release_gates(harness):
+    h = harness(max_gates=1)
+    with h.adm.admit(_need(), "A: attempt gate"):
+        a, a_release = h.start(_release(repo="a"), "a: release gate")
+        h.waiting()
+        b, _ = h.start(_release(repo="b"), "b: release gate")
+        h.waiting(2)
+    assert a.wait(5)
+    assert not b.is_set()
+    a_release.set()
+    assert b.wait(5)
+
+
+def test_req674_gate_share_holds_attempt_gate(harness):
+    h = harness(gate_cpu_target=60)
+    h.reading = pool.Readings(1800, 0, 0, 6)
+    with h.adm.admit(_need(cores=4.0), "A: merge gate"):
+        rel, _ = h.start(_release(cores=4.4), "app: release gate")
+        h.waiting()
+        entered, _ = h.start(_need(cores=1.0), "B: attempt gate")
+        h.waiting(2)
+        for _ in range(3):
+            h.recheck()
+        assert h.logs.count("B: attempt gate waits: waiting for release gate") == 1
+        assert not entered.is_set() and not rel.is_set()
+    assert rel.wait(5)
+    assert not entered.is_set()
+
+
+def test_req674_agents_not_held(harness):
+    h = harness(max_gates=2)
+    with h.adm.admit(_need(), "A: merge gate"), h.adm.admit(_need(), "B: merge gate"):
+        rel, _ = h.start(_release(), "app: release gate")
+        h.waiting()
+        assert h.logs == ["app: release gate waits: max_gates 2 reached"]
+        agent, _ = h.start(_need(gate=False, work="review"), "C: review agent run")
+        assert agent.wait(5)
+        assert not rel.is_set()
+
+
+def test_req674_memory_wait_does_not_hold(harness):
+    h = harness(memory_reserve_mb=512, cpu_target=90)
+    with h.adm.admit(_need(mem=0, gate=False), "A: agent run"):
+        rel, _ = h.start(_release(mem=3000), "app: release gate")
+        h.waiting()
+        assert "memory:" in h.logs[0]
+        merge, _ = h.start(_need(mem=500, cores=1, work="merge"), "C: merge gate")
+        assert merge.wait(5)
+        assert not rel.is_set()
+        assert not any("waiting for release gate" in line for line in h.logs)
+
+
+def test_req674_running_gates_finish(harness):
+    h = harness(max_gates=2)
+    first_in, first_out = h.start(_need(work="merge"), "A: merge gate")
+    second_in, second_out = h.start(_need(work="merge"), "B: merge gate")
+    assert first_in.wait(5) and second_in.wait(5)
+    rel, _ = h.start(_release(), "app: release gate")
+    h.waiting()
+    assert not rel.is_set()
+    assert first_in.is_set() and second_in.is_set()
+    first_out.set()
+    assert rel.wait(5)
+    assert h.adm._running and not h.errors
+
+
+HOLD = "waiting for release gate"
+
+
+def _two_running_gates(h):
+    """Fill max_gates = 2 with two running gates; returns their release events."""
+    a_in, a_out = h.start(_need(work="merge"), "A: merge gate")
+    b_in, b_out = h.start(_need(work="merge"), "B: merge gate")
+    assert a_in.wait(5) and b_in.wait(5)
+    return a_out, b_out
+
+
+def test_req268_gate_held_for_release_logs_once(harness):
+    h = harness(max_gates=2)
+    _two_running_gates(h)
+    rel, _ = h.start(_release(), "app: release gate")
+    h.waiting()
+    held, _ = h.start(_need(work="merge"), "C: merge gate")
+    h.waiting(2)
+    for _ in range(3):
+        h.recheck()
+    assert [line for line in h.logs if line.startswith("C:")] == [f"C: merge gate waits: {HOLD}"]
+    assert not held.is_set() and not rel.is_set()
+
+
+def test_req673_no_release_waits_keeps_fifo(harness):
+    h = harness(max_gates=1)
+    with h.adm.admit(_need(), "A: attempt gate"):
+        first, first_release = h.start(_need(work="merge"), "B: merge gate")
+        h.waiting()
+        second, _ = h.start(_need(work="merge"), "C: merge gate")
+        h.waiting(2)
+        assert [r["label"] for r in pool.read_waiting(h.path)] == ["B: merge gate", "C: merge gate"]
+    assert first.wait(5)
+    assert not second.is_set()
+    assert not any(HOLD in line for line in h.logs)
+    first_release.set()
+    assert second.wait(5)
+
+
+@pytest.mark.parametrize("work", ["pipeline", "rerun", "merge", "attempt"])
+def test_req674_every_gate_work_is_held(harness, work):
+    h = harness(max_gates=2)
+    _two_running_gates(h)
+    rel, _ = h.start(_release(), "app: release gate")
+    h.waiting()
+    entered, _ = h.start(_need(work=work), f"X: {work} gate")
+    h.waiting(2)
+    assert not entered.is_set()
+    rows = {r["label"]: r["reason"] for r in pool.read_waiting(h.path)}
+    assert rows[f"X: {work} gate"] == HOLD
+    assert rows["app: release gate"] == "max_gates 2 reached"
+
+
+@pytest.mark.parametrize(
+    ("limits", "reading", "need", "expected"),
+    [
+        ({"memory_reserve_mb": 512}, (10000, 65, 0, 12), {}, "swap use growing"),
+        ({"cpu_target": 90}, (1800, 0, 12, 12), {}, "cpu: busy"),
+        ({"memory_reserve_mb": 512}, (10000, 0, 0, 12), {"mem": None}, "no estimate yet"),
+    ],
+    ids=["swap", "cpu-busy", "no-estimate"],
+)
+def test_req674_other_reasons_hold_nothing(harness, limits, reading, need, expected):
+    h = harness(**limits)
+    with h.adm.admit(_need(mem=0, cores=0, gate=False), "A: agent run"):
+        h.reading = pool.Readings(*reading)
+        if expected == "swap use growing":  # growth shows at every check
+            swap = [reading[1]]
+
+            def growing():
+                swap[0] += 100
+                return pool.Readings(reading[0], swap[0], reading[2], reading[3])
+
+            h.adm.readings = growing
+        rel, _ = h.start(_release(**need), "app: release gate")
+        h.waiting()
+        assert expected in h.logs[0]
+        merge, _ = h.start(_need(mem=0, cores=0, work="merge"), "C: merge gate")
+        if expected != "no estimate yet":
+            h.waiting(2)
+        assert not rel.is_set()
+        assert not any(HOLD in line for line in h.logs)
+        if expected == "no estimate yet":
+            assert merge.wait(5)  # its own checks pass
+
+
+def test_req674_reasons_change_back_when_release_starts(harness):
+    h = harness(max_gates=2)
+    first_out, _ = _two_running_gates(h)
+    rel, _ = h.start(_release(), "app: release gate")
+    h.waiting()
+    merge, _ = h.start(_need(work="merge"), "C: merge gate")
+    attempt, _ = h.start(_need(), "D: attempt gate")
+    h.waiting(3)
+    before = list(h.logs)
+    assert f"C: merge gate waits: {HOLD}" in before and f"D: attempt gate waits: {HOLD}" in before
+    first_out.set()
+    assert rel.wait(5)
+    h.waiting(2)
+    for label in ("C: merge gate", "D: attempt gate"):
+        mine = [line for line in h.logs if line.startswith(label)]
+        assert mine[-1] == f"{label} waits: max_gates 2 reached"  # the reason changed back
+        assert sum(HOLD in line for line in mine) == 1
+    rows = {r["label"]: r["reason"] for r in pool.read_waiting(h.path)}
+    assert rows == {
+        "C: merge gate": "max_gates 2 reached",
+        "D: attempt gate": "max_gates 2 reached",
+    }
+    assert not merge.is_set() and not attempt.is_set()
+
+
+def test_req674_second_release_gate_is_not_held_by_the_first(harness):
+    h = harness(max_gates=2)
+    _two_running_gates(h)
+    a, _ = h.start(_release(repo="a"), "a: release gate")
+    h.waiting()
+    b, _ = h.start(_release(repo="b"), "b: release gate")
+    h.waiting(2)
+    rows = {r["label"]: r["reason"] for r in pool.read_waiting(h.path)}
+    assert rows == {
+        "a: release gate": "max_gates 2 reached",
+        "b: release gate": "max_gates 2 reached",
+    }
+    assert not any(HOLD in line for line in h.logs)
+    assert not a.is_set() and not b.is_set()
+
+
+def test_req673_pool_json_order_is_admission_order(harness):
+    h = harness(max_gates=1)
+    with h.adm.admit(_need(), "A: attempt gate"):
+        for label, need in [
+            ("B: merge gate", _need(work="merge")),
+            ("a: release gate", _release(repo="a")),
+            ("C: attempt gate", _need()),
+            ("b: release gate", _release(repo="b")),
+        ]:
+            h.start(need, label)
+            h.waiting(len(pool.read_waiting(h.path)) + 1)
+        assert [r["label"] for r in pool.read_waiting(h.path)] == [
+            "a: release gate",
+            "b: release gate",
+            "B: merge gate",
+            "C: attempt gate",
+        ]
+
+
+def test_req674_held_start_cancelled_by_stop_leaves_pool_json(harness):
+    h = harness(max_gates=2)
+    _two_running_gates(h)
+    stopped, outcome = set(), []
+    h.adm.stopping = lambda: h.threading.get_ident() in stopped
+
+    def run_held():
+        try:
+            with h.adm.admit(_need(work="merge"), "C: merge gate"):
+                outcome.append("started")
+        except pool.StartCancelled:
+            outcome.append("cancelled")
+
+    rel, _ = h.start(_release(), "app: release gate")
+    h.waiting()
+    t = h.threading.Thread(target=run_held)
+    t.start()
+    h.waiting(2)
+    assert [r["label"] for r in pool.read_waiting(h.path)] == [
+        "app: release gate",
+        "C: merge gate",
+    ]
+    with h.adm.condition:
+        stopped.add(t.ident)
+        h.adm.condition.notify_all()
+    t.join(timeout=5)
+    assert not t.is_alive()
+    assert outcome == ["cancelled"]
+    assert [r["label"] for r in pool.read_waiting(h.path)] == ["app: release gate"]
+    assert not rel.is_set()
 
 
 def test_req267_admission_off_by_default(harness):
