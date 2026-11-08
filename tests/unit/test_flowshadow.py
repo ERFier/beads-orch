@@ -147,7 +147,7 @@ def test_req651_wrong_decision_after_a_failure_before_the_gate():
         "db", "T-1", "attempt-gate", "gate-red", "needs-human", record=rec(attempts=1)
     )
     (line,) = lines()
-    assert line["kind"] == "other-target" and line["frm"] == "attempt-gate"
+    assert line["kind"] == "other-target" and line["from"] == "attempt-gate"
     assert line["expected"] == "implement"
 
 
