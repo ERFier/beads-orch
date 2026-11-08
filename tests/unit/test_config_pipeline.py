@@ -127,7 +127,7 @@ def test_unknown_key(tmp_path):
     fails(
         tmp_path,
         'steps = ["plan"]\nbogus = 1',
-        f"{PW} unknown key 'bogus'; known: commands, human, max_changes, propose_early, "
+        f"{PW} unknown key 'bogus'; known: commands, human, max_changes, "
         "propose_role, release_branch, steps, timeout_s, "
         "validate_command, version_command",
     )
@@ -143,7 +143,7 @@ def test_unknown_key(tmp_path):
             f"{PW} max_changes needs integration_branches = true in [repos.sys]",
         ),
         (
-            'steps = ["close-candidates", "propose", "release"]\n'
+            'steps = ["close-candidates", "release", "propose"]\n'
             'max_changes = 2\nrelease_branch = "release"',
             "integration_branches = true",
             f"{PW} max_changes needs a plan step",
@@ -178,50 +178,39 @@ def test_req369_valid_parallel_keys(tmp_path):
 def test_default_parallel_keys_load_without_integration_branches(tmp_path):
     cfg = load(
         tmp_path,
-        table('steps = ["close-candidates"]\nmax_changes = 1\npropose_early = false'),
+        table('steps = ["close-candidates"]\nmax_changes = 1'),
     )
     assert cfg.pipelines["sys"]["max_changes"] == 1
     assert "propose_early" not in cfg.pipelines["sys"]
 
 
-WARNING = "[repos.sys.pipeline] propose_early is removed and ignored (ADR-0118)"
-
-
-@pytest.fixture
-def fresh_warnings():
-    from beads_orch import config
-
-    config._PROPOSE_EARLY_WARNED.clear()
-    yield
-    config._PROPOSE_EARLY_WARNED.clear()
+REMOVED = f"{PW} propose_early was removed in 0.53.0; delete it (ADR-0118)"
 
 
 @pytest.mark.req("REQ-578")
-def test_req578_old_configuration(tmp_path, capsys, fresh_warnings):
-    body = table('steps = ["propose", "plan"]\nmax_changes = 1\npropose_early = true')
-    cfg = load(tmp_path, body, repo_extra="integration_branches = true")
-    load(tmp_path, body, repo_extra="integration_branches = true")
-    assert capsys.readouterr().err.count(WARNING) == 1
-    assert "propose_early" not in cfg.pipelines["sys"]
+def test_req578_old_configuration(tmp_path):
+    fails(
+        tmp_path,
+        'steps = ["propose", "plan"]\nmax_changes = 1\npropose_early = true',
+        REMOVED,
+        repo_extra="integration_branches = true",
+    )
 
 
 @pytest.mark.req("REQ-578")
-def test_req578_any_value(tmp_path, capsys, fresh_warnings):
-    cfg = load(tmp_path, table('steps = ["propose", "plan"]\npropose_early = "yes"'))
-    assert WARNING in capsys.readouterr().err
-    assert "propose_early" not in cfg.pipelines["sys"]
+def test_req578_any_value(tmp_path):
+    fails(tmp_path, 'steps = ["propose", "plan"]\npropose_early = "yes"', REMOVED)
 
 
 @pytest.mark.req("REQ-578")
-def test_req578_without_the_key(tmp_path, capsys, fresh_warnings):
+def test_req578_without_the_key(tmp_path, capsys):
     load(tmp_path, table('steps = ["propose", "plan"]'))
     assert "propose_early" not in capsys.readouterr().err
 
 
 @pytest.mark.req("REQ-578")
-def test_req578_counts_for_no_rule(tmp_path, fresh_warnings):
-    cfg = load(tmp_path, table('steps = ["close-candidates"]\npropose_early = true'))
-    assert cfg.pipelines["sys"]["max_changes"] == 1
+def test_req578_refused_without_a_propose_step(tmp_path):
+    fails(tmp_path, 'steps = ["close-candidates"]\npropose_early = true', REMOVED)
 
 
 @pytest.mark.req("REQ-149")
@@ -270,49 +259,38 @@ def test_propose_before_plan_loads(tmp_path):
     load(tmp_path, table('steps = ["propose", "approve-proposal", "plan"]'))
 
 
-RELEASE_AFTER = "[repos.sys.pipeline] steps: release after propose runs only in a change merge's"
 # release_branch defaults to "main": the base branch must differ (REQ-510)
 REL_KW = {"repo_extra": 'base_branch = "develop"'}
 
 
 @pytest.fixture
-def fresh_release_after_propose():
+def fresh_deprecation():
     from beads_orch import config
 
-    config._RELEASE_AFTER_PROPOSE_WARNED.clear()
     config._DEPRECATION_WARNED.clear()
     yield
-    config._RELEASE_AFTER_PROPOSE_WARNED.clear()
     config._DEPRECATION_WARNED.clear()
 
 
 @pytest.mark.req("REQ-579")
-def test_req579_release_after_plan(tmp_path, capsys, fresh_release_after_propose):
-    from beads_orch import config
-
-    load(tmp_path, table('steps = ["close-candidates", "propose", "plan", "release"]'), **REL_KW)
-    err = capsys.readouterr().err
-    assert err.count(RELEASE_AFTER) == 1
-    assert err.count(config.release_after_propose_text("sys")) == 1
-    assert err.count(config.deprecated_release_text("sys")) == 1
+def test_req579_release_after_plan(tmp_path):
+    fails(
+        tmp_path,
+        'steps = ["close-candidates", "propose", "plan", "release"]',
+        f"{PW} steps: release after propose is not allowed; "
+        "move it before propose or to [repos.sys.release] (ADR-0118)",
+        **REL_KW,
+    )
 
 
 @pytest.mark.req("REQ-579")
-def test_req579_release_before_propose(tmp_path, capsys, fresh_release_after_propose):
+def test_req579_release_before_propose(tmp_path, capsys, fresh_deprecation):
     from beads_orch import config
 
     load(tmp_path, table('steps = ["close-candidates", "release", "propose", "plan"]'), **REL_KW)
     err = capsys.readouterr().err
-    assert RELEASE_AFTER not in err
+    assert "release after propose" not in err
     assert err.count(config.deprecated_release_text("sys")) == 1
-
-
-@pytest.mark.req("REQ-579")
-def test_req579_warns_once(tmp_path, capsys, fresh_release_after_propose):
-    body = table('steps = ["close-candidates", "propose", "plan", "release"]')
-    load(tmp_path, body, **REL_KW)
-    load(tmp_path, body, **REL_KW)
-    assert capsys.readouterr().err.count(RELEASE_AFTER) == 1
 
 
 def test_command_install_requires_immediate_restart_self(tmp_path):

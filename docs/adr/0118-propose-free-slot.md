@@ -85,11 +85,15 @@ Rejected: **rename or drop the field** (the candidate's "remove the 'early' mark
 
 ### Decision 5: `propose_early` is accepted, ignored and warned about for one release (REQ-578)
 
+Amended by [ADR-0151](0151-refuse-propose-early.md): refused at load since the next release.
+
 `_check_pipeline_table` keeps `propose_early` in its known keys, ignores its value (any type, so a non-boolean no longer fails the load), and does not put it into the merged table. The load warns once per process on stderr, and the feature check of `change-pipeline` warns in `orch doctor`: `[repos.<db>.pipeline] propose_early is removed and ignored (ADR-0118)`. REQ-369's rule and messages name only `max_changes`: `max_changes needs a plan step`, `max_changes needs integration_branches = true in [repos.<db>]`. `PIPELINE_DEFAULTS` drops the key; `confkeys` keeps a `Key` for `repos.*.pipeline.propose_early` with the help text `Removed; ignored with a warning (ADR-0118).`, so `orch config show` and the reference page say so. Refusing it as an unknown key is left to a later release (Workflow follow-up).
 
 Rejected: **refuse it at once.** A reload with an error keeps the old configuration, and `restart-self` after an install would exit 2 for every workspace that sets the key, this repo included.
 
 ### Decision 6: `release` after `propose` warns now and is skipped outside a change merge's run (REQ-579, REQ-580)
+
+Amended by [ADR-0151](0151-refuse-propose-early.md): refused at load since the next release.
 
 `_check_step_order` (change pipeline only) notes `release` after `propose`. The load warns once per process and `orch doctor` warns: `[repos.<db>.pipeline] steps: release after propose runs only in a change merge's run; move it before propose or to [repos.<db>.release] (ADR-0118)`. When such a run reaches `release` and its `change` is not set, it skips the step with `pipeline <db>: run <run> skips release: no change merge in this run`. Merge-back and tag are sub-steps of `release` and are skipped with it. A later release refuses the order (Workflow follow-up).
 
