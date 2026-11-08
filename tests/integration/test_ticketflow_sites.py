@@ -11,7 +11,7 @@ import argparse
 
 import pytest
 
-from beads_orch import beads, cli, gitops, kinds, loop, pipeline
+from beads_orch import beads, cli, gitops, kinds, loop, pipeline, shared
 from beads_orch.agents import run_agent as real_run_agent
 from beads_orch.app import events, ticketflow
 from beads_orch.config import C
@@ -96,6 +96,10 @@ def seen(monkeypatch):
     """Every published event, as the loop makes them."""
     out: list = []
     real = events.publish
+    # the dedup cache of the Beads mirror outlives a test: a worker that ran another test with the
+    # same ticket key would skip the metadata write (the cause of the old REQ-649 flake)
+    shared._last_written.clear()
+    shared._retry.clear()
 
     def record(*published):
         out.extend(published)

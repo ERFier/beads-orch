@@ -528,6 +528,9 @@ def _row_facts(
         if _ok(tid)
         else (),
         is_work_package=wp_repo.has(tid),
+        node=_str_or_none(
+            linked.node if linked is not None else held.node if held is not None else None
+        ),
     )
 
 
