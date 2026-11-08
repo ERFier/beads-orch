@@ -1,25 +1,28 @@
-# Flow shadow
+# Flow engine
 Features: `flow-engine`
 
 ## What it does
 
-Every ticket and review transition of `orch run` is checked against orch's built-in ticket flow, the one `orch flow show` prints. The check only watches: it never changes what orch does, and a failure in the check never stops the loop.
+Every ticket and review transition of `orch run` is made by orch's built-in flow engine, which follows the ticket and review flow that `orch flow show` prints. The code reports what happened; the engine picks the edge, counts attempts, review rounds, send-backs and escalations, and stores the unit's node.
 
 ## When it acts
 
-After the code has made a transition, such as a ticket moving from the attempt gate to review. It remembers where it last saw each ticket, in the running process only. An attempt that fails before the gate, and a retry (also after an escalation to another role or to the replanner), are read as the flow's own steps and are not drift. A merge after `orch approve`, which runs in its own process, is read as the flow's own step and is not drift.
+On every ticket and review transition, such as a failed attempt, a review verdict or a send-back. A unit with no outcome yet stays at its node. A cyclic `escalate_to` chain stops at `needs-human` after as many escalations as there are roles.
 
 ## What you see
 
-- A `flow drift:` log line the first time a kind of difference appears, for example `flow drift: other-target T-1 attempt-gate --gate-red--> needs-human (flowdef: implement)`. After 20 kinds, one line says `more signatures`.
-- A `flow-drift` line in the journal for every difference (unless `[general] journal = false`).
-- `orch flow drift` groups the journal lines by signature, most frequent first. It takes `--repo DB` and `--format text|json`. It reads only the journal. Exit codes: 0 no drift (or the journal is off), 1 drift recorded, 2 unknown repo.
+- The stored node in `orch graph` and the status views, as `ticket:<node>` or `review:<node>`.
+- A unit held with the reason `flow: no edge for <outcome> at <node>` when no edge fits. The unit keeps its node.
+- A `flow refused:` log line once per signature, at most 20 signatures, then one line says `more signatures`.
+- A `flow-drift` line of kind `no-rule` in the journal (unless `[general] journal = false`).
+- `orch flow drift` groups the journal lines by signature, most frequent first. It takes `--repo DB` and `--format text|json`. It reads only the journal. Exit codes: 0 none (or the journal is off), 1 recorded, 2 unknown repo.
 
 ## What you can decide
 
-- Read the report of `orch flow drift` and file a ticket for each drift: either the code or the flow definition is wrong. The graph the shadow checks is described in [Flow graph](flow-graph.md); the lines it writes are part of the [Run journal](run-journal.md).
-- Nothing to configure: the shadow has no key.
+- Release a refused unit by removing its `needs-human` label; the next pick runs the node's work again.
+- File a ticket for the missing edge: the flow definition lacks a transition the code makes. The graph is described in [Flow graph](flow-graph.md); the lines are part of the [Run journal](run-journal.md).
+- Nothing to configure: the engine has no key.
 
 ## Details
 
-[ADR-0139](../../adr/0139-flow-engine-shadow.md) and the spec `flow-engine` of the change `flow-engine-shadow`. The pre-gate failure and retry reading is in [ADR-0148](../../adr/0148-flow-shadow-drift.md). The approval read in another process is in [ADR-0152](../../adr/0152-flow-shadow-followup.md).
+[ADR-0144](../../adr/0144-flow-engine-tickets.md) and the spec `flow-engine`.
