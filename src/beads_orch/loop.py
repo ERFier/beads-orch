@@ -1757,8 +1757,13 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str, *, new: bool = Fal
                 # only a unit at `start` or `needs-human` is selected; a unit at `dispatch` or
                 # `implement` continues the work of that node (design Decision 4)
                 held = ticket_repo(s).ticket(db, i["id"])
-                if (held.node or "start") in ("start", "needs-human"):
-                    ticketflow.fire(db, i["id"], "selected", state=s)
+                if held.node == "closed":
+                    # a ticket reopened after a no-change close is worked again like a new one
+                    held = ticket_repo(s).put(held.evolve(node="start"))
+                if (held.node or "start") in ("start", "needs-human") and (
+                    ticketflow.fire(db, i["id"], "selected", state=s) is None
+                ):
+                    return None  # refused and held: no work
             proc(db, i, role, rc, s)
     except InstallChanged as e:
         set_status(db, i["id"], "open")
