@@ -266,3 +266,16 @@ def test_req663_refusal_before_the_claim_is_cannot_run(workspace, monkeypatch, s
     assert _moves(seen, tid) == ["start>dispatch", "dispatch>needs-human"]
     assert _record(tid).node == "needs-human"
     assert "needs-human" in ws.issues(DB)[tid]["labels"]
+
+
+@pytest.mark.parametrize("node", ["attempt-gate", "post-run-checks"])
+def test_a_unit_left_mid_attempt_reaches_the_gate_when_picked_again(
+    workspace, monkeypatch, seen, node
+):
+    ws, tid = _start(workspace, monkeypatch)
+    repo = tickets(load_state())
+    repo.commit(repo.ticket(DB, tid).evolve(node=node, branch="x"))
+    loop.run(once=True)
+    assert "needs-human" not in ws.issues(DB)[tid]["labels"]
+    assert _moves(seen, tid)[-1] == "attempt-gate>review"
+    assert _record(tid).node == "review"

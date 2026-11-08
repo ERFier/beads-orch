@@ -806,28 +806,29 @@ def process_work(db, i, role, rc, s):
         return _process_work(db, i, role, rc, s, w)
 
 
-def _rejoin(w: _Work) -> None:
-    """Bridge until the review ticket: put a unit the send-back, review and approval paths
-    returned to its implementer back to the work nodes. Those paths do not report an outcome
-    yet, so they leave the node where the unit was. Only the nodes they leave a unit at are
-    mapped; any other node is logged and left alone (the engine refuses what does not fit)."""
+def _rejoin(w: _Work) -> bool:
+    """Bridge until the review ticket: put a unit the send-back, review and approval paths, or
+    a run interrupted mid-attempt, left at another node back to the work nodes. Those paths do
+    not report an outcome yet, so they leave the node where the unit was; only these nodes are
+    written here. A unit at `start` or `needs-human` (a caller other than the loop) is selected
+    through the engine. False when the engine refused or the node does not fit."""
     node = w.rec.node or "start"
     if node in ("dispatch", "implement"):
-        return
+        return True
     if node in ("start", "needs-human"):
-        target = "dispatch"
-    elif node in ("review", "approval", "replan"):
-        target = "implement"
-    else:
-        log(f"{w.tid}: work picked at unexpected node {node}; node left as it is")
-        return
-    w.rec = w.repo.put(w.rec.evolve(node=target))
-    w._fill()
+        return _fire(w.db, w.tid, w, "selected") is not None
+    if node in ("review", "approval", "replan", "attempt-gate", "post-run-checks"):
+        w.rec = w.repo.put(w.rec.evolve(node="implement"))
+        w._fill()
+        return True
+    log(f"{w.tid}: work picked at unexpected node {node}; node left as it is")
+    return False
 
 
 def _process_work(db, i, role, rc, s, w):
     tid, st = i["id"], w.st
-    _rejoin(w)
+    if not _rejoin(w):
+        return
     tool = _choose_for(
         s,
         db,
@@ -1068,6 +1069,7 @@ def _process_work(db, i, role, rc, s, w):
             if summary := clean_reason(res.get("summary")):
                 reason += f" — {summary}"
             if _fire(db, tid, w, "no-change", i=i, base=base, branch=branch, reason=reason):
+                save_state(s)  # the stored version exists before its event is published
                 _publish_unchanged(db, tid, w, i, base, reason)
             return
 

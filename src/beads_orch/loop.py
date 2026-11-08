@@ -1657,6 +1657,10 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     save_state(s)
     label_add(db, tid, "awaiting-review")
     repo.clear_pending_review(db, tid)
+    held = repo.ticket(db, tid)
+    if held is not None and held.node == "attempt-gate":
+        # the run died inside the request-review effect: the unit is at its review node
+        repo.put(held.evolve(node="review"))
     save_state(s)
     log(f"recovered interrupted run: {tid}, adopted review {rid}")
     # F2 (beads-orch-r28a): the adopted review is a review unit, keyed by the reviewed ticket.
