@@ -2,7 +2,9 @@
 
 `steps(s)` wraps the state dict `s` and reads and writes `s["merges"]`; saving the state is
 the caller's job (`save_state` merges the section per key). An entry with an unknown kind or a
-missing or malformed field is skipped when read. Module-level imports stay at `core`, `ports`.
+missing or malformed field is skipped when read. An entry is listed only under its own key
+(`str(unit)` of its `unit` field); `drop_misfiled` removes the others that parse (REQ-680).
+Module-level imports stay at `core`, `ports`.
 """
 
 from __future__ import annotations
@@ -63,8 +65,19 @@ class StateMergeSteps:
         self._section().pop(str(unit), None)
 
     def all(self) -> tuple[MergeStep, ...]:
-        found = (_step_from(raw) for raw in self._section().values())
-        return tuple(step for step in found if step is not None)
+        found = ((key, _step_from(raw)) for key, raw in self._section().items())
+        return tuple(step for key, step in found if step is not None and key == str(step.unit))
+
+    def drop_misfiled(self) -> tuple[str, ...]:
+        section = self._section()
+        bad = []
+        for key, raw in section.items():
+            step = _step_from(raw)
+            if step is not None and key != str(step.unit):
+                bad.append(key)
+        for key in bad:
+            del section[key]
+        return tuple(bad)
 
 
 def steps(s: dict[str, Any]) -> MergeSteps:

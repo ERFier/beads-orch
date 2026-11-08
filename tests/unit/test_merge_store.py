@@ -55,3 +55,37 @@ def test_req655_malformed_entry_is_skipped(damage):
     assert store.all() == (good,) and store.get(bad.unit) is None and del_field
     del s["merges"][str(bad.unit)]["source"]
     assert store.all() == (good,)
+
+
+def _filed(s, key, step):
+    store = steps(s)
+    store.put(step)
+    s["merges"][key] = s["merges"].pop(str(step.unit))
+
+
+def test_req680_misfiled_entry_is_not_listed():
+    s: dict = {}
+    _filed(s, "ticket:db:bad", _step("t-9", unit=UnitRef(UnitKind.TICKET, "other", "t-9")))
+    assert steps(s).all() == ()
+
+
+def test_req680_copy_under_another_key_lists_the_step_once():
+    s: dict = {}
+    step = _step()
+    store = steps(s)
+    store.put(step)
+    s["merges"]["ticket:db:bad"] = dict(s["merges"][str(step.unit)])
+    assert store.all() == (step,)
+
+
+def test_req680_drop_misfiled_drops_only_the_misfiled_key():
+    s: dict = {}
+    step = _step()
+    store = steps(s)
+    assert store.drop_misfiled() == ()
+    store.put(step)
+    s["merges"]["ticket:db:bad"] = dict(s["merges"][str(step.unit)])
+    s["merges"]["ticket:db:odd"] = {"kind": "bogus"}
+    assert store.drop_misfiled() == ("ticket:db:bad",)
+    assert store.get(step.unit) == step and "ticket:db:odd" in s["merges"]
+    assert store.drop_misfiled() == ()
