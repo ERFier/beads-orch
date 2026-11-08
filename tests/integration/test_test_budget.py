@@ -307,7 +307,7 @@ def written(e):
     for _, *a in e.bd:
         if a[0] == "create":
             out.append(a[a.index("-d") + 1])
-        elif a[0] == "update":
+        elif a[0] == "update" and "--append-notes" in a:
             out.append(a[a.index("--append-notes") + 1])
     return out
 
@@ -466,7 +466,7 @@ def test_req179_a_check_runs_once_before_close_and_not_in_finish(bdlog, monkeypa
     assert [c[1] for c in e.bd][:spy] == ["label", "label"]
     e.close_error = None
     reads = len(e.reads)
-    app_merge.change_ready(e.s, "db", K)
+    app_merge.resume_all(e.s, busy=set())
     assert e.rec["done"] is True and [c[1] for c in e.bd].count("spy") == 1
     assert len(e.reads) == reads and tuple(e.bd[-1][:3]) == ("db", "close", "epic")
     assert [c[1] for c in e.bd].index("close") > spy

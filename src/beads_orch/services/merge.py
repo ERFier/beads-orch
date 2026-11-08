@@ -21,13 +21,13 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from ..core.events import UnitClosed, UnitMerged
-from ..core.merge import MergeResult, MergeSpec
+from ..core.merge import MergeKind, MergeResult, MergeSpec, MergeStep
 from ..core.units import UnitKind, UnitRef
 from ..ports.gate_runner import GateRequest, GateRunner
-from ..ports.merge import MergeEffects
+from ..ports.merge import MergeEffects, MergeSteps
 from ..ports.tracker import Tracker
 from ..ports.units import TicketRepository
-from ..ports.vcs import Vcs
+from ..ports.vcs import AutoMerge, Vcs
 
 _NOWHERE = Path(".")
 
@@ -50,6 +50,7 @@ class MergeService:
         log: Callable[[str], None],
         now: Callable[[], str],
         *,
+        steps: MergeSteps,
         allowed: Callable[[str], bool] = lambda branch: False,
         trailers: Callable[[str], tuple[str, ...]] = lambda tid: (),
         command: Callable[[UnitRef], str] = lambda unit: "",
@@ -62,6 +63,7 @@ class MergeService:
         self._publish = publish
         self._log = log
         self._now = now
+        self._steps = steps
         self._allowed = allowed
         self._trailers = trailers
         self._command = command
@@ -86,11 +88,13 @@ class MergeService:
                         f"{_paths_text(synced.paths)}. Merge it and resolve the conflicts."
                     )
                     return MergeResult(False, why, "conflict")
-            if spec.sync == "integration":
+            if spec.sync in ("integration", "release"):
                 synced = self._effects.sync(spec)
                 state = synced.state
                 if state in ("conflict", "retry"):
                     why = f"Merging {target} into {source} did not finish ({state})."
+                    if spec.sync == "release":
+                        return MergeResult(False, "", "sync")
                     return MergeResult(False, why, "change" if state == "conflict" else "moved")
             commit: str | None = None
             checkouts = self._vcs.detached(source) if spec.detached else nullcontext(spec.checkout)
@@ -105,18 +109,22 @@ class MergeService:
                             return MergeResult(False, why, "approval-moved")
                         why = f"{source} moved after the approval decision; it is decided again."
                         return MergeResult(False, why, "moved")
-                gate = self._gate.run(
-                    GateRequest(unit, spec.gate_scope, self._command(unit), path or _NOWHERE)
-                )
-                if not gate.passed:
-                    kind = "env" if gate.failure == "env" else "gate"
-                    return MergeResult(False, f"After merging {target}: {gate.why}", kind)
+                if spec.gate_scope != "none":
+                    gate = self._gate.run(
+                        GateRequest(unit, spec.gate_scope, self._command(unit), path or _NOWHERE)
+                    )
+                    if not gate.passed:
+                        kind = "env" if gate.failure == "env" else "gate"
+                        return MergeResult(False, f"After merging {target}: {gate.why}", kind)
                 if not pinned or self._vcs.head(f"refs/heads/{source}") != pinned:
                     why = f"{source} changed while the merge gate ran."
                     return MergeResult(False, why, "moved")
+                self._steps.put(MergeStep(unit, spec.kind, source, target, pinned, self._now()))
                 merged = self._vcs.merge_into(
                     source, target, allowed=self._allowed, trailers=self._trailers(tid)
                 )
+                if not merged.ok:
+                    self._steps.drop(unit)
                 if merged.ok:
                     commit = merged.commit or self._vcs.head(f"refs/heads/{target}")
                 elif merged.kind == "conflict":
@@ -137,10 +145,41 @@ class MergeService:
             return MergeResult(False, merged.why, kind)
         return MergeResult(False, f"{source} was not merged into {db}/{target}.", "moved")
 
+    def resume(self, step: MergeStep, spec: MergeSpec) -> bool:
+        """Finish a stored step whose merge commit is on the target; else drop it (REQ-656)."""
+        commit = self._vcs.merge_commit_of(step.pinned, step.target)
+        if commit is None:
+            self._steps.drop(step.unit)
+            return False
+        return self.finish(step.unit, spec, commit)
+
+    def preview(self, spec: MergeSpec, theirs: str) -> AutoMerge | None:
+        """Git's automatic merge of `theirs` into the target of a resolution spec, else None."""
+        if spec.kind is not MergeKind.RESOLUTION:
+            return None
+        return self._vcs.auto_merge(f"refs/heads/{spec.target}", theirs)
+
     def finish(self, unit: UnitRef, spec: MergeSpec, commit: str) -> bool:
         """The epilogue once the target moved. False when the ticket could not be closed."""
+        done = self._epilogue(unit, spec, commit)
+        if done:
+            self._steps.drop(unit)
+        return done
+
+    def _epilogue(self, unit: UnitRef, spec: MergeSpec, commit: str) -> bool:
         tid, target, db = unit.key, spec.target, spec.db
         after = spec.after
+        if not after.close_reason:  # no close (release merges): only the merge event
+            event = UnitMerged(
+                unit, 0, self._now(), source=spec.source, target=target, commit=commit,
+                change=after.change_key,
+            )  # fmt: skip
+            try:
+                self._publish(event)
+            except Exception as e:  # noqa: BLE001 - the merge is done; never stop the loop
+                self._log(f"{tid}: could not publish the merge events: {e}")
+            self._effects.after_close(spec)
+            return True
         row: dict[str, object] = {}
         try:
             row = dict(self._tracker.get(tid, check=False) or {})

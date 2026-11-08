@@ -564,12 +564,12 @@ def test_pending_change_merge_does_nothing(monkeypatch):
     assert "done" not in rec and calls == []
 
 
-def test_merged_change_is_finished_by_the_next_pass(monkeypatch):
+def test_merged_change_is_left_to_resume_all(monkeypatch):
+    # the epilogue of a merged change is `app.merge.resume_all`'s (REQ-656), never sync_specs'
     rec, _, calls = _finishing(
         monkeypatch, {"integration_branch": "feature/x", "change_merge": "merged"}
     )
-    assert rec["done"] is True
-    assert calls == [("close", ("db", "e", "Change merged into develop"))]
+    assert "done" not in rec and calls == []
 
 
 def _group_env(monkeypatch, result):
