@@ -22,6 +22,8 @@ Everything orch drives is a **unit** of a known kind (`core.units.UnitKind`). It
 
 > **Note (2026-11-06):** [ADR-0139](0139-flow-engine-shadow.md) implements this decision in shadow mode for the Ticket and Review units (step F1): a pure flow engine computes every ticket-level transition from `flowdef.TICKET` beside the code, decides nothing, and reports differences as `flow-drift` journal lines and in `orch flow drift`. F2 (`beads-orch-r28a`) lets the engine drive and removes the shadow.
 
+> **Note (2026-11-07):** F2 is decided in [ADR-0144](0144-flow-engine-tickets.md): the engine drives every Ticket and Review transition. The record stores its node, and the engine picks the edge and changes the counters. Each edge's effect runs before the save, a refused transition holds the unit, and review units run their own `review` level. The shadow is removed. F3 (`beads-orch-j1ot`) adds the change and pipeline levels.
+
 ### Decision 2: Domain events with an outbox
 
 **Amendment (2026-11-05, `beads-orch-2c40`):** [ADR-0122](0122-events-outbox.md) Decision 4 sets a provisional version rule until unit records exist (C1, `beads-orch-td2a`): an event's version is one more than the highest stored version of that unit in the outbox, or 1; events of one publish call for one unit share it.

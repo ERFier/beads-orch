@@ -523,6 +523,29 @@ def test_req660_ready_to_merge_by_approval_view(approval, expected):
     assert step(row(labels=["ready-to-merge"]), approval=approval) == expected
 
 
+def _noded(r, node):
+    return replace(rf("app", r), node=node)
+
+
+def test_req666_ticket_at_human_approval():
+    r = row(labels=["ready-to-merge"])
+    facts = facts_of({"app": [r]})
+    approved = ApprovalView("approved", False)  # the label rules would say ticket:merge
+    assert step_of(_noded(r, "human-approval"), "ticket", facts, approved) == (
+        "ticket:human-approval"
+    )
+
+
+def test_req666_review_unit():
+    r = row(labels=["awaiting-review"])
+    facts = facts_of({"app": [r]})
+    assert step_of(_noded(r, "run"), "review", facts) == "review:run"
+
+
+def test_req666_row_without_a_record():
+    assert step(row()) == "ticket:start"
+
+
 def test_req660_hold_wins():
     r = row(labels=["ready-to-merge", "needs-human"])
     assert step(r, approval=ApprovalView("approved", False)) == "ticket:needs-human"

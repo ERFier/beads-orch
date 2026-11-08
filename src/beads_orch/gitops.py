@@ -17,14 +17,16 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any, NamedTuple, TypeGuard
 
 from . import approval, confkeys, decisions, flow, hooks, journal, pool
 from .adapters.git import vcs
-from .app import flowshadow
+from .app import ticketflow
 from .app.admission import count as slot_count
 from .app.admission import limit as slot_limit
 from .beads import (
@@ -2478,6 +2480,8 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
     from .app import merge as app_merge  # inside: app.merge imports gitops
 
+    if approved:  # the merge queue found the stored approval of a unit that waited for it
+        _fire_at(db, tid, s, "human-approval", "human-approved")
     return app_merge.merge_ticket(db, tid, s, target, decided=decided, approved=approved)
 
 
@@ -2881,11 +2885,8 @@ def hold_for_approval(
             notify_ready(db, i, s)
         log(f"{tid}: ready to merge, waiting for approval ({_why(decision)})")
     if not sticky:  # the merge queue's re-check of a held unit is no new transition
-        # F2 (beads-orch-r28a): the approval gate holds the unit for a human.
-        flowshadow.observe(
-            db, tid, "approval", "approval-decided", "human-approval",
-            record=ticket_repo(s).get(db, tid), flags=("human-needed",),
-        )  # fmt: skip
+        # the approval gate holds the unit for a human
+        _fire_at(db, tid, s, "approval", "approval-decided", ("human-needed",))
     return True, decision
 
 
@@ -3027,10 +3028,8 @@ def merge_or_hold(db, i, s):
     # decided tips apply there.
     label_add(db, tid, "ready-to-merge")
     log(f"{tid}: ready to merge into {target}, queued for the merge queue")
-    # F2 (beads-orch-r28a): no human is needed (the held case is observed in hold_for_approval).
-    flowshadow.observe(
-        db, tid, "approval", "approval-decided", "merge", record=ticket_repo(s).get(db, tid)
-    )
+    # no human is needed (the held case is fired in hold_for_approval)
+    _fire_at(db, tid, s, "approval", "approval-decided")
 
 
 def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | None:
@@ -3141,18 +3140,59 @@ def needs_human(db, tid, why, title: str | None = None):
     hold_human(db, tid, why, text=text)
 
 
-def _observe_send_back(db: str, tid: str, frm: str, rec: object, after: str) -> None:
-    # F2 (beads-orch-r28a): the counters are those before the code's own increment.
-    outcome = "merge-failed" if frm == "merge" else "base-conflict"
-    flowshadow.observe(db, tid, frm, outcome, after, record=rec)
+#: What the effect of a send-back edge needs: the issue row, the state, the finding, the path.
+_SEND: ContextVar[SimpleNamespace] = ContextVar("send_back")
 
 
-def send_back(
-    db: str, i: dict, s: dict, why: str, path: str | None = None, *, frm: str = "merge"
-) -> bool:
-    """Count a send-back of i to its implementer; False (needs-human, nothing sent) at the limit.
+def _fire_at(
+    db: str, tid: str, s: dict, node: str, outcome: str, flags: tuple[str, ...] = ()
+) -> Any:
+    """Fire `outcome` for a ticket that waits at `node`; nothing for a unit elsewhere.
 
-    `frm` is the flow node the ticket is sent back from (for the flow shadow only)."""
+    A unit not on the work path (a change's epic, a record from before the flow engine) moves
+    no node here. The caller saves `s`."""
+    rec = ticket_repo(s).get(db, tid)
+    if rec is None or rec.node != node:
+        return None
+    return ticketflow.fire(db, tid, outcome, flags=flags, state=s)
+
+
+def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> bool:
+    """Send i back to its implementer; False (needs-human, nothing sent) when the engine holds.
+
+    The flow engine decides by the send-back counter and its bound (`"max_sendbacks"` in
+    `[general]`):
+    `base-conflict` from the node `post-run-checks`, `merge-failed` from any other (a unit not
+    yet there is placed at `merge`). Its edge's effect records the finding (`_fx_send_back`)."""
+    tid = i["id"]
+    repo = ticket_repo(s)
+    rec = repo.ticket(db, tid)
+    if rec.node != "post-run-checks" and rec.node != "merge":
+        rec = repo.put(rec.evolve(node="merge"))
+    outcome = "base-conflict" if rec.node == "post-run-checks" else "merge-failed"
+    token = _SEND.set(SimpleNamespace(i=i, s=s, why=why, path=path))
+    try:
+        moved = ticketflow.fire(db, tid, outcome, state=s)
+    finally:
+        _SEND.reset(token)
+    return moved is not None and moved.after == "implement"
+
+
+@ticketflow.effect("post-run-checks>implement:base conflict")
+@ticketflow.effect("post-run-checks>needs-human:send-backs used up")
+@ticketflow.effect("merge>implement:send-back")
+@ticketflow.effect("merge>needs-human:send-backs used up")
+def _fx_send_back(db, tid, transition, w) -> None:
+    if (x := _SEND.get(None)) is None:
+        return  # fired outside `send_back`, as the engine's own tests do: nothing to act on
+    apply_send_back(db, x.i, x.s, x.why, x.path, held=transition.after != "implement")
+
+
+def apply_send_back(
+    db: str, i: dict, s: dict, why: str, path: str | None = None, *, held: bool
+) -> None:
+    """Record a send-back the flow engine decided (it counts it): the finding and the base to
+    detect a retry without change, or, when held, the needs-human hold."""
     tid = i["id"]
     repo = ticket_repo(s)
     rec = repo.ticket(db, tid)
@@ -3162,20 +3202,15 @@ def send_back(
             findings=why, review_tool=None, history=(*rec.history, f"Sent back: {why[:300]}")
         )
     )
-    count = rec.sendbacks
-    limit = C.general.get("max_sendbacks", confkeys.default("general.max_sendbacks"))
-    if not isinstance(count, int) or isinstance(count, bool) or count < 0 or count >= limit:
+    if held:
         label_rm(db, tid, "ready-to-merge")
         needs_human(db, tid, f"send-back limit reached: {first}", i.get("title"))
-        _observe_send_back(db, tid, frm, rec, "needs-human")
-        return False
+        return
     p = path or wt_path(db, tid)
     tree = _head(p, "HEAD^{tree}")
     base = _head(p, f"refs/heads/{ticket_base(db, i, s)}")
     sent_back = {"tree": tree, "base": base} if tree and base else None
-    repo.put(rec.evolve(sendbacks=count + 1, sent_back=sent_back))
-    _observe_send_back(db, tid, frm, rec, "implement")
-    return True
+    repo.put(rec.evolve(sent_back=sent_back))
 
 
 def _reproduce_command(why: str) -> str | None:
@@ -3446,13 +3481,11 @@ def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> No
                 log(f"{rec.key}: could not delete {name}: {res.stderr[-300:]}")
             else:
                 log(f"{rec.key}: {epic} merged into {base}; {name} deleted")
-            # F2 (beads-orch-r28a): the replan is finished; its sub-tickets carry the work.
-            flowshadow.observe(db, epic, "replan", "replan-done", "closed")
+            _fire_at(db, epic, s, "replan", "replan-done")  # the sub-tickets carry the work
             continue
         _apply(s, rec, lambda r: r.finished())
         log(f"{rec.key}: {epic} closed without a merge; {name} kept")
-        # F2 (beads-orch-r28a): the replan is finished; its sub-tickets carry the work.
-        flowshadow.observe(db, epic, "replan", "replan-done", "closed")
+        _fire_at(db, epic, s, "replan", "replan-done")  # the sub-tickets carry the work
 
 
 def open_replan_change(db: str, i: dict, s: dict) -> str | None:

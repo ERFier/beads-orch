@@ -72,10 +72,9 @@ def test_req620_hostile_ticket_text_never_becomes_a_command(merge_env, monkeypat
         for field in (
             (ev.source, ev.target, ev.commit)
             if ev.NAME == "UnitMerged"
-            else (
-                ev.reason,
-                ev.target,
-            )
+            else (ev.before, ev.after)
+            if ev.NAME == "UnitTransitioned"
+            else (ev.reason, ev.target)
         ):
             assert not any(bad in str(field) for bad in ("rm -rf", "touch", "$(", "curl"))
     assert not (e.repo / "pwn").exists()
