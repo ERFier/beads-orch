@@ -1,0 +1,1 @@
+The merge-step recovery now drops and logs a step of a repo that is no longer configured, and a `state.json` entry stored under a key other than its unit, instead of keeping them and logging an error at every pass.

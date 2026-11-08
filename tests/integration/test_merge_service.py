@@ -57,6 +57,7 @@ def merge_env(env, monkeypatch, published):  # noqa: F811
     hooks.HOOKS["merged"] = [lambda **kw: env.delivered.append(kw)]
     env.published = published
     env.discards = []
+    monkeypatch.setattr(C, "repos", {"db": {}, "other": {}}, raising=False)
     monkeypatch.setattr(
         gitops.journal, "append_gate_discarded", lambda **e: env.discards.append(e) or True
     )
@@ -191,6 +192,7 @@ def test_req641_change_merge_starts(change_env, monkeypatch):  # noqa: F811
 
 def test_req641_failed_close_retried(change_env, published, monkeypatch):  # noqa: F811
     e = change_env
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
     _folder(e)
     budgets = []
 
@@ -219,6 +221,7 @@ def test_req656_merged_change_left_alone_while_its_step_waits(
     monkeypatch,
 ):
     e = change_env
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
     k = _folder(e)
     e.close_error = subprocess.CalledProcessError(1, "bd")
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
@@ -236,6 +239,7 @@ def test_req656_merged_change_left_alone_while_its_step_waits(
 
 def test_req641_epic_closed_by_hand(change_env, published, monkeypatch):  # noqa: F811
     e = change_env
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
     _folder(e)
     assert gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True).ok
     e.rec["change_merge"] = "merged"
@@ -455,6 +459,7 @@ def test_req641_publish_error_does_not_stop_retried_epilogue(
     monkeypatch,
 ):
     e = change_env
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
     _folder(e)
     e.close_error = subprocess.CalledProcessError(1, "bd")
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
@@ -634,6 +639,7 @@ def test_req656_failed_close_retried_at_the_next_pass(merge_env, monkeypatch, tm
 
 
 def test_req656_release_merge_resumed(request, monkeypatch):
+    monkeypatch.setattr(C, "repos", {"sys": {}}, raising=False)
     e = request.getfixturevalue("release_env")
     s = release_start(e)
     seen = []
