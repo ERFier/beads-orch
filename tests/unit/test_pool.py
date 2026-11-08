@@ -211,6 +211,14 @@ class _Harness:
                 lambda: len(pool.read_waiting(self.path)) == count, timeout=5
             )
 
+    def waiting_reasons(self, expected):
+        # the rows are rewritten by each waiter's own recheck: wait for the final reasons
+        with self.adm.condition:
+            assert self.adm.condition.wait_for(
+                lambda: {r["label"]: r["reason"] for r in pool.read_waiting(self.path)} == expected,
+                timeout=5,
+            )
+
     def recheck(self, **reading):
         from dataclasses import replace
 
@@ -667,7 +675,9 @@ def test_req674_reasons_change_back_when_release_starts(harness):
     assert f"C: merge gate waits: {HOLD}" in before and f"D: attempt gate waits: {HOLD}" in before
     first_out.set()
     assert rel.wait(5)
-    h.waiting(2)
+    h.waiting_reasons(
+        {"C: merge gate": "max_gates 2 reached", "D: attempt gate": "max_gates 2 reached"}
+    )
     for label in ("C: merge gate", "D: attempt gate"):
         mine = [line for line in h.logs if line.startswith(label)]
         assert mine[-1] == f"{label} waits: max_gates 2 reached"  # the reason changed back
