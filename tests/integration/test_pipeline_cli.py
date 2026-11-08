@@ -482,24 +482,32 @@ def test_req555_orch_pipeline_shows_parked_proposals(workspace):
     assert _file(ws).read_bytes() == before
 
 
-EARLY_WARNING = f"[repos.{REPO}.pipeline] propose_early is removed and ignored (ADR-0118)"
-AFTER_WARNING = (
-    f"[repos.{REPO}.pipeline] steps: release after propose runs only in a change merge's run; "
+AFTER_STEPS = ["close-candidates", "propose", "approve-proposal", "plan", "release"]
+PW = f"orch.toml: [repos.{REPO}.pipeline]"
+EARLY_ERROR = f"{PW} propose_early was removed in 0.53.0; delete it (ADR-0118)"
+AFTER_ERROR = (
+    f"{PW} steps: release after propose is not allowed; "
     f"move it before propose or to [repos.{REPO}.release] (ADR-0118)"
 )
-AFTER_STEPS = ["close-candidates", "propose", "approve-proposal", "plan", "release"]
 
 
 @pytest.mark.parametrize(
-    ("steps", "extra", "warns"),
-    [(STEPS, "propose_early = true\n", True), (STEPS, "", False)],
+    ("steps", "extra", "error"),
+    [
+        (STEPS, "propose_early = true\n", EARLY_ERROR),
+        (AFTER_STEPS, "", AFTER_ERROR),
+        (STEPS, "", None),
+    ],
+    ids=["propose-early", "release-after-propose", "valid"],
 )
-def test_req578_doctor_warns(workspace, steps, extra, warns):
-    _, out, err = _run(_setup(workspace, steps=steps, extra=extra), "doctor")
-    assert (EARLY_WARNING in out + err) is warns
-
-
-@pytest.mark.parametrize(("steps", "warns"), [(AFTER_STEPS, True), (STEPS, False)])
-def test_req579_doctor_warns(workspace, steps, warns):
-    _, out, err = _run(_setup(workspace, steps=steps), "doctor")
-    assert (AFTER_WARNING in out + err) is warns
+def test_req578_req579_refused_at_start(workspace, steps, extra, error):
+    ws = _setup(workspace, steps=steps, extra=extra)
+    d_code, d_out, d_err = _run(ws, "doctor")
+    code, out, err = _run(ws, "pipeline")
+    if error is None:
+        assert code == 0
+        for text in (d_out, d_err, out, err):
+            assert "propose_early" not in text and "release after propose" not in text
+        return
+    assert d_code == 1 and f"fail config  {error}" in d_out
+    assert code == 2 and error in err
