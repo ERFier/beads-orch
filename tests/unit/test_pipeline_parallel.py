@@ -1163,6 +1163,22 @@ def test_req580_run_without_a_change_merge_skips_release(env, monkeypatch, early
 
 
 @pytest.mark.req("REQ-580")
+def test_req580_stored_run_keeps_its_steps(env, monkeypatch) -> None:
+    calls = _no_git(monkeypatch)
+    stored_steps = ["close-candidates", "propose", "plan", "release"]
+    e = blank()
+    e.update(run=RUN, change=None, early=True, index=3, steps=stored_steps)
+    monkeypatch.setitem(
+        C.pipelines, "sys", {"steps": ["close-candidates", "release", "propose", "plan"]}
+    )
+    out, rec = pipeline._step_once(SimpleNamespace(), "sys", rec_of(e), NOW)
+    assert (out.state, out.message) == ("done", "skipped: no change merge in this run")
+    assert f"pipeline sys: run {RUN} skips release: no change merge in this run" in env.logs
+    assert calls == []
+    assert list(rec.steps) == stored_steps
+
+
+@pytest.mark.req("REQ-580")
 def test_req580_change_merge_run(env, monkeypatch):
     calls = _no_git(monkeypatch)
     out = pipeline._release(_release_ctx(change="sys:x", early=False))
