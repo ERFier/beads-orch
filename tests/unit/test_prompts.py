@@ -61,6 +61,22 @@ def _render_in_process(tmp_path: Path, name: str, gate_setup: str = "") -> str:
     return render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
 
 
+def test_small_role_asks_for_names(tmp_path, monkeypatch):
+    """Scenario "Small role asks for names": the default impl-simple line asks for names, not paste."""
+    monkeypatch.setattr(agents, "program_path", lambda prog: f"/bin/{prog}")
+    rendered = _render_in_process(tmp_path, "planner.md")
+    line = next(x for x in rendered.splitlines() if x.startswith("- `role:impl-simple`"))
+    for phrase in (
+        "exact signatures",
+        "the files and functions to change named",
+        "no decisions needed",
+    ):
+        assert phrase in line
+    for text in rendered.splitlines():
+        assert "pasted" not in text
+        assert "mandatory for small-model roles" not in text
+
+
 def test_security_architect_prompt_names_model_files(tmp_path):
     rendered = _render_in_process(tmp_path, "security-architect.md")
     for name in ("dfd.md", "threat-model.md", "security-requirements.md", "risk-register.md"):

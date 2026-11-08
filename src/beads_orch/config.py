@@ -1519,7 +1519,7 @@ DEFAULT_DESCRIPTIONS: dict[str, str] = {
     "arch": "ADRs, schemas with examples, architecture docs.",
     "security-arch": "This repo's threat model, security requirements (REQ-*), risk register.",
     "impl-simple": "Small, fully specified changes: 1–3 files, about 150 changed lines at most, "
-    "exact signatures, the relevant code pasted into the ticket, no decisions needed.",
+    "exact signatures, the files and functions to change named, no decisions needed.",
     "impl-complex": "Several files, refactoring, tricky logic, integration.",
     "impl-codex": "Isolated modules or scripts with a clear interface.",
     "test": "The security test cases of the REQs a change implements, plus edge cases and "

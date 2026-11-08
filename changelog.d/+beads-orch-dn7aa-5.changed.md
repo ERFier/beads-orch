@@ -1,0 +1,1 @@
+The planner aims for the smallest-scope role again, and the bundled `impl-simple` description and ticket format ask for the files and functions to change by name instead of pasted code. A workspace's own description is kept.

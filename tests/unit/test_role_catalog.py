@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import json
+import string
+import tomllib
+from importlib import resources
 from pathlib import Path
 from types import SimpleNamespace
+
+import pytest
 
 from beads_orch.config import (
     DEFAULT_DESCRIPTIONS,
@@ -46,6 +51,18 @@ def test_defaults_are_safe_and_valid():
         assert "local model" not in text
         assert not any(h in text for h in RESERVED)
     _check_role_keys({n: {"description": d} for n, d in DEFAULT_DESCRIPTIONS.items()})
+
+
+@pytest.mark.parametrize("template", ["orch.toml", "orch-workspace.toml"])
+def test_templates_match_the_default(template):
+    """Templates match the default: the `impl-simple` description equals the bundled default."""
+    text = resources.files("beads_orch").joinpath("templates", template).read_text("utf-8")
+    if template == "orch.toml":  # the single-repo template is a string.Template (cli.cmd_init)
+        text = string.Template(text).substitute(
+            repo='"repo"', base_branch='"main"', test_command='"true"'
+        )
+    roles = tomllib.loads(text)["roles"]
+    assert roles["impl-simple"]["description"] == DEFAULT_DESCRIPTIONS["impl-simple"]
 
 
 def test_role_description():
