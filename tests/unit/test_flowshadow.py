@@ -166,22 +166,6 @@ def test_needs_human_to_dispatch():
     assert lines() == []
 
 
-def test_req650_review_for_ticket_elsewhere():
-    flowshadow.observe("db", "T-1", "approval", "approval-decided", "merge")
-    flowshadow.observe("db", "review:db:T-1", "start", "review-requested", "review")
-    (line,) = lines()
-    assert line["kind"] == "out-of-step" and line["unit"] == "review:db:T-1"
-    assert line["from"] == "start" and line["expected"] == "merge"
-
-
-def test_review_for_ticket_at_review_and_verdict_forgets():
-    flowshadow.observe("db", "T-1", "attempt-gate", "gate-green", "review", flags=["review-role"])
-    flowshadow.observe("db", "review:db:T-1", "start", "review-requested", "review")
-    flowshadow.observe("db", "review:db:T-1", "review", "approved", "approval")
-    assert lines() == []
-    assert ("db", "review:db:T-1") not in flowshadow._seen
-
-
 def test_req649_every_edge_has_a_site():
     ids = {f"{e.frm}>{e.to}:{e.label}" for e in flowdef.TICKET.edges}
     assert set(flowshadow.OBSERVED) == ids

@@ -33,7 +33,7 @@ from .agents import (
     ticket_context,  # noqa: F401  (kept: tests and plugins patch it here)
     ticket_context_parts,
 )
-from .app import flowshadow, ticketflow
+from .app import ticketflow
 from .beads import (
     HOLD_LABELS,
     all_issues,
@@ -231,20 +231,6 @@ def _stop_human(db, tid, role, rc, st, cause, why, reason):
     needs_human(db, tid, reason + (f" (after triage {earlier})" if earlier else ""))
 
 
-def _counts(st: dict) -> SimpleNamespace:
-    """The counters of a working copy, as the flow shadow reads a record (values as they stand)."""
-    names = ("attempts", "review_rounds", "sendbacks", "replans")
-    return SimpleNamespace(**{k: st.get(k, 0) for k in names})
-
-
-def _held_by_review(db, tid, cause, st) -> None:
-    # F2 (beads-orch-r28a): the shadow only watches the review path until the review ticket.
-    if cause == "review-rounds":
-        flowshadow.observe(
-            db, tid, "review", "changes-requested", "needs-human", record=_counts(st)
-        )
-
-
 def escalate(db, tid, role, rc, st, why, cause):
     """The escalation of the review path; the work path's is the effects of `gate-red`."""
     nxt = rc.get("escalate_to", "")
@@ -253,14 +239,12 @@ def escalate(db, tid, role, rc, st, why, cause):
             "max_replans", 1
         ):
             _stop_human(db, tid, role, rc, st, cause, why, "replan limit reached")
-            _held_by_review(db, tid, cause, st)
             return None
         set_role(db, tid, role, nxt)
         st.update(attempts=0, review_rounds=0)
         log(f"{tid}: escalated {role} → {nxt} ({why})")
     else:
         _stop_human(db, tid, role, rc, st, cause, why, why)
-        _held_by_review(db, tid, cause, st)
 
 
 def _replan_role(rc: dict) -> str | None:
@@ -362,30 +346,41 @@ class _Work:
     before another write of the same ticket.
     """
 
-    def __init__(self, s: dict, db: str, tid: str) -> None:
+    def __init__(self, s: dict, db: str, tid: str, review: bool = False) -> None:
         self.repo = ticket_repo(s)
         self.db, self.tid = db, tid
+        self.review = review
         self.st: dict[str, Any] = {}
-        self.rec = self.repo.ticket(db, tid)
+        self.rec = self._load()
         self._fill()
+
+    def _load(self) -> Any:
+        """The record: a review ticket's is its review record while it is linked, so a write
+        keeps the review unit's node (a ticket record cannot hold a review node)."""
+        rec = self.repo.ticket(self.db, self.tid)  # creates the entry a review record shares
+        if self.review and (linked := self.repo.review(self.db, self.tid)) is not None:
+            return linked
+        return rec
 
     def _fill(self) -> None:
         rec = self.rec
         self.st.clear()
         self.st.update({k: _thaw(v) for k, v in rec.extra.items()})
         for name in _RUN_FIELDS:
-            value = getattr(rec, name)
+            value = getattr(rec, name, None)
             if value is not None or name in ("findings", "branch"):
                 self.st[name] = _thaw(value)
 
     def reload(self) -> TicketRecord:
-        self.rec = self.repo.ticket(self.db, self.tid)
+        self.rec = self._load()
         self._fill()
         return self.rec
 
     def flush(self) -> TicketRecord:
         changes: dict[str, Any] = {}
         for name in _RUN_FIELDS:
+            if not hasattr(self.rec, name):
+                continue  # a review record has no escalation counter
             new = self.st.get(name)
             if new != _thaw(getattr(self.rec, name)):
                 changes[name] = new
@@ -412,9 +407,9 @@ class _Work:
 
 
 @contextmanager
-def _work(s: dict, db: str, tid: str) -> Iterator[_Work]:
+def _work(s: dict, db: str, tid: str, review: bool = False) -> Iterator[_Work]:
     """The ticket's record as a `_Work`; what its `st` changed is written when the block ends."""
-    w = _Work(s, db, tid)
+    w = _Work(s, db, tid, review)
     try:
         yield w
     finally:
@@ -1212,11 +1207,6 @@ def _fx_request_review(db, tid, transition, w) -> None:
     w.repo.clear_pending_review(db, tid)
     save_state(s)
     log(f"{tid}: done, review {rid} ({review_role})")
-    # the review unit is keyed by the reviewed ticket (the key the verdict observes too)
-    flowshadow.observe(
-        db, f"review:{db}:{tid}", "start", "review-requested", "review",
-        record=_counts(st), flags=("review-role",),
-    )  # fmt: skip
 
 
 @ticketflow.effect("attempt-gate>approval:no review_role")
@@ -1460,17 +1450,48 @@ def process_review(db, i, role, rc, s):
     if impl is None:
         impl = issue(db, tid)
     shared.adopt(s, db, impl)
-    with _work(s, db, tid) as wi, _work(s, db, rid) as wr:
+    with _work(s, db, tid) as wi, _work(s, db, rid, True) as wr:
         _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl)
 
 
 def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
+    """Run one review and report its outcomes to the flow engine (REQ-664).
+
+    The review unit's bound `"max_attempts"` and the reviewed ticket's `"max_review_rounds"` are
+    applied by the engine (`app.ticketflow`, `services.flowengine`), not here: this code names the
+    outcome and the engine picks the edge, the retry, the escalation or the hold.
+    """
     st_impl = wi.st
 
     def call(fn: Any, *args: Any, **kwargs: Any) -> Any:
         """Run a function that gets `s` with both records written before and read after."""
         return wi.call(wr.call, fn, *args, **kwargs)
 
+    unit = f"review:{db}:{rid}"
+
+    def fire(outcome: str, flags: tuple[str, ...] = (), **ctx: Any) -> Any:
+        """Report an outcome of the review unit; its verdict reaches the reviewed ticket too."""
+        wi.flush()
+        wr.flush()
+        token = _FX.set(SimpleNamespace(i=impl, s=s, **ctx))
+        try:
+            return ticketflow.fire(db, unit, outcome, flags=flags, state=s, ticket_work=wi)
+        finally:
+            _FX.reset(token)
+            wr.reload()
+            wi.reload()
+
+    if wi.rec.node != "review":
+        # the reviewed ticket waits at `review`; a record from before the flow engine has no node,
+        # and a path that reports no outcome yet (a send-back) can leave another one
+        wi.rec = wi.repo.put(wi.rec.evolve(node="review"))
+        wi._fill()
+    node = (wi.repo.review(db, rid) or SimpleNamespace(node=None)).node or "start"
+    if node == "needs-human":  # a human released the review
+        if fire("selected") is None:
+            return
+        node = "run"
+    cannot = lambda why: fire("cannot-run", reason=why)  # noqa: E731
     base = ticket_base(db, impl, s)
     worktree_path, branch = worktree(db, impl, st_impl, base=base)
     wi.flush()
@@ -1503,27 +1524,23 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
                 ),
                 avoid_family=avoid,
                 floor=floor,
+                refuse=cannot,
             )
             is None
         ):
             return
     base_state, conflicts = ensure_base(db, path, base=base)
     if base_state == "conflict":
-        wi.repo.unlink_review(db, rid)
         label_rm(db, tid, "awaiting-review")
         bd_close(db, rid, f"Superseded: {base} conflicts with the branch")
-        if call(
-            send_back,
-            db,
-            impl,
-            s,
-            f"Merging {base} into {branch} conflicts in: {paths_text(conflicts)}.",
-            path,
-            frm="review",
-        ):
-            log(f"{tid}: {base} conflicts with the branch, sent back before review")
-        _observe_unit(db, tid, "base-conflict", "implement")
-        set_status(db, tid, "open")
+        # the unit ends `closed`; the reviewed ticket gets `base-conflict` and is sent back
+        fire(
+            "base-conflict",
+            note=f"Merging {base} into {branch} conflicts in: {paths_text(conflicts)}.",
+            path=path,
+            base=base,
+        )
+        wi.repo.unlink_review(db, rid)
         return
     tool = _choose_for(
         s,
@@ -1548,12 +1565,15 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
         ),
         avoid_family=avoid,
         floor=floor,
+        refuse=cannot,
     )
     if tool is None:
         _reset_checkout(path)
         return
     # the claim follows ensure_base: a conflict closes the review ticket without running it
     if not claimed(db, rid):
+        return
+    if node == "start" and fire("dispatched") is None:
         return
     with reference_lease(rc, db) as (snap, refs):
         fitted = review_prompt_parts(
@@ -1571,7 +1591,9 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
             snap=snap,
             tool=tool,
         )
-        if _refused_over(db, rid, tool, fitted, lambda: _reset_checkout(path)):
+        if fitted.over:
+            _reset_checkout(path)
+            fire("cannot-run", reason=_over_why(fitted.core_tokens, tool))
             return
         prompt = "".join(p.text for p in fitted.parts)
         wi.flush()
@@ -1600,8 +1622,7 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
     if meta["kind"] in ("env", "tool"):
         rst = wr.st
         rst["history"].append(f"Env/tool failure ({meta['tool']}): reviewing {tid}")
-        needs_human(db, rid, f"environment/tool failure in {meta['tool']}")
-        set_status(db, rid, "open")
+        fire("cannot-run", reason=f"environment/tool failure in {meta['tool']}")
         return
 
     if not ok or not res or res.get("status") not in ("approved", "changes_requested"):
@@ -1610,14 +1631,10 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
             rst["history"].append(f"Attempt with {role}: {meta['result_error']}")
         elif meta["kind"] == "unfinished" and meta.get("detail"):
             rst["history"].append(f"Attempt with {role}: {meta['detail']}")
-        rst["attempts"] += 1
-        if rst["attempts"] >= C.general.get("max_attempts", 2):
-            needs_human(db, rid, f"review of {tid} keeps failing")
-        set_status(db, rid, "open")
+        fire("agent-failed", reason=f"review of {tid} keeps failing")
         return
 
     call(_file_new_threats, db, rid, tid, impl, res, s)
-    wi.repo.unlink_review(db, rid)
     label_rm(db, tid, "awaiting-review")
     note = review_note(tool)
     if note:
@@ -1628,8 +1645,9 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
     if res["status"] == "approved":
         st_impl["review_tool"] = tool
         bd_close(db, rid, "Approved")
-        _observe_verdict(db, tid, "approved", "approval", _counts(st_impl))
-        return call(merge_or_hold, db, impl, s)
+        fire("approved")
+        wi.repo.unlink_review(db, rid)
+        return
 
     findings = "\n".join(
         f"- {f}"
@@ -1640,42 +1658,89 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
     bd_close(db, rid, "Changes requested")
     st_impl.pop("review_tool", None)
     st_impl["findings"] = findings
-    counts = _counts(st_impl)  # before the code's own increment
-    st_impl["review_rounds"] += 1
-    impl_role = role_of(impl)
-    log(f"{tid}: review requests changes (round {st_impl['review_rounds']})")
-    if st_impl["review_rounds"] > C.general.get("max_review_rounds", 2) and impl_role:
-        escalate(
-            db,
-            tid,
-            impl_role,
-            C.roles[impl_role],
-            st_impl,
-            "too many review rounds",
-            "review-rounds",
-        )
+    impl_role = role_of(impl) or ""
+    flags = _escalation_flags(C.roles.get(impl_role, {}))
+    why = "too many review rounds"
+    stop = "replan limit reached" if "escalate-replan" in flags else why
+    # the engine counts the round and decides: another round, an escalation, a replan or the hold
+    fire(
+        "changes-requested", flags,
+        role=impl_role, rc=C.roles.get(impl_role, {}), why=why, reason=stop,
+    )  # fmt: skip
+    wi.repo.unlink_review(db, rid)
+
+
+# The effects of the review path's edges (REQ-664): the code that chose the outcome passes what an
+# effect needs through the keywords of `fire` in `_process_review`.
+
+
+def _round_logged(tid, w) -> None:
+    log(f"{tid}: review requests changes (round {w.st.get('review_rounds', 0) + 1})")
+
+
+@ticketflow.effect("review>implement:changes_requested")
+def _fx_more_changes(db, tid, transition, w) -> None:
+    if _FX.get(None) is None:
+        return  # fired outside `_process_review`, as the engine's own tests do: nothing to act on
+    _round_logged(tid, w)
     set_status(db, tid, "open")
-    beyond = counts.review_rounds >= C.general.get("max_review_rounds", 2) and bool(impl_role)
-    if beyond and st_impl["review_rounds"] > 0:
-        # escalate observed the ticket's hold (review>needs-human); the unit leaves `review` too
-        _observe_unit(db, tid, "changes-requested", "needs-human")
-    else:
-        # an escalation to another role starts with fresh rounds: the counters the decision saw
-        _observe_verdict(
-            db, tid, "changes-requested", "implement", _counts(st_impl) if beyond else counts
-        )
 
 
-def _observe_unit(db, tid, outcome, after) -> None:
-    # F2 (beads-orch-r28a): the review unit leaves `review`; the shadow forgets it afterwards.
-    flowshadow.observe(db, f"review:{db}:{tid}", "review", outcome, after)
+@ticketflow.effect("review>implement:escalated")
+@ticketflow.effect("review>replan:rounds used up")
+def _fx_review_escalate(db, tid, transition, w) -> None:
+    if _FX.get(None) is None:
+        return
+    _round_logged(tid, w)
+    _fx_escalate(db, tid, transition, w)
 
 
-def _observe_verdict(db, tid, outcome, after, counts) -> None:
-    # F2 (beads-orch-r28a): the verdict, for the reviewed ticket and for the review unit
-    # (outcome names are the code's own, never text of the review result).
-    flowshadow.observe(db, tid, "review", outcome, after, record=counts)
-    _observe_unit(db, tid, outcome, after)
+@ticketflow.effect("review>needs-human:rounds used up")
+def _fx_review_stop(db, tid, transition, w) -> None:
+    if (x := _FX.get(None)) is None:
+        return
+    _round_logged(tid, w)
+    _stop_human(db, tid, x.role, x.rc, w.st, "review-rounds", x.why, x.reason)
+    set_status(db, tid, "open")
+
+
+@ticketflow.effect("review>approval:approved")
+def _fx_review_approved(db, tid, transition, w) -> None:
+    if (x := _FX.get(None)) is None:
+        return
+    w.call(merge_or_hold, db, x.i, x.s)
+
+
+@ticketflow.effect("review>implement:base conflict")
+@ticketflow.effect("review>needs-human:send-backs used up")
+def _fx_review_conflict(db, tid, transition, w) -> None:
+    if (x := _FX.get(None)) is None:
+        return
+    if w.call(send_back, db, x.i, x.s, x.note, x.path, frm="review"):
+        log(f"{tid}: {x.base} conflicts with the branch, sent back before review")
+    set_status(db, tid, "open")
+
+
+@ticketflow.effect("start>needs-human:cannot run")
+@ticketflow.effect("run>needs-human:cannot run")
+def _fx_review_cannot_run(db, rid, transition, w) -> None:
+    if (x := _FX.get(None)) is None:
+        return
+    needs_human(db, rid, x.reason)
+    set_status(db, rid, "open")
+
+
+@ticketflow.effect("run>run:failed")
+def _fx_review_failed(db, rid, transition, w) -> None:
+    set_status(db, rid, "open")
+
+
+@ticketflow.effect("run>needs-human:attempts used up")
+def _fx_review_keeps_failing(db, rid, transition, w) -> None:
+    if (x := _FX.get(None)) is None:
+        return
+    needs_human(db, rid, x.reason)
+    set_status(db, rid, "open")
 
 
 def _threat_change(db, tid, s, t):
