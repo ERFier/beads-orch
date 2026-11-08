@@ -14,7 +14,7 @@ inside the function that holds a unit.
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Final
 
 from .. import flowdef, journal
@@ -22,6 +22,8 @@ from ..config import C
 from ..core.events import UnitTransitioned
 from ..core.flow import DriftKind, FlowEdge, FlowMachine, FlowState, Refusal, Transition
 from ..core.units import UnitKind, UnitRef
+from ..flow import one_line
+from ..hooks import Feature, register_feature
 from ..services.flowengine import FLAGS, FlowEngine
 from ..util import log, utc_z
 
@@ -264,3 +266,72 @@ def fire(
     if verdict is not None and isinstance(reviewed, str) and reviewed:
         fire(db, reviewed, verdict, flags=flagset, work=ticket_work, state=state)
     return result
+
+
+def _field(line: Mapping, key: str, n: int = 64) -> str:
+    v = line.get(key)
+    return one_line(v, n) if isinstance(v, str) else ""
+
+
+def report(lines: Iterable[Mapping], repo: str | None) -> list[dict]:
+    """Group the flow-drift journal lines of `repo` (all when None) by signature, most frequent
+    first; a malformed line is skipped. Every value is made one printable line."""
+    groups: dict[tuple[str, ...], dict] = {}
+    for line in lines:
+        if not isinstance(line, Mapping) or line.get("type") != "flow-drift":
+            continue
+        if repo is not None and line.get("repo") != repo:
+            continue
+        unit = _field(line, "unit")
+        if not unit:
+            continue
+        unit_kind = "review" if unit.startswith("review:") else "ticket"
+        sig = (
+            _field(line, "kind", 32),
+            unit_kind,
+            _field(line, "from"),
+            _field(line, "outcome"),
+            _field(line, "to"),
+            _field(line, "expected"),
+        )
+        g = groups.setdefault(
+            sig,
+            {
+                "count": 0,
+                "kind": sig[0],
+                "unit_kind": sig[1],
+                "from": sig[2],
+                "outcome": sig[3],
+                "to": sig[4],
+                "expected": sig[5] or None,
+                "last_unit": "",
+                "last_at": "",
+            },
+        )
+        g["count"] += 1
+        g["last_unit"] = unit
+        g["last_at"] = _field(line, "at")
+    return sorted(groups.values(), key=lambda g: -g["count"])
+
+
+def render_report(drifts: Iterable[Mapping]) -> str:
+    """One text line per signature, as `report` orders them."""
+    return "\n".join(
+        f"{g['count']}x {g['kind']} {g['unit_kind']} {g['from']} --{g['outcome']}--> {g['to']} "
+        f"(flowdef: {g['expected'] or 'none'}) last {g['last_unit']} at {g['last_at'] or '?'}"
+        for g in drifts
+    )
+
+
+register_feature(
+    Feature(
+        "flow-engine",
+        since="0.57.0",
+        keys=(),
+        docs="docs/guide/how/flow-engine.md, docs/reference/cli.md",
+        summary="orch decides every ticket and review transition from its flow definition",
+        default_on=True,
+        commands=(),
+    ),
+    module=__name__,
+)

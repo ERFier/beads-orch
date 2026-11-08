@@ -120,3 +120,14 @@ def test_held_lock_does_not_block(ws, capsys, monkeypatch):
     monkeypatch.setattr(util, "sh", boom)
     rc, out, _ = run(capsys, ws)
     assert rc == 1 and "a-1" in out
+
+
+@pytest.mark.parametrize("kind", ["no-rule", "no-edge", "out-of-step"])
+def test_req652_reads_refusals_and_older_shadow_lines(ws, capsys, kind):
+    journal.append_flow_drift(
+        repo="a", unit="ticket:a:a-1", kind=kind, frm="review", outcome="gate-red", to="review",
+        expected=None,
+    )  # fmt: skip
+    rc, out, _ = run(capsys, ws)
+    assert rc == 1 and out.startswith(f"1x {kind} ticket review --gate-red--> review")
+    assert "(flowdef: none)" in out

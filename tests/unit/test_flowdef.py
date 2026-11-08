@@ -236,7 +236,7 @@ def test_req400_new_builtin_step_kind(monkeypatch):
 def test_req400_renamed_bound_key():
     bounds = (replace(DEFINITION.bounds[0], key="general.max_retries"), *DEFINITION.bounds[1:])
     problems = drift(replace(DEFINITION, bounds=bounds))
-    assert any("max_retries" in problem and "quoted key missing" in problem for problem in problems)
+    assert not any("quoted key" in problem for problem in problems)
     assert any(
         "max_retries" in problem and "missing from templates" in problem for problem in problems
     )
@@ -244,9 +244,19 @@ def test_req400_renamed_bound_key():
 
 def test_req400_missing_function():
     ticket, change, review = DEFINITION.levels
-    nodes = (replace(ticket.nodes[0], code="gitops.no_such_function"), *ticket.nodes[1:])
-    definition = replace(DEFINITION, levels=(replace(ticket, nodes=nodes), change, review))
+    nodes = (replace(change.nodes[0], code="gitops.no_such_function"), *change.nodes[1:])
+    definition = replace(DEFINITION, levels=(ticket, replace(change, nodes=nodes), review))
     assert any("gitops.no_such_function" in problem for problem in drift(definition))
+
+
+def test_req400_engine_run_levels_are_not_checked_here():
+    ticket, change, review = DEFINITION.levels
+    tnodes = (replace(ticket.nodes[0], code="gitops.no_such_function"), *ticket.nodes[1:])
+    rnodes = (replace(review.nodes[0], code="kinds.no_such_function"), *review.nodes[1:])
+    definition = replace(
+        DEFINITION, levels=(replace(ticket, nodes=tnodes), change, replace(review, nodes=rnodes))
+    )
+    assert drift(definition) == []
 
 
 def test_req400_bound_default_differs():
@@ -258,7 +268,7 @@ def test_req400_bound_default_differs():
     assert "value 2" in problems[0]
 
 
-def test_req399_only_shadow_reads_definition():
+def test_req399_only_the_engine_composition_reads_definition():
     import ast
     from pathlib import Path
 
@@ -277,15 +287,4 @@ def test_req399_only_shadow_reads_definition():
                 names = [a.name for a in node.names]
             if any(n.split(".")[-1] == "flowdef" for n in names):
                 importers.add(module)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "observe":
-                func = node.func
-                if (
-                    isinstance(func, ast.Attribute)
-                    and getattr(func.value, "id", "") == "flowshadow"
-                ):
-                    parents = [
-                        p for p in ast.walk(tree) if any(c is node for c in ast.iter_child_nodes(p))
-                    ]
-                    assert all(isinstance(p, ast.Expr) for p in parents), module
-    assert importers == {"cli", "graph", "app.flowshadow", "app.readmodel", "app.ticketflow"}
+    assert importers == {"cli", "graph", "app.readmodel", "app.ticketflow"}

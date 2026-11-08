@@ -325,11 +325,9 @@ DEFINITION = Definition(tuple(STEP_TEMPLATES.items()), (TICKET, CHANGE, REVIEW),
 def drift(definition: Definition | None = None) -> list[str]:
     """Name mismatches between the descriptive flow and its implementation (REQ-400)."""
     import importlib
-    import inspect
     import re
     import tomllib
     from importlib.resources import files
-    from types import ModuleType
 
     # Register the built-ins only when checking drift, never when building a document.
     importlib.import_module("beads_orch.pipeline")
@@ -342,21 +340,19 @@ def drift(definition: Definition | None = None) -> list[str]:
     for kind in sorted(template_kinds - hooks.BUILTIN_STEP_KINDS):
         problems.append(f"step kind {kind}: template names no built-in step kind")
 
-    nodes = [node for level in definition.levels for node in level.nodes]
+    # Levels are (ticket, change, review). The flow engine runs the ticket and review levels;
+    # their code references are checked by the effect table (`app.ticketflow.EFFECTS`).
+    nodes = [node for level in definition.levels[1:2] for node in level.nodes]
     nodes.extend(node for _, node in definition.step_templates)
     references = {node.code for node in nodes if node.code is not None}
     references.update(bound.code for bound in definition.bounds if bound.code is not None)
     references.update(guard.code for guard in definition.guards)
-    modules: dict[str, ModuleType] = {}
     for reference in sorted(references):
         module_name, _, name = reference.rpartition(".")
         try:
-            module = importlib.import_module(f"beads_orch.{module_name}")
-            getattr(module, name)
+            getattr(importlib.import_module(f"beads_orch.{module_name}"), name)
         except (ImportError, AttributeError, ValueError) as exc:
             problems.append(f"code {reference}: cannot resolve ({exc})")
-        else:
-            modules[reference] = module
 
     # The init template contains placeholders, so parse assignments individually,
     # including commented defaults, rather than loading the whole file as TOML.
@@ -382,19 +378,8 @@ def drift(definition: Definition | None = None) -> list[str]:
     for bound in definition.bounds:
         if bound.key is None:
             continue
-        key = bound.key.rsplit(".", 1)[-1]
         if bound.code is None:
             problems.append(f"bound {bound.key}: missing code reference")
-        elif bound.code in modules:
-            try:
-                source = inspect.getsource(modules[bound.code])
-            except (OSError, TypeError) as exc:
-                problems.append(f"bound {bound.key}: cannot read source of {bound.code} ({exc})")
-            else:
-                if f'"{key}"' not in source and f"'{key}'" not in source:
-                    problems.append(
-                        f"bound {bound.key}: quoted key missing from {bound.code} module"
-                    )
         if bound.key not in defaults:
             problems.append(f"bound {bound.key}: missing from templates/orch.toml")
         elif bound.default != defaults[bound.key]:

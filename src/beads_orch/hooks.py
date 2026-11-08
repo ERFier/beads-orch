@@ -96,7 +96,7 @@ BUILTIN_FEATURE_MODULES: tuple[str, ...] = (
     "beads_orch.state",
     "beads_orch.journal",
     "beads_orch.graph",
-    "beads_orch.app.flowshadow",
+    "beads_orch.app.ticketflow",
     "beads_orch.doctor",
     "beads_orch.beads",
     "beads_orch.app.admission",
