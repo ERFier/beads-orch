@@ -816,6 +816,10 @@ def _rejoin(w: _Work) -> bool:
     The node write for review/approval/replan/attempt-gate/post-run-checks here, and the node
     write in `loop._recover_review`, are a documented bridge that beads-orch-jzngp.9 removes."""
     node = w.rec.node or "start"
+    if node == "closed":  # reopened after a no-change close: dispatched as before
+        w.rec = w.repo.put(w.rec.evolve(node="start"))
+        w._fill()
+        node = "start"
     if node in ("dispatch", "implement"):
         return True
     if node in ("start", "needs-human"):
@@ -824,7 +828,8 @@ def _rejoin(w: _Work) -> bool:
         w.rec = w.repo.put(w.rec.evolve(node="implement"))
         w._fill()
         return True
-    log(f"{w.tid}: work picked at unexpected node {node}; node left as it is")
+    log(f"{w.tid}: work picked at unexpected node {node}")
+    needs_human(w.db, w.tid, f"work cannot continue from flow node {node}")
     return False
 
 

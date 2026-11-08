@@ -279,3 +279,24 @@ def test_a_unit_left_mid_attempt_reaches_the_gate_when_picked_again(
     assert "needs-human" not in ws.issues(DB)[tid]["labels"]
     assert _moves(seen, tid)[-1] == "attempt-gate>review"
     assert _record(tid).node == "review"
+
+
+def test_req663_reopened_after_no_change_is_dispatched(workspace, monkeypatch, seen):
+    ws, tid = _start(workspace, monkeypatch)
+    ws.bd(DB, "update", tid, "-d", "TEST: true\nFAKE_NO_CHANGE")
+    loop.run(once=True)
+    assert _record(tid).node == "closed"
+    ws.bd(DB, "reopen", tid)
+    first = len(_moves(seen, tid))
+    loop.run(once=True)
+    assert _moves(seen, tid)[first] == "start>dispatch"
+    assert "needs-human" not in ws.issues(DB)[tid]["labels"]
+
+
+def test_req663_unexpected_node_is_held(workspace, monkeypatch, seen):
+    ws, tid = _start(workspace, monkeypatch)
+    repo = tickets(load_state())
+    repo.commit(repo.ticket(DB, tid).evolve(node="merge"))
+    loop.run(once=True)
+    assert "needs-human" in ws.issues(DB)[tid]["labels"]
+    assert _moves(seen, tid) == []
