@@ -1,8 +1,7 @@
 """Parity matrix of the target architecture (ADR-0119, docs/architecture-target.md).
 
-Each row is a promise of the rework that today's code does not keep yet. The rows are strict
-xfails that expect `NotImplementedError` from a probe: the candidate that keeps a promise
-replaces the probe with a real check and removes the marker, and any other error fails the gate.
+Each row merges one unit through the merge service with in-memory ports and checks that exactly
+one `UnitMerged` is published (REQ-624); no row carries an xfail marker.
 Adding a unit kind to `core.units.UnitKind` adds an admission row on its own.
 """
 
@@ -14,7 +13,7 @@ from beads_orch.core.admission import CLASS_OF
 from beads_orch.core.events import EVENT_TYPES, UnitMerged
 from beads_orch.core.merge import AfterEffects, MergeKind
 from beads_orch.core.units import UnitKind
-from tests.unit.test_merge_service import UNIT, World, change_service, service, spec
+from tests.unit.test_merge_service import UNIT, World, change_service, release_spec, service, spec
 
 #: Every way orch merges a branch today. A new merge kind needs a row here.
 MERGE_KINDS = (
@@ -29,21 +28,14 @@ MERGE_KINDS = (
 )
 
 
-SERVICE_KINDS = (
-    "ticket-into-base",
-    "ticket-into-change-branch",
-    "change-merge",
-    "mini-change",
-    "bug-batch",
-)
+#: The release kinds: no gate, the release sync and no close epilogue (REQ-653).
+RELEASE_KINDS = ("release-into-release-branch", "release-merge-back")
 #: The change-level kinds: the integration branch of a change record merges into the base.
 CHANGE_KINDS = ("change-merge", "bug-batch")
 
 
 def merge_events(kind: str) -> list[UnitMerged]:
     """Merge one unit of `kind` with fakes and return the UnitMerged events it emitted."""
-    if kind not in SERVICE_KINDS:
-        raise NotImplementedError(f"{kind}: not on the MergeService yet (beads-orch-un4i)")
     world = World()
     if kind in CHANGE_KINDS:
         # The values app.merge.change_spec builds for a change record (REQ-640).
@@ -61,6 +53,8 @@ def merge_events(kind: str) -> list[UnitMerged]:
             ),
         )
         result = change_service(world).merge(UNIT, merge_spec)
+    elif kind in RELEASE_KINDS:
+        result = change_service(world).merge(UNIT, release_spec(kind=MergeKind(kind)))
     else:
         merge_spec = spec(kind=MergeKind(kind))
         result = service(world).merge(UNIT, merge_spec)
@@ -73,22 +67,9 @@ def admission_class(kind: UnitKind) -> str:
     return CLASS_OF[kind]
 
 
-@pytest.mark.parametrize(
-    "kind",
-    [
-        kind
-        if kind in SERVICE_KINDS
-        else pytest.param(
-            kind,
-            marks=pytest.mark.xfail(
-                raises=NotImplementedError, strict=True, reason="merge service"
-            ),
-        )
-        for kind in MERGE_KINDS
-    ],
-)
-def test_req624_every_merge_kind_emits_unit_merged(kind):
-    """REQ-624: the ticket rows merge through the MergeService; the other rows stay xfail."""
+@pytest.mark.parametrize("kind", MERGE_KINDS)
+def test_req624_ticket_kinds_checked(kind):
+    """REQ-624: all eight rows merge one unit through the MergeService, no xfail."""
     events = merge_events(kind)
     assert len(events) == 1
     assert isinstance(events[0], UnitMerged)
