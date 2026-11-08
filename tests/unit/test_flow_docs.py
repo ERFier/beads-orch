@@ -12,7 +12,7 @@ from beads_orch.flowdef import build
 from beads_orch.flowrender import render
 
 DOC = Path(__file__).resolve().parents[2] / "docs" / "architecture.md"
-LEVELS = ("pipeline", "change", "ticket")
+LEVELS = ("pipeline", "change", "ticket", "review")
 STEPS = ["close-candidates", "release", "propose", "approve-proposal", "plan", "restart-self"]
 
 

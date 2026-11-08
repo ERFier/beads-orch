@@ -763,7 +763,6 @@ def cmd_pending(a):
 def cmd_approve(a):
     s = load_state()
     approved: list[str] = []
-    approved_in: list[tuple[str, str]] = []
     held: list[tuple[str, str]] = []
     tips: dict[str, str] = {}
     stored = False
@@ -798,7 +797,6 @@ def cmd_approve(a):
         }
         stored = True
         approved.append(tid)
-        approved_in.append((db, tid))
         tips[tid] = tip
         if "needs-human" in lb:
             held.append((db, tid))
@@ -806,11 +804,6 @@ def cmd_approve(a):
         save_state(s)
     for db, tid in held:
         label_rm(db, tid, "needs-human")
-    from .app import flowshadow
-
-    for db, tid in approved_in:
-        # F2 (beads-orch-r28a): the approval is stored; the merge follows at the next pass.
-        flowshadow.observe(db, tid, "human-approval", "human-approved", "merge")
     for tid in approved:
         print(f"{tid}: approved at {tips[tid][:12]}; orch run merges it at its next pass.")
 
@@ -3136,7 +3129,7 @@ def cmd_flow(a):
 
 def cmd_flow_drift(a):
     """Group the flow-drift journal lines by signature; no state, lock, bd or process."""
-    from .app import flowshadow
+    from .app import ticketflow
 
     if a.repo is not None and a.repo not in all_dbs():
         print(f"flow drift: unknown repo {one_line(a.repo, 64)!r}", file=sys.stderr)
@@ -3144,11 +3137,11 @@ def cmd_flow_drift(a):
     if not journal.enabled():
         print("flow drift: the run journal is off ([general] journal = false)")
         return 0
-    drifts = flowshadow.report(journal.read(), a.repo)
+    drifts = ticketflow.report(journal.read(), a.repo)
     if a.format == "json":
         print(json.dumps({"schema": "orch-flow-drift", "v": 1, "drifts": drifts}, indent=2))
     else:
-        print(flowshadow.render_report(drifts) if drifts else "flow drift: no drift recorded")
+        print(ticketflow.render_report(drifts) if drifts else "flow drift: no drift recorded")
     return 1 if drifts else 0
 
 
@@ -4076,7 +4069,7 @@ def build_parser():
         help="print the flow as text, Mermaid, DOT, BPMN or JSON",
         description=(
             "Read-only: reads orch.toml only, takes no lock, reads no state and starts no "
-            "process. Without --level every level prints: pipeline, change, ticket."
+            "process. Without --level every level prints: pipeline, change, ticket, review."
         ),
     )
     _arg(y, "repos", "--repo", metavar="DB", help="the repo (default: the system repo)")
@@ -4084,8 +4077,8 @@ def build_parser():
         y,
         "none",
         "--level",
-        choices=["pipeline", "change", "ticket"],
-        help="print only this level (default: all three)",
+        choices=["pipeline", "change", "ticket", "review"],
+        help="print only this level (default: all four)",
     )
     _arg(
         y,

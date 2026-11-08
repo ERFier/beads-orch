@@ -40,7 +40,7 @@ from ..store.runs import set_release_commit
 from ..store.tickets import tickets
 from ..util import utc_z
 from . import events as app_events
-from . import flowshadow
+from . import ticketflow
 
 
 def _change_name(key: str) -> str:
@@ -153,17 +153,26 @@ def change_spec(
 _CHANGE_KINDS = (MergeKind.CHANGE_MERGE, MergeKind.BUG_BATCH)
 
 
-def _observe_merged(db: str, tid: str, s: dict, spec: MergeSpec) -> None:
-    # F2 (beads-orch-r28a): the ticket is merged and closed; a failing read never stops the loop.
+def _fire_merged(db: str, tid: str, s: dict, spec: MergeSpec) -> None:
+    """The ticket is merged and closed: `merged`, with `integration` for a change's branch.
+
+    A ticket not at `merge` (a record from before the flow engine) is placed there first. A
+    failing fire never stops the loop; the merge is done."""
+    if spec.kind not in (MergeKind.TICKET_INTO_BASE, MergeKind.TICKET_INTO_CHANGE_BRANCH):
+        return
     try:
-        record = gitops.ticket_repo(s).get(db, tid)
-    except Exception:  # noqa: BLE001 - the shadow only watches
-        record = None
-    integration = spec.kind is MergeKind.TICKET_INTO_CHANGE_BRANCH
-    flowshadow.observe(
-        db, tid, "merge", "merged", "merged",
-        record=record, flags=("integration",) if integration else (),
-    )  # fmt: skip
+        repo = gitops.ticket_repo(s)
+        rec = repo.get(db, tid)
+        if rec is None:
+            return
+        if rec.node == "merged":
+            return  # a retried close: the merge was recorded already
+        if rec.node != "merge":
+            repo.put(rec.evolve(node="merge"))
+        integration = spec.kind is MergeKind.TICKET_INTO_CHANGE_BRANCH
+        ticketflow.fire(db, tid, "merged", flags=("integration",) if integration else (), state=s)
+    except Exception as e:  # noqa: BLE001 - the ticket is merged; a node write never undoes it
+        gitops.log(f"{tid}: flow: merged not recorded: {type(e).__name__}")
 
 
 class GitMergeEffects:
@@ -250,6 +259,7 @@ class GitMergeEffects:
 
     def before_close(self, spec: MergeSpec) -> None:
         s, db = self.s, self.db
+        _fire_merged(db, self.tid, s, spec)  # before the service records the version it publishes
         held: ChangeUnit | None = None
         if spec.kind in _CHANGE_KINDS:
             key = spec.after.change_key
@@ -277,7 +287,6 @@ class GitMergeEffects:
 
     def after_close(self, spec: MergeSpec) -> None:
         s, db = self.s, self.db
-        _observe_merged(db, self.tid, s, spec)
         if spec.kind in _CHANGE_KINDS:
             key = spec.after.change_key
             held = gitops._record_at(s, key)
