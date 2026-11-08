@@ -12,7 +12,7 @@ Use this when you run orch interactively and the workspace is already set up. Po
 - `orch status` shows the dispatcher, tickets in review and running steps.
 - `orch queue` shows what starts next; `orch queue --all` also says why other tickets wait.
 - `orch pending` lists tickets waiting for approval; `orch approve <id>` records the human's approval.
-- `orch metrics` sums the run journal per change, ticket, role, tool and day.
+- `orch metrics` sums the run journal per change, ticket, role, tool and day. Narrow it with `--since YYYY-MM-DD`, write the tables as CSV with `--csv DIR`, or show the slowest tests and the gate trend with `--tests`. `cost_usd` per role and tool comes from the run journal; codex runs carry no cost, so their cost column is empty.
 
 ## Questions and who answers them
 
