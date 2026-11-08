@@ -1,1 +1,0 @@
-A candidate's release flag now reaches the change ticket and a bug's the bug batch epic; change tickets take their candidates' best priority and pass it on to their tickets, and test-debt and resolution tickets follow a rising change priority.
