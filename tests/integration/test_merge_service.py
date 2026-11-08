@@ -11,12 +11,14 @@ import subprocess
 
 import pytest
 
-from beads_orch import gitops, hooks, specs
+from beads_orch import gitops, hooks, pool, specs
 from beads_orch import state as state_mod
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
 from beads_orch.app import merge as app_merge
 from beads_orch.config import C
+from beads_orch.core.merge import MergeKind, MergeStep
+from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.ports.vcs import MergeOutcome
 from beads_orch.store import merges as merge_store
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -68,6 +70,25 @@ def _record(e):
     return ticket_repo(e.s).ticket("db", "t-1")
 
 
+def put_step(e, pinned=None, **over):
+    """A stored merge step of t-1 (feature/x into develop), as the service saves it."""
+    fields = {
+        "unit": UnitRef(UnitKind.TICKET, "db", "t-1"),
+        "kind": MergeKind.TICKET_INTO_BASE,
+        "source": "feature/x",
+        "target": "develop",
+        "pinned": pinned or e.head,
+        "at": "2026-11-07T00:00:00Z",
+    }
+    step = MergeStep(**{**fields, **over})
+    if not hasattr(e.s, "_base"):  # a real loaded state, so that a drop is merged as a removal
+        e.s = state_mod._State(e.s)
+        e.s._base = {}
+    merge_store.steps(e.s).put(step)
+    state_mod.save_state(e.s)
+    return step
+
+
 def test_req620_ticket_merged_into_the_base(merge_env):
     e = merge_env
     assert run_merge(e) == (True, "", "")
@@ -112,8 +133,11 @@ def test_req622_recovery_after_a_crash(merge_env):
     e = merge_env
     out = gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
     assert out.ok and e.log.closes == []  # orch stopped before the close
-    assert gitops.finish_merged("db", "t-1", e.s) is True
+    put_step(e)
+    assert app_merge.resume_all(e.s, busy=set()) == {("db", "t-1")}  # the finished unit
+    assert merge_store.steps(e.s).all() == ()
     assert e.log.closes == ["Merged into develop"]
+    assert app_merge.resume_all(e.s, busy=set()) == set()  # nothing left: nothing finished
     merged = [e for e in e.published if e.NAME == "UnitMerged"]
     assert [e.unit.key for e in merged] == ["t-1"] and merged[0].commit == out.commit
     assert len(e.delivered) == 1
@@ -167,7 +191,7 @@ def test_req641_change_merge_starts(change_env, monkeypatch):  # noqa: F811
 
 def test_req641_failed_close_retried(change_env, published, monkeypatch):  # noqa: F811
     e = change_env
-    k = _folder(e)
+    _folder(e)
     budgets = []
 
     def budget(db, tid, rec, s):  # the real check measures once per record
@@ -180,7 +204,7 @@ def test_req641_failed_close_retried(change_env, published, monkeypatch):  # noq
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
     assert e.rec["change_merge"] == "merged" and "done" not in e.rec
     e.close_error = None
-    app_merge.change_ready(e.s, "db", k)
+    app_merge.resume_all(e.s, busy=set())
     assert e.closed == [("epic", "Change merged into develop")]
     assert [x.NAME for x in published].count("UnitMerged") == 1
     assert [str(x.unit) for x in published if x.NAME == "UnitMerged"] == ["change:db:x"]
@@ -189,13 +213,38 @@ def test_req641_failed_close_retried(change_env, published, monkeypatch):  # noq
     assert budgets == ["epic"]
 
 
-def test_req641_epic_closed_by_hand(change_env, published, monkeypatch):  # noqa: F811
+def test_req656_merged_change_left_alone_while_its_step_waits(
+    change_env,  # noqa: F811
+    published,
+    monkeypatch,
+):
     e = change_env
     k = _folder(e)
+    e.close_error = subprocess.CalledProcessError(1, "bd")
+    assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
+    assert e.rec["change_merge"] == "merged"
+    started = []
+    monkeypatch.setattr(gitops, "merge_or_hold", lambda db, i, s: started.append(i["id"]))
+    assert app_merge.resume_all(e.s, busy={pool.target_key("db", "develop")}) == set()  # busy
+    app_merge.change_ready(e.s, "db", k)
+    assert e.rec["change_merge"] == "merged" and started == [] and e.closed == []
+    e.close_error = None
+    app_merge.resume_all(e.s, busy=set())
+    assert e.closed == [("epic", "Change merged into develop")]
+    assert [x.NAME for x in published].count("UnitMerged") == 1
+
+
+def test_req641_epic_closed_by_hand(change_env, published, monkeypatch):  # noqa: F811
+    e = change_env
+    _folder(e)
     assert gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True).ok
     e.rec["change_merge"] = "merged"
+    put_step(
+        e, rev(e, "feature/x"), unit=UnitRef(UnitKind.TICKET, "db", "epic"),
+        kind=MergeKind.CHANGE_MERGE,
+    )  # fmt: skip
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "status": "closed"})
-    app_merge.change_ready(e.s, "db", k)
+    app_merge.resume_all(e.s, busy=set())
     assert e.rec["done"] is True and e.closed == []
     assert gitops.git("branch", "--list", "feature/x", cwd=e.repo).stdout.strip() == ""
     assert published == []
@@ -406,7 +455,7 @@ def test_req641_publish_error_does_not_stop_retried_epilogue(
     monkeypatch,
 ):
     e = change_env
-    k = _folder(e)
+    _folder(e)
     e.close_error = subprocess.CalledProcessError(1, "bd")
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
     assert e.rec["change_merge"] == "merged" and "done" not in e.rec
@@ -416,7 +465,7 @@ def test_req641_publish_error_does_not_stop_retried_epilogue(
         raise RuntimeError("publish down")
 
     monkeypatch.setattr(app_events, "publish", boom)
-    app_merge.change_ready(e.s, "db", k)
+    app_merge.resume_all(e.s, busy=set())
     assert e.closed == [("epic", "Change merged into develop")]
     assert e.rec["done"] is True
     assert gitops.git("branch", "--list", "feature/x", cwd=e.repo).stdout.strip() == ""
@@ -534,3 +583,173 @@ def test_req655_failing_step_save_is_logged_and_the_merge_goes_on(merge_env, mon
     monkeypatch.setattr(merge_store.StateMergeSteps, "put", boom, raising=False)
     assert run_merge(e) == (True, "", "")
     assert "ticket:db:t-1: could not save the merge step: disk full" in logs
+
+
+# --- the resume of stored steps (REQ-656) ---
+
+
+def _unit_merged(e):
+    return [x for x in e.published if x.NAME == "UnitMerged"]
+
+
+def test_req656_crash_after_the_merge(merge_env, monkeypatch):
+    e = merge_env
+    logs: list = []
+    monkeypatch.setattr(gitops, "log", lambda *a: logs.append(a[0]))
+    out = gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
+    put_step(e)
+    app_merge.resume_all(e.s, busy=set())
+    assert e.log.closes == ["Merged into develop"]
+    assert "t-1: recovered: merged into db/develop" in logs
+    assert [x.commit for x in _unit_merged(e)] == [out.commit]
+    assert merge_store.steps(e.s).all() == ()
+
+
+def test_req656_crash_before_the_merge(merge_env, monkeypatch):
+    e = merge_env
+    put_step(e)  # the target never moved
+    app_merge.resume_all(e.s, busy=set())
+    assert merge_store.steps(e.s).all() == ()
+    assert e.log.closes == [] and _unit_merged(e) == []
+
+
+def test_req656_failed_close_retried_at_the_next_pass(merge_env, monkeypatch, tmp_path):
+    e = merge_env
+    e.s = _loaded(e.s, monkeypatch, tmp_path)
+    monkeypatch.setattr(gitops, "branch_name", lambda i: "feature/x")  # the unit's own branch
+    ok = gitops.bd_close
+
+    def broken(db, tid, why):
+        raise OSError("bd is down")
+
+    monkeypatch.setattr(gitops, "bd_close", broken)
+    assert run_merge(e) == (True, "", "")
+    assert len(merge_store.steps(e.s).all()) == 1  # kept: the close did not happen
+    app_merge.resume_all(e.s, busy=set())  # still down: the step stays
+    assert len(merge_store.steps(e.s).all()) == 1
+    monkeypatch.setattr(gitops, "bd_close", ok)
+    app_merge.resume_all(e.s, busy=set())
+    assert merge_store.steps(e.s).all() == () and e.log.closes == ["Merged into develop"]
+    assert len(_unit_merged(e)) == 1
+
+
+def test_req656_release_merge_resumed(request, monkeypatch):
+    e = request.getfixturevalue("release_env")
+    s = release_start(e)
+    seen = []
+    monkeypatch.setattr(app_events, "publish", lambda *evs: seen.extend(evs))
+    real = app_merge.ReleaseMergeEffects.after_close
+    calls = []
+
+    def crash(self, spec):  # the merge happened; orch dies before it records main_merge
+        calls.append(spec.kind)
+        raise OSError("killed")
+
+    monkeypatch.setattr(app_merge.ReleaseMergeEffects, "after_close", crash)
+    entry = release_tick(s)
+    assert entry["state"] == "held" and "main_merge" not in (entry.get("release") or {})
+    main = rev_of(e, "main")
+    assert main != e.tip
+    monkeypatch.setattr(app_merge.ReleaseMergeEffects, "after_close", real)
+    app_merge.resume_all(s, busy=set())
+    assert s["pipeline"]["sys"]["release"]["main_merge"] == main
+    assert merge_store.steps(s).all() == ()
+    entry = s["pipeline"]["sys"]
+    entry["state"], entry["hold"] = "running", None
+    entry = release_tick(s)
+    assert entry["state"] == "done"
+    assert rev_of(e, f"refs/tags/v{entry['release']['version']}^{{commit}}") == main
+    assert [x.target for x in seen if x.NAME == "UnitMerged"].count("main") == 2  # event + resume
+    assert len(calls) == 1  # the release was not merged a second time
+
+
+def rev_of(e, ref):
+    return g(e.repo, "rev-parse", ref)
+
+
+def test_req656_target_busy(merge_env, monkeypatch):
+    e = merge_env
+    monkeypatch.setattr(pool, "_pool", pool.Pool())
+    gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
+    put_step(e)
+    app_merge.resume_all(e.s, busy={pool.target_key("db", "develop")})
+    assert e.log.closes == [] and len(merge_store.steps(e.s).all()) == 1
+    with pool.claim({pool.target_key("db", "develop")}, wait=False, stopping=lambda: False):
+        app_merge.resume_all(e.s, busy=set())  # held by a job that is not in `busy`
+    assert e.log.closes == [] and len(merge_store.steps(e.s).all()) == 1
+    app_merge.resume_all(e.s, busy=set())
+    assert e.log.closes == ["Merged into develop"]
+
+
+def test_req656_state_of_an_older_orch(merge_env, monkeypatch, tmp_path):
+    e = merge_env
+    e.s = _loaded(e.s, monkeypatch, tmp_path)
+    e.s._base = {}
+    state_mod.save_state(e.s)  # the state of the older orch is on disk
+    e.s.pop("merges", None)  # ... without a `merges` section
+    gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
+    assert "merges" not in e.s
+    app_merge.migrate_steps(e.s, [("db", "t-1")])
+    state_mod.save_state(e.s)  # the loop saves it before `resume_all`
+    assert [str(x.unit) for x in merge_store.steps(e.s).all()] == ["ticket:db:t-1"]
+    app_merge.resume_all(e.s, busy=set())
+    assert e.log.closes == ["Merged into develop"]
+    assert e.s["merges"] == {}
+    app_merge.migrate_steps(e.s, [("db", "t-1")])  # runs once: the section is there
+    assert e.s["merges"] == {}
+
+
+def test_req656_state_without_interrupted_units_gets_an_empty_section(merge_env):
+    e = merge_env
+    app_merge.migrate_steps(e.s, [])
+    assert e.s["merges"] == {}
+
+
+@pytest.mark.parametrize("pinned", ["", "abc", "HEAD", "--upload-pack=x", "g" * 40, "A" * 40])
+def test_req656_malformed_pinned_is_dropped_without_a_git_call(merge_env, monkeypatch, pinned):
+    e = merge_env
+    put_step(e, pinned="a" * 40)
+    merge_store.steps(e.s).put(
+        MergeStep(
+            UnitRef(UnitKind.TICKET, "db", "t-1"), MergeKind.TICKET_INTO_BASE,
+            "feature/x", "develop", pinned, "2026-11-07T00:00:00Z",
+        )
+    )  # fmt: skip
+    before = len(e.rec.calls)
+    app_merge.resume_all(e.s, busy=set())
+    assert merge_store.steps(e.s).all() == ()
+    assert len(e.rec.calls) == before and e.log.closes == []
+
+
+def test_req656_step_with_a_foreign_branch_is_dropped(merge_env):
+    e = merge_env
+    gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
+    put_step(e, source="refs/tags/v1")
+    app_merge.resume_all(e.s, busy=set())
+    assert merge_store.steps(e.s).all() == () and e.log.closes == []
+
+
+def test_req656_snapshot_taken_mid_merge_does_not_run_the_epilogue_again(
+    merge_env, monkeypatch, tmp_path
+):
+    """A pass whose state was loaded while a job merged must not finish the step a second time."""
+    e = merge_env
+    e.s = _loaded(e.s, monkeypatch, tmp_path)
+    snap = []
+    from beads_orch.store import merges as merges_mod
+
+    real_put = merges_mod.StateMergeSteps.put
+
+    def put(self, step):
+        real_put(self, step)
+        state_mod.save_state(self._s)
+        snap.append(state_mod._State(json.loads(json.dumps(dict(self._s)))))
+
+    monkeypatch.setattr(merges_mod.StateMergeSteps, "put", put)
+    assert run_merge(e)[0] is True
+    assert e.log.closes == ["Merged into develop"]
+    assert merge_store.steps(e.s).all() == ()
+    stale = snap[0]
+    assert len(merge_store.steps(stale).all()) == 1  # the pass's copy still has the step
+    app_merge.resume_all(stale, busy=set())
+    assert e.log.closes == ["Merged into develop"] and len(_unit_merged(e)) == 1
