@@ -11,13 +11,10 @@ import pytest
 
 from beads_orch.core.events import EVENT_TYPES, Event, UnitClosed, UnitMerged, event_from_record
 from beads_orch.core.flow import (
-    Drift,
     DriftKind,
-    Expectation,
     FlowEdge,
     FlowMachine,
     FlowState,
-    Observation,
     Refusal,
     Transition,
 )
@@ -1111,7 +1108,7 @@ def test_run_record_caps_equal_the_readers_caps():
 
 def test_flow_types_are_frozen_with_stable_drift_kinds():
     assert [k.value for k in DriftKind] == ["no-edge", "out-of-step", "no-rule", "other-target"]
-    classes = (FlowEdge, FlowMachine, Observation, Expectation, Drift, FlowState, Transition)
+    classes = (FlowEdge, FlowMachine, FlowState, Transition)
     for cls in (*classes, Refusal):
         assert cls.__dataclass_params__.frozen  # type: ignore[attr-defined]
     edge = FlowEdge("a", "b", "x")

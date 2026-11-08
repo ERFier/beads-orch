@@ -179,3 +179,60 @@ def test_effect_on_unknown_or_taken_edge_raises(monkeypatch):
     ticketflow.effect(GREEN)(lambda *a: None)
     with pytest.raises(ValueError, match="already"):
         ticketflow.effect(GREEN)(lambda *a: None)
+
+
+@pytest.mark.req("REQ-663")
+def test_req663_every_edge_has_an_effect():
+    import importlib
+
+    from beads_orch import flowdef
+
+    importlib.import_module("beads_orch.kinds")  # effects register when their module is imported
+    importlib.import_module("beads_orch.gitops")
+    ids = {
+        f"{e.frm}>{e.to}:{e.label}"
+        for level in (flowdef.TICKET, flowdef.REVIEW)
+        for e in level.edges
+    }
+    assert set(ticketflow.EFFECTS) == ids
+    for edge_id, fn in ticketflow.EFFECTS.items():
+        assert fn is ticketflow.NONE or callable(fn), edge_id
+    for level in (flowdef.TICKET, flowdef.REVIEW):
+        for node in level.nodes:
+            if node.code is not None:
+                module, _, name = node.code.rpartition(".")
+                mod = importlib.import_module(f"beads_orch.{module}")
+                assert callable(getattr(mod, name)), node.code
+
+
+def test_feature_registered():
+    from beads_orch import hooks
+
+    f = next(f for f in hooks.features() if f.name == "flow-engine")
+    assert f.default_on and f.keys == ()
+    assert "beads_orch.app.ticketflow" in hooks.BUILTIN_FEATURE_MODULES
+    assert not any(f.name == "flow-shadow" for f in hooks.features())
+
+
+def test_report_escapes_a_hostile_unit():
+    """The journal keeps a cut copy of a hostile unit; the report escapes control characters."""
+    unit = "\x1b[31mevil\n" + "T-1" + "Z" * 300
+    journal.append_flow_drift(
+        repo="db", unit=unit, kind="no-rule", frm="review", outcome="gate-red", to="review",
+        expected=None,
+    )  # fmt: skip
+    (line,) = drift_lines()
+    assert line["unit"].startswith("\x1b[31mevil\n") and len(line["unit"]) <= 200
+    report = ticketflow.render_report(ticketflow.report(journal.read(), None))
+    assert "\x1b" not in report and "\r" not in report and "evil" in report
+    assert all(len(row) < 400 for row in report.splitlines())
+
+
+def test_the_flow_shadow_is_gone():
+    from pathlib import Path
+
+    import beads_orch
+
+    src = Path(beads_orch.__file__).parent
+    assert not (src / "app" / "flowshadow.py").exists()
+    assert [p.name for p in src.rglob("*.py") if "flowshadow" in p.read_text("utf-8")] == []

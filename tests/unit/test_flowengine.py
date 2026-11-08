@@ -10,7 +10,6 @@ from beads_orch.core.flow import (
     FlowEdge,
     FlowMachine,
     FlowState,
-    Observation,
     Refusal,
     Transition,
 )
@@ -40,14 +39,6 @@ def _fire(machine, node, outcome, counters=None, flags=()):
     return FlowEngine(machine).fire(state, outcome, frozenset(flags))
 
 
-def _obs(before, outcome, counters=None, flags=()):
-    return Observation("u", before, outcome, "?", counters or {}, frozenset(flags))
-
-
-def _expect(machine, before, outcome, counters=None, flags=()):
-    return FlowEngine(machine).expect(_obs(before, outcome, counters, flags))
-
-
 def test_req648_retry_within_attempts_bound():
     got = _fire(_machine(attempts=2), "attempt-gate", "gate-red", {"attempts": 0})
     assert isinstance(got, Transition)
@@ -58,22 +49,12 @@ def test_req648_retry_within_attempts_bound():
     )
 
 
-def test_req648_expect_retry_within_attempts_bound():
-    got = _expect(_machine(attempts=2), "attempt-gate", "gate-red", {"attempts": 1})
-    assert got.edge is not None and got.edge.id == "attempt-gate>implement:red"
-
-
 def test_req648_attempts_used_up():
     got = _fire(
         _machine(), "attempt-gate", "gate-red", {"attempts": 1, "replans": 0}, ("escalate-replan",)
     )
     assert isinstance(got, Transition)
     assert got.edge.id == "attempt-gate>replan:attempts used up"
-
-
-def test_req648_expect_attempts_used_up():
-    got = _expect(_machine(), "attempt-gate", "gate-red", {"attempts": 2, "replans": 0})
-    assert got.edge is not None and got.edge.id == "attempt-gate>replan:attempts used up"
 
 
 def test_req648_configured_bound():
@@ -84,13 +65,6 @@ def test_req648_configured_bound():
         "review>implement:changes_requested",
         4,
     )
-
-
-def test_req648_expect_configured_bound():
-    got = _expect(
-        _machine(**{"review-rounds": 4}), "review", "changes-requested", {"review_rounds": 3}
-    )
-    assert got.edge is not None and got.edge.id == "review>implement:changes_requested"
 
 
 def test_req648_rules_match_definition():
@@ -108,8 +82,6 @@ def test_req648_rules_match_definition():
 
 def test_req648_no_rule_fits():
     assert _fire(_machine(), "approval", "gate-red") == Refusal(DriftKind.NO_RULE)
-    got = _expect(_machine(), "approval", "gate-red")
-    assert (got.edge, got.reason) == (None, DriftKind.NO_RULE)
 
 
 # edge id, outcome, counters before, flags, counter changes
@@ -302,30 +274,6 @@ def test_req648_each_review_edge_is_the_only_one_fired(case):
     _check_fire(_review_machine(), REVIEW_RULES, case)
 
 
-# the shadow's expectation keeps its arithmetic: counters before the code's own increment
-SHADOW_CASES = [
-    ("attempt-gate>implement:red", "gate-red", {"attempts": 1}, ()),
-    ("attempt-gate>replan:attempts used up", "gate-red", {"attempts": 2, "replans": 0}, ()),
-    (
-        "attempt-gate>needs-human:replans used up or env failure",
-        "gate-red",
-        {"attempts": 0},
-        ("env-failure",),
-    ),
-    ("review>implement:changes_requested", "changes-requested", {"review_rounds": 1}, ()),
-    ("review>needs-human:rounds used up", "changes-requested", {"review_rounds": 2}, ()),
-    ("post-run-checks>implement:base conflict", "base-conflict", {"sendbacks": 2}, ()),
-    ("merge>needs-human:send-backs used up", "merge-failed", {"sendbacks": 3}, ()),
-    ("needs-human>closed:closed", "closed", {}, ()),
-]
-
-
-@pytest.mark.parametrize(("edge_id", "outcome", "counters", "flags"), SHADOW_CASES)
-def test_req648_expect_keeps_the_shadow_arithmetic(edge_id, outcome, counters, flags):
-    got = _expect(_machine(), edge_id.split(">")[0], outcome, counters, flags)
-    assert got.edge is not None and got.edge.id == edge_id and got.reason is None
-
-
 def _walk(machine, node, outcome, counter, stay, step):
     """Fire until the edge leaves `stay`; return (stays, counters after the last firing)."""
     seen = 0
@@ -394,8 +342,6 @@ def test_req648_escalations_are_bounded():
 def test_req648_two_fitting_rules_give_no_rule():
     machine = FlowMachine("ticket", (*_edges(), FlowEdge("start", "dispatch", "ready")), DEFAULTS)
     assert _fire(machine, "start", "selected") == Refusal(DriftKind.NO_RULE)
-    got = FlowEngine(machine).expect(_obs("start", "selected"))
-    assert (got.edge, got.reason) == (None, DriftKind.NO_RULE)
 
 
 def test_req648_fire_changes_nothing_it_was_given():
