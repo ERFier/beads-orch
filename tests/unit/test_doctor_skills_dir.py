@@ -106,3 +106,10 @@ def test_skills_installed_warns_when_missing_or_stale(tmp_path, monkeypatch, edi
     results = doctor._skills_installed(_installed_ctx(root))
     assert [r.status for r in results] == ["warn"]
     assert "orch skills install --target claude --dir ~" in results[0].hint
+
+
+def test_skills_installed_check_is_registered():
+    checks = [c for c in doctor._BUILTINS if c.name == "skills-installed"]
+    assert len(checks) == 1
+    assert checks[0].scope == "host"
+    assert checks[0].doc == "The bundled skills are installed for interactive agents."
