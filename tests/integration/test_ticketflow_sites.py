@@ -317,6 +317,34 @@ def test_the_effect_of_an_edge_runs_before_the_node_is_saved(workspace, monkeypa
     assert _moves(seen, tid)[4] == "attempt-gate>review"
 
 
+def test_fire_writes_the_ticket_record_before_it_returns(workspace, monkeypatch, seen):
+    """The late-write invariant of the old REQ-649 flake: no wait, the record is complete."""
+    ws, tid = _start(workspace, monkeypatch)
+    after_fire = []
+    real = ticketflow.fire
+
+    def spy(db, unit, outcome, **kw):
+        result = real(db, unit, outcome, **kw)
+        if result is not None and unit == tid:
+            meta = ws.issues(DB)[tid].get("metadata")
+            if kw.get("work") is not None:
+                node = kw["work"].rec.node
+            elif kw.get("state") is not None:  # the caller saves this state later
+                node = tickets(kw["state"]).get(DB, tid).node
+            else:
+                node = _record(tid).node
+            after_fire.append((result.after, node, meta))
+        return result
+
+    monkeypatch.setattr(ticketflow, "fire", spy)
+    loop.run(once=True)
+    assert after_fire
+    assert all(after == stored for after, stored, _ in after_fire)  # node saved on return
+    reviewed = [m for after, _, m in after_fire if after in ("review", "approval")]
+    assert reviewed
+    assert all(isinstance(m, dict) and "orch" in m for m in reviewed)
+
+
 def test_req663_refusal_before_the_claim_is_cannot_run(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch)
 
