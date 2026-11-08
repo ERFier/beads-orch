@@ -6,6 +6,25 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.59.0] - 2026-11-08
+
+### Added
+
+- A candidate's release flag now reaches the change ticket and a bug's the bug batch epic; change tickets take their candidates' best priority and pass it on to their tickets, and test-debt and resolution tickets follow a rising change priority.
+
+### Changed
+
+- A waiting release gate now starts before other gates, and other gates wait with `waiting for release gate` while it waits for gate room.
+- `orch graph` renders from the one read model of `orch status`, `pending` and `queue`; a ticket below a running ticket no longer gets a `queue` position, as in `orch queue`.
+
+### Fixed
+
+- A run that wrote a done result and then hit the provider's usage or network limit (exit status 1) is now processed as a success, and the provider pause is still recorded, instead of being held as failed.
+- The flow shadow no longer reports `out-of-step` drift for an attempt that fails before the gate or for a retry.
+- The flow shadow no longer reports a false out-of-step drift when a ticket is dispatched again after a red gate led to an escalation or a replan.
+- `orch graph` no longer draws every ready-to-merge ticket as waiting for approval; a change member that merges into its change branch stands at `merge`, one that needs a human at `human-approval`.
+
+
 ## [0.58.0] - 2026-11-07
 
 ### Added
