@@ -1,4 +1,7 @@
-"""The flow shadow sees the work path of a ticket and its review units (ADR-0139, F2 beads-orch-r28a).
+"""The flow shadow sees the review, approval and merge paths of a ticket and its review units.
+
+The work path up to the review request is made by the flow engine and tested in
+tests/integration/test_ticketflow_sites.py (ADR-0139, F2 beads-orch-r28a).
 
 `observe` is replaced by a recorder that hands every call on to the real shadow, so a drift
 the sites cause shows in the log. The loop runs in this process with the fake `bd` and fake agent.
@@ -76,63 +79,19 @@ def _drifts(out):
     return [line for line in out.splitlines() if "flow drift:" in line]
 
 
-def test_green_gate_with_review_role_observes_the_work_path(workspace, monkeypatch, seen, capsys):
-    _ws, tid = _start(workspace, monkeypatch)
-    loop.run(once=True)
-    assert _edges(seen, tid)[:5] == [
-        ("start", "selected", "dispatch"),
-        ("dispatch", "dispatched", "implement"),
-        ("implement", "agent-done", "post-run-checks"),
-        ("post-run-checks", "checks-passed", "attempt-gate"),
-        ("attempt-gate", "gate-green", "review"),
-    ]
-    green = next(c for c in seen if c[0] == tid and c[3] == "review")
-    assert green[4] == dict.fromkeys(COUNTERS, 0) and green[5] == {"review-role"}
-    assert not _drifts(capsys.readouterr().out)
-
-
 def test_req650_review_request(workspace, monkeypatch, seen, capsys):
     ws, tid = _start(workspace, monkeypatch)
     loop.run(once=True)
     rid = next(i for i in ws.issues(DB) if i.startswith(f"{tid}."))
     unit = f"review:{DB}:{tid}"  # the reviewed ticket's id, not the review ticket's (ADR-0139)
     assert rid not in unit
-    order = [(c[0], c[3]) for c in seen if c[3] == "review"]
-    assert order == [(tid, "review"), (unit, "review")]
+    assert [c[0] for c in seen if c[3] == "review"] == [unit]
     assert _edges(seen, unit)[:1] == [("start", "review-requested", "review")]
     assert not _drifts(capsys.readouterr().out)
     # the check is not hollow: a review unit whose ticket is elsewhere is out of step
-    flowshadow.observe(DB, "T-9", "start", "selected", "dispatch")
+    flowshadow.observe(DB, "T-9", "approval", "approval-decided", "merge")
     flowshadow.observe(DB, f"review:{DB}:T-9", "start", "review-requested", "review")
     assert "flow drift: out-of-step review:csaf-toolkit:T-9" in capsys.readouterr().out
-
-
-def test_green_gate_without_review_role_goes_to_approval(workspace, monkeypatch, seen, capsys):
-    _ws, tid = _start(workspace, monkeypatch, role="impl-plain")
-    loop.run(once=True)
-    edges = _edges(seen, tid)
-    assert ("attempt-gate", "gate-green", "approval") in edges
-    assert not [e for e in edges if e[2] == "review"]
-    assert not [c for c in seen if c[0].startswith("review:")]
-    assert not _drifts(capsys.readouterr().out)
-
-
-def test_red_gate_lifecycle_retries_replans_and_holds(workspace, monkeypatch, seen, capsys):
-    _ws, tid = _start(workspace, monkeypatch, test="false")
-    loop.run(once=True)  # one run takes the ticket through every red-gate decision
-    gate = [
-        (c[2:4], c[4]["attempts"], c[4]["replans"])
-        for c in seen
-        if c[0] == tid and c[1] == "attempt-gate"
-    ]
-    assert gate == [
-        (("gate-red", "implement"), 1, 0),  # a red attempt below the limit
-        (("gate-red", "implement"), 1, 0),  # the escalated role starts with fresh attempts
-        (("gate-red", "replan"), 2, 0),  # attempts used up, a replan is left
-        (("gate-red", "implement"), 1, 1),
-        (("gate-red", "needs-human"), 2, 1),  # attempts and replans used up
-    ]
-    assert not _drifts(capsys.readouterr().out)
 
 
 MARKERS = (
@@ -144,49 +103,6 @@ MARKERS = (
     " capture_output=True, text=True).stdout.strip()\n"
     "open(gp, 'w').write(head)\n"
 )
-
-
-@pytest.mark.parametrize("cause", ["no-result-file", "unresolved-base-merge"])
-def test_req651_failure_before_the_gate_on_the_work_path(
-    workspace, monkeypatch, seen, capsys, tmp_path, cause
-):
-    ws, tid = _start(workspace, monkeypatch)
-    if cause == "no-result-file":
-        ws.bd(DB, "update", tid, "-d", "FAKE_FAIL_ALWAYS: unfinished\nTEST: true")
-    else:
-        hook = tmp_path / "hook.py"
-        hook.write_text(MARKERS)
-        ws.bd(DB, "update", tid, "-d", f"TEST: true\nFAKE_HOOK: {hook}")
-    loop.run(once=True)
-    gate = [
-        (c[2:4], c[4]["attempts"], c[4]["replans"])
-        for c in seen
-        if c[0] == tid and c[1] == "attempt-gate"
-    ]
-    assert gate == [
-        (("gate-red", "implement"), 1, 0),  # a failed attempt below the limit
-        (("gate-red", "implement"), 1, 0),  # the escalated role starts with fresh attempts
-        (("gate-red", "replan"), 2, 0),  # attempts used up, a replan is left
-    ]
-    assert not [c for c in seen if c[0] == tid and c[1] == "post-run-checks"]
-    assert not _drifts(capsys.readouterr().out)
-
-
-def test_env_failure_holds_the_ticket_and_a_human_release_redispatches(
-    workspace, monkeypatch, seen, capsys
-):
-    ws, tid = _start(workspace, monkeypatch, test="exit 127")
-    loop.run(once=True)
-    held = [c for c in seen if c[3] == "needs-human"]
-    assert [c[:4] for c in held] == [(tid, "attempt-gate", "gate-red", "needs-human")]
-    assert held[0][5] == {"env-failure"}
-    assert not _drifts(capsys.readouterr().out)
-    ws.bd(DB, "label", "remove", tid, "needs-human")
-    seen.clear()
-    loop.run(once=True)
-    assert _edges(seen, tid)[0] == ("start", "selected", "dispatch")
-    # the shadow's memory made it needs-human>dispatch: no out-of-step drift
-    assert not [d for d in _drifts(capsys.readouterr().out) if "out-of-step" in d]
 
 
 def test_closed_replan_observes_replan_to_closed(replan, seen, capsys):  # noqa: F811

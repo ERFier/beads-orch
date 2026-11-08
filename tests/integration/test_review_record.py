@@ -272,7 +272,7 @@ def test_tool_name_with_a_bad_character_writes_no_note(monkeypatch):
 
 @pytest.mark.req("REQ-166")
 def test_creating_a_review_pops_review_tool(monkeypatch):
-    src = inspect.getsource(kinds._process_work)
+    src = inspect.getsource(kinds._fx_request_review)  # the effect of the green gate
     assert 'st.pop("review_tool", None)' in src
 
 
