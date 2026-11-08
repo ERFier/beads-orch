@@ -51,7 +51,7 @@ REQ-583: orch SHALL catch every exception a subscriber raises, log `events: <sub
 - **THEN** both events are stored and delivered and nothing deadlocks
 
 ### Requirement: Plugin hooks are a subscriber of the outbox
-REQ-584: The subscriber `plugin-hooks` SHALL call the hook `merged` with `db`, `ticket` (the event's Beads row) and `branch` (the merged source) for `UnitMerged`, and `closed_unchanged` with `db`, `ticket` and `target` for a `UnitClosed` with outcome `unchanged`. No module SHALL call these two hooks directly. A failing hook SHALL be logged as before and never stop the loop.
+REQ-584: The subscriber `plugin-hooks` SHALL call the hook `merged` with `db`, `ticket` (the event's Beads row) and `branch` (the merged source) for `UnitMerged` of a ticket or change, and `closed_unchanged` with `db`, `ticket` and `target` for a `UnitClosed` with outcome `unchanged`. No module SHALL call these two hooks directly. A failing hook SHALL be logged as before and never stop the loop.
 
 #### Scenario: Merged hook after a ticket merge
 - **WHEN** a ticket merges into its base and a plugin registered `@on("merged")`
@@ -68,6 +68,10 @@ REQ-584: The subscriber `plugin-hooks` SHALL call the hook `merged` with `db`, `
 #### Scenario: No direct call
 - **WHEN** the sources of `beads_orch` are scanned
 - **THEN** no call of `emit` with the event name `merged` or `closed_unchanged` exists outside the subscriber
+
+#### Scenario: No merged hook for a release merge
+- **WHEN** a release run merges into the release target and a plugin registered `@on("merged")`
+- **THEN** the hook is not called, and the outbox entry of the release run's `UnitMerged` is marked for `plugin-hooks`
 
 ### Requirement: Merges, no-change closes and archives emit domain events
 REQ-585: After a ticket or change merge has closed its ticket, orch SHALL publish `UnitMerged` (source, target, merge commit, change key or empty) and `UnitClosed` with outcome `merged` for the ticket, or for the change of a change merge. It SHALL publish `ChangeArchived` (target, commit) when the merged ticket is its change's archive ticket, `UnitClosed` with outcome `unchanged` for a no-change close, and with outcome `finished` for a change closed without a change merge.

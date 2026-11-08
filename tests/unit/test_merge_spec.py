@@ -52,10 +52,15 @@ def test_req621_spec_types_are_frozen_and_compare_by_value():
     assert MergeResult(False, "why", "env").as_tuple() == (False, "why", "env")
 
 
-@pytest.mark.parametrize("over", [{"gate_scope": "attempt"}, {"sync": "rebase"}])
+@pytest.mark.parametrize("over", [{"gate_scope": "attempt"}, {"sync": "rebase"}, {"sync": "bogus"}])
 def test_req621_bad_scope_or_sync_raises(over):
     with pytest.raises(ValueError):
         _spec(**over)
+
+
+def test_gate_scope_none_and_sync_release_are_valid():
+    spec = _spec(gate_scope="none", sync="release")
+    assert (spec.gate_scope, spec.sync) == ("none", "release")
 
 
 def test_integration_sync_and_detached_are_valid():

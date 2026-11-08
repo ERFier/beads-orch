@@ -132,6 +132,8 @@ ADR-0119 Decision 3 lists "emit `UnitMerged`, transition, close". That order wou
 
 `gitops.finish_merged` (recovery) calls `finish` with the ticket spec and the target's tip. `_finish_change_merge` calls `finish` with a change spec built in `app/merge.py`: kind `change-merge`, `change_merge=True` and the test budget as its `before_close`. The change merge's own sequence stays in `_merge_change` until B2. This keeps one epilogue, as migration rule 1 of ADR-0119 requires.
 
+*Amendment 2026-11-06:* amended by [ADR-0140](0140-merge-service-rest.md) Decision 5: `gitops.finish_merged` is removed; the recovery is `MergeService.resume` of the merge step saved before `merge_into`, at start and at every pass.
+
 Rejected: **keeping `_after_merge` for the change merge until B2.** There would be two live epilogues that must publish the same events.
 
 ### Decision 5: Ticket events take the saved record version

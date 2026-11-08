@@ -91,6 +91,7 @@ from .state import (
     save_state,
 )
 from .store.changes import changes as change_repo
+from .store.merges import steps as merge_steps
 from .store.questions import questions as question_repo
 from .store.runs import runs as run_repo
 from .store.tickets import _thaw
@@ -2480,50 +2481,6 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     return app_merge.merge_ticket(db, tid, s, target, decided=decided, approved=approved)
 
 
-def _merged_into(rp, branch: str, target: str) -> bool:
-    """True when `merge_into` merged `branch`: its tip is a non-first parent of a merge commit
-    on `target` above the tip. A branch nothing was merged from never counts."""
-    tip = _head(str(rp), f"refs/heads/{branch}")
-    if not tip:
-        return False
-    r = git(
-        "rev-list", "--merges", "--parents", "--ancestry-path", f"{tip}..refs/heads/{target}",
-        cwd=rp, check=False,
-    )  # fmt: skip
-    return r.returncode == 0 and any(tip in ln.split()[2:] for ln in r.stdout.splitlines())
-
-
-def finish_merged(db: str, tid: str, s: dict) -> bool:
-    """Crash recovery: close a ticket whose branch `merge_into` already merged into its target.
-
-    The source and target are those of `do_merge`: a pending change epic merges its integration
-    branch into the base, any other ticket its branch into `ticket_base`. Runs the post-merge
-    bookkeeping; False when nothing was merged or the close failed, so the caller reopens the
-    ticket as before.
-    """
-    i = issue(db, tid)
-    if not i or i.get("status") == "closed":
-        return False
-    rp = ref_dir(db)
-    ce = change_epic(db, tid, s)
-    if ce is not None:
-        name = ce.integration_branch or integration_branch(ce.key, ce)
-        if not _merged_into(rp, name, base_of(db)):
-            return False
-        from .app import merge as app_merge  # inside: app.merge imports gitops
-
-        return app_merge.finish_change(
-            db, tid, s, i, ce.key, ce, name, base_of(db), what="recovered: "
-        )
-    branch = ticket_repo(s).ticket(db, tid).branch or branch_name(i)
-    target = ticket_base(db, i, s)
-    if not _merged_into(rp, branch, target):
-        return False
-    from .app import merge as app_merge  # inside: app.merge imports gitops
-
-    return app_merge.finish_ticket(db, tid, s, target)
-
-
 def _prepare_decision(s: dict, db: str, tid: str, i: dict, dscope: str) -> str | None:
     """Create the ticket's decision record before a merge; the error text, or None."""
     repo = ticket_repo(s)
@@ -3474,6 +3431,8 @@ def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> No
             continue
         if not isinstance(epic, str) or not closed(epic):
             continue
+        if merge_steps(s).get(UnitRef(UnitKind.TICKET, db, epic)) is not None:
+            continue  # the merge service finishes it first (REQ-656)
         name = rec.integration_branch or integration_branch(rec.key, rec)
         base = base_of(db)
         ancestor = git(
@@ -3862,50 +3821,6 @@ def _change_worktree(db: str, name: str) -> Path:
     if not path.resolve().is_relative_to(root.resolve()):
         raise ValueError(f"Integration worktree escapes {root}: {path}")
     return path
-
-
-def _automerge_worktree(db: str, ours: str) -> Path:
-    """Temporary worktree of `auto_merge`, confined to this repo's worktree directory."""
-    root = C.wt_root / db
-    name = re.sub(r"[^A-Za-z0-9._-]+", "-", ours.removeprefix("refs/heads/")).strip("-.") or "x"
-    path = root / f"_automerge-{name}"
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError(f"Automerge worktree escapes {root}: {path}")
-    return path
-
-
-def auto_merge(db: str, ours: str, theirs: str) -> tuple[str, list[str]] | None:
-    """Git's automatic merge of `theirs` into `ours` as a tree id, plus the conflicted paths.
-
-    Runs `git merge --no-commit --no-ff` in a detached, orch-owned worktree and writes the tree
-    with the conflict markers left in the files. Moves no ref and removes the worktree in a
-    `finally`, so nothing of it survives, also when the merge fails. None on any git failure
-    (ADR-0019, ADR-0038).
-    """
-    rp = repo_path(db)
-    try:
-        path = _automerge_worktree(db, ours)
-    except ValueError:
-        return None
-    try:
-        if path.exists():
-            git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
-            shutil.rmtree(path, ignore_errors=True)
-        git("worktree", "prune", cwd=rp, check=False)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        git("worktree", "add", "--detach", str(path), ours, cwd=rp)
-        # the review needs the merge with conflict markers left in the files
-        state, paths = merge_base_into(path, theirs, no_commit=True, keep_conflict=True)
-        if state != "merged" and not paths:
-            return None  # a failure other than a conflict
-        git("add", "-A", cwd=path)
-        return git("write-tree", cwd=path).stdout.strip(), paths
-    except (OSError, subprocess.SubprocessError):
-        return None
-    finally:
-        git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
-        shutil.rmtree(path, ignore_errors=True)
-        git("worktree", "prune", cwd=rp, check=False)
 
 
 def _conflict_role(db: str) -> str:

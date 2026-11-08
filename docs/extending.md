@@ -2138,7 +2138,7 @@ def trigger_ci(db, ticket, branch): ...
 
 | Event | Keyword arguments | When |
 |---|---|---|
-| `merged` | `db`, `ticket`, `branch` | after a merge into the ticket's base: the base branch, or the integration branch for a ticket of an integration change; after a change merge `ticket` is the epic (check `issue_type`) and `branch` the integration branch |
+| `merged` | `db`, `ticket`, `branch` | after a merge into the ticket's base: the base branch, or the integration branch for a ticket of an integration change; after a change merge `ticket` is the epic (check `issue_type`) and `branch` the integration branch; not called for release merges (ADR-0140) |
 | `ticket_done` | `db`, `ticket`, `role`, `result` | a work ticket passed its gate and was committed |
 | `closed_unchanged` | `db`, `ticket`, `target` | a work ticket passed its attempt gate with a branch equal to its target and was closed without review or merge |
 | `gate_flaky` | `db`, `ticket`, `command`, `output`, `tests` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail; `tests` is the list of test ids named in the first run's output, possibly empty; a handler without `**kwargs` gets its TypeError logged |

@@ -6,8 +6,10 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
-GATE_SCOPES = ("full", "integration")
-SYNC_RULES = ("base", "integration", "none")
+from .units import UnitRef
+
+GATE_SCOPES = ("full", "integration", "none")
+SYNC_RULES = ("base", "integration", "release", "none")
 
 
 class MergeKind(StrEnum):
@@ -51,10 +53,26 @@ class AfterEffects:
 
 
 @dataclass(frozen=True)
-class MergeSpec:
-    """One merge. `gate_scope` is "full" or "integration".
+class MergeStep:
+    """A merge step that was decided and not yet finished (ADR-0140).
 
-    `sync` is "base", "integration" (the integration sync of a change record) or "none".
+    `pinned` is the head the gate passed; `at` is the time it was written (`util.utc_z` form).
+    """
+
+    unit: UnitRef
+    kind: MergeKind
+    source: str
+    target: str
+    pinned: str
+    at: str
+
+
+@dataclass(frozen=True)
+class MergeSpec:
+    """One merge. `gate_scope` is "full", "integration" or "none" (no gate before the move).
+
+    `sync` is "base", "integration" (the integration sync of a change record), "release" (the
+    release sync of a release step) or "none".
     `detached` asks for the merge to run in a temporary detached checkout of the source.
     """
 

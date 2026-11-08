@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import threading
@@ -9,8 +10,8 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
-from ..config import _bad_chars, repo_path
-from ..ports.vcs import MergeOutcome, MoveOutcome, SyncOutcome, VcsError
+from ..config import C, _bad_chars, repo_path
+from ..ports.vcs import AutoMerge, MergeOutcome, MoveOutcome, SyncOutcome, VcsError
 from ..util import git, log, sh
 
 
@@ -64,6 +65,59 @@ class GitVcs:
         from .. import gitops  # module attribute at call time
 
         return gitops._base_merge_on(ref_dir(self.db), head, set(accepted), target)
+
+    def merge_commit_of(self, tip: str, target: str) -> str | None:
+        try:
+            r = git(
+                "rev-list", "--merges", "--parents", "--ancestry-path",
+                f"{tip}..refs/heads/{target}",
+                cwd=repo_path(self.db), check=False,
+            )  # fmt: skip
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if r.returncode:
+            return None
+        for line in r.stdout.splitlines():
+            ids = line.split()
+            if tip in ids[2:]:  # a non-first parent
+                return ids[0]
+        return None
+
+    def _automerge_worktree(self, ours: str) -> Path:
+        root = C.wt_root / self.db
+        name = re.sub(r"[^A-Za-z0-9._-]+", "-", ours.removeprefix("refs/heads/")).strip("-.") or "x"
+        path = root / f"_automerge-{name}"
+        if not path.resolve().is_relative_to(root.resolve()):
+            raise ValueError(f"Automerge worktree escapes {root}: {path}")
+        return path
+
+    def auto_merge(self, ours: str, theirs: str) -> AutoMerge | None:
+        from .. import gitops  # module attribute at call time
+
+        rp = repo_path(self.db)
+        try:
+            path = self._automerge_worktree(ours)
+        except ValueError:
+            return None
+        try:
+            if path.exists():
+                git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
+                shutil.rmtree(path, ignore_errors=True)
+            git("worktree", "prune", cwd=rp, check=False)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            git("worktree", "add", "--detach", str(path), ours, cwd=rp)
+            # the review needs the merge with conflict markers left in the files
+            state, paths = gitops.merge_base_into(path, theirs, no_commit=True, keep_conflict=True)
+            if state != "merged" and not paths:
+                return None  # a failure other than a conflict
+            git("add", "-A", cwd=path)
+            return AutoMerge(git("write-tree", cwd=path).stdout.strip(), tuple(paths))
+        except (OSError, subprocess.SubprocessError):
+            return None
+        finally:
+            git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
+            shutil.rmtree(path, ignore_errors=True)
+            git("worktree", "prune", cwd=rp, check=False)
 
     def checkouts(self, branch: str) -> tuple[Path, ...]:
         """Find target checkouts from Git's worktree registry, never from directory guesses."""
