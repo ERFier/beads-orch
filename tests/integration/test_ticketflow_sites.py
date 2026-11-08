@@ -7,9 +7,11 @@ drive `kinds.fail` seed a record at a node and let the engine pick the edge from
 
 from __future__ import annotations
 
+import argparse
+
 import pytest
 
-from beads_orch import beads, kinds, loop
+from beads_orch import beads, cli, gitops, kinds, loop, pipeline
 from beads_orch.agents import run_agent as real_run_agent
 from beads_orch.app import events, ticketflow
 from beads_orch.config import C
@@ -17,14 +19,69 @@ from beads_orch.core.events import UnitClosed, UnitTransitioned
 from beads_orch.state import load_state
 from beads_orch.store.tickets import tickets
 
-# the helpers of the shadow tests of the paths the engine does not make yet
-from tests.integration.test_flowshadow_sites import (
-    DB,
-    MARKERS,
-    PLAIN,
-    _prepare,
-    _start,
+# the replan fixtures of the change-merge tests: a replanned ticket whose epic closes
+from tests.integration.test_change_merge import env, replan  # noqa: F401
+
+DB = "csaf-toolkit"
+
+PLAIN = """
+[roles.impl-plain]
+level = "repo"
+kind = "work"
+tool = "fake"
+prompt = "worker.md"
+review_role = ""
+"""
+
+MARKERS = (
+    "import subprocess\n"
+    "open('c.py', 'w').write('<<<<<<< a\\nx\\n=======\\ny\\n>>>>>>> b\\n')\n"
+    "subprocess.run(['git', 'add', 'c.py'], check=True)\n"
+    "head = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout\n"
+    "gp = subprocess.run(['git', 'rev-parse', '--git-path', 'MERGE_HEAD'],"
+    " capture_output=True, text=True).stdout.strip()\n"
+    "open(gp, 'w').write(head)\n"
 )
+NO_APPROVAL = (
+    'require_approval = true\ntest_command = "true"\nadr_dir = "docs/adr"',
+    'require_approval = false\ntest_command = "true"\nadr_dir = "docs/adr"',
+)
+UNIQUE = "import time\nopen('run-%d.txt' % time.time_ns(), 'w').write('x')\n"
+
+
+def _prepare(ws, monkeypatch, role="impl-simple", test="true"):
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    monkeypatch.chdir(ws.sys)
+    monkeypatch.setattr(loop, "all_dbs", lambda: [DB])
+    monkeypatch.setattr(pipeline, "all_dbs", lambda: [DB])
+    monkeypatch.setattr(pipeline, "prune_agent_holds", lambda: None)
+    beads._held.clear()
+    return ws.bd(DB, "create", "Work", "-t", "task", "-l", f"role:{role}", "-d", f"TEST: {test}")[
+        "id"
+    ]
+
+
+def _start(workspace, monkeypatch, **kw):
+    ws = workspace(extra_roles=PLAIN)
+    return ws, _prepare(ws, monkeypatch, **kw)
+
+
+def _set(ws, old, new):
+    path = ws.sys / "orch.toml"
+    path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+
+
+def _approve(tid):
+    cli.cmd_approve(argparse.Namespace(ids=[tid]))
+
+
+def _unique_runs(ws, tid, tmp_path):
+    """Every run of the fake agent adds a new file, so no retry is `no change after send-back`."""
+    hook = tmp_path / "hook.py"
+    hook.write_text(UNIQUE)
+    ws.bd(DB, "update", tid, "-d", f"TEST: true\nFAKE_HOOK: {hook}")
+
 
 CHAIN = [
     "start>dispatch",
@@ -78,8 +135,8 @@ def _contiguous(seen, tid):
 @pytest.mark.parametrize(
     ("role", "last", "node"),
     [
-        ("impl-simple", "attempt-gate>review", "approval"),  # the review runs in the same pass
-        ("impl-plain", "attempt-gate>approval", "approval"),
+        ("impl-simple", "attempt-gate>review", "human-approval"),  # the review runs in the pass
+        ("impl-plain", "attempt-gate>approval", "human-approval"),  # the gate holds for a human
     ],
 )
 def test_green_gate_takes_each_work_path_edge_once(workspace, monkeypatch, seen, role, last, node):
@@ -278,8 +335,12 @@ def test_a_unit_left_mid_attempt_reaches_the_gate_when_picked_again(
     repo.commit(repo.ticket(DB, tid).evolve(node=node, branch="x"))
     loop.run(once=True)
     assert "needs-human" not in ws.issues(DB)[tid]["labels"]
-    assert _moves(seen, tid)[-2:] == ["attempt-gate>review", "review>approval"]
-    assert _record(tid).node == "approval"
+    assert _moves(seen, tid)[-3:] == [
+        "attempt-gate>review",
+        "review>approval",
+        "approval>human-approval",
+    ]
+    assert _record(tid).node == "human-approval"
 
 
 def test_req663_reopened_after_no_change_is_dispatched(workspace, monkeypatch, seen):
@@ -297,7 +358,7 @@ def test_req663_reopened_after_no_change_is_dispatched(workspace, monkeypatch, s
 def test_req663_unexpected_node_is_held(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch)
     repo = tickets(load_state())
-    repo.commit(repo.ticket(DB, tid).evolve(node="merge"))
+    repo.commit(repo.ticket(DB, tid).evolve(node="merged"))
     loop.run(once=True)
     assert "needs-human" in ws.issues(DB)[tid]["labels"]
     assert _moves(seen, tid) == []
@@ -327,8 +388,8 @@ def test_req664_approved_review(workspace, monkeypatch, seen):
     loop.run(once=True)
     rid = _rid(ws, tid)
     assert _moves(seen, rid) == ["start>run", "run>approved"]
-    assert _moves(seen, tid)[-1] == "review>approval"
-    assert _record(tid).node == "approval"
+    assert _moves(seen, tid)[-2:] == ["review>approval", "approval>human-approval"]
+    assert _record(tid).node == "human-approval"
     assert "ready-to-merge" in ws.issues(DB)[tid]["labels"]  # the approval effect ran
     assert _status(ws, rid) == "closed"
 
@@ -402,3 +463,107 @@ def test_a_review_text_naming_approved_does_not_approve(workspace, monkeypatch, 
     assert moves[:2] == ["start>run", "run>changes-requested"]
     assert "run>approved" not in moves
     assert _moves(seen, tid).count("review>approval") == 0
+
+
+# ---------------------------------------------- approval, send-back, merge, replan-close (REQ-663)
+
+
+def test_closed_replan_takes_replan_to_closed_once(replan, seen):  # noqa: F811
+    replan.s["tickets"]["db:x-7"]["node"] = "replan"
+    gitops.finish_closed_replans("db", replan.s, lambda t: t == "x-7")
+    assert _moves(seen, "x-7") == ["replan>closed"]
+    assert replan.s["tickets"]["db:x-7"]["node"] == "closed"
+
+
+def test_a_closed_epic_that_is_no_replanned_ticket_moves_nothing(replan, seen):  # noqa: F811
+    gitops.finish_closed_replans("db", replan.s, lambda t: t == "x-7")  # no node: not on the path
+    assert _moves(seen, "x-7") == []
+
+
+def test_approval_with_a_human_takes_each_edge_once_and_orch_approve_fires_nothing(
+    workspace, monkeypatch, seen
+):
+    ws, tid = _start(workspace, monkeypatch)
+    loop.run(once=True)
+    assert _moves(seen, tid)[-2:] == ["review>approval", "approval>human-approval"]
+    version = _record(tid).version
+    first = len(seen)
+    _approve(tid)  # runs outside the dispatcher: it stores the approval and writes no node
+    assert (_record(tid).node, _record(tid).version) == ("human-approval", version)
+    assert not [e for e in seen[first:] if isinstance(e, UnitTransitioned)]
+    loop.run(once=True)
+    after = _moves(seen, tid)
+    assert after[-2:] == ["human-approval>merge", "merge>merged"]
+    assert after.count("human-approval>merge") == after.count("merge>merged") == 1
+    _contiguous(seen, tid)
+    assert _record(tid).node == "merged"
+    assert _status(ws, tid) == "closed"
+
+
+def test_approval_without_a_human_goes_to_merge(workspace, monkeypatch, seen):
+    ws = workspace(extra_roles=PLAIN)
+    _set(ws, *NO_APPROVAL)
+    tid = _prepare(ws, monkeypatch)
+    loop.run(once=True)
+    moves = _moves(seen, tid)
+    assert moves[-3:] == ["review>approval", "approval>merge", "merge>merged"]
+    assert "approval>human-approval" not in moves
+    _contiguous(seen, tid)
+
+
+def test_a_held_unit_rechecked_in_the_merge_queue_makes_no_transition(workspace, monkeypatch, seen):
+    _ws, tid = _start(workspace, monkeypatch)
+    loop.run(once=True)
+    held = _moves(seen, tid)
+    loop.run(once=True)  # no approval yet: the queue re-checks the unit
+    loop.run(once=True)
+    assert _moves(seen, tid) == held
+    assert _record(tid).node == "human-approval"
+
+
+def test_a_target_red_or_moved_wait_makes_no_transition(workspace, monkeypatch, seen):
+    ws = workspace(extra_roles=PLAIN)
+    _set(ws, *NO_APPROVAL)
+    tid = _prepare(ws, monkeypatch)
+    monkeypatch.setattr(loop, "do_merge", lambda *a, **k: (False, "target moved", "moved"))
+    loop.run(once=True)
+    assert _moves(seen, tid)[-1] == "approval>merge"  # the wait keeps the unit at merge
+    assert _record(tid).node == "merge"
+    assert "ready-to-merge" in ws.issues(DB)[tid]["labels"]
+
+
+@pytest.mark.parametrize("bound", [1, 2, 4])
+def test_req663_bound_parity_sendbacks(workspace, monkeypatch, seen, tmp_path, bound):
+    ws = workspace(extra_roles=PLAIN)
+    _set(ws, *NO_APPROVAL)
+    tid = _prepare(ws, monkeypatch, role="impl-plain")
+    monkeypatch.setitem(C.general, "max_sendbacks", bound)
+    _unique_runs(ws, tid, tmp_path)
+    monkeypatch.setattr(loop, "do_merge", lambda *a, **k: (False, "boom", "gate"))
+    loop.run(once=True)
+    moves = _moves(seen, tid)
+    assert moves.count("merge>implement") == bound  # as many send-backs as 0.57.0 allowed
+    assert moves[-1] == "merge>needs-human"
+    assert _record(tid).sendbacks == bound
+    assert "needs-human" in ws.issues(DB)[tid]["labels"]
+    assert "ready-to-merge" not in ws.issues(DB)[tid]["labels"]
+    _contiguous(seen, tid)
+
+
+def test_base_conflict_after_checks_takes_the_send_back_edge_once(
+    workspace, monkeypatch, seen, tmp_path
+):
+    ws, tid = _start(workspace, monkeypatch)
+    _unique_runs(ws, tid, tmp_path)
+    real = kinds.ensure_base
+    script = iter(["conflict"])  # after the run; the conflict at review is the flow engine's
+
+    def ensure_base(db, path, **kw):
+        step = next(script, "real")
+        return ("conflict", ["a.py"]) if step == "conflict" else real(db, path, **kw)
+
+    monkeypatch.setattr(kinds, "ensure_base", ensure_base)
+    loop.run(once=True)
+    assert _moves(seen, tid)[:4] == [*CHAIN[:3], "post-run-checks>implement"]
+    assert _record(tid).sendbacks == 1
+    _contiguous(seen, tid)

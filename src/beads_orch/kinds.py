@@ -83,6 +83,7 @@ from .flow import one_line
 from .gitops import (
     KeepError,
     _head,
+    apply_send_back,
     change_candidate_ids,
     change_of,
     commit_all,
@@ -819,7 +820,10 @@ def _rejoin(w: _Work) -> bool:
         return True
     if node in ("start", "needs-human"):
         return _fire(w.db, w.tid, w, "selected") is not None
-    if node in ("review", "approval", "replan", "attempt-gate", "post-run-checks"):
+    if node in (
+        "review", "approval", "human-approval", "merge", "replan", "attempt-gate",
+        "post-run-checks",
+    ):  # fmt: skip
         w.rec = w.repo.put(w.rec.evolve(node="implement"))
         w._fill()
         return True
@@ -1022,6 +1026,7 @@ def _process_work(db, i, role, rc, s, w):
 
     state, conflicts = ensure_base(db, path, base=merge_base)
     if state == "conflict":
+        _agent_done(db, tid, w)  # the engine sends back from `post-run-checks`
         sent = w.call(
             send_back,
             db,
@@ -1030,7 +1035,6 @@ def _process_work(db, i, role, rc, s, w):
             f"Merging {merge_base} into your branch conflicts after your run in: "
             f"{paths_text(conflicts)}.",
             path,
-            frm="post-run-checks",
         )
         log(
             f"{tid}: merging {merge_base} conflicts after the run, "
@@ -1087,7 +1091,8 @@ def _process_work(db, i, role, rc, s, w):
             i=i, s=s, role=role, res=res, branch=branch, review_role=review_role,
         )  # fmt: skip
     else:
-        _fire(db, tid, w, "gate-green", i=i, s=s)
+        if _fire(db, tid, w, "gate-green", i=i, s=s):
+            _decide_approval(db, tid, w, i, s)
 
 
 def _agent_done(db: str, tid: str, w: _Work) -> None:
@@ -1209,11 +1214,10 @@ def _fx_request_review(db, tid, transition, w) -> None:
     log(f"{tid}: done, review {rid} ({review_role})")
 
 
-@ticketflow.effect("attempt-gate>approval:no review_role")
-def _fx_to_approval(db, tid, transition, w) -> None:
-    if (x := _FX.get(None)) is None:
-        return  # fired outside `_fire`, as the engine's own tests do: nothing to act on
-    w.call(merge_or_hold, db, x.i, x.s)
+def _decide_approval(db: str, tid: str, w: _Work, i: dict, s: dict, call: Any = None) -> None:
+    """A ticket saved at `approval` meets the approval gate, which fires `approval-decided`."""
+    if w.rec.node == "approval":
+        (call or w.call)(merge_or_hold, db, i, s)
 
 
 def _change_labels(i) -> list[str]:
@@ -1646,6 +1650,7 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
         st_impl["review_tool"] = tool
         bd_close(db, rid, "Approved")
         fire("approved")
+        _decide_approval(db, tid, wi, impl, s, call)
         wi.repo.unlink_review(db, rid)
         return
 
@@ -1704,19 +1709,14 @@ def _fx_review_stop(db, tid, transition, w) -> None:
     set_status(db, tid, "open")
 
 
-@ticketflow.effect("review>approval:approved")
-def _fx_review_approved(db, tid, transition, w) -> None:
-    if (x := _FX.get(None)) is None:
-        return
-    w.call(merge_or_hold, db, x.i, x.s)
-
-
 @ticketflow.effect("review>implement:base conflict")
 @ticketflow.effect("review>needs-human:send-backs used up")
 def _fx_review_conflict(db, tid, transition, w) -> None:
     if (x := _FX.get(None)) is None:
         return
-    if w.call(send_back, db, x.i, x.s, x.note, x.path, frm="review"):
+    held = transition.after != "implement"
+    w.call(apply_send_back, db, x.i, x.s, x.note, x.path, held=held)
+    if not held:
         log(f"{tid}: {x.base} conflicts with the branch, sent back before review")
     set_status(db, tid, "open")
 

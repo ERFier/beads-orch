@@ -139,6 +139,8 @@ def _counters(record: object) -> dict[str, int]:
     for name in _COUNTERS:
         value = getattr(record, name, 0)
         out[name] = value if isinstance(value, int) and not isinstance(value, bool) else 0
+    if out["sendbacks"] < 0:  # a negative stored send-back count counts as the limit (REQ-99)
+        out["sendbacks"] = _bounds()["sendbacks"]
     return out
 
 
