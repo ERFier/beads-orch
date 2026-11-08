@@ -623,6 +623,7 @@ class Admission:
     def _write_waiting(self) -> None:
         if self.waiting_path is not None:
             self.write_waiting(self.waiting_path)
+            self.condition.notify_all()  # observers of pool.json wake after the write
 
     def write_waiting(self, path: Path) -> None:
         """Atomically publish the queue only when its contents change."""
