@@ -7,10 +7,14 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, hooks, state
+from beads_orch import gitops, hooks, pool, state
 from beads_orch.app import events as app_events
 from beads_orch.app import merge as app_merge
+from beads_orch.config import C
+from beads_orch.core.merge import MergeKind
+from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.ports.vcs import MergeOutcome
+from beads_orch.store import merges as merge_store
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_events_outbox import stored
 from tests.integration.test_gitops import patch_vcs
@@ -138,3 +142,171 @@ def test_req623_two_state_copies_around_a_merge_keep_versions_unique(merge_env):
     assert gitops.do_merge("db", "t-1", other) == (True, "", "")
     versions = {int(k.rsplit("#", 1)[1]) for k in stored() if k.startswith("UnitMerged@ticket")}
     assert len(versions) == 2 and max(versions) > advanced.version
+
+
+# --- tampered and stale steps, races and failures of the resume (REQ-656) ---
+
+_MUTATING = ("update-ref", "commit-tree", "branch", "worktree", "merge", "push", "tag", "fetch")
+
+
+def _logs(monkeypatch) -> list[str]:
+    seen: list[str] = []
+    monkeypatch.setattr(gitops, "log", lambda *a: seen.append(" ".join(map(str, a))))
+    return seen
+
+
+def _quiet(e, before):
+    """No git call after `before`, and no tracker write."""
+    assert len(e.rec.calls) == before, e.rec.calls[before:]
+    assert e.log.closes == [] and e.log.status == [] and e.published == []
+
+
+@pytest.mark.req("REQ-656")
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"pinned": "--upload-pack=x"},
+        {"pinned": "a" * 39},
+        {"target": "main"},  # the ticket's base is develop
+        {"source": "main"},
+        {"kind": MergeKind.RELEASE_MERGE_BACK, "unit": UnitRef(UnitKind.RELEASE_RUN, "db", "r9")},
+    ],
+    ids=["option-pinned", "39-hex", "foreign-target", "foreign-source", "release-without-run"],
+)
+def test_req656_tampered_step_is_dropped_logged_and_runs_nothing(merge_env, monkeypatch, over):  # noqa: F811
+    e = merge_env
+    monkeypatch.setattr(C, "pipelines", {}, raising=False)  # no run record can exist
+    monkeypatch.setattr(C, "releases", {}, raising=False)
+    put_step(e, **over)
+    logs = _logs(monkeypatch)
+    before = len(e.rec.calls)
+    assert app_merge.resume_all(e.s, busy=set()) == set()
+    assert any("dropped the merge step" in x for x in logs), logs
+    assert merge_store.steps(e.s).all() == ()
+    _quiet(e, before)
+
+
+@pytest.mark.req("REQ-656")
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"unit": "ticket:db:t-1", "kind": "ticket-into-everything", "source": "feature/x",
+         "target": "develop", "pinned": "a" * 40, "at": "x"},
+        {"unit": "ticket:db:t-1", "kind": "ticket-into-base", "source": "feature/x",
+         "target": "develop", "at": "x"},  # no pinned
+        "refs/heads/main",
+        ["ticket:db:t-1"],
+        None,
+    ],
+    ids=["unknown-kind", "missing-field", "string", "list", "null"],
+)  # fmt: skip
+def test_req656_unreadable_step_runs_nothing_and_leaves_the_next_one_alone(
+    merge_env,  # noqa: F811
+    monkeypatch,
+    raw,
+):
+    e = merge_env
+    out = gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
+    put_step(e)
+    e.s["merges"]["ticket:db:bad"] = raw
+    e.rec.calls.clear()
+    assert app_merge.resume_all(e.s, busy=set()) == {("db", "t-1")}  # no crash, valid step done
+    assert e.log.closes == ["Merged into develop"]
+    assert [x.commit for x in e.published if x.NAME == "UnitMerged"] == [out.commit]
+    assert not [c for c in e.rec.calls if c[0][0] in ("push", "fetch", "tag")]
+
+
+@pytest.mark.req("REQ-656")
+def test_req656_step_of_a_unit_without_row_or_run_record_is_dropped(merge_env, monkeypatch):  # noqa: F811
+    e = merge_env
+    monkeypatch.setattr(C, "pipelines", {}, raising=False)
+    monkeypatch.setattr(C, "releases", {}, raising=False)
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {})  # no ticket row anywhere
+    logs = _logs(monkeypatch)
+    put_step(e)
+    put_step(e, unit=UnitRef(UnitKind.TICKET, "other", "t-2"))  # a db without such a row
+    put_step(
+        e,
+        kind=MergeKind.RELEASE_INTO_RELEASE_BRANCH,
+        unit=UnitRef(UnitKind.RELEASE_RUN, "db", "rX"),
+    )
+    before = len(e.rec.calls)
+    assert app_merge.resume_all(e.s, busy=set()) == set()
+    assert merge_store.steps(e.s).all() == ()
+    assert sum("the ticket is gone" in x for x in logs) == 2
+    assert sum("no run record of it" in x for x in logs) == 1
+    _quiet(e, before)
+
+
+@pytest.mark.req("REQ-656")
+def test_req656_two_steps_on_one_target_are_resumed_one_after_the_other(merge_env, monkeypatch):  # noqa: F811
+    e = merge_env
+    monkeypatch.setattr(pool, "_pool", pool.Pool())
+    key = pool.target_key("db", "develop")
+    put_step(e)
+    put_step(e, unit=UnitRef(UnitKind.TICKET, "db", "t-2"))
+    seen: list[tuple[str, bool]] = []
+
+    def fake(s, step):
+        with pool.claim({key}, wait=False, stopping=lambda: False) as other:
+            seen.append((step.unit.key, other))  # False: this resume holds the key
+        return True
+
+    monkeypatch.setattr(app_merge, "_resume_ticket", fake)
+    assert app_merge.resume_all(e.s, busy=set()) == {("db", "t-1"), ("db", "t-2")}
+    assert seen == [("t-1", False), ("t-2", False)]
+    with pool.claim({key}, wait=False, stopping=lambda: False) as free:
+        assert free  # released after the pass
+
+
+@pytest.mark.req("REQ-656")
+def test_req656_failing_resume_is_logged_and_the_next_step_is_tried(merge_env, monkeypatch):  # noqa: F811
+    e = merge_env
+    put_step(e)
+    put_step(e, unit=UnitRef(UnitKind.TICKET, "db", "t-2"))
+    logs = _logs(monkeypatch)
+    tried: list[str] = []
+
+    def fake(s, step):
+        tried.append(step.unit.key)
+        if step.unit.key == "t-1":
+            raise RuntimeError("epilogue broke\nline two")
+        return True
+
+    monkeypatch.setattr(app_merge, "_resume_ticket", fake)
+    assert app_merge.resume_all(e.s, busy=set()) == {("db", "t-2")}
+    assert tried == ["t-1", "t-2"]
+    assert any("could not resume the merge step: epilogue broke" in x for x in logs), logs
+    assert "ticket:db:t-1" in {str(x.unit) for x in merge_store.steps(e.s).all()}  # kept
+
+
+@pytest.mark.req("REQ-656")
+def test_req656_raising_merged_hook_does_not_stop_the_resume_pass(merge_env, monkeypatch):  # noqa: F811
+    e = merge_env
+
+    def boom(**kw):
+        raise RuntimeError("hook")
+
+    hooks.HOOKS["merged"] = [boom]
+    out = gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
+    put_step(e)
+    assert app_merge.resume_all(e.s, busy=set()) == {("db", "t-1")}
+    assert e.log.closes == ["Merged into develop"]
+    assert [x.commit for x in e.published if x.NAME == "UnitMerged"] == [out.commit]
+    assert merge_store.steps(e.s).all() == ()
+
+
+@pytest.mark.req("REQ-656")
+def test_req656_migration_runs_once_even_after_an_empty_section(merge_env):  # noqa: F811
+    e = merge_env
+    gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
+    e.s["merges"] = {}  # a start of a newer orch left an empty section
+    before = len(e.rec.calls)
+    app_merge.migrate_steps(e.s, [("db", "t-1")])
+    assert e.s["merges"] == {} and len(e.rec.calls) == before
+    del e.s["merges"]
+    app_merge.migrate_steps(e.s, [("db", "t-1")])  # no section: derives, once
+    assert [str(x.unit) for x in merge_store.steps(e.s).all()] == ["ticket:db:t-1"]
+    merge_store.steps(e.s).drop(UnitRef(UnitKind.TICKET, "db", "t-1"))  # the step was resumed
+    app_merge.migrate_steps(e.s, [("db", "t-1")])  # a second start derives nothing
+    assert e.s["merges"] == {}
