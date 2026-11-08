@@ -21,8 +21,6 @@ ALLOWED_MERGE_INTO: dict[str, set[str] | None] = {
     "services/merge.py": None,
     # the mover itself: `GitVcs.merge_into` and its locked helper.
     "adapters/git.py": None,
-    # B3: release merge, merge-back and bug batch in the change or release pipeline.
-    "pipeline.py": None,
 }
 
 #: The one module that may close a ticket or a change with a merge reason.
@@ -35,7 +33,22 @@ REMOVED_NAMES = (
     "_finish_change_merge",
     "_finish_replan",
     "_change_merge",
+    "finish_merged",
+    "_merged_into",
+    "_finish_merged",
+    "finish_ticket",
+    "finish_change",
 )
+
+#: Top-level function names that may not exist at module level (`GitVcs.auto_merge` is a method).
+REMOVED_TOP_LEVEL = ("auto_merge",)
+
+#: Modules that may write merge steps, and the one function elsewhere that may (REQ-655).
+STEP_WRITERS = ("services/merge.py", "store/merges.py")
+STEP_MIGRATION = ("app/merge.py", "migrate_steps")
+
+#: Callees whose result is a merge-step store, and the type of one.
+STEPS_FACTORIES = ("steps", "merge_steps")
 
 #: Close-reason prefixes that mark a merge; each one names its finding.
 CLOSE_PREFIXES = ("Merged into", "Change merged into")
@@ -77,6 +90,62 @@ def _merged_prefix(node: ast.expr) -> str | None:
     return None
 
 
+def _is_steps_call(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and _callee(node) in STEPS_FACTORIES
+
+
+def _steps_names(tree: ast.Module) -> set[str]:
+    """Names bound to `steps(...)`/`merge_steps(...)` or annotated `MergeSteps`."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and _is_steps_call(node.value):
+            names.update(t.id for t in node.targets if isinstance(t, ast.Name))
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
+            if _is_steps_call(node.value) if node.value else False:
+                names.add(node.target.id)
+            elif _annotated_steps(node.annotation):
+                names.add(node.target.id)
+        elif isinstance(node, ast.arg) and node.annotation and _annotated_steps(node.annotation):
+            names.add(node.arg)
+    return names
+
+
+def _annotated_steps(node: ast.expr) -> bool:
+    return (isinstance(node, ast.Name) and node.id == "MergeSteps") or (
+        isinstance(node, ast.Attribute) and node.attr == "MergeSteps"
+    )
+
+
+def _is_merges_key(node: ast.AST) -> bool:
+    return isinstance(node, ast.Constant) and node.value == "merges"
+
+
+def step_writers(source: str, where: str) -> list[str]:
+    """Each merge-step write outside the service, the store and the migration (REQ-655)."""
+    if where in STEP_WRITERS:
+        return []
+    tree = ast.parse(source)
+    owner = _enclosing_functions(tree)
+    names = _steps_names(tree)
+    found: list[str] = []
+    for node in ast.walk(tree):
+        if where == STEP_MIGRATION[0] and owner.get(id(node)) == STEP_MIGRATION[1]:
+            continue
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute):
+            recv = node.func.value
+            attr = node.func.attr
+            if attr in ("put", "drop") and (
+                (isinstance(recv, ast.Name) and recv.id in names) or _is_steps_call(recv)
+            ):
+                found.append(f"{where}:{node.lineno} steps.{attr}")
+            elif attr in ("setdefault", "pop") and node.args and _is_merges_key(node.args[0]):
+                found.append(f"{where}:{node.lineno} merges.{attr}")
+        elif isinstance(node, ast.Subscript) and _is_merges_key(node.slice):
+            if isinstance(node.ctx, ast.Store | ast.Del):
+                found.append(f"{where}:{node.lineno} merges write")
+    return found
+
+
 def second_paths(source: str, where: str) -> list[str]:
     """Each second ticket merge path in `source` (module `where`), as `where:line what`."""
     tree = ast.parse(source)
@@ -84,6 +153,12 @@ def second_paths(source: str, where: str) -> list[str]:
     found: list[str] = []
     for node in ast.walk(tree):
         if isinstance(node, ast.FunctionDef) and node.name in REMOVED_NAMES:
+            found.append(f"{where}:{node.lineno} def {node.name}")
+        if (
+            isinstance(node, ast.FunctionDef)
+            and node in tree.body
+            and node.name in REMOVED_TOP_LEVEL
+        ):
             found.append(f"{where}:{node.lineno} def {node.name}")
         if not isinstance(node, ast.Call):
             continue
@@ -122,10 +197,14 @@ def test_req622_second_path_found() -> None:
         "gitops.py:1 def _merge_change",
         "gitops.py:2 merge_into",
     ]
-    for name in REMOVED_NAMES:
+    for name in (*REMOVED_NAMES, *REMOVED_TOP_LEVEL):
         assert second_paths(f"def {name}():\n    pass\n", "gitops.py") == [
             f"gitops.py:1 def {name}"
         ]
+    # a method `auto_merge` is the git adapter's, not a second path
+    assert second_paths("class V:\n    def auto_merge(self):\n        pass\n", "x.py") == []
+    # `pipeline.py` no longer owns a merge
+    assert second_paths("def f(v):\n    v.merge_into('b', 'm', allowed=ok)\n", "pipeline.py")
 
 
 def test_req622_second_change_close_found() -> None:
@@ -134,10 +213,36 @@ def test_req622_second_change_close_found() -> None:
     assert second_paths(close, "services/merge.py") == []
 
 
+def test_req655_step_writer_found() -> None:
+    write = "def f(s):\n    s['merges'] = {}\n"
+    assert step_writers(write, "loop.py") == ["loop.py:2 merges write"]
+    assert step_writers("def f(s):\n    del s['merges']\n", "loop.py")
+    assert step_writers("def f(s):\n    s.setdefault('merges', {})\n", "loop.py")
+    put = "def f(s, step):\n    steps = merge_steps(s)\n    steps.put(step)\n"
+    assert step_writers(put, "loop.py") == ["loop.py:3 steps.put"]
+    drop = "def f(s, u):\n    merges.steps(s).drop(u)\n"
+    assert step_writers(drop, "loop.py") == ["loop.py:2 steps.drop"]
+    typed = "def f(st: MergeSteps, u):\n    st.drop(u)\n"
+    assert step_writers(typed, "loop.py") == ["loop.py:2 steps.drop"]
+    # reads, other stores and wrappers are not writers
+    assert step_writers("def f(s):\n    return s['merges']\n", "loop.py") == []
+    assert step_writers("def f(repo, r):\n    repo.put(r)\n", "loop.py") == []
+    # the allowed places
+    for where in STEP_WRITERS:
+        assert step_writers(write + put, where) == []
+    assert step_writers("def migrate_steps(s):\n    s['merges'] = {}\n", "app/merge.py") == []
+    assert step_writers("def other(s):\n    s['merges'] = {}\n", "app/merge.py")
+    assert step_writers("def migrate_steps(s):\n    s['merges'] = {}\n", "loop.py")
+
+
 def test_req622_tree_is_clean() -> None:
     root = Path(beads_orch.__file__).parent
     found: list[str] = []
     for path in sorted(root.rglob("*.py")):
         rel = path.relative_to(root).as_posix()
-        found.extend(second_paths(path.read_text(encoding="utf-8"), rel))
-    assert found == [], "second ticket merge path(s) outside the merge service: " + ", ".join(found)
+        text = path.read_text(encoding="utf-8")
+        found.extend(second_paths(text, rel))
+        found.extend(step_writers(text, rel))
+    assert found == [], "second merge path(s) or step writer(s) outside the service: " + ", ".join(
+        found
+    )
