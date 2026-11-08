@@ -3129,7 +3129,7 @@ def cmd_flow(a):
 
 def cmd_flow_drift(a):
     """Group the flow-drift journal lines by signature; no state, lock, bd or process."""
-    from .app import flowshadow
+    from .app import ticketflow
 
     if a.repo is not None and a.repo not in all_dbs():
         print(f"flow drift: unknown repo {one_line(a.repo, 64)!r}", file=sys.stderr)
@@ -3137,11 +3137,11 @@ def cmd_flow_drift(a):
     if not journal.enabled():
         print("flow drift: the run journal is off ([general] journal = false)")
         return 0
-    drifts = flowshadow.report(journal.read(), a.repo)
+    drifts = ticketflow.report(journal.read(), a.repo)
     if a.format == "json":
         print(json.dumps({"schema": "orch-flow-drift", "v": 1, "drifts": drifts}, indent=2))
     else:
-        print(flowshadow.render_report(drifts) if drifts else "flow drift: no drift recorded")
+        print(ticketflow.render_report(drifts) if drifts else "flow drift: no drift recorded")
     return 1 if drifts else 0
 
 
