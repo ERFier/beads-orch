@@ -149,6 +149,8 @@ Rejected:
 
 *Amendment 2026-11-07:* Amended by [ADR-0148](0148-flow-shadow-drift.md) (a `gate-red` from `attempt-gate` after `implement` or `post-run-checks` is a failure before the gate, and a `start` after `implement` is a new dispatch); see the amendment at the end.
 
+*Amendment 2026-11-08:* Amended by [ADR-0152](0152-flow-shadow-followup.md) (an observation from `merge` after `human-approval` follows an approval made in another process; a `start` after `attempt-gate` or `replan` is a new dispatch); see the amendment at the end.
+
 ### Decision 6: Journal every drift, rate-limit the log
 
 Each drift is one journal line of the new type `flow-drift`, written by `journal.append_flow_drift`:
@@ -253,3 +255,12 @@ This holds for the shadow of this ADR. The later change `openspec/changes/flow-e
 - **A retry.** An observation `start → dispatch` of a unit last seen at `implement` is a new dispatch (commit `6835a081`, now specified and tested).
 
 The rules compare fixed node ids and the fixed outcome `gate-red` chosen by the code, never result or ticket text. Every other decision of this ADR stays.
+
+## Amendment (2026-11-08, ADR-0152): approval in another process and retry after an escalation
+
+[ADR-0152](0152-flow-shadow-followup.md) (change `flow-shadow-followup`, candidate `beads-orch-xz66u`, MODIFIED REQ-651) adds two reading rules to Decision 5, next to `start` after `needs-human` and the rules of ADR-0148:
+
+- **An approval in another process.** For a ticket unit, an observation from `merge` of a unit last seen at `human-approval` reports no `out-of-step`. It follows the step `human-approval>merge:orch approve`, which `orch approve` made and observed in its own process, where this shadow's per-process memory does not reach. The engine still checks it with the unit's counters and flags, so a wrong merge or send-back is still reported as `no-edge`, `no-rule` or `other-target`. It stands in for F2's merge queue, which fires `human-approved` itself when it finds the stored approval (`flow-engine-tickets`).
+- **A retry after an escalation.** An observation `start → dispatch` of a unit last seen at `attempt-gate` or `replan` is a new dispatch, like one last seen at `implement` (commit `641623ab`, now specified and tested).
+
+The rules compare fixed node ids chosen by the code, never result, ticket or approval text, and change no approval rule. Every other decision of this ADR stays.
