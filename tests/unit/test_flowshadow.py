@@ -10,6 +10,7 @@ import pytest
 from beads_orch import flowdef, hooks, journal
 from beads_orch.app import flowshadow
 from beads_orch.config import C
+from beads_orch.core.flow import Expectation
 from beads_orch.services import flowengine
 
 
@@ -186,6 +187,18 @@ def test_raising_engine_never_raises(monkeypatch, capsys):
         assert flowshadow.observe("db", t, "start", "selected", "dispatch") is None
     out = [x for x in capsys.readouterr().out.splitlines() if "flow shadow:" in x]
     assert len(out) == 1 and "flow shadow: RuntimeError" in out[0]
+
+
+def test_req651_forced_drift_unit_is_cut_and_printed_escaped(monkeypatch):
+    """The journal keeps a cut copy of a hostile unit; the report escapes control characters."""
+    monkeypatch.setattr(flowengine.FlowEngine, "expect", lambda self, o: Expectation(None, None))
+    unit = "\x1b[31mevil\n" + "T-1" + "Z" * 300
+    flowshadow.observe("db", unit, "attempt-gate", "gate-red", "implement", record=rec())
+    (line,) = lines()
+    assert line["unit"].startswith("\x1b[31mevil\n") and len(line["unit"]) <= 200
+    report = flowshadow.render_report(flowshadow.report(journal.read(), None))
+    assert "\x1b" not in report and "\r" not in report and "evil" in report
+    assert all(len(row) < 400 for row in report.splitlines())
 
 
 def test_feature_registered():

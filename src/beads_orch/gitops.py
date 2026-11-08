@@ -3160,7 +3160,8 @@ def _fire_at(
 def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> bool:
     """Send i back to its implementer; False (needs-human, nothing sent) when the engine holds.
 
-    The flow engine decides by the send-back counter and its bound (`general.max_sendbacks`):
+    The flow engine decides by the send-back counter and its bound (`"max_sendbacks"` in
+    `[general]`):
     `base-conflict` from the node `post-run-checks`, `merge-failed` from any other (a unit not
     yet there is placed at `merge`). Its edge's effect records the finding (`_fx_send_back`)."""
     tid = i["id"]

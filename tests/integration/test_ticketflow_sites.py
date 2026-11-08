@@ -358,7 +358,7 @@ def test_req663_reopened_after_no_change_is_dispatched(workspace, monkeypatch, s
 def test_req663_unexpected_node_is_held(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch)
     repo = tickets(load_state())
-    repo.commit(repo.ticket(DB, tid).evolve(node="merge"))
+    repo.commit(repo.ticket(DB, tid).evolve(node="merged"))
     loop.run(once=True)
     assert "needs-human" in ws.issues(DB)[tid]["labels"]
     assert _moves(seen, tid) == []

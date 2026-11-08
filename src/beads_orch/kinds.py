@@ -820,7 +820,10 @@ def _rejoin(w: _Work) -> bool:
         return True
     if node in ("start", "needs-human"):
         return _fire(w.db, w.tid, w, "selected") is not None
-    if node in ("review", "approval", "replan", "attempt-gate", "post-run-checks"):
+    if node in (
+        "review", "approval", "human-approval", "merge", "replan", "attempt-gate",
+        "post-run-checks",
+    ):  # fmt: skip
         w.rec = w.repo.put(w.rec.evolve(node="implement"))
         w._fill()
         return True
