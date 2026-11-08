@@ -76,12 +76,6 @@ def _drifts(out):
     return [line for line in out.splitlines() if "flow drift:" in line]
 
 
-def _review_drifts(out):
-    """The drifts of a lifecycle with retries: a re-dispatch after `implement` is not the
-    subject here (the shadow's `start>dispatch` takes no `implement` memory), the rest is."""
-    return [d for d in _drifts(out) if "start --selected--> dispatch" not in d]
-
-
 def test_green_gate_with_review_role_observes_the_work_path(workspace, monkeypatch, seen, capsys):
     _ws, tid = _start(workspace, monkeypatch)
     loop.run(once=True)
@@ -123,7 +117,7 @@ def test_green_gate_without_review_role_goes_to_approval(workspace, monkeypatch,
     assert not _drifts(capsys.readouterr().out)
 
 
-def test_red_gate_lifecycle_retries_replans_and_holds(workspace, monkeypatch, seen):
+def test_red_gate_lifecycle_retries_replans_and_holds(workspace, monkeypatch, seen, capsys):
     _ws, tid = _start(workspace, monkeypatch, test="false")
     loop.run(once=True)  # one run takes the ticket through every red-gate decision
     gate = [
@@ -138,6 +132,44 @@ def test_red_gate_lifecycle_retries_replans_and_holds(workspace, monkeypatch, se
         (("gate-red", "implement"), 1, 1),
         (("gate-red", "needs-human"), 2, 1),  # attempts and replans used up
     ]
+    assert not _drifts(capsys.readouterr().out)
+
+
+MARKERS = (
+    "import subprocess\n"
+    "open('c.py', 'w').write('<<<<<<< a\\nx\\n=======\\ny\\n>>>>>>> b\\n')\n"
+    "subprocess.run(['git', 'add', 'c.py'], check=True)\n"
+    "head = subprocess.run(['git', 'rev-parse', 'HEAD'], capture_output=True, text=True).stdout\n"
+    "gp = subprocess.run(['git', 'rev-parse', '--git-path', 'MERGE_HEAD'],"
+    " capture_output=True, text=True).stdout.strip()\n"
+    "open(gp, 'w').write(head)\n"
+)
+
+
+@pytest.mark.parametrize("cause", ["no-result-file", "unresolved-base-merge"])
+def test_req651_failure_before_the_gate_on_the_work_path(
+    workspace, monkeypatch, seen, capsys, tmp_path, cause
+):
+    ws, tid = _start(workspace, monkeypatch)
+    if cause == "no-result-file":
+        ws.bd(DB, "update", tid, "-d", "FAKE_FAIL_ALWAYS: unfinished\nTEST: true")
+    else:
+        hook = tmp_path / "hook.py"
+        hook.write_text(MARKERS)
+        ws.bd(DB, "update", tid, "-d", f"TEST: true\nFAKE_HOOK: {hook}")
+    loop.run(once=True)
+    gate = [
+        (c[2:4], c[4]["attempts"], c[4]["replans"])
+        for c in seen
+        if c[0] == tid and c[1] == "attempt-gate"
+    ]
+    assert gate == [
+        (("gate-red", "implement"), 1, 0),  # a failed attempt below the limit
+        (("gate-red", "implement"), 1, 0),  # the escalated role starts with fresh attempts
+        (("gate-red", "replan"), 2, 0),  # attempts used up, a replan is left
+    ]
+    assert not [c for c in seen if c[0] == tid and c[1] == "post-run-checks"]
+    assert not _drifts(capsys.readouterr().out)
 
 
 def test_env_failure_holds_the_ticket_and_a_human_release_redispatches(
@@ -231,7 +263,7 @@ def test_changes_requested_within_and_beyond_the_rounds_bound(workspace, monkeyp
         ("changes-requested", a) for _, a in verdicts
     ]
     assert (DB, unit) not in flowshadow._seen
-    assert not _review_drifts(capsys.readouterr().out)
+    assert not _drifts(capsys.readouterr().out)
 
 
 def test_approved_review_with_a_human_then_orch_approve_merges(
@@ -300,7 +332,7 @@ def test_merge_failure_sends_back_within_and_beyond_the_bound(
         ("merge-failed", "implement", 2),
         ("merge-failed", "needs-human", 3),  # max_sendbacks = 3 used up
     ]
-    assert not _review_drifts(capsys.readouterr().out)
+    assert not _drifts(capsys.readouterr().out)
 
 
 def test_base_conflict_after_checks_and_at_review(workspace, monkeypatch, seen, capsys, tmp_path):
@@ -322,7 +354,7 @@ def test_base_conflict_after_checks_and_at_review(workspace, monkeypatch, seen, 
     assert (DB, unit) not in flowshadow._seen
     assert at_review[2] == {"sendbacks": 1}  # before the send-back at review counts it
     assert _after(seen, tid, "review")[1][:2] == ("approved", "approval")
-    assert not _review_drifts(capsys.readouterr().out)
+    assert not _drifts(capsys.readouterr().out)
 
 
 def _steps(ws, tid, capsys):
