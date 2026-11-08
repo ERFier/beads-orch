@@ -598,6 +598,13 @@ def test_test_tier_blocks_are_identical_in_worker_tester_and_proposer():
     assert blocks[0] == blocks[1] == blocks[2]
 
 
+def test_planner_context_asks_for_names_not_pasted_code(tmp_path):
+    rendered = _render_in_process(tmp_path, "planner.md")
+    assert "files and functions to change, by name" in rendered
+    assert "mandatory for small-model roles" not in rendered
+    assert "30–80 lines" not in rendered
+
+
 def test_planner_points_test_commands_at_the_narrowest_tier(tmp_path):
     rendered = _render_in_process(tmp_path, "planner.md")
     assert "point it at the narrowest tier directory or file" in rendered
@@ -654,7 +661,8 @@ def test_req163_roles_section_is_the_catalog_and_no_impl_role_literal_outside(
     section = m.group(1)
     assert "- `role:" in section
     assert "Give every ticket exactly one `role:` label from this list." in section
-    assert "Prefer the role with the smallest scope whose description fits" in section
+    assert "Prefer the smallest-scope role that fits" in section
+    assert "two self-contained tickets beat one big one" in section
     assert "$ROLES" not in rendered
     assert "role:impl-" not in rendered.replace(section, "")
     assert "Aim for as much" not in rendered
