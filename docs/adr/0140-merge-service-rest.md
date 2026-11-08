@@ -157,6 +157,8 @@ Rejected:
 - **Resuming only at startup.** A failed close in a live process would wait for a restart, and the change records already retry per pass (REQ-641).
 - **Trusting a stored commit instead of `merge_commit_of`.** A crash before `merge_into` leaves a step whose target never moved. The check is what tells a merge that happened from one that did not.
 
+Amended by [ADR-0155](0155-merge-resume-drop.md) (2026-11-08): a step of a db that is not configured, and an entry stored under a key other than its unit, are dropped and logged before any claim and any git call.
+
 ### Decision 6: The `merged` hook stays for tickets and changes
 
 `hooks.plugin_hooks` calls `merged` for `UnitMerged` only when the unit kind is `ticket` or `change`. Without this filter a release merge would call plugin hooks with an empty row, which no plugin sees today. Release trigger, notifications, journal and follow-up already ignore a release run's `UnitMerged`: the trigger needs a flagged row, and the others filter by kind or event. The parity of each is checked by a test.

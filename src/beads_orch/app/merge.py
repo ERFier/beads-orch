@@ -15,6 +15,7 @@ from typing import Any
 from .. import decisions, gitops, pool
 from ..adapters.beads import BeadsTracker
 from ..adapters.gate import GitGateRunner
+from ..config import C
 from ..core.events import ChangeArchived, Event
 from ..core.merge import (
     AfterEffects,
@@ -373,6 +374,20 @@ class _SafeSteps:
 
     def all(self) -> tuple[MergeStep, ...]:
         return self._inner.all()
+
+    def drop_misfiled(self) -> tuple[str, ...]:
+        """Remove the entries stored under a key that is not their unit (REQ-680)."""
+        try:
+            popped = self._inner.drop_misfiled()
+        except Exception as e:  # noqa: BLE001 - the merge goes on without its recovery step
+            gitops.log(f"merges: could not save the merge step: {e}")
+            return ()
+        if popped:
+            try:
+                save_state(self._s)
+            except Exception as e:  # noqa: BLE001 - the merge goes on without its recovery step
+                gitops.log(f"merges: could not save the merge step: {e}")
+        return popped
 
 
 def _service(
@@ -807,10 +822,20 @@ def resume_all(s: dict, *, busy: set[str]) -> set[tuple[str, str]]:
 
     A step that is malformed or whose unit is gone is dropped and logged; one failing step is
     logged and the next is tried. The step is validated before any git call.
+
+    Two more rules run before any busy check, claim or git call (REQ-680, ADR-0155): an entry
+    stored under a key that is not its unit is dropped, and so is a step of a db that is not
+    configured.
     """
     finished: set[tuple[str, str]] = set()
     steps = merge_steps(s)
+    for misfiled in _SafeSteps(steps, s).drop_misfiled():
+        gitops.log(f"{misfiled}: dropped the merge step: its key is not its unit")
     for step in steps.all():
+        if step.unit.db not in C.repos:
+            gitops.log(f"{step.unit}: dropped the merge step: its repo is not configured")
+            _drop(s, step)
+            continue
         key = pool.target_key(step.unit.db, step.target)
         if key in busy:
             continue

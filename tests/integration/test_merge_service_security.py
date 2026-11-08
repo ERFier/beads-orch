@@ -258,11 +258,7 @@ def test_req656_step_of_a_unit_without_row_or_run_record_is_dropped(merge_env, m
     _quiet(e, before)
 
 
-@pytest.mark.req("REQ-656")
-@pytest.mark.xfail(
-    strict=True,
-    reason="REQ-656 defect, backlog beads-orch-ftxwq: a step of an unconfigured db is kept, not dropped",
-)
+@pytest.mark.req("REQ-680")
 def test_req656_step_of_an_unconfigured_db_is_dropped_and_logged(merge_env, monkeypatch):  # noqa: F811
     e = merge_env
     put_step(e, unit=UnitRef(UnitKind.TICKET, "nosuchdb", "t-1"))
@@ -271,14 +267,30 @@ def test_req656_step_of_an_unconfigured_db_is_dropped_and_logged(merge_env, monk
     app_merge.resume_all(e.s, busy=set())
     assert merge_store.steps(e.s).all() == ()
     assert any("dropped the merge step" in x or "is gone" in x for x in logs), logs
+    line = "ticket:nosuchdb:t-1: dropped the merge step: its repo is not configured"
+    assert logs == [line]
+    _quiet(e, before)
+    logs.clear()
+    app_merge.resume_all(e.s, busy=set())
+    assert not [x for x in logs if "nosuchdb" in x], logs
+
+
+@pytest.mark.req("REQ-680")
+def test_req680_unconfigured_db_is_dropped_even_when_its_target_is_busy(merge_env, monkeypatch):  # noqa: F811
+    e = merge_env
+    put_step(e, unit=UnitRef(UnitKind.TICKET, "nosuchdb", "t-1"))
+    claims: list = []
+    monkeypatch.setattr(pool, "claim", lambda *a, **k: claims.append(a) or pytest.fail("claimed"))
+    logs = _logs(monkeypatch)
+    before = len(e.rec.calls)
+    busy = {pool.target_key("nosuchdb", "develop")}
+    assert app_merge.resume_all(e.s, busy=busy) == set()
+    assert merge_store.steps(e.s).all() == () and claims == []
+    assert logs == ["ticket:nosuchdb:t-1: dropped the merge step: its repo is not configured"]
     _quiet(e, before)
 
 
-@pytest.mark.req("REQ-656")
-@pytest.mark.xfail(
-    strict=True,
-    reason="REQ-656 defect, backlog beads-orch-ftxwq: an entry whose key differs from its unit is kept",
-)
+@pytest.mark.req("REQ-680")
 def test_req656_entry_stored_under_a_foreign_key_is_dropped_and_logged(merge_env, monkeypatch):  # noqa: F811
     e = merge_env
     step = put_step(e, unit=UnitRef(UnitKind.TICKET, "other", "t-9"), pinned="--x")
@@ -289,7 +301,25 @@ def test_req656_entry_stored_under_a_foreign_key_is_dropped_and_logged(merge_env
     app_merge.resume_all(e.s, busy=set())
     assert "ticket:db:bad" not in e.s["merges"]
     assert any("dropped the merge step" in x for x in logs), logs
+    assert logs == ["ticket:db:bad: dropped the merge step: its key is not its unit"]
+    assert e.log.closes == [] and not [x for x in e.published if x.NAME == "UnitMerged"]
     _quiet(e, before)
+
+
+@pytest.mark.req("REQ-680")
+def test_req680_misfiled_copy_next_to_the_real_step_drops_only_the_copy(merge_env, monkeypatch):  # noqa: F811
+    e = merge_env
+    out = gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
+    step = put_step(e)
+    e.s["merges"]["ticket:db:bad"] = dict(e.s["merges"][str(step.unit)])
+    logs = _logs(monkeypatch)
+    assert app_merge.resume_all(e.s, busy=set()) == {("db", "t-1")}
+    assert "ticket:db:bad" not in e.s["merges"]
+    assert [x for x in logs if "dropped" in x] == [
+        "ticket:db:bad: dropped the merge step: its key is not its unit"
+    ]
+    assert e.log.closes == ["Merged into develop"]
+    assert [x.commit for x in e.published if x.NAME == "UnitMerged"] == [out.commit]
 
 
 @pytest.mark.req("REQ-656")
@@ -395,3 +425,77 @@ def test_req656_migration_runs_once_even_after_an_empty_section(merge_env):  # n
     merge_store.steps(e.s).drop(UnitRef(UnitKind.TICKET, "db", "t-1"))  # the step was resumed
     app_merge.migrate_steps(e.s, [("db", "t-1")])  # a second start derives nothing
     assert e.s["merges"] == {}
+
+
+_BAD = "ticket:db:bad"
+_BAD_LINE = f"{_BAD}: dropped the merge step: its key is not its unit"
+
+
+@pytest.mark.req("REQ-680")
+def test_req680_planted_copy_of_a_configured_unit_runs_no_epilogue(merge_env, monkeypatch):  # noqa: F811
+    e = merge_env
+    gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)  # pinned is merged
+    step = put_step(e, unit=UnitRef(UnitKind.TICKET, "db", "t-9"))
+    e.s["merges"][_BAD] = e.s["merges"].pop(str(step.unit))
+    logs = _logs(monkeypatch)
+    before = len(e.rec.calls)
+    assert app_merge.resume_all(e.s, busy=set()) == set()
+    assert _BAD not in e.s["merges"] and merge_store.steps(e.s).all() == ()
+    assert logs == [_BAD_LINE]
+    _quiet(e, before)
+
+
+@pytest.mark.req("REQ-680")
+def test_req680_misfiled_copy_is_dropped_even_when_its_target_is_busy(merge_env, monkeypatch):  # noqa: F811
+    e = merge_env
+    step = put_step(e, unit=UnitRef(UnitKind.TICKET, "db", "t-9"))
+    e.s["merges"][_BAD] = e.s["merges"].pop(str(step.unit))
+    monkeypatch.setattr(pool, "claim", lambda *a, **k: pytest.fail("claimed"))
+    logs = _logs(monkeypatch)
+    before = len(e.rec.calls)
+    busy = {pool.target_key("db", "develop")}
+    assert app_merge.resume_all(e.s, busy=busy) == set()
+    assert _BAD not in e.s["merges"] and logs == [_BAD_LINE]
+    _quiet(e, before)
+
+
+@pytest.mark.req("REQ-680")
+def test_req680_failing_save_while_dropping_is_logged_and_the_rest_is_tried(
+    merge_env,  # noqa: F811
+    monkeypatch,
+):
+    e = merge_env
+    put_step(e)
+    e.s["merges"][_BAD] = dict(e.s["merges"]["ticket:db:t-1"])
+
+    def broken(s):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(app_merge, "save_state", broken)
+    logs = _logs(monkeypatch)
+    tried: list[str] = []
+    monkeypatch.setattr(app_merge, "_resume_ticket", lambda s, step: tried.append(step.unit.key))
+    app_merge.resume_all(e.s, busy=set())  # must not raise
+    assert any("could not save the merge step: disk full" in x for x in logs), logs
+    assert tried == ["t-1"]
+
+
+@pytest.mark.req("REQ-680")
+def test_req680_second_pass_logs_neither_drop_again(merge_env, monkeypatch):  # noqa: F811
+    e = merge_env
+    put_step(e, unit=UnitRef(UnitKind.TICKET, "nosuchdb", "t-1"))
+    step = put_step(e, unit=UnitRef(UnitKind.TICKET, "db", "t-9"))
+    e.s["merges"][_BAD] = e.s["merges"].pop(str(step.unit))
+    logs = _logs(monkeypatch)
+    app_merge.resume_all(e.s, busy=set())
+    assert sorted(logs) == sorted(
+        [
+            _BAD_LINE,
+            "ticket:nosuchdb:t-1: dropped the merge step: its repo is not configured",
+        ]
+    )
+    logs.clear()
+    before = len(e.rec.calls)
+    app_merge.resume_all(e.s, busy=set())
+    assert logs == []
+    _quiet(e, before)

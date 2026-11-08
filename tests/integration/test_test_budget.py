@@ -88,6 +88,7 @@ def budget(env, monkeypatch):  # noqa: F811
     gitops.C.general = {}
     monkeypatch.setattr(gitops.journal, "read", lambda *a: e.reads.append(1) or e.lines)
     monkeypatch.setattr(gitops.journal, "C", gitops.C)
+    monkeypatch.setattr(app_merge, "C", gitops.C)
 
     def rec_call(kind):
         def f(db, *a, **kw):
