@@ -108,6 +108,27 @@ def test_skills_installed_warns_when_missing_or_stale(tmp_path, monkeypatch, edi
     assert "orch skills install --target claude --dir ~" in results[0].hint
 
 
+@pytest.mark.parametrize(("installed_resolved", "status"), [(True, "ok"), (False, "warn")])
+def test_skills_installed_compares_with_resolved_skills(
+    tmp_path, monkeypatch, installed_resolved, status
+):
+    home = tmp_path / "home"
+    root = tmp_path / "ws"
+    home.mkdir()
+    root.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    override = root / "skills"
+    edited = _bundled("orch-operate") + "\nEdited.\n"
+    _skill_file(override, "orch-operate").write_text(edited, encoding="utf-8")
+    for s in skills.resolved(override)[0]:
+        text = s.text if installed_resolved else _bundled(s.name)
+        _skill_file(home / ".claude" / "skills", s.name).write_text(text, encoding="utf-8")
+    cfg = SimpleNamespace(skills_dir=override, root=root, repos={})
+    ctx = Context(cfg=cfg, config_error=None, repos=(), tools=())
+    assert [r.status for r in doctor._skills_installed(ctx)] == [status]
+
+
 def test_skills_installed_check_is_registered():
     checks = [c for c in doctor._BUILTINS if c.name == "skills-installed"]
     assert len(checks) == 1

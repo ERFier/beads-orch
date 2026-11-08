@@ -896,7 +896,8 @@ def _skills_installed(ctx: Context) -> list[Result]:
         if root is not None and isinstance(repo_cfg.get("path"), str):
             bases.append(Path(root) / repo_cfg["path"])
     bases.append(Path.home())
-    bundled = skills.bundled()
+    skills_dir = getattr(cfg, "skills_dir", None)
+    bundled = skills.resolved(skills_dir)[0]
     differs = False
     for base in bases:
         for target in skills.TARGET_DIRS.values():
