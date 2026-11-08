@@ -811,7 +811,10 @@ def _rejoin(w: _Work) -> bool:
     a run interrupted mid-attempt, left at another node back to the work nodes. Those paths do
     not report an outcome yet, so they leave the node where the unit was; only these nodes are
     written here. A unit at `start` or `needs-human` (a caller other than the loop) is selected
-    through the engine. False when the engine refused or the node does not fit."""
+    through the engine. False when the engine refused or the node does not fit.
+
+    The node write for review/approval/replan/attempt-gate/post-run-checks here, and the node
+    write in `loop._recover_review`, are a documented bridge that beads-orch-jzngp.9 removes."""
     node = w.rec.node or "start"
     if node in ("dispatch", "implement"):
         return True
