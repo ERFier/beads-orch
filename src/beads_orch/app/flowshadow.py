@@ -29,7 +29,7 @@ from ..util import log
 OBSERVED: Mapping[str, str | None] = {
     "start>dispatch:ready": "app.ticketflow.fire",
     "dispatch>implement:dispatched": "app.ticketflow.fire",
-    "dispatch>needs-human:cannot run": "kinds._process_work",
+    "dispatch>needs-human:cannot run": "app.ticketflow.fire",
     "implement>post-run-checks:done": "app.ticketflow.fire",
     "implement>attempt-gate:failed": "app.ticketflow.fire",
     "implement>needs-human:cannot run": "app.ticketflow.fire",

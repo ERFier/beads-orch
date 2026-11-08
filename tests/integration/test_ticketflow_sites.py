@@ -253,3 +253,16 @@ def test_the_effect_of_an_edge_runs_before_the_node_is_saved(workspace, monkeypa
     loop.run(once=True)
     assert ("awaiting-review", "attempt-gate") in nodes  # the label is set before `review` is saved
     assert _record(tid).node == "review"
+
+
+def test_req663_refusal_before_the_claim_is_cannot_run(workspace, monkeypatch, seen):
+    ws, tid = _start(workspace, monkeypatch)
+
+    def broken(*a, **k):
+        raise ValueError("no size")
+
+    monkeypatch.setattr(kinds.budget, "core_tokens", broken)
+    loop.run(once=True)
+    assert _moves(seen, tid) == ["start>dispatch", "dispatch>needs-human"]
+    assert _record(tid).node == "needs-human"
+    assert "needs-human" in ws.issues(DB)[tid]["labels"]

@@ -585,6 +585,7 @@ def _select_tool(
     avoid_family: str | None = None,
     floor: str | None = None,
     core_tokens: int | None = None,
+    refuse=None,
 ):
     """pick_tool plus the log lines; None (ticket set open) when every provider is paused.
 
@@ -594,8 +595,7 @@ def _select_tool(
     usable = usable_tools(rc)
     if core_tokens is not None and usable and not _fitting(usable, core_tokens):
         largest = max(usable, key=budget.budget_of)
-        needs_human(db, tid, _over_why(core_tokens, largest))
-        set_status(db, tid, "open")
+        _refuse(db, tid, _over_why(core_tokens, largest), refuse)
         return None
     tool = pick_tool(
         s, db, tid, rc, avoid_family=avoid_family, floor=floor, core_tokens=core_tokens
@@ -739,7 +739,17 @@ def _refused_over(db, tid, tool, fitted, cleanup=None) -> bool:
     return True
 
 
-def _core_of(db, tid, build) -> int | None:
+def _refuse(db, tid, reason, refuse) -> None:
+    """The ticket cannot run: `refuse(reason)` reports it (the work path fires `cannot-run`),
+    else needs-human and open."""
+    if refuse is not None:
+        refuse(reason)
+        return
+    needs_human(db, tid, reason)
+    set_status(db, tid, "open")
+
+
+def _core_of(db, tid, build, refuse=None) -> int | None:
     """Core size of the parts `build()` returns, built with the run-time placeholders literal
     (as `orch prompts show`). When they cannot be built the ticket gets needs-human (no
     attempt, no claim) and None is returned: no tool is chosen on an unknown size."""
@@ -747,12 +757,11 @@ def _core_of(db, tid, build) -> int | None:
         return budget.core_tokens(build(), tid)
     except Exception as e:  # noqa: BLE001 - reported, never a way past the budget
         log(f"{tid}: core size not estimated: {type(e).__name__}: {e}")
-        needs_human(db, tid, f"prompt size could not be estimated: {type(e).__name__}")
-        set_status(db, tid, "open")
+        _refuse(db, tid, f"prompt size could not be estimated: {type(e).__name__}", refuse)
         return None
 
 
-def _choose_for(s, db, tid, role, rc, build, **kw) -> str | None:
+def _choose_for(s, db, tid, role, rc, build, refuse=None, **kw) -> str | None:
     """The tool for a run, or None (the ticket is handled: open, needs-human or waiting).
 
     With a usable tool the core is estimated loudly (a failure is needs-human, no claim). With
@@ -763,11 +772,11 @@ def _choose_for(s, db, tid, role, rc, build, **kw) -> str | None:
             core: int | None = budget.core_tokens(build(), tid)
         except Exception:  # noqa: BLE001 - an unknown size here just waits
             core = None
-        return _select_tool(s, db, tid, role, rc, core_tokens=core, **kw)
-    core = _core_of(db, tid, build)
+        return _select_tool(s, db, tid, role, rc, core_tokens=core, refuse=refuse, **kw)
+    core = _core_of(db, tid, build, refuse)
     if core is None:
         return None
-    return _select_tool(s, db, tid, role, rc, core_tokens=core, **kw)
+    return _select_tool(s, db, tid, role, rc, core_tokens=core, refuse=refuse, **kw)
 
 
 def _run_time() -> frozenset[str]:
@@ -798,15 +807,21 @@ def process_work(db, i, role, rc, s):
 
 
 def _rejoin(w: _Work) -> None:
-    """Put a unit the send-back, review and approval paths returned to its implementer back to
-    the work nodes. Those paths do not report an outcome yet (the review ticket moves them to
-    the engine); until then they leave the node where the unit was."""
+    """Bridge until the review ticket: put a unit the send-back, review and approval paths
+    returned to its implementer back to the work nodes. Those paths do not report an outcome
+    yet, so they leave the node where the unit was. Only the nodes they leave a unit at are
+    mapped; any other node is logged and left alone (the engine refuses what does not fit)."""
     node = w.rec.node or "start"
     if node in ("dispatch", "implement"):
         return
-    w.rec = w.repo.put(
-        w.rec.evolve(node="dispatch" if node in ("start", "needs-human") else "implement")
-    )
+    if node in ("start", "needs-human"):
+        target = "dispatch"
+    elif node in ("review", "approval", "replan"):
+        target = "implement"
+    else:
+        log(f"{w.tid}: work picked at unexpected node {node}; node left as it is")
+        return
+    w.rec = w.repo.put(w.rec.evolve(node=target))
     w._fill()
 
 
@@ -830,6 +845,7 @@ def _process_work(db, i, role, rc, s, w):
             TICKET=tid,
             BASE=ticket_base(db, i, s),
         ),
+        refuse=lambda why: _fire(db, tid, w, "cannot-run", reason=why),
     )
     if tool is None:
         return
@@ -894,10 +910,11 @@ def _process_work(db, i, role, rc, s, w):
         w.reload()
     w.note_run(meta)
     routed = w.call(route_questions, db, i, role, rc, s)
+    if routed:
+        _fire(db, tid, w, "questions-routed")
     if w.call(handle_unavailable, db, tid, rc, s, meta, has_result=res is not None):
         return
     if routed:
-        _fire(db, tid, w, "questions-routed")
         set_status(db, tid, "open")
         return
 
@@ -1105,6 +1122,7 @@ def _fx_stop(db, tid, transition, w) -> None:
     set_status(db, tid, "open")
 
 
+@ticketflow.effect("dispatch>needs-human:cannot run")
 @ticketflow.effect("implement>needs-human:cannot run")
 def _fx_cannot_run(db, tid, transition, w) -> None:
     if (x := _FX.get(None)) is None:
