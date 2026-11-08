@@ -147,6 +147,8 @@ Rejected:
 - **Storing the last node in `state.json` or in the ticket record.** It adds a state field this step does not need, and F2 adds the real state to the record.
 - **Remembering the engine's node instead of the code's.** One drift would then repeat at every later transition of the unit.
 
+*Amendment 2026-11-07:* Amended by [ADR-0148](0148-flow-shadow-drift.md) (a `gate-red` from `attempt-gate` after `implement` or `post-run-checks` is a failure before the gate, and a `start` after `implement` is a new dispatch); see the amendment at the end.
+
 ### Decision 6: Journal every drift, rate-limit the log
 
 Each drift is one journal line of the new type `flow-drift`, written by `journal.append_flow_drift`:
@@ -242,3 +244,12 @@ Clarification of Decision 4, answered in `beads-orch-brk4x.14`. In the review un
 Reason: the check of Decision 4 ("the reviewed ticket's last seen node is `review`") finds the reviewed ticket only through the unit key (`app.flowshadow._observe_review` strips `review:` and `<db>:` and reads the last seen node of that ticket). A key with the review ticket's id would find no last seen node, and the REQ-650 check would pass without checking anything. `tests/unit/test_flowshadow.py` pins `review:db:T-1` with `T-1` as the reviewed ticket; `tests/integration/test_flowshadow_sites.py::test_req650_review_request` asserts the key `review:<db>:<tid>` after the ticket's `attempt-gate>review:green` observation and no drift, and one assertion that observing the review unit while the ticket's last seen node is not `review` reports `out-of-step`. The `r` in the REQ-650 scenario ("the review unit `review:<db>:r`") and `<rid>` in the ticket text are a wording slip, not a different design; the key is internal to the shadow and not a released contract.
 
 This holds for the shadow of this ADR. The later change `openspec/changes/flow-engine-tickets` (F2), which gives the review ticket its own record and node, rekeys the review unit by the review ticket (`review:<db>:<rid>`) and replaces this check; that is its own decision.
+
+## Amendment (2026-11-07, ADR-0148): pre-gate failure and retry
+
+[ADR-0148](0148-flow-shadow-drift.md) (change `flow-shadow-drift`, candidate `beads-orch-hudns`, MODIFIED REQ-651) adds two reading rules to Decision 5, next to `start` after `needs-human`:
+
+- **A failure before the gate.** For a ticket unit, an observation `attempt-gate` with outcome `gate-red` of a unit last seen at `implement` or `post-run-checks` reports no `out-of-step`. The engine still checks it with the unit's counters and flags, so a wrong decision (retry, replan or hold) is still reported as `other-target` or `no-rule`. It stands in for the F2 edges `implement>attempt-gate:failed` and `post-run-checks>attempt-gate:failed` (`flow-engine-tickets` design Decision 4), which are not added on develop.
+- **A retry.** An observation `start → dispatch` of a unit last seen at `implement` is a new dispatch (commit `6835a081`, now specified and tested).
+
+The rules compare fixed node ids and the fixed outcome `gate-red` chosen by the code, never result or ticket text. Every other decision of this ADR stays.
