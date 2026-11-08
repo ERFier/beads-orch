@@ -55,7 +55,7 @@ A review unit SHALL be observed at its creation as `start → review` with the o
 - **THEN** one `out-of-step` drift names the review unit, `from` `start` and the reviewed ticket's node `merge`
 
 ### Requirement: Shadow differences are logged and journaled
-The shadow SHALL report the drift kinds `no-edge`, `out-of-step`, `no-rule` and `other-target`, and remember the code's node, not the engine's. Each drift SHALL be one journal line of type `flow-drift` with `repo`, `unit`, `level`, `kind`, `from`, `outcome`, `to` and `expected`. The log SHALL get one line per drift signature per dispatcher process, at most 20 signatures, then one line pointing to `orch flow drift`. (REQ-651)
+The shadow SHALL report the kinds `no-edge`, `out-of-step`, `no-rule` and `other-target` and remember the code's node. It SHALL take `gate-red` from `attempt-gate` after `implement` or `post-run-checks` as a pre-gate failure, and `start` after `implement` as a new dispatch. Each drift SHALL be one `flow-drift` journal line (`repo`, `unit`, `level`, `kind`, `from`, `outcome`, `to`, `expected`), logged once per signature and process, at most 20, then once naming `orch flow drift`. (REQ-651)
 
 #### Scenario: Other target
 - **WHEN** the code moves a ticket from `attempt-gate` with outcome `gate-red`, `attempts` 1 of 2, to `needs-human`
@@ -76,6 +76,18 @@ The shadow SHALL report the drift kinds `no-edge`, `out-of-step`, `no-rule` and 
 #### Scenario: One drift does not repeat
 - **WHEN** a ticket takes an `other-target` drift into `needs-human` and is later dispatched again after the label is removed
 - **THEN** the later observation `start → dispatch` is taken as `needs-human>dispatch:label removed` and reports no drift
+
+#### Scenario: Failure before the gate
+- **WHEN** the shadow last saw a ticket at `implement` or `post-run-checks`, and the code observes `attempt-gate → implement` with outcome `gate-red`, `attempts` 1 of 2
+- **THEN** no `flow-drift` line is written, and the shadow remembers the ticket at `implement`
+
+#### Scenario: Wrong decision after a failure before the gate
+- **WHEN** the shadow last saw a ticket at `implement`, and the code observes `attempt-gate → needs-human` with outcome `gate-red`, `attempts` 1 of 2 and no `env-failure`
+- **THEN** one `flow-drift` line has `kind` `other-target`, `from` `attempt-gate` and `expected` `implement`, and none has `kind` `out-of-step`
+
+#### Scenario: Retry after a red gate
+- **WHEN** a ticket's red gate is observed as `attempt-gate → implement` and the loop picks it again, observing `start → dispatch` and `dispatch → implement`
+- **THEN** no `flow-drift` line is written
 
 ### Requirement: orch flow drift reports the shadow differences
 `orch flow drift [--repo DB] [--format text|json]` SHALL read the `flow-drift` journal lines, group them by signature and print per signature the count, kind, unit kind, `from --outcome--> to`, expected node, last unit and last time, most frequent first. It SHALL exit 0 with no drift or a journal that is off, 1 with drift and 2 for an unknown repo. It SHALL take no lock, read no state, start no process and escape every printed value. (REQ-652)
