@@ -804,12 +804,16 @@ def _resume_release(s: dict, step: MergeStep) -> bool | None:
     return done
 
 
-def resume_all(s: dict, *, busy: set[str]) -> None:
+def resume_all(s: dict, *, busy: set[str]) -> set[tuple[str, str]]:
     """Finish every stored merge step whose target is free (REQ-656, design Decision 5).
+
+    Returns the `(db, key)` of the units whose step it finished, so a caller that read
+    tickets before the call skips exactly those without reading them again.
 
     A step that is malformed or whose unit is gone is dropped and logged; one failing step is
     logged and the next is tried. The step is validated before any git call.
     """
+    finished: set[tuple[str, str]] = set()
     steps = merge_steps(s)
     for step in steps.all():
         key = pool.target_key(step.unit.db, step.target)
@@ -832,10 +836,13 @@ def resume_all(s: dict, *, busy: set[str]) -> None:
                     done = _resume_ticket(s, step)
             if done is None:
                 _drop(s, step)
-            elif not done:
+            elif done:
+                finished.add((step.unit.db, step.unit.key))
+            else:
                 gitops.log(f"{step.unit}: merge step not finished yet")
         except Exception as e:  # noqa: BLE001 - a failing step never stops the loop or the rest
             gitops.log(f"{step.unit}: could not resume the merge step: {one_line(str(e))}")
+    return finished
 
 
 def _stored_step(s: dict, step: MergeStep) -> MergeStep | None:

@@ -2009,7 +2009,7 @@ def run(once=False, max_tickets=None):
         if "merges" not in s:
             app_merge.migrate_steps(s, _interrupted_tickets(stale, claimed))
             save_state(s)  # `resume_all` reads the stored section
-        app_merge.resume_all(s, busy=set())
+        resumed = app_merge.resume_all(s, busy=set())
         for stale_id, entry in stale:
             # We hold the lock and only the lock holder writes entries, so they are stale.
             # The PID is kept for diagnosis only: PIDs are reused, so it proves nothing.
@@ -2038,8 +2038,8 @@ def run(once=False, max_tickets=None):
             if ctid in recovered:
                 continue
             if who == mine:
-                if issue(cdb, ctid).get("status") == "closed":
-                    continue  # finished by `resume_all` just now
+                if (cdb, ctid) in resumed:
+                    continue  # finished by `resume_all` just now; `ci` predates that merge
                 if not HOLD_LABELS & set(labels(ci)):
                     tracker(cdb).recover_claim(ctid)
                     recovered.add(ctid)

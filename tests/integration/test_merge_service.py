@@ -134,9 +134,10 @@ def test_req622_recovery_after_a_crash(merge_env):
     out = gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
     assert out.ok and e.log.closes == []  # orch stopped before the close
     put_step(e)
-    app_merge.resume_all(e.s, busy=set())
+    assert app_merge.resume_all(e.s, busy=set()) == {("db", "t-1")}  # the finished unit
     assert merge_store.steps(e.s).all() == ()
     assert e.log.closes == ["Merged into develop"]
+    assert app_merge.resume_all(e.s, busy=set()) == set()  # nothing left: nothing finished
     merged = [e for e in e.published if e.NAME == "UnitMerged"]
     assert [e.unit.key for e in merged] == ["t-1"] and merged[0].commit == out.commit
     assert len(e.delivered) == 1
@@ -224,7 +225,7 @@ def test_req656_merged_change_left_alone_while_its_step_waits(
     assert e.rec["change_merge"] == "merged"
     started = []
     monkeypatch.setattr(gitops, "merge_or_hold", lambda db, i, s: started.append(i["id"]))
-    app_merge.resume_all(e.s, busy={pool.target_key("db", "develop")})
+    assert app_merge.resume_all(e.s, busy={pool.target_key("db", "develop")}) == set()  # busy
     app_merge.change_ready(e.s, "db", k)
     assert e.rec["change_merge"] == "merged" and started == [] and e.closed == []
     e.close_error = None
