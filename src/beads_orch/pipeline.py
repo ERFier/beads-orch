@@ -3479,19 +3479,7 @@ def _pipeline_steps(cfg: Config) -> dict[str, list[str]]:
 
 def _pipeline_check(cfg: Config) -> list[str]:
     out: list[str] = []
-    raw = cfg.raw if isinstance(getattr(cfg, "raw", None), dict) else {}
-    repos = raw.get("repos")
-    if isinstance(repos, dict):
-        for db, repo in repos.items():
-            table = repo.get("pipeline") if isinstance(repo, dict) else None
-            if isinstance(table, dict) and "propose_early" in table:
-                out.append(config.removed_propose_early_text(str(db)))
     steps_by_db = _pipeline_steps(cfg)
-    out.extend(
-        config.release_after_propose_text(db)
-        for db, steps in steps_by_db.items()
-        if config.release_after_propose(steps)
-    )
     name = cfg.candidates.get("role") if isinstance(cfg.candidates, dict) else None
     role = cfg.roles.get(name) if isinstance(cfg.roles, dict) and isinstance(name, str) else None
     if isinstance(role, dict) and role.get("kind") == "rank":

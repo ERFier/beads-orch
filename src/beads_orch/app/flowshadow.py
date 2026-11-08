@@ -4,10 +4,12 @@
 caller never uses anything from it, and it never raises: a drift is logged and journaled, never
 acted on. Memory of where each unit was last seen lives in this process only.
 
-Two reading rules keep the out-of-step check to real drift (ADR-0148): a `start` after
-`implement`, `attempt-gate`, `replan` or `needs-human` is a new dispatch, not a jump; and a red gate
+Three reading rules keep the out-of-step check to real drift (ADR-0148, ADR-0152): a `start` after
+`implement`, `attempt-gate`, `replan` or `needs-human` is a new dispatch, not a jump; a red gate
 (`attempt-gate` / `gate-red`) seen after `implement` or `post-run-checks` is a failure before
-the gate, so it is not out of step either. Both are checked against the definition as usual.
+the gate, so it is not out of step either; and an observation from `merge` after `human-approval`
+follows an approval made in another process (`orch approve`), so it is not out of step. All are
+checked against the definition as usual.
 """
 
 from __future__ import annotations
@@ -203,6 +205,8 @@ def observe(
             last = None  # the run before this node was made by the flow engine, not observed
         elif before == "attempt-gate" and outcome == "gate-red" and last in _BEFORE_GATE:
             last = None  # failed before the gate (ADR-0148)
+        elif before == "merge" and last == "human-approval":
+            last = None  # approved by orch approve in its own process (ADR-0152)
         _seen[key] = after
         if after in _END:
             _seen.pop(key, None)
