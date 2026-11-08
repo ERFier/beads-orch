@@ -53,9 +53,6 @@ STEP_ALLOWED: dict[str, set[str]] = {
         "_SafeSteps",
         # `resume_all` drops a malformed step or one whose unit is gone (design Decision 5)
         "_drop",
-        # Known debt, not an allowed writer: `change_ready` still derives a step for a change
-        # recorded `merged` (backlog ticket from beads-orch-pf93d.13). Remove it with that case.
-        "change_ready",
     },
 }
 
