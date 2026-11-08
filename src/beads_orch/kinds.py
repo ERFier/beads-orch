@@ -621,7 +621,9 @@ NO_CHANGE_REASON = "no change: already on "
 def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
     """Pause meta["provider"] on quota/network and reopen tid (True: caller returns);
     clear the provider's entry after a run with a readable result; False otherwise."""
-    provider, cls = meta.get("provider"), meta.get("kind")
+    provider, cls = meta.get("provider"), meta.get("unavailable") or meta.get("kind")
+    # "unavailable": the run left a done result and then hit the limit; record the pause only
+    passive = bool(meta.get("unavailable")) and has_result
     if not isinstance(provider, str) or not provider:
         return False
     now = datetime.now(UTC)
@@ -630,6 +632,8 @@ def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
     if cls not in ("quota", "network"):
         if has_result and not manual and isinstance(s.get("paused"), dict):
             s["paused"].pop(provider, None)
+        return False
+    if manual and passive:
         return False
     if manual:
         set_status(db, tid, "open")
@@ -654,7 +658,8 @@ def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
         "notified": False,
         "expired": False,
     }
-    set_status(db, tid, "open")
+    if not passive:
+        set_status(db, tid, "open")
     shown = until.astimezone().strftime("%H:%M")
     log(f"{tid}: {cls} {provider} until {shown} — {detail}")
     if not (old and old["active"]):
@@ -677,7 +682,7 @@ def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
             db=db,
             ticket=tid,
         )
-    return True
+    return not passive
 
 
 def _kib(size_bytes: int) -> str:
