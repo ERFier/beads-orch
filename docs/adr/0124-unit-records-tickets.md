@@ -63,6 +63,8 @@ Rejected: a write per field (`set(db, tid, field, value)`). It keeps field names
 
 ### Decision 3: The record `state` is the constant `recorded` until the flow engine
 
+*Amendment 2026-11-07:* [ADR-0144](0144-flow-engine-tickets.md) Decision 1 does the step this decision waited for: ticket and review entries store the field `node` (the flow node), ticket entries also store the counter `escalations`, and `to_unit()` returns the node instead of `recorded`. A stored entry without `node` gets one derived once from its labels, status and pending review; an older orch keeps both fields as unknown keys.
+
 A ticket's lifecycle stays its Beads status and labels; `flowdef` describes the state machine. Until the flow engine drives tickets (F2, `beads-orch-r28a`), `to_unit()` gives the state `recorded`, and the store writes no `state` field.
 
 Rejected:

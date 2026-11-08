@@ -388,7 +388,10 @@ def test_send_back_stops_at_limit(sb):
 
 def test_send_back_custom_limit(sb, monkeypatch):
     s, _ = sb
-    gitops.C.general = {"max_sendbacks": 1}
+    from beads_orch.app import ticketflow
+
+    # the flow engine reads the bound from the configuration, not from the patched gitops.C
+    monkeypatch.setattr(ticketflow.C, "general", {"max_sendbacks": 1}, raising=False)
     assert gitops.send_back("db", ISSUE, s, "a") is True
     assert gitops.send_back("db", ISSUE, s, "b") is False
 

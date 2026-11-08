@@ -6,111 +6,30 @@ TBD - created by archiving change flow-engine-shadow. Update Purpose after archi
 ## Requirements
 
 ### Requirement: The flow engine computes ticket-level transitions from the definition
-`services/flowengine.FlowEngine` SHALL compute, without I/O, the edge the ticket level of `flowdef` takes from a node, an outcome, the unit's counters, the configured bounds and the flags `review-role`, `human-needed`, `integration` and `env-failure`. Its rule table SHALL hold exactly one rule per ticket-level edge id. When no rule or more than one rule fits, it SHALL say so instead of guessing. (REQ-648)
+`services/flowengine.FlowEngine` SHALL decide, without I/O, the edge that the ticket or review level of `flowdef` takes from a node and an outcome, given the unit's counters, the configured bounds and fixed flags. It SHALL also give the counters after the edge, using today's arithmetic per bound. Its rule table SHALL hold exactly one rule per edge id of both levels. When no rule or more than one rule fits, it SHALL refuse instead of guessing. (REQ-648)
 
 #### Scenario: Retry within the attempts bound
-- **WHEN** the engine is asked for node `attempt-gate`, outcome `gate-red`, `attempts` 1, `max_attempts` 2 and no `env-failure`
-- **THEN** it expects the edge `attempt-gate>implement:red`
+- **WHEN** the engine is asked for node `attempt-gate`, outcome `gate-red`, `attempts` 0, `max_attempts` 2 and no `env-failure`
+- **THEN** it picks the edge `attempt-gate>implement:red` and gives `attempts` 1
 
 #### Scenario: Attempts used up
-- **WHEN** the engine is asked for node `attempt-gate`, outcome `gate-red`, `attempts` 2, `max_attempts` 2, `replans` 0 and `max_replans` 1
-- **THEN** it expects the edge `attempt-gate>replan:attempts used up`
+- **WHEN** the engine is asked for node `attempt-gate`, outcome `gate-red`, `attempts` 1, `max_attempts` 2, `replans` 0, `max_replans` 1 and the flag `escalate-replan`
+- **THEN** it picks the edge `attempt-gate>replan:attempts used up`
 
 #### Scenario: Configured bound
 - **WHEN** `orch.toml` sets `[general] max_review_rounds = 4` and the engine is asked for node `review`, outcome `changes-requested` and `review_rounds` 3
-- **THEN** it expects the edge `review>implement:changes_requested`
+- **THEN** it picks the edge `review>implement:changes_requested` and gives `review_rounds` 4
 
 #### Scenario: Rules match the definition
-- **WHEN** an edge is added to `flowdef.TICKET` without a rule
-- **THEN** the unit test comparing the rule table with the definition fails and names the edge id
+- **WHEN** an edge is added to `flowdef.TICKET` or to the review level without a rule
+- **THEN** building the engine fails, and the unit test comparing the rule table with the definition fails and names the edge id
 
 #### Scenario: No rule fits
 - **WHEN** the engine is asked for node `approval` and outcome `gate-red`
 - **THEN** it returns no edge and the reason `no-rule`
 
-### Requirement: Every ticket and review transition is shadowed
-Where the code moves a ticket or review unit between ticket-level nodes, it SHALL call `app.flowshadow.observe` after it acted, with the unit, the node left, the outcome and the node chosen. The table `OBSERVED` SHALL name an observation site for every ticket-level edge, or mark it as made by a human outside orch. The shadow SHALL decide nothing: its errors SHALL be caught and logged once per type, and the flow SHALL be unchanged. (REQ-649)
-
-#### Scenario: Every edge has a site
-- **WHEN** the unit test compares `OBSERVED` with `flowdef.TICKET`
-- **THEN** both have the same edge ids, every site resolves to a function, and only `needs-human>closed:closed` is marked as made by a human
-
-#### Scenario: Shadow error changes nothing
-- **WHEN** the engine raises on every call and a ticket runs through a red gate, a green gate, a review and a merge
-- **THEN** the ticket takes the same steps, labels and merge as with a working engine, and the log has one `flow shadow: RuntimeError` line
-
-#### Scenario: Clean flow
-- **WHEN** a ticket runs with the fake agent through a red gate, a retry, a review with changes requested, a second review that approves, and a merge into the base
-- **THEN** the journal has no `flow-drift` line
-
-### Requirement: Review units are shadowed at the review node
-A review unit SHALL be observed at its creation as `start → review` with the outcome `review-requested`, and at its verdict with the edge its verdict takes out of `review`, using the reviewed ticket's counters. A review unit created while the shadow last saw its reviewed ticket at another node than `review` SHALL give an `out-of-step` drift for the review unit. (REQ-650)
-
-#### Scenario: Review request
-- **WHEN** a ticket's attempt gate passes and the code creates review ticket `r`
-- **THEN** the shadow observes the ticket's edge `attempt-gate>review:green` and the review unit `review:<db>:r` at `start → review`, and reports no drift
-
-#### Scenario: Review for a ticket elsewhere
-- **WHEN** a review unit is created for a ticket the shadow last saw at `merge`
-- **THEN** one `out-of-step` drift names the review unit, `from` `start` and the reviewed ticket's node `merge`
-
-### Requirement: Shadow differences are logged and journaled
-The shadow SHALL remember the code's node and report `no-edge`, `out-of-step`, `no-rule` and `other-target`. It SHALL read `gate-red` from `attempt-gate` after `implement` or `post-run-checks` as a pre-gate failure, `start` after `implement`, `attempt-gate` or `replan` as a new dispatch, and `merge` after `human-approval` as approved elsewhere. Each drift SHALL be one `flow-drift` journal line, logged once per signature and process, at most 20, then once naming `orch flow drift`. (REQ-651)
-
-#### Scenario: Other target
-- **WHEN** the code moves a ticket from `attempt-gate` with outcome `gate-red`, `attempts` 1 of 2, to `needs-human`
-- **THEN** one `flow-drift` line has `kind` `other-target`, `to` `needs-human` and `expected` `implement`, and the log has one `flow drift: other-target` line
-
-#### Scenario: Repeated signature
-- **WHEN** the same drift signature occurs for three tickets in one process
-- **THEN** the journal has three `flow-drift` lines and the log has one
-
-#### Scenario: Many signatures
-- **WHEN** 25 different drift signatures occur in one process
-- **THEN** the log has 20 drift lines and one line `flow drift: more signatures, see orch flow drift`
-
-#### Scenario: Journal off
-- **WHEN** `[general] journal = false` and a drift occurs
-- **THEN** no `runs.jsonl` is written and the log line is still written
-
-#### Scenario: One drift does not repeat
-- **WHEN** a ticket takes an `other-target` drift into `needs-human` and is later dispatched again after the label is removed
-- **THEN** the later observation `start → dispatch` is taken as `needs-human>dispatch:label removed` and reports no drift
-
-#### Scenario: Failure before the gate
-- **WHEN** the shadow last saw a ticket at `implement` or `post-run-checks`, and the code observes `attempt-gate → implement` with outcome `gate-red`, `attempts` 1 of 2
-- **THEN** no `flow-drift` line is written, and the shadow remembers the ticket at `implement`
-
-#### Scenario: Wrong decision after a failure before the gate
-- **WHEN** the shadow last saw a ticket at `implement`, and the code observes `attempt-gate → needs-human` with outcome `gate-red`, `attempts` 1 of 2 and no `env-failure`
-- **THEN** one `flow-drift` line has `kind` `other-target`, `from` `attempt-gate` and `expected` `implement`, and none has `kind` `out-of-step`
-
-#### Scenario: Retry after a red gate
-- **WHEN** a ticket's red gate is observed as `attempt-gate → implement` and the loop picks it again, observing `start → dispatch` and `dispatch → implement`
-- **THEN** no `flow-drift` line is written
-
-#### Scenario: Retry after an escalation
-- **WHEN** the shadow last saw a ticket at `attempt-gate` or `replan`, and the loop picks it again, observing `start → dispatch` and `dispatch → implement`
-- **THEN** no `flow-drift` line is written
-
-#### Scenario: Approval in another process
-- **WHEN** the dispatcher's shadow last saw a ticket at `human-approval`, `orch approve` observes `human-approval → merge` in its own process, and the dispatcher then observes `merge → merged` into the base
-- **THEN** no `flow-drift` line is written, and the dispatcher's shadow forgets the ticket
-
-#### Scenario: Wrong step after an approval in another process
-- **WHEN** the dispatcher's shadow last saw a ticket at `human-approval` and observes `merge → needs-human` with outcome `merge-failed` and `sendbacks` 0 of 3
-- **THEN** one `flow-drift` line has `kind` `other-target`, `from` `merge` and `expected` `implement`, and none has `kind` `out-of-step`
-
-#### Scenario: Merge out of step elsewhere
-- **WHEN** the shadow last saw a ticket at `review` and observes `merge → merged`
-- **THEN** one `flow-drift` line has `kind` `out-of-step` and `expected` `review`
-
-#### Scenario: Journal line fields
-- **WHEN** the shadow reports a drift and `[general] journal` is on
-- **THEN** the `flow-drift` line has the fields `repo`, `unit`, `level`, `kind`, `from`, `outcome`, `to` and `expected`
-
-### Requirement: orch flow drift reports the shadow differences
-`orch flow drift [--repo DB] [--format text|json]` SHALL read the `flow-drift` journal lines, group them by signature and print per signature the count, kind, unit kind, `from --outcome--> to`, expected node, last unit and last time, most frequent first. It SHALL exit 0 with no drift or a journal that is off, 1 with drift and 2 for an unknown repo. It SHALL take no lock, read no state, start no process and escape every printed value. (REQ-652)
+### Requirement: orch flow drift reports refused transitions
+`orch flow drift [--repo DB] [--format text|json]` SHALL read the `flow-drift` journal lines (the engine's refusals and older shadow lines), group them by signature and print per signature the count, kind, unit kind, `from --outcome--> to`, expected node, last unit and last time, most frequent first. It SHALL exit 0 with no drift or a journal that is off, 1 with drift and 2 for an unknown repo. It SHALL take no lock, read no state, start no process and escape every printed value. (REQ-652)
 
 #### Scenario: No drift
 - **WHEN** the journal has no `flow-drift` line and the user runs `orch flow drift`
@@ -131,3 +50,106 @@ The shadow SHALL remember the code's node and report `no-edge`, `out-of-step`, `
 #### Scenario: Unknown repo
 - **WHEN** the user runs `orch flow drift --repo nope`
 - **THEN** it prints `flow drift: unknown repo 'nope'` to stderr and exits 2
+
+### Requirement: Ticket and review records carry their flow node
+Each ticket and review record SHALL store its state-machine node, and its unit view SHALL report that node as its state. A record stored without a node SHALL get one derived once from its labels, status and pending review, saved with its next write. Every transition SHALL publish one `UnitTransitioned` with the node left and the node reached, and the subscribers SHALL send no notification, journal line or follow-up for ticket or review units. (REQ-662)
+
+#### Scenario: Node in the unit view
+- **WHEN** a ticket's record stands at `attempt-gate` and its unit view is read
+- **THEN** the view's state is `attempt-gate`, not `recorded`
+
+#### Scenario: Record from an older orch
+- **WHEN** `state.json` holds a ticket entry without `node` for a ticket labelled `awaiting-review`
+- **THEN** the record is read at node `review`, and the next save stores `node` `review`
+
+#### Scenario: Transition event
+- **WHEN** a ticket moves from `attempt-gate` to `review`
+- **THEN** the outbox gets one `UnitTransitioned` for `ticket:<db>:<id>` with `before` `attempt-gate`, `after` `review` and the saved record version, and no notification is sent for it
+
+### Requirement: The engine makes every ticket and review transition
+Ticket work, review processing, approval and merge SHALL report a fixed outcome and let the flow engine pick the edge from the stored node. The engine SHALL set the counters and the record's node. The edge's effects (labels, status, review ticket, hold, merge queue) SHALL run before the save. No other code SHALL compare a counter with its bound or set `awaiting-review`, `ready-to-merge` or `needs-human` on a ticket outside an effect or a hold. (REQ-663)
+
+#### Scenario: Red gate below the bound
+- **WHEN** a ticket at `attempt-gate` with `attempts` 0 and `max_attempts` 2 reports `gate-red`
+- **THEN** its record stands at `implement` with `attempts` 1, its status is `open`, and the next run of the implementer is its second attempt
+
+#### Scenario: Failure before the gate
+- **WHEN** an implementer run returns no result file
+- **THEN** the ticket moves `implement → attempt-gate` with `agent-failed`, then out of `attempt-gate` with `gate-red`, and the attempt counts like a red gate
+
+#### Scenario: Retry is no new dispatch
+- **WHEN** a ticket at `implement` is picked again after a red gate
+- **THEN** no `selected` or `dispatched` transition is made, and the next transition is the outcome of the new run
+
+#### Scenario: Escalation to another role
+- **WHEN** a ticket's attempts are used up and its role's `escalate_to` names a role of kind `work`
+- **THEN** it moves `attempt-gate → implement` by `escalated`, takes the new role, and its `attempts` and `review_rounds` are 0
+
+#### Scenario: Cyclic escalation chain
+- **WHEN** roles `a` and `b` escalate to each other and a ticket keeps failing
+- **THEN** after as many escalations as there are configured roles it moves to `needs-human`
+
+#### Scenario: No change over the base
+- **WHEN** a ticket's green branch has the tree of its base
+- **THEN** it moves `attempt-gate → closed` by `no-change`, is closed without review and publishes `UnitClosed` with outcome `unchanged`
+
+#### Scenario: Effect fails
+- **WHEN** creating the review ticket raises after a green gate
+- **THEN** the record stays at `attempt-gate`, no `UnitTransitioned` is published, and the ticket is held as `dispatcher error` as today
+
+#### Scenario: Every edge has an effect
+- **WHEN** the unit test compares the effect table with the ticket and review levels
+- **THEN** both have the same edge ids and every registered function resolves
+
+#### Scenario: Bound parity
+- **WHEN** `max_attempts`, `max_review_rounds` and `max_sendbacks` are each set to 1, 2 and 4 and a ticket keeps failing at that bound
+- **THEN** it takes as many attempts, review rounds and send-backs before its hold as orch 0.57.0 did
+
+### Requirement: Review units run the review level
+A review unit `review:<db>:<rid>` SHALL move through the level `review` (start, run, needs-human, approved, changes-requested, closed), with its own attempts bounded by `max_attempts`. When it reaches `approved`, `changes-requested`, or `closed` by a base conflict, the reviewed ticket SHALL get the outcome `approved`, `changes-requested` or `base-conflict` from its node `review`. (REQ-664)
+
+#### Scenario: Approved review
+- **WHEN** the reviewer of ticket `t` returns `approved`
+- **THEN** the review unit moves `run → approved`, and `t` moves `review → approval`
+
+#### Scenario: Reviewer keeps failing
+- **WHEN** the reviewer run fails twice with `max_attempts` 2
+- **THEN** the review unit moves `run → run`, then `run → needs-human`, and the reviewed ticket stays at `review`
+
+#### Scenario: Conflict before the review
+- **WHEN** the reviewed branch conflicts with its base before the reviewer runs
+- **THEN** the review unit moves `start → closed` by `base-conflict`, and the ticket moves `review → implement` by `base-conflict` while send-backs are left
+
+#### Scenario: Rounds used up with a replan role
+- **WHEN** a review requests changes with `review_rounds` 2 of 2 and `escalate_to` names a replan role with replans left
+- **THEN** the ticket moves `review → replan` by `changes-requested`
+
+### Requirement: A refused transition holds the unit
+When no edge or more than one edge fits a unit's node and outcome, the engine SHALL make no transition. The unit SHALL keep its node and be held for a human with the reason `flow: no edge for <outcome> at <node>`, and one `flow-drift` journal line with kind `no-rule` SHALL be written. The log SHALL get one line per signature per process, at most 20 signatures. (REQ-665)
+
+#### Scenario: Outcome from the wrong node
+- **WHEN** a ticket stored at `review` reports `gate-red`
+- **THEN** its node stays `review`, it gets the label `needs-human` with the reason `flow: no edge for gate-red at review`, and the journal has one `flow-drift` line with `kind` `no-rule`
+
+#### Scenario: Release after a refusal
+- **WHEN** the human removes the `needs-human` label of a refused ticket stored at `implement`
+- **THEN** the next pick runs the implementer again from `implement` without a `selected` transition
+
+#### Scenario: Journal off
+- **WHEN** `[general] journal = false` and a transition is refused
+- **THEN** no `runs.jsonl` is written, and the hold and the log line still happen
+
+### Requirement: Status views place units at their stored node
+`orch graph` and the read model SHALL give a ticket or review unit that has a record the step `<level>:<node>` of its stored node (`ticket:` or `review:`), ahead of the label rules of REQ-432. Rows without a record SHALL keep those rules. (REQ-666)
+
+#### Scenario: Ticket at human approval
+- **WHEN** a ticket's record stands at `human-approval` and it carries `ready-to-merge`
+- **THEN** its instance in `orch graph --format json` has the step `ticket:human-approval`
+
+#### Scenario: Review unit
+- **WHEN** a review unit's record stands at `run`
+- **THEN** its instance has the step `review:run`
+
+#### Scenario: Row without a record
+- **WHEN** an open ticket with a `work` role was never dispatched and has no record
+- **THEN** its step is `ticket:start` by the label rules

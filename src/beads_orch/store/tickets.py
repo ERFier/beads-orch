@@ -7,7 +7,8 @@ stay at `core`, `ports`, `config` and `util` so that legacy modules can import i
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Collection, Iterator, Mapping
+from dataclasses import replace
 from typing import Any
 
 from ..config import key
@@ -61,12 +62,73 @@ _KINDS: dict[str, str] = {
     "review_request": "map?",
 }
 
+#: The flow fields (ADR-0144): kept apart from `_KINDS`, which pins the run fields of REQ-587.
+#: A review record has no escalation counter.
+_REVIEW_KINDS: dict[str, str] = {**_KINDS, "node": "str?"}
+_TICKET_KINDS: dict[str, str] = {**_REVIEW_KINDS, "escalations": "int"}
+
+
+def _kinds_of(cls: type) -> dict[str, str]:
+    return _REVIEW_KINDS if cls is ReviewRecord else _TICKET_KINDS
+
+
+#: Node ids of the ticket level and of the review level (flowdef.TICKET, ADR-0144). A stored
+#: `node` outside the record's level is treated as missing.
+TICKET_NODES = frozenset(
+    {
+        "start",
+        "dispatch",
+        "implement",
+        "post-run-checks",
+        "attempt-gate",
+        "replan",
+        "review",
+        "approval",
+        "human-approval",
+        "merge",
+        "needs-human",
+        "merged",
+        "closed",
+    }
+)
+REVIEW_NODES = frozenset({"start", "run", "needs-human", "approved", "changes-requested", "closed"})
+
+#: `rows(db, tid)` gives a ticket's Beads labels and status, or None when it has no row.
+RowOf = Callable[[str, str], "tuple[Collection[str], str] | None"]
+
+
+def derive_node(
+    record: TicketRecord | ReviewRecord,
+    labels: Collection[str],
+    status: str,
+    pending: bool,
+) -> str:
+    """The node of a record stored without one (ADR-0144 Decision 1)."""
+    if isinstance(record, ReviewRecord):
+        return "start"
+    if "needs-human" in labels:
+        return "needs-human"
+    if "ready-to-merge" in labels:
+        a = record.approval
+        return "human-approval" if isinstance(a, Mapping) and a.get("human") is True else "merge"
+    if "awaiting-review" in labels or pending:
+        return "review"
+    if status == "in_progress":
+        return "implement"
+    return "start"
+
+
+def _with_node(record: Any, node: str | None) -> Any:
+    """The same record version with another node (a derived node is not a new version)."""
+    return replace(record, node=node)
+
 
 class StateTickets:
     """`TicketRepository` over the state dict of one pass."""
 
-    def __init__(self, s: dict) -> None:
+    def __init__(self, s: dict, rows: RowOf | None = None) -> None:
         self._s = s
+        self._rows = rows
 
     # -- sections
 
@@ -89,8 +151,19 @@ class StateTickets:
     # -- tickets
 
     def _record(self, cls: type, ref: UnitRef, raw: object, **more: Any) -> Any:
-        fields = read_fields(key(ref.db, ref.key), raw, _KINDS)
-        return cls(ref, **fields, **more)
+        fields = read_fields(key(ref.db, ref.key), raw, _kinds_of(cls))
+        record = cls(ref, **fields, **more)
+        level = REVIEW_NODES if cls is ReviewRecord else TICKET_NODES
+        if record.node in level:
+            return record
+        # Missing or not a node of its level: derive once; the next put stores it.
+        if cls is ReviewRecord:
+            return _with_node(record, "start")
+        row = self._rows(ref.db, ref.key) if self._rows is not None else None
+        if row is None:
+            return _with_node(record, None)
+        pending = self.pending_review(ref.db, ref.key) is not None
+        return _with_node(record, derive_node(record, row[0], row[1], pending))
 
     def ticket(self, db: str, tid: str) -> TicketRecord:
         self._write("index")[tid] = db
@@ -120,19 +193,22 @@ class StateTickets:
         k = key(ref.db, ref.key)
         sec = self._read("tickets")
         old = sec.get(k)
-        held = read_fields(k, old, _KINDS)["version"] if k in sec else 0
+        kinds = _kinds_of(type(record))
+        held = read_fields(k, old, kinds)["version"] if k in sec else 0
         if record.version != (held + 1 if held else 1):
             raise StaleRecord(f"{k}: held version {held}, write has version {record.version}")
         present = set(old) if isinstance(old, dict) else set(_BASE_FIELDS)
         entry: dict[str, Any] = {}
         # Unknown fields come only from the record's `extra`, then the known ones.
         for name, value in record.extra.items():
-            if name not in _KINDS and name not in _META:
+            if name not in kinds and name not in _META:
                 entry[name] = _thaw(value)
-        for name in _KINDS:
+        for name in kinds:
             value = getattr(record, name)
             if value is None and name not in present:
                 continue
+            if name == "escalations" and value == 0 and name not in present:
+                continue  # a zero counter is the default; an older entry stays as it was
             entry[name] = _thaw(value)
         entry["version"] = record.version
         entry["schema"] = record.schema
@@ -227,6 +303,6 @@ class StateTickets:
         self._read("pending_reviews").pop(key(db, tid), None)
 
 
-def tickets(s: dict) -> StateTickets:
-    """Build the repository over a pass's state dict."""
-    return StateTickets(s)
+def tickets(s: dict, rows: RowOf | None = None) -> StateTickets:
+    """Build the repository over a pass's state dict; `rows` lets it derive a missing node."""
+    return StateTickets(s, rows)

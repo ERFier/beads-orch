@@ -43,6 +43,7 @@ class RowFacts:
     local_review_of: str | None = None  # ticket record review mapping
     local_reviews: tuple[str, ...] = ()
     is_work_package: bool = False
+    node: str | None = None  # the stored node of the ticket or review record (REQ-666)
 
 
 @dataclass(frozen=True)
@@ -245,6 +246,9 @@ def step_of(
     | status `in_progress` | `ticket:implement` |
     | otherwise (open, blocked, deferred) | `ticket:start` |
 
+    A `ticket` or `review` row with a record node has the step `<kind>:<node>` instead (REQ-666);
+    the rules above stay the fallback for rows without a record.
+
     `question`: answered or closed → `ticket:closed`; open with answerer `human` →
     `ticket:needs-human`; open otherwise → `ticket:implement`.
 
@@ -264,6 +268,8 @@ def step_of(
         return "ticket:implement"
     if kind == "change":
         return _change_step(row, facts)
+    if row.node and kind in ("ticket", "review"):
+        return f"{kind}:{row.node}"  # REQ-666: the stored node, ahead of the label rules
     if (
         status == "closed"
         and isinstance(row.close_reason, str)
