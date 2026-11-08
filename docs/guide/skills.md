@@ -15,6 +15,7 @@ orch bundles five agent skills: short instructions that a coding agent (Claude C
 - `orch skills list` shows the resolved skills with source (`bundled` or the override path) and description. It needs no `orch.toml`; with one it also applies `skills_dir`.
 - `orch skills install [--target claude|agents|all] [--dir D] [--force]` writes the skills into `.claude/skills` and `.agents/skills` below `D` (default: the current directory). Files that differ are kept unless you pass `--force`.
 - `orch skills install --check` writes nothing and exits 1 when an installed skill is missing or differs from the resolved one. Run it after an upgrade of orch, then run `orch skills install --force` to refresh the copies.
+- `orch doctor` warns (never fails) when no `.claude/skills` or `.agents/skills` folder in the workspace root, a repo or your home directory holds the bundled skills, or they differ from this orch version. Fix it with `orch skills install --target claude --dir ~`.
 
 ## Your own skills
 
