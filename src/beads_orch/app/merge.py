@@ -374,6 +374,9 @@ class _SafeSteps:
     def all(self) -> tuple[MergeStep, ...]:
         return self._inner.all()
 
+    def drop_misfiled(self) -> tuple[str, ...]:
+        return self._inner.drop_misfiled()
+
 
 def _service(
     db: str, tid: str, s: dict, issue: dict, target: str, effects: GitMergeEffects | None = None
