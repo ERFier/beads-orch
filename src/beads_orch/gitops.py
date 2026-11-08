@@ -1215,10 +1215,43 @@ def coverage_problem(text: str, ids: list[str]) -> str | None:
     return None
 
 
+def _tree_file(cwd: str | Path, rev: str, path: str) -> tuple[str, str | None]:
+    """One tree entry at `rev`: ("absent", None), ("not-a-file", None) or ("text", text).
+
+    Only a single `100644`/`100755` blob record for exactly `path` is read (ADR-0150)."""
+    try:
+        r = git("ls-tree", "-z", "--full-tree", rev, "--", path, cwd=cwd, check=False)
+    except OSError:
+        return "absent", None
+    if r.returncode != 0:
+        return "absent", None
+    records = [x for x in (r.stdout or "").split("\0") if x]
+    if len(records) != 1:
+        return "absent", None
+    meta, sep, name = records[0].partition("\t")
+    fields = meta.split(" ")
+    if not sep or name != path or len(fields) != 3:
+        return "absent", None
+    mode, otype, oid = fields
+    if otype != "blob" or mode not in ("100644", "100755"):
+        return "not-a-file", None
+    if not OID_RE.fullmatch(oid):
+        return "absent", None
+    try:
+        c = git("cat-file", "blob", oid, cwd=cwd, check=False)
+    except OSError:
+        return "absent", None
+    if c.returncode != 0:
+        return "absent", None
+    return "text", c.stdout or ""
+
+
 def change_proposal_text(db: str, entry: dict) -> str | None:
     """The proposal of the merged change at the merge commit, read from the change folder or,
     when the change was archived, from its `archive/<date>-<name>` folder; None when unreadable
-    (the caller must then treat every candidate as partial, see `candidate_coverage`)."""
+    (the caller must then treat every candidate as partial, see `candidate_coverage`).
+    Only a regular tree entry is read; a present non-regular `proposal.md` or `spec.md`
+    makes the result None without looking further (ADR-0150)."""
     commit, key = entry.get("commit"), entry.get("change")
     if not (isinstance(commit, str) and OID_RE.fullmatch(commit) and isinstance(key, str)):
         return None
@@ -1226,17 +1259,19 @@ def change_proposal_text(db: str, entry: dict) -> str | None:
     if folder.startswith(("/", "-")) or ".." in folder.split("/"):
         return None
 
-    def read(where: str) -> str | None:
+    def read(where: str) -> tuple[bool, str | None]:
+        """(stop, text): stop is True for a present non-regular entry."""
         for name in ("proposal.md", "spec.md"):
-            try:
-                r = git("show", f"{commit}:{where}/{name}", cwd=repo_path(db), check=False)
-            except OSError:
-                continue
-            if r.returncode == 0:
-                return r.stdout or ""
-        return None
+            kind, body = _tree_file(repo_path(db), commit, f"{where}/{name}")
+            if kind == "not-a-file":
+                return True, None
+            if kind == "text":
+                return False, body or ""
+        return False, None
 
-    text = read(folder)
+    stop, text = read(folder)
+    if stop:
+        return None
     if text is not None:
         return text
     try:
@@ -1253,7 +1288,7 @@ def change_proposal_text(db: str, entry: dict) -> str | None:
     found = sorted(
         last for line in r.stdout.split("\n") if pattern.fullmatch(last := line.rsplit("/", 1)[-1])
     )
-    return read(f"openspec/changes/archive/{found[-1]}") if found else None
+    return read(f"openspec/changes/archive/{found[-1]}")[1] if found else None
 
 
 def _record_at(s: dict, state_key: object) -> ChangeUnit | None:
@@ -2489,7 +2524,10 @@ def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> s
 
 
 def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
-    """Why the active pipeline proposal declares candidate coverage wrongly, or None."""
+    """Why the active pipeline proposal declares candidate coverage wrongly, or None.
+
+    Only a regular tree entry counts as a declaration; a present non-regular
+    `proposal.md` or `spec.md` fails closed (ADR-0150)."""
     p = flow.active_proposal(s, db)
     if p is None or p["ticket"] != tid:
         return None
@@ -2499,9 +2537,13 @@ def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
     folder = folder.strip("/") if isinstance(folder, str) else ""
     if folder and not folder.startswith("-") and ".." not in folder.split("/"):
         for name in ("proposal.md", "spec.md"):
-            r = git("show", f"{branch}:{folder}/{name}", cwd=ref_dir(db), check=False)
-            if r.returncode == 0:
-                why = coverage_problem(r.stdout or "", ids)
+            kind, text = _tree_file(ref_dir(db), branch, f"{folder}/{name}")
+            if kind == "not-a-file":
+                return "proposal " + approval.clean(
+                    f"coverage not readable: {folder}/{name} is not a regular file"
+                )
+            if kind == "text":
+                why = coverage_problem(text or "", ids)
                 return None if why is None else f"proposal {approval.clean(why)}"
     # no readable proposal/spec (or a malformed folder): fail closed, like missing lines
     return "proposal " + approval.clean("coverage not declared for " + ", ".join(ids[:5]))

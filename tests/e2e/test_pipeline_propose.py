@@ -352,13 +352,9 @@ def _approve_proposal(ws, monkeypatch, mode):
     return ws, tid, out
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="gitops._proposal_coverage reads a git tree named proposal.md as text (backlog filed)",
-)
 def test_coverage_proposal_md_as_a_directory_fails_closed_with_real_git(workspace, monkeypatch):
-    # real `git show rev:dir/proposal.md` on a tree exits 0 and lists entry names: the entry
-    # named `Coverage: <id> full` must not count, and spec.md (partial) must be read instead
+    # proposal.md is a git tree whose entry is named `Coverage: <id> full`: that entry does not
+    # count, spec.md is NOT read, and the gate stops on the non-regular proposal.md (ADR-0150)
     ws, tid, out = _approve_proposal(workspace, monkeypatch, "dir")
     assert "needs-human" in _labels(ws, tid)
     assert "proposal coverage" in out

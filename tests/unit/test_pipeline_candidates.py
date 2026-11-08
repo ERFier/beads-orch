@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC
+from types import SimpleNamespace
 
 import pytest
 
@@ -260,23 +262,39 @@ def test_close_candidates_keeps_an_undeclared_non_goal_candidate_open(monkeypatc
     assert out.message == "closed 0 candidates, kept 1 open (partly covered)"
 
 
+def _oid(path):
+    return hashlib.sha256(path.encode()).hexdigest()
+
+
+def _tree_answer(files, odd, args):
+    """Answer `ls-tree -z --full-tree <rev> -- <path>` and `cat-file blob <oid>` over a dict.
+
+    `files` maps path -> text (a regular 100644 blob); `odd` maps path -> (mode, type)."""
+    if args[0] == "ls-tree":
+        path = args[-1]
+        if path in odd:
+            mode, kind = odd[path]
+            return SimpleNamespace(returncode=0, stdout=f"{mode} {kind} {_oid(path)}\t{path}\0")
+        if path in files:
+            return SimpleNamespace(returncode=0, stdout=f"100644 blob {_oid(path)}\t{path}\0")
+        return SimpleNamespace(returncode=0, stdout="")
+    for path, text in files.items():
+        if args[0] == "cat-file" and args[2] == _oid(path):
+            return SimpleNamespace(returncode=0, stdout=text)
+    return SimpleNamespace(returncode=128, stdout="")
+
+
 def test_close_candidates_reads_the_proposal_from_the_archive_folder(monkeypatch):
     tree = {
         "openspec/changes/archive/2026-11-04-z/proposal.md": "Coverage: X full\n",
         "openspec/changes/archive/2026-11-03-z/proposal.md": "Coverage: X partial: old\n",
     }
 
-    class _R:
-        def __init__(self, code, out=""):
-            self.returncode, self.stdout = code, out
-
     def fake_git(*args, **kw):
-        if args[0] == "ls-tree":
+        if args[0] == "ls-tree" and "--name-only" in args:
             dirs = sorted({p.rsplit("/", 1)[0] for p in tree})
-            return _R(0, "\n".join(dirs) + "\n")
-        return _R(
-            *((0, tree[args[1].split(":", 1)[1]]) if args[1].split(":", 1)[1] in tree else (1,))
-        )
+            return SimpleNamespace(returncode=0, stdout="\n".join(dirs) + "\n")
+        return _tree_answer(tree, {}, args)
 
     monkeypatch.setattr(gitops, "git", fake_git)
     monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
@@ -383,23 +401,21 @@ def test_close_candidates_never_closes_when_the_proposal_is_unreadable(monkeypat
 
 
 class _Git:
-    """`git show <branch>:<path>` over a dict; records the paths asked for."""
+    """`git ls-tree` + `cat-file blob` over a dict; records the paths listed.
 
-    def __init__(self, files):
-        self.files, self.asked = files, []
+    `odd` maps a path to a non-regular (mode, type), see `_tree_answer`."""
+
+    def __init__(self, files, odd=None):
+        self.files, self.odd, self.asked = files, odd or {}, []
 
     def __call__(self, *args, **kw):
-        from types import SimpleNamespace
-
-        path = args[1].split(":", 1)[1]
-        self.asked.append(path)
-        if path in self.files:
-            return SimpleNamespace(returncode=0, stdout=self.files[path])
-        return SimpleNamespace(returncode=128, stdout="")
+        if args[0] == "ls-tree":
+            self.asked.append(args[-1])
+        return _tree_answer(self.files, self.odd, args)
 
 
-def _proposal_problem(monkeypatch, folder, files, ids=("a1",)):
-    g = _Git(files)
+def _proposal_problem(monkeypatch, folder, files, ids=("a1",), odd=None):
+    g = _Git(files, odd)
     monkeypatch.setattr(gitops, "git", g)
     monkeypatch.setattr(gitops, "ref_dir", lambda db: "/nowhere")
     monkeypatch.setattr(
@@ -442,3 +458,75 @@ def test_coverage_proposal_with_bad_declaration_is_reported_cleaned(monkeypatch)
     text = "Coverage: a1 partial\n"
     why, _ = _proposal_problem(monkeypatch, f, {f + "/proposal.md": text})
     assert why == "proposal coverage of a1 is partial without the part that remains"
+
+
+@pytest.mark.parametrize(
+    ("record", "expect", "cat"),
+    [
+        ("040000 tree {o}\tp.md\0", ("not-a-file", None), False),
+        ("120000 blob {o}\tp.md\0", ("not-a-file", None), False),
+        ("160000 commit {o}\tp.md\0", ("not-a-file", None), False),
+        ("100644 blob {o}\tp.md\0", ("text", "body"), True),
+        ("100755 blob {o}\tp.md\0", ("text", "body"), True),
+        ("", ("absent", None), False),
+        ("100644 blob {o}\tother.md\0", ("absent", None), False),
+        ("100644 blob zz\tp.md\0", ("absent", None), False),
+    ],
+)
+def test_req676_entry_kinds(monkeypatch, record, expect, cat):
+    calls = []
+
+    def fake(*args, **kw):
+        calls.append(args[0])
+        if args[0] == "ls-tree":
+            return SimpleNamespace(returncode=0, stdout=record.format(o="b" * 40))
+        return SimpleNamespace(returncode=0, stdout="body")
+
+    monkeypatch.setattr(gitops, "git", fake)
+    assert gitops._tree_file("/nowhere", "c" * 40, "p.md") == expect
+    assert ("cat-file" in calls) is cat
+
+
+def test_req676_merge_gate_stops_on_non_regular(monkeypatch):
+    f = "openspec/changes/b"
+    why, g = _proposal_problem(
+        monkeypatch,
+        f,
+        {f + "/spec.md": "Coverage: a1 partial: rest\n"},
+        odd={f + "/proposal.md": ("120000", "blob")},
+    )
+    assert why == f"proposal coverage not readable: {f}/proposal.md is not a regular file"
+    assert g.asked == [f + "/proposal.md"]
+
+
+def test_req676_close_candidates_counts_partial(monkeypatch):
+    listed = []
+    g = _Git(
+        {"openspec/changes/z/spec.md": "Coverage: X full\n"},
+        {"openspec/changes/z/proposal.md": ("040000", "tree")},
+    )
+
+    def fake(*args, **kw):
+        if "--name-only" in args:
+            listed.append(args)
+        return g(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", fake)
+    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
+    entry = {"commit": "a" * 40, "change": "db:openspec/changes/z"}
+    assert gitops.change_proposal_text("db", entry) is None
+    assert listed == []
+
+    closed = []
+    monkeypatch.setattr(pipeline, "log", lambda m: None)
+    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["X"])
+    monkeypatch.setattr(
+        pipeline, "change_proposal_text", lambda *a: gitops.change_proposal_text("db", entry)
+    )
+    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
+    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
+    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
+    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
+    monkeypatch.setattr(pipeline, "comment_add", lambda db, tid, text: None)
+    pipeline._close_candidates(_ctx("db:openspec/changes/z"))
+    assert closed == []
