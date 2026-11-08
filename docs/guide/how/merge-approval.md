@@ -23,6 +23,7 @@ When a unit has passed the gate and review. With `require_approval = true` every
   The marker comes from the same decision the merge uses, so it shows what the next pass will do. The status headline counts the ready-to-merge units and those that need your approval: `<n> ready to merge (<k> need your approval)`. `orch pending` prints `Nothing waiting for approval.` above the list only when no entry needs your approval. Closed units still marked ready to merge are listed too and need `orch approve` after reopening. The marker appears in `orch status` and `orch pending` only, and both render one shared decision from the read model; `orch graph` draws the same decision as a step: `ticket:human-approval` when a human must approve, `ticket:merge` when none must (ADR-0143).
 - `orch approve <id>` records your approval; the next `orch run` pass then merges the unit.
 - The merge is a merge commit on the base branch; nothing is pushed.
+- orch saves each merge before it moves a branch. When orch stops, or a close fails after the merge, the next start or pass finishes the merge from that record: the unit is closed once and its events are published once.
 
 ## What you can decide
 
