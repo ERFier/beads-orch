@@ -47,6 +47,18 @@ def test_req651_other_target(capsys):
     assert "flow drift: other-target T-1 attempt-gate --gate-red--> needs-human" in log
 
 
+def test_req651_journal_line_fields():
+    flowshadow.observe(
+        "db", "T-1", "attempt-gate", "gate-red", "needs-human", record=rec(attempts=1)
+    )
+    (line,) = lines()
+    assert {"repo", "unit", "level", "kind", "from", "outcome", "to", "expected"} <= set(line)
+    assert line["repo"] == "db" and line["unit"] == "T-1"
+    assert line["from"] == "attempt-gate" and line["outcome"] == "gate-red"
+    assert line["to"] == "needs-human" and line["expected"] == "implement"
+    assert line["kind"] == "other-target" and line["level"]
+
+
 def test_req651_repeated_signature(capsys):
     for t in ("T-1", "T-2", "T-3"):
         flowshadow.observe(
