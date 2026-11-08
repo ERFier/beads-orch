@@ -89,3 +89,30 @@ def test_req680_drop_misfiled_drops_only_the_misfiled_key():
     assert store.drop_misfiled() == ("ticket:db:bad",)
     assert store.get(step.unit) == step and "ticket:db:odd" in s["merges"]
     assert store.drop_misfiled() == ()
+
+
+@pytest.mark.req("REQ-680")
+@pytest.mark.parametrize("key", ["ticket:db:T-1", "ticket:db:t-1 ", " ticket:db:t-1"])
+def test_req680_key_differing_only_by_case_or_whitespace_is_misfiled(key):
+    s: dict = {}
+    step = _step("t-1")
+    store = steps(s)
+    store.put(step)
+    s["merges"][key] = s["merges"].pop(str(step.unit))
+    assert store.all() == ()
+    assert store.drop_misfiled() == (key,)
+    assert "merges" in s and key not in s["merges"]
+
+
+@pytest.mark.req("REQ-680")
+def test_req680_malformed_entry_is_untouched_and_not_listed():
+    s: dict = {}
+    good = _step("good")
+    store = steps(s)
+    store.put(good)
+    s["merges"]["ticket:db:odd"] = {"kind": "bogus"}
+    s["merges"]["ticket:db:junk"] = "not a dict"
+    assert store.drop_misfiled() == ()
+    assert store.all() == (good,)
+    assert s["merges"]["ticket:db:odd"] == {"kind": "bogus"}
+    assert s["merges"]["ticket:db:junk"] == "not a dict"
