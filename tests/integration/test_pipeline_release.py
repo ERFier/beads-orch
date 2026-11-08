@@ -1508,3 +1508,58 @@ def test_req653_no_gate_in_a_release_merge(env, monkeypatch):
     assert e["state"] == "done"
     assert runs == [1, 1]  # only the release gate of the release commit ran, before both merges
     assert [g["stage"] for g in env.gates] == ["release"]
+
+
+@pytest.mark.req("REQ-653")
+def test_req653_release_changes_only_its_merge_commits_and_one_tag_and_pushes_nothing(
+    env, monkeypatch
+):
+    argvs: list[list[str]] = []
+    real_run, real_popen = subprocess.run, subprocess.Popen
+
+    def spy_run(cmd, *a, **k):
+        argvs.append(list(cmd) if not isinstance(cmd, str) else [cmd])
+        return real_run(cmd, *a, **k)
+
+    class SpyPopen(real_popen):  # type: ignore[misc, valid-type]
+        def __init__(self, cmd, *a, **k):
+            argvs.append(list(cmd) if not isinstance(cmd, str) else [cmd])
+            super().__init__(cmd, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", spy_run)
+    monkeypatch.setattr(subprocess, "Popen", SpyPopen)
+
+    def refs():
+        out = git(env.repo, "for-each-ref", "--format=%(refname) %(objectname)")
+        return dict(line.split(" ") for line in out.splitlines())
+
+    before = refs()
+    e = run(env)
+    assert e["state"] == "done"
+    after = refs()
+    changed = {r for r in after if before.get(r) != after[r]}
+    new_tag = "refs/tags/v0.17.0"
+    assert {r for r in changed if r.startswith("refs/tags/")} == {new_tag}
+    assert not {r for r in before if r.startswith("refs/tags/") and r not in after}
+    assert after["refs/tags/v0.16.0"] == before["refs/tags/v0.16.0"]
+    assert {r for r in changed if r.startswith("refs/heads/")} <= {
+        "refs/heads/main",
+        "refs/heads/develop",
+        "refs/heads/chore/release-0.17.0",
+    }
+    for branch in ("main", "develop"):  # moved forward from the old tip, by a merge commit
+        git(
+            env.repo,
+            "merge-base",
+            "--is-ancestor",
+            before[f"refs/heads/{branch}"],
+            after[f"refs/heads/{branch}"],
+        )
+    assert e["release"]["main_merge"] == after["refs/heads/main"]
+    assert not [a for a in env.calls if a and a[0] in ("push", "send-pack", "remote")]
+    assert argvs, "the runner spy saw no process"
+    assert any(a[:1] == ["git"] for a in argvs)
+    assert not [a for a in argvs if {"push", "send-pack"} & set(a)], argvs
+    assert not any(
+        "--force" in a or "-f" in a for a in env.calls if a and a[0] in ("tag", "update-ref")
+    )
