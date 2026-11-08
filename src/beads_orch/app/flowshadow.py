@@ -48,13 +48,13 @@ OBSERVED: Mapping[str, str | None] = {
     "attempt-gate>closed:no change": "app.ticketflow.fire",
     "replan>closed:sub-tickets carry the work": "gitops.finish_closed_replans",
     "replan>replan:replanned": "kinds._process_meta_run",
-    "review>implement:changes_requested": "kinds._process_review",
-    "review>implement:base conflict": "gitops.send_back",
-    "review>implement:escalated": "kinds._process_review",
-    "review>replan:rounds used up": "kinds._process_review",
-    "review>needs-human:send-backs used up": "gitops.send_back",
-    "review>needs-human:rounds used up": "kinds.escalate",
-    "review>approval:approved": "kinds._process_review",
+    "review>implement:changes_requested": "app.ticketflow.fire",
+    "review>implement:base conflict": "app.ticketflow.fire",
+    "review>implement:escalated": "app.ticketflow.fire",
+    "review>replan:rounds used up": "app.ticketflow.fire",
+    "review>needs-human:send-backs used up": "app.ticketflow.fire",
+    "review>needs-human:rounds used up": "app.ticketflow.fire",
+    "review>approval:approved": "app.ticketflow.fire",
     "approval>merge:no human needed": "gitops.merge_or_hold",
     "approval>human-approval:human needed": "gitops.hold_for_approval",
     "human-approval>merge:orch approve": "cli.cmd_approve",
@@ -181,21 +181,6 @@ def _report(db: str, d: Drift) -> None:
         log(say)
 
 
-def _observe_review(db: str, unit: str, before: str, outcome: str, after: str) -> None:
-    key = (db, unit)
-    if before != "start":  # the verdict: the review unit is forgotten
-        _seen.pop(key, None)
-        return
-    ticket = unit.removeprefix("review:").removeprefix(f"{db}:")
-    last = _seen.get((db, ticket))
-    if last in _REDISPATCHED:
-        last = None  # the work run of this round was not observed
-    _seen[key] = after
-    _seen[(db, ticket)] = "review"  # the reviewed ticket waits for the verdict
-    if last is not None and last != "review":
-        _report(db, Drift(unit, DriftKind.OUT_OF_STEP, before, outcome, after, last))
-
-
 def observe(
     db: str,
     unit: str,
@@ -208,9 +193,6 @@ def observe(
 ) -> None:
     """Shadow one transition the code made; never raises, returns None (ADR-0139)."""
     try:
-        if unit.startswith("review:"):
-            _observe_review(db, unit, before, outcome, after)
-            return
         key = (db, unit)
         last = _seen.get(key)
         if before == "start" and last == "needs-human":

@@ -44,8 +44,8 @@ from . import (  # noqa: F401 - register the built-in kinds
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
 from .app import events as app_events
-from .app import flowshadow, propagation, ticketflow
 from .app import merge as app_merge
+from .app import propagation, ticketflow
 from .app.admission import count_wip, drain_entry, drain_progress, manager
 from .app.admission import facts as admission_facts
 from .beads import (
@@ -1663,11 +1663,7 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
         repo.put(held.evolve(node="review"))
     save_state(s)
     log(f"recovered interrupted run: {tid}, adopted review {rid}")
-    # F2 (beads-orch-r28a): the adopted review is a review unit, keyed by the reviewed ticket.
-    flowshadow.observe(
-        db, f"review:{db}:{tid}", "start", "review-requested", "review",
-        record=repo.ticket(db, tid), flags=("review-role",),
-    )  # fmt: skip
+    # the adopted review is a review unit at `start` (its record has no node yet)
     return True
 
 

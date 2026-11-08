@@ -1,6 +1,7 @@
-"""The flow shadow sees the review, approval and merge paths of a ticket and its review units.
+"""The flow shadow sees the approval and merge paths of a ticket.
 
-The work path up to the review request is made by the flow engine and tested in
+The work path up to the review request is made by the flow engine, and so is the review level
+with the verdict of the reviewed ticket (REQ-664); both are tested in
 tests/integration/test_ticketflow_sites.py (ADR-0139, F2 beads-orch-r28a).
 
 `observe` is replaced by a recorder that hands every call on to the real shadow, so a drift
@@ -79,21 +80,6 @@ def _drifts(out):
     return [line for line in out.splitlines() if "flow drift:" in line]
 
 
-def test_req650_review_request(workspace, monkeypatch, seen, capsys):
-    ws, tid = _start(workspace, monkeypatch)
-    loop.run(once=True)
-    rid = next(i for i in ws.issues(DB) if i.startswith(f"{tid}."))
-    unit = f"review:{DB}:{tid}"  # the reviewed ticket's id, not the review ticket's (ADR-0139)
-    assert rid not in unit
-    assert [c[0] for c in seen if c[3] == "review"] == [unit]
-    assert _edges(seen, unit)[:1] == [("start", "review-requested", "review")]
-    assert not _drifts(capsys.readouterr().out)
-    # the check is not hollow: a review unit whose ticket is elsewhere is out of step
-    flowshadow.observe(DB, "T-9", "approval", "approval-decided", "merge")
-    flowshadow.observe(DB, f"review:{DB}:T-9", "start", "review-requested", "review")
-    assert "flow drift: out-of-step review:csaf-toolkit:T-9" in capsys.readouterr().out
-
-
 MARKERS = (
     "import subprocess\n"
     "open('c.py', 'w').write('<<<<<<< a\\nx\\n=======\\ny\\n>>>>>>> b\\n')\n"
@@ -164,35 +150,13 @@ def _after(calls, tid, before):
     ]
 
 
-def test_changes_requested_within_and_beyond_the_rounds_bound(workspace, monkeypatch, seen, capsys):
-    ws, tid = _start(workspace, monkeypatch)
-    ws.bd(DB, "update", tid, "-d", "TEST: true\nREVIEW: changes_requested")
-    loop.run(once=True)
-    unit = f"review:{DB}:{tid}"
-    verdicts = [(o, a) for o, a, _ in _after(seen, tid, "review")]
-    assert verdicts[:2] == [("changes-requested", "implement")] * 2
-    assert verdicts[-1] == ("changes-requested", "needs-human")  # beyond max_review_rounds = 2
-    rounds = [c.get("review_rounds", 0) for _, _, c in _after(seen, tid, "review")]
-    assert rounds[-1] == 3 and rounds[:2] == [0, 1]  # before the verdict's own increment
-    # the review unit sees the same edge each time and is forgotten after it
-    assert [c[2:4] for c in seen if c[0] == unit and c[1] == "review"] == [
-        ("changes-requested", a) for _, a in verdicts
-    ]
-    assert (DB, unit) not in flowshadow._seen
-    assert not _drifts(capsys.readouterr().out)
-
-
 def test_approved_review_with_a_human_then_orch_approve_merges(
     workspace, monkeypatch, seen, capsys
 ):
     _ws, tid = _start(workspace, monkeypatch)
     loop.run(once=True)
-    assert _after(seen, tid, "review") == [("approved", "approval", {})]
     assert _after(seen, tid, "approval") == [("approval-decided", "human-approval", {})]
     assert next(c for c in seen if c[3] == "human-approval")[5] == {"human-needed"}
-    unit = f"review:{DB}:{tid}"
-    assert [c[1:4] for c in seen if c[0] == unit][-1] == ("review", "approved", "approval")
-    assert (DB, unit) not in flowshadow._seen
     seen.clear()
     _approve(tid)
     assert _edges(seen, tid) == [("human-approval", "human-approved", "merge")]
@@ -251,11 +215,11 @@ def test_merge_failure_sends_back_within_and_beyond_the_bound(
     assert not _drifts(capsys.readouterr().out)
 
 
-def test_base_conflict_after_checks_and_at_review(workspace, monkeypatch, seen, capsys, tmp_path):
+def test_base_conflict_after_checks(workspace, monkeypatch, seen, capsys, tmp_path):
     ws, tid = _start(workspace, monkeypatch)
     _unique_runs(ws, tid, tmp_path)
     real = kinds.ensure_base
-    script = iter(["conflict", "ok", "conflict"])  # after the run, retry, then at review
+    script = iter(["conflict"])  # after the run; the conflict at review is the flow engine's
 
     def ensure_base(db, path, **kw):
         step = next(script, "real")
@@ -264,12 +228,6 @@ def test_base_conflict_after_checks_and_at_review(workspace, monkeypatch, seen, 
     monkeypatch.setattr(kinds, "ensure_base", ensure_base)
     loop.run(once=True)
     assert _after(seen, tid, "post-run-checks")[0] == ("base-conflict", "implement", {})
-    at_review = _after(seen, tid, "review")[0]
-    assert at_review[:2] == ("base-conflict", "implement")
-    unit = f"review:{DB}:{tid}"
-    assert (DB, unit) not in flowshadow._seen
-    assert at_review[2] == {"sendbacks": 1}  # before the send-back at review counts it
-    assert _after(seen, tid, "review")[1][:2] == ("approved", "approval")
     assert not _drifts(capsys.readouterr().out)
 
 

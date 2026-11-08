@@ -10,6 +10,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import beads, kinds, loop
+from beads_orch.agents import run_agent as real_run_agent
 from beads_orch.app import events, ticketflow
 from beads_orch.config import C
 from beads_orch.core.events import UnitClosed, UnitTransitioned
@@ -77,7 +78,7 @@ def _contiguous(seen, tid):
 @pytest.mark.parametrize(
     ("role", "last", "node"),
     [
-        ("impl-simple", "attempt-gate>review", "review"),
+        ("impl-simple", "attempt-gate>review", "approval"),  # the review runs in the same pass
         ("impl-plain", "attempt-gate>approval", "approval"),
     ],
 )
@@ -252,7 +253,7 @@ def test_the_effect_of_an_edge_runs_before_the_node_is_saved(workspace, monkeypa
     monkeypatch.setattr(kinds, "label_add", spy)
     loop.run(once=True)
     assert ("awaiting-review", "attempt-gate") in nodes  # the label is set before `review` is saved
-    assert _record(tid).node == "review"
+    assert _moves(seen, tid)[4] == "attempt-gate>review"
 
 
 def test_req663_refusal_before_the_claim_is_cannot_run(workspace, monkeypatch, seen):
@@ -277,8 +278,8 @@ def test_a_unit_left_mid_attempt_reaches_the_gate_when_picked_again(
     repo.commit(repo.ticket(DB, tid).evolve(node=node, branch="x"))
     loop.run(once=True)
     assert "needs-human" not in ws.issues(DB)[tid]["labels"]
-    assert _moves(seen, tid)[-1] == "attempt-gate>review"
-    assert _record(tid).node == "review"
+    assert _moves(seen, tid)[-2:] == ["attempt-gate>review", "review>approval"]
+    assert _record(tid).node == "approval"
 
 
 def test_req663_reopened_after_no_change_is_dispatched(workspace, monkeypatch, seen):
@@ -300,3 +301,104 @@ def test_req663_unexpected_node_is_held(workspace, monkeypatch, seen):
     loop.run(once=True)
     assert "needs-human" in ws.issues(DB)[tid]["labels"]
     assert _moves(seen, tid) == []
+
+
+# ---------------------------------------------------------------- the review level (REQ-664)
+
+
+def _rid(ws, tid, n=1):
+    """The id of the n-th review ticket of `tid`."""
+    return f"{tid}.{n}"
+
+
+def _reviewer(monkeypatch, result, meta_kind="ok"):
+    """The reviewer's run returns `result` (None: the run failed); other roles run for real."""
+
+    def run(db, tool, *args, **kw):
+        if not str(kw.get("role", "")).startswith("review"):
+            return real_run_agent(db, tool, *args, **kw)
+        return result is not None, result, {"kind": meta_kind, "tool": tool, "detail": "no result"}
+
+    monkeypatch.setattr(kinds, "run_agent", run)
+
+
+def test_req664_approved_review(workspace, monkeypatch, seen):
+    ws, tid = _start(workspace, monkeypatch)
+    loop.run(once=True)
+    rid = _rid(ws, tid)
+    assert _moves(seen, rid) == ["start>run", "run>approved"]
+    assert _moves(seen, tid)[-1] == "review>approval"
+    assert _record(tid).node == "approval"
+    assert "ready-to-merge" in ws.issues(DB)[tid]["labels"]  # the approval effect ran
+    assert _status(ws, rid) == "closed"
+
+
+def test_req664_reviewer_keeps_failing(workspace, monkeypatch, seen):
+    ws, tid = _start(workspace, monkeypatch)
+    _reviewer(monkeypatch, None, "unfinished")
+    loop.run(once=True)
+    rid = _rid(ws, tid)
+    assert _moves(seen, rid) == ["start>run", "run>run", "run>needs-human"]  # max_attempts is 2
+    assert "needs-human" in ws.issues(DB)[rid]["labels"]
+    assert _moves(seen, tid)[-1] == "attempt-gate>review"  # the reviewed ticket keeps waiting
+    assert _record(tid).node == "review"
+
+
+def test_req664_conflict_before_the_review(workspace, monkeypatch, seen, tmp_path):
+    ws, tid = _start(workspace, monkeypatch)
+    real = kinds.ensure_base
+    script = iter(["real", "conflict"])  # the work path's check, then the review's
+
+    def ensure_base(db, path, **kw):
+        step = next(script, "real")
+        return ("conflict", ["a.py"]) if step == "conflict" else real(db, path, **kw)
+
+    monkeypatch.setattr(kinds, "ensure_base", ensure_base)
+    ws.bd(DB, "update", tid, "-d", "TEST: true\nFAKE_HOOK: " + str(_unique(tmp_path)))
+    loop.run(once=True)
+    assert _moves(seen, _rid(ws, tid)) == ["start>closed"]  # by base-conflict, never run
+    moves = _moves(seen, tid)
+    assert moves[moves.index("attempt-gate>review") + 1] == "review>implement"
+    assert _record(tid).sendbacks == 1
+    assert _moves(seen, _rid(ws, tid, 2))[-1] == "run>approved"  # the next round is reviewed
+
+
+def _unique(tmp_path):
+    hook = tmp_path / "hook.py"
+    hook.write_text("import time\nopen('run-%d.txt' % time.time_ns(), 'w').write('x')\n")
+    return hook
+
+
+def test_req664_rounds_used_up_with_a_replan_role(workspace, monkeypatch, seen):
+    ws, tid = _start(workspace, monkeypatch, role="impl-complex")  # escalate_to = replan
+    ws.bd(DB, "update", tid, "-d", "TEST: true\nREVIEW: changes_requested")
+    loop.run(once=True)
+    moves = _moves(seen, tid)
+    first = moves.index("review>replan")
+    assert moves[:first].count("review>implement") == 2  # max_review_rounds = 2, then the replan
+    assert moves[:first].count("review>needs-human") == 0
+
+
+@pytest.mark.parametrize("bound", [1, 2, 4])
+def test_req663_bound_parity_review_rounds(workspace, monkeypatch, seen, bound):
+    ws, tid = _start(workspace, monkeypatch)
+    monkeypatch.setitem(C.general, "max_review_rounds", bound)
+    monkeypatch.setitem(C.roles["impl-simple"], "escalate_to", "")  # the rounds end at the hold
+    ws.bd(DB, "update", tid, "-d", "TEST: true\nREVIEW: changes_requested")
+    loop.run(once=True)
+    moves = _moves(seen, tid)
+    assert moves.count("review>implement") == bound  # as many rounds as 0.57.0 allowed
+    assert moves[-1] == "review>needs-human"
+    assert _record(tid).review_rounds == bound + 1
+    assert "needs-human" in ws.issues(DB)[tid]["labels"]
+
+
+def test_a_review_text_naming_approved_does_not_approve(workspace, monkeypatch, seen):
+    ws, tid = _start(workspace, monkeypatch)
+    verdict = {"status": "changes_requested", "summary": "approved", "findings": ["approved"]}
+    _reviewer(monkeypatch, verdict)
+    loop.run(once=True)
+    moves = _moves(seen, _rid(ws, tid))
+    assert moves[:2] == ["start>run", "run>changes-requested"]
+    assert "run>approved" not in moves
+    assert _moves(seen, tid).count("review>approval") == 0

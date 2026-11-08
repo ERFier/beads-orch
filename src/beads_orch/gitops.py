@@ -3143,6 +3143,8 @@ def needs_human(db, tid, why, title: str | None = None):
 
 def _observe_send_back(db: str, tid: str, frm: str, rec: object, after: str) -> None:
     # F2 (beads-orch-r28a): the counters are those before the code's own increment.
+    if frm == "review":  # the review path is made by the flow engine (REQ-664)
+        return
     outcome = "merge-failed" if frm == "merge" else "base-conflict"
     flowshadow.observe(db, tid, frm, outcome, after, record=rec)
 

@@ -47,6 +47,14 @@ EFFECTS: dict[str, Effect | _NoEffect] = {
     f"{e.frm}>{e.to}:{e.label}": NONE for level in _LEVELS.values() for e in level.edges
 }
 
+#: (review node reached, outcome fired) -> the outcome the reviewed ticket gets from its node
+#: `review`. The names are the code's own; no result or ticket text becomes one (REQ-664).
+_VERDICTS: Final = {
+    ("approved", "approved"): "approved",
+    ("changes-requested", "changes-requested"): "changes-requested",
+    ("closed", "base-conflict"): "base-conflict",
+}
+
 _lock = threading.Lock()
 _engines: dict[tuple[str, tuple[tuple[str, int], ...]], FlowEngine] = {}
 _signatures: set[tuple[str, ...]] = set()
@@ -180,6 +188,7 @@ def fire(
     flags: Iterable[str] = (),
     work: Any | None = None,
     state: dict | None = None,
+    ticket_work: Any | None = None,
 ) -> Transition | None:
     """Move a unit along the edge `outcome` takes; None when the engine refuses (held).
 
@@ -187,6 +196,10 @@ def fire(
     working copy of the ticket, whose pending changes are saved with the node. Without `work`,
     a given `state` is the pass's state dict the record is read from and written to (the caller
     saves it); with neither, the stored state is read and saved.
+
+    A review unit that reaches `approved`, `changes-requested` or `closed` by `base-conflict`
+    then fires the matching outcome of the reviewed ticket (`ReviewRecord.review_of`, REQ-664)
+    with the same flags; `ticket_work` is that ticket's working copy.
     """
     flagset = frozenset(flags)
     unknown = flagset - FLAGS
@@ -243,4 +256,8 @@ def fire(
             repo = tickets(load_state())
         saved = repo.review(db, tid) if kind is UnitKind.REVIEW else repo.ticket(db, tid)
     _publish(saved.ref, saved.version, node, result.after)
+    verdict = _VERDICTS.get((result.after, outcome)) if kind is UnitKind.REVIEW else None
+    reviewed = getattr(saved, "review_of", None)
+    if verdict is not None and isinstance(reviewed, str) and reviewed:
+        fire(db, reviewed, verdict, flags=flagset, work=ticket_work, state=state)
     return result
