@@ -158,6 +158,56 @@ def test_req651_retry_after_a_red_gate():
     assert lines() == []
 
 
+def test_req651_approval_in_another_process():
+    for step in CLEAN_PATH:
+        flowshadow.observe("db", "T-1", *step, record=rec())
+    flowshadow.observe("db", "T-1", "attempt-gate", "gate-green", "approval")
+    flowshadow.observe(
+        "db", "T-1", "approval", "approval-decided", "human-approval", flags=["human-needed"]
+    )
+    # orch approve runs in another process: this process never sees the approval step
+    flowshadow.observe("db", "T-1", "merge", "merged", "merged")
+    assert lines() == []
+    assert ("db", "T-1") not in flowshadow._seen
+
+
+def test_req651_wrong_step_after_an_approval_in_another_process(capsys):
+    for step in CLEAN_PATH:
+        flowshadow.observe("db", "T-1", *step, record=rec())
+    flowshadow.observe("db", "T-1", "attempt-gate", "gate-green", "approval")
+    flowshadow.observe(
+        "db", "T-1", "approval", "approval-decided", "human-approval", flags=["human-needed"]
+    )
+    flowshadow.observe("db", "T-1", "merge", "merge-failed", "needs-human", record=rec(sendbacks=0))
+    (line,) = lines()
+    assert line["kind"] == "other-target" and line["from"] == "merge"
+    assert line["expected"] == "implement"
+    assert all("out-of-step" not in x for x in drift_logs(capsys))
+
+
+def test_req651_merge_out_of_step_elsewhere():
+    for step in CLEAN_PATH:
+        flowshadow.observe("db", "T-1", *step, record=rec())
+    flowshadow.observe("db", "T-1", "attempt-gate", "gate-green", "review", flags=["review-role"])
+    flowshadow.observe("db", "T-1", "merge", "merged", "merged")
+    (line,) = lines()
+    assert line["kind"] == "out-of-step" and line["expected"] == "review"
+
+
+@pytest.mark.parametrize("node", ["attempt-gate", "replan"])
+def test_req651_retry_after_an_escalation(node):
+    for step in CLEAN_PATH:
+        flowshadow.observe("db", "T-1", *step, record=rec())
+    if node == "replan":
+        flowshadow.observe(
+            "db", "T-1", "attempt-gate", "gate-red", "replan", record=rec(attempts=2)
+        )
+    assert flowshadow._seen[("db", "T-1")] == node
+    flowshadow.observe("db", "T-1", "start", "selected", "dispatch")
+    flowshadow.observe("db", "T-1", "dispatch", "dispatched", "implement")
+    assert lines() == []
+
+
 def test_needs_human_to_dispatch():
     flowshadow.observe(
         "db", "T-1", "attempt-gate", "gate-red", "needs-human", record=rec(attempts=2, replans=1)
