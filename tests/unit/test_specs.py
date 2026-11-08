@@ -8,7 +8,9 @@ import pytest
 
 from beads_orch import beads, gitops, specs
 from beads_orch.app import merge as app_merge
+from beads_orch.app import propagation as flag_worker
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
+from beads_orch.services import propagation as carry_policy
 from beads_orch.specs import (
     TasksLineError,
     parse_tasks_line,
@@ -903,7 +905,7 @@ def test_change_expedited(marks, db, name, epic, expected):
 def _archive_setup(monkeypatch, *, archive=None, prios=None):
     """sync_specs on one OpenSpec folder whose tickets are closed; the bd reads are stubbed."""
     prios = prios or {"e": 2, "e.1": 1, "e.2": 3}
-    created, raised = [], []
+    created = []
     open_ids = {"e", archive} - {None}
     monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid not in open_ids)
     monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
@@ -913,10 +915,8 @@ def _archive_setup(monkeypatch, *, archive=None, prios=None):
     monkeypatch.setattr(specs, "base_of", lambda repo: "develop")
     monkeypatch.setattr(specs, "change_label", lambda ref: None)
     monkeypatch.setattr(specs, "log", lambda m: None)
-    monkeypatch.setattr(
-        specs.gitops, "issue", lambda repo, tid: {"id": tid, "priority": prios[tid]}
-    )
-    monkeypatch.setattr(specs.gitops, "set_priority", lambda repo, tid, p: raised.append((tid, p)))
+    monkeypatch.setattr(flag_worker, "issue", lambda repo, tid: {"id": tid, "priority": prios[tid]})
+    monkeypatch.setattr(flag_worker, "publish_created", lambda *a, **k: None)
     monkeypatch.setattr(
         specs,
         "ensure_ticket",
@@ -926,7 +926,7 @@ def _archive_setup(monkeypatch, *, archive=None, prios=None):
     if archive:
         rec["archive_ticket"] = archive
     s = {"specs": {"db:openspec/changes/x": rec}, "index": {}, "tickets": {}}
-    return s, rec, created, raised
+    return s, rec, created, rec
 
 
 def test_archive_ticket_takes_the_highest_priority_of_its_change(monkeypatch):
@@ -935,17 +935,30 @@ def test_archive_ticket_takes_the_highest_priority_of_its_change(monkeypatch):
     assert created == [1] and rec["archive_ticket"] == "e.9"
 
 
+def _wanted_archive_priority(monkeypatch, prios):
+    """What the archive carry asks for the change `e` with the stubbed priorities."""
+    monkeypatch.setattr(flag_worker, "issue", lambda repo, tid: {"id": tid, "priority": prios[tid]})
+    rec = ChangeRecord(
+        UnitRef(UnitKind.CHANGE, "db", "x"), epic="e", tickets={"e.1": [], "e.2": []}
+    )
+    parent = flag_worker.merge_parent("db", rec, "x", {})
+    return carry_policy.carry(carry_policy.ARCHIVE, parent, []).priority
+
+
 def test_open_archive_ticket_is_raised_when_the_epic_rises(monkeypatch):
-    s, _, created, raised = _archive_setup(
+    # sync_specs no longer raises an open archive ticket (ADR-0145); the standing request does
+    s, _, created, _ = _archive_setup(
         monkeypatch, archive="e.9", prios={"e": 1, "e.1": 3, "e.2": 3, "e.9": 3}
     )
     specs.sync_specs(s)
-    assert created == [] and raised == [("e.9", 1)]
+    wanted = _wanted_archive_priority(monkeypatch, {"e": 1, "e.1": 3, "e.2": 3, "e.9": 3})
+    assert created == [] and carry_policy.raised(3, wanted) == 1
 
 
 def test_open_archive_ticket_is_never_lowered(monkeypatch):
-    s, _, created, raised = _archive_setup(
+    s, _, created, _ = _archive_setup(
         monkeypatch, archive="e.9", prios={"e": 3, "e.1": 3, "e.2": 3, "e.9": 1}
     )
     specs.sync_specs(s)
-    assert created == [] and raised == []
+    wanted = _wanted_archive_priority(monkeypatch, {"e": 3, "e.1": 3, "e.2": 3, "e.9": 1})
+    assert created == [] and carry_policy.raised(1, wanted) is None

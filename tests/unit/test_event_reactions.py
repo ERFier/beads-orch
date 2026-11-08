@@ -378,3 +378,15 @@ def test_req605_released_sets_due_on_the_requests_of_its_repo(fu):
     assert got[f"db:x@{COMMIT}"]["tag"] == "v1.0.0"
     assert got[f"db:y@{COMMIT}"]["due"] is True  # a request being filed misses no mark
     assert got["other:z@" + COMMIT]["due"] is False
+
+
+@pytest.mark.req("REQ-668")
+def test_req668_flag_propagation_registered_after_follow_up(st):
+    from beads_orch.app import events as app_events
+
+    app_events.reset()
+    try:
+        names = list(app_events._get()._registry._subscribers)
+    finally:
+        app_events.reset()
+    assert names.index("flag-propagation") == names.index("follow-up") + 1

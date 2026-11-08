@@ -2770,9 +2770,14 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: RankingRecord, tid: str) ->
             rows[bid] = row
     if len(rows) < 2:
         raise _Skip("fewer than 2 members left, dropped: " + ", ".join(_lg(x) for x in dropped))
-    prios = [r.get("priority") for r in rows.values()]
-    good = [p for p in prios if type(p) is int and 0 <= p <= 4]
-    prio = min(good) if good else 2
+    from .app import propagation as flags  # inside: app imports candidates
+    from .services import propagation as carry_policy
+
+    prio = flags.first_priority(
+        carry_policy.BUG_BATCH_EPIC,
+        carry_policy.Parent(None),
+        [flags.source_of(r, bid) for bid, r in rows.items()],
+    )
     title = f"Bug batch {name}"
     epic = next(
         (
@@ -2793,6 +2798,7 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: RankingRecord, tid: str) ->
         epic = _create_bug_batch_epic(db, name, prio)
         if not id_ok(epic):
             raise ValueError("created id is not usable")
+        flags.publish_created("candidates", db, epic, carry_policy.BUG_BATCH_EPIC, None, list(rows))
     path = f"bug-batch/{name}"
     members = {bid: () for bid in rows}
     cur = repo.get(db, path)

@@ -28,6 +28,8 @@ Everything orch drives is a **unit** of a known kind (`core.units.UnitKind`). It
 
 **Amendment (2026-11-06, `beads-orch-s7a3`):** [ADR-0129](0129-event-reactions.md) implements this decision for the release trigger, the merge and run notifications, the pipeline journal lines and the Workflow follow-up, which become subscribers in `app/reactions.py`; the notifications without a domain event stay inline until their step.
 
+> **Note (2026-11-07):** [ADR-0145](0145-flag-propagation.md) implements this decision for step A3 (`beads-orch-ajoz`): units created for a parent publish `UnitCreated` and `ChangePlanned`, and the subscriber `flag-propagation` with a per-pass worker carries priority, the expedite mark and the release flag by one policy.
+
 Every transition that others react to emits a typed **domain event** (`core.events`). Events are written to a persisted outbox and delivered to subscribers at most once each. The idempotency key is `<name>@<unit>#<version>`. The release trigger, notifications, journal lines and plugin hooks become subscribers, and their inline call sites are removed. As with plugin hooks today, a subscriber can never stop the loop.
 
 ### Decision 3: One merge service
@@ -53,6 +55,8 @@ Repositories in `store/` read and write the unit records and the outbox over tod
 > **Note (2026-11-06):** [ADR-0135](0135-unit-records-runs.md) implements this decision for the PipelineRun, ReleaseRun, Ranking and Proposal units (typed, versioned records behind `store/runs.py` and `store/ranking.py`).
 
 > **Note (2026-11-06):** [ADR-0132](0132-read-model.md) implements the read-model part of this decision for `orch status`, `pending` and `queue` (step E1). `orch graph` and `orch flow show` (E2, `beads-orch-elp4`) stay open.
+>
+> **Note (2026-11-07):** [ADR-0143](0143-read-model-graph.md) implements the read-model part of this decision for `orch graph` (step E2, `beads-orch-elp4`), whose instance layer is the one `orch flow show` leaves empty. E2 is done.
 
 ### Decision 6: Layers with an import check in the gate
 

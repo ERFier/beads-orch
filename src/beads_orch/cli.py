@@ -1383,14 +1383,6 @@ def _queue_reason_text(reason: str, detail: str) -> str:
     return f"{QUEUE_REASONS[reason]}: {text}" if text else QUEUE_REASONS[reason]
 
 
-def pause_inputs(s, now: datetime) -> tuple[frozenset[str], dict[str, str]]:
-    """The paused repos and their `until` texts that `loop.dispatch_order` takes; reads only."""
-    from .loop import _until_text
-
-    active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
-    return frozenset(active), {p: _until_text(e["until"]) for p, e in active.items()}
-
-
 def cmd_queue(a):
     """Print the dispatch order and, with --all, why other tickets wait; writes nothing."""
     from . import schedule  # lazy: agentcli imports cli and must not load schedule (REQ-255)
@@ -2900,11 +2892,12 @@ def _release_after(a) -> int:
     if stored == a.off:
         print(f"orch release after: {tid} did not read back as expected", file=sys.stderr)
         return 1
-    print(
-        f"{tid}: release after merge removed"
-        if a.off
-        else f"{tid}: a release starts after it merges"
-    )
+    if a.off:
+        print(f"{tid}: release after merge removed")
+    elif "openspec-candidate" in (i.get("labels") or []):
+        print(f"{tid}: a release starts after the change that takes it merges")
+    else:
+        print(f"{tid}: a release starts after it merges")
     return 0
 
 

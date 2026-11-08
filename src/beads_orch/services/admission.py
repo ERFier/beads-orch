@@ -1,8 +1,9 @@
 """The admission manager: every rule that decides whether a unit or a job may start (ADR-0138).
 
 Pure: it is given facts and answers; it reads no file, calls no process and never blocks.
-Five questions: `hold` (pass-wide), `decide` (one start), `room` (WIP), `grant` (change slots)
-and `resource` (agent runs and gates). Imports only core (ADR-0119).
+Six questions: `hold` (pass-wide), `decide` (one start), `room` (WIP), `grant` (change slots),
+`order` (which waiting gate or agent run is served first, REQ-673) and `resource` (agent runs and
+gates; a waiting release gate holds the other gate starts, REQ-674). Imports only core (ADR-0119).
 """
 
 from __future__ import annotations
@@ -24,6 +25,24 @@ from ..core.admission import (
 from ..core.units import UnitKind, UnitRef
 
 UNLIMITED = 1 << 30
+#: The reason a gate start waits while a release gate waits (REQ-674).
+RELEASE_HOLD = "waiting for release gate"
+
+
+def is_release_gate(need: ResourceNeed) -> bool:
+    """A release gate: a gate run of the `release` work (REQ-673)."""
+    return need.gate and need.work == "release"
+
+
+def holds_gates(reason: str) -> bool:
+    """True for the two reasons a release gate waits for that hold other gates (REQ-674).
+
+    Those are `max_gates <n> reached` and the gate CPU share reason. Every other reason, the
+    CPU target included, lets other gates start while the release gate waits.
+    """
+    if reason.startswith("max_gates ") and reason.endswith(" reached"):
+        return True
+    return reason.startswith("cpu: gates ")
 
 
 @dataclass(frozen=True)
@@ -251,6 +270,16 @@ class AdmissionManager:
                 n += 1
         return out
 
+    def order(self, waiting: Sequence[ResourceNeed]) -> list[int]:
+        """Positions of the waiting starts in the order they are served (REQ-673).
+
+        Waiting release gates come first, each in the order it began to wait; every other start
+        keeps its order behind them.
+        """
+        return sorted(
+            range(len(waiting)), key=lambda i: (0 if is_release_gate(waiting[i]) else 1, i)
+        )
+
     def resource(
         self,
         start: ResourceNeed,
@@ -258,8 +287,17 @@ class AdmissionManager:
         limits: ResourceLimits,
         readings: Readings,
         swap: bool,
+        *,
+        release_waits: bool = False,
     ) -> str:
-        """Why `start` waits for machine resources, or "" when it may start (REQ-644)."""
+        """Why `start` waits for machine resources, or "" when it may start (REQ-644).
+
+        `release_waits` says a release gate waits for `max_gates` or the gate CPU share (REQ-674):
+        then a gate start that is not a release gate waits with `RELEASE_HOLD`, before any other
+        check. Agent runs are never held, and a release gate is checked as before.
+        """
+        if release_waits and start.gate and not is_release_gate(start):
+            return RELEASE_HOLD
         r = readings
         if start.gate and sum(s.gate for s in running) >= limits.max_gates:
             return f"max_gates {limits.max_gates} reached"

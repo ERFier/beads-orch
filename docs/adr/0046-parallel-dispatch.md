@@ -162,6 +162,8 @@ Without `orch run` running, or without jobs, the block says `Jobs: none`. It rea
 Rejected:
 - **Waiting reasons in `state.json`.** They change often and are only for display; writing them through `save_state` would cost a lock and a full write per change.
 
+*Amendment 2026-11-07:* Amended by [ADR-0146](0146-release-gate-first.md) (release gate first): waiting starts are served first in, first out, except that a waiting release gate goes first (REQ-673) and holds other gates while it waits for `max_gates` or the gate CPU share (REQ-674); the reason list gains `waiting for release gate`, and `<data>/pool.json` lists the waiting starts in the new order (REQ-268 modified).
+
 ### 8. A snapshot slot per reader run (REQ-269)
 
 `refresh_snapshot` takes a slot: a run that needs reference snapshots leases the lowest free slot number `k` for its duration and gets `<snapshot_root>/<repo>` for `k = 0` and `<snapshot_root>/.slot-<k>/<repo>` for `k ≥ 1`. The slot is reset in place as today and kept for the next lease; at most `max_parallel` slots exist, and no slot is reset while leased. The scheduler's spec reads (`specs.snapshot_dir`) use slot 0 and are skipped for a pass in which a job leases slot 0; they run at the next pass in which slot 0 is free. With `max_parallel = 1` only slot 0 exists, so paths and resets are today's.

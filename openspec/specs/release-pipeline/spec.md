@@ -59,7 +59,7 @@ A release run SHALL take the base tip at its start as its commit, so the `releas
 - **THEN** the change pipeline proposes as usual
 
 ### Requirement: The release-after-merge flag
-`orch release after <id>` SHALL set the issue metadata `release_after_merge` to `true` on an open ticket, and `--off` SHALL remove it. It SHALL be refused inside an agent run, for a closed ticket, for a repo without a release pipeline, and when bd has no issue metadata, with a message naming the reason (REQ-514).
+`orch release after <id>` SHALL set the issue metadata `release_after_merge` to `true` on an open ticket, and `--off` SHALL remove it. For an open `openspec-candidate` it SHALL print that a release starts after the change that takes it merges. It SHALL be refused inside an agent run, for a closed ticket, for a repo without a release pipeline, and when bd has no issue metadata, with a message naming the reason (REQ-514).
 
 #### Scenario: Flag set
 - **WHEN** the user runs `orch release after app-7` and `app-7` is open
@@ -72,6 +72,10 @@ A release run SHALL take the base tip at its start as its commit, so the `releas
 #### Scenario: Flag removed
 - **WHEN** the user runs `orch release after app-7 --off`
 - **THEN** `app-7` has no metadata `release_after_merge`
+
+#### Scenario: Flag on a candidate
+- **WHEN** the user runs `orch release after app-3` and `app-3` is an open `openspec-candidate`
+- **THEN** `app-3` has the flag, and the output is `app-3: a release starts after the change that takes it merges`
 
 ### Requirement: A flagged merge requests a release once
 A ticket with the flag merged into the base branch SHALL request a release run when its merge is done. A flagged ticket merged into an integration branch SHALL request one when its change merge is done. A flagged change ticket SHALL request one once orch has closed it after the change merge, or closed it without one. Each ticket SHALL request at most once, through the subscriber `release-trigger` (REQ-599). A repo without a release pipeline SHALL log that the flag is ignored (REQ-515).

@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from ..core.units import UnitKind, UnitRef
+from . import flowview
 
 
 class Need(enum.Flag):
@@ -23,6 +24,7 @@ class Need(enum.Flag):
     TOOLS = enum.auto()
     CLOSED = enum.auto()
     FLOW = enum.auto()
+    GRAPH = enum.auto()
 
 
 ApprovalKind = Literal[
@@ -256,6 +258,11 @@ class Facts:
     wip: WipFacts = WipFacts()
     #: the open rows each repo gave, for the readers of the blocks that are not unit sections
     open_rows: Mapping[str, list[dict]] = field(default_factory=dict)
+    #: the graph facts, gathered only with `Need.GRAPH`, and the scope that selects from them
+    graph: flowview.GraphFacts | None = None
+    scope: flowview.Scope = flowview.Scope()
+    #: one `graph: <repo>: <reason>` line per repo that was left out
+    problems: tuple[str, ...] = ()
 
 
 def _need(gathered: Need, need: Need, field: str) -> None:
@@ -343,6 +350,13 @@ class ReadModel:
     pipeline_repos: tuple[str, ...] = ()
     wip: WipFacts = WipFacts()
     open_rows: Mapping[str, list[dict]] = field(default_factory=dict)
+    problems: tuple[str, ...] = ()
+    _graph: flowview.GraphView | None = None
+
+    @property
+    def graph(self) -> flowview.GraphView:
+        _need(self.gathered, Need.GRAPH, "ReadModel.graph")
+        return self._graph if self._graph is not None else flowview.GraphView((), ())
 
     def repo(self, db: str) -> RepoView | None:
         return next((r for r in self.repos if r.db == db), None)
@@ -432,6 +446,21 @@ def project(facts: Facts) -> ReadModel:
                 waiting=r.waiting,
             )
         )
+    graph = None
+    if Need.GRAPH in facts.gathered and facts.graph is not None:
+        approvals = {
+            (t.db, t.id): approval_need(t.approval)
+            for r in facts.repos
+            for t in r.tickets
+            if t.approval is not None
+        }
+        orders = [(r.db, r.order) for r in facts.repos]
+        try:
+            graph = flowview.project_graph(facts.graph, approvals, orders, facts.scope)
+        except LookupError:
+            if not facts.problems:
+                raise
+            graph = flowview.GraphView((), ())  # a failed repo explains the empty selection
     return ReadModel(
         tuple(repos),
         facts.gathered,
@@ -441,4 +470,6 @@ def project(facts: Facts) -> ReadModel:
         facts.pipeline_repos,
         facts.wip,
         facts.open_rows,
+        facts.problems,
+        graph,
     )

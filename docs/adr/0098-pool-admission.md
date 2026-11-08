@@ -104,6 +104,8 @@ Rejected:
 - Resuming over `max_parallel`: the limit would no longer bound the running work, which the memory reserve and the operator rely on.
 - Age-based priority: it needs a wall-clock threshold, which the tests may not assert, and FIFO already gives a bound.
 
+*Amendment 2026-11-07:* Amended by [ADR-0146](0146-release-gate-first.md) (release gate first): "the order they began to wait" is first in, first out except a waiting release gate, which goes first (REQ-673); an admitted parked release gate becomes the head with `waiting for a job slot` like any other start. Parking and the slot reservation are unchanged.
+
 ### Decision 8: Admission and Pool stay separate objects
 
 `Admission` calls the module-level pool (`pool._pool`, installed by `loop` as today) through two small functions, `park()` and `unpark()` keyed by the current thread's job, and asks `slot_for_parked()` before it admits a parked start. Without an installed pool (unit tests, `orch doctor --gate`) parking is a no-op and admission behaves as today.
