@@ -44,7 +44,7 @@ from . import (  # noqa: F401 - register the built-in kinds
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
 from .app import events as app_events
-from .app import flowshadow
+from .app import flowshadow, propagation
 from .app import merge as app_merge
 from .app.admission import count_wip, drain_entry, drain_progress, manager
 from .app.admission import facts as admission_facts
@@ -1824,6 +1824,14 @@ def _run_summary_job(
         save_state(s)
 
 
+def _apply_flags(s) -> None:
+    """Apply the flag-propagation requests; an error is logged, never raised (REQ-668)."""
+    try:
+        propagation.apply(s)
+    except Exception as ex:  # noqa: BLE001 - flag propagation never stops the loop
+        log(f"flags: pass failed: {type(ex).__name__}")
+
+
 def _file_follow_ups(s) -> None:
     """File and version the follow-up requests of this pass; an error is logged, never raised."""
     try:
@@ -2230,6 +2238,7 @@ def run(once=False, max_tickets=None):
                     sync_work_packages(s)
                     app_merge.resume_all(s, busy={k for j in jobs.running() for k in j.keys})
                     specs.sync_specs(s)
+                    _apply_flags(s)
                     check_changes(s)
                     open_by_db: dict[str, list[dict]] = {}
                     _prune_expedited(s, open_by_db)

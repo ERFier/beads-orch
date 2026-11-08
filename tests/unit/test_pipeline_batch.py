@@ -337,30 +337,6 @@ def test_propose_waits_when_next_batch_cannot_check_eligibility(monkeypatch, exc
     assert e["batch"] is None and e["proposal"] is None
 
 
-def test_expedite_mark_of_a_candidate_carries_over_at_its_position(env, monkeypatch):
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    marks = [
-        {"db": "sys", "kind": "ticket", "id": "x-1", "since": "a"},
-        {"db": "sys", "kind": "ticket", "id": "c-2", "since": "b"},
-        {"db": "sys", "kind": "ticket", "id": "c-1", "since": "c"},
-    ]
-    s = {"expedited": marks}
-    pipeline._carry_expedite(s, "sys", ["c-1", "c-2"], "chg-1")
-    assert [m["id"] for m in s["expedited"]] == ["x-1", "chg-1", "c-2", "c-1"]
-    assert s["expedited"][1]["kind"] == "ticket" and s["expedited"][1]["db"] == "sys"
-    assert env.logs == ["expedite: c-2 -> change chg-1"]
-    pipeline._carry_expedite(s, "sys", ["c-1", "c-2"], "chg-1")  # already marked: no change
-    assert len(s["expedited"]) == 4
-
-
-def test_expedite_without_a_candidate_mark_leaves_the_marks_alone(env, monkeypatch):
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    s = {"expedited": [{"db": "app", "kind": "ticket", "id": "c-1", "since": "a"}]}
-    before = copy.deepcopy(s)
-    pipeline._carry_expedite(s, "sys", ["c-1"], "chg-1")
-    assert s == before and not env.logs
-
-
 # ------------------------------------------------ bugs planned into the change (REQ-507)
 
 

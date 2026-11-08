@@ -1,0 +1,1 @@
+A run that wrote a done result and then hit the provider's usage or network limit (exit status 1) is now processed as a success, and the provider pause is still recorded, instead of being held as failed.

@@ -198,6 +198,24 @@ def test_req515_flagged_change_epic_merged_through_its_integration_branch(env, m
     assert e["by"] == ["app-9"] and env.calls == ["release"]
 
 
+@pytest.mark.req("REQ-671")
+def test_req671_release_after_the_change_merge(env, monkeypatch):
+    """The change ticket app-9 got the flag from candidate app-3; the change merge releases."""
+    env.meta.update(FLAG)  # as carried over from app-3
+    add_change(env)
+    env.s["specs"][CHANGE_KEY]["change_merge"] = "pending"
+    wt = env.repo.parent / "change-wt"
+    g(env.repo, "worktree", "add", "-q", str(wt), "feature/x")
+    commit(wt, "app-9.2.py")
+    g(env.repo, "worktree", "remove", "--force", str(wt))
+    monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: env.events.append(tid))
+    assert gitops.do_merge("app", "app-9", env.s) == (True, "", "")
+    assert env.events == ["app-9"]
+    assert triggers(env)["app:app-9"]["after"] is None
+    e = release_tick(env)
+    assert e["by"] == ["app-9"] and env.calls == ["release"]
+
+
 @pytest.mark.req("REQ-515")
 def test_req515_change_ticket(env, monkeypatch):
     env.meta.update(FLAG)

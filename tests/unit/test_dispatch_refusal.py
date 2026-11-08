@@ -230,7 +230,6 @@ def test_dispatch_queue_all_command_prints_the_refusal(monkeypatch, tmp_path, ca
     monkeypatch.setattr(cli, "ready", lambda db: [], raising=False)
     monkeypatch.setattr("beads_orch.beads.ready", lambda db: [])
     monkeypatch.setattr(cli, "dispatch_pause", lambda s, now: None)
-    monkeypatch.setattr(cli, "pause_inputs", lambda s, now: (set(), None))
     monkeypatch.setattr(C, "general", {}, raising=False)
     ns = SimpleNamespace(repo="db", all=True, json=False)
     assert cli.cmd_queue(ns) == 0

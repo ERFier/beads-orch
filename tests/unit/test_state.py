@@ -1417,7 +1417,6 @@ def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkey
     monkeypatch.setattr(pipeline, "metadata_support", lambda db: False)
     monkeypatch.setattr(pipeline, "write_gate_command", lambda *a: None)
     monkeypatch.setattr(pipeline, "dep_add", lambda *a, **k: True)
-    monkeypatch.setattr(pipeline, "_carry_expedite", lambda *a: None)
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
 
     def entry():

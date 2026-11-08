@@ -10,7 +10,7 @@ import pytest
 
 from beads_orch import flow, state
 from beads_orch.app.admission import count_wip
-from beads_orch.flow import STAGES, Candidate, order, stage, trees, waiting
+from beads_orch.flow import STAGES, Candidate, order, stage, trees
 from beads_orch.store.changes import changes as change_repo
 
 NO_HOLD = Mock(return_value=99)
@@ -204,17 +204,6 @@ def test_order_computes_each_stage_once_with_expedited_work(monkeypatch):
     assert get_stage.call_count == len(rows)
     assert [call.args[0] for call in get_stage.call_args_list] == rows
     wip.assert_not_called()
-
-
-def test_waiting_returns_sorted_keys_over_all_databases():
-    labels = {"a-2": "awaiting-review", "a-1": "ready-to-merge", "b-1": "awaiting-review"}
-
-    def has(db, x, lb):
-        return labels.get(x["id"]) == lb
-
-    rows = {"b": [{"id": "b-1"}, {"id": "b-2"}], "a": [{"id": "a-2"}, {"id": "a-1"}]}
-    assert waiting(rows, has) == ["a:a-1", "a:a-2", "b:b-1"]
-    assert waiting({}, has) == []
 
 
 @pytest.mark.parametrize("held", [True, False])
@@ -449,6 +438,17 @@ def test_req548_wip_count_counts_a_waiting_new_ticket_once():
 
     rows = {"a": [{"id": "a-1"}, {"id": "a-2"}]}
     assert wip_count(rows, runs, has) == (["a:a-1"], [], [], ["a:a-2"])
+
+
+def test_wip_count_keeps_review_and_queued_apart_sorted_over_all_repos():
+    labels = {"a-2": "awaiting-review", "a-1": "ready-to-merge", "b-1": "awaiting-review"}
+
+    def has(db, x, lb):
+        return labels.get(x["id"]) == lb
+
+    rows = {"b": [{"id": "b-1"}, {"id": "b-2"}], "a": [{"id": "a-2"}, {"id": "a-1"}]}
+    assert wip_count(rows, {}, has) == (["a:a-2", "b:b-1"], ["a:a-1"], [], [])
+    assert wip_count({}, {}, has) == ([], [], [], [])
 
 
 @pytest.mark.parametrize("value", ["true", 1, None, "yes"])
