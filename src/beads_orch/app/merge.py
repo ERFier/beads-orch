@@ -460,12 +460,7 @@ def change_ready(s: dict, db: str, k: str) -> ChangeUnit:
     if merge_steps(s).get(unit) is not None:
         return rec  # merged already: `resume_all` finishes it, never a second change merge
     if state == "merged":
-        # merged, but no step is stored (its save failed or it was dropped): derive one
-        step = _change_step(s, db, unit, rec, utc_z())
-        if step is not None:
-            _SafeSteps(merge_steps(s), s).put(step)
-            gitops.log(f"{k}: merged without a stored step: derived one")
-        return rec
+        return rec  # merged: only the merge service and its store write steps (REQ-655)
     change_repo(s).put(rec.merge_pending())  # written first: merge_or_hold reads it
     store = tickets(s)
     store.put(store.ticket(db, epic).evolve(branch=rec.integration_branch))
