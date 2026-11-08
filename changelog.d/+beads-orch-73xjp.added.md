@@ -1,0 +1,1 @@
+`orch doctor` now warns (never fails) when the bundled `orch-*` skills are not installed for interactive agents, or differ from this orch version, and names the fix `orch skills install --target claude --dir ~`.
