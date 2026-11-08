@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import confkeys
+from beads_orch import confkeys, hooks
 
 PACKAGE = Path(confkeys.__file__).parent
 MODULES = ("agents", "archive", "gitops", "doctor", "pipeline", "kinds")
@@ -46,3 +46,12 @@ def test_no_module_repeats_a_config_default_as_a_literal():
         source = (PACKAGE / f"{name}.py").read_text(encoding="utf-8")
         offenders += [f"{name}.py: {m.group(0)}" for m in LITERAL_FALLBACK.finditer(source)]
     assert offenders == []
+
+
+@pytest.mark.parametrize("path", ["general.gate_hang_idle_s", "general.gate_hang_factor"])
+def test_gate_hang_keys_are_released_and_tune_acceptance_gate(path):
+    assert confkeys.lookup(path).since == "0.51.0"
+    gate = next(f for f in hooks.builtin_features() if f.name == "acceptance-gate")
+    assert path in gate.tunes
+    gate_doc = (PACKAGE.parents[1] / "docs/guide/how/gate.md").read_text(encoding="utf-8")
+    assert path.rsplit(".", 1)[-1] in gate_doc
