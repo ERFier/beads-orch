@@ -1,15 +1,18 @@
 """Ticket merge specs, the `MergeEffects` over `gitops`, and the service wiring (REQ-621).
 
 `gitops` functions are called through the module attribute at call time, so the monkeypatches
-of the tests keep working (ADR-0133 Decision 3). `gitops.do_merge` and `finish_merged` call it.
+of the tests keep working (ADR-0133 Decision 3). `gitops.do_merge` and `resume_all` call it.
 """
 
 from __future__ import annotations
 
-from dataclasses import replace
+import re
+from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
+from typing import Any
 
-from .. import decisions, gitops
+from .. import decisions, gitops, pool
 from ..adapters.beads import BeadsTracker
 from ..adapters.gate import GitGateRunner
 from ..core.events import ChangeArchived, Event
@@ -20,13 +23,19 @@ from ..core.merge import (
     MergeKind,
     MergeResult,
     MergeSpec,
+    MergeStep,
 )
 from ..core.units import BugBatchRecord, ChangeRecord, TicketRecord, UnitKind, UnitRef
+from ..flow import one_line
+from ..ports.merge import MergeSteps
 from ..ports.tracker import Issue
 from ..ports.units import ChangeUnit, TicketRepository
-from ..ports.vcs import SyncOutcome
+from ..ports.vcs import AutoMerge, SyncOutcome
 from ..services.merge import MergeService
+from ..state import load_state, save_state
 from ..store.changes import changes as change_repo
+from ..store.merges import steps as merge_steps
+from ..store.runs import set_release_commit
 from ..store.tickets import tickets
 from ..util import utc_z
 from . import events as app_events
@@ -49,12 +58,15 @@ def _ticket_spec(
     approved: bool,
     what: str = "",
     mini: bool = False,
+    resolution: bool = False,
 ) -> MergeSpec:
     member = found_key is not None and target != gitops.base_of(db)
     dscope = f"change:{_change_name(found_key)}" if member and found_key else "base"
     kind = MergeKind.TICKET_INTO_CHANGE_BRANCH if member else MergeKind.TICKET_INTO_BASE
     if mini and not member:
         kind = MergeKind.MINI_CHANGE
+    if resolution and member:
+        kind = MergeKind.RESOLUTION
     return MergeSpec(
         kind=kind,
         db=db,
@@ -62,7 +74,7 @@ def _ticket_spec(
         target=target,
         checkout=checkout,
         gate_scope="integration" if member else "full",
-        sync="base",
+        sync="none" if kind is MergeKind.RESOLUTION else "base",
         approval=ApprovalPolicy(frozenset({decided}) if decided is not None else None, approved),
         conflict=ConflictHandling(),
         after=AfterEffects(
@@ -86,7 +98,15 @@ def ticket_spec(
     return _ticket_spec(
         db, s, target, branch, path, found.key if found else None,
         decided=decided, approved=approved, mini=_is_mini(db, tid, s, target),
+        resolution=found is not None and gitops.resolution_of(db, tid, s) is not None,
     )  # fmt: skip
+
+
+def resolution_preview(db: str, tid: str, s: dict, theirs: str) -> AutoMerge | None:
+    """Git's automatic merge of `theirs` into the integration branch of a resolution ticket."""
+    target = gitops.ticket_base(db, gitops.issue(db, tid), s)
+    spec = ticket_spec(db, tid, s, target, decided=None, approved=False)
+    return _service(db, tid, s, gitops.issue(db, tid), target).preview(spec, theirs)
 
 
 def _is_mini(db: str, tid: str, s: dict, target: str) -> bool:
@@ -160,16 +180,16 @@ class GitMergeEffects:
             why = f"Open sub-tickets: {', '.join(kids)}. Close them before merging."
             return MergeResult(False, why, "children")
         found = gitops.change_of(db, tid, s, held=True)
-        resolving = found is not None and gitops.resolution_of(db, tid, s) is not None
         if found is not None:
-            k = found.key
-            if found.blocked or (gitops._conflict_of(found) and not resolving):
-                return MergeResult(False, f"Change {k} is held; the merge waits.", "change")
-            if not resolving:
-                state = gitops.sync_integration(db, found, s)[0]
-                if state in ("conflict", "retry"):
-                    why = f"Merging {gitops.base_of(db)} into {target} did not finish ({state})."
-                    return MergeResult(False, why, "change" if state == "conflict" else "moved")
+            held = MergeResult(False, f"Change {found.key} is held; the merge waits.", "change")
+            if gitops.resolution_of(db, tid, s) is not None:
+                return held if found.blocked else None  # no integration sync for a resolution
+            if found.blocked or gitops._conflict_of(found):
+                return held
+            state = gitops.sync_integration(db, found, s)[0]
+            if state in ("conflict", "retry"):
+                why = f"Merging {gitops.base_of(db)} into {target} did not finish ({state})."
+                return MergeResult(False, why, "change" if state == "conflict" else "moved")
         return None
 
     def _check_change(self, spec: MergeSpec) -> MergeResult | None:
@@ -324,6 +344,37 @@ class _SafeTickets:
             return record
 
 
+class _SafeSteps:
+    """The merge steps of a merge: a failed save is logged and never stops the merge.
+
+    The step then only lacks its recovery (REQ-655, like `_SafeTickets`).
+    """
+
+    def __init__(self, inner: MergeSteps, s: dict) -> None:
+        self._inner = inner
+        self._s = s
+
+    def get(self, unit: UnitRef) -> MergeStep | None:
+        return self._inner.get(unit)
+
+    def put(self, step: MergeStep) -> None:
+        try:
+            self._inner.put(step)
+            save_state(self._s)
+        except Exception as e:  # noqa: BLE001 - the merge goes on without its recovery step
+            gitops.log(f"{step.unit}: could not save the merge step: {e}")
+
+    def drop(self, unit: UnitRef) -> None:
+        try:
+            self._inner.drop(unit)
+            save_state(self._s)
+        except Exception as e:  # noqa: BLE001 - the merge goes on without its recovery step
+            gitops.log(f"{unit}: could not save the merge step: {e}")
+
+    def all(self) -> tuple[MergeStep, ...]:
+        return self._inner.all()
+
+
 def _service(
     db: str, tid: str, s: dict, issue: dict, target: str, effects: GitMergeEffects | None = None
 ) -> MergeService:
@@ -337,6 +388,7 @@ def _service(
         app_events.publish,
         lambda *a: gitops.log(*a),
         utc_z,
+        steps=_SafeSteps(merge_steps(s), s),
         allowed=lambda b: gitops.movable(db, b, s),
         trailers=lambda t: gitops.review_trailers(repo.ticket(db, t)),
     )
@@ -363,36 +415,6 @@ def merge_ticket(
     return _service(db, tid, s, i, target, effects).merge(unit, spec).as_tuple()
 
 
-def finish_ticket(db: str, tid: str, s: dict, target: str) -> bool:
-    """Crash recovery: the epilogue of a ticket whose branch is merged already."""
-    i = gitops.issue(db, tid)
-    branch = gitops.ticket_repo(s).ticket(db, tid).branch or gitops.branch_name(i)
-    found = gitops.change_of(db, tid, s, held=True)
-    spec = _ticket_spec(
-        db, s, target, branch, None, found.key if found else None,
-        decided=None, approved=False, what="recovered: ", mini=_is_mini(db, tid, s, target),
-    )  # fmt: skip
-    commit = gitops.vcs(db).head(f"refs/heads/{target}")
-    return _service(db, tid, s, i, target).finish(UnitRef(UnitKind.TICKET, db, tid), spec, commit)
-
-
-def finish_change(
-    db: str, tid: str, s: dict, epic_issue: dict, k: str, rec: ChangeUnit, name: str, base: str,
-    *, what: str = "",
-) -> bool:  # fmt: skip
-    """The epilogue of a change merge (records, close, events, branch) via the service."""
-    spec = replace(
-        change_spec(db, tid, s, rec, decided=None, approved=False, what=what),
-        source=name,
-        target=base,
-    )
-    commit = gitops.vcs(db).head(f"refs/heads/{base}")
-    effects = GitMergeEffects(s, db, tid, epic_issue)
-    return _service(db, tid, s, epic_issue, base, effects).finish(
-        UnitRef(UnitKind.TICKET, db, tid), spec, commit
-    )
-
-
 def merge_change(
     db: str, tid: str, s: dict, rec: ChangeUnit, *, decided: str | None, approved: bool
 ) -> tuple[bool, str, str]:
@@ -409,7 +431,7 @@ def merge_change(
 
 
 def change_ready(s: dict, db: str, k: str) -> ChangeUnit:
-    """All tickets of the change `k` (`<db>:<key>`) are merged: start or finish its change merge."""
+    """All tickets of the change `k` (`<db>:<key>`) are merged: start its change merge."""
     rec = change_repo(s).get(db, k.partition(":")[2])
     if not isinstance(rec, (ChangeRecord, BugBatchRecord)):
         raise KeyError(k)
@@ -419,20 +441,471 @@ def change_ready(s: dict, db: str, k: str) -> ChangeUnit:
     epic = rec.epic
     if epic is None:
         raise KeyError("epic")
+    unit = UnitRef(UnitKind.TICKET, db, epic)
+    if merge_steps(s).get(unit) is not None:
+        return rec  # merged already: `resume_all` finishes it, never a second change merge
     if state == "merged":
-        base = gitops.base_of(db)
-        spec = change_spec(db, epic, s, rec, decided=None, approved=False)
-        commit = gitops.vcs(db).head(f"refs/heads/{base}")
-        _service(db, epic, s, gitops.issue(db, epic), base).finish(
-            UnitRef(UnitKind.TICKET, db, epic), spec, commit
-        )
-    else:
-        change_repo(s).put(rec.merge_pending())  # written first: merge_or_hold reads it
-        store = tickets(s)
-        store.put(store.ticket(db, epic).evolve(branch=rec.integration_branch))
-        gitops.log(f"{k}: all tickets merged into {rec.integration_branch} → change merge")
-        gitops.merge_or_hold(db, gitops.issue(db, epic), s)
+        # merged, but no step is stored (its save failed or it was dropped): derive one
+        step = _change_step(s, db, unit, rec, utc_z())
+        if step is not None:
+            _SafeSteps(merge_steps(s), s).put(step)
+            gitops.log(f"{k}: merged without a stored step: derived one")
+        return rec
+    change_repo(s).put(rec.merge_pending())  # written first: merge_or_hold reads it
+    store = tickets(s)
+    store.put(store.ticket(db, epic).evolve(branch=rec.integration_branch))
+    gitops.log(f"{k}: all tickets merged into {rec.integration_branch} → change merge")
+    gitops.merge_or_hold(db, gitops.issue(db, epic), s)
     after = change_repo(s).get(db, rec.ref.key)
     if after is None:
         raise KeyError(k)
     return after
+
+
+# ---------------------------------------------------------------- the release merges (REQ-653)
+
+_RELEASE_KINDS = (MergeKind.RELEASE_INTO_RELEASE_BRANCH, MergeKind.RELEASE_MERGE_BACK)
+
+
+def release_spec(ctx: Any, rel: dict, kind: MergeKind, source: str, target: str) -> MergeSpec:
+    """The spec of a release merge: no gate, no close; the merge-back may sync the release branch.
+
+    A merge-back from the release branch (not the fast path: `source` is not the release
+    target) first merges a moved base into it, so its sync rule is `release`.
+    """
+    if kind not in _RELEASE_KINDS:
+        raise ValueError(f"not a release merge kind: {kind}")
+    rb = ctx.cfg.get("release_branch")
+    back = kind is MergeKind.RELEASE_MERGE_BACK
+    sync = "release" if back and source != rb and _needs_sync(ctx.db, rel, target) else "none"
+    return MergeSpec(
+        kind=kind,
+        db=ctx.db,
+        source=source,
+        target=target,
+        checkout=None,
+        gate_scope="none",
+        sync=sync,
+        approval=ApprovalPolicy(None, False),
+        conflict=ConflictHandling(retries=0, moved_kind="conflict"),
+        after=AfterEffects(close_reason="", decision_scope="base", what="release "),
+        detached=True,  # the pinned head is the tip of the source, as the merge reads it
+    )
+
+
+def _needs_sync(db: str, rel: dict, base: str) -> bool:
+    from .. import pipeline
+
+    back = rel.get("back")
+    return back is None or not pipeline._is_ancestor(db, f"refs/heads/{base}", back)
+
+
+class ReleaseMergeEffects:
+    """`MergeEffects` of the release merges: today's checks and sync of `pipeline`, no close."""
+
+    def __init__(self, ctx: Any, rel: dict, paths: tuple[str, str] | None = None) -> None:
+        self.ctx, self.rel, self._paths = ctx, rel, paths
+        self.failure = ""  # the text of the sync that did not finish
+        self.merged: str | None = None  # the merge commit the service published
+
+    def _towncrier(self) -> tuple[str, str]:
+        from .. import pipeline
+
+        if self._paths is None:
+            self._paths = pipeline._towncrier_paths(self.ctx.db, self.ctx.record.commit)
+        return self._paths
+
+    def check(self, spec: MergeSpec) -> MergeResult | None:
+        from .. import pipeline
+
+        out: Any = None
+        try:
+            if spec.kind is MergeKind.RELEASE_INTO_RELEASE_BRANCH:
+                out = self._check_main(spec, *self._towncrier())
+            else:
+                out = self._check_back(spec)
+        except ValueError as ex:
+            out = pipeline._fail(pipeline.one_line(pipeline.clean(str(ex)), 200))
+        return MergeResult(False, out.message, "check") if out is not None else None
+
+    def _check_main(self, spec: MergeSpec, directory: str, filename: str) -> Any:
+        from .. import pipeline
+
+        ctx, rel, db = self.ctx, self.rel, self.ctx.db
+        run_commit, branch, commit = ctx.record.commit, rel["branch"], rel["commit"]
+        tip = pipeline._rev(db, f"refs/heads/{branch}")
+        if tip != commit:
+            return pipeline._moved(f"refs/heads/{branch}", commit, tip)
+        r = pipeline.git(
+            "rev-list", "--parents", "-n", "1", commit, cwd=pipeline.ref_dir(db), check=False
+        )
+        parents = (r.stdout or "").split()[1:]
+        if parents != [run_commit]:
+            return pipeline._moved(
+                f"parent of {commit}", str(run_commit), " ".join(parents) or None
+            )
+        bad = pipeline._diff_violation(db, str(run_commit), commit, directory, filename)
+        if bad is not None:
+            return pipeline._fail(
+                bad[1:]
+                if bad.startswith("!")
+                else f"release commit changes {bad} outside the changelog"
+            )
+        if not pipeline._rb_movable(ctx, spec.target):
+            return pipeline._fail(f"{spec.target} is not a branch orch may move")
+        return None
+
+    def _check_back(self, spec: MergeSpec) -> Any:
+        from .. import pipeline
+
+        ctx, rel, db, base = self.ctx, self.rel, self.ctx.db, spec.target
+        rb = ctx.cfg.get("release_branch")
+        tip = pipeline._rev(db, f"refs/heads/{rb}")
+        if tip != rel["main_merge"]:
+            return pipeline._moved(f"refs/heads/{rb}", rel["main_merge"], tip)
+        if not gitops.movable(db, base, ctx.s):
+            return pipeline._fail(f"{base} is not a branch orch may move")
+        if spec.sync != "release" and spec.source != rb:
+            branch = rel["branch"]
+            tip = pipeline._rev(db, f"refs/heads/{branch}")
+            if tip != rel["back"]:
+                return pipeline._moved(f"refs/heads/{branch}", rel["back"], tip)
+        return None
+
+    def sync(self, spec: MergeSpec) -> SyncOutcome:
+        from .. import pipeline
+
+        try:
+            directory, filename = self._towncrier()
+        except ValueError as ex:
+            self.failure = pipeline.one_line(pipeline.clean(str(ex)), 200)
+            return SyncOutcome("conflict")
+        out = pipeline._merge_base_into_release(
+            self.ctx, self.rel, spec.target, directory, filename
+        )
+        if out is not None:
+            self.failure = out.message
+            return SyncOutcome("conflict")
+        branch = self.rel["branch"]
+        tip = pipeline._rev(self.ctx.db, f"refs/heads/{branch}")
+        if tip != self.rel.get("back"):  # only the release commit and its sync may go back
+            moved = pipeline._moved(f"refs/heads/{branch}", str(self.rel.get("back")), tip)
+            self.failure = moved.message
+            return SyncOutcome("conflict")
+        return SyncOutcome("merged")
+
+    def discarded(self, spec: MergeSpec, commit: str, reason: str) -> None:
+        return None  # no gate ran: nothing was discarded, and no journal line (as before)
+
+    def before_close(self, spec: MergeSpec) -> None:
+        return None
+
+    def after_close(self, spec: MergeSpec) -> None:
+        commit = self.merged or gitops.vcs(spec.db).head(f"refs/heads/{spec.target}")
+        field = (
+            "main_merge" if spec.kind is MergeKind.RELEASE_INTO_RELEASE_BRANCH else "merged_back"
+        )
+        set_release_commit(self.rel, field, commit)
+
+    def extra_events(self, spec: MergeSpec, commit: str) -> tuple[Event, ...]:
+        return ()
+
+
+class _NoGate:
+    """The gate runner of a release merge: its specs have gate scope `none`."""
+
+    def run(self, request: Any) -> Any:
+        raise RuntimeError("a release merge runs no gate")
+
+
+def _release_service(
+    ctx: Any, rel: dict, kind: MergeKind, paths: tuple[str, str] | None = None
+) -> tuple[MergeService, ReleaseMergeEffects]:
+    from .. import pipeline
+
+    db = ctx.db
+    effects = ReleaseMergeEffects(ctx, rel, paths)
+    if kind is MergeKind.RELEASE_INTO_RELEASE_BRANCH:
+        allowed = lambda b: pipeline._rb_movable(ctx, b)  # noqa: E731
+    else:
+        allowed = lambda b: gitops.movable(db, b, ctx.s)  # noqa: E731
+
+    def publish(*events: Any) -> None:
+        for event in events:
+            if getattr(event, "NAME", "") == "UnitMerged":
+                effects.merged = event.commit  # the epilogue records this, not a re-read head
+        app_events.publish(*events)
+
+    def log(*a: Any) -> None:
+        # no gate ran: the service's "merge gate passed, but ..." lines would be false
+        if not (a and isinstance(a[0], str) and "merge gate passed, but" in a[0]):
+            gitops.log(*a)
+
+    service = MergeService(
+        gitops.vcs(db),
+        _NoGate(),
+        _GitopsTracker(db),
+        _SafeTickets(tickets(ctx.s)),  # type: ignore[arg-type]
+        effects,
+        publish,
+        log,
+        utc_z,
+        steps=_SafeSteps(merge_steps(ctx.s), ctx.s),
+        allowed=allowed,
+    )
+    return service, effects
+
+
+def merge_release(
+    ctx: Any, rel: dict, spec: MergeSpec, *, paths: tuple[str, str] | None = None
+) -> MergeResult:
+    """Run a release merge through the merge service; kind `sync` carries the sync's own text."""
+    service, effects = _release_service(ctx, rel, spec.kind, paths)
+    db = ctx.db
+    run = str(ctx.record.run or "")
+    result = service.merge(UnitRef(UnitKind.RELEASE_RUN, db, run), spec)
+    if result.kind == "sync":
+        return MergeResult(False, effects.failure, "sync")
+    return result
+
+
+# ------------------------------------------------- the resume of stored steps (REQ-656)
+
+_PINNED = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
+_TICKET_KINDS = (
+    MergeKind.TICKET_INTO_BASE,
+    MergeKind.TICKET_INTO_CHANGE_BRANCH,
+    MergeKind.MINI_CHANGE,
+    MergeKind.RESOLUTION,
+)
+
+
+def _epic_record(s: dict, db: str, tid: str, *, merged: bool = False) -> ChangeUnit | None:
+    """The open record whose epic is `tid`; with `merged` also one left in state `merged`."""
+    allowed = ("pending", "merged") if merged else ("pending",)
+    for rec in change_repo(s).changes(db):
+        if rec.done or rec.epic != tid:
+            continue
+        if getattr(rec, "change_merge", None) in allowed:
+            return rec
+    return None
+
+
+_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+
+
+def _ticket_branch_ok(db: str, tid: str, s: dict, branch: str, target: str) -> bool:
+    """`branch` is the ticket's branch: the recorded one, else (the record is cleared after a
+    merge) a plain name that is neither the target nor a branch orch may move."""
+    recorded = gitops.ticket_repo(s).ticket(db, tid).branch
+    if recorded:
+        return branch == recorded
+    return bool(
+        _BRANCH.fullmatch(branch)
+        and ".." not in branch
+        and not branch.startswith("refs/")
+        and not branch.endswith((".lock", "/"))
+        and branch == gitops.branch_name(gitops.issue(db, tid))
+        and branch != target
+        and not gitops.movable(db, branch, s)
+    )
+
+
+def _recovery_ticket_spec(db: str, tid: str, s: dict, target: str, branch: str) -> MergeSpec:
+    """The spec of a ticket whose merge was interrupted (no checkout: it is merged already)."""
+    found = gitops.change_of(db, tid, s, held=True)
+    return _ticket_spec(
+        db, s, target, branch, None, found.key if found else None,
+        decided=None, approved=False, what="recovered: ", mini=_is_mini(db, tid, s, target),
+        resolution=found is not None and gitops.resolution_of(db, tid, s) is not None,
+    )  # fmt: skip
+
+
+def _check_step(step: MergeStep, spec: MergeSpec, *, target: str) -> str | None:
+    """Why the step does not match the spec its unit gives, else None."""
+    if step.source != spec.source or step.target != spec.target or step.target != target:
+        return "its source or target is not the unit's"
+    return None
+
+
+def _resume_ticket(s: dict, step: MergeStep) -> bool | None:
+    """Resume a ticket or change step; None when the step is dropped as invalid or gone."""
+    db, tid = step.unit.db, step.unit.key
+    i = gitops.issue(db, tid)
+    if not i:
+        gitops.log(f"{step.unit}: dropped the merge step: the ticket is gone")
+        return None
+    if step.kind in _CHANGE_KINDS:
+        rec = _epic_record(s, db, tid, merged=True)
+        if rec is None:
+            gitops.log(f"{step.unit}: dropped the merge step: no open change record")
+            return None
+        spec = change_spec(db, tid, s, rec, decided=None, approved=False, what="recovered: ")
+        expected = gitops.base_of(db)
+        if spec.kind is not step.kind:
+            gitops.log(f"{step.unit}: dropped the merge step: its kind is not the change's")
+            return None
+    else:
+        expected = gitops.ticket_base(db, i, s)
+        if not _ticket_branch_ok(db, tid, s, step.source, expected):
+            gitops.log(f"{step.unit}: dropped the merge step: its source is not the ticket's")
+            return None
+        spec = _recovery_ticket_spec(db, tid, s, expected, step.source)
+    why = _check_step(step, spec, target=expected)
+    if why is not None:
+        gitops.log(f"{step.unit}: dropped the merge step: {why}")
+        return None
+    return _service(db, tid, s, i, step.target).resume(step, spec)
+
+
+def _release_context(s: dict, step: MergeStep) -> tuple[Any, dict] | None:
+    """The step context and recorded release of the run a release step belongs to."""
+    from .. import pipeline
+    from ..store.runs import runs as run_repo
+
+    db = step.unit.db
+    for kind in pipeline.KINDS:
+        table = kind.tables().get(db)
+        rec = run_repo(s).run(kind.unit, db)
+        if table is None or rec.run != step.unit.key or not rec.release:
+            continue
+        index = rec.index if 0 <= rec.index < len(rec.steps) else 0
+        name = rec.steps[index] if rec.steps else "release"
+        ctx = pipeline.StepContext(
+            db, name, "", index, pipeline.run_stored(rec), {}, table, s, datetime.now(UTC),
+            None, lambda: False, kind, rec,
+        )  # fmt: skip
+        return ctx, dict(rec.release)
+    return None
+
+
+def _resume_release(s: dict, step: MergeStep) -> bool | None:
+    from .. import pipeline
+
+    found = _release_context(s, step)
+    if found is None:
+        gitops.log(f"{step.unit}: dropped the merge step: no run record of it")
+        return None
+    ctx, rel = found
+    rb = ctx.cfg.get("release_branch")
+    branch = rel.get("branch")
+    if step.kind is MergeKind.RELEASE_INTO_RELEASE_BRANCH:
+        ok = step.source == branch and step.target == rb
+    else:
+        ok = step.source in (branch, rb) and step.target == gitops.base_of(ctx.db)
+    if not ok or not isinstance(rb, str):
+        gitops.log(f"{step.unit}: dropped the merge step: its source or target is not the run's")
+        return None
+    spec = release_spec(ctx, rel, step.kind, step.source, step.target)
+    service, _ = _release_service(ctx, rel, step.kind)
+    done = service.resume(step, spec)
+    pipeline._keep_release(ctx, rel)
+    pipeline._save(s, ctx.record)
+    return done
+
+
+def resume_all(s: dict, *, busy: set[str]) -> set[tuple[str, str]]:
+    """Finish every stored merge step whose target is free (REQ-656, design Decision 5).
+
+    Returns the `(db, key)` of the units whose step it finished, so a caller that read
+    tickets before the call skips exactly those without reading them again.
+
+    A step that is malformed or whose unit is gone is dropped and logged; one failing step is
+    logged and the next is tried. The step is validated before any git call.
+    """
+    finished: set[tuple[str, str]] = set()
+    steps = merge_steps(s)
+    for step in steps.all():
+        key = pool.target_key(step.unit.db, step.target)
+        if key in busy:
+            continue
+        try:
+            if not _PINNED.fullmatch(step.pinned):
+                gitops.log(f"{step.unit}: dropped the merge step: pinned is not a commit id")
+                _drop(s, step)
+                continue
+            with pool.claim({key}, wait=False, stopping=lambda: False) as ok:
+                if not ok:
+                    continue
+                # the stored section, not the pass's copy: a job may have finished the step
+                if _stored_step(s, step) != step:
+                    continue  # finished or replaced since the snapshot (a pipeline job)
+                if step.kind in _RELEASE_KINDS:
+                    done = _resume_release(s, step)
+                else:
+                    done = _resume_ticket(s, step)
+            if done is None:
+                _drop(s, step)
+            elif done:
+                finished.add((step.unit.db, step.unit.key))
+            else:
+                gitops.log(f"{step.unit}: merge step not finished yet")
+        except Exception as e:  # noqa: BLE001 - a failing step never stops the loop or the rest
+            gitops.log(f"{step.unit}: could not resume the merge step: {one_line(str(e))}")
+    return finished
+
+
+def _stored_step(s: dict, step: MergeStep) -> MergeStep | None:
+    """The step as stored now (a job may have finished it since the pass loaded `s`)."""
+    try:
+        return merge_steps(load_state()).get(step.unit)
+    except Exception:  # noqa: BLE001 - an unreadable state: trust the snapshot
+        return merge_steps(s).get(step.unit)
+
+
+def _drop(s: dict, step: MergeStep) -> None:
+    _SafeSteps(merge_steps(s), s).drop(step.unit)
+
+
+def migrate_steps(s: dict, interrupted: Iterable[tuple[str, str]]) -> None:
+    """Once: derive steps from interrupted tickets and records left `merged` (REQ-656)."""
+    if isinstance(s.get("merges"), dict):
+        return
+    steps = merge_steps(s)
+    s["merges"] = {}
+    found: list[MergeStep] = []
+    now = utc_z()
+
+    def derive(db: str, tid: str) -> MergeStep | None:
+        i = gitops.issue(db, tid)
+        if not i or i.get("status") == "closed":
+            return None
+        rec = gitops.change_epic(db, tid, s)
+        unit = UnitRef(UnitKind.TICKET, db, tid)
+        if rec is not None:
+            return _change_step(s, db, unit, rec, now)
+        target = gitops.ticket_base(db, i, s)
+        branch = gitops.ticket_repo(s).ticket(db, tid).branch or gitops.branch_name(i)
+        spec = _recovery_ticket_spec(db, tid, s, target, branch)
+        pinned = gitops.vcs(db).head(f"refs/heads/{spec.source}")
+        return MergeStep(unit, spec.kind, spec.source, target, pinned, now) if pinned else None
+
+    for db, tid in interrupted:
+        try:
+            step = derive(db, tid)
+        except Exception as e:  # noqa: BLE001 - a failing derivation never stops the start
+            gitops.log(f"{tid}: merge step not derived: {one_line(str(e))}")
+            continue
+        if step is not None:
+            found.append(step)
+    for rec in change_repo(s).changes():
+        if rec.done or getattr(rec, "change_merge", None) != "merged" or rec.epic is None:
+            continue
+        unit = UnitRef(UnitKind.TICKET, rec.ref.db, rec.epic)
+        try:
+            step = _change_step(s, rec.ref.db, unit, rec, now)
+        except Exception as e:  # noqa: BLE001 - a failing derivation never stops the start
+            gitops.log(f"{rec.key}: merge step not derived: {one_line(str(e))}")
+            continue
+        if step is not None and all(f.unit != unit for f in found):
+            found.append(step)
+    for step in found:
+        steps.put(step)
+    if found:
+        gitops.log(f"derived {len(found)} merge step(s) from an older state")
+
+
+def _change_step(s: dict, db: str, unit: UnitRef, rec: ChangeUnit, now: str) -> MergeStep | None:
+    spec = change_spec(db, unit.key, s, rec, decided=None, approved=False)
+    pinned = gitops.vcs(db).head(f"refs/heads/{spec.source}")
+    return MergeStep(unit, spec.kind, spec.source, spec.target, pinned, now) if pinned else None

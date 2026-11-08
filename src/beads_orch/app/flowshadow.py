@@ -3,6 +3,11 @@
 `observe` is called once per transition, after the code has made it. It returns None, its
 caller never uses anything from it, and it never raises: a drift is logged and journaled, never
 acted on. Memory of where each unit was last seen lives in this process only.
+
+Two reading rules keep the out-of-step check to real drift (ADR-0148): a `start` after
+`implement`, `attempt-gate`, `replan` or `needs-human` is a new dispatch, not a jump; and a red gate
+(`attempt-gate` / `gate-red`) seen after `implement` or `post-run-checks` is a failure before
+the gate, so it is not out of step either. Both are checked against the definition as usual.
 """
 
 from __future__ import annotations
@@ -63,6 +68,10 @@ OBSERVED: Mapping[str, str | None] = {
 
 MAX_SIGNATURES = 20
 _END = frozenset({"merged", "closed"})
+_BEFORE_GATE = frozenset({"implement", "post-run-checks"})  # a red gate here is not out of step
+# a ticket last seen here and then started again is a new dispatch; an escalation to the next
+# role (attempt-gate) or to the replanner (replan) is not observed, the retry is
+_REDISPATCHED = frozenset({"implement", "attempt-gate", "replan"})
 _COUNTERS = ("attempts", "review_rounds", "sendbacks", "replans")
 
 _lock = threading.Lock()
@@ -198,8 +207,10 @@ def observe(
         last = _seen.get(key)
         if before == "start" and last == "needs-human":
             before = "needs-human"
-        elif before == "start" and last == "implement":
-            last = None  # sent back to implement (red gate, changes, conflict): dispatched anew
+        elif before == "start" and last in _REDISPATCHED:
+            last = None  # sent back (red gate, changes, conflict) or escalated: dispatched anew
+        elif before == "attempt-gate" and outcome == "gate-red" and last in _BEFORE_GATE:
+            last = None  # failed before the gate (ADR-0148)
         _seen[key] = after
         if after in _END:
             _seen.pop(key, None)

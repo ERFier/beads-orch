@@ -135,6 +135,8 @@ Rejected:
 
 Steps 3–5 still run under the target claim (ADR-0052). "Nothing to release", the skipped `{tag}` commands and the skipped restart (REQ-286), and the kept tag on skip (REQ-287) are unchanged. They now apply to the release kind as well.
 
+*Amendment 2026-11-06:* amended by [ADR-0140](0140-merge-service-rest.md) Decisions 1 and 2: sub-steps 3 and 5 run through the merge service, and the run records the merge-back commit as `merged_back`.
+
 Rejected: **releasing the base tip at the `release` step instead of the run start.** The merge back already handles a moved base, and moving the commit would change REQ-285's tested behaviour for both kinds.
 
 ### Decision 5: Follow-up versioning by containment (REQ-513, REQ-520)
@@ -156,6 +158,8 @@ Rejected:
 ### Decision 6: The flag is issue metadata, set only through `orch release after` (REQ-514, REQ-515)
 
 **Amendment (2026-11-06, `beads-orch-s7a3`):** [ADR-0129](0129-event-reactions.md) makes the subscriber `release-trigger` the one writer of the trigger, after the ticket's close (from `UnitMerged`, or `UnitClosed` outcome `finished` for a change closed without a change merge); `gitops._after_merge` and `specs._finish` no longer write it.
+
+**Amendment (2026-11-07, `beads-orch-ajoz`):** [ADR-0145](0145-flag-propagation.md) lets orch carry the flag as well: it is set by `orch release after` or carried by orch to a change ticket from an open candidate of its batch and to a bug batch epic from a member.
 
 `orch release after <id> [--repo R] [--off]` checks four things: the ticket's repo has a release pipeline; the ticket is open; `metadata_support(db)` is true; the command does not run inside an agent run (`REFUSED_ACTIONS_IN_AGENT_RUN` gets `("release", "start")`, `("release", "after")`, `("release", "pause")`, `("release", "resume")` and `("release", "skip")`). Then it runs `set_metadata(db, id, "release_after_merge", "true")` and reads it back, or `unset_metadata` with `--off`.
 

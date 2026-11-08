@@ -30,6 +30,8 @@ Everything orch drives is a **unit** of a known kind (`core.units.UnitKind`). It
 
 **Amendment (2026-11-06, `beads-orch-s7a3`):** [ADR-0129](0129-event-reactions.md) implements this decision for the release trigger, the merge and run notifications, the pipeline journal lines and the Workflow follow-up, which become subscribers in `app/reactions.py`; the notifications without a domain event stay inline until their step.
 
+> **Note (2026-11-07):** [ADR-0145](0145-flag-propagation.md) implements this decision for step A3 (`beads-orch-ajoz`): units created for a parent publish `UnitCreated` and `ChangePlanned`, and the subscriber `flag-propagation` with a per-pass worker carries priority, the expedite mark and the release flag by one policy.
+
 Every transition that others react to emits a typed **domain event** (`core.events`). Events are written to a persisted outbox and delivered to subscribers at most once each. The idempotency key is `<name>@<unit>#<version>`. The release trigger, notifications, journal lines and plugin hooks become subscribers, and their inline call sites are removed. As with plugin hooks today, a subscriber can never stop the loop.
 
 ### Decision 3: One merge service

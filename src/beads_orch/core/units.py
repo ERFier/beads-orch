@@ -1042,6 +1042,11 @@ class PipelineRunRecord(_PipelineRecord):
     _KIND: ClassVar[UnitKind] = UnitKind.PIPELINE_RUN
 
 
+#: The commit-valued fields of `ReleaseRunRecord.release`: the release commit, the merge into the
+#: release target, the merge-back commit on the release branch and the merge into the base.
+RELEASE_COMMIT_FIELDS = ("commit", "main_merge", "back", "merged_back")
+
+
 @dataclass(frozen=True, kw_only=True)
 class ReleaseRunRecord(_PipelineRecord):
     """The release pipeline entry of one repo: it also holds the pending request."""

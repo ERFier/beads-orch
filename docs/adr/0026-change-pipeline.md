@@ -559,6 +559,8 @@ Requests: pause (2026-10-19 10:05 UTC)
 2. **The `Candidates:` line** of a proposal written by hand: the first line matching `^Candidates:[ \t]*(?P<ids>[^\n]+)$` (multiline) in `<folder>/proposal.md` (OpenSpec) or `<folder>/spec.md` (Spec Kit), read with `git show <rec.commit>:<path>` from the change record's base commit, because a finished OpenSpec change has been archived away from its folder. The value is split on commas and whitespace; each id must fullmatch `gitops._ID_OK` and not start with `-`; at most 50. Free text is never scanned: this change's own proposal names `beads-orch-b3d` as out of scope, and a scan for ids would close it.
 3. Neither → `done` with `no candidates named`.
 
+*Amendment 2026-11-08:* Amended by [ADR-0150](0150-coverage-blob-read.md) (coverage blob read): the coverage read of `close-candidates` (`gitops.change_proposal_text`) and of the merge gate (`gitops._proposal_coverage`) no longer uses `git show <rev>:<path>`. It reads `proposal.md` or `spec.md` only from a regular tree entry (mode `100644` or `100755`), via `git ls-tree` and `git cat-file blob`; a present tree, symbolic link or submodule entry fails closed without a fallback (REQ-676). The `Candidates:` line read of source 2 above is unchanged.
+
 **The live check before each close:** `issue(db, id)` must be open, carry `openspec-candidate` and no `role:` label. Otherwise `pipeline <db>: close-candidates: <id> skipped: not an open candidate of <db>`. A `bd` failure for one id fails the step (`bd failed for <id>`), so a resume retries; the closes are idempotent.
 
 **The close reason:** `bd_close(db, id, "Covered by change <name>, merged into <base> at <commit[:12]> (change pipeline run <run>)")`, with `commit` = `entry.commit`.

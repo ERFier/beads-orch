@@ -49,7 +49,6 @@ from .beads import (
     ready,
     related,
     role_of,
-    set_priority,
     set_role,
     set_status,
 )
@@ -84,7 +83,7 @@ from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .ports.units import ChangeUnit
-from .services.admission import change_merge_priority
+from .services.admission import change_merge_priority  # noqa: F401 - re-export (tests, ADR-0117)
 from .state import (
     OID_RE,
     IdNumber,
@@ -92,6 +91,7 @@ from .state import (
     save_state,
 )
 from .store.changes import changes as change_repo
+from .store.merges import steps as merge_steps
 from .store.questions import questions as question_repo
 from .store.runs import runs as run_repo
 from .store.tickets import _thaw
@@ -1215,10 +1215,43 @@ def coverage_problem(text: str, ids: list[str]) -> str | None:
     return None
 
 
+def _tree_file(cwd: str | Path, rev: str, path: str) -> tuple[str, str | None]:
+    """One tree entry at `rev`: ("absent", None), ("not-a-file", None) or ("text", text).
+
+    Only a single `100644`/`100755` blob record for exactly `path` is read (ADR-0150)."""
+    try:
+        r = git("ls-tree", "-z", "--full-tree", rev, "--", path, cwd=cwd, check=False)
+    except OSError:
+        return "absent", None
+    if r.returncode != 0:
+        return "absent", None
+    records = [x for x in (r.stdout or "").split("\0") if x]
+    if len(records) != 1:
+        return "absent", None
+    meta, sep, name = records[0].partition("\t")
+    fields = meta.split(" ")
+    if not sep or name != path or len(fields) != 3:
+        return "absent", None
+    mode, otype, oid = fields
+    if otype != "blob" or mode not in ("100644", "100755"):
+        return "not-a-file", None
+    if not OID_RE.fullmatch(oid):
+        return "absent", None
+    try:
+        c = git("cat-file", "blob", oid, cwd=cwd, check=False)
+    except OSError:
+        return "absent", None
+    if c.returncode != 0:
+        return "absent", None
+    return "text", c.stdout or ""
+
+
 def change_proposal_text(db: str, entry: dict) -> str | None:
     """The proposal of the merged change at the merge commit, read from the change folder or,
     when the change was archived, from its `archive/<date>-<name>` folder; None when unreadable
-    (the caller must then treat every candidate as partial, see `candidate_coverage`)."""
+    (the caller must then treat every candidate as partial, see `candidate_coverage`).
+    Only a regular tree entry is read; a present non-regular `proposal.md` or `spec.md`
+    makes the result None without looking further (ADR-0150)."""
     commit, key = entry.get("commit"), entry.get("change")
     if not (isinstance(commit, str) and OID_RE.fullmatch(commit) and isinstance(key, str)):
         return None
@@ -1226,17 +1259,19 @@ def change_proposal_text(db: str, entry: dict) -> str | None:
     if folder.startswith(("/", "-")) or ".." in folder.split("/"):
         return None
 
-    def read(where: str) -> str | None:
+    def read(where: str) -> tuple[bool, str | None]:
+        """(stop, text): stop is True for a present non-regular entry."""
         for name in ("proposal.md", "spec.md"):
-            try:
-                r = git("show", f"{commit}:{where}/{name}", cwd=repo_path(db), check=False)
-            except OSError:
-                continue
-            if r.returncode == 0:
-                return r.stdout or ""
-        return None
+            kind, body = _tree_file(repo_path(db), commit, f"{where}/{name}")
+            if kind == "not-a-file":
+                return True, None
+            if kind == "text":
+                return False, body or ""
+        return False, None
 
-    text = read(folder)
+    stop, text = read(folder)
+    if stop:
+        return None
     if text is not None:
         return text
     try:
@@ -1253,7 +1288,7 @@ def change_proposal_text(db: str, entry: dict) -> str | None:
     found = sorted(
         last for line in r.stdout.split("\n") if pattern.fullmatch(last := line.rsplit("/", 1)[-1])
     )
-    return read(f"openspec/changes/archive/{found[-1]}") if found else None
+    return read(f"openspec/changes/archive/{found[-1]}")[1] if found else None
 
 
 def _record_at(s: dict, state_key: object) -> ChangeUnit | None:
@@ -2446,50 +2481,6 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
     return app_merge.merge_ticket(db, tid, s, target, decided=decided, approved=approved)
 
 
-def _merged_into(rp, branch: str, target: str) -> bool:
-    """True when `merge_into` merged `branch`: its tip is a non-first parent of a merge commit
-    on `target` above the tip. A branch nothing was merged from never counts."""
-    tip = _head(str(rp), f"refs/heads/{branch}")
-    if not tip:
-        return False
-    r = git(
-        "rev-list", "--merges", "--parents", "--ancestry-path", f"{tip}..refs/heads/{target}",
-        cwd=rp, check=False,
-    )  # fmt: skip
-    return r.returncode == 0 and any(tip in ln.split()[2:] for ln in r.stdout.splitlines())
-
-
-def finish_merged(db: str, tid: str, s: dict) -> bool:
-    """Crash recovery: close a ticket whose branch `merge_into` already merged into its target.
-
-    The source and target are those of `do_merge`: a pending change epic merges its integration
-    branch into the base, any other ticket its branch into `ticket_base`. Runs the post-merge
-    bookkeeping; False when nothing was merged or the close failed, so the caller reopens the
-    ticket as before.
-    """
-    i = issue(db, tid)
-    if not i or i.get("status") == "closed":
-        return False
-    rp = ref_dir(db)
-    ce = change_epic(db, tid, s)
-    if ce is not None:
-        name = ce.integration_branch or integration_branch(ce.key, ce)
-        if not _merged_into(rp, name, base_of(db)):
-            return False
-        from .app import merge as app_merge  # inside: app.merge imports gitops
-
-        return app_merge.finish_change(
-            db, tid, s, i, ce.key, ce, name, base_of(db), what="recovered: "
-        )
-    branch = ticket_repo(s).ticket(db, tid).branch or branch_name(i)
-    target = ticket_base(db, i, s)
-    if not _merged_into(rp, branch, target):
-        return False
-    from .app import merge as app_merge  # inside: app.merge imports gitops
-
-    return app_merge.finish_ticket(db, tid, s, target)
-
-
 def _prepare_decision(s: dict, db: str, tid: str, i: dict, dscope: str) -> str | None:
     """Create the ticket's decision record before a merge; the error text, or None."""
     repo = ticket_repo(s)
@@ -2533,7 +2524,10 @@ def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> s
 
 
 def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
-    """Why the active pipeline proposal declares candidate coverage wrongly, or None."""
+    """Why the active pipeline proposal declares candidate coverage wrongly, or None.
+
+    Only a regular tree entry counts as a declaration; a present non-regular
+    `proposal.md` or `spec.md` fails closed (ADR-0150)."""
     p = flow.active_proposal(s, db)
     if p is None or p["ticket"] != tid:
         return None
@@ -2543,9 +2537,13 @@ def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
     folder = folder.strip("/") if isinstance(folder, str) else ""
     if folder and not folder.startswith("-") and ".." not in folder.split("/"):
         for name in ("proposal.md", "spec.md"):
-            r = git("show", f"{branch}:{folder}/{name}", cwd=ref_dir(db), check=False)
-            if r.returncode == 0:
-                why = coverage_problem(r.stdout or "", ids)
+            kind, text = _tree_file(ref_dir(db), branch, f"{folder}/{name}")
+            if kind == "not-a-file":
+                return "proposal " + approval.clean(
+                    f"coverage not readable: {folder}/{name} is not a regular file"
+                )
+            if kind == "text":
+                why = coverage_problem(text or "", ids)
                 return None if why is None else f"proposal {approval.clean(why)}"
     # no readable proposal/spec (or a malformed folder): fail closed, like missing lines
     return "proposal " + approval.clean("coverage not declared for " + ", ".join(ids[:5]))
@@ -2744,13 +2742,23 @@ def _test_budget(db: str, tid: str, rec: ChangeUnit, s: dict) -> None:
                 None,
             )
 
+        from .app import propagation as flags  # inside: app imports gitops
+        from .services import propagation as carry_policy
+
         new = ensure_ticket(
             db,
             f"test-debt:{db}:{tid}",
             f"Pay test debt of change {name}",
             test_debt_text(db, tid, name, res, budget_s, budget_e2e, data),
             ["openspec-candidate", TEST_DEBT_LABEL],
-            merge_priority(db, rec, name, s),
+            flags.first_priority(
+                carry_policy.TEST_DEBT,
+                flags.merge_parent(
+                    db, rec, name, s, tolerant=True, reader=lambda d, t: issue(d, t)
+                ),
+                (),
+                s,
+            ),
             None,
             "task",
             create=bd_create,
@@ -2759,6 +2767,7 @@ def _test_budget(db: str, tid: str, rec: ChangeUnit, s: dict) -> None:
         )
         if new not in before:  # an open ticket of this debt is reused, never created twice
             log(f"{db}: filed {new} (test budget of change {name} exceeded)")
+            flags.publish_created("gitops", db, new, carry_policy.TEST_DEBT, tid)
         else:
             block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
             notes_append(
@@ -3422,6 +3431,8 @@ def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> No
             continue
         if not isinstance(epic, str) or not closed(epic):
             continue
+        if merge_steps(s).get(UnitRef(UnitKind.TICKET, db, epic)) is not None:
+            continue  # the merge service finishes it first (REQ-656)
         name = rec.integration_branch or integration_branch(rec.key, rec)
         base = base_of(db)
         ancestor = git(
@@ -3812,50 +3823,6 @@ def _change_worktree(db: str, name: str) -> Path:
     return path
 
 
-def _automerge_worktree(db: str, ours: str) -> Path:
-    """Temporary worktree of `auto_merge`, confined to this repo's worktree directory."""
-    root = C.wt_root / db
-    name = re.sub(r"[^A-Za-z0-9._-]+", "-", ours.removeprefix("refs/heads/")).strip("-.") or "x"
-    path = root / f"_automerge-{name}"
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError(f"Automerge worktree escapes {root}: {path}")
-    return path
-
-
-def auto_merge(db: str, ours: str, theirs: str) -> tuple[str, list[str]] | None:
-    """Git's automatic merge of `theirs` into `ours` as a tree id, plus the conflicted paths.
-
-    Runs `git merge --no-commit --no-ff` in a detached, orch-owned worktree and writes the tree
-    with the conflict markers left in the files. Moves no ref and removes the worktree in a
-    `finally`, so nothing of it survives, also when the merge fails. None on any git failure
-    (ADR-0019, ADR-0038).
-    """
-    rp = repo_path(db)
-    try:
-        path = _automerge_worktree(db, ours)
-    except ValueError:
-        return None
-    try:
-        if path.exists():
-            git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
-            shutil.rmtree(path, ignore_errors=True)
-        git("worktree", "prune", cwd=rp, check=False)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        git("worktree", "add", "--detach", str(path), ours, cwd=rp)
-        # the review needs the merge with conflict markers left in the files
-        state, paths = merge_base_into(path, theirs, no_commit=True, keep_conflict=True)
-        if state != "merged" and not paths:
-            return None  # a failure other than a conflict
-        git("add", "-A", cwd=path)
-        return git("write-tree", cwd=path).stdout.strip(), paths
-    except (OSError, subprocess.SubprocessError):
-        return None
-    finally:
-        git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
-        shutil.rmtree(path, ignore_errors=True)
-        git("worktree", "prune", cwd=rp, check=False)
-
-
 def _conflict_role(db: str) -> str:
     """The repo's `integration_conflict_role`; "" when it is unset or no config is loaded."""
     try:
@@ -3988,27 +3955,6 @@ def change_expedited(marks: object, db: str, name: str | None, epic: str | None)
     return False
 
 
-def merge_priority(db: str, rec: ChangeUnit, name: str | None, s: dict | None) -> int:
-    """`change_merge_priority` for the change of spec record `rec` (beads-orch-hfyu)."""
-    epic = rec.epic or None
-    ids = [str(t) for t in rec.tickets if t != epic]
-    epic_prio = _priority_or_none(db, epic) if epic else None
-    ticket_prios = [_priority_or_none(db, t) for t in ids]
-    marks = s.get("expedited") if s is not None else None
-    return change_merge_priority(epic_prio, ticket_prios, change_expedited(marks, db, name, epic))
-
-
-def raise_priority(db: str, tid: str, prio: int) -> None:
-    """Raise `tid` to `prio` when it is lower now (never lowers); a failed bd call is logged."""
-    try:
-        cur = _priority_or_none(db, tid)
-        if not _usable_priority(cur) or prio < cur:
-            set_priority(db, tid, prio)
-            log(f"{db}:{tid}: priority {cur} -> {prio} (change merge)")
-    except Exception as e:  # noqa: BLE001 - the priority never blocks the sync pass
-        log(f"{db}:{tid}: priority not raised: {type(e).__name__}: {flow.one_line(str(e), 200)}")
-
-
 def _create_resolution(
     db: str, rec: ChangeUnit, s: dict, role: str, base: str, name: str, paths: list[str]
 ) -> bool:
@@ -4032,7 +3978,17 @@ def _create_resolution(
         except Exception as e:  # noqa: BLE001 - an unreadable state only drops the expedite mark
             log(f"{db}:{k}: state unreadable for priority: {type(e).__name__}")
             marks_state = None
-        prio = merge_priority(db, rec, change, marks_state)
+        from .app import propagation as flags  # inside: app imports gitops
+        from .services import propagation as carry_policy
+
+        prio = flags.first_priority(
+            carry_policy.RESOLUTION,
+            flags.merge_parent(
+                db, rec, change, marks_state, tolerant=True, reader=lambda d, t: issue(d, t)
+            ),
+            (),
+            marks_state,
+        )
         desc = (
             f"Merging {flow.one_line(base, 200)} ({heads[0]}) into "
             f"{flow.one_line(name, 200)} ({heads[1]}) conflicts in: {shown}."
@@ -4053,6 +4009,7 @@ def _create_resolution(
     except Exception as e:  # noqa: BLE001
         log(f"{k}: resolution ticket not created: {type(e).__name__}: {flow.one_line(str(e), 200)}")
         return False
+    flags.publish_created("gitops", db, tid, carry_policy.RESOLUTION, rec.epic)
     _apply(s, rec, lambda r: r.resolving(tid))
     log(f"{k}: base conflict in {shown} \u2192 {tid} ({role})")
     return True

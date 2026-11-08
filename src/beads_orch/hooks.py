@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .config import C
+from .core.units import UnitKind
 from .feature_registry import (  # noqa: F401
     _FEATURE_MODULES,
     FEATURE_COMMAND_RE,
@@ -81,6 +82,7 @@ BUILTIN_FEATURE_MODULES: tuple[str, ...] = (
     "beads_orch.kinds",
     "beads_orch.agents",
     "beads_orch.pipeline",
+    "beads_orch.app.propagation",
     "beads_orch.reviewreq",
     "beads_orch.approval",
     "beads_orch.layers",
@@ -289,9 +291,12 @@ def emit(event: str, **kw) -> list:
 
 
 def plugin_hooks(event: Event) -> None:
-    """Event-bus subscriber `plugin-hooks`: map domain events to the plugin hooks (REQ-584)."""
+    """Event-bus subscriber `plugin-hooks`: map domain events to the plugin hooks (REQ-584).
+
+    The `merged` hook runs for ticket and change merges only; a release run's merge calls no hook.
+    """
     name = getattr(event, "NAME", "")
-    if name == "UnitMerged":
+    if name == "UnitMerged" and event.unit.kind in (UnitKind.TICKET, UnitKind.CHANGE):
         emit(
             "merged",
             db=event.unit.db,
