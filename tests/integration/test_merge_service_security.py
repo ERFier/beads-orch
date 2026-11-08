@@ -146,8 +146,6 @@ def test_req623_two_state_copies_around_a_merge_keep_versions_unique(merge_env):
 
 # --- tampered and stale steps, races and failures of the resume (REQ-656) ---
 
-_MUTATING = ("update-ref", "commit-tree", "branch", "worktree", "merge", "push", "tag", "fetch")
-
 
 def _logs(monkeypatch) -> list[str]:
     seen: list[str] = []
@@ -214,6 +212,21 @@ def test_req656_unreadable_step_runs_nothing_and_leaves_the_next_one_alone(
     assert e.log.closes == ["Merged into develop"]
     assert [x.commit for x in e.published if x.NAME == "UnitMerged"] == [out.commit]
     assert not [c for c in e.rec.calls if c[0][0] in ("push", "fetch", "tag")]
+
+
+@pytest.mark.req("REQ-656")
+@pytest.mark.xfail(
+    strict=True,
+    reason="beads-orch-o40a4: malformed steps are kept silently, not dropped and logged",
+)
+@pytest.mark.parametrize("raw", [{"kind": "nope"}, {"unit": "ticket:db:t-1"}, "x", ["y"], None])
+def test_req656_unreadable_step_is_dropped_and_logged(merge_env, monkeypatch, raw):  # noqa: F811
+    e = merge_env
+    e.s["merges"]["ticket:db:bad"] = raw
+    logs = _logs(monkeypatch)
+    app_merge.resume_all(e.s, busy=set())
+    assert "ticket:db:bad" not in e.s["merges"]
+    assert any("dropped the merge step" in x for x in logs), logs
 
 
 @pytest.mark.req("REQ-656")
