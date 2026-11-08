@@ -24,26 +24,28 @@ from ..services.flowengine import FlowEngine
 from ..util import log
 
 #: Edge id -> observation site, or None for an edge a human makes outside orch (reason: human).
+#: The work path's edges (`app.ticketflow.fire`) are decided and made by the flow engine; the
+#: shadow no longer observes them.
 OBSERVED: Mapping[str, str | None] = {
-    "start>dispatch:ready": "loop._run_ticket_job",
-    "dispatch>implement:dispatched": "kinds._process_work",
-    "dispatch>needs-human:cannot run": "kinds._process_work",
-    "implement>post-run-checks:done": "kinds._process_work",
-    "implement>attempt-gate:failed": "kinds._fail",
-    "implement>needs-human:cannot run": "kinds._process_work",
-    "implement>replan:questions routed": "kinds._route_questions",
-    "post-run-checks>attempt-gate:checked": "kinds._process_work",
-    "post-run-checks>attempt-gate:failed": "kinds._fail",
+    "start>dispatch:ready": "app.ticketflow.fire",
+    "dispatch>implement:dispatched": "app.ticketflow.fire",
+    "dispatch>needs-human:cannot run": "app.ticketflow.fire",
+    "implement>post-run-checks:done": "app.ticketflow.fire",
+    "implement>attempt-gate:failed": "app.ticketflow.fire",
+    "implement>needs-human:cannot run": "app.ticketflow.fire",
+    "implement>replan:questions routed": "app.ticketflow.fire",
+    "post-run-checks>attempt-gate:checked": "app.ticketflow.fire",
+    "post-run-checks>attempt-gate:failed": "app.ticketflow.fire",
     "post-run-checks>implement:base conflict": "gitops.send_back",
     "post-run-checks>needs-human:send-backs used up": "gitops.send_back",
     "post-run-checks>implement:target red": "kinds._process_work",
-    "attempt-gate>implement:red": "kinds._fail",
-    "attempt-gate>replan:attempts used up": "kinds._fail",
-    "attempt-gate>implement:escalated": "kinds._fail",
-    "attempt-gate>needs-human:replans used up or env failure": "kinds.escalate",
-    "attempt-gate>review:green": "kinds._process_work",
-    "attempt-gate>approval:no review_role": "kinds._process_work",
-    "attempt-gate>closed:no change": "kinds._process_work",
+    "attempt-gate>implement:red": "app.ticketflow.fire",
+    "attempt-gate>replan:attempts used up": "app.ticketflow.fire",
+    "attempt-gate>implement:escalated": "app.ticketflow.fire",
+    "attempt-gate>needs-human:replans used up or env failure": "app.ticketflow.fire",
+    "attempt-gate>review:green": "app.ticketflow.fire",
+    "attempt-gate>approval:no review_role": "app.ticketflow.fire",
+    "attempt-gate>closed:no change": "app.ticketflow.fire",
     "replan>closed:sub-tickets carry the work": "gitops.finish_closed_replans",
     "replan>replan:replanned": "kinds._process_meta_run",
     "review>implement:changes_requested": "kinds._process_review",
@@ -60,7 +62,7 @@ OBSERVED: Mapping[str, str | None] = {
     "merge>needs-human:send-backs used up": "gitops.send_back",
     "merge>merged:into base": "app.merge._observe_merged",
     "merge>merged:into integration branch": "app.merge._observe_merged",
-    "needs-human>dispatch:label removed": "loop._run_ticket_job",
+    "needs-human>dispatch:label removed": "app.ticketflow.fire",
     "needs-human>dispatch:attempts reset": "kinds._answer_stop",
     "needs-human>dispatch:review rounds reset": "kinds._answer_stop",
     "needs-human>closed:closed": None,  # human: closed outside orch
@@ -72,6 +74,9 @@ _BEFORE_GATE = frozenset({"implement", "post-run-checks"})  # a red gate here is
 # a ticket last seen here and then started again is a new dispatch; an escalation to the next
 # role (attempt-gate) or to the replanner (replan) is not observed, the retry is
 _REDISPATCHED = frozenset({"implement", "attempt-gate", "replan"})
+# the work path up to the attempt gate is made by the flow engine and no longer observed: a unit
+# last seen at one of these and then seen leaving a later node of the old path made that run unseen
+_UNSEEN_RUN = frozenset({"post-run-checks", "review", "approval"})
 _COUNTERS = ("attempts", "review_rounds", "sendbacks", "replans")
 
 _lock = threading.Lock()
@@ -183,7 +188,10 @@ def _observe_review(db: str, unit: str, before: str, outcome: str, after: str) -
         return
     ticket = unit.removeprefix("review:").removeprefix(f"{db}:")
     last = _seen.get((db, ticket))
+    if last in _REDISPATCHED:
+        last = None  # the work run of this round was not observed
     _seen[key] = after
+    _seen[(db, ticket)] = "review"  # the reviewed ticket waits for the verdict
     if last is not None and last != "review":
         _report(db, Drift(unit, DriftKind.OUT_OF_STEP, before, outcome, after, last))
 
@@ -209,6 +217,8 @@ def observe(
             before = "needs-human"
         elif before == "start" and last in _REDISPATCHED:
             last = None  # sent back (red gate, changes, conflict) or escalated: dispatched anew
+        elif before in _UNSEEN_RUN and last in _REDISPATCHED:
+            last = None  # the run before this node was made by the flow engine, not observed
         elif before == "attempt-gate" and outcome == "gate-red" and last in _BEFORE_GATE:
             last = None  # failed before the gate (ADR-0148)
         _seen[key] = after

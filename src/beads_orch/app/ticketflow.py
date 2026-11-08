@@ -48,9 +48,20 @@ EFFECTS: dict[str, Effect | _NoEffect] = {
 }
 
 _lock = threading.Lock()
-_engines: dict[str, FlowEngine] = {}
+_engines: dict[tuple[str, tuple[tuple[str, int], ...]], FlowEngine] = {}
 _signatures: set[tuple[str, ...]] = set()
 _capped = [False]
+
+
+def _where(fn: object) -> tuple[object, ...]:
+    """Where a function is defined: its module, name, file and line."""
+    code = getattr(fn, "__code__", None)
+    return (
+        getattr(fn, "__module__", None),
+        getattr(fn, "__qualname__", None),
+        getattr(code, "co_filename", None),
+        getattr(code, "co_firstlineno", None),
+    )
 
 
 def effect(edge_id: str) -> Callable[[Effect], Effect]:
@@ -59,8 +70,12 @@ def effect(edge_id: str) -> Callable[[Effect], Effect]:
     def register(fn: Effect) -> Effect:
         if edge_id not in EFFECTS:
             raise ValueError(f"effect for an unknown flow edge: {edge_id}")
-        if EFFECTS[edge_id] is not NONE:
-            raise ValueError(f"flow edge already has an effect: {edge_id}")
+        known = EFFECTS[edge_id]
+        if known is not NONE:
+            # the same function again is a module imported twice (a reload): the first stays
+            if _where(known) != _where(fn):
+                raise ValueError(f"flow edge already has an effect: {edge_id}")
+            return fn
         EFFECTS[edge_id] = fn
         return fn
 
@@ -75,19 +90,31 @@ def reset() -> None:
         _capped[0] = False
 
 
+def _bounds() -> dict[str, int]:
+    """The bound values: the configured keys, and for `escalations` the number of roles."""
+    out: dict[str, int] = {}
+    general = getattr(C, "general", None) or {}
+    for b in flowdef.BOUNDS:
+        if b.key is not None:
+            out[b.id] = int(general.get(b.key.removeprefix("general."), b.default))
+        elif b.id == "escalations":
+            # no orch.toml key (ADR-0144 Decision 4): a cyclic escalate_to chain ends after as
+            # many escalations as there are roles
+            out[b.id] = len(getattr(C, "roles", None) or {})
+        else:
+            out[b.id] = b.default
+    return out
+
+
 def _engine(level: str) -> FlowEngine:
-    """The engine of a level with the configured bound values, built once per process."""
+    """The engine of a level with the configured bound values, built once per set of values."""
+    bounds = _bounds()
+    key = (level, tuple(sorted(bounds.items())))
     with _lock:
-        engine = _engines.get(level)
+        engine = _engines.get(key)
         if engine is None:
-            bounds = {
-                b.id: int(C.general.get(b.key.removeprefix("general."), b.default))
-                if b.key is not None
-                else b.default
-                for b in flowdef.BOUNDS
-            }
             edges = tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in _LEVELS[level].edges)
-            engine = _engines[level] = FlowEngine(FlowMachine(level, edges, bounds))
+            engine = _engines[key] = FlowEngine(FlowMachine(level, edges, bounds))
         return engine
 
 
@@ -152,11 +179,14 @@ def fire(
     *,
     flags: Iterable[str] = (),
     work: Any | None = None,
+    state: dict | None = None,
 ) -> Transition | None:
     """Move a unit along the edge `outcome` takes; None when the engine refuses (held).
 
     `unit` is a ticket id, or `review:<db>:<id>` for a review unit. `work` is the `kinds._work`
-    working copy of the ticket, whose pending changes are saved with the node.
+    working copy of the ticket, whose pending changes are saved with the node. Without `work`,
+    a given `state` is the pass's state dict the record is read from and written to (the caller
+    saves it); with neither, the stored state is read and saved.
     """
     flagset = frozenset(flags)
     unknown = flagset - FLAGS
@@ -172,7 +202,7 @@ def fire(
         from ..state import load_state  # lazy: state is legacy
         from ..store.tickets import tickets
 
-        repo = tickets(load_state())
+        repo = tickets(state if state is not None else load_state())
         record = repo.review(db, tid) if kind is UnitKind.REVIEW else repo.ticket(db, tid)
         if record is None:
             raise ValueError(f"no record for {kind.value} {tid} of {db}")
@@ -190,7 +220,7 @@ def fire(
             record = work.rec
         else:
             # the effect saved its own changes through its own state: read them afresh
-            repo = tickets(load_state())
+            repo = tickets(state if state is not None else load_state())
             record = repo.review(db, tid) if kind is UnitKind.REVIEW else repo.ticket(db, tid)
             if record is None:
                 raise ValueError(f"no record for {kind.value} {tid} of {db}")
@@ -206,10 +236,11 @@ def fire(
         saved = work.rec
     else:
         repo.put(nxt)
-        from ..state import save_state  # lazy: state is legacy
+        if state is None:
+            from ..state import save_state  # lazy: state is legacy
 
-        save_state(repo._s)
-        repo = tickets(load_state())
+            save_state(repo._s)
+            repo = tickets(load_state())
         saved = repo.review(db, tid) if kind is UnitKind.REVIEW else repo.ticket(db, tid)
     _publish(saved.ref, saved.version, node, result.after)
     return result

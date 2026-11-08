@@ -44,7 +44,7 @@ from . import (  # noqa: F401 - register the built-in kinds
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
 from .app import events as app_events
-from .app import flowshadow, propagation
+from .app import flowshadow, propagation, ticketflow
 from .app import merge as app_merge
 from .app.admission import count_wip, drain_entry, drain_progress, manager
 from .app.admission import facts as admission_facts
@@ -1657,6 +1657,10 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     save_state(s)
     label_add(db, tid, "awaiting-review")
     repo.clear_pending_review(db, tid)
+    held = repo.ticket(db, tid)
+    if held is not None and held.node == "attempt-gate":
+        # the run died inside the request-review effect: the unit is at its review node
+        repo.put(held.evolve(node="review"))
     save_state(s)
     log(f"recovered interrupted run: {tid}, adopted review {rid}")
     # F2 (beads-orch-r28a): the adopted review is a review unit, keyed by the reviewed ticket.
@@ -1750,12 +1754,11 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str, *, new: bool = Fal
         else:
             adopt(s, db, i)
             if rc.get("kind") == "work":
-                # F2 (beads-orch-r28a): the chosen ticket starts (after a needs-human stop, the
-                # shadow's memory turns this into needs-human>dispatch).
-                flowshadow.observe(
-                    db, i["id"], "start", "selected", "dispatch",
-                    record=ticket_repo(s).get(db, i["id"]),
-                )  # fmt: skip
+                # only a unit at `start` or `needs-human` is selected; a unit at `dispatch` or
+                # `implement` continues the work of that node (design Decision 4)
+                held = ticket_repo(s).ticket(db, i["id"])
+                if (held.node or "start") in ("start", "needs-human"):
+                    ticketflow.fire(db, i["id"], "selected", state=s)
             proc(db, i, role, rc, s)
     except InstallChanged as e:
         set_status(db, i["id"], "open")
