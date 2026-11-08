@@ -35,6 +35,7 @@ security_review_role = "security-review"   # replaces the review role for ticket
 # gate_hang_idle_s     = 600  # stop a local gate whose processes use no CPU this many seconds (0 = off, else 60 to 86400)
 # gate_hang_factor     = 2    # ... once it ran this many times its usual duration (1 to 100)
 # max_sendbacks        = 3    # send-backs per ticket before it goes to needs-human
+# max_conflict_sendbacks = 3    # base-conflict send-backs per ticket before it goes to needs-human
 # wip_limit            = 2    # new work waits while more tickets are in review or merge; 0 = off
 # question_wait_minutes = 60 # log an open question for an answer agent waiting longer than this; 0 = off
 # journal              = true # append each agent run and gate to <data_dir>/runs.jsonl

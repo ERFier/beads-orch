@@ -3030,6 +3030,7 @@ register_feature(
             "general.timeout_s",
             "general.max_replans",
             "general.max_sendbacks",
+            "general.max_conflict_sendbacks",
         ),
         prompts=("replanner.md",),
     ),
