@@ -142,6 +142,8 @@ def catalog_roles(cfg: Config, level: str, *, described: bool = True) -> list[st
 - Both first lines stay unchanged, so the fake agent's role recognition is untouched.
 - A workspace that overrode either prompt keeps its own text; `$ROLES` is only filled where a prompt uses it.
 
+Amended by [ADR-0158](0158-more-impl-simple.md) (2026-11-08): the role sentence aims for the smallest-scope role again without naming a role ("Prefer the smallest-scope role that fits; split work so as much as is reasonable fits it: two self-contained tickets beat one big one."), and the `impl-simple` default description and the planner's ticket `Context` line ask for the files and functions to change by name instead of pasted code.
+
 ### 4. Doctor checks `role-escalation` and `role-catalog` (design Decision 4)
 
 Both are registered in `doctor.py` as `Check(name, "host", fn, doc=…)` with the default `needs_config`, report `ok` or `warn` and never `fail`, and write nothing. They read the `Config` in `ctx.cfg`, never the global `C`.
