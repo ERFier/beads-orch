@@ -7,7 +7,7 @@ Every ticket and review transition of `orch run` is checked against orch's built
 
 ## When it acts
 
-After the code has made a transition, such as a ticket moving from the attempt gate to review. It remembers where it last saw each ticket, in the running process only. An attempt that fails before the gate, and a retry, are read as the flow's own steps and are not drift.
+After the code has made a transition, such as a ticket moving from the attempt gate to review. It remembers where it last saw each ticket, in the running process only. An attempt that fails before the gate, and a retry (also after an escalation to another role or to the replanner), are read as the flow's own steps and are not drift. A merge after `orch approve`, which runs in its own process, is read as the flow's own step and is not drift.
 
 ## What you see
 
@@ -22,4 +22,4 @@ After the code has made a transition, such as a ticket moving from the attempt g
 
 ## Details
 
-[ADR-0139](../../adr/0139-flow-engine-shadow.md) and the spec `flow-engine` of the change `flow-engine-shadow`. The pre-gate failure and retry reading is in [ADR-0148](../../adr/0148-flow-shadow-drift.md).
+[ADR-0139](../../adr/0139-flow-engine-shadow.md) and the spec `flow-engine` of the change `flow-engine-shadow`. The pre-gate failure and retry reading is in [ADR-0148](../../adr/0148-flow-shadow-drift.md). The approval read in another process is in [ADR-0152](../../adr/0152-flow-shadow-followup.md).
