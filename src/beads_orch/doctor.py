@@ -885,6 +885,41 @@ def _skills_dir(ctx: Context) -> list[Result]:
     return results or [Result("ok", f"{matches} overrides match the bundled skills")]
 
 
+def _skills_installed(ctx: Context) -> list[Result]:
+    """Warn (never fail) when no interactive-agent skills folder holds the bundled skills."""
+    cfg = _cfg(ctx)
+    bases: list[Path] = []
+    root = getattr(cfg, "root", None)
+    if root is not None:
+        bases.append(Path(root))
+    for repo_cfg in getattr(cfg, "repos", {}).values():
+        if root is not None and isinstance(repo_cfg.get("path"), str):
+            bases.append(Path(root) / repo_cfg["path"])
+    bases.append(Path.home())
+    skills_dir = getattr(cfg, "skills_dir", None)
+    bundled = skills.resolved(skills_dir)[0]
+    differs = False
+    for base in bases:
+        for target in skills.TARGET_DIRS.values():
+            found = 0
+            same = 0
+            for skill in bundled:
+                data = _read_regular(base / target / "skills" / skill.name / "SKILL.md", 1 << 20)
+                if data is None:
+                    continue
+                found += 1
+                same += data == skill.text.encode("utf-8")
+            if bundled and same == len(bundled):
+                return [Result("ok", f"bundled skills installed in {base / target / 'skills'}")]
+            differs = differs or found > 0
+    fix = "orch skills install --target claude --dir ~ (or --dir <repo>)"
+    if differs:
+        message = f"installed orch skills differ from the bundled skills of orch {__version__}"
+    else:
+        message = "the bundled orch skills are not installed for interactive agents"
+    return [Result("warn", message, f"run {fix}")]
+
+
 def _prompts_dir(ctx: Context) -> list[Result]:
     prompts_dir = _cfg(ctx).prompts_dir
     if prompts_dir is None or not prompts_dir.is_dir():
@@ -1940,6 +1975,12 @@ _BUILTINS: tuple[Check, ...] = (
         "host",
         _skills_dir,
         doc="skills_dir copies match the bundled skills.",
+    ),
+    Check(
+        "skills-installed",
+        "host",
+        _skills_installed,
+        doc="The bundled skills are installed for interactive agents.",
     ),
     Check("openspec", "host", _openspec, doc="openspec runs when a repo uses it."),
     Check(
