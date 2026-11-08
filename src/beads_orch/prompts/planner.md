@@ -26,7 +26,7 @@ If a *Spec Kit input* section follows this prompt, it is the main input for this
 ## Roles
 $ROLES
 
-Give every ticket exactly one `role:` label from this list. Prefer the role with the smallest scope whose description fits the ticket; one extra ticket is cheaper than a ticket its role cannot finish.
+Give every ticket exactly one `role:` label from this list. Prefer the smallest-scope role that fits; split work so as much as is reasonable fits it: two self-contained tickets beat one big one.
 
 Label each ticket `area:<capability or module>` for the area it changes.
 
@@ -43,7 +43,7 @@ Contract: <schema/ADR path and the relevant excerpt verbatim, if any>
 Security: <REQ-/SREQ-IDs this ticket implements, or none>
 Rules: <the project rules that apply here, copied verbatim from DEVELOPMENT.md/AGENTS.md — the implementer may not read anything else>
 Context:
-<relevant code, 30–80 lines verbatim; mandatory for small-model roles>
+<files and functions to change, by name; code only if a name is unclear>
 Task:
 1. <concrete step with exact signature>
 Tests (written by the implementer: the tests that prove the acceptance criteria, one per behaviour or spec scenario, at the lowest tier that can):
