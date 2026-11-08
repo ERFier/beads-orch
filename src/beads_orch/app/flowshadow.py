@@ -3,6 +3,11 @@
 `observe` is called once per transition, after the code has made it. It returns None, its
 caller never uses anything from it, and it never raises: a drift is logged and journaled, never
 acted on. Memory of where each unit was last seen lives in this process only.
+
+Two reading rules keep the out-of-step check to real drift (ADR-0148): a `start` after
+`implement` or after `needs-human` is a new dispatch, not a jump; and a red gate
+(`attempt-gate` / `gate-red`) seen after `implement` or `post-run-checks` is a failure before
+the gate, so it is not out of step either. Both are checked against the definition as usual.
 """
 
 from __future__ import annotations
@@ -48,6 +53,7 @@ OBSERVED: Mapping[str, str | None] = {
 
 MAX_SIGNATURES = 20
 _END = frozenset({"merged", "closed"})
+_BEFORE_GATE = frozenset({"implement", "post-run-checks"})  # a red gate here is not out of step
 _COUNTERS = ("attempts", "review_rounds", "sendbacks", "replans")
 
 _lock = threading.Lock()
@@ -185,6 +191,8 @@ def observe(
             before = "needs-human"
         elif before == "start" and last == "implement":
             last = None  # sent back to implement (red gate, changes, conflict): dispatched anew
+        elif before == "attempt-gate" and outcome == "gate-red" and last in _BEFORE_GATE:
+            last = None  # failed before the gate (ADR-0148)
         _seen[key] = after
         if after in _END:
             _seen.pop(key, None)

@@ -94,9 +94,12 @@ def test_out_of_step_and_no_rule():
     flowshadow.observe("db", "T-1", "start", "selected", "dispatch")
     flowshadow.observe("db", "T-1", "review", "approved", "approval")
     flowshadow.observe("db", "T-2", "dispatch", "gate-red", "implement")
-    first, second = lines()
+    flowshadow.observe("db", "T-3", "start", "selected", "dispatch")
+    flowshadow.observe("db", "T-3", "attempt-gate", "gate-red", "implement", record=rec(attempts=1))
+    first, second, third = lines()
     assert first["kind"] == "out-of-step" and first["expected"] == "dispatch"
     assert second["kind"] == "no-rule" and second["expected"] is None
+    assert third["kind"] == "out-of-step" and third["expected"] == "dispatch"
 
 
 def test_clean_flow_and_forgetting():
@@ -112,6 +115,46 @@ def test_clean_flow_and_forgetting():
     flowshadow.observe("db", "T-1", "approval", "approval-decided", "merge")
     flowshadow.observe("db", "T-1", "merge", "merged", "merged", flags=["integration"])
     flowshadow.observe("db", "T-1", "start", "selected", "dispatch")  # forgotten: no drift
+    assert lines() == []
+
+
+CLEAN_PATH = [
+    ("start", "selected", "dispatch"),
+    ("dispatch", "dispatched", "implement"),
+    ("implement", "agent-done", "post-run-checks"),
+    ("post-run-checks", "checks-passed", "attempt-gate"),
+]
+
+
+@pytest.mark.parametrize("node", ["implement", "post-run-checks"])
+def test_req651_failure_before_the_gate(node, capsys):
+    path = CLEAN_PATH[: [step[2] for step in CLEAN_PATH].index(node) + 1]
+    for step in path:
+        flowshadow.observe("db", "T-1", *step, record=rec())
+    flowshadow.observe("db", "T-1", "attempt-gate", "gate-red", "implement", record=rec(attempts=1))
+    assert lines() == []
+    assert flowshadow._seen[("db", "T-1")] == "implement"
+    flowshadow.observe("db", "T-1", "start", "selected", "dispatch")
+    flowshadow.observe("db", "T-1", "dispatch", "dispatched", "implement")
+    assert lines() == []
+    assert drift_logs(capsys) == []
+
+
+def test_req651_wrong_decision_after_a_failure_before_the_gate():
+    for step in CLEAN_PATH[:2]:
+        flowshadow.observe("db", "T-1", *step, record=rec())
+    flowshadow.observe(
+        "db", "T-1", "attempt-gate", "gate-red", "needs-human", record=rec(attempts=1)
+    )
+    (line,) = lines()
+    assert line["kind"] == "other-target" and line["frm"] == "attempt-gate"
+    assert line["expected"] == "implement"
+
+
+def test_req651_retry_after_a_red_gate():
+    flowshadow.observe("db", "T-1", "attempt-gate", "gate-red", "implement", record=rec(attempts=1))
+    flowshadow.observe("db", "T-1", "start", "selected", "dispatch")
+    flowshadow.observe("db", "T-1", "dispatch", "dispatched", "implement")
     assert lines() == []
 
 
