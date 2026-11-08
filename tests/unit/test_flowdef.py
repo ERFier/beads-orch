@@ -74,10 +74,10 @@ def test_req401_enumerations(tmp_path):
         tmp_path,
         [
             "close-candidates",
+            "release",
             "propose",
             "approve-proposal",
             "plan",
-            "release",
             "command:install",
             "restart-self",
             "follow-up",
