@@ -15,10 +15,11 @@ from beads_orch.core.merge import (
     MergeKind,
     MergeResult,
     MergeSpec,
+    MergeStep,
 )
 from beads_orch.core.units import TicketRecord, UnitKind, UnitRef
 from beads_orch.ports.gate_runner import GateOutcome
-from beads_orch.ports.vcs import MergeOutcome, SyncOutcome
+from beads_orch.ports.vcs import AutoMerge, MergeOutcome, SyncOutcome
 from beads_orch.services.merge import MergeService
 
 UNIT = UnitRef(UnitKind.TICKET, "repo", "t-1")
@@ -46,6 +47,10 @@ class World:
         self.detached_opened = 0
         self.detached_closed = 0
         self.gate_paths: list = []
+        self.stored: dict = {}
+        self.seen_at_merge: list = []
+        self.merge_commits: dict = {}
+        self.auto = AutoMerge("tree", ("a.py",))
 
     # Vcs
     def sync(self, checkout, target):
@@ -85,7 +90,22 @@ class World:
 
     def merge_into(self, source, target, *, allowed, trailers=()):
         self.calls.append("merge_into")
+        self.seen_at_merge.append(dict(self.stored))
         return self.merges.pop(0)
+
+    def merge_commit_of(self, tip, target):
+        return self.merge_commits.get((tip, target))
+
+    def auto_merge(self, ours, theirs):
+        self.calls.append(f"auto_merge {ours} {theirs}")
+        return self.auto
+
+    # MergeSteps
+    def put(self, step):
+        self.stored[step.unit] = step
+
+    def drop(self, unit):
+        self.stored.pop(unit, None)
 
     # GateRunner
     def run(self, request):
@@ -160,7 +180,7 @@ def spec(**kw) -> MergeSpec:
 
 
 def service(w: World) -> MergeService:
-    return MergeService(w, w, w, w, w, w.publish, w.logs.append, lambda: AT)
+    return MergeService(w, w, w, w, w, w.publish, w.logs.append, lambda: AT, steps=w)
 
 
 def test_req620_order_of_a_passing_merge():
@@ -273,7 +293,7 @@ def change_spec(**kw) -> MergeSpec:
 
 def change_service(w: World) -> MergeService:
     effects = _Effects(w)
-    return MergeService(w, w, w, w, effects, w.publish, w.logs.append, lambda: AT)
+    return MergeService(w, w, w, w, effects, w.publish, w.logs.append, lambda: AT, steps=w)
 
 
 class _Effects:
@@ -342,3 +362,125 @@ def test_req639_order_of_a_passing_detached_merge():
         "check", "sync", "detached", "head", "gate", "head", "merge_into", "detached_end",
         "remove_label", "remove_label", "before_close", "close", "publish", "after_close",
     ]  # fmt: skip
+
+
+STEP = MergeStep(UNIT, MergeKind.TICKET_INTO_BASE, "feature/x", "main", "a", AT)
+
+
+def test_req655_step_saved_before_the_target_moves():
+    w = World()
+    service(w).merge(UNIT, spec())
+    assert w.seen_at_merge == [{UNIT: STEP}]
+
+
+def test_req655_step_dropped_after_the_merge():
+    w = World()
+    assert service(w).merge(UNIT, spec()).ok
+    assert w.stored == {}
+
+
+@pytest.mark.parametrize(
+    "merges",
+    [
+        [MergeOutcome(False, "conflict", "x"), MergeOutcome(False, "conflict", "x")],
+        [MergeOutcome(False, "refused", "no")],
+    ],
+)
+def test_req655_failed_merge_into(merges):
+    w = World()
+    w.merges = merges
+    result = service(w).merge(UNIT, spec())
+    assert not result.ok
+    assert w.seen_at_merge[0] == {UNIT: STEP} and w.stored == {}
+
+
+@pytest.mark.xfail(strict=True, reason="beads-orch-0p8zk")
+def test_req655_raising_merge_into_drops_the_step():
+    w = World()
+
+    def boom(*a, **kw):
+        raise OSError("git gone")
+
+    w.merge_into = boom  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        service(w).merge(UNIT, spec())
+    assert w.stored == {}
+
+
+@pytest.mark.xfail(strict=True, reason="beads-orch-ja6il")
+def test_req655_raising_put_does_not_stop_the_merge():
+    w = World()
+
+    def boom(step):
+        raise OSError("state.json unwritable")
+
+    w.put = boom  # type: ignore[method-assign]
+    assert service(w).merge(UNIT, spec()).ok
+    assert "merge_into" in w.calls
+
+
+def test_req655_failed_close_keeps_the_step():
+    w = World()
+    w.close_error = OSError("bd down")
+    assert service(w).merge(UNIT, spec()).ok
+    assert w.stored == {UNIT: STEP} and w.published == []
+
+
+def test_req656_crash_after_the_merge():
+    w = World()
+    w.stored[UNIT] = STEP
+    w.merge_commits[("a", "main")] = "m" * 12
+    assert service(w).resume(STEP, spec()) is True
+    assert w.calls.count("close") == 1
+    assert [type(e).__name__ for e in w.published].count("UnitMerged") == 1
+    assert w.published[0].commit == "m" * 12 and w.stored == {}
+
+
+def test_req656_crash_before_the_merge():
+    w = World()
+    w.stored[UNIT] = STEP
+    assert service(w).resume(STEP, spec()) is False
+    assert w.stored == {} and w.published == [] and "close" not in w.calls
+
+
+def release_spec(**kw) -> MergeSpec:
+    base = dict(
+        kind=MergeKind.RELEASE_INTO_RELEASE_BRANCH,
+        gate_scope="none",
+        sync="release",
+        after=AfterEffects("", "", what="release "),
+    )
+    base.update(kw)
+    return spec(**base)
+
+
+def test_req653_no_gate_in_a_release_merge():
+    w = World()
+    assert change_service(w).merge(UNIT, release_spec()).ok
+    assert "gate" not in w.calls and "merge_into" in w.calls
+
+
+def test_req653_no_close_epilogue():
+    w = World()
+    assert change_service(w).merge(UNIT, release_spec()).ok
+    assert w.calls[-2:] == ["publish", "after_close"]
+    assert not {"close", "remove_label", "before_close", "commit"} & set(w.calls)
+    assert [(type(e).__name__, e.version) for e in w.published] == [("UnitMerged", 0)]
+    assert w.stored == {}
+
+
+@pytest.mark.parametrize("state", ["conflict", "retry"])
+def test_req653_release_sync_not_finished(state):
+    w = World()
+    w.sync_out = SyncOutcome(state)
+    result = change_service(w).merge(UNIT, release_spec())
+    assert result == MergeResult(False, "", "sync")
+    assert "merge_into" not in w.calls
+
+
+def test_req654_preview_only_for_a_resolution():
+    w = World()
+    res = spec(kind=MergeKind.RESOLUTION, target="dev")
+    assert service(w).preview(res, "abc") == w.auto
+    assert "auto_merge refs/heads/dev abc" in w.calls
+    assert service(w).preview(spec(), "abc") is None

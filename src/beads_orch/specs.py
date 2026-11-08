@@ -490,6 +490,7 @@ def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict], view=None):
         tickets: dict[str, list[str]] = {}
     else:
         tickets = recorded_tasks(existing, tasks)  # REQ-37: only task keys are kept
+    before = set(tickets)
     for tid, i in acc.items():
         if is_epic(i) or root_of(tid) is None:
             continue  # epics are closed by _finish; recording them here causes a deadlock
@@ -524,6 +525,7 @@ def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict], view=None):
                 **changed,  # type: ignore[arg-type]
             )
         )
+        _publish_planned(db, ref, epic, [x for x in tickets if x not in before])
         return
     new = existing.done
     # An open record keeps its integration value whatever the key says (ADR-0019).
@@ -533,6 +535,14 @@ def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict], view=None):
     change_repo(s).put(
         replace(existing.reopened(new_plan=new, integration=integration), **changed)  # type: ignore[arg-type]
     )
+    _publish_planned(db, ref, epic, [x for x in tickets if x not in before])
+
+
+def _publish_planned(db, ref: Ref, epic, new_ids) -> None:
+    """`ChangePlanned` for the tickets newly recorded for the folder (REQ-667)."""
+    from .app import propagation as flags  # inside: app imports specs
+
+    flags.publish_planned("specs", db, PurePosixPath(ref.path).name, epic, new_ids)
 
 
 # ------------------------------------------------------------------ finishing a folder
@@ -683,10 +693,11 @@ def sync_specs(s):
         if aid:
             if _closed(repo, aid):
                 _finish_or_merge(s, repo, k, "Change archived; living specs updated")
-            else:  # the change's priority may have risen since the ticket was filed
-                gitops.raise_priority(repo, aid, gitops.merge_priority(repo, unit, name, s))
-            continue
+            continue  # a later rise is the worker's standing request (ADR-0145)
         role = "system-spec-archive" if level_of(repo) == "system" else "spec-archive"
+        from .app import propagation as flags  # inside: app imports specs
+        from .services import propagation as carry_policy
+
         aid = ensure_ticket(
             repo,
             f"archive:{k}:{unit.epic or ''}",
@@ -698,13 +709,21 @@ def sync_specs(s):
                 "branch:docs",
                 *([lbl] if (lbl := change_label(Ref(repo, path))) else []),
             ],
-            gitops.merge_priority(repo, unit, name, s),
+            flags.first_priority(
+                carry_policy.ARCHIVE,
+                flags.merge_parent(
+                    repo, unit, name, s, tolerant=True, reader=lambda d, t: issue(d, t)
+                ),
+                (),
+                s,
+            ),
             unit.epic,
             "chore",
             create=bd_create,
             closed_ok=False,
             inherit_labels=False,
         )
+        flags.publish_created("specs", repo, aid, carry_policy.ARCHIVE, unit.epic)
         if isinstance(unit, ChangeRecord):  # `openspec` is the format of a change record only
             _write(s, unit.archive_filed(aid))
         log(f"{k}: all tickets done → archive ticket {aid}")
@@ -793,19 +812,24 @@ def _change_ticket(db: str, ref: Ref, given: str | None) -> str:
                 return str(i["id"])
         return None
 
-    return ensure_ticket(
+    from .app import propagation as flags  # inside: app imports specs
+    from .services import propagation as carry_policy
+
+    tid = ensure_ticket(
         db,
         f"change-ticket:{ref.key}",
         f"Change {name}",
         f"The change ticket of the spec folder {name}: every ticket planned for it lives below.",
         [f"change:{name}"] if change_value_ok(name) else [],
-        2,
+        flags.first_priority(carry_policy.CHANGE_TICKET, carry_policy.Parent(None), ()),
         None,
         "epic",
         create=bd_create,
         closed_ok=False,
         legacy=legacy,
     )
+    flags.publish_created("specs", db, tid, carry_policy.CHANGE_TICKET)
+    return tid
 
 
 def plan_change(
@@ -867,24 +891,37 @@ def plan_change(
             ),
             None,
         )
+    from .app import propagation as flags  # inside: app imports specs
+    from .services import propagation as carry_policy
+
     if tid:
         log(f"{ref.key}: adopting existing planning ticket {tid}")
-    elif entry.change_ticket:
-        tid, _ = create_child(
-            db, ptitle, body, lbls, 1, str(under), "task", None, key=f"plan:{ref.key}:{verb}"
-        )
     else:
-        tid = ensure_ticket(
-            db,
-            f"plan:{ref.key}:{verb}",
-            ptitle,
-            body,
-            lbls,
-            1,
-            parent,
-            create=bd_create,
-            closed_ok=False,
-            inherit_labels=False,
+        try:
+            parent_row = issue(db, str(under)) if under else None
+        except Exception:  # noqa: BLE001 - an unreadable parent gives the cap of the role
+            parent_row = None
+        prio = flags.first_priority(
+            carry_policy.PLAN,
+            carry_policy.Parent(under, (parent_row or {}).get("priority")),
         )
+        if entry.change_ticket:
+            tid, _ = create_child(
+                db, ptitle, body, lbls, prio, str(under), "task", None, key=f"plan:{ref.key}:{verb}"
+            )
+        else:
+            tid = ensure_ticket(
+                db,
+                f"plan:{ref.key}:{verb}",
+                ptitle,
+                body,
+                lbls,
+                prio,
+                parent,
+                create=bd_create,
+                closed_ok=False,
+                inherit_labels=False,
+            )
+        flags.publish_created("specs", db, tid, carry_policy.PLAN, under)
     crepo.put(entry.evolve(open_plan=tid))
     return tid

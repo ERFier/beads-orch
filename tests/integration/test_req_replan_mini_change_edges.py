@@ -17,7 +17,9 @@ import pytest
 from beads_orch import gitops, specs
 from beads_orch.app import merge as app_merge
 from beads_orch.config import C
+from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.store.changes import changes as change_repo
+from beads_orch.store.merges import steps as merge_steps
 
 DB = "db"
 KEY = f"{DB}:replan/x-7"
@@ -348,6 +350,11 @@ def test_req523_epic_closed_before_its_merge_is_recorded_is_merged_not_abandoned
     run_mini_change(env, s)
     assert s["specs"][KEY].get("done") is not True
     env.logs.clear()
+    unit = UnitRef(UnitKind.TICKET, DB, "x-7")
+    assert merge_steps(s).get(unit) is not None  # the crash left the step
+    gitops.finish_closed_replans(DB, s, lambda t: t == "x-7")  # the service finishes it (REQ-656)
+    assert s["specs"][KEY].get("done") is not True and env.logs == []
+    merge_steps(s).drop(unit)
     gitops.finish_closed_replans(DB, s, lambda t: t == "x-7")
     assert s["specs"][KEY]["done"] is True
     assert env.logs == [f"{KEY}: x-7 merged into develop; fix/replan-x-7 deleted"]

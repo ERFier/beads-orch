@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import subprocess
 
 import pytest
 
@@ -169,3 +170,35 @@ def test_recovery_claim_with_hold_label_is_unchanged(workspace, tmp_path):
     out = ws.orch("run", "--once")
     assert "recovered interrupted run" not in out, out
     assert ws.issues(DB)[tid] == before
+
+
+def test_req656_claimed_ticket_with_a_merged_step_is_closed_not_reopened(workspace, tmp_path):
+    def git(*args, cwd):
+        r = subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True, text=True)
+        return r.stdout
+
+    ws = workspace()
+    ws.orch("run", "--once")
+    tid = _in_progress(ws, tmp_path, _instance(ws))
+    repo = ws.root / DB
+    branch = f"feature/{tid}-recover"
+    git("switch", "-qc", branch, cwd=repo)
+    (repo / "f.txt").write_text("x\n")
+    git("add", ".", cwd=repo)
+    git("commit", "-qm", "work", cwd=repo)
+    tip = git("rev-parse", "HEAD", cwd=repo).strip()
+    git("switch", "-q", "develop", cwd=repo)
+    git("merge", "-q", "--no-ff", "-m", f"Merge {branch}", branch, cwd=repo)
+    path = ws.sys / ".orchestra" / "state.json"
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["merges"] = {
+        f"ticket:{DB}:{tid}": {
+            "schema": 1, "unit": f"ticket:{DB}:{tid}", "kind": "ticket-into-base",
+            "source": branch, "target": "develop", "pinned": tip, "at": "2026-11-07T00:00:00Z",
+        }
+    }  # fmt: skip
+    path.write_text(json.dumps(doc), encoding="utf-8")
+    out = ws.orch("run", "--once")
+    assert f"{tid}: recovered: merged into" in out, out
+    assert ws.issues(DB)[tid]["status"] == "closed"
+    assert f"recovered interrupted run: {tid} (claim)" not in out, out

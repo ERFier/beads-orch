@@ -1417,7 +1417,6 @@ def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkey
     monkeypatch.setattr(pipeline, "metadata_support", lambda db: False)
     monkeypatch.setattr(pipeline, "write_gate_command", lambda *a: None)
     monkeypatch.setattr(pipeline, "dep_add", lambda *a, **k: True)
-    monkeypatch.setattr(pipeline, "_carry_expedite", lambda *a: None)
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
 
     def entry():
@@ -1495,3 +1494,21 @@ def test_req565_bd_gc_defaults_to_empty_dict(st, raw):
     doc = {"tickets": {}} if raw is None else {"bd_gc": raw}
     (st / "state.json").write_text(json.dumps(doc))
     assert load_state()["bd_gc"] == {}
+
+
+def test_two_concurrent_saves_both_merge_steps_remain(st):
+    """Two loads each put a merge step; both survive the saves (REQ-655)."""
+    from beads_orch.core.merge import MergeKind, MergeStep
+    from beads_orch.core.units import UnitKind, UnitRef
+    from beads_orch.store.merges import steps
+
+    s1, s2 = load_state(), load_state()
+    made = [
+        MergeStep(UnitRef(UnitKind.TICKET, "db", k), MergeKind.TICKET_INTO_BASE, "s", "t", "p", "z")
+        for k in ("k1", "k2")
+    ]
+    steps(s1).put(made[0])
+    steps(s2).put(made[1])
+    save_state(s1)
+    save_state(s2)
+    assert set(steps(load_state()).all()) == set(made)

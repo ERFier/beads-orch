@@ -81,6 +81,15 @@ def test_req621_plain_ticket(stub):
     assert spec.approval.accepted is None
 
 
+def test_req654_resolution_ticket_spec(stub, monkeypatch):
+    stub["found"] = _found(f"{DB}:openspec/changes/c")
+    monkeypatch.setattr(gitops, "resolution_of", lambda db, tid, s: stub["found"])
+    spec = app_merge.ticket_spec(DB, "t-2", {}, "feature/c", decided=None, approved=False)
+    assert spec.kind is MergeKind.RESOLUTION
+    assert (spec.sync, spec.gate_scope, spec.target) == ("none", "integration", "feature/c")
+    assert spec.after.close_reason == "Merged into feature/c"
+
+
 @pytest.mark.parametrize("approved", [False, True])
 def test_req621_policy_merge(stub, approved):
     spec = app_merge.ticket_spec(DB, "t-1", {}, None, decided="a", approved=approved)
@@ -184,3 +193,35 @@ def test_req640_change_checks_in_order(main, monkeypatch):
             monkeypatch.setattr(gitops, "_ticket", lambda db, tid: {"status": "closed"})
         else:
             monkeypatch.setattr(gitops, "open_descendants", lambda tid, issues: [])
+
+
+def _release_ctx():
+    return SimpleNamespace(db=DB, cfg={"release_branch": "main"})
+
+
+@pytest.mark.req("REQ-653")
+@pytest.mark.parametrize(
+    ("kind", "source", "target", "rel", "ancestor", "sync"),
+    [
+        (MergeKind.RELEASE_INTO_RELEASE_BRANCH, "chore/release-1.2.0", "main", {}, False, "none"),
+        (MergeKind.RELEASE_MERGE_BACK, "main", "develop", {}, True, "none"),
+        (MergeKind.RELEASE_MERGE_BACK, "chore/release-1.2.0", "develop", {}, False, "release"),
+        (
+            MergeKind.RELEASE_MERGE_BACK,
+            "chore/release-1.2.0",
+            "develop",
+            {"back": "a"},
+            True,
+            "none",
+        ),
+    ],
+)
+def test_req653_release_specs(monkeypatch, kind, source, target, rel, ancestor, sync):
+    from beads_orch import pipeline
+
+    monkeypatch.setattr(pipeline, "_is_ancestor", lambda db, old, new: ancestor)
+    spec = app_merge.release_spec(_release_ctx(), rel, kind, source, target)
+    assert (spec.kind, spec.source, spec.target, spec.db) == (kind, source, target, DB)
+    assert spec.gate_scope == "none" and spec.sync == sync and spec.checkout is None
+    assert spec.approval.accepted is None and spec.conflict.retries == 0
+    assert spec.conflict.moved_kind == "conflict" and spec.after.close_reason == ""

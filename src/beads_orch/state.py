@@ -27,6 +27,7 @@ from .util import log
 
 _DICT_SECTIONS = (
     "tickets",
+    "merges",
     "reviews",
     "pending_reviews",
     "wps",
@@ -41,6 +42,7 @@ _DICT_SECTIONS = (
     "release_triggers",
     "release_requested",
     "follow_ups",
+    "carries",
     "approvals",
     "runs",
     "ids",

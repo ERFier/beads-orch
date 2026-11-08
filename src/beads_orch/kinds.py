@@ -82,7 +82,6 @@ from .flow import one_line
 from .gitops import (
     KeepError,
     _head,
-    auto_merge,
     change_candidate_ids,
     change_of,
     commit_all,
@@ -621,7 +620,9 @@ NO_CHANGE_REASON = "no change: already on "
 def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
     """Pause meta["provider"] on quota/network and reopen tid (True: caller returns);
     clear the provider's entry after a run with a readable result; False otherwise."""
-    provider, cls = meta.get("provider"), meta.get("kind")
+    provider, cls = meta.get("provider"), meta.get("unavailable") or meta.get("kind")
+    # "unavailable": the run left a done result and then hit the limit; record the pause only
+    passive = bool(meta.get("unavailable")) and has_result
     if not isinstance(provider, str) or not provider:
         return False
     now = datetime.now(UTC)
@@ -630,6 +631,8 @@ def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
     if cls not in ("quota", "network"):
         if has_result and not manual and isinstance(s.get("paused"), dict):
             s["paused"].pop(provider, None)
+        return False
+    if manual and passive:
         return False
     if manual:
         set_status(db, tid, "open")
@@ -654,7 +657,8 @@ def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
         "notified": False,
         "expired": False,
     }
-    set_status(db, tid, "open")
+    if not passive:
+        set_status(db, tid, "open")
     shown = until.astimezone().strftime("%H:%M")
     log(f"{tid}: {cls} {provider} until {shown} — {detail}")
     if not (old and old["active"]):
@@ -677,7 +681,7 @@ def handle_unavailable(db, tid, rc, s, meta, *, has_result=False):
             db=db,
             ticket=tid,
         )
-    return True
+    return not passive
 
 
 def _kib(size_bytes: int) -> str:
@@ -1268,7 +1272,9 @@ def merge_resolution_section(db, tid: str, s: dict, *, base: str, path) -> str:
         return ""
     head = git("merge-base", "HEAD", f"refs/heads/{base_of(db)}", cwd=path, check=False)
     theirs = head.stdout.strip() if head.returncode == 0 else ""
-    built = auto_merge(db, f"refs/heads/{base}", theirs) if theirs else None
+    from .app.merge import resolution_preview
+
+    built = resolution_preview(db, tid, s, theirs) if theirs else None
     intro = (
         f"This ticket merges `{base_of(db)}` into `{base}`. The commits of `{base_of(db)}` were "
         "reviewed when they reached it; review only what the resolution adds to the merge.\n\n"
@@ -1280,7 +1286,7 @@ def merge_resolution_section(db, tid: str, s: dict, *, base: str, path) -> str:
             + "The automatic merge could not be built. Review the full diff of the conflicted "
             f"paths, with `git diff {base}...HEAD`.\n"
         )
-    tree, conflicted = built
+    tree, conflicted = built.tree, list(built.paths)
     r = git("diff", "--name-only", "--no-renames", "-z", tree, "HEAD", cwd=path, check=False)
     differing = [p for p in r.stdout.split("\0") if p] if r.returncode == 0 else []
     beyond = [p for p in differing if p not in conflicted]

@@ -393,3 +393,15 @@ def test_req662_subscribers_ignore_ticket_and_review_transitions(st, monkeypatch
         subscriber(event)
     assert sent == []
     assert not (st / "state.json").exists()
+
+
+@pytest.mark.req("REQ-668")
+def test_req668_flag_propagation_registered_after_follow_up(st):
+    from beads_orch.app import events as app_events
+
+    app_events.reset()
+    try:
+        names = list(app_events._get()._registry._subscribers)
+    finally:
+        app_events.reset()
+    assert names.index("flag-propagation") == names.index("follow-up") + 1

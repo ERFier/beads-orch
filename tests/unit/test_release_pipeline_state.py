@@ -412,3 +412,11 @@ def test_req516_held_release_keeps_pending_and_one_run_follows_the_resume(env):
     tick(s)
     assert s["release_pipeline"]["app"]["state"] == "done"
     assert env.calls.count(("release", "rel-a")) == 2  # held-run resume + the one new run
+
+
+@pytest.mark.req("REQ-653")
+@pytest.mark.parametrize(("value", "ok"), [(SHA, True), ("nope", False)])
+def test_req653_merged_back_is_checked_like_back(monkeypatch, value, ok):
+    monkeypatch.setattr(pipeline, "_chore_prefix", lambda: "chore")
+    rel = {"version": "1.2.0", "branch": "chore/release-1.2.0"}
+    assert pipeline._release_state_ok({**rel, "merged_back": value}, None, None) is ok

@@ -270,3 +270,40 @@ def test_req67_b_status_lists_active_pauses_only(workspace, tmp_path):
     assert "Paused providers:" not in status
     assert "  anthropic  quota  until " not in status
     assert "paused" not in status
+
+
+# ------------------------------------------------- done result, then the limit (exit 1)
+
+
+def _done_then_limit(line, result):
+    return (
+        "import sys\n"
+        f"open('.orch-result.json', 'w').write({json.dumps(result)!r})\n"
+        f"sys.stdout.buffer.write(({line!r} + '\\n').encode('utf-8'))\n"
+        "EXIT = 1\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "role,result",
+    [
+        ("impl-complex", {"status": "done", "summary": "did it"}),
+        ("plan", {"status": "done", "summary": "did it", "created": []}),
+    ],
+    ids=["work", "plan"],
+)
+@pytest.mark.parametrize("line,cls", [(QUOTA, "quota"), (NETWORK, "network")])
+def test_done_result_then_limit_is_the_outcome_and_the_pause_is_recorded(
+    workspace, tmp_path, line, cls, role, result
+):
+    ws, hook, _ = _setup(workspace, tmp_path, body=_done_then_limit(line, result))
+    tid = _ticket(ws, hook, role=role)
+    out = ws.orch("run", "--max", "1")
+    assert f"{tid}: {cls} anthropic until " in out
+    assert _state(ws)["paused"]["anthropic"]["cls"] == cls
+    assert "failed: did it" not in out
+    shown = ws.bd("csaf-toolkit", "show", tid)
+    assert "needs-human" not in json.dumps(shown)
+    if role == "plan":  # the plan bookkeeping ran: the plan ticket is closed
+        assert f"{tid}: plan done" in out
+        assert shown[0]["status"] == "closed"

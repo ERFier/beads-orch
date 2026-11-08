@@ -59,6 +59,8 @@ The change pipeline also removes the unnumbered requirements "The follow-up step
 
 `app/reactions.py` (new) holds `release_trigger`, `notifications`, `journal` and `follow_up`. `app/events.py` registers them after `plugin-hooks`, in this order:
 
+> **Note (2026-11-07):** [ADR-0145](0145-flag-propagation.md) adds row 6, the subscriber `flag-propagation` on `UnitCreated` and `ChangePlanned`, registered after `follow-up`.
+
 | Order | Subscriber | Events |
 |---|---|---|
 | 1 | `plugin-hooks` (ADR-0122) | `UnitMerged`, `UnitClosed` |

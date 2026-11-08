@@ -59,6 +59,7 @@ from .config import (
 )
 from .core.admission import StartRequest
 from .core.units import (
+    RELEASE_COMMIT_FIELDS,
     CloseCheck,
     InFlightChange,
     PipelineRunRecord,
@@ -85,7 +86,6 @@ from .gitops import (
     create_tag,
     hold_human,
     merge_base_into,
-    movable,
     parse_candidates_line,  # noqa: F401 - re-exported
     ref_dir,
     release_gate,
@@ -2276,33 +2276,19 @@ def _rb_movable(ctx: StepContext, target: str) -> bool:
 def _release_merge(
     ctx: StepContext, rel: dict, rb: str, directory: str, filename: str
 ) -> Outcome | None:
-    """Step 3: merge the release commit into the release branch."""
-    run_commit, db = ctx.record.commit, ctx.db
-    branch, commit = rel["branch"], rel["commit"]
-    tip = _rev(db, f"refs/heads/{branch}")
-    if tip != commit:
-        return _moved(f"refs/heads/{branch}", commit, tip)
-    r = git("rev-list", "--parents", "-n", "1", commit, cwd=ref_dir(db), check=False)
-    parents = (r.stdout or "").split()[1:]
-    if parents != [run_commit]:
-        return _moved(f"parent of {commit}", str(run_commit), " ".join(parents) or None)
-    bad = _diff_violation(db, str(run_commit), commit, directory, filename)
-    if bad is not None:
-        return _fail(
-            bad[1:]
-            if bad.startswith("!")
-            else f"release commit changes {bad} outside the changelog"
-        )
-    if not _rb_movable(ctx, rb):
-        return _fail(f"{rb} is not a branch orch may move")
-    res = vcs(db).merge_into(branch, rb, allowed=lambda b: _rb_movable(ctx, b))
-    if not res.ok:
-        return _fail(f"merge into {rb} failed ({res.kind}): {res.why}")
-    new = _rev(db, f"refs/heads/{rb}")
-    if new is None:
-        return _fail(f"branch {rb} not found")
-    rel["main_merge"] = new
-    return None
+    """Step 3: merge the release commit into the release branch (the merge service, REQ-653)."""
+    from .app import merge as app_merge
+    from .core.merge import MergeKind
+
+    spec = app_merge.release_spec(
+        ctx, rel, MergeKind.RELEASE_INTO_RELEASE_BRANCH, rel["branch"], rb
+    )
+    res = app_merge.merge_release(ctx, rel, spec, paths=(directory, filename))
+    if res.ok:
+        return None
+    if res.kind in ("check", "sync"):
+        return _fail(res.why)
+    return _fail(f"merge into {rb} failed ({res.kind}): {res.why}")
 
 
 def _release_tag(ctx: StepContext, rel: dict) -> Outcome | None:
@@ -2386,35 +2372,28 @@ def _release_back(
     ctx: StepContext, rel: dict, base: str, rb: str, directory: str, filename: str
 ) -> Outcome | None:
     """Step 5: merge the release branch back into the base (a moved base is merged in first)."""
-    db = ctx.db
-    tip = _rev(db, f"refs/heads/{rb}")
-    if tip != rel["main_merge"]:
-        return _moved(f"refs/heads/{rb}", rel["main_merge"], tip)
-    if not movable(db, base, ctx.s):
-        return _fail(f"{base} is not a branch orch may move")
+    from .app import merge as app_merge
+    from .core.merge import MergeKind
+
+    if rel.get("merged_back") is not None:
+        return None
+    db, branch = ctx.db, rel["branch"]
     base_ref = f"refs/heads/{base}"
-    back = rel.get("back")
-    if back is None and _is_ancestor(db, base_ref, f"refs/heads/{rb}"):
-        res = vcs(db).merge_into(rb, base, allowed=lambda b: movable(db, b, ctx.s))
-        if res.ok:
-            return None
-        if res.kind == "conflict":
-            return _fail(
-                f"{base} moved since the release; merge {rb} into {base} by hand, "
-                "then orch pipeline skip release"
-            )
-        return _fail(f"merge into {base} failed ({res.kind}): {res.why}")
-    if back is None or not _is_ancestor(db, base_ref, back):
-        if (out := _merge_base_into_release(ctx, rel, base, directory, filename)) is not None:
-            return out
-    branch = rel["branch"]
-    tip = _rev(db, f"refs/heads/{branch}")
-    if tip != rel["back"]:
-        return _moved(f"refs/heads/{branch}", rel["back"], tip)
-    res = vcs(db).merge_into(branch, base, allowed=lambda b: movable(db, b, ctx.s))
+    fast = rel.get("back") is None and _is_ancestor(db, base_ref, f"refs/heads/{rb}")
+    spec = app_merge.release_spec(
+        ctx, rel, MergeKind.RELEASE_MERGE_BACK, rb if fast else branch, base
+    )
+    res = app_merge.merge_release(ctx, rel, spec, paths=(directory, filename))
     if res.ok:
         return None
-    if res.kind == "conflict" and not _is_ancestor(db, base_ref, rel["back"]):
+    if res.kind in ("check", "sync"):
+        return _fail(res.why)
+    if fast and res.kind == "conflict":
+        return _fail(
+            f"{base} moved since the release; merge {rb} into {base} by hand, "
+            "then orch pipeline skip release"
+        )
+    if res.kind == "conflict" and not fast and not _is_ancestor(db, base_ref, rel["back"]):
         return Outcome("wait", f"{base} moved during the merge back; merging again")
     return _fail(f"merge into {base} failed ({res.kind}): {res.why}")
 
@@ -2435,7 +2414,7 @@ def _release_state_ok(
         return False
     return all(
         k not in rel or (isinstance(v := rel[k], str) and _COMMIT_RE.fullmatch(v))
-        for k in ("commit", "main_merge", "back")
+        for k in RELEASE_COMMIT_FIELDS
     )
 
 
@@ -2894,28 +2873,6 @@ def _proposal_target(ctx: StepContext, batch: str) -> tuple[str, str, str] | Out
     return fmt, folder, cmd
 
 
-def _carry_expedite(s: dict, db: str, candidate_ids: list, change_ticket: str | None) -> None:
-    """Mark the new change ticket where the first expedited candidate of its batch is marked."""
-    marks = s.get("expedited")
-    if not isinstance(marks, list) or not isinstance(change_ticket, str):
-        return
-    ids = {c for c in candidate_ids if isinstance(c, str)}
-    for i, m in enumerate(marks):
-        if not (valid_mark(m) and m["db"] == db and m["kind"] == "ticket" and m["id"] in ids):
-            continue
-        if any(
-            valid_mark(x) and (x["db"], x["kind"], x["id"]) == (db, "ticket", change_ticket)
-            for x in marks
-        ):
-            return
-        since = iso(datetime.now(UTC))
-        mark = {"db": db, "kind": "ticket", "id": change_ticket, "since": since}
-        s["expedited"] = [*marks[:i], mark, *marks[i:]]
-        save_state(s)
-        log(f"expedite: {m['id']} -> change {change_ticket}")
-        return
-
-
 def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
     rec, db = ctx.record, ctx.db
     run = rec.run or ""
@@ -2965,6 +2922,12 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
     )
     linkable = [cid for cid in kept if _id_or_none(cid) is not None]
     change_ticket = rec.change_ticket
+    from .app import propagation as flags  # inside: app imports pipeline
+    from .services import propagation as carry_policy
+
+    open_sources = [
+        flags.source_of(i, str(i.get("id"))) for i in issues if i.get("status") != "closed"
+    ]
     if change_ticket is None:
         # Candidate text stays out of the description, which must hold no `Spec:`/`TEST:` line.
         desc = (
@@ -2978,7 +2941,13 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
                 f"Change {batch}",
                 desc,
                 [f"change:{batch}"] if change_value_ok(batch) else [],
-                2,
+                flags.first_priority(
+                    carry_policy.CHANGE_TICKET,
+                    carry_policy.Parent(None),
+                    open_sources,
+                    ctx.s,
+                    db=db,
+                ),
                 None,
                 "epic",
                 create=bd_create,
@@ -2986,7 +2955,14 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
         except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
             return Outcome("fail", f"change ticket not created: {type(ex).__name__}")
         rec = ctx.record = rec.evolve(change_ticket=change_ticket)
-        _carry_expedite(ctx.s, db, ranked["candidates"], change_ticket)
+        flags.publish_created(
+            "pipeline",
+            db,
+            change_ticket,
+            carry_policy.CHANGE_TICKET,
+            None,
+            [s.id for s in open_sources],
+        )
     for cid in linkable:
         try:
             linked = dep_add(db, cid, change_ticket, "related")
@@ -2995,12 +2971,20 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
         if not linked:
             log(f"pipeline {db}: link {cid} → {change_ticket} failed")
     try:
+        parent_row = issue(db, change_ticket)
+    except Exception:  # noqa: BLE001 - an unreadable parent gives the cap of the role
+        parent_row = None
+    propose_prio = flags.first_priority(
+        carry_policy.PROPOSE,
+        carry_policy.Parent(change_ticket, (parent_row or {}).get("priority")),
+    )
+    try:
         tid, _ = create_child(
             db,
             f"Propose {batch}",
             text,
             [f"role:{ctx.cfg['propose_role']}", "branch:docs"],
-            2,
+            propose_prio,
             change_ticket,
             "task",
             None,
@@ -3009,6 +2993,7 @@ def _create_proposal(ctx: StepContext, batch: str) -> Outcome | None:
         )
     except Exception as ex:  # noqa: BLE001 - becomes a hold, retried after resume
         return Outcome("fail", f"proposal not created: {type(ex).__name__}")
+    flags.publish_created("pipeline", db, tid, carry_policy.PROPOSE, change_ticket)
     if in_field and not read_back_metadata(db, tid, "test", cmd):
         write_gate_command(db, tid, cmd)  # retries the field, else the TEST: line; never raises
     if "approve-proposal" in rec.steps[rec.index + 1 :]:

@@ -9,7 +9,7 @@ from ..core.events import Event
 from ..services.events import EventBus, SubscriberRegistry
 from ..store.outbox import StateOutbox
 from ..util import log, utc_z
-from . import reactions
+from . import propagation, reactions
 
 _lock = RLock()
 _bus: EventBus | None = None
@@ -36,6 +36,9 @@ def _get() -> EventBus:
                 "follow-up",
                 reactions.follow_up,
                 ("UnitMerged", "ChangeArchived", "UnitTransitioned"),
+            )
+            registry.register(
+                "flag-propagation", propagation.on_event, ("UnitCreated", "ChangePlanned")
             )
             _outbox = StateOutbox(log=log)
             _bus = EventBus(_outbox, registry, log, utc_z)
