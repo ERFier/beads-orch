@@ -1511,7 +1511,24 @@ def test_req653_no_gate_in_a_release_merge(env, monkeypatch):
 
 
 @pytest.mark.req("REQ-653")
-def test_req653_release_changes_only_its_merge_commits_and_one_tag_and_pushes_nothing(env):
+def test_req653_release_changes_only_its_merge_commits_and_one_tag_and_pushes_nothing(
+    env, monkeypatch
+):
+    argvs: list[list[str]] = []
+    real_run, real_popen = subprocess.run, subprocess.Popen
+
+    def spy_run(cmd, *a, **k):
+        argvs.append(list(cmd) if not isinstance(cmd, str) else [cmd])
+        return real_run(cmd, *a, **k)
+
+    class SpyPopen(real_popen):  # type: ignore[misc, valid-type]
+        def __init__(self, cmd, *a, **k):
+            argvs.append(list(cmd) if not isinstance(cmd, str) else [cmd])
+            super().__init__(cmd, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", spy_run)
+    monkeypatch.setattr(subprocess, "Popen", SpyPopen)
+
     def refs():
         out = git(env.repo, "for-each-ref", "--format=%(refname) %(objectname)")
         return dict(line.split(" ") for line in out.splitlines())
@@ -1540,6 +1557,9 @@ def test_req653_release_changes_only_its_merge_commits_and_one_tag_and_pushes_no
         )
     assert e["release"]["main_merge"] == after["refs/heads/main"]
     assert not [a for a in env.calls if a and a[0] in ("push", "send-pack", "remote")]
+    assert argvs, "the runner spy saw no process"
+    assert any(a[:1] == ["git"] for a in argvs)
+    assert not [a for a in argvs if {"push", "send-pack"} & set(a)], argvs
     assert not any(
         "--force" in a or "-f" in a for a in env.calls if a and a[0] in ("tag", "update-ref")
     )

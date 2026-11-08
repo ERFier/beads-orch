@@ -5,6 +5,8 @@ Temporary git repositories and the fakes of `test_merge_service`; no real model,
 
 from __future__ import annotations
 
+import threading
+
 import pytest
 
 from beads_orch import gitops, hooks, pool, state
@@ -207,6 +209,11 @@ def test_req656_unreadable_step_runs_nothing_and_leaves_the_next_one_alone(
     out = gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
     put_step(e)
     e.s["merges"]["ticket:db:bad"] = raw
+    stored_step = e.s["merges"].pop("ticket:db:t-1")  # the malformed entry alone first
+    before = len(e.rec.calls)
+    assert app_merge.resume_all(e.s, busy=set()) == set()
+    _quiet(e, before)
+    e.s["merges"]["ticket:db:t-1"] = stored_step
     e.rec.calls.clear()
     assert app_merge.resume_all(e.s, busy=set()) == {("db", "t-1")}  # no crash, valid step done
     assert e.log.closes == ["Merged into develop"]
@@ -249,6 +256,71 @@ def test_req656_step_of_a_unit_without_row_or_run_record_is_dropped(merge_env, m
     assert sum("the ticket is gone" in x for x in logs) == 2
     assert sum("no run record of it" in x for x in logs) == 1
     _quiet(e, before)
+
+
+@pytest.mark.req("REQ-656")
+@pytest.mark.xfail(
+    strict=True,
+    reason="REQ-656 defect, backlog beads-orch-ftxwq: a step of an unconfigured db is kept, not dropped",
+)
+def test_req656_step_of_an_unconfigured_db_is_dropped_and_logged(merge_env, monkeypatch):  # noqa: F811
+    e = merge_env
+    put_step(e, unit=UnitRef(UnitKind.TICKET, "nosuchdb", "t-1"))
+    logs = _logs(monkeypatch)
+    before = len(e.rec.calls)
+    app_merge.resume_all(e.s, busy=set())
+    assert merge_store.steps(e.s).all() == ()
+    assert any("dropped the merge step" in x or "is gone" in x for x in logs), logs
+    _quiet(e, before)
+
+
+@pytest.mark.req("REQ-656")
+@pytest.mark.xfail(
+    strict=True,
+    reason="REQ-656 defect, backlog beads-orch-ftxwq: an entry whose key differs from its unit is kept",
+)
+def test_req656_entry_stored_under_a_foreign_key_is_dropped_and_logged(merge_env, monkeypatch):  # noqa: F811
+    e = merge_env
+    step = put_step(e, unit=UnitRef(UnitKind.TICKET, "other", "t-9"), pinned="--x")
+    entry = e.s["merges"].pop(str(step.unit))
+    e.s["merges"]["ticket:db:bad"] = entry  # key and unit field disagree
+    logs = _logs(monkeypatch)
+    before = len(e.rec.calls)
+    app_merge.resume_all(e.s, busy=set())
+    assert "ticket:db:bad" not in e.s["merges"]
+    assert any("dropped the merge step" in x for x in logs), logs
+    _quiet(e, before)
+
+
+@pytest.mark.req("REQ-656")
+def test_req656_step_whose_key_is_held_is_kept_and_resumed_on_the_next_pass(merge_env, monkeypatch):  # noqa: F811
+    e = merge_env
+    monkeypatch.setattr(pool, "_pool", pool.Pool())
+    key = pool.target_key("db", "develop")
+    out = gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
+    put_step(e)
+    held = threading.Event()
+    release = threading.Event()
+
+    def holder():
+        with pool.claim({key}, wait=False, stopping=lambda: False):
+            held.set()
+            release.wait(10)
+
+    th = threading.Thread(target=holder)
+    th.start()
+    try:
+        assert held.wait(10)
+        before = len(e.rec.calls)
+        assert app_merge.resume_all(e.s, busy=set()) == set()  # skipped, not waited for
+        assert [str(x.unit) for x in merge_store.steps(e.s).all()] == ["ticket:db:t-1"]
+        _quiet(e, before)
+    finally:
+        release.set()
+        th.join()
+    assert app_merge.resume_all(e.s, busy=set()) == {("db", "t-1")}  # the next pass
+    assert merge_store.steps(e.s).all() == ()
+    assert [x.commit for x in e.published if x.NAME == "UnitMerged"] == [out.commit]
 
 
 @pytest.mark.req("REQ-656")
