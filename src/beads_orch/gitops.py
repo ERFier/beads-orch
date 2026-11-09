@@ -2567,9 +2567,11 @@ def foreign_commits(
         if rec.ref.db == db and (rec.ref.key == tid or rec.ref.key in ancestors) and rec.branch:
             exempt.add(rec.branch)
     mine = _common_git_dir(db)
+    if mine is None or head.startswith("-"):
+        return f"foreign commits not checked: git failed for {approval.clean(target)}"
     cand: set[str] = set()
     for d in C.repos:
-        if d != db and (mine is None or _common_git_dir(d) != mine):
+        if d != db and _common_git_dir(d) != mine:
             continue
         open_ids = {str(x.get("id")) for x in open_issues(d)}
         for rec in tickets:
@@ -2586,17 +2588,22 @@ def foreign_commits(
             continue
         if v.returncode != 0:
             return failed
-        m = git("merge-base", head, ref, cwd=cwd, check=False)
+        m = git("merge-base", "--all", head, ref, cwd=cwd, check=False)
         if m.returncode == 1 and not m.stdout.strip():
             continue
-        base = m.stdout.strip()
-        if m.returncode != 0 or not re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", base):
+        bases = m.stdout.split()
+        if m.returncode != 0 or not bases:
             return failed
-        a = git("merge-base", "--is-ancestor", base, f"refs/heads/{target}", cwd=cwd, check=False)
-        if a.returncode == 1:
-            return f"foreign commits from {approval.clean(b)}"
-        if a.returncode != 0:
+        if not all(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", x) for x in bases):
             return failed
+        for base in bases:
+            a = git(
+                "merge-base", "--is-ancestor", base, f"refs/heads/{target}", cwd=cwd, check=False
+            )
+            if a.returncode == 1:
+                return f"foreign commits from {approval.clean(b)}"
+            if a.returncode != 0:
+                return failed
     return None
 
 

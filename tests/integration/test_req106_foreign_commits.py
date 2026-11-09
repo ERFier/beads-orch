@@ -189,3 +189,33 @@ def test_req106_j_branch_name_in_text_is_cleaned(world, monkeypatch):
     out = world.check("A", "feature/a")
     assert out == f"foreign commits not checked: git failed for {approval.clean(bad)}"
     assert "\x1b" not in out
+
+
+def test_req106_j_criss_cross_second_merge_base_is_refused(world):
+    repo = world.repo
+    _g(repo, "checkout", "-q", "develop")
+    _branch(repo, "feature/c", "develop")
+    _commit(repo, "x.txt", "x\n")
+    _g(repo, "checkout", "-q", "develop")
+    y = _commit(repo, "y.txt", "y\n")
+    _g(repo, "checkout", "-q", "feature/c")
+    _merge(repo, "feature/c", "develop")
+    _commit(repo, "c2.txt", "c2\n")
+    _g(repo, "checkout", "-q", "-b", "feature/d", y)
+    _merge(repo, "feature/d", "feature/c~2")  # only C's commit X, not C's tip
+    world.ticket("D", "feature/d")
+    world.ticket("C", "feature/c")
+    assert world.check("D", "feature/d") == "foreign commits from feature/c"
+
+
+def test_req106_j_failing_common_dir_refuses(world, monkeypatch):
+    real = gitops.git
+
+    def fake(*args, **kw):
+        if args[0] == "rev-parse" and "--git-common-dir" in args:
+            return subprocess.CompletedProcess(args, 128, "", "fatal")
+        return real(*args, **kw)
+
+    monkeypatch.setattr(gitops, "git", fake)
+    out = world.check("A", "feature/a")
+    assert out == "foreign commits not checked: git failed for develop"
