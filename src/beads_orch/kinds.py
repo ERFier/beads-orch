@@ -56,6 +56,7 @@ from .beads import (
     label_value,
     labels,
     notes_append,
+    open_issues,
     role_of,
     set_role,
     set_status,
@@ -2624,6 +2625,8 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
             _write_test_commands(db, tid, res, ok)
         w.call(_depend_on_in_flight, db, tid, created, s)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
+        if not ref:
+            _open_plan_changes(db, i, s, created, w)
     else:
         remove_worktree(db, tid, st.get("branch"))
         st["replans"] = st.get("replans", 0) + 1
@@ -2640,6 +2643,24 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
         _replan_depends_on(db, i, st, res)
         w.call(_gitops.open_replan_change, db, i, s)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
+
+
+def _open_plan_changes(db, i, s, created, w) -> None:
+    """A plan that is not an OpenSpec change and files several tickets below one epic (or below
+    itself) builds them on one mini change, merged into the base once (ADR-0105)."""
+    tid = i["id"]
+    heads: list[dict] = [i]
+    try:
+        rows = {str(r.get("id")): r for r in open_issues(db)}
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
+        log(f"{tid}: created tickets not readable: {e}")
+        return
+    for cid in created:
+        row = rows.get(cid)
+        if cid != tid and row is not None and row.get("issue_type") == "epic":
+            heads.append(row)
+    for head in heads:
+        w.call(_gitops.open_replan_change, db, head, s)
 
 
 def _change_epic(db, tid):
