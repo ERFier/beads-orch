@@ -88,6 +88,24 @@ def test_req714_held_back_by_cap(env):
     assert len(calls) == 2
 
 
+def test_req714_two_detectors_do_not_start_each_other(env):
+    calls: list[str] = []
+    for name in ("a", "b"):
+
+        def detect(inputs, name=name):
+            calls.append(name)
+            return [finding(1 if name == "a" else 2)]
+
+        debt.register_detector(
+            Detector(name, "pass", "candidate", 1, lambda cfg, db: db == DB, detect, None)
+        )
+    touch_journal()
+    s: dict = {}
+    for _ in range(4):
+        debt.run_pass(s)
+    assert sorted(calls) == ["a", "b"]
+
+
 def test_req717_cap_reached(env):
     register(env, [finding(n) for n in range(1, 6)], cap=3)
     touch_journal()

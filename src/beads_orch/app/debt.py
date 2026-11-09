@@ -230,6 +230,7 @@ def run_pass(s: dict) -> None:
     except Exception as ex:  # noqa: BLE001 - the check never stops the loop
         log(f"debt check failed: {type(ex).__name__}: {one_line(ex, 200)}")
         return
+    completed: list[str] = []
     for d in due:
         complete = True
         for db in dbs:
@@ -243,8 +244,11 @@ def run_pass(s: dict) -> None:
                 complete = False
                 log(f"{db}: {d.name} check failed: {type(ex).__name__}: {one_line(ex, 200)}")
         if complete:
-            # Taken after filing: the run's own `debt` lines must not make the next pass run.
-            _seen[d.name] = _signature()
+            completed.append(d.name)
+    # One signature after every detector filed: no line this pass wrote starts one next time.
+    sig = _signature()
+    for name in completed:
+        _seen[name] = sig
 
 
 hooks.register_feature(
