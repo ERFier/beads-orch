@@ -407,10 +407,9 @@ def drift(definition: Definition | None = None) -> list[str]:
     for kind in sorted(template_kinds - hooks.BUILTIN_STEP_KINDS):
         problems.append(f"step kind {kind}: template names no built-in step kind")
 
-    # Levels are (ticket, change, review, archive). The flow engine runs the ticket and review
-    # levels; their code references are checked by the effect table (`app.ticketflow.EFFECTS`).
-    nodes = [node for level in definition.levels[1:2] for node in level.nodes]
-    nodes.extend(node for _, node in definition.step_templates)
+    # The flow engine runs every level; their code references are checked by the effect tables
+    # (`app.ticketflow.EFFECTS`, `app.changeflow.EFFECTS`), not here.
+    nodes = [node for _, node in definition.step_templates]
     references = {node.code for node in nodes if node.code is not None}
     references.update(bound.code for bound in definition.bounds if bound.code is not None)
     references.update(guard.code for guard in definition.guards)

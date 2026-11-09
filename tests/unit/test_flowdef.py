@@ -258,19 +258,24 @@ def test_req400_renamed_bound_key():
 
 
 def test_req400_missing_function():
-    ticket, change, *rest = DEFINITION.levels
-    nodes = (replace(change.nodes[0], code="gitops.no_such_function"), *change.nodes[1:])
-    definition = replace(DEFINITION, levels=(ticket, replace(change, nodes=nodes), *rest))
-    assert any("gitops.no_such_function" in problem for problem in drift(definition))
+    bounds = (replace(DEFINITION.bounds[0], code="gitops.no_such_function"), *DEFINITION.bounds[1:])
+    problems = drift(replace(DEFINITION, bounds=bounds))
+    assert any("gitops.no_such_function" in problem for problem in problems)
 
 
 def test_req400_engine_run_levels_are_not_checked_here():
     ticket, change, review, archive = DEFINITION.levels
     tnodes = (replace(ticket.nodes[0], code="gitops.no_such_function"), *ticket.nodes[1:])
     rnodes = (replace(review.nodes[0], code="kinds.no_such_function"), *review.nodes[1:])
+    cnodes = (replace(change.nodes[0], code="gitops.no_such_function"), *change.nodes[1:])
     definition = replace(
         DEFINITION,
-        levels=(replace(ticket, nodes=tnodes), change, replace(review, nodes=rnodes), archive),
+        levels=(
+            replace(ticket, nodes=tnodes),
+            replace(change, nodes=cnodes),
+            replace(review, nodes=rnodes),
+            archive,
+        ),
     )
     assert drift(definition) == []
 

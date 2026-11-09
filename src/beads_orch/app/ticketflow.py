@@ -360,7 +360,10 @@ register_feature(
         since="0.57.0",
         keys=(),
         docs="docs/guide/how/flow-engine.md, docs/reference/cli.md",
-        summary="orch decides every ticket and review transition from its flow definition",
+        summary=(
+            "orch decides every ticket, review, change and archive transition"
+            " from its flow definition"
+        ),
         default_on=True,
         commands=(),
     ),
