@@ -479,3 +479,46 @@ def test_req710_human_releases_the_hold(workspace, monkeypatch):
     specs.sync_specs(s)
     state = _state(s, key)
     assert state["round"] == 3 and state["rejected"] == 0 and state["status"] == "open"
+
+
+@pytest.mark.req("REQ-710")
+@pytest.mark.parametrize("status", ["approved", "changes_requested", "held"])
+def test_req710_decided_round_is_not_run_again(workspace, monkeypatch, status):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws, rejected=1, round_=2)
+    s["specs"][key]["security_review"]["status"] = status
+    before = _state(s, key)
+    calls = []
+    monkeypatch.setattr(kinds, "run_agent", lambda *a, **k: calls.append(a) or (False, None, {}))
+    _run(ws, rid, s)
+    assert calls == []  # the fake agent is not run
+    assert ws.issues(REPO)[rid]["status"] == "closed"
+    assert _state(s, key) == before and _state(s, key)["rejected"] == 1
+    assert not _titled(ws, "Plan fixes for the security findings")
+
+
+@pytest.mark.req("REQ-711")
+def test_req711_close_failure_counts_once(workspace, result_of, monkeypatch):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws)
+    result_of["res"] = {
+        "status": "changes_requested",
+        "findings": [{"severity": "High", "title": "fake finding", "detail": "x"}],
+    }
+    real_close = kinds.bd_close
+    failed = []
+
+    def close_once_fails(db, tid, reason):
+        if not failed:
+            failed.append(tid)
+            raise RuntimeError("bd close failed")
+        return real_close(db, tid, reason)
+
+    monkeypatch.setattr(kinds, "bd_close", close_once_fails)
+    _run(ws, rid, s)  # the record is stored, the ticket stays open
+    assert failed == [rid] and ws.issues(REPO)[rid]["status"] != "closed"
+    assert _state(s, key)["status"] == "changes_requested" and _state(s, key)["rejected"] == 1
+    _run(ws, rid, s)  # the second pass sees a decided round
+    assert ws.issues(REPO)[rid]["status"] == "closed"
+    assert _state(s, key)["rejected"] == 1
+    assert len(_titled(ws, "Plan fixes for the security findings")) == 1

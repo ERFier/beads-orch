@@ -1574,6 +1574,14 @@ def _process_change_review(db, i, role, rc, s, rec) -> None:
     orch merges nothing from the worktree; whatever the agent changes there goes with it. The
     change name, epic and branch come from the record, never from the result (ADR-0165)."""
     rid, key = i["id"], rec.ref.key
+    decided = (getattr(rec, "security_review", None) or {}).get("status")
+    if decided != "open":  # a stored round is never counted or overwritten again (REQ-710)
+        log(f"{rid}: change security review round already decided ({decided}); closing the ticket")
+        try:
+            bd_close(db, rid, "Already decided")
+        except Exception as e:  # noqa: BLE001 - the record is already decided; the ticket stays
+            log(f"{rid}: change security review (close): {one_line(e, 300)}")
+        return
     with _work(s, db, rid, True) as wr:
         _run_change_review(db, i, role, rc, s, wr, rid, key, rec.integration_branch)
 
@@ -1666,6 +1674,12 @@ def _handle_change_review(db, i, s, rid, key, res, tool) -> None:
     if rec is None or not rec.epic:
         raise ValueError(f"{db}:{key}: no change record for the security review")
     state = dict(getattr(rec, "security_review", None) or {})
+    if state.get("status") != "open":  # decided meanwhile: nothing is written or filed (REQ-710)
+        log(
+            f"{rid}: change security review round already decided "
+            f"({state.get('status')}); result ignored"
+        )
+        return
     epic = rec.epic
     name = PurePosixPath(key).name
     round_ = _int_of(state.get("round"), 1)
