@@ -308,6 +308,10 @@ class StateChanges:
             section[k] = entry
         return self._build(cls, ref.db, ref.key, entry)
 
+    def discard(self, db: str, key: str) -> None:
+        """Drop the entry of a record; nothing when there is none."""
+        self._read().pop(state_key(db, key), None)
+
     def changes(self, db: str | None = None) -> Iterator[ChangeUnit]:
         sec = self._read()
         for k in sorted(k for k in sec if isinstance(k, str)):
