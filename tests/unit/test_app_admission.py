@@ -684,3 +684,45 @@ def test_gate_waits_first_is_free_per_target_and_counts_a_ticket_once(monkeypatc
     got = adm.count_wip(rows, {}, waits)
     assert got.review == ("app:r1",)
     assert got.gated == (("app:t3", "feature/x"), ("app:t4", "develop"))
+
+
+def _gate_wip_facts(monkeypatch, waits):
+    """Facts whose WIP comes from `count_wip` over the given gate waits (limit 2, nothing else)."""
+    from beads_orch.services.admission import AdmissionFacts
+
+    monkeypatch.setattr(adm, "has_label", lambda db, x, lb: False)
+    wip = adm.count_wip({"app": []}, {}, waits)
+    return AdmissionFacts(wip_limit=2, wip=lambda: wip), wip
+
+
+def test_stage_3_agent_run_is_held_by_counted_gate_waits_through_order_ready(monkeypatch):
+    """Three tickets wait for gate capacity on one target, wip_limit 2: two count (the first is
+    free), a ready stage-3 ticket of a started change is held; once the first gate starts the
+    count drops and the ticket is admitted. Reviews and expedited tickets keep their exemption."""
+    from beads_orch import flow, loop
+
+    monkeypatch.setattr(loop, "log", lambda *_: None)
+    s = {"pipeline": {"app": {"proposal": {"ticket": "s3"}}}}  # a started change: stage 3
+    cand = flow.Candidate("app", {"id": "s3"}, "impl", "work", 0, None)
+    other = flow.Candidate("app", {"id": "s3b"}, "impl", "work", 1, None)
+    review = flow.Candidate("app", {"id": "rv"}, "reviewer", "review", 2, None)
+    mark = [{"db": "app", "kind": "ticket", "id": "s3", "since": "t"}]
+    assert flow.stage(cand, s, []) == 3
+
+    def ids(cands, marks=()):
+        facts, _ = facts_for[0]
+        got = loop.order_ready("app", cands, s, [], list(marks), facts)
+        return [c.issue["id"] for c in got]
+
+    three = [("app", t, "feature/x") for t in ("t1", "t2", "t3")]
+    facts_for = [_gate_wip_facts(monkeypatch, three)]
+    assert len(facts_for[0][1].gated) == 2  # the first of the queue is free
+    assert ids([cand]) == []  # lone candidate: held
+    assert ids([cand, other]) == []  # several candidates: held
+    assert ids([review]) == ["rv"]  # reviews keep their exemption
+    assert ids([cand], mark) == ["s3"]  # expedited keeps its exemption
+
+    facts_for[0] = _gate_wip_facts(monkeypatch, three[1:])  # the first gate started
+    assert len(facts_for[0][1].gated) == 1
+    assert ids([cand]) == ["s3"]
+    assert ids([cand, other]) == ["s3"]  # one place left, taken by the stage-3 ticket
