@@ -737,3 +737,14 @@ def test_req236_tc6_release_gate_sends_no_check(monkeypatch, tmp_path):
     gate = [c for c in calls if c[0][0] == "bash"]
     assert [c[0] for c in gate] == [["bash", "-lc", "CMD"]]
     assert not (gate[0][1].get("extra_env") or {}).get("ORCH_GATE_STATUS")
+
+
+@pytest.mark.parametrize("repo_cfg", [{}, {"fix_command": ""}])
+def test_req684_run_fix_without_key_starts_nothing(monkeypatch, repo_cfg):
+    monkeypatch.setattr(gitops.C, "repos", {"r": repo_cfg}, raising=False)
+
+    def boom(*a, **kw):
+        raise AssertionError("_gate_once must not run")
+
+    monkeypatch.setattr(gitops, "_gate_once", boom)
+    assert gitops.run_fix("r", "/nonexistent", "t-1") is None
