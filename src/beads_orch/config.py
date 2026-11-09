@@ -476,6 +476,73 @@ def _check_api_url(where: str, url: str, urlsplit: Callable[[str], Any]) -> None
         raise ConfigError(f"{where} api_url must not contain a query or fragment")
 
 
+_AR_KEYS = ("every", "on", "role", "target", "approval")
+_AR_ON = ("release", "debt")
+_AR_TARGET = "docs/architecture-target.md"
+
+
+def _check_architecture_review(repos: dict, roles: dict) -> None:
+    """Validate `[repos.<db>.architecture_review]` (ADR-0164 Decision 1, REQ-696)."""
+    for db, repo in repos.items():
+        table = repo.get("architecture_review") if isinstance(repo, dict) else None
+        if table is None:
+            continue
+        where = f"orch.toml: [repos.{db}] architecture_review"
+        if not isinstance(table, dict):
+            raise ConfigError(f"{where} must be a table, got {type(table).__name__}")
+        for name in table:
+            if name not in _AR_KEYS:
+                raise ConfigError(
+                    f"{where}.{str(name)[:64]} is unknown; keys are {_AR_KEYS!r} (repo {db})"
+                )
+        every = table.get("every")
+        if "every" in table and (
+            isinstance(every, bool) or not isinstance(every, int) or every < 1
+        ):
+            raise ConfigError(f"{where}.every must be an integer >= 1, got {every!r:.40}")
+        on = table.get("on", [])
+        if not isinstance(on, list) or any(x not in _AR_ON for x in on):
+            raise ConfigError(f"{where}.on must be a list of {_AR_ON!r}, got {on!r:.60}")
+        target = table.get("target", _AR_TARGET)
+        if (
+            not isinstance(target, str)
+            or not target
+            or target.startswith(("/", "\\"))
+            or ":" in target
+            or ".." in target.replace("\\", "/").split("/")
+        ):
+            raise ConfigError(
+                f"{where}.target must be a repo-relative path without '..', got {target!r:.80}"
+            )
+        if table.get("approval", "human") not in ("human", "repo"):
+            raise ConfigError(
+                f'{where}.approval must be "human" or "repo", got {table["approval"]!r:.40}'
+            )
+        role = table.get("role", "arch")
+        if not isinstance(role, str):
+            raise ConfigError(f"{where}.role must be a string, got {role!r:.40}")
+        if "every" in table or on:
+            rc = roles.get(role)
+            if not isinstance(rc, dict) or rc.get("kind") != "work":
+                raise ConfigError(
+                    f'{where}.role must name a role of kind "work" in [roles], got {role!r:.40}'
+                )
+
+
+def architecture_review(cfg_repo: dict) -> dict | None:
+    """The normalized architecture_review table of a repo with defaults, or None when off."""
+    table = cfg_repo.get("architecture_review") if isinstance(cfg_repo, dict) else None
+    if not isinstance(table, dict) or not ("every" in table or table.get("on")):
+        return None
+    return {
+        "every": table.get("every"),
+        "on": list(table.get("on", [])),
+        "role": table.get("role", "arch"),
+        "target": table.get("target", _AR_TARGET),
+        "approval": table.get("approval", "human"),
+    }
+
+
 def _check_review_providers(cfg: Config) -> None:
     """Post-plugin check: every provider name is registered."""
     _check_review_requests(cfg.repos)
@@ -700,6 +767,7 @@ class Config:
         _check_role_keys(self.roles)
         _check_gate_target(self.repos, self.roles)
         _check_flaky_debt(self.repos, self.roles)
+        _check_architecture_review(self.repos, self.roles)
         _check_conflict_role(self.repos, self.roles)
         _check_test_budget(self.repos)
         _check_prompt_caps(self.repos)
