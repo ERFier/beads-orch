@@ -7,8 +7,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import gitops, journal, loop
+from beads_orch import journal, loop
 from beads_orch.agents import render, ticket_context
+from beads_orch.app import gate as gates
 from beads_orch.beads import issue
 from beads_orch.config import C
 
@@ -260,7 +261,7 @@ def test_req174_a_hostile_test_name_stays_in_escaped_json(env, name):
     (t,) = debt_tickets(env)
     desc = t["description"]
     assert not any(ln.strip().upper().startswith("TEST:") for ln in desc.splitlines())
-    assert gitops.test_cmd(t, DB) == "pytest -q"
+    assert gates.test_cmd(t, DB) == "pytest -q"
     fences = [ln for ln in desc.splitlines() if ln.lstrip().startswith("```")]
     assert fences == ["```json", "```"]  # only the fence orch writes
     block = desc.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
@@ -277,7 +278,7 @@ def test_req174_a_all_hostile_names_together(env):
     loop._gate_debt({})
     (t,) = debt_tickets(env)
     assert not any(ln.strip().upper().startswith("TEST:") for ln in t["description"].splitlines())
-    assert gitops.test_cmd(t, DB) == "pytest -q"
+    assert gates.test_cmd(t, DB) == "pytest -q"
     assert "\u2028" not in t["description"]
 
 

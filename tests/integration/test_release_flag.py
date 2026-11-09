@@ -13,6 +13,7 @@ import pytest
 from beads_orch import gitops, hooks, pipeline, specs, state
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
+from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
 from beads_orch.app import reactions
 from beads_orch.config import C
@@ -62,7 +63,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "wt"))
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (True, "", "code"))
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (True, "", "code"))
     monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: e.events.append(("close", tid)))
     monkeypatch.setattr(
         gitops, "issue", lambda db, tid: {"id": tid, "title": "t", "metadata": e.meta}

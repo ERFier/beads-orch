@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 
 from . import test_req_gate_backends as base
@@ -103,7 +103,7 @@ def test_req394_failed_gate_leaves_no_worktree(ws, cfg, monkeypatch, how):  # no
     run._feature_branch(ws)
     before = _git(ws, "worktree", "list")
     seen: list[str] = []
-    real = gitops.replay_gate
+    real = gates.replay_gate
 
     def spy(db, item, path, *args, **kw):
         seen.append(str(path))
@@ -111,7 +111,7 @@ def test_req394_failed_gate_leaves_no_worktree(ws, cfg, monkeypatch, how):  # no
             raise RuntimeError("gate blew up")
         return real(db, item, path, *args, **kw)
 
-    monkeypatch.setattr(gitops, "replay_gate", spy)
+    monkeypatch.setattr(gates, "replay_gate", spy)
     if how == "raises":
         with pytest.raises(RuntimeError):
             _run("feature/x", "--stage", "base")

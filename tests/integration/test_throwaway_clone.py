@@ -12,7 +12,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch import config as config_module
+from beads_orch import gitops, util
+from beads_orch.adapters import gate as gate_adapter
 
 pytestmark = pytest.mark.req("REQ-151")
 
@@ -37,6 +39,8 @@ def clone_env(tmp_path, monkeypatch):
     tip = git(repo, "rev-parse", "HEAD")
     config = SimpleNamespace(wt_root=tmp_path / "wt", repos={"db": {}}, gate_shell=["bash", "-c"])
     monkeypatch.setattr(gitops, "C", config)
+    monkeypatch.setattr(gate_adapter, "C", config)
+    monkeypatch.setattr(config_module.C, "gate_shell", config.gate_shell, raising=False)
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     # Clones do not inherit the source repository's local identity configuration.
     monkeypatch.setenv("GIT_AUTHOR_NAME", "Test")
@@ -115,7 +119,7 @@ def test_command_changes_only_clone_refs(clone_env, capsys):
     repo, tip, _ = clone_env
     before = git(repo, "show-ref")
     with gitops.throwaway_clone("db", "_pipeline-refs", tip) as path:
-        result = gitops.run_command(
+        result = gate_adapter.run_command(
             "db",
             path,
             "git branch -f develop HEAD~1 && git tag -f v0.0.1 && "
@@ -154,7 +158,7 @@ def test_command_outcomes_cleanup(clone_env, monkeypatch, setup, command, rc, se
         config.repos["db"]["gate_setup"] = setup
     monkeypatch.setenv("OPERATOR_VALUE", "inherited")
     with gitops.throwaway_clone("db", "_pipeline-outcome", tip) as path:
-        result = gitops.run_command("db", path, command, 30)
+        result = gate_adapter.run_command("db", path, command, 30)
         assert result.rc == rc
         assert result.setup_failed is setup_failed
         assert result.output == output
@@ -170,7 +174,7 @@ def test_timeout_kills_child_and_removes_clone(clone_env, tmp_path):
     _, tip, _ = clone_env
     pidfile = tmp_path / "child.pid"
     with gitops.throwaway_clone("db", "_pipeline-timeout", tip) as path:
-        result = gitops.run_command(
+        result = gate_adapter.run_command(
             "db", path, f"sleep 30 & echo $! > {shlex.quote(str(pidfile))}; wait", 1
         )
         assert result.rc is None
@@ -234,13 +238,17 @@ def test_raising_gate_setup_removes_clone(clone_env, monkeypatch):
     _, tip, config = clone_env
     config.repos["db"]["gate_setup"] = "true"
 
-    def fail(*args, **kwargs):
+    real = util.sh
+
+    def fail(argv, *args, **kwargs):
+        if argv[0] != "bash":  # only the gate shell fails; the clone's git calls go on
+            return real(argv, *args, **kwargs)
         raise OSError("shell could not start")
 
-    monkeypatch.setattr(gitops, "sh", fail)
+    monkeypatch.setattr(util, "sh", fail)
     with pytest.raises(OSError, match="shell could not start"):
         with gitops.throwaway_clone("db", "_pipeline-setup-exception", tip) as path:
-            gitops.run_command("db", path, "true", 30)
+            gate_adapter.run_command("db", path, "true", 30)
     assert not path.exists()
 
 
@@ -270,9 +278,9 @@ def test_command_delegates_setup_path_timeout_and_measures_duration(clone_env, m
         return 3, "captured output", True, False
 
     clock = iter([10.0, 12.5])
-    monkeypatch.setattr(gitops, "_gate_once", once)
-    monkeypatch.setattr(gitops.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(gate_adapter, "stage_run", once)
+    monkeypatch.setattr(gate_adapter.time, "monotonic", lambda: next(clock))
     path = config.wt_root / "db" / "_pipeline-command"
-    result = gitops.run_command("db", path, "operator command", 17)
+    result = gate_adapter.run_command("db", path, "operator command", 17)
     assert calls == [("db", str(path), "operator setup", "operator command", 17)]
-    assert result == gitops.CommandRun(3, "captured output", True, 2.5)
+    assert result == gate_adapter.CommandRun(3, "captured output", True, 2.5)

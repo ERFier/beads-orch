@@ -98,3 +98,5 @@ In the target architecture:
 | F2 (done) | `beads-orch-r28a` flow-engine-tickets | the engine drives Ticket and Review ([ADR-0144](adr/0144-flow-engine-tickets.md)) |
 | F3 (done) | `beads-orch-j1ot` flow-engine-changes | the engine drives the change-level units ([ADR-0161](adr/0161-flow-engine-changes.md)) |
 | A3 (done) | `beads-orch-ajoz` flag-propagation | priority, expedite and release flag carried from parent to units ([ADR-0145](adr/0145-flag-propagation.md)) |
+
+`beads-orch-6p7e` moved the gate into the layers: `services/gate.py`, `adapters/gate.py` and `app/gate.py` ([ADR-0163](adr/0163-gitops-gate-split.md)).
