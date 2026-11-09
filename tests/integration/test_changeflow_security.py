@@ -93,6 +93,7 @@ def test_req665_change_merge_node_with_open_tickets_merges_nothing(folder, monke
 # ------------------------------------------------- unknown nodes are never a transition
 
 
+@pytest.mark.req("REQ-687")
 @pytest.mark.req("REQ-665")
 @pytest.mark.parametrize("node", ["bogus", "../x\n", "run", "needs-human", "merge", "start", 7])
 def test_req665_unknown_change_node_is_derived_and_never_stored(flow_env, node):
@@ -111,20 +112,51 @@ def test_req665_unknown_change_node_is_derived_and_never_stored(flow_env, node):
     assert "../x" not in json.dumps(journal.read())
 
 
+@pytest.mark.req("REQ-687")
 @pytest.mark.req("REQ-665")
 @pytest.mark.parametrize("node", ["bogus", "../x", "tickets", "change-merge", "done", ["run"]])
 def test_req665_unknown_archive_node_is_derived_and_never_stored(flow_env, node):
     s = {}
-    _put(s, "x", {"epic": "e-1", "tickets": {"e-1.1": []}, "node": "archive",
+    _put(s, "openspec/changes/archived-integration-openspec", {"epic": "e-1", "tickets": {"e-1.1": []}, "node": "archive",
                   "archive_ticket": "a-1", "archive_node": node})  # fmt: skip
-    ref = UnitRef(UnitKind.ARCHIVE, "db", "x")
-    assert changes(s).get("db", "x").archive.node == "start"  # no row: the safe first node
+    key = "openspec/changes/archived-integration-openspec"  # a folder named like the outcomes
+    ref = UnitRef(UnitKind.ARCHIVE, "db", key)
+    assert changes(s).get("db", key).archive.node == "start"  # no row: the safe first node
     assert changeflow.fire(s, ref, "merged") is None  # `merged` leaves `merge`, not `start`
     assert flow_env.held == [("db", "a-1", "flow: no edge for merged at start")]
     assert flow_env.seen == []
-    assert s["specs"]["db:x"]["archive_node"] == node
+    assert s["specs"][f"db:{key}"]["archive_node"] == node
     (line,) = _drift()
-    assert (line["unit"], line["from"]) == ("archive:db:x", "start")
+    assert (line["unit"], line["from"]) == (f"archive:db:{key}", "start")
+
+
+@pytest.mark.req("REQ-687")
+@pytest.mark.req("REQ-665")
+@pytest.mark.parametrize(
+    ("node", "outcome"),
+    [
+        ("archive\n", "archived"),  # the outcome `archive` would take, with a forged spelling
+        ("change-merge ", "archived"),
+        ("Archive", "archived"),
+        ("tickets\x00", "archived"),
+        ("../x", "archived"),
+    ],
+)
+def test_req687_outcome_of_a_forged_node_is_refused_not_taken(flow_env, node, outcome):
+    """An outcome only the forged node string would take is no transition: the derived node
+    (`tickets`) takes it as its own edge or refuses it, the stored value is never rewritten."""
+    s = {}
+    _put(s, "x", {"epic": "e-1", "tickets": {"e-1.1": []}, "node": node})
+    ref = UnitRef(UnitKind.CHANGE, "db", "x")
+    assert changes(s).get("db", "x").node == "tickets"
+    result = changeflow.fire(s, ref, outcome)
+    assert s["specs"]["db:x"]["node"] == node  # never written back over the forged value
+    assert all(e.after != "archive" or e.before == "tickets" for e in flow_env.seen)
+    assert result is None and flow_env.seen == []
+    assert flow_env.held == [("db", "e-1", "flow: no edge for archived at tickets")]
+    assert "\x00" not in json.dumps(journal.read()) and "\n" not in json.dumps(
+        [x.get("from") for x in journal.read()]
+    )
 
 
 # ------------------------------------------------- text never becomes an outcome or a flag
@@ -143,6 +175,10 @@ def test_req665_text_with_outcome_names_sets_no_flag_or_node(folder, monkeypatch
         "title": NAMES,
         "description": f"TEST: true\n{NAMES}\nnode: archive",
         "status": "open",
+        # what an agent's result leaves on the ticket: notes, labels and metadata with the names
+        "notes": f"summary: {NAMES}",
+        "labels": ["archived", "integration", "tickets-done"],
+        "metadata": {"node": "change-merge", "outcome": "archived", "flags": ["integration"]},
     }
     monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "priority": 1, **tricks})
     monkeypatch.setattr(gitops, "merge_or_hold", lambda *a: pytest.fail("a merge was started"))
@@ -157,7 +193,7 @@ def test_req665_text_with_outcome_names_sets_no_flag_or_node(folder, monkeypatch
 # ------------------------------------------------- an archive ticket with a hostile Spec line
 
 
-@pytest.mark.req("REQ-652")
+@pytest.mark.req("REQ-689")
 @pytest.mark.req("REQ-665")
 @pytest.mark.parametrize(
     "spec_line",
@@ -192,7 +228,13 @@ def test_req652_archive_ticket_with_a_bad_spec_is_a_cannot_run_hold(
     archive.process_archive("db", issue, "archive", {}, s)
     assert calls == []  # no openspec CLI, no worktree, no git
     ((db, tid, why),) = holds
-    assert (db, tid) == ("db", "a-1") and why
+    assert (db, tid) == ("db", "a-1")
+    assert why == (
+        "archive ticket without a Spec: line for this repo"
+        if spec_line in ("", "Spec: other:openspec/changes/x")
+        else why
+    )
+    assert "Spec: line" in why or "OpenSpec" in why or "change name" in why, why
     assert changes(s).get("db", "openspec/changes/x").archive.node == "needs-human"
     assert [e.after for e in flow_env.seen] == ["needs-human"]
 
@@ -233,6 +275,7 @@ def test_req665_25_signatures_log_20_lines_over_both_flows(flow_env, capsys):
 # ------------------------------------------------- `orch flow drift` escapes a hostile key
 
 
+@pytest.mark.req("REQ-652")
 @pytest.mark.req("REQ-665")
 def test_req665_flow_drift_escapes_a_hostile_change_key(flow_env, capsys):
     evil = "x\n\x1b]0;pwned\x07\x1b[31mred\r\x00‮"
@@ -258,6 +301,8 @@ def test_req665_flow_drift_escapes_a_hostile_change_key(flow_env, capsys):
 @pytest.mark.req("REQ-688")
 @pytest.mark.req("REQ-665")
 def test_req688_raising_change_merge_effect_keeps_branches_and_node(env, published):  # noqa: F811
+    """Pins the write-after-effect order: an effect that raises leaves the node, the version and
+    every ref as they were (the effect here fails before any git step)."""
     e = env
     ticketflow.reset()
     e.rec["node"] = "change-merge"
