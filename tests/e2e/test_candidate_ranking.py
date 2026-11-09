@@ -788,7 +788,16 @@ def test_a_ranking_after_a_change_merge_leaves_out_that_changes_candidates(
     covered = _new(ws, "Covered by the merged change")
     other = [i for i in _candidate_ids(ws) if i != covered]
     st = _spec_state([])
-    st["pipeline"] = {SYS: {"proposed": [{"change": "foo", "candidates": [covered]}]}}
+    st["pipeline"] = {
+        SYS: {
+            "proposed": [{"change": "foo", "candidates": [covered]}],
+            "state": "running",  # close-candidates of the merged change is still to run
+            "change": "sys:openspec/changes/foo",
+            "name": "foo",
+            "steps": ["merge", "close-candidates", "plan"],
+            "index": 1,
+        }
+    }
     (ws.sys / ".orchestra" / "state.json").write_text(json.dumps(st))
     ws.orch("run", "--once")  # the merge trigger creates the ranking ticket
     (tid,) = _ranking_tickets(ws)
