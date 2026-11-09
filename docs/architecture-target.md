@@ -103,4 +103,4 @@ In the target architecture:
 
 ## Phase 2
 
-Phase 1 built the layers beside the old code; the legacy layer kept its size. [ADR-0168](adr/0168-legacy-dissolution.md) empties it: a `platform` layer for shared infrastructure, a target for every legacy module, moves by codemod in bottom-up steps, a plugin facade `beads_orch.plugin` while the old import paths vanish, and a legacy ratchet in the gate.
+Phase 1 built the layers beside the old code; the legacy layer kept its size. [ADR-0168](adr/0168-legacy-dissolution.md) empties it: a `platform` layer for shared infrastructure, a target for every legacy module, moves by codemod in bottom-up steps, old import paths that vanish in the step that moves them, and a legacy ratchet in the gate.

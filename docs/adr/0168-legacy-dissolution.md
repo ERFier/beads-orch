@@ -9,14 +9,14 @@ Status: Proposed · Date: 2026-11-09 · Epic `beads-orch-gvnro` · Done interact
 - **Module splitting was dropped, not done.** `beads-orch-92at` (module-split, filed 2026-10-23 at P3) never won a ranking. It was closed on 2026-11-05 as "superseded by the architecture rework lanes", but none of those lanes moves a module.
 - **Done was recorded by a process event.** 15 of the 17 phase-1 candidates were closed as "Covered by change X, merged". `beads-orch-s7a3` (event-reactions) is still open with 19 inline `notify_event` calls left, although `docs/architecture-target.md` listed it as done.
 - **Tests are the main cost of a move.** About 3,000 monkeypatches in `tests/` target attributes of legacy modules (`gitops` 613, `kinds` 401, `pipeline` 366, `loop` 361, `cli` 127). ADR-0119 rejected moving modules first for this reason.
-- **Some legacy paths are public.** `docs/extending.md` tells plugin authors to import `beads_orch.hooks`, `beads_orch.config.C`, `beads_orch.pipeline.Outcome`, `beads_orch.beads.bd_close`, `beads_orch.strategies.Strategy`, `beads_orch.gatebackends`, `beads_orch.doctor`, `beads_orch.reviewreq`, `beads_orch.secrets`, and names `beads_orch.kinds.needs_human`, `beads_orch.gitops` and `beads_orch.agents` helpers.
+- **No import path is public yet.** orch has not been released publicly and has no external plugins (user, 2026-11-09). `docs/extending.md` shows plugin examples that import `beads_orch.hooks`, `beads_orch.config.C`, `beads_orch.pipeline.Outcome`, `beads_orch.beads.bd_close`, `beads_orch.strategies.Strategy`, `beads_orch.gatebackends`, `beads_orch.doctor`, `beads_orch.reviewreq`, `beads_orch.secrets`, and names `beads_orch.kinds.needs_human`, `beads_orch.gitops` and `beads_orch.agents` helpers; these examples follow the code.
 - **Some shared infrastructure fits no layer.** `config` is imported by 48 modules (14 in the new layers), `util` by 47 (16), `hooks` by 31, `journal` by 19. `store` may not import `adapters`, so this infrastructure cannot move into `adapters` without breaking `store`.
 
 ## Decision
 
 ### Decision 1: The goal is an empty legacy layer
 
-At the end of phase 2, `src/beads_orch` has no module outside the layer packages except `__init__.py`, `__main__.py` and the plugin facade (Decision 4). Every moved module obeys its layer's import rules from the step that moves it: the import check of ADR-0119 Decision 6 is the step's done check, not a later cleanup.
+At the end of phase 2, `src/beads_orch` has no module outside the layer packages except `__init__.py` and `__main__.py`. Every moved module obeys its layer's import rules from the step that moves it: the import check of ADR-0119 Decision 6 is the step's done check, not a later cleanup.
 
 ### Decision 2: A `platform` layer for shared infrastructure
 
@@ -41,9 +41,9 @@ The layer map in `docs/architecture-target.md` and `tests/unit/test_import_bound
 
 A step may refine a row (for example split a module across two targets) when its code shows a better cut; the step's ticket records why.
 
-### Decision 4: A stable plugin facade; old import paths vanish
+### Decision 4: Old import paths vanish; no compatibility layer
 
-`beads_orch.plugin` becomes the documented plugin API. It re-exports what `docs/extending.md` documents today, and `docs/extending.md` uses only it, so later moves inside the layers do not change what plugins import. The old module paths get no shims: the step that moves a module removes its old path in the same branch (user decision 2026-11-09: there are no external plugins yet). A `removed` changelog fragment per step names the vanished paths and points to `beads_orch.plugin`; a `changed` fragment in the groundwork announces the facade.
+The step that moves a module removes its old path in the same branch: no shims, no re-exports and no facade (user decision 2026-11-09: no import path is public, the project has not been released publicly). `docs/extending.md` and the bundled skills follow each step and import from the new homes. Changelog fragments describe user-visible behaviour only; import paths are not part of it.
 
 ### Decision 5: Moves by codemod, one step per module group
 
@@ -51,7 +51,7 @@ A script under `scripts/` moves a module or a set of names: it rewrites imports 
 
 Each step is one branch off `develop` that passes the full gate and is merged into `develop` after a green gate (user decision 2026-11-09). Order: groundwork, then bottom-up so that every move finds its dependencies already in a layer:
 
-1. Groundwork: the `platform` layer in the map and the import check, the legacy ratchet (Decision 6), the codemod script, the plugin facade, `docs/extending.md` on the facade.
+1. Groundwork: the `platform` layer in the map and the import check, the legacy ratchet (Decision 6), the codemod script.
 2. Pure modules into `core`.
 3. `platform`, part 1: `util`, `agent_env`, `journal`, `progress`.
 4. `platform`, part 2: `secrets`, `layers`, `confkeys`, `config`, `schedule`, `feature_registry`, `hooks`.
@@ -77,7 +77,7 @@ A phase-2 ticket is closed only when its check passes: the moved modules are gon
 
 - **Keep moving behaviour through new services only (phase 1 style).** Measured over phase 1, this leaves the legacy layer at the same size and adds a second structure.
 - **Rewrite tests onto ports and fakes while moving.** Better tests, but several times slower; it can follow per module after phase 2.
-- **Deprecated shims for one release.** Chosen first, then dropped by the user on 2026-11-09: there are no external plugins yet, and shims would keep the old paths alive for tests and code to lean on.
+- **Deprecated shims or a stable plugin facade.** Considered first, then dropped by the user on 2026-11-09: no import path is public yet, and shims or a facade would keep old paths alive for tests and code to lean on. A stable plugin API can be decided before the first public release.
 - **Put shared infrastructure into `adapters`.** `store` may not import `adapters`, and `config` and `util` are imported from every outer layer.
 - **Run phase 2 as orch candidates.** The steps touch every module and conflict with any change in flight; the user decided to run them interactively while orch is drained.
 
@@ -86,8 +86,8 @@ A phase-2 ticket is closed only when its check passes: the moved modules are gon
 - While phase 2 runs, orch is drained, and no other change may be in flight: every step touches modules that other changes edit.
 - The codemod cannot see every patch: a name imported by value into another module is patched where it is used, not where it is defined. Such patches surface as failing tests and are fixed by hand.
 - Import cycles that legacy hid will show up when a module enters a layer. Breaking them is part of the step that meets them.
-- A plugin written against an old path breaks at the step that moves it; `beads_orch.plugin` is the only path that stays.
+- Every step changes import paths that local plugins, scripts or notes may use. There are none outside this repo today.
 
 ## Migration
 
-No configuration, result-file or state change. Plugin authors import from `beads_orch.plugin`; the old module paths are removed without a transition.
+No configuration, result-file or state change. Import paths change without a transition; `docs/extending.md` shows the new ones.
