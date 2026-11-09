@@ -14,7 +14,7 @@ Coverage: beads-orch-1j7c2 full
 
 ## What Changes
 
-- **When a change gets the review (REQ-704).** A Change or BugBatch record with an integration branch, whose epic or a ticket below it carries `security-sensitive`, gets one change security review when its tickets are done. Changes without such a ticket, mini changes, standalone tickets and repos without integration branches keep today's behaviour.
+- **When a change gets the review (REQ-704).** Every Change or BugBatch record with an integration branch gets one change security review when its tickets are done, if `general.security_review_role` is not empty. No Beads label decides it: an agent with `bd` could remove the label and skip the review (R-212, REQ-131 (e), human answer `beads-orch-gu8ff.18` option C). Mini changes, standalone tickets and repos without integration branches keep today's behaviour.
 - **Ticket reviews (REQ-705).** A ticket of such a change gets its role's normal `review_role`. `security-sensitive` no longer swaps its reviewer. Everywhere else, the swap stays as today.
 - **The review ticket (REQ-706).** orch files `Security review of change <name> (round <n>)` below the epic with `role:<security_review_role>` and the epic's `change:` label. It runs read-only in a worktree at the integration branch's head. orch recognises it by the change record, never by a label. Its description lists the change's tickets and the REQ/SREQ ids they and the change folder name.
 - **A change-level prompt (REQ-707).** `change-security-review.md` with a new first line: the subject is the change (`$BASE...$BRANCH`), the input is the change folder, the threat model and the listed ids. The result fields stay those of `security-review.md`.
@@ -48,7 +48,7 @@ Out of scope:
 ### New Capabilities
 
 - `change-security-review`:
-  - A change with a security-sensitive ticket gets one change security review (REQ-704).
+  - A change with an integration branch gets one change security review (REQ-704).
   - Tickets of such a change get their normal review (REQ-705).
   - orch files the change security review ticket (REQ-706).
   - The change security review has its own bundled prompt (REQ-707).
@@ -71,5 +71,5 @@ Out of scope:
   - `services/` (new pure helper module for the due rule, the description texts and the id extraction), `store`/state for the record field.
   - `prompts/change-security-review.md` (new), `prompts/planner.md`; `tests/fakes/agent` recognises the new first line.
   - `doctor.py`: the security reviewer role check also covers the change review.
-- **Tests:** unit tests for the pure helper, the flow definition and the prompt; integration tests for filing, approval, findings and the bound with the fake `bd` and fake agent; one e2e test of a change with a security-sensitive ticket through to the change merge.
+- **Tests:** unit tests for the pure helper, the flow definition and the prompt; integration tests for filing, approval, findings and the bound with the fake `bd` and fake agent; one e2e test of a change with an integration branch through to the change merge.
 - **Invariants:** no push, no tag. The review merges nothing; the base branch still moves only by the change merge through `merge_into`. Agent output becomes ticket text only inside an escaped JSON block, and only orch sets labels, parents and the role of the tickets it files. The loop never stops on an error of these steps.
