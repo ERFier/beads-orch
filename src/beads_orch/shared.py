@@ -19,6 +19,7 @@ SHARED_FIELDS = (
     "attempts",
     "review_rounds",
     "sendbacks",
+    "conflict_sendbacks",
     "replans",
     "history",
     "findings",
@@ -26,7 +27,16 @@ SHARED_FIELDS = (
     "sent_back",
     "questions_at_replan",
 )
-_ALWAYS = ("attempts", "review_rounds", "sendbacks", "replans", "history", "findings", "branch")
+_ALWAYS = (
+    "attempts",
+    "review_rounds",
+    "sendbacks",
+    "conflict_sendbacks",
+    "replans",
+    "history",
+    "findings",
+    "branch",
+)
 HISTORY_KEEP = 20
 MAX_BYTES = 16 * 1024
 METADATA_KEY = "orch"
@@ -242,7 +252,14 @@ def migrate(s: dict) -> None:
         log(f"state: {len(todo)} ticket records of {db} written to Beads")
 
 
-_COUNTERS = ("attempts", "review_rounds", "sendbacks", "replans", "questions_at_replan")
+_COUNTERS = (
+    "attempts",
+    "review_rounds",
+    "sendbacks",
+    "conflict_sendbacks",
+    "replans",
+    "questions_at_replan",
+)
 _logged: set[tuple[str, str]] = set()
 
 

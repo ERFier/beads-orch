@@ -392,7 +392,12 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
     for tid in unit.tickets:
         r = repo.get(db, tid)
         entries.append(
-            {n: getattr(r, n) for n in ("review_rounds", "sendbacks", "flaky_gates")} if r else {}
+            {
+                n: getattr(r, n)
+                for n in ("review_rounds", "sendbacks", "conflict_sendbacks", "flaky_gates")
+            }
+            if r
+            else {}
         )
         seen_names |= _seen(r.extra) if r else frozenset()
     beads_names = set().union(*per.values())
@@ -406,7 +411,7 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
         labels=frozenset(beads_names | seen_names),
         files=files,
         review_rounds=sum(_count(e, "review_rounds") for e in entries),
-        sendbacks=sum(_count(e, "sendbacks") for e in entries),
+        sendbacks=sum(_count(e, "sendbacks") + _count(e, "conflict_sendbacks") for e in entries),
         flaky=any(_count(e, "flaky_gates") > 0 for e in entries),
         seen_only=frozenset(seen_names - beads_names),
         observed=observed,

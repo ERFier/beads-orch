@@ -285,3 +285,9 @@ def test_req402_shape(doc, path, value, expected):
 def test_req402_validate_empty_and_non_dict_input(value):
     problems = validate(value)
     assert problems and all(isinstance(p, str) for p in problems)
+
+
+def test_req682_definition_shows_the_bound(doc):
+    bounds = {b["id"]: b for b in ticket(doc)["bounds"]}
+    assert bounds["conflict-sendbacks"]["key"] == "general.max_conflict_sendbacks"
+    assert validate(doc) == []

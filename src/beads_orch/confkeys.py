@@ -156,6 +156,13 @@ KEYS: tuple[Key, ...] = (
         since="0.9.0",
     ),
     Key(
+        "general.max_conflict_sendbacks",
+        "shared",
+        default=3,
+        help="Base-conflict send-backs before a human stop.",
+        since="0.60.0",
+    ),
+    Key(
         "general.wip_limit",
         "shared",
         default=2,
