@@ -6,6 +6,35 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.60.0] - 2026-11-08
+
+### Added
+
+- `orch doctor` now warns (never fails) when the bundled `orch-*` skills are not installed for interactive agents, or differ from this orch version, and names the fix `orch skills install --target claude --dir ~`.
+
+### Changed
+
+- A `release` step after `propose` in `[repos.<db>.pipeline] steps` is refused at load; move it before `propose` or to `[repos.<db>.release]` (ADR-0151).
+- A ticket whose `escalate_to` chain is cyclic now stops at `needs-human` after as many escalations as there are roles, instead of escalating without end.
+- Release merges and resolution merges run through the one merge service; a merge interrupted by a stop or a failed close is finished at the next start or pass from its saved step.
+- The flow engine now drives every ticket and review transition; `orch flow show` has a `review` level and the new edges, refused transitions hold the unit for a human, and a cyclic `escalate_to` chain now stops at `needs-human`.
+- The planner aims for the smallest-scope role again, and the bundled `impl-simple` description and ticket format ask for the files and functions to change by name instead of pasted code. A workspace's own description is kept.
+
+### Fixed
+
+- A change recorded as merged no longer has a missing merge step re-derived by the ready check; only the merge service writes steps.
+- A directory, symbolic link or submodule named `proposal.md` or `spec.md` no longer counts as a coverage declaration: the merge gate stops the proposal, and close-candidates closes nothing.
+- A negative stored escalation count now counts as the limit, so a cyclic escalation chain still stops at needs-human.
+- Fixed a test-only leak: the dedup cache of the Beads state mirror outlived a test, so a later test could miss the ticket's metadata; `fire()` itself saves its transition before it returns.
+- The flow shadow no longer reports `out-of-step` drift for the merge of a ticket approved with `orch approve`.
+- The merge-step recovery now drops and logs a step of a repo that is no longer configured, and a `state.json` entry stored under a key other than its unit, instead of keeping them and logging an error at every pass.
+- The security risk register has its R-206 row (gate hang stop and forged gate phases, ADR-0108) again; a merge had dropped it.
+
+### Removed
+
+- `[repos.<db>.pipeline] propose_early` is refused at load; delete it from `orch.toml` (ADR-0151).
+
+
 ## [0.59.0] - 2026-11-08
 
 ### Added
