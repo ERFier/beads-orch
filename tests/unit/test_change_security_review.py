@@ -94,3 +94,32 @@ def test_keys_and_titles():
     assert cs.fixes_key("db", "k", 3) == "security-fixes:db:k:3"
     assert cs.review_title("c", 3) == "Security review of change c (round 3)"
     assert cs.fixes_title("c", 1) == "Plan fixes for the security findings of change c (round 1)"
+
+
+def test_req709_byte_budget_pinned_below_argv_limit():
+    from beads_orch import budget
+
+    assert cs.TEXT_MAX_BYTES < budget.ARGV_MAX_BYTES
+
+
+def test_req709_fixes_text_is_bounded_in_bytes():
+    findings = [{"file": "é" * 500, "issue": "\U0001f600" * 500, "fix": "é" * 500}] * 30
+    text = cs.fixes_description("c", 1, "t-1", findings, {})
+    assert len(text.encode()) <= cs.TEXT_MAX_BYTES
+    block = json.loads(text.split("```json\n")[1].split("\n```")[0])
+    assert len(block["findings"]) + block["omitted_findings"] == 30
+    assert block["omitted_findings"] > 0
+
+    reqs = {f"REQ-{i}" + "x" * 480: "not satisfied: " + "y" * 480 for i in range(300)}
+    text = cs.fixes_description("c", 1, "t-1", [], reqs)
+    assert len(text.encode()) <= cs.TEXT_MAX_BYTES
+    block = json.loads(text.split("```json\n")[1].split("\n```")[0])
+    assert len(block["unsatisfied"]) + block["omitted_unsatisfied"] == 300
+    assert all(len(k) <= cs.KEY_MAX for k in block["unsatisfied"])
+
+
+def test_req706_review_text_is_bounded_in_bytes():
+    tickets = [(f"t-{i}", "é" * 500) for i in range(200)]
+    text = cs.review_description(None, "b", "d", tickets, [])
+    assert len(text.encode()) <= cs.TEXT_MAX_BYTES
+    assert "more tickets omitted" in text
