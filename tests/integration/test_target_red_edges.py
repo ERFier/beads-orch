@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops, loop
+from beads_orch.services import gate as gate_policy
 
 RED = 'echo "FAILED tests/other.py::test_a"; test ! -f bad.txt'
 NAMED = "tests/other.py::test_a"
@@ -100,13 +101,13 @@ def test_only_orchs_own_reproduce_command_is_run(env, monkeypatch, findings):
     "bad", ["-rf", "--help", "tests/a.py::t;touch pwned", "a b", "tests/$(id).py", "x`id`", ""]
 )
 def test_unsafe_failing_ids_are_ignored(env, monkeypatch, bad):
-    assert gitops.finding_test_ids(_findings(RED, bad)) == []
+    assert gate_policy.finding_test_ids(_findings(RED, bad)) == []
     _no_run(env, monkeypatch, _findings(RED, bad))
 
 
 def test_unsafe_ids_are_dropped_but_a_safe_one_still_has_to_fail(env):
     ids = f"-x, {NAMED}, a;b"
-    assert gitops.finding_test_ids(_findings(RED, ids)) == [NAMED]
+    assert gate_policy.finding_test_ids(_findings(RED, ids)) == [NAMED]
     s = _state(_findings(RED, ids))
     assert gitops.target_red("db", ITEM, s, str(env)) is True
     assert s["tickets"]["db:t-1"]["target_red"]["tests"] == [NAMED]

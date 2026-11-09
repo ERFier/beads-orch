@@ -1,6 +1,6 @@
 """REQ-46..REQ-48: gate fingerprint, skip only on an exact match, record after an own green run.
 
-Unit cases call `gitops.gate_fingerprint`, `gitops.gate_tree` and `gitops.run_gate(..., st=...)`
+Unit cases call `gate_policy.fingerprint`, `gitops.gate_tree` and `gitops.run_gate(..., st=...)`
 on a temporary git repo; flow cases run the real `orch` against the fakes with a gate that
 appends a line to a counter file (outside the worktree) per run.
 """

@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import hooks
+from .services import gate as gate_policy
 from .util import log
 
 _ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
@@ -245,7 +246,7 @@ class ShellBackend(LocalBackend):
         return {
             "status": kind,
             "steps": [_step(name, state)],
-            "failed_tests": gitops.gate_test_ids(output),
+            "failed_tests": gate_policy.gate_test_ids(output),
             "output": output,
         }
 
@@ -415,7 +416,9 @@ def result_collection_failure(result: Result) -> str:
     "". Such a failure is no test failure; a rerun cannot show it again (ny9l)."""
     from . import gitops
 
-    return gitops.collection_failure(result.output) or gitops.files_collection_failure(result.junit)
+    return gate_policy.collection_failure(result.output) or gitops.files_collection_failure(
+        result.junit
+    )
 
 
 def _outcome(status: str) -> str:

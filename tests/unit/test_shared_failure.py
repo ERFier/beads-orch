@@ -7,6 +7,7 @@ import pytest
 from beads_orch import gitops
 from beads_orch.config import C
 from beads_orch.gitops import FixCandidate
+from beads_orch.services import gate as gate_policy
 from tests.linearity import assert_linear
 
 
@@ -122,7 +123,7 @@ def test_files_paths(description, expected):
     ids=["unsafe-ids", "second-line", "id-limit"],
 )
 def test_req95_h_finding_test_ids(why, expected):
-    assert gitops.finding_test_ids(why) == expected
+    assert gate_policy.finding_test_ids(why) == expected
 
 
 @pytest.mark.parametrize(
@@ -151,29 +152,30 @@ def test_test_line_matches_test_cmd(monkeypatch, description, expected):
 def test_req95_h_huge_first_line_is_linear():
     # Cost at two sizes, never an absolute CPU limit (see tests/linearity.py).
     assert_linear(
-        lambda why: gitops.finding_test_ids(why),
+        lambda why: gate_policy.finding_test_ids(why),
         lambda n: "Failing tests: " + "a" * n,
         10**4,
         10**6,
     )
     assert_linear(
-        lambda why: gitops.finding_test_ids(why),
+        lambda why: gate_policy.finding_test_ids(why),
         lambda n: "x" * n + "\nFailing tests: a.py::t. Reproduce with: c.",
         10**4,
         10**6,
     )
     # Repeated markers without a closing ". Reproduce with: " must not rescan the line per marker.
     assert_linear(
-        lambda why: gitops.finding_test_ids(why),
+        lambda why: gate_policy.finding_test_ids(why),
         lambda n: ("Failing tests: " * (n // 15 + 1))[:n],
         10**4,
         10**6,
     )
-    assert gitops.finding_test_ids("Failing tests: " + "a" * 10**6) == []
+    assert gate_policy.finding_test_ids("Failing tests: " + "a" * 10**6) == []
     assert (
-        gitops.finding_test_ids("x" * 10**6 + "\nFailing tests: a.py::t. Reproduce with: c.") == []
+        gate_policy.finding_test_ids("x" * 10**6 + "\nFailing tests: a.py::t. Reproduce with: c.")
+        == []
     )
-    assert gitops.finding_test_ids(("Failing tests: " * 66667)[: 10**6]) == []
+    assert gate_policy.finding_test_ids(("Failing tests: " * 66667)[: 10**6]) == []
 
 
 def test_req95_i_candidate_text_is_compared_only(monkeypatch, tmp_path):

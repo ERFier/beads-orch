@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import bisect
-import fnmatch
-import hashlib
 import json
 import os
 import re
@@ -56,7 +54,6 @@ from .beads import (
 )
 from .config import (
     BRANCH_RE,
-    GATE_STAGES,
     C,
     Config,
     all_dbs,
@@ -85,7 +82,9 @@ from .hooks import Feature, emit, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .ports.units import ChangeUnit
+from .services import gate as gate_policy
 from .services.admission import change_merge_priority  # noqa: F401 - re-export (tests, ADR-0117)
+from .services.gate import GatePlan
 from .state import (
     OID_RE,
     IdNumber,
@@ -665,65 +664,6 @@ def _selected_cmd(i, db, merge=False, *, scope: str = "full") -> str:
     return C.repos[db].get("test_command", "")
 
 
-def glob_match(pattern: str, path: str) -> bool:
-    """Match segment globs iteratively in O(pattern segments * path segments)."""
-    patterns = pattern.split("/")
-    segments = path.split("/")
-    reachable = {0}
-    for part in patterns:
-        if not reachable:
-            return False
-        if part == "**":
-            # Zero or more segments from any reachable index covers this entire suffix.
-            reachable = set(range(min(reachable), len(segments) + 1))
-        else:
-            reachable = {
-                index + 1
-                for index in reachable
-                if index < len(segments) and fnmatch.fnmatchcase(segments[index], part)
-            }
-    return len(segments) in reachable
-
-
-class RuleChoice(NamedTuple):
-    names: tuple[str, ...]
-    command: str
-    reason: str
-
-
-def compose(commands: Sequence[str]) -> str:
-    """Keep one command verbatim, or guard each of several commands in order."""
-    if len(commands) == 1:
-        return commands[0]
-    return " && ".join("{ " + command + "\n}" for command in commands)
-
-
-def choose_rules(rules: Sequence[Mapping], stage: str, paths: tuple[str, ...] | None) -> RuleChoice:
-    """Choose validated rules only when they cover every changed path."""
-    eligible = [rule for rule in rules if stage in rule.get("stages", GATE_STAGES)]
-    if not eligible:
-        return RuleChoice((), "", "")
-    if paths is None:
-        return RuleChoice((), "", "changed paths unknown")
-    if not paths:
-        return RuleChoice((), "", "no changed paths")
-
-    matched = [False] * len(eligible)
-    for path in paths:
-        covered = False
-        for index, rule in enumerate(eligible):
-            if any(glob_match(pattern, path) for pattern in rule["paths"]):
-                matched[index] = True
-                covered = True
-        if not covered:
-            return RuleChoice((), "", f"{flow.one_line(path, 200)} matches no rule")
-
-    chosen = [rule for rule, used in zip(eligible, matched, strict=True) if used]
-    names = tuple(rule["name"] for rule in chosen)
-    commands = list(dict.fromkeys(rule["command"] for rule in chosen))
-    return RuleChoice(names, compose(commands), "")
-
-
 def gate_script(setup: str, command: str, check: str = "") -> str:
     """The script for the gate shell (ADR-0011 Decision 1, ADR-0040 Decision 2).
 
@@ -821,7 +761,7 @@ def _changed_bytes(paths: tuple[str, ...] | None) -> bytes:
     return "".join(p + "\0" for p in paths).encode("utf-8", errors="replace")
 
 
-_NOT_COMPUTED: tuple[str, ...] = ("<not computed>",)  # sentinel, compared by identity
+_NOT_COMPUTED = gate_policy.NOT_COMPUTED  # sentinel, compared by identity
 
 
 def gate_files(
@@ -1053,9 +993,6 @@ def probe_gate(db: str, cwd: str, command: str, timeout: int) -> tuple[int | Non
         db, cwd, setup, command, timeout, profile=False
     )
     return rc, setup_failed
-
-
-_ID_LINE = re.compile(r"^(FAILED|ERROR) (\S+)", re.MULTILINE)
 
 
 CANDIDATES_LINE_RE = re.compile(r"^Candidates:[ \t]*(?P<ids>[^\n]+)$", re.MULTILINE)
@@ -1402,55 +1339,10 @@ def change_candidate_ids(s: dict, db: str, k: str) -> list[str]:
     )
 
 
-def gate_test_ids(out: str) -> list[str]:
-    """Test ids from pytest summary lines; display only, never an argument (REQ-6)."""
-    ids: list[str] = []
-    for m in _ID_LINE.finditer(out):
-        tid = m.group(2)
-        if tid.startswith("-") or not _ID_OK.fullmatch(tid) or tid in ids:
-            continue
-        ids.append(tid)
-        if len(ids) == 10:
-            break
-    return ids
-
-
-def finding_test_ids(why: str) -> list[str]:
-    """Read at most ten safe ids from the finding's first line, never its cut tail."""
-    line = next(iter(why.splitlines()), "")
-    head = "Failing tests: "
-    start = line.find(head)
-    end = line.find(". Reproduce with: ", start + len(head)) if start >= 0 else -1
-    if end < 0:
-        return []
-    ids: list[str] = []
-    for tid in line[start + len(head) : end].split(", "):
-        if not tid.startswith("-") and _ID_OK.fullmatch(tid):
-            ids.append(tid)
-            if len(ids) == 10:
-                break
-    return ids
-
-
 def _stage_backends(db: str, stage: str) -> list[str]:
     """The backend names of a gate stage; `["shell"]` when the config has no such setting."""
     getter = getattr(C, "stage_backends", None)
     return getter(db, stage) if getter else ["shell"]
-
-
-_COLLECTION_FAILURE = re.compile(
-    r"Different tests were collected between|collection failure"
-    r"|errors? during collection|ERROR collecting|worker 'gw\d+' crashed"
-    r"|node down: Not properly terminated",
-    re.IGNORECASE,
-)
-
-
-def collection_failure(out: str) -> str:
-    """The marker of a gate failure that is no test failure (xdist collection mismatch, a
-    collection error, a crashed worker), else "". A rerun cannot show it again (ny9l)."""
-    m = _COLLECTION_FAILURE.search(out)
-    return m.group(0) if m else ""
 
 
 _WORKER_ID = re.compile(r"(?:^|::)gw\d+$")
@@ -1497,9 +1389,9 @@ def files_collection_failure(paths: Sequence[str]) -> str:
 
 def _failed(cmd: str, out: str, tail: str, why: str = "") -> str:
     """Gate failure finding: failing test ids (display only), the reproduce command, the tail."""
-    ids = gate_test_ids(out)
+    ids = gate_policy.gate_test_ids(out)
     named = f" Failing tests: {', '.join(ids)}." if ids else ""
-    why = why or collection_failure(out)
+    why = why or gate_policy.collection_failure(out)
     cause = f" Collection problem, not a test failure ({why}); no rerun." if why else ""
     return f"Acceptance gate failed ({cmd}).{cause}{named} Reproduce with: {cmd}.\n{tail}"
 
@@ -1729,7 +1621,7 @@ def _execute_gate(
     if check_failed and gate_kind == "code":
         why = f"Attempt check failed ({check}). Reproduce with: {check}.\n{out[-2500:]}"
         return False, why, "code", None
-    broken = collection_failure(out)
+    broken = gate_policy.collection_failure(out)
     if not broken and files is not None and files.report and gate_kind == "code":
         broken = report_collection_failure(files.report)
     if setup_failed or gate_kind != "code" or not has_rerun or broken:
@@ -1737,7 +1629,9 @@ def _execute_gate(
             return False, f"gate setup failed (exit {rc})\n{out[-2500:]}", gate_kind, None
         return False, _failed(cmd, out, out[-2500:], broken), gate_kind, None
     first = _failed(cmd, out, out[-1200:])
-    rc2, out2, setup_failed2, kind2, _ = once(rerun_cmd, True, False, first_ids=gate_test_ids(out))
+    rc2, out2, setup_failed2, kind2, _ = once(
+        rerun_cmd, True, False, first_ids=gate_policy.gate_test_ids(out)
+    )
     if rc2 is None:
         if hangs[-1] is not None:
             return (
@@ -1748,7 +1642,7 @@ def _execute_gate(
             )
         return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", None
     if rc2 == 0:
-        return True, "", "code", (out[-2000:], gate_test_ids(out))
+        return True, "", "code", (out[-2000:], gate_policy.gate_test_ids(out))
     if setup_failed2:
         return False, f"gate setup failed (exit {rc2})\n{out2[-2500:]}", kind2, None
     if kind2 != "code":
@@ -1826,24 +1720,6 @@ def _gate_tree(path: str, where: str | None) -> str | None:
                 Path(tmp).unlink(missing_ok=True)
             except OSError as e:
                 log(f"gate index copy not removed: {e}")
-
-
-def gate_fingerprint(
-    setup: str, command: str, scope: str = "full", backends: Sequence[str] | None = None
-) -> str:
-    """SHA-256 hex of the JSON list [*gate_shell, setup, command] (REQ-46).
-
-    "integration" is appended to the list for scope "integration" only, so an integration pass
-    is never reused by another scope and every full or attempt record stays valid. `backends`
-    (name and fingerprint pairs of a stage that is not `["shell"]`, ADR-0079 Decision 5) adds
-    the suffix `"backends", *backends`; without it the list is as before.
-    """
-    parts = [*C.gate_shell, setup, command]
-    if scope == "integration":
-        parts.append("integration")
-    if backends is not None:
-        parts += ["backends", *backends]
-    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
 
 
 def _head(path: str | Path, rev: str = "HEAD") -> str:
@@ -1946,53 +1822,23 @@ def _journal_discarded(**fields) -> None:
         log(f"journal: discarded gate line failed: {type(e).__name__}")
 
 
-class GatePlan(NamedTuple):
-    """What a gate stage runs: the command, its selection and the changed paths it used."""
-
-    selected: str  # the selector: the command without the attempt check
-    check: str
-    cmd: str  # the composed text, `<check> && <selected>`
-    stage: str  # the stage name of rules and backends: attempt, integration, base or release
-    scope: str
-    paths: tuple[str, ...] | None
-    by_rules: bool
-    names: tuple[str, ...] | None
-    note: str
-
-
 def gate_plan(
     db: str, i: dict, path: str | Path, *, merge: bool, scope: str, changed_base: str | None
 ) -> GatePlan:
     """Choose the command of a gate (run_gate and `orch gate run` share it)."""
-    if merge and scope not in ("integration", "full"):
-        raise ValueError(f"unknown gate scope: {scope!r}")
-    scope = scope if merge else "attempt"
-    selected = _selected_cmd(i, db, merge=merge, scope=scope)
-    check = "" if merge or not selected else attempt_check(db)
-    cmd = f"{check} && {selected}" if check else selected
-    rule_stage = "attempt" if not merge else ("integration" if scope == "integration" else "base")
-    rules = C.repos[db].get("gate_rules") or []
-    paths: tuple[str, ...] | None = _NOT_COMPUTED
-    by_rules = False
-    rule_names: tuple[str, ...] | None = None
-    rule_note = ""
-    if any(rule_stage in r.get("stages", GATE_STAGES) for r in rules) and (
-        merge or gate_command(i) is None
-    ):
-        paths = () if changed_base == "" else changed_paths(str(path), changed_base)
-        choice = choose_rules(rules, rule_stage, paths)
-        if choice.command:
-            by_rules = True
-            rule_names = tuple(choice.names)
-            selected = choice.command
-            check = "" if merge else attempt_check(db)
-            cmd = f"{check} && {selected}" if check else selected
-            rule_note = (
-                f"gate rules {', '.join(choice.names)} chosen for {len(paths or ())} changed paths"
-            )
-        elif choice.reason:
-            rule_note = f"gate rules not used: {choice.reason}"
-    return GatePlan(selected, check, cmd, rule_stage, scope, paths, by_rules, rule_names, rule_note)
+    inputs = gate_policy.GateInputs(
+        merge=merge,
+        scope=scope,
+        selected=_selected_cmd(i, db, merge=merge, scope="attempt" if not merge else scope),
+        check="" if merge else attempt_check(db),
+        rules=C.repos[db].get("gate_rules") or [],
+        own_command=gate_command(i) is not None,
+    )
+
+    def changed() -> tuple[str, ...] | None:
+        return () if changed_base == "" else changed_paths(str(path), changed_base)
+
+    return gate_policy.plan(inputs, changed)
 
 
 def _journal_run(
@@ -2159,7 +2005,7 @@ def run_gate(
     if merge and tree != head_tree:
         tree = None
     setup = C.repos[db].get("gate_setup", "")
-    fp: str | None = gate_fingerprint(setup, cmd, scope)
+    fp: str | None = gate_policy.fingerprint(C.gate_shell, setup, cmd, scope)
     extra = ""
     if not plain:
         probe = gate_request(
@@ -2176,18 +2022,18 @@ def run_gate(
         if parts is None:
             fp = None  # a backend that cannot fingerprint disables reuse for this gate
         else:
-            fp = gate_fingerprint(setup, cmd, scope, parts)
+            fp = gate_policy.fingerprint(C.gate_shell, setup, cmd, scope, parts)
             extra = "|".join(parts[1::2])
     rec = st.get("gate_ok")
-    if (
-        tree
-        and fp is not None
-        and C.repos[db].get("reuse_gate_results", True) is not False
-        and isinstance(rec, dict)
-        and rec.get("tree") == tree
-        and rec.get("fingerprint") == fp
-        and (plain or not rec.get("extra") or rec.get("extra") == extra)
-        and (not remote or rec.get("commit") == _head(path))
+    if gate_policy.reusable(
+        rec,
+        tree=tree,
+        fingerprint=fp,
+        extra=extra,
+        plain=plain,
+        remote=remote,
+        head=_head(path) if remote else "",
+        enabled=C.repos[db].get("reuse_gate_results", True) is not False,
     ):
         log(
             f"{i.get('id')}: gate skipped, passed on {rec.get('commit')} "
@@ -3060,7 +2906,7 @@ def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | 
     v = label_value(i, "change:")
     if v is None or not change_value_ok(v):
         return None
-    failing = finding_test_ids(why)
+    failing = gate_policy.finding_test_ids(why)
     if not failing:
         return None
     branch = ticket_repo(s).ticket(db, tid).branch
@@ -3293,7 +3139,7 @@ def target_red(db: str, i: dict, s: dict, path: str) -> bool:
     """
     tid = i["id"]
     why = ticket_repo(s).ticket(db, tid).findings
-    failing = finding_test_ids(why) if isinstance(why, str) else []
+    failing = gate_policy.finding_test_ids(why) if isinstance(why, str) else []
     cmd = _reproduce_command(why) if isinstance(why, str) else None
     target = ticket_base(db, i, s)
     ref = f"refs/heads/{target}"
@@ -3327,7 +3173,7 @@ def target_red(db: str, i: dict, s: dict, path: str) -> bool:
         git("worktree", "prune", cwd=rp, check=False)
     if run.rc in (0, None) or run.setup_failed:
         return False
-    red_here = set(gate_test_ids(run.output))
+    red_here = set(gate_policy.gate_test_ids(run.output))
     if not all(f in red_here for f in failing):
         return False  # the target is red, but not through the tests this send-back named
     repo = ticket_repo(s)

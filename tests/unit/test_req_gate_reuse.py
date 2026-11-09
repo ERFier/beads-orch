@@ -1,6 +1,6 @@
 """REQ-46..REQ-48: gate fingerprint, skip only on an exact match, record after an own green run.
 
-Unit cases call `gitops.gate_fingerprint`, `gitops.gate_tree` and `gitops.run_gate(..., st=...)`
+Unit cases call `gate_policy.fingerprint`, `gitops.gate_tree` and `gitops.run_gate(..., st=...)`
 on a temporary git repo; flow cases run the real `orch` against the fakes with a gate that
 appends a line to a counter file (outside the worktree) per run.
 """
@@ -11,6 +11,7 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.config import C
+from beads_orch.services import gate as gate_policy
 
 
 @pytest.fixture
@@ -25,27 +26,29 @@ def cfg(monkeypatch):
 
 
 def test_req46_a_every_element_changes_the_fingerprint(cfg, monkeypatch):
-    base = gitops.gate_fingerprint("s", "c")
-    assert base == gitops.gate_fingerprint("s", "c")
-    assert base != gitops.gate_fingerprint("s2", "c")
-    assert base != gitops.gate_fingerprint("s", "c2")
+    base = gate_policy.fingerprint(gitops.C.gate_shell, "s", "c")
+    assert base == gate_policy.fingerprint(gitops.C.gate_shell, "s", "c")
+    assert base != gate_policy.fingerprint(gitops.C.gate_shell, "s2", "c")
+    assert base != gate_policy.fingerprint(gitops.C.gate_shell, "s", "c2")
     for shell in (["sh", "-lc"], ["bash", "-c"], ["bash", "-lc", "-x"], ["zsh", "-lc"]):
         monkeypatch.setattr(C, "gate_shell", shell)
-        assert gitops.gate_fingerprint("s", "c") != base, shell
+        assert gate_policy.fingerprint(gitops.C.gate_shell, "s", "c") != base, shell
 
 
 def test_req46_b_split_point_and_shell_arity_matter(cfg, monkeypatch):
-    assert gitops.gate_fingerprint("a", "b c") != gitops.gate_fingerprint("a b", "c")
+    assert gate_policy.fingerprint(gitops.C.gate_shell, "a", "b c") != gate_policy.fingerprint(
+        gitops.C.gate_shell, "a b", "c"
+    )
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"])
-    two = gitops.gate_fingerprint("", "x")
+    two = gate_policy.fingerprint(gitops.C.gate_shell, "", "x")
     monkeypatch.setattr(C, "gate_shell", ["bash -lc"])
-    assert gitops.gate_fingerprint("", "x") != two
+    assert gate_policy.fingerprint(gitops.C.gate_shell, "", "x") != two
 
 
 def test_req46_d_check_part_of_the_command_changes_the_fingerprint(cfg):
-    assert gitops.gate_fingerprint("s", "ruff check . && c") != gitops.gate_fingerprint(
-        "s", "ruff format --check . && c"
-    )
+    assert gate_policy.fingerprint(
+        gitops.C.gate_shell, "s", "ruff check . && c"
+    ) != gate_policy.fingerprint(gitops.C.gate_shell, "s", "ruff format --check . && c")
 
 
 # ------------------------------------------------------------------ flow helpers
