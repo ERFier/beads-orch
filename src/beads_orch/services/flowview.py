@@ -70,6 +70,9 @@ class ChangeRecord:
     change_ticket: str | None
     integration: bool
     tickets: tuple[str, ...] = ()
+    node: str | None = None
+    archive_ticket: str | None = None
+    archive_node: str | None = None
 
 
 @dataclass(frozen=True)
@@ -268,6 +271,10 @@ def step_of(
         return "ticket:implement"
     if kind == "change":
         return _change_step(row, facts)
+    if kind == "ticket" and row.role_kind == "openspec-archive":
+        for rec in facts.changes:
+            if rec.db == row.db and rec.archive_ticket == row.id and rec.archive_node:
+                return f"archive:{rec.archive_node}"  # REQ-690: the Archive's stored node
     if row.node and kind in ("ticket", "review"):
         return f"{kind}:{row.node}"  # REQ-666: the stored node, ahead of the label rules
     if (
@@ -300,6 +307,9 @@ def step_of(
 
 
 def _change_step(row: RowFacts, facts: GraphFacts) -> str:
+    for rec in facts.changes:
+        if rec.db == row.db and rec.change_ticket == row.id and rec.node:
+            return f"change:{rec.node}"  # REQ-690: the record's stored node, ahead of REQ-432
     if row.status == "closed":
         return "change:done"
     for run in facts.runs:
