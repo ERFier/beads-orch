@@ -437,7 +437,13 @@ def _tier_family_warnings(cfg: Config) -> list[Result]:
                         Result(
                             "warn",
                             f"review role {review_name} cannot reach a family other than"
-                            f" {fam} at tier {tier} or higher for {work_name}",
+                            f" {fam} at tier {tier} or higher for {work_name}"
+                            + (
+                                " (general.security_review_role also runs the change security"
+                                " review in repos with integration branches)"
+                                if review_name == default_review
+                                else ""
+                            ),
                             f"add a tool of tier {tier} or higher of another family"
                             f" to [roles.{review_name}] tools",
                         )

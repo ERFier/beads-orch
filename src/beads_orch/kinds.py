@@ -1124,7 +1124,7 @@ def _process_work(db, i, role, rc, s, w):
             return
 
     review_role = rc.get("review_role", "")
-    if review_role and "security-sensitive" in labels(i):
+    if review_role and "security-sensitive" in labels(i) and not _change_review_due(db, tid, s):
         review_role = C.general.get(
             "security_review_role", confkeys.default("general.security_review_role")
         )
@@ -1749,6 +1749,31 @@ def _handle_change_review(db, i, s, rid, key, res, tool) -> None:
     )
 
 
+def _change_review_due(db: str, tid: str, s: dict) -> bool:
+    """True when `tid` belongs to a change whose change security review is due (REQ-705).
+
+    Membership comes only from orch's change store (record tickets), never from labels. The
+    epic of the change keeps the per-ticket swap. Any failure reads as "not due"."""
+    try:
+        for rec in change_repo(s).changes(db):
+            if rec.done or not rec.epic or tid == rec.epic or tid not in rec.tickets:
+                continue
+            if not isinstance(rec, (ChangeRecord, BugBatchRecord)):
+                continue
+            role = C.general.get(
+                "security_review_role", confkeys.default("general.security_review_role")
+            )
+            members = [labels(issue(db, t)) for t in sorted({*rec.tickets, rec.epic})]
+            if changesecurity.due(
+                rec.ref.kind, bool(rec.integration_branch), role if isinstance(role, str) else "",
+                members,
+            ):  # fmt: skip
+                return True
+    except Exception as e:  # noqa: BLE001 - an unreadable store keeps the per-ticket swap
+        log(f"{tid}: change records not read: {one_line(e, 200)}")
+    return False
+
+
 @kind("review")
 def process_review(db, i, role, rc, s):
     if (change := _change_review_record(db, i["id"], s)) is not None:
@@ -1764,7 +1789,7 @@ def process_review(db, i, role, rc, s):
         if tid:
             impl = issue(db, tid)
             expected = C.roles.get(role_of(impl) or "", {}).get("review_role", "")
-            if "security-sensitive" in labels(impl):
+            if "security-sensitive" in labels(impl) and not _change_review_due(db, tid, s):
                 expected = C.general.get(
                     "security_review_role", confkeys.default("general.security_review_role")
                 )
