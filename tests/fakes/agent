@@ -230,6 +230,19 @@ elif "**repo architect**" in first and "refining" in first:
         res({"status": "done", "created": [i["id"], t["id"]], "test_commands": {t["id"]: "true"}})
     else:
         res({"status": "done", "created": []})
+elif "**architecture reviewer**" in first:
+    # FAKE_ARCH: target (default) | both (target and src/app.py) | none; FAKE_ARCH_DEBT: a JSON list
+    target = re.search(r"The target document is `([^`]+)`", p).group(1)
+    mode = (re.search(r"FAKE_ARCH:\s*(target|both|none)\b", p) or [None, "target"])[1]
+    if mode in ("target", "both"):
+        w(target, f"# Target {tid}\n")
+    if mode == "both":
+        w("src/app.py", "x = 1\n")
+    debt = re.search(r"FAKE_ARCH_DEBT:\s*(\[.*\])\s*$", p, re.MULTILINE)
+    out = {"status": "done", "summary": "architecture reviewed"}
+    if debt:
+        out["structural_debt"] = json.loads(debt.group(1))
+    res(out)
 elif "**implementer**" in first:
     ask = re.search(r"FAKE_ASK:\s*(human|opus)\b", p)
     same = re.search(r"FAKE_ASK_SAME:\s*(human|opus)\b", p)
