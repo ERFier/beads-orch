@@ -254,6 +254,11 @@ class GitMergeEffects:
         if kids:
             why = f"Open sub-tickets: {', '.join(kids)}. Close them before merging."
             return MergeResult(False, why, "children")
+        foreign = gitops.foreign_commits(
+            db, tid, s, f"refs/heads/{spec.source}", spec.target, own=(spec.source,)
+        )
+        if foreign is not None:
+            return MergeResult(False, foreign, "foreign")
         err = gitops._prepare_decision(s, db, tid, self.issue, "base")
         return MergeResult(False, err, "env") if err is not None else None
 
@@ -265,6 +270,16 @@ class GitMergeEffects:
             early = self.preflight(spec.target)
             if early is not None:
                 return early
+        own: tuple[str, ...] = ()
+        if spec.kind is MergeKind.MINI_CHANGE:  # its own open mini change is not foreign
+            rec = gitops.replan_record_of(db, tid, s, held=True)
+            if rec is not None and rec.integration_branch:
+                own = (rec.integration_branch,)
+        foreign = gitops.foreign_commits(
+            db, tid, s, f"refs/heads/{spec.source}", spec.target, own=own
+        )
+        if foreign is not None:
+            return MergeResult(False, foreign, "foreign")
         outside = gitops._proposal_outside(db, tid, s, spec.target, spec.source)
         if outside is not None:
             return MergeResult(False, outside, "proposal")

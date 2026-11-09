@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from beads_orch import beads, gitops
+from beads_orch import beads, gitops, shared
 from beads_orch.app import merge as app_merge
 from beads_orch.store.changes import changes as change_repo
 from tests.integration.test_change_merge import commit, env, g, rev  # noqa: F401  (fixture)
@@ -86,6 +86,9 @@ def budget(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gitops, "C", type("C", (), {"wt_root": gitops.C.wt_root})())
     gitops.C.repos = {"db": e.cfg}
     gitops.C.general = {}
+    # foreign_commits reads open_issues and records bd calls; REQ-106 (j) is covered in
+    # tests/e2e/test_req106_foreign_merge.py
+    monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops.journal, "read", lambda *a: e.reads.append(1) or e.lines)
     monkeypatch.setattr(gitops.journal, "C", gitops.C)
     monkeypatch.setattr(app_merge, "C", gitops.C)
@@ -294,6 +297,9 @@ def bdlog(budget, monkeypatch):
         e.bd.append((db, "close", tid, "--reason", reason))
         e.closed.append(tid)
 
+    # shared.write keeps module-level caches that leak between tests and would add a metadata
+    # `update` to the ordered write log depending on test order
+    monkeypatch.setattr(shared, "write", lambda *a, **k: None)
     monkeypatch.setattr(beads, "bd", fake_bd)
     monkeypatch.setattr(gitops, "bd_close", bd_close)
     monkeypatch.setattr(

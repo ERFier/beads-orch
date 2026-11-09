@@ -587,6 +587,8 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
     monkeypatch.setattr(gitops, "movable", lambda db, t, s: True)
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    # repo_path is stubbed as str; REQ-106 (j) is covered in tests/e2e/test_req106_foreign_merge.py
+    monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
     monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/x"))
     monkeypatch.setattr(gitops, "ensure_base", lambda db, path, base=None: ("ok", []))

@@ -2308,7 +2308,7 @@ def replay_gate(
     return out
 
 
-MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children", "proposal"})
+MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children", "proposal", "foreign"})
 MERGE_WAIT_KINDS = frozenset({"moved", "change", "approval-moved"})
 
 

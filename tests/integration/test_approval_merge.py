@@ -162,7 +162,7 @@ def test_req185_c_stale_and_foreign_entries_are_removed_with_log_lines(run):
 
 
 def test_req185_d_an_entry_merges_only_its_own_unit_with_one_gate(run):
-    other, _ = _ticket(run, branch="feature/u")
+    other, _ = _ticket(run, branch="feature/u", readme="other change\n")
     label_add(DB, other, "ready-to-merge")
     out = run.pass_()
     assert f"{run.tid}: merged into" in out and f"{other}: merged" not in out
