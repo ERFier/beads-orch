@@ -15,6 +15,7 @@ import pytest
 
 from beads_orch import approval, gitops, loop
 from beads_orch.adapters import git as adapters_git
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gitops import patch_vcs
@@ -70,13 +71,13 @@ def env(workspace, tmp_path, monkeypatch):
     patch_vcs(monkeypatch, merge_into=merge_into)
     monkeypatch.setattr(gitops, "do_merge", do_merge)
     monkeypatch.setattr(loop, "do_merge", do_merge)  # the merge queue calls its own import
-    gates = []
+    ran = []
 
     def run_gate(*a, **k):
-        gates.append(a)
+        ran.append(a)
         return True, "", "code"
 
-    monkeypatch.setattr(gitops, "run_gate", run_gate)
+    monkeypatch.setattr(gates, "run_gate", run_gate)
     state = {"index": {}, "tickets": {}, "reviews": {}, "wps": {}, "specs": {}}
     return SimpleNamespace(
         ws=ws,
@@ -84,7 +85,7 @@ def env(workspace, tmp_path, monkeypatch):
         rec=rec,
         merges=merges,
         outcomes=outcomes,
-        gates=gates,
+        gates=ran,
         s=state,
         tmp=tmp_path,
     )
@@ -378,7 +379,7 @@ def test_req130_d_commit_while_the_gate_runs_is_moved_for_a_ticket(env, monkeypa
         _append(path, "README", "during the gate\n")
         return True, "", "code"
 
-    monkeypatch.setattr(gitops, "run_gate", gate)
+    monkeypatch.setattr(gates, "run_gate", gate)
     _pass(env, tid)
     assert len(fired) == 1
     ((kw, result),) = env.outcomes
@@ -405,7 +406,7 @@ def test_req130_d_commit_while_the_gate_runs_is_moved_for_a_change(env, monkeypa
         g(env.repo, "update-ref", f"refs/heads/{name}", new, tip)
         return True, "", "code"
 
-    monkeypatch.setattr(gitops, "run_gate", gate)
+    monkeypatch.setattr(gates, "run_gate", gate)
     _pass(env, eid)
     ((kw, result),) = env.outcomes
     assert kw == {"decided": tip}

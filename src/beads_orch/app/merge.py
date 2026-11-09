@@ -14,7 +14,6 @@ from typing import Any
 
 from .. import decisions, gitops, pool
 from ..adapters.beads import BeadsTracker
-from ..adapters.gate import GitGateRunner
 from ..config import C
 from ..core.events import ChangeArchived, Event
 from ..core.merge import (
@@ -41,6 +40,7 @@ from ..store.tickets import tickets
 from ..util import utc_z
 from . import changeflow, ticketflow
 from . import events as app_events
+from . import gate as gates
 
 
 def _change_name(key: str) -> str:
@@ -290,7 +290,7 @@ class GitMergeEffects:
         return SyncOutcome(state, tuple(paths))
 
     def discarded(self, spec: MergeSpec, commit: str, reason: str) -> None:
-        gitops._journal_discarded(
+        gates.journal_discarded(
             ticket=str(self.tid), repo=self.db, target=spec.target, commit=commit, reason=reason
         )
 
@@ -438,7 +438,7 @@ def _service(
     repo = tickets(s)
     return MergeService(
         gitops.vcs(db),
-        GitGateRunner(s, db, tid, issue, target),
+        gates.TicketGate(s, db, tid, issue, target),
         _GitopsTracker(db, issue),
         _SafeTickets(repo),  # type: ignore[arg-type]
         effects or GitMergeEffects(s, db, tid, issue),

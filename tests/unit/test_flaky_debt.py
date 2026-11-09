@@ -6,7 +6,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import flakydebt, gitops
+from beads_orch import flakydebt
+from beads_orch.app import gate as gates
 
 NOW = datetime(2026, 11, 5, 12, tzinfo=UTC)
 GROUP = "tests/a.py::t"
@@ -156,7 +157,7 @@ def test_req559_gate_command_that_looks_like_a_gate_line():
     assert evidence(text)["flakes"][0]["command"] == command
     assert command not in text
     assert text.count(json.dumps(command)) == 1
-    assert gitops.gate_command({"description": text}) is None
+    assert gates.gate_command({"description": text}) is None
 
 
 def test_flaky_debt_title_is_cut():
@@ -425,7 +426,7 @@ def test_req559_hostile_ids_stay_data(hostile):
     assert data["group"] == grp
     assert data["flakes"][0]["command"] == line["command"]
     assert data["cases"] == [f"{hostile}[p]"]
-    assert gitops.gate_command({"description": text}) is None
+    assert gates.gate_command({"description": text}) is None
 
 
 def test_req558_forged_groups_are_capped_per_repo(env, monkeypatch):

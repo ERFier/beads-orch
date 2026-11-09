@@ -7,7 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from beads_orch import config as config_module
 from beads_orch import gitops
+from beads_orch.adapters import gate as gate_adapter
 from tests.e2e.test_flow import _state_ticket
 
 ITEM = {"id": "t-1", "description": "Files: own.txt"}
@@ -43,10 +45,12 @@ def env(tmp_path, monkeypatch):
         tmp_root=None,
     )
     monkeypatch.setattr(gitops, "C", config)
+    monkeypatch.setattr(gate_adapter, "C", config)
+    monkeypatch.setattr(config_module.C, "gate_shell", config.gate_shell, raising=False)
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "change_of", lambda db, tid, s: None)
-    monkeypatch.setattr(gitops, "run_root", lambda: tmp_path / "run")
+    monkeypatch.setattr(gate_adapter, "run_root", lambda: tmp_path / "run")
     return repo
 
 

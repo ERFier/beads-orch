@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import os
 
-from beads_orch import beads, gitops
+from beads_orch import beads
+from beads_orch.app import gate as gates
 from beads_orch.gitops import C
 from tests.conftest import install_fakes
 
@@ -23,7 +24,7 @@ def test_req416_attempt_gate_reads_field_of_a_listed_ticket(tmp_path, monkeypatc
     monkeypatch.setattr(C, "general", {"journal": False}, raising=False)
     monkeypatch.setattr(C, "tmp_root", None, raising=False)
     lines: list[str] = []
-    monkeypatch.setattr(gitops, "log", lambda msg, *a, **k: lines.append(str(msg)))
+    monkeypatch.setattr(gates, "log", lambda msg, *a, **k: lines.append(str(msg)))
     out = beads.bd(
         "app",
         "create",
@@ -37,7 +38,7 @@ def test_req416_attempt_gate_reads_field_of_a_listed_ticket(tmp_path, monkeypatc
     tid = beads.one(out)["id"]
     (row,) = [r for r in beads.ready("app") if r["id"] == tid]
     # callers hand the gate a bd show row, never the listed one
-    ok, why, _ = gitops.run_gate("app", beads.issue("app", row["id"]), str(repo))
+    ok, why, _ = gates.run_gate("app", beads.issue("app", row["id"]), str(repo))
     assert ok, why
     assert marker.read_text().strip() == "field"
     assert f"{tid}: attempt gate started (gate command from field)" in lines
