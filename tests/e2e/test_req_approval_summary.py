@@ -548,7 +548,7 @@ def _block(prompt, start, end):
 
 
 def test_req132_f_titles_stat_and_diff_in_the_prompt_are_cleaned_and_bounded(workspace, tmp_path):
-    ws, _ = _ws(workspace, tmp_path, table=SUMMARY_ROLE, integration=True)
+    ws, _ = _ws(workspace, tmp_path, table=SUMMARY_ROLE, integration=True, review=False)
     _plan(ws)
     ws.orch("run", "--max", "1")  # the planner creates the member tickets
     members = [x["id"] for x in ws.issues(REPO).values() if x["title"].startswith("Implement")]

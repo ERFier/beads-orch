@@ -146,8 +146,8 @@ def _eid(edge):
 def _taking_flags(edge, rule):
     """The flags with which the engine takes `edge` for its outcome."""
     machine = ticketflow.engine("change")
-    for n in range(3):
-        for combo in itertools.combinations(("openspec", "integration"), n):
+    for n in range(4):
+        for combo in itertools.combinations(("openspec", "integration", "security-review"), n):
             got = machine.fire(FlowState("change", edge.frm, {}), rule.outcome, frozenset(combo))
             if isinstance(got, Transition) and got.edge.id == _eid(edge):
                 return combo
