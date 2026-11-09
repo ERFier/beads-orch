@@ -555,6 +555,10 @@ Nothing to migrate: without the new keys every gate runs the same command as bef
 5. **This repo:** its workflow follow-up sets `test_budget_s = 30` and `test_budget_e2e = 5` in `[repos.beads-orch]`.
 6. The change is not BREAKING for `orch.toml` or result files: it adds optional repo keys, one record field, one label, one metrics table and one doctor check, with no result-file field.
 
+### Debt checks and the architecture review (ADR-0164)
+
+A debt check files its ticket once and then waits for the next signal, so the architecture review (spec `openspec/changes/architecture-review`) counts the signal, not the ticket. A debt detector calls `app.archreview.request_review(db, reason)` right after it creates a new ticket, and never when it reuses an open one. The call records the request `debt:<reason>` in the repo's `architecture_review` entry of `state.json`; it does nothing when the review is off for the repo, it never raises, and a failure is logged and never stops the check. The built-in detectors use the reasons `gate-debt` (gate-debt ticket), `test-debt` (test-debt candidate, the test budget) and `flaky-debt` (flaky-debt ticket). A new detector follows the same rule and picks its own reason, a short kebab-case slug.
+
 ## Gate rules (`[[repos.<db>.gate_rules]]`, ADR-0061)
 
 A gate rule chooses the gate command by the paths a gate's diff changes. A change that touches only documentation can run the documentation build instead of the whole suite, and anything a rule does not cover keeps the command it had before.
