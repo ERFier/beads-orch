@@ -73,7 +73,7 @@ PIPELINE_PLACEHOLDERS: dict[str, tuple[str, ...]] = {
 PIPELINE_DEFAULTS: dict = {
     "max_changes": 1,
     "release_branch": "main",
-    "validate_command": "openspec validate {change} --strict",
+    "validate_command": "openspec validate {change} --type change --strict",
     "propose_role": "propose",
     "commands": {},
     "human": {},

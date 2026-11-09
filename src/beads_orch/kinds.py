@@ -38,6 +38,7 @@ from .app import gate as gates
 from .app import ticketflow
 from .beads import (
     HOLD_LABELS,
+    ORCH_KEY_PREFIX,
     all_issues,
     bd_close,
     bd_create,
@@ -1855,6 +1856,33 @@ def _store_structural_debt(db, tid, st, res):
         log(f"{tid}: could not note the structural debt: {e}")
 
 
+THREAT_EPIC_KEY = "threat-epic:"
+
+
+def _threat_epic(db: str, rid: str, tkey: str) -> str | None:
+    """The epic of one threat-mitigation run for a threat of the base branch: the threat ticket,
+    the planning ticket and the planned tickets go below it, and it is `discovered-from` the
+    review that found the threat. None when it cannot be made (the threat is then filed flat)."""
+    try:
+        epic = ensure_ticket(
+            db,
+            f"{THREAT_EPIC_KEY}{tkey}",
+            f"Threat mitigation from review {rid}",
+            f"Threat found in security review {rid}: the threat-model ticket, the planning "
+            "ticket and the planned tickets are children of this epic.",
+            [],
+            2,
+            None,
+            "epic",
+            create=bd_create,
+        )
+    except Exception as e:  # noqa: BLE001 - a failing epic never stops the review
+        log(f"{rid}: could not make the threat epic: {e}")
+        return None
+    dep_add(db, epic, rid, "discovered-from")
+    return epic
+
+
 def _file_new_threats(db, rid, tid, impl, res, s=None):
     for t in res.get("new_threats") or []:
         system = isinstance(t, dict) and t.get("system")
@@ -1893,6 +1921,9 @@ def _file_new_threats(db, rid, tid, impl, res, s=None):
                 inherit_labels=False,
             )
         else:
+            parent = None
+            if trole == "security-arch" and isinstance(t, dict) and t.get("pre_existing") is True:
+                parent = _threat_epic(db, rid, tkey)
             nid = ensure_ticket(
                 target,
                 tkey,
@@ -1900,9 +1931,10 @@ def _file_new_threats(db, rid, tid, impl, res, s=None):
                 desc,
                 [f"role:{trole}", "branch:docs"],
                 prio,
-                None,
+                parent,
                 "chore",
                 create=bd_create,
+                **({"inherit_labels": False} if parent else {}),
             )
         log(f"{rid}: new threat → {target}/{nid}" + (f" (change {member[1]})" if member else ""))
 
@@ -2658,6 +2690,11 @@ def _open_plan_changes(db, i, s, created, w) -> None:
     for cid in created:
         row = rows.get(cid)
         if cid != tid and row is not None and row.get("issue_type") == "epic":
+            heads.append(row)
+    row = rows.get(tid.rpartition(".")[0])  # an open epic parent, from the list read above
+    if row is not None and row.get("issue_type") == "epic":
+        marker = f"{ORCH_KEY_PREFIX}{THREAT_EPIC_KEY}"  # a threat-mitigation epic
+        if any(x.startswith(marker) for x in (row.get("description") or "").splitlines()):
             heads.append(row)
     for head in heads:
         w.call(_gitops.open_replan_change, db, head, s)

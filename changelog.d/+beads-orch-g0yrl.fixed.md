@@ -1,0 +1,1 @@
+A new change that reuses the folder name of an archived change now starts a fresh change record instead of inheriting the old one, so it counts as in flight, is planned as a new plan and is checked against its own tasks only.

@@ -1,0 +1,1 @@
+The default `validate_command` of the change pipeline is now `openspec validate {change} --type change --strict`, so a change whose name equals an existing spec folder validates. Workspaces with their own `validate_command` are not affected.

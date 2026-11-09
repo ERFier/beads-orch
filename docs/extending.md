@@ -1046,7 +1046,7 @@ The change pipeline runs a configured list of steps after each finished change o
 [repos.beads-orch.pipeline]
 steps = ["close-candidates", "follow-up", "trigger-release",
          "propose", "approve-proposal", "plan"]
-# validate_command = "openspec validate {change} --strict"   # the proposal ticket's TEST: line
+# validate_command = "openspec validate {change} --type change --strict"   # the proposal ticket's TEST: line
 # propose_role = "propose"                    # a [roles.*] of kind "work" with this repo's level
 # timeout_s = 3600                            # command steps and towncrier
 
@@ -1093,7 +1093,7 @@ Migration: since this release (ADR-0151) `propose_early` and a `release` step af
 | `human` | table of name → string | `{}` | Optional operator text for each `human:<name>` task. |
 | `release_branch` | branch name | `"main"` | Only for a deprecated `release` step: the branch it merges into and tags. New setups use [`[repos.<db>.release]`](#release-pipeline-reposdbrelease). |
 | `version_command` | non-empty string | absent | Only for a deprecated `release` step: prints the next version `X.Y.Z`. |
-| `validate_command` | non-empty string | `"openspec validate {change} --strict"` | The gate command (`TEST:` line) of a proposal ticket. Spec Kit repos must set it. |
+| `validate_command` | non-empty string | `"openspec validate {change} --type change --strict"` | The gate command (`TEST:` line) of a proposal ticket. The `--type change` keeps the check unambiguous when a spec folder has the change's name. Spec Kit repos must set it. |
 | `propose_role` | role name | `"propose"` | The role of the proposal ticket; checked only with a `propose` step. |
 | `timeout_s` | integer >= 1 | `[general] timeout_s` | Timeout of command steps, `version_command` and towncrier. |
 | `max_changes` | integer >= 1 (not a boolean) | `1` | Maximum number of planned changes in flight (a waiting plan of a non-expedited batch yields its place to an expedited batch); requires `integration_branches = true` and a `plan` step when greater than 1. |
