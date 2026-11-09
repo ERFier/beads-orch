@@ -18,7 +18,7 @@ commonly tuned are shown below.
 | `max_sendbacks` | `3` | Send-backs allowed per ticket for red or timed-out merge gates; the next one goes to `needs-human` instead |
 | `max_conflict_sendbacks` | `3` | Base-conflict send-backs allowed per ticket (base merge into the branch after a run, before a review, or in the merge's base sync); the next one goes to `needs-human` with `conflict send-back limit reached: <reason>` |
 | `question_wait_minutes` | `60` | Minutes after which an open question for an answer agent (`opus`, `system`) is logged once as waiting; `0` switches it off |
-| `wip_limit` | `2` | New work (stage 4 of the dispatch order) starts only while the tickets that carry `awaiting-review` or `ready-to-merge` plus the running new work are below this number; `0` switches the limit off. Ranking tickets (role kind `rank`) are never held or counted |
+| `wip_limit` | `2` | New work (stage 4 of the dispatch order) starts only while the tickets that carry `awaiting-review` or `ready-to-merge` plus the running new work plus the gates waiting for capacity behind the first gate of their target branch (ADR-0138) are below this number; while one such gate wait counts, tickets of an already started change are held as well; `0` switches the limit off. Ranking tickets (role kind `rank`) are never held or counted |
 | `journal` | `true` | Append each agent run and gate to `<data_dir>/runs.jsonl`; `false` switches writing off, console lines stay |
 | `gate_shell` | `["bash", "-lc"]` | Argument list that runs the acceptance gate; the gate script is appended as the last argument |
 

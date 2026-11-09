@@ -300,3 +300,38 @@ def test_req646_drain_rules_per_admission_class(request_, refused):
     if refused:
         assert refusal.code == "drain"  # type: ignore[union-attr]
     assert M.decide(request_, AdmissionFacts()) is None
+
+
+def test_room_counts_gate_waits_behind_the_first():
+    gated = (("t2", "feature/x"), ("t3", "feature/x"))
+    facts = AdmissionFacts(wip_limit=2, wip=lambda: Wip(gated=gated))
+    assert M.room(facts) == 0
+    assert M.room(facts, frozenset({"t2"})) == 0  # counted once
+    one = AdmissionFacts(wip_limit=2, wip=lambda: Wip(gated=gated[:1]))
+    assert M.room(one) == 1
+
+
+def test_gate_waits_text_names_the_targets():
+    from beads_orch.services.admission import gate_waits_text
+
+    assert gate_waits_text(()) == ""
+    got = gate_waits_text((("a:1", "feature/x"), ("a:2", "feature/x"), ("a:3", "develop")))
+    assert got == ", 3 gate waits behind the first (develop: 1, feature/x: 2)"
+
+
+def test_stage_3_ticket_is_held_while_gate_waits_count_and_admitted_after(monkeypatch):
+    from beads_orch import flow
+
+    monkeypatch.setattr(flow, "stage", lambda c, s, rows: 3 if c.issue["id"] == "s3" else 4)
+    s3 = flow.Candidate("app", {"id": "s3"}, "r", "k", 0, None)
+    s4 = flow.Candidate("app", {"id": "s4"}, "r", "k", 1, None)
+    ids = lambda got: [c.issue["id"] for c in got]  # noqa: E731
+    # no counted gate wait: the room limits stage 4 only
+    assert ids(flow.order([s3, s4], {}, [], [], lambda: 0, lambda: 0)) == ["s3"]
+    # counted gate waits and no room: stage 3 is held as well
+    assert ids(flow.order([s3, s4], {}, [], [], lambda: 0, lambda: 2)) == []
+    # the first gate started, the count dropped: the stage-3 ticket is admitted
+    assert ids(flow.order([s3, s4], {}, [], [], lambda: 1, lambda: 1)) == ["s3"]
+    # an expedited ticket keeps its exemption
+    mark = [{"db": "app", "kind": "ticket", "id": "s3", "since": "t"}]
+    assert ids(flow.order([s3], {}, [], mark, lambda: 0, lambda: 2)) == ["s3"]

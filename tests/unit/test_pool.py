@@ -1317,3 +1317,17 @@ def test_req644_pool_names_core_types_and_has_no_reason():
     assert pool.Need is ResourceNeed
     assert pool.Readings is CoreReadings
     assert not hasattr(pool.Admission, "_reason")
+
+
+def test_gate_waits_lists_waiting_gates_of_tickets_in_queue_order(harness):
+    h = harness(max_gates=1)
+    held = pool.Need("merge", "app", "", True, 1500, 3, ticket="app-1")
+    with h.adm.admit(held, "app-1: merge gate"):
+        assert h.adm.gate_waits() == []  # a running start does not wait
+        entered_a, _ = h.start(pool.Need("attempt", "app", "", True, 1500, 3, ticket="app-2"))
+        h.waiting(1)
+        entered_b, _ = h.start(pool.Need("attempt", "app", "", True, 1500, 3, ticket="app-3"))
+        h.waiting(2)
+        h.start(pool.Need("implement", "app", "tool", False, 1500, 3, ticket="app-4"))
+        assert h.adm.gate_waits() == [("app", "app-2"), ("app", "app-3")]
+        assert not entered_a.is_set() and not entered_b.is_set()
