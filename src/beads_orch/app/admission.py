@@ -10,7 +10,7 @@ call it.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -495,13 +495,19 @@ def grant(s: dict, db: str, now: datetime, rows: list[dict] | None = None) -> No
         log(f"{db}: slot grant failed: {type(e).__name__}: {one_line(str(e), 200)}")
 
 
-def count_wip(open_by_db: Mapping[str, list[dict]], run_entries: dict[str, dict]) -> Wip:
+def count_wip(
+    open_by_db: Mapping[str, list[dict]],
+    run_entries: dict[str, dict],
+    gate_waits: Sequence[tuple[str, str, str]] = (),
+) -> Wip:
     """The WIP of the open rows and the `runs` entries (REQ-576), keys sorted.
 
     `review` holds the `awaiting-review` tickets, `merging` the `ready-to-merge` tickets that the
     `merging` field of a running merge job's entry names, `queued` the other `ready-to-merge`
     tickets and `running_new` the tickets of a running new-work job (`new` is True) not already
-    counted. The WIP count is `review + queued + running_new`.
+    counted. `gate_waits` are the gates waiting for capacity as `(db, ticket, target)` in queue
+    order: per target the first is free, each later ticket not counted above is `gated` (a
+    ticket once). The WIP count is `review + queued + running_new + gated`.
     """
     named = {
         key(e["db"], e["merging"])
@@ -531,12 +537,29 @@ def count_wip(open_by_db: Mapping[str, list[dict]], run_entries: dict[str, dict]
         and isinstance(e.get("db"), str)
         and isinstance(e.get("tid"), str)
     }
+    seen |= running
+    firsts: set[tuple[str, str]] = set()
+    gated: dict[str, str] = {}
+    for db, tid, target in gate_waits:
+        k = key(db, tid)
+        if (db, target) not in firsts:
+            firsts.add((db, target))  # nothing moves its target before it: no conflict
+        elif k not in seen and k not in gated:
+            gated[k] = target
     return Wip(
         review=tuple(sorted(review)),
         queued=tuple(sorted(queued)),
-        running_new=tuple(sorted(running - seen)),
+        running_new=tuple(sorted(running - set(review) - set(queued) - set(merging))),
         merging=tuple(sorted(merging)),
+        gated=tuple(sorted(gated.items())),
     )
+
+
+def waiting_gates(s: dict) -> list[tuple[str, str, str]]:
+    """The waiting gates as `(db, ticket, target branch)`, in queue order."""
+    from .. import pool  # lazy: the pool is not part of the facts of a read-only caller
+
+    return pool.gate_waits_with_targets(s)
 
 
 def _lazy_wip(s: dict, open_by_db: Mapping[str, list[dict]] | None) -> Callable[[], Wip]:
@@ -545,7 +568,7 @@ def _lazy_wip(s: dict, open_by_db: Mapping[str, list[dict]] | None) -> Callable[
     def wip() -> Wip:
         if not cache:
             rows = open_by_db if open_by_db is not None else _open_rows()
-            cache.append(count_wip(dict(rows), runs(s)))
+            cache.append(count_wip(dict(rows), runs(s), waiting_gates(s)))
         return cache[0]
 
     return wip
