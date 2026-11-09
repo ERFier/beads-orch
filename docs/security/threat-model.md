@@ -3923,7 +3923,7 @@ A same-priority unit waiting long behind a stream of higher-priority units is th
 - **The loop never stops (REQ-711):** errors while filing, reading the result or moving on are logged and keep the node; no hook event is added. Bounded rounds (REQ-710) end in `needs-human` on the epic, availability only.
 - **Ticket reviews (REQ-705):** a ticket of a reviewed change gets its role's normal `review_role`; membership comes from orch's change record, not from a label, so dropping the label cannot skip the change review. A change without the label had no security review before either (the swap needed the label).
 
-**Threats rated** none new: tampering with the record field `security_review` needs a direct `state.json` write with the operator's privileges (out of scope (operator-privileged actor), the R-35 class); hostile finding text is covered by REQ-709's escaped block.
+**Threats rated** none new: tampering with the record field `security_review` needs a direct `state.json` write with the operator's privileges (out of scope (operator-privileged actor), the R-35 class); hostile finding text is covered by REQ-709's escaped block. *(Amended by beads-orch-gu8ff.19: adopting an agent-created ticket through the predictable orch-key is a new risk, **R-214**; see "Keyed-review adoption assessment (beads-orch-gu8ff.19)".)*
 
 **REQs touched** REQ-704..REQ-711 (class `spec`, change-security-review), indexed in `security-requirements.md`; no new `security` REQ. **Outcome** the change adds no DFD element or flow and no risk, no STRIDE row, no rating of an existing risk changes, no human question.
 
@@ -3943,6 +3943,29 @@ Security review `beads-orch-e3ky7.9.5.2` (of `beads-orch-e3ky7.9.5`) reports: a 
 - **Not applicable:** S (no identity is claimed; the commits are real objects of the shared store), R (every commit is in git history and the merge commit names both parents), I (no data leaves its zone; the agent can already read every branch in the shared `.git`), E (no new privilege: a merge still needs review, the full merge gate and the approval rules, REQ-106). D is (a)'s loss of B's work, rated as integrity.
 
 **REQs touched** REQ-106 (j), (k) added (security class, release-blocking, planned). **Outcome** one new risk **R-213** (L2 × I3, `Mitigate`), one `new_mitigations` entry, no new DFD id or STRIDE row, no human question, no change to `SECURITY.md` (no accepted risk).
+
+## Keyed-review adoption assessment (beads-orch-gu8ff.19)
+
+Security review `beads-orch-gu8ff.7.2` (of `beads-orch-gu8ff.7`, change-security-review, ADR-0165 Decision 4) reports: the effect `_fx_file_security_review` of `specs.sync_specs` files the change security review with `beads.ensure_ticket`, which returns **any** ticket whose last description line is `orch-key: security-review:<db>:<change key>:<round>`. The key is predictable (configured db, change key from the record, round 1, 2, …), and `ensure_ticket` adopts closed tickets by default (`closed_ok=True`). Rated by the reviewer **L2 × I3** (Spoofing, Elevation of privilege).
+
+**Change** none to the code; a threat in the planned filing step (not in `src/` on this branch, checked 2026-11-09: `services/changesecurity.review_key`/`fixes_key` exist, no `_fx_file_security_review`). The same pattern holds for the fix-planning ticket (`security-fixes:<db>:<key>:<round>`, Decision 6).
+
+**Crossings touched** agent input zone → orch: a Beads row (D2) that any agent with `bd` can create or edit (the R-9 class) → P36 (`sync_specs`) → the change record's `security_review` (D4) → which ticket runs as the change review and when the change goes on. No new trust-boundary crossing and no new class of untrusted input: Beads rows are already untrusted D2 data, and REQ-248 (e) already guards the same decision for ticket reviews. The DFD gets a crossing note under the change-integration diagram, no new id.
+
+**Threats rated**
+
+- (a) **A decoy becomes the change security review (S, E on D2 → P36).** A work agent of the change (or of any change in the same db) creates, before orch files round *n*, a ticket ending in that round's orch-key. orch stores its id as `security_review.ticket`. Its role chooses the agent and tool that run it (a lenient role, or no review role, so it is never dispatched as a review), its parent may be outside the epic so `sync_specs` sees nothing open below the epic, its description is the attacker's text read by the reviewer, and a closed decoy is adopted as already done. The change-level security review of a `security-sensitive` change is then skipped, steered or stalled. **L2 × I3** (deliberate, needs only `bd create`, which every agent has; the security review of a sensitive change is lost, and in a repo whose approval mode merges without a human (REQ-106) nothing else stands in for it), outside the band: new **R-214**, `Mitigate`.
+- (b) **The same for the fix-planning ticket (S, D on D2 → P36).** A decoy `security-fixes` ticket stored as `security_review.plan` makes the findings never reach a planner, or a closed decoy makes the round look planned. Same treatment, folded into R-214.
+- (c) **Editing orch's real ticket after filing (T on D2).** An agent can relabel, reparent or close the real review ticket as it can any ticket (the R-9 class). The record still names it, so it is the same decision point as (a): REQ-248 (f) checks the record's ticket again before each change-review run, and a closed review ticket without a review result holds the change instead of waiting silently. Folded into R-214.
+- (d) **Text in the review ticket steers the reviewer (T on D2 → E1).** A description written or edited by an agent is untrusted ticket text in the reviewer's prompt, as for every ticket. `$CHANGE`, `$BASE` and `$BRANCH` come from orch's record (REQ-707), and the reviewer reads the diff and `$SECURITY_DIR` itself; the listed ids are a hint. The generic ticket-text class, no new risk.
+
+The cheapest treatment that reaches the band is a check of the adopted row, at the step that already reads it (REQ-248 (f)): file with `closed_ok=False`; store a keyed row only when it is open, a child of the epic, has orch's title and exactly orch's labels; check the record's ticket again before each run; otherwise `needs-human` on the epic. A decoy then costs a human look (minor), so the residual is **L2 × I2**. *Rejected:* an unpredictable nonce in the orch-key stored before the create (more state for the same effect, and (c) still needs the check); rewriting the adopted ticket to orch's values (more `bd` writes, and a crafted description would survive).
+
+- **Not applicable:** R (every create, label and close is in Beads history, and the record names the stored id), I (no data leaves its zone: the keyed row is read only for its status, parent, title and labels). D is (a)'s stall and the `needs-human` hold, rated in R-214.
+
+Not rated as threats: two passes filing the same round at once, or a crash between the create and the record write, are covered by the orch-key's purpose and the record write order: **Defect (ADR-0165 Decision 4)**, no risk row.
+
+**REQs touched** REQ-248 (f) added (security class, release-blocking, planned); REQ-706 (class `spec`, change-security-review) is the functional rule it guards. **Outcome** one new risk **R-214** (L2 × I3, `Mitigate`, residual L2 × I2), one `new_mitigations` entry, no new DFD id or STRIDE row, no human question, no change to the accepted-risk list (no accepted risk).
 
 ## Main threats and current controls
 
