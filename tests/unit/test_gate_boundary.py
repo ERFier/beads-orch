@@ -306,3 +306,97 @@ def test_req694_tree_clean():
     assert gitops_failures(modules["gitops"]) == []
     assert owner_failures(modules) == []
     assert imports_of("gatebackends", modules["gatebackends"], "gitops") == []
+
+
+# --- REQ-692 / REQ-693 / REQ-32 / REQ-416: where the gate shell and the TEST: line are used ---
+
+# Modules (besides adapters.gate and gatebackends) that mention `gate_shell` in a list display
+# without running a gate: services.gate hashes it into the fingerprint (REQ-46), doctor probes the
+# configured shell (`gate-shell` check). Neither runs the TEST: line or a gate stage.
+SHELL_NOT_A_GATE_COMMAND = {"services.gate", "doctor"}
+SHELL_OWNERS = {"adapters.gate", "gatebackends"}
+# pipeline refuses a description with a second TEST: line; it never reads the command.
+TEST_LINE_NOT_A_READER = {"pipeline"}
+
+
+def _mentions_gate_shell(node: ast.AST) -> bool:
+    return any(
+        (isinstance(n, ast.Attribute) and n.attr == "gate_shell")
+        or (isinstance(n, ast.Name) and n.id == "gate_shell")
+        for n in ast.walk(node)
+    )
+
+
+def gate_shell_commands(module: str, source: str) -> list[str]:
+    """`module:line` for each list or tuple display that splices `gate_shell` into a command."""
+    return [
+        f"{module}:{node.lineno}"
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.List | ast.Tuple)
+        and any(isinstance(e, ast.Starred) and _mentions_gate_shell(e.value) for e in node.elts)
+    ]
+
+
+def test_req692_gate_shell_only_in_adapter():
+    modules = sources()
+    allowed = SHELL_OWNERS | SHELL_NOT_A_GATE_COMMAND
+    bad = [
+        hit
+        for name, text in modules.items()
+        if name not in allowed
+        for hit in gate_shell_commands(name, text)
+    ]
+    assert bad == []
+    # the shell backend really builds the command: the check is not vacuous
+    assert gate_shell_commands("gatebackends", modules["gatebackends"])
+    snippet = "def f(C, script):\n    return [*C.gate_shell, script]\n"
+    assert gate_shell_commands("elsewhere", snippet) == ["elsewhere:2"]
+    assert gate_shell_commands("elsewhere", "def f(gate_shell):\n    return (*gate_shell, 'x')\n")
+
+
+def test_req692_no_shell_true_in_gate_modules():
+    for name in ("services.gate", "adapters.gate", "app.gate"):
+        for node in ast.walk(ast.parse(sources()[name])):
+            if isinstance(node, ast.keyword) and node.arg == "shell":
+                value = node.value
+                assert not (isinstance(value, ast.Constant) and value.value is True), (
+                    f"{name}:{value.lineno} uses shell=True"
+                )
+    bad = ast.parse("import subprocess\nsubprocess.run('x', shell=True)\n")
+    assert any(
+        isinstance(n, ast.keyword)
+        and n.arg == "shell"
+        and isinstance(n.value, ast.Constant)
+        and n.value.value is True
+        for n in ast.walk(bad)
+    )
+
+
+def prefix_reads(module: str, source: str) -> list[str]:
+    """`module:line` for each call of `.startswith("TEST:")`, in any letter case."""
+    return [
+        f"{module}:{node.lineno}"
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Attribute)
+        and node.func.attr == "startswith"
+        and any(
+            isinstance(a, ast.Constant) and isinstance(a.value, str) and a.value.upper() == "TEST:"
+            for a in node.args
+        )
+    ]
+
+
+def test_req693_test_line_read_only_by_app_gate():
+    modules = sources()
+    allowed = {"app.gate"} | TEST_LINE_NOT_A_READER
+    bad = [
+        hit
+        for name, text in modules.items()
+        if name not in allowed
+        for hit in prefix_reads(name, text)
+    ]
+    assert bad == []
+    assert prefix_reads("app.gate", modules["app.gate"])
+    snippet = "def f(d):\n    return [x for x in d.splitlines() if x.upper().startswith('TEST:')]\n"
+    assert prefix_reads("elsewhere", snippet) == ["elsewhere:2"]

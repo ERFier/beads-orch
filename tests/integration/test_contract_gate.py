@@ -112,3 +112,44 @@ def test_req695_fake_starts_no_process(monkeypatch, checkout):
     out = fake.run(request)
     assert (out.passed, out.failure, out.why) == (False, "code", "red")
     assert fake.requests == [request]
+
+
+@pytest.mark.req("REQ-693")
+def test_req693_gate_command_first_test_line_wins():
+    """A second TEST:-like line after the first never replaces it (ADR-0082)."""
+    item = {"id": "t-1", "description": "Intro\ntest: first one\nTEST: second\n  Test: third"}
+    assert gates.gate_command(item) == ("first one", "description")
+    assert gates.test_line(item) == "first one"
+
+
+@pytest.mark.req("REQ-693")
+@pytest.mark.parametrize("value", [1, None, ["true"], {"a": 1}, True])
+def test_req693_non_string_metadata_test_ignored(value, monkeypatch):
+    """A non-string `metadata.test` is ignored and logged once per ticket; the TEST: line is used."""
+    lines: list[str] = []
+    monkeypatch.setattr(gates, "log", lines.append)
+    monkeypatch.setattr(gates, "_NON_STRING_TEST_LOGGED", set())
+    item = {"id": "t-9", "metadata": {"test": value}, "description": "TEST: a\nTEST: b"}
+    for _ in range(3):
+        assert gates.gate_command(item) == ("a", "description")
+    assert lines == ["t-9: metadata test is not a string, ignored"]
+
+
+@pytest.mark.req("REQ-692")
+@pytest.mark.req("REQ-32")
+def test_req692_custom_gate_shell_used(monkeypatch, checkout, tmp_path):
+    """A gate runs through the configured gate_shell argv, with the script as its last argument."""
+    log = tmp_path / "shell.log"
+    wrapper = tmp_path / "myshell"
+    wrapper.write_text(f'#!/bin/bash\nprintf "%s\\n" "$1" "$#" > {log}\nshift\nexec bash -c "$@"\n')
+    wrapper.chmod(0o755)
+    runner = _ticket_gate(monkeypatch, checkout, "touch ran-by-custom-shell", "")
+    monkeypatch.setattr(C, "gate_shell", [str(wrapper), "--flag"], raising=False)
+    request = GateRequest(
+        UnitRef(UnitKind.TICKET, "db", "t-1"), "full", "touch ran-by-custom-shell", checkout
+    )
+    out = runner.run(request)
+    assert out.passed is True
+    flag, count = log.read_text().splitlines()
+    assert (flag, count) == ("--flag", "2")  # the shell's own flag, then exactly one script
+    assert (checkout / "ran-by-custom-shell").exists()
