@@ -61,6 +61,22 @@ def _render_in_process(tmp_path: Path, name: str, gate_setup: str = "") -> str:
     return render({"prompt": name}, "csaf-toolkit", TICKET="x-1", RESULT_PATH=RESULT_PATH)
 
 
+def test_small_role_asks_for_names(tmp_path, monkeypatch):
+    """Scenario "Small role asks for names": the default impl-simple line asks for names, not paste."""
+    monkeypatch.setattr(agents, "program_path", lambda prog: f"/bin/{prog}")
+    rendered = _render_in_process(tmp_path, "planner.md")
+    line = next(x for x in rendered.splitlines() if x.startswith("- `role:impl-simple`"))
+    for phrase in (
+        "exact signatures",
+        "the files and functions to change named",
+        "no decisions needed",
+    ):
+        assert phrase in line
+    for text in rendered.splitlines():
+        assert "pasted" not in text
+        assert "mandatory for small-model roles" not in text
+
+
 def test_security_architect_prompt_names_model_files(tmp_path):
     rendered = _render_in_process(tmp_path, "security-architect.md")
     for name in ("dfd.md", "threat-model.md", "security-requirements.md", "risk-register.md"):
@@ -598,6 +614,13 @@ def test_test_tier_blocks_are_identical_in_worker_tester_and_proposer():
     assert blocks[0] == blocks[1] == blocks[2]
 
 
+def test_planner_context_asks_for_names_not_pasted_code(tmp_path):
+    rendered = _render_in_process(tmp_path, "planner.md")
+    assert "files and functions to change, by name" in rendered
+    assert "mandatory for small-model roles" not in rendered
+    assert "30–80 lines" not in rendered
+
+
 def test_planner_points_test_commands_at_the_narrowest_tier(tmp_path):
     rendered = _render_in_process(tmp_path, "planner.md")
     assert "point it at the narrowest tier directory or file" in rendered
@@ -654,7 +677,8 @@ def test_req163_roles_section_is_the_catalog_and_no_impl_role_literal_outside(
     section = m.group(1)
     assert "- `role:" in section
     assert "Give every ticket exactly one `role:` label from this list." in section
-    assert "Prefer the role with the smallest scope whose description fits" in section
+    assert "Prefer the smallest-scope role that fits" in section
+    assert "two self-contained tickets beat one big one" in section
     assert "$ROLES" not in rendered
     assert "role:impl-" not in rendered.replace(section, "")
     assert "Aim for as much" not in rendered

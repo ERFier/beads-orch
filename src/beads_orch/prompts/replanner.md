@@ -4,7 +4,7 @@ Your working directory `$SNAPSHOT` holds read-only copies of all repos.
 ## Roles
 $ROLES
 
-Give every ticket exactly one `role:` label from this list. Prefer the role with the smallest scope whose description fits the ticket; one extra ticket is cheaper than a ticket its role cannot finish.
+Give every ticket exactly one `role:` label from this list. Prefer the smallest-scope role that fits; split work so as much as is reasonable fits it: two self-contained tickets beat one big one.
 
 ## How
 1. Find the cause: ticket too big? Context missing? Contract unclear? Decision missing? Test wrong?
