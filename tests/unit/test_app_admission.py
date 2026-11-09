@@ -656,3 +656,31 @@ def test_req571_single_ticket_takes_no_slot(monkeypatch):
     got = loop.dispatchable("app", rows, frozenset(), None, s, lambda: rows, quiet=True)
     assert [c.issue["id"] for c in got] == ["app-9"]
     assert adm.count(s, "app") == 1
+
+
+def _gate_rows(*ids):
+    return {"app": [{"id": i} for i in ids]}
+
+
+def test_gate_waits_behind_the_first_of_a_target_count_as_wip(monkeypatch):
+    monkeypatch.setattr(adm, "has_label", lambda db, x, lb: False)
+    waits = [("app", t, "feature/x") for t in ("t1", "t2", "t3")]
+    got = adm.count_wip(_gate_rows("t1", "t2", "t3"), {}, waits)
+    assert got.gated == (("app:t2", "feature/x"), ("app:t3", "feature/x"))
+    assert adm.count_wip(_gate_rows("t1"), {}, waits[:1]).gated == ()  # the first is free
+
+
+def test_gate_waits_first_is_free_per_target_and_counts_a_ticket_once(monkeypatch):
+    waits = [
+        ("app", "t1", "feature/x"),
+        ("app", "t2", "develop"),  # first of its own queue
+        ("app", "t3", "feature/x"),
+        ("app", "t3", "feature/x"),
+        ("app", "t4", "develop"),
+        ("app", "r1", "develop"),  # in review: already counted
+    ]
+    rows = {"app": [{"id": "r1", "labels": ["awaiting-review"]}]}
+    monkeypatch.setattr(adm, "has_label", lambda db, x, lb: lb in x.get("labels", []))
+    got = adm.count_wip(rows, {}, waits)
+    assert got.review == ("app:r1",)
+    assert got.gated == (("app:t3", "feature/x"), ("app:t4", "develop"))
