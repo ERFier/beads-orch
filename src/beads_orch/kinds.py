@@ -2266,6 +2266,16 @@ def meta_prompt_parts(
     return _fit(db, i["id"], tool, parts)
 
 
+ARCH_REVIEW_LABEL = "architecture-review"
+ARCH_REVIEW_PROMPT = "architecture-review.md"
+
+
+def _arch_target(db: str) -> str:
+    """The target document of the repo's architecture review (ADR-0164 Decision 1)."""
+    table = _config.architecture_review(C.repos.get(db) or {})
+    return table["target"] if table else _config._AR_TARGET
+
+
 def work_prompt_parts(
     db,
     i,
@@ -2279,6 +2289,9 @@ def work_prompt_parts(
     **kw,
 ) -> Any:
     """The parts of a `work` prompt; fitted to the budget of `tool` when one is given."""
+    if ARCH_REVIEW_LABEL in labels(i):  # its own prompt, the role's tools, tier and budget
+        rc = {**rc, "prompt": ARCH_REVIEW_PROMPT}
+        kw["TARGET"] = _arch_target(db)
     parts = render_parts(rc, db, refs, snap, run_time=run_time, **kw)
     ctx = ticket_context_parts(db, i, st, replanned=bool(st.get("replans")))
     parts.append(ctx[0]._replace(text="\n\n" + ctx[0].text))
