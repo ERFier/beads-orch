@@ -569,6 +569,10 @@ Open review and fix children hold their ticket like any open sub-ticket (ADR-001
 | `specs.accepted_issues`, replan `depends_on`, `agents._change_tickets_section` | reviews are never in `created`; descendants are already rejected or left out as relatives |
 | `bd ready` | an open parent does not hide its children |
 
+## Planned tickets and in-flight changes
+
+After a plan run, `kinds._depend_on_in_flight` adds a `blocks` dependency from each created ticket on the epic of an in-flight change whose open tickets declare overlapping `Files:` paths (prefix match). It skips the plan's own change and logs `<ticket>: waits for in-flight change <epic>`. See [Changes](guide/changes.md).
+
 ## Creating tickets once (`orch-key`)
 
 Every ticket that orch itself creates goes through `beads.ensure_ticket(db, key, ...)` or `beads.create_child(..., key=...)`; a test (`test_every_orch_created_ticket_goes_through_a_key`) fails on any other `bd_create` or unkeyed `create_child` outside `beads.py`, except `orch plan`, which files the ticket a person asked for. This covers pipeline holds, human tasks, follow-ups, change and proposal tickets, plan, archive and change tickets of spec folders, reviews, defect-fix children, merge-conflict tasks, questions and their system mirrors, decision records and their documentation tickets, work-package epics, threat-model tickets, security-measure planning tickets, candidate splits, bug-batch epics and rankings, `orch backlog` findings, flaky-test notes, and gate and test debt tickets.
