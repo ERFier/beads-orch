@@ -84,7 +84,7 @@ In the target architecture:
 | A1 (done) | `beads-orch-2c40` events-outbox | typed events, persisted outbox, subscriber registry; plugin hooks `merged` and `closed_unchanged` are delivered by a subscriber ([ADR-0122](adr/0122-events-outbox.md)) |
 | C1 (done) | `beads-orch-td2a` unit-records-tickets | Ticket and Review records behind a repository ([ADR-0124](adr/0124-unit-records-tickets.md)) |
 | P1 (done) | `beads-orch-1yw7` ports-tracker-vcs | Beads and git adapters; fakes implement the same ports; contract tests; the single branch mover moves into `adapters/git.py` ([ADR-0125](adr/0125-ports-tracker-vcs.md)) |
-| A2 (done) | `beads-orch-s7a3` event-reactions | release trigger, merge and run notifications, pipeline journal lines and the Workflow follow-up as subscribers ([ADR-0129](adr/0129-event-reactions.md)) |
+| A2 (partly done: 19 inline `notify_event` calls remain, listed on the candidate) | `beads-orch-s7a3` event-reactions | release trigger, merge and run notifications, pipeline journal lines and the Workflow follow-up as subscribers ([ADR-0129](adr/0129-event-reactions.md)) |
 | C2 (done) | `beads-orch-xnby` unit-records-changes | Change, MiniChange, BugBatch, Archive and Resolution records ([ADR-0131](adr/0131-unit-records-changes.md)) |
 | E1 (done) | `beads-orch-gdpg` read-model | one projection for `orch status`, `pending` and `queue` ([ADR-0132](adr/0132-read-model.md)) |
 | B1 (done) | `beads-orch-ycti` merge-service | `MergeService` and `MergeSpec`; the ticket merges move onto it ([ADR-0133](adr/0133-merge-service.md)) |
@@ -97,6 +97,10 @@ In the target architecture:
 | E2 (done) | `beads-orch-elp4` read-model-graph | `orch graph` from the read model ([ADR-0143](adr/0143-read-model-graph.md)) |
 | F2 (done) | `beads-orch-r28a` flow-engine-tickets | the engine drives Ticket and Review ([ADR-0144](adr/0144-flow-engine-tickets.md)) |
 | F3 (done) | `beads-orch-j1ot` flow-engine-changes | the engine drives the change-level units ([ADR-0161](adr/0161-flow-engine-changes.md)) |
-| A3 (done) | `beads-orch-ajoz` flag-propagation | priority, expedite and release flag carried from parent to units ([ADR-0145](adr/0145-flag-propagation.md)) |
+| A3 (change merged; candidate not yet checked and closed) | `beads-orch-ajoz` flag-propagation | priority, expedite and release flag carried from parent to units ([ADR-0145](adr/0145-flag-propagation.md)) |
 
 `beads-orch-6p7e` moved the gate into the layers: `services/gate.py`, `adapters/gate.py` and `app/gate.py` ([ADR-0163](adr/0163-gitops-gate-split.md)).
+
+## Phase 2
+
+Phase 1 built the layers beside the old code; the legacy layer kept its size. [ADR-0168](adr/0168-legacy-dissolution.md) empties it: a `platform` layer for shared infrastructure, a target for every legacy module, moves by codemod in bottom-up steps, old import paths that vanish in the step that moves them, and a legacy ratchet in the gate.
