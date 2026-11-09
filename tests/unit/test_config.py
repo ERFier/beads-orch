@@ -94,6 +94,14 @@ def test_max_sendbacks_accepted(tmp_path, value):
     assert cfg.general["max_sendbacks"] == value
 
 
+@pytest.mark.parametrize("value", ["0", "-1", '"3"', "true"])
+def test_req681_max_conflict_sendbacks_default_and_invalid(tmp_path, value):
+    assert Config().load(write(tmp_path)).general.get("max_conflict_sendbacks", 3) == 3
+    p = write(tmp_path, f"[general]\nmax_conflict_sendbacks = {value}")
+    with pytest.raises(ConfigError, match="max_conflict_sendbacks"):
+        Config().load(p)
+
+
 def test_max_sendbacks_defaults_to_three(tmp_path):
     cfg = Config().load(write(tmp_path))
     assert cfg.general.get("max_sendbacks", 3) == 3

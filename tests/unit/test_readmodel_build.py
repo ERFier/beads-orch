@@ -70,3 +70,18 @@ def test_build_reads_no_approval_tip_for_orch_queue(tmp_path, monkeypatch, need,
     readmodel.build({}, need)
 
     assert len(tips) == tip_reads
+
+
+def test_req681_status_shows_both_counters():
+    from beads_orch.store.work_packages import StateWorkPackages
+
+    s = {"tickets": {"db:t-1": {"sendbacks": 1, "conflict_sendbacks": 2}}, "index": {"t-1": "db"}}
+    facts = readmodel._row_facts(
+        "db",
+        {"id": "t-1", "title": "T", "status": "open", "labels": []},
+        s,
+        StateWorkPackages(s),
+        [],
+    )
+    assert facts is not None and facts.local_loops is not None
+    assert (facts.local_loops["sendbacks"], facts.local_loops["conflict_sendbacks"]) == (1, 2)

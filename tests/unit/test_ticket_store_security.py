@@ -23,6 +23,7 @@ _TYPED = {
     "attempts": 0,
     "review_rounds": 0,
     "sendbacks": 0,
+    "conflict_sendbacks": 0,
     "replans": 0,
     "history": (),
     "findings": None,
@@ -48,6 +49,7 @@ _EXPECTED_KINDS = {
     "attempts": "int",
     "review_rounds": "int",
     "sendbacks": "int",
+    "conflict_sendbacks": "int",
     "replans": "int",
     "history": "strs",
     "findings": "str?",
@@ -299,3 +301,40 @@ def test_req589_merge_with_malformed_disk_version_counts_it_as_one(st):
     got = _merge(st, 4, "x", 5, mine_field="review_tool")
     assert got["version"] == 2
     assert got["review_tool"] == "m"
+
+
+@pytest.mark.parametrize("bad", [-1, True, "3", 10**9], ids=repr)
+def test_req681_tampered_conflict_counter_fails_closed(bad):
+    from beads_orch import flowdef
+    from beads_orch.core.flow import FlowEdge, FlowMachine, FlowState, Transition
+    from beads_orch.services.flowengine import FlowEngine
+
+    s = {"tickets": {"db:t": {"conflict_sendbacks": bad, "version": 1}}}
+    read = tickets(s).get(DB, "t").conflict_sendbacks  # never raises
+    assert read == (bad if isinstance(bad, int) and not isinstance(bad, bool) else 0)
+    bounds = {b.id: b.default for b in flowdef.BOUNDS}
+    edges = tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.TICKET.edges)
+    engine = FlowEngine(FlowMachine("ticket", edges, {**bounds, "escalations": 2}))
+    limit = bounds["conflict-sendbacks"]
+    counters = {"conflict_sendbacks": read}
+    for _ in range(limit + 2):  # a tampered counter never loops past the bound
+        got = engine.fire(FlowState("ticket", "merge", counters), "base-conflict", frozenset())
+        assert isinstance(got, Transition)
+        if got.after == "needs-human":
+            break
+        assert got.after == "implement"
+        counters = dict(got.counters)
+    else:
+        pytest.fail("the ticket looped past the conflict bound")
+    assert counters["conflict_sendbacks"] <= max(limit, read)  # held, never counted past it
+
+
+def test_req681_shared_record_cannot_lower_local_conflict_counter(monkeypatch):
+    from beads_orch import config
+
+    monkeypatch.setattr(util, "git", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
+    monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
+    s = {"tickets": {"db:t": {"conflict_sendbacks": 2, "history": [], "version": 1}}}
+    row = {"id": "t", "metadata": {"orch": json.dumps({"v": 1, "conflict_sendbacks": 0})}}
+    shared.adopt(s, DB, row)
+    assert tickets(s).get(DB, "t").conflict_sendbacks == 2

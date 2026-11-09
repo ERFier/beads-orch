@@ -8,7 +8,9 @@ flags. No I/O.
 Counter arithmetic of `fire`, as the code does it today: a red attempt counts, then a retry
 needs `attempts < max_attempts` (`PRE_COUNT`); a review round counts, then another round
 needs `review_rounds <= max_review_rounds`; a send-back is checked against
-`sendbacks < max_sendbacks`, then counts (the rule's `counts`).
+`sendbacks < max_sendbacks` (a base conflict against `conflict_sendbacks <
+max_conflict_sendbacks`), then counts (the rule's `counts`). A human's release renews a
+counter that reached its bound (the rule's `renews`).
 """
 
 from __future__ import annotations
@@ -86,6 +88,14 @@ def _sendbacks_used(c: Mapping[str, int], b: Mapping[str, int], f: frozenset[str
     return _n(c, "sendbacks") >= _b(b, "sendbacks")
 
 
+def _conflicts_left(c: Mapping[str, int], b: Mapping[str, int], f: frozenset[str]) -> bool:
+    return _n(c, "conflict_sendbacks") < _b(b, "conflict-sendbacks")
+
+
+def _conflicts_used(c: Mapping[str, int], b: Mapping[str, int], f: frozenset[str]) -> bool:
+    return _n(c, "conflict_sendbacks") >= _b(b, "conflict-sendbacks")
+
+
 def _flag(name: str, want: bool = True) -> Condition:
     def condition(c: Mapping[str, int], b: Mapping[str, int], f: frozenset[str]) -> bool:
         return (name in f) is want
@@ -104,6 +114,8 @@ class Rule:
     condition: Condition
     counts: tuple[str, ...] = ()
     resets: tuple[str, ...] = ()
+    #: (counter, bound id): the counter is set to 0 when it has reached the bound (REQ-683).
+    renews: tuple[tuple[str, str], ...] = ()
 
 
 #: (level, node, outcome) -> the counter that counts before any condition is evaluated.
@@ -115,6 +127,7 @@ PRE_COUNT: Mapping[tuple[str, str, str], str] = {
 #: Flags under which a pre-count is skipped (an environment fault counts no attempt).
 _NO_PRE_COUNT = {("ticket", "attempt-gate", "gate-red"): "env-failure"}
 _RESETS = ("attempts", "review_rounds")
+_RENEWED = (("sendbacks", "sendbacks"), ("conflict_sendbacks", "conflict-sendbacks"))
 
 
 def _attempts_left(c: Mapping[str, int], b: Mapping[str, int], f: frozenset[str]) -> bool:
@@ -172,9 +185,9 @@ _TICKET_RULES: Mapping[str, Rule] = {
     "post-run-checks>attempt-gate:checked": Rule("checks-passed", _always),
     "post-run-checks>attempt-gate:failed": Rule("checks-failed", _always),
     "post-run-checks>implement:base conflict": Rule(
-        "base-conflict", _sendbacks_left, counts=("sendbacks",)
+        "base-conflict", _conflicts_left, counts=("conflict_sendbacks",)
     ),
-    "post-run-checks>needs-human:send-backs used up": Rule("base-conflict", _sendbacks_used),
+    "post-run-checks>needs-human:conflicts used up": Rule("base-conflict", _conflicts_used),
     "post-run-checks>implement:target red": Rule("target-red", _always),
     "attempt-gate>implement:red": Rule("gate-red", _all(_NOT_ENV, _attempts_left)),
     "attempt-gate>implement:escalated": Rule(
@@ -204,18 +217,24 @@ _TICKET_RULES: Mapping[str, Rule] = {
     "review>replan:rounds used up": Rule(
         "changes-requested", _all(_rounds_over, _escalation_replan), resets=_RESETS
     ),
-    "review>implement:base conflict": Rule("base-conflict", _sendbacks_left, counts=("sendbacks",)),
-    "review>needs-human:send-backs used up": Rule("base-conflict", _sendbacks_used),
+    "review>implement:base conflict": Rule(
+        "base-conflict", _conflicts_left, counts=("conflict_sendbacks",)
+    ),
+    "review>needs-human:conflicts used up": Rule("base-conflict", _conflicts_used),
     "review>needs-human:rounds used up": Rule("changes-requested", _ROUNDS_STUCK),
     "review>approval:approved": Rule("approved", _always),
     "approval>merge:no human needed": Rule("approval-decided", _flag("human-needed", False)),
     "approval>human-approval:human needed": Rule("approval-decided", _flag("human-needed")),
     "human-approval>merge:orch approve": Rule("human-approved", _always),
     "merge>implement:send-back": Rule("merge-failed", _sendbacks_left, counts=("sendbacks",)),
+    "merge>implement:base conflict": Rule(
+        "base-conflict", _conflicts_left, counts=("conflict_sendbacks",)
+    ),
     "merge>needs-human:send-backs used up": Rule("merge-failed", _sendbacks_used),
+    "merge>needs-human:conflicts used up": Rule("base-conflict", _conflicts_used),
     "merge>merged:into base": Rule("merged", _flag("integration", False)),
     "merge>merged:into integration branch": Rule("merged", _flag("integration")),
-    "needs-human>dispatch:label removed": Rule("selected", _always),
+    "needs-human>dispatch:label removed": Rule("selected", _always, renews=_RENEWED),
     "needs-human>dispatch:attempts reset": Rule("attempts-reset", _always, resets=("attempts",)),
     "needs-human>dispatch:review rounds reset": Rule(
         "rounds-reset", _always, resets=("review_rounds",)
@@ -282,6 +301,9 @@ class FlowEngine:
             counters[name] = _n(counters, name) + 1
         for name in rule.resets:
             counters[name] = 0
+        for name, bound in rule.renews:
+            if _n(counters, name) >= _b(self._machine.bounds, bound):
+                counters[name] = 0
         return Transition(fits[0], fits[0].to, counters)
 
     def _pre_count(
