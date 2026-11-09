@@ -230,6 +230,8 @@ New: the CLI command `orch flow drift [--repo DB] [--format text|json]`, the jou
 
 F2 (`beads-orch-r28a`) replaces the observation calls by engine-driven transitions, removes `app/flowshadow.py` and the old transition code, and moves the review shadow into the Review state machine.
 
+*Amendment 2026-11-09:* F3 ([ADR-0161](0161-flow-engine-changes.md)) lets the engine drive the change and archive levels. The pipeline level stays a description; it is out of scope of F3, and pipeline runs keep their run states.
+
 **Rollback:** an older orch ignores the `flow-drift` lines and has no `orch flow drift`.
 
 ## Implementation guidance

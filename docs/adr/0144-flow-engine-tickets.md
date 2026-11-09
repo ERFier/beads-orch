@@ -126,6 +126,8 @@ Rejected:
 
 ### Decision 3: Effects per edge, run before the save
 
+*Amendment 2026-11-09:* [ADR-0161](0161-flow-engine-changes.md) Decision 4: the change and archive levels follow the same order (decide, run the effect, save, publish) in `app/changeflow`, with their own `EFFECTS` table; `app/changeflow` imports no effect module either.
+
 `app/ticketflow.EFFECTS` maps every (level, edge id) of the ticket and review levels to one effect function, or to the explicit `NONE`. The key holds the level because both levels have an edge `needs-human>closed:closed`. The functions are today's code, moved out of the decision sites:
 - `kinds`: request a review (`set_pending_review`, `create_child`, `link_review`, label `awaiting-review`);
 - `kinds`: back to the implementer (findings, history, status `open`);
@@ -302,6 +304,8 @@ Rejected:
 - **Making target red a stay at `implement`** by firing `agent-done` after the send-back check. The decision check and the base-merge check then come before `agent-done`, against the design's `post-run-checks>attempt-gate:failed`.
 
 ### Decision 5: Refused transitions and holds keep the node
+
+*Amendment 2026-11-09:* [ADR-0161](0161-flow-engine-changes.md) Decision 6: a refused change-level or archive transition gets the same refusal hold in `app/changeflow`: the unit keeps its node, the change's epic (an Archive's archive ticket) is held with `flow: no edge for <outcome> at <node>`, one `no-rule` line is journaled, and the log shares the limit of 20 signatures.
 
 When `fire` gets a `Refusal`:
 - the unit stays at its node;

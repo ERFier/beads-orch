@@ -101,6 +101,8 @@ A transition method does not check the state it starts from. Today's code reache
 
 Rejected: checked transitions now. Each refused transition would need a recovery rule, and F3 owns those rules.
 
+*Amendment 2026-11-09:* [ADR-0161](0161-flow-engine-changes.md) (F3): change-level transitions are now checked by the flow engine. Each Change, BugBatch, MiniChange and Archive record stores `node`, `to_unit()` returns it as the state, and the derived state stays as the condition (MODIFIED REQ-609, REQ-611). A refused transition holds the change's epic.
+
 ### Decision 4: One repository with `get`, `put` and `changes`
 
 ```python
