@@ -122,10 +122,10 @@ Rejected:
 
 ## Migration plan
 
-None required. The key is optional and defaults to `""`, which keeps today's behaviour exactly. A workspace that wants the fixer adds, for example:
+None required. The key is optional and defaults to `""`, which keeps today's behaviour exactly. A workspace that wants the fixer adds, for example (for a repo whose Beads prefix is `myrepo`):
 
 ```toml
-[repos.<db>]
+[repos.myrepo]
 fix_command = "ruff check --fix --exit-zero . && ruff format ."
 ```
 
