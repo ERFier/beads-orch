@@ -1715,7 +1715,7 @@ def _fx_review_conflict(db, tid, transition, w) -> None:
     if (x := _FX.get(None)) is None:
         return
     held = transition.after != "implement"
-    w.call(apply_send_back, db, x.i, x.s, x.note, x.path, held=held)
+    w.call(apply_send_back, db, x.i, x.s, x.note, x.path, held=held, conflict=True)
     if not held:
         log(f"{tid}: {x.base} conflicts with the branch, sent back before review")
     set_status(db, tid, "open")

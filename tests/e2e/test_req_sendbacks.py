@@ -239,12 +239,13 @@ def test_req99_d_escalate_and_replan_between_send_backs_keep_the_count(workspace
 
 
 # ---------------------------------------------------------------- (e)
-# The review-time conflict (REQ-98 (b)) and the merge-time conflict each add 1:
-# tests/test_req_base_check.py asserts sendbacks == 1 for both. The post-run conflict (REQ-97 (e)) is
-# asserted in tests/test_req_base_sync.py without an attempt; the count is asserted here.
+# The review-time conflict (REQ-98 (b)) and the merge-time conflict each add 1 to
+# conflict_sendbacks: tests/e2e/test_req_base_check.py asserts it for both. The post-run conflict
+# (REQ-97 (e)) is asserted in tests/test_req_base_sync.py without an attempt; the count is
+# asserted here.
 
 
-def test_req99_e_post_run_conflict_adds_one_and_shares_the_counter(workspace, tmp_path):
+def test_req99_e_post_run_conflict_counts_as_a_conflict_send_back(workspace, tmp_path):
     ws = workspace()
     _set_keys(ws, 'test_command = "false"')
     hook = tmp_path / "abort.py"
@@ -265,7 +266,7 @@ def test_req99_e_post_run_conflict_adds_one_and_shares_the_counter(workspace, tm
     subprocess.run(["git", "commit", "-qam", "Change readme on develop"], cwd=toolkit, check=True)
     ws.orch("run", "--max", "1")  # the agent aborts the conflicting merge: post-run send-back
     st = _st(ws, tid)
-    assert st["sendbacks"] == 1  # a base conflict counts against its own bound
+    assert st["sendbacks"] == 1  # unchanged: a base conflict counts against its own bound
     assert st["conflict_sendbacks"] == 1
     assert st["attempts"] == 0
     assert "conflicts after your run in: README" in st["findings"]
