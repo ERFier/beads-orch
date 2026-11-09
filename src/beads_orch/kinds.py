@@ -1692,6 +1692,9 @@ def _handle_change_review(db, i, s, rid, key, res, tool) -> None:
         plan: list[str] = []
 
         def file_plan() -> None:
+            plan_labels = [f"role:{plan_role}"]
+            if label:
+                plan_labels.append(f"change:{label.removeprefix('change:')}")
             plan.append(
                 ensure_ticket(
                     db,
@@ -1700,7 +1703,7 @@ def _handle_change_review(db, i, s, rid, key, res, tool) -> None:
                     changesecurity.fixes_description(
                         name, round_, rid, res.get("findings"), res.get("requirements")
                     ),
-                    [f"role:{plan_role}", *([label] if label else [])],
+                    plan_labels,
                     i.get("priority", 2),
                     epic,
                     "task",
