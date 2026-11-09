@@ -499,7 +499,9 @@ def test_req155_b_c_d_hostile_candidate_text_in_the_created_ticket(workspace, mo
     _to_proposal(ws, "b", "first", desc=hostile)
     tid, t = _proposal(ws)
     desc = t["description"]
-    assert t["priority"] == 2 and t["issue_type"] == "task" and not t.get("parent")
+    assert t["priority"] == 2 and t["issue_type"] == "task"
+    # a child of the change epic (the fake bd stores `parent` now, like real bd)
+    assert t.get("parent") == tid.rsplit(".", 1)[0]
     monkeypatch.setattr(gitops, "C", SimpleNamespace(repos={REPO: {}}))
     monkeypatch.setattr(gates, "C", gitops.C)
     assert gates.test_cmd(t, REPO) == "true b"
