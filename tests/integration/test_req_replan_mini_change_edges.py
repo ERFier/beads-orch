@@ -365,18 +365,11 @@ def test_req523_epic_closed_before_its_merge_is_recorded_is_merged_not_abandoned
     assert len(env.logs) == 1  # a replayed pass logs nothing new
 
 
-def test_req521_plan_epic_with_two_tickets_merges_into_one_integration_branch(env, monkeypatch):
-    from types import SimpleNamespace
-
-    from beads_orch import kinds
-
+def test_req521_plan_epic_with_two_tickets_merges_into_one_integration_branch(env):
     epic = {"id": "x-7", "title": "Measures", "issue_type": "epic", "labels": []}
-    monkeypatch.setattr(kinds, "issue", lambda db, cid: epic)
     s = fresh_state()
     env.rows = [row("x-7.1"), row("x-7.2")]
-    plan = {"id": "p-1", "title": "Plan", "issue_type": "task", "labels": []}
-    w = SimpleNamespace(call=lambda f, *a: f(*a))
-    kinds._open_plan_changes(DB, plan, s, ["x-7", "x-7.1", "x-7.2"], w)
+    assert gitops.open_replan_change(DB, epic, s) == KEY  # as the plan run opens it, after close
     assert list(s["specs"]) == [KEY]
     start = rev(env.repo, "develop")
     for n in (1, 2):

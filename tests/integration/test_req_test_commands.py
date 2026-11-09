@@ -271,6 +271,7 @@ def _drive(ws, monkeypatch, kind, tid, res):
     s = {"tickets": {}, "index": {}, "paused": {}}
     kinds._process_meta(DB, ws.bd(DB, "show", tid)[0], kind, {"kind": kind}, s, kind)
     assert len(ran) == 1
+    ws.state = s
     return closed
 
 
@@ -319,3 +320,17 @@ def test_req418_replan_never_writes_the_run_ticket_or_an_ancestor(env, monkeypat
     _drive(ws, monkeypatch, "replan", run, {"created": [run, anc, good], "test_commands": cmds})
     assert _meta(ws, good) == "pytest -q"
     assert _meta(ws, run) is None and _meta(ws, anc) is None
+
+
+@pytest.mark.parametrize("kids, listed_epic, keys", [(2, True, 1), (1, True, 0), (2, False, 0)])
+def test_req521_plan_without_spec_opens_the_mini_change_of_its_epic(
+    env, monkeypatch, kids, listed_epic, keys
+):
+    ws = env
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    run = _create(ws, "Plan security measures")
+    epic = ws.bd(DB, "create", "Measures", "-t", "epic")["id"]
+    subs = [_create(ws, f"M{n}", "-l", "role:impl-simple", "--parent", epic) for n in range(kids)]
+    res = {"created": ([epic] if listed_epic else []) + subs}
+    assert _drive(ws, monkeypatch, "plan", run, res) == [run]
+    assert list(ws.state.get("specs", {})) == ([f"{DB}:replan/{epic}"] if keys else [])
