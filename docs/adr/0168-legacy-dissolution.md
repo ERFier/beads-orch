@@ -1,6 +1,6 @@
 # ADR-0168: Phase 2 of the target architecture: dissolve the legacy layer
 
-Status: Proposed · Date: 2026-11-09 · Epic `beads-orch-gvnro` · Done interactively (user decision 2026-11-09, orch drained while it runs) · Builds on [ADR-0119](0119-target-architecture.md) (target architecture, layers, strangler rules) · Replaces the intent of the closed candidate `beads-orch-92at` (module-split)
+Status: Accepted · Date: 2026-11-09 · Epic `beads-orch-gvnro` · Done interactively (user decision 2026-11-09, orch drained while it runs) · Builds on [ADR-0119](0119-target-architecture.md) (target architecture, layers, strangler rules) · Replaces the intent of the closed candidate `beads-orch-92at` (module-split)
 
 ## Context
 
