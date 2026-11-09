@@ -43,6 +43,7 @@ from . import (  # noqa: F401 - register the built-in kinds
 )
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
+from .app import debt as app_debt
 from .app import events as app_events
 from .app import merge as app_merge
 from .app import propagation, ticketflow
@@ -2022,6 +2023,11 @@ def run(once=False, max_tickets=None):
 
         # Startup: recover a ticket left by a dead run; list other possibly-orphaned tickets.
         s = load_state()
+        try:
+            app_debt.migrate_state(s)
+            save_state(s)
+        except Exception as e:  # noqa: BLE001 - the migration never stops the start
+            log(f"debt: migration failed: {e!r}")
         recovered: set[str] = set()
         stale = list(runs(s).items())
         old = s.get("running")
