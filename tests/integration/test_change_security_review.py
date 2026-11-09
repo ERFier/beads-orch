@@ -7,6 +7,7 @@ files the review ticket before the save. The `bd` calls are stand-ins, as in
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
 from pathlib import Path
 
@@ -522,3 +523,119 @@ def test_req711_close_failure_counts_once(workspace, result_of, monkeypatch):
     assert ws.issues(REPO)[rid]["status"] == "closed"
     assert _state(s, key)["rejected"] == 1
     assert len(_titled(ws, "Plan fixes for the security findings")) == 1
+
+
+# ------------------------------------------------ REQ-705: normal review for change tickets
+
+
+def _scene705(monkeypatch, *, tickets, branch="feature/x", member_labels=("security-sensitive",)):
+    rows = {
+        "epic": {"id": "epic", "labels": []},
+        "m.1": {"id": "m.1", "labels": [*member_labels, "role:impl-simple"]},
+        "solo": {"id": "solo", "labels": ["security-sensitive", "change:x", "role:impl-simple"]},
+    }
+    rec = {
+        "epic": "epic",
+        "format": "openspec",
+        "tickets": {t: {} for t in tickets},
+        "integration": True,
+        "integration_branch": branch,
+        "node": "tickets",
+    }
+    monkeypatch.setattr(kinds, "issue", lambda db, tid: rows[tid])
+    monkeypatch.setattr(C, "general", {"security_review_role": "security-review"}, raising=False)
+    return {"specs": {f"{REPO}:openspec/changes/x": rec}}
+
+
+@pytest.mark.req("REQ-705")
+@pytest.mark.parametrize(
+    ("tid", "branch", "tickets", "due"),
+    [
+        ("m.1", "feature/x", ("m.1",), True),  # sensitive ticket of a reviewed change
+        ("solo", "feature/x", ("m.1",), False),  # standalone, label change:x does not count
+        ("m.1", "", ("m.1",), False),  # repo without an integration branch
+        ("epic", "feature/x", ("m.1",), False),  # the epic keeps the swap
+    ],
+    ids=["change-ticket", "standalone", "no-integration-branch", "epic"],
+)
+def test_req705_change_review_due(monkeypatch, tid, branch, tickets, due):
+    s = _scene705(monkeypatch, tickets=tickets, branch=branch)
+    assert kinds._change_review_due(REPO, tid, s) is due
+
+
+@pytest.mark.req("REQ-705")
+@pytest.mark.parametrize(
+    ("node", "status"),
+    [("archive", "approved"), ("change-merge", "approved"), ("security-review", "approved")],
+)
+def test_req705_late_ticket_after_the_change_review_keeps_the_swap(monkeypatch, node, status):
+    s = _scene705(monkeypatch, tickets=("m.1",))
+    rec = s["specs"][f"{REPO}:openspec/changes/x"]
+    rec.update(node=node, security_review={"status": status})
+    assert kinds._change_review_due(REPO, "m.1", s) is False
+
+
+@pytest.mark.req("REQ-705")
+@pytest.mark.parametrize(
+    ("tid", "branch", "expected"),
+    [
+        ("m.1", "feature/x", "review"),  # ticket of a reviewed change
+        ("solo", "feature/x", "security-review"),  # standalone, label change:x does not count
+        ("m.1", "", "security-review"),  # repo without integration branches
+    ],
+    ids=["change-ticket", "standalone", "no-integration-branch"],
+)
+def test_req705_review_role_of_a_security_sensitive_ticket(monkeypatch, tid, branch, expected):
+    s = _scene705(monkeypatch, tickets=("m.1",), branch=branch)
+    rc = {"review_role": "review"}
+    assert kinds._review_role_for(REPO, tid, kinds.issue(REPO, tid), rc, s) == expected
+
+
+@pytest.mark.req("REQ-705")
+@pytest.mark.parametrize(
+    ("tid", "role", "accepted"),
+    [
+        ("m.1", "review", True),
+        ("m.1", "security-review", False),
+        ("solo", "security-review", True),
+        ("solo", "review", False),
+    ],
+)
+def test_req705_fallback_check_expects_the_role(monkeypatch, tid, role, accepted):
+    s = _scene705(monkeypatch, tickets=("m.1",))
+    monkeypatch.setattr(
+        C,
+        "roles",
+        {"impl-simple": {"kind": "work", "review_role": "review"}, "review": {}},
+        raising=False,
+    )
+    impl = {
+        **kinds.issue(REPO, tid),
+        "labels": [*kinds.issue(REPO, tid)["labels"], "awaiting-review"],
+    }
+    rid = "rev-1"
+    review = {"id": rid, "labels": [f"role:{role}"], "description": f"Review of {tid}"}
+    monkeypatch.setattr(kinds, "issue", lambda db, t: impl)
+    monkeypatch.setattr(kinds.shared, "review_of", lambda i: tid)
+    monkeypatch.setattr(kinds.shared, "adopt", lambda *a, **k: None)
+    monkeypatch.setattr(kinds, "_process_review", lambda *a, **k: None)
+    linked: list = []
+    monkeypatch.setattr(kinds, "needs_human", lambda *a, **k: linked.append("human"))
+    monkeypatch.setattr(kinds, "_change_review_record", lambda *a: None)
+
+    class Repo:
+        def review(self, db, r):
+            return None
+
+        def link_review(self, db, r, t):
+            linked.append("linked")
+
+    monkeypatch.setattr(kinds, "ticket_repo", lambda s: Repo())
+
+    @contextlib.contextmanager
+    def work(*a, **k):
+        yield None
+
+    monkeypatch.setattr(kinds, "_work", work)
+    kinds.process_review(REPO, review, role, {}, s)
+    assert (linked == ["linked"]) is accepted
