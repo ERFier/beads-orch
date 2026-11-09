@@ -4069,7 +4069,8 @@ def build_parser():
         help="print the flow as text, Mermaid, DOT, BPMN or JSON",
         description=(
             "Read-only: reads orch.toml only, takes no lock, reads no state and starts no "
-            "process. Without --level every level prints: pipeline, change, ticket, review."
+            "process. Without --level every level prints: pipeline, change, ticket, review, "
+            "archive."
         ),
     )
     _arg(y, "repos", "--repo", metavar="DB", help="the repo (default: the system repo)")
@@ -4077,8 +4078,8 @@ def build_parser():
         y,
         "none",
         "--level",
-        choices=["pipeline", "change", "ticket", "review"],
-        help="print only this level (default: all four)",
+        choices=["pipeline", "change", "ticket", "review", "archive"],
+        help="print only this level (default: all five)",
     )
     _arg(
         y,

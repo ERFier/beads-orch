@@ -23,6 +23,7 @@ from string import Template
 from typing import NamedTuple, cast
 
 from . import gitops, openspec, pool, speckit
+from .app import changeflow
 from .beads import (
     all_issues,
     bd_close,
@@ -48,7 +49,14 @@ from .config import (
     repo_path,
     root_of,
 )
-from .core.units import BugBatchRecord, ChangeRecord, MiniChangeRecord, UnitKind, UnitRef
+from .core.units import (
+    ArchiveRecord,
+    BugBatchRecord,
+    ChangeRecord,
+    MiniChangeRecord,
+    UnitKind,
+    UnitRef,
+)
 from .ports.units import ChangeUnit
 from .store.changes import changes as change_repo
 from .util import bug_batch_of, git, log, replan_of
@@ -604,13 +612,82 @@ def _finish(s, repo, k, why) -> ChangeUnit:
     return done
 
 
-def _finish_or_merge(s, repo, k, why) -> ChangeUnit:
-    """Finish a folder; with an integration branch the epic goes through the change merge."""
-    if not _unit(s, k).integration_branch:
-        return _finish(s, repo, k, why)
-    from .app import merge as app_merge  # inside: app.merge imports gitops
+@changeflow.effect("change", "tickets>done:done")
+def _fx_finish_tickets(s: dict, ref: UnitRef, _t: object) -> None:
+    """Edge `tickets>done:done`: close the epic and mark the folder done."""
+    _finish(s, ref.db, f"{ref.db}:{ref.key}", "All tickets of the spec folder are merged")
 
-    return app_merge.change_ready(s, repo, k)
+
+@changeflow.effect("change", "archive>done:no integration branch")
+def _fx_finish_archived(s: dict, ref: UnitRef, _t: object) -> None:
+    """Edge `archive>done:no integration branch`: close the epic and mark the folder done."""
+    _finish(s, ref.db, f"{ref.db}:{ref.key}", "Change archived; living specs updated")
+
+
+@changeflow.effect("change", "plan>tickets:planned")
+@changeflow.effect("change", "replan>tickets:replanned")
+def _fx_plan_closed(s: dict, ref: UnitRef, _t: object) -> None:
+    """Edges `plan>tickets:planned` and `replan>tickets:replanned`: clear `open_plan`."""
+    _clear_open_plan(s, ref)
+
+
+def _clear_open_plan(s: dict, ref: UnitRef) -> None:
+    unit = change_repo(s).get(ref.db, ref.key)
+    if isinstance(unit, ChangeRecord) and unit.open_plan:
+        log(f"{unit.key}: open planning ticket {unit.open_plan} is closed; clearing open_plan")
+        _write(s, unit.evolve(open_plan=None))
+
+
+@changeflow.effect("change", "tickets>archive:done")
+def _fx_file_archive(s: dict, ref: UnitRef, _t: object) -> None:
+    """Edge `tickets>archive:done`: adopt or file the archive ticket, store the Archive at start."""
+    repo, path = ref.db, ref.key
+    unit = _unit(s, f"{repo}:{path}")
+    k = unit.key
+    if _archive_ticket(unit) or not isinstance(unit, ChangeRecord):
+        return  # filed already: the effect runs again harmlessly
+    epic = unit.epic
+    name = PurePosixPath(path).name
+
+    def store(aid: str) -> None:
+        archive = unit.archive or ArchiveRecord(UnitRef(UnitKind.ARCHIVE, repo, path))
+        _write(s, unit.evolve(archive=replace(archive, ticket=aid, node="start")))
+
+    found = _existing_archive_ticket(repo, epic, name) if epic else None
+    if found:  # a crash between bd create and the state write left it unrecorded
+        store(found)
+        log(f"{k}: adopting existing archive ticket {found}")
+        return
+    role = "system-spec-archive" if level_of(repo) == "system" else "spec-archive"
+    from .app import propagation as flags  # inside: app imports specs
+    from .services import propagation as carry_policy
+
+    aid = ensure_ticket(
+        repo,
+        f"archive:{k}:{unit.epic or ''}",
+        f"Archive OpenSpec change {name}",
+        "All tickets of this change are merged. Archive it with the OpenSpec CLI, "
+        f"so its delta specs become part of the living specs.\n\nSpec: {path}",
+        [
+            f"role:{role}",
+            "branch:docs",
+            *([lbl] if (lbl := change_label(Ref(repo, path))) else []),
+        ],
+        flags.first_priority(
+            carry_policy.ARCHIVE,
+            flags.merge_parent(repo, unit, name, s, tolerant=True, reader=lambda d, t: issue(d, t)),
+            (),
+            s,
+        ),
+        unit.epic,
+        "chore",
+        create=bd_create,
+        closed_ok=False,
+        inherit_labels=False,
+    )
+    flags.publish_created("specs", repo, aid, carry_policy.ARCHIVE, unit.epic)
+    store(aid)
+    log(f"{k}: all tickets done → archive ticket {aid}")
 
 
 def _late_children(repo: str, rec: ChangeUnit, cache: dict[str, list[dict]]) -> list[str]:
@@ -656,77 +733,51 @@ def sync_specs(s):
         unit = crepo.get(ref.db, ref.key)  # as it is now: an earlier folder may have written it
         if unit is None or unit.done or not unit.tickets or isinstance(unit, MiniChangeRecord):
             continue
-        repo, path, k = ref.db, ref.key, unit.key
+        repo, path = ref.db, ref.key
         if isinstance(unit, ChangeRecord) and unit.open_plan:
             if not _closed(repo, unit.open_plan):
+                continue  # the open planning ticket keeps the node (plan, replan)
+            if unit.node not in ("plan", "replan"):
+                _clear_open_plan(s, ref)  # a stale `open_plan` at another node
+        if unit.node in ("plan", "replan"):
+            if changeflow.fire(s, ref, "plan-closed") is None:
                 continue
-            log(f"{k}: open planning ticket {unit.open_plan} is closed; clearing open_plan")
-            unit = _write(s, unit.evolve(open_plan=None))
+            unit = crepo.get(ref.db, ref.key)
+            if unit is None or unit.done or isinstance(unit, MiniChangeRecord):
+                continue
+        if unit.node not in ("tickets", "archive"):
+            continue  # a change merge waits for approval or the queue (change-merge)
         epic = unit.epic
         if not all(_closed(repo, t) for t in unit.tickets if t != epic):
             continue
-        fmt = _format_of(unit)
-        if (
-            isinstance(unit, ChangeRecord)
-            and fmt == "openspec"
-            and epic
-            and not _archive_ticket(unit)
-        ):
-            found = _existing_archive_ticket(repo, epic, PurePosixPath(path).name)
-            if found:  # a crash between bd create and the state write left it unrecorded
-                unit = _write(s, unit.archive_filed(found))
-                log(f"{k}: adopting existing archive ticket {found}")
-        late = _late_children(repo, unit, cache)
+        openspec = isinstance(unit, ChangeRecord) and _format_of(unit) == "openspec"
+        adopted = None
+        if openspec and epic and not _archive_ticket(unit):
+            adopted = _existing_archive_ticket(repo, epic, PurePosixPath(path).name)
+        late = [t for t in _late_children(repo, unit, cache) if t != adopted]
         if late:
             held = unit.archive.waiting_for if unit.archive else ()
             if list(held) != late:
-                log(f"{k}: waiting for open tickets below {unit.epic}: {', '.join(late)}")
+                log(f"{unit.key}: waiting for open tickets below {unit.epic}: {', '.join(late)}")
                 unit = _write(s, unit.waiting_for(late))
             continue
         if unit.archive and unit.archive.waiting_for:
             unit = _write(s, unit.waiting_cleared())
-        if fmt != "openspec":
-            _finish_or_merge(s, repo, k, "All tickets of the spec folder are merged")
-            continue
-        name = PurePosixPath(path).name
+        flags = (*(("openspec",) if openspec else ()), *(("integration",) if _branch(unit) else ()))
+        if unit.node == "tickets":
+            changeflow.fire(s, ref, "tickets-done", flags=flags)
+            if not adopted:
+                continue  # a new archive ticket is checked from the next pass on
+            unit = crepo.get(ref.db, ref.key)
+            if unit is None or isinstance(unit, MiniChangeRecord) or unit.node != "archive":
+                continue
         aid = _archive_ticket(unit)
-        if aid:
-            if _closed(repo, aid):
-                _finish_or_merge(s, repo, k, "Change archived; living specs updated")
-            continue  # a later rise is the worker's standing request (ADR-0145)
-        role = "system-spec-archive" if level_of(repo) == "system" else "spec-archive"
-        from .app import propagation as flags  # inside: app imports specs
-        from .services import propagation as carry_policy
+        if aid and _closed(repo, aid):  # a later rise is the worker's standing request (ADR-0145)
+            changeflow.fire(s, ref, "archived", flags=flags)
 
-        aid = ensure_ticket(
-            repo,
-            f"archive:{k}:{unit.epic or ''}",
-            f"Archive OpenSpec change {name}",
-            "All tickets of this change are merged. Archive it with the OpenSpec CLI, "
-            f"so its delta specs become part of the living specs.\n\nSpec: {path}",
-            [
-                f"role:{role}",
-                "branch:docs",
-                *([lbl] if (lbl := change_label(Ref(repo, path))) else []),
-            ],
-            flags.first_priority(
-                carry_policy.ARCHIVE,
-                flags.merge_parent(
-                    repo, unit, name, s, tolerant=True, reader=lambda d, t: issue(d, t)
-                ),
-                (),
-                s,
-            ),
-            unit.epic,
-            "chore",
-            create=bd_create,
-            closed_ok=False,
-            inherit_labels=False,
-        )
-        flags.publish_created("specs", repo, aid, carry_policy.ARCHIVE, unit.epic)
-        if isinstance(unit, ChangeRecord):  # `openspec` is the format of a change record only
-            _write(s, unit.archive_filed(aid))
-        log(f"{k}: all tickets done → archive ticket {aid}")
+
+def _branch(unit: ChangeUnit) -> bool:
+    return bool(unit.integration_branch)
 
 
 def parents_of(rows: Iterable[object]) -> dict[str, str]:
@@ -853,6 +904,7 @@ def plan_change(
                 UnitRef(UnitKind.CHANGE, db, ref.path),
                 format=fmt,
                 integration=bool(integration_branches(db)),
+                node="plan",
             )
         ),
     )
@@ -923,5 +975,15 @@ def plan_change(
                 inherit_labels=False,
             )
         flags.publish_created("specs", db, tid, carry_policy.PLAN, under)
-    crepo.put(entry.evolve(open_plan=tid))
+    if rec and _current_node(crepo, entry) in ("plan", "replan"):
+        changeflow.fire(s, entry.ref, "plan-closed")  # recorded, not yet advanced to tickets
+        entry = cast(ChangeRecord, crepo.get(db, ref.path) or entry)
+    planned = crepo.put(entry.evolve(open_plan=tid))
+    if rec and planned.node in ("tickets", "done"):  # a recorded folder is planned again
+        changeflow.fire(s, planned.ref, "replan-requested")
     return tid
+
+
+def _current_node(crepo, entry) -> str | None:
+    now = crepo.get(entry.ref.db, entry.ref.key)
+    return now.node if now is not None else None

@@ -1,6 +1,7 @@
 """The flow engine: a pure rule table over a flow machine (ADR-0139, ADR-0144).
 
-Each edge of the ticket and review levels has one rule: an outcome (what happened, never where
+Each edge of the ticket and review levels, and each edge of the change and archive levels
+reachable from their entry nodes, has one rule: an outcome (what happened, never where
 to go), a condition (a pure function of the counters, the bounds and the flags) and the counter
 changes of the edge. `fire` decides the edge from a unit's node, counters, an outcome and the
 flags. No I/O.
@@ -52,6 +53,13 @@ OUTCOMES = frozenset(
         "attempts-reset",
         "rounds-reset",
         "replanned",
+        "sent-back",
+        "plan-closed",
+        "replan-requested",
+        "tickets-done",
+        "archived",
+        "archive-failed",
+        "epic-closed",
     }
 )
 FLAGS = frozenset(
@@ -59,6 +67,7 @@ FLAGS = frozenset(
         "review-role",
         "human-needed",
         "integration",
+        "openspec",
         "env-failure",
         "escalate-role",
         "escalate-replan",
@@ -256,12 +265,47 @@ _REVIEW_RULES: Mapping[str, Rule] = {
     "needs-human>closed:closed": Rule("closed", _always),
 }
 
+_CHANGE_RULES: Mapping[str, Rule] = {
+    "plan>tickets:planned": Rule("plan-closed", _always),
+    "tickets>replan:replan": Rule("replan-requested", _always),
+    "done>replan:revised": Rule("replan-requested", _always),
+    "replan>tickets:replanned": Rule("plan-closed", _always),
+    "tickets>archive:done": Rule("tickets-done", _flag("openspec")),
+    "tickets>change-merge:done": Rule(
+        "tickets-done", _all(_flag("openspec", False), _flag("integration"))
+    ),
+    "tickets>done:done": Rule(
+        "tickets-done", _all(_flag("openspec", False), _flag("integration", False))
+    ),
+    "tickets>done:merged": Rule("merged", _always),
+    "tickets>done:epic closed": Rule("epic-closed", _always),
+    "archive>change-merge:integration branch": Rule("archived", _flag("integration")),
+    "archive>done:no integration branch": Rule("archived", _flag("integration", False)),
+    "change-merge>done:into base": Rule("merged", _always),
+}
+
+_ARCHIVE_RULES: Mapping[str, Rule] = {
+    "start>run:dispatched": Rule("dispatched", _always),
+    "start>needs-human:cannot run": Rule("cannot-run", _always),
+    "run>merge:archived": Rule("archived", _always),
+    "run>needs-human:failed": Rule("archive-failed", _always),
+    "merge>run:sent back": Rule("sent-back", _always),
+    "merge>archived:merged": Rule("merged", _always),
+    "needs-human>start:label removed": Rule("selected", _always),
+    "needs-human>closed:closed": Rule("closed", _always),
+}
+
 #: Edge id -> rule: exactly one rule per edge of the ticket level.
 RULES: Mapping[str, Rule] = _TICKET_RULES
 #: Edge id -> rule: exactly one rule per edge of the review level.
 REVIEW_RULES: Mapping[str, Rule] = _REVIEW_RULES
 #: Level -> its rule table.
-LEVEL_RULES: Mapping[str, Mapping[str, Rule]] = {"ticket": RULES, "review": REVIEW_RULES}
+LEVEL_RULES: Mapping[str, Mapping[str, Rule]] = {
+    "ticket": RULES,
+    "review": REVIEW_RULES,
+    "change": _CHANGE_RULES,
+    "archive": _ARCHIVE_RULES,
+}
 
 
 class FlowEngine:
