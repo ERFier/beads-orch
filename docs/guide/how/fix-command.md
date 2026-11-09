@@ -22,4 +22,4 @@ A failing fixer never fails the run; the attempt gate decides. You see the log l
 
 ## Details
 
-[ADR-0160](../../adr/0160-fix-command.md) and the spec [fix-command](../../../openspec/changes/fix-command/specs/fix-command/spec.md).
+[ADR-0160](../../adr/0160-fix-command.md) and the spec `fix-command` (`openspec/changes/fix-command/specs/fix-command/spec.md`).
