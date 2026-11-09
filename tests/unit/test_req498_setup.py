@@ -71,7 +71,8 @@ def test_req498_plain_workspace(tmp_path):
     default_on = [f.name for f in hooks.builtin_features() if f.default_on]
     assert default_on
     said = " ".join(f"{line.label} {line.message} {line.hint}" for line in lines)
-    named = [n for n in default_on if f"{n} (since" in said]
+    # a name must not match inside a longer one: `debt` is not `flaky-debt`
+    named = [n for n in default_on if re.search(rf"(?<![\w-]){re.escape(n)} \(since", said)]
     assert not named
 
 

@@ -2024,8 +2024,7 @@ def run(once=False, max_tickets=None):
         # Startup: recover a ticket left by a dead run; list other possibly-orphaned tickets.
         s = load_state()
         try:
-            app_debt.migrate_state(s)
-            save_state(s)
+            app_debt.migrate_state(s)  # stored by the next save_state of this start
         except Exception as e:  # noqa: BLE001 - the migration never stops the start
             log(f"debt: migration failed: {e!r}")
         recovered: set[str] = set()
