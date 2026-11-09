@@ -7,9 +7,10 @@ Plugins add kinds the same way (docs/extending.md).
 from __future__ import annotations
 
 import re
+import shutil
 import subprocess
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import fields as _dc_fields
@@ -75,6 +76,8 @@ from .config import (
     tool_tier,
 )
 from .core.units import (
+    BugBatchRecord,
+    ChangeRecord,
     PendingReview,
     QuestionRecord,
     RankOpen,
@@ -118,6 +121,7 @@ from .gitops import (
 from .hooks import Feature, emit, kind, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
+from .services import changesecurity
 from .services import gate as gate_policy
 from .services.questions import AnswerTicket
 from .state import (
@@ -1473,8 +1477,268 @@ def merge_resolution_section(db, tid: str, s: dict, *, base: str, path) -> str:
     )
 
 
+# ------------------------------------------------------------ change security review (ADR-0165)
+
+
+def _change_review_record(db: str, rid: str, s: dict) -> Any:
+    """The change record whose `security_review.ticket` names `rid`, else None.
+
+    Only orch's change store decides it: never a label or a `review_of` link (REQ-706)."""
+    try:
+        for rec in change_repo(s).changes(db):
+            state = getattr(rec, "security_review", None)
+            if (
+                isinstance(state, Mapping)
+                and state.get("ticket") == rid
+                and not rec.done
+                and rec.epic
+                and rec.integration_branch
+            ):
+                return rec
+    except Exception as e:  # noqa: BLE001 - an unreadable store is no change review
+        log(f"{rid}: change records not read: {one_line(e, 200)}")
+    return None
+
+
+@contextmanager
+def _change_review_worktree(db: str, rid: str, branch: str) -> Iterator[Path]:
+    """A detached worktree at the head of the integration branch; removed on every outcome."""
+    rp = repo_path(db)
+    root = C.wt_root / db
+    path = root / f"_secreview-{rid}"
+    if path.parent.resolve() != root.resolve():
+        raise ValueError(f"change review worktree escapes {root}: {path}")
+
+    def remove() -> None:
+        if path.is_symlink():
+            path.unlink()  # never followed: git would remove the worktree it points to
+        else:
+            git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
+            if path.exists():
+                shutil.rmtree(path, ignore_errors=True)
+        git("worktree", "prune", cwd=rp, check=False)
+
+    try:
+        if path.exists() or path.is_symlink():
+            remove()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        r = git(
+            "worktree", "add", "--detach", str(path), f"refs/heads/{branch}", cwd=rp, check=False
+        )
+        if r.returncode:
+            raise RuntimeError(f"git worktree add failed: {(r.stderr or '').strip()[-300:]}")
+        yield path
+    finally:
+        remove()
+
+
+def _change_review_parts(rc, db, refs, i, *, rid, key, branch, path, snap, run_time) -> list[Part]:
+    """The unfitted parts of the change review prompt, whatever the role's `prompt`."""
+    parts = render_parts(
+        dict(rc, prompt="change-security-review.md"),
+        db,
+        refs,
+        snap,
+        run_time=run_time,
+        TICKET=rid,
+        REVIEW=rid,
+        BRANCH=branch,
+        BASE=base_of(db),
+        CHANGE=key,
+        GATE_RESULT=gates.gate_result({}),
+        RESULT_PATH=str(result_path(path)),
+    )
+    ctx = ticket_context_parts(db, i, {})
+    parts.append(ctx[0]._replace(text="\n\n" + ctx[0].text))
+    parts.extend(ctx[1:])
+    return parts
+
+
+def _int_of(value: object, default: int = 0) -> int:
+    ok = isinstance(value, int) and not isinstance(value, bool) and value >= 0
+    return value if ok else default  # type: ignore[return-value]
+
+
+def _store_review_state(s: dict, db: str, key: str, **fields: object) -> None:
+    """Write `fields` into the record's `security_review` map from the record as it is now."""
+    rec = change_repo(s).get(db, key)
+    state = getattr(rec, "security_review", None)
+    if not isinstance(rec, (ChangeRecord, BugBatchRecord)) or not isinstance(state, Mapping):
+        raise ValueError(f"{db}:{key}: no security review to update")
+    change_repo(s).put(rec.security_review_set({**state, **fields}))
+
+
+def _process_change_review(db, i, role, rc, s, rec) -> None:
+    """Run the change security review of `rec` in a detached worktree and handle its result.
+
+    orch merges nothing from the worktree; whatever the agent changes there goes with it. The
+    change name, epic and branch come from the record, never from the result (ADR-0165)."""
+    rid, key = i["id"], rec.ref.key
+    with _work(s, db, rid, True) as wr:
+        _run_change_review(db, i, role, rc, s, wr, rid, key, rec.integration_branch)
+
+
+def _run_change_review(db, i, role, rc, s, wr, rid, key, branch) -> None:
+    def hold(why: str) -> None:
+        wr.st["attempts"] = 0  # a released hold starts a new budget
+        needs_human(db, rid, why)
+        set_status(db, rid, "open")
+
+    try:
+        with _change_review_worktree(db, rid, branch) as path:
+            tool = _choose_for(
+                s,
+                db,
+                rid,
+                role,
+                rc,
+                lambda: _change_review_parts(
+                    rc,
+                    db,
+                    (),
+                    i,
+                    rid=rid,
+                    key=key,
+                    branch=branch,
+                    path=path,
+                    snap=C.snap,
+                    run_time=_run_time(),
+                ),
+                refuse=hold,
+            )
+            if tool is None or not claimed(db, rid):
+                return
+            with reference_lease(rc, db) as (snap, refs):
+                fitted = _fit(
+                    db,
+                    rid,
+                    tool,
+                    _change_review_parts(
+                        rc, db, refs, i, rid=rid, key=key, branch=branch, path=path,
+                        snap=snap, run_time=frozenset(),
+                    ),
+                )  # fmt: skip
+                if fitted.over:
+                    return hold(_over_why(fitted.core_tokens, tool))
+                prompt = "".join(p.text for p in fitted.parts)
+                wr.flush()
+                ok, res, meta = run_agent(
+                    db,
+                    tool,
+                    prompt,
+                    str(path),
+                    rid,
+                    refs,
+                    role=role,
+                    attempt=wr.st.get("attempts", 0) + 1,
+                    s=s,
+                    prompt_info=_prompt_info(tool, prompt, fitted),
+                )
+                wr.reload()
+    except Exception as e:  # noqa: BLE001 - never stops the loop; the ticket stays for a retry
+        log(f"{rid}: change security review not run: {one_line(e, 300)}")
+        return
+    wr.note_run(meta)
+    if wr.call(handle_unavailable, db, rid, rc, s, meta, has_result=res is not None):
+        return
+    status = res.get("status") if isinstance(res, dict) else None
+    if (
+        meta["kind"] in ("env", "tool")
+        or not ok
+        or not isinstance(res, dict)
+        or status not in ("approved", "changes_requested")
+    ):
+        detail = meta.get("result_error") or meta.get("detail") or meta["kind"]
+        wr.st["history"].append(f"Attempt with {role}: {detail}")
+        wr.st["attempts"] = _int_of(wr.st.get("attempts")) + 1
+        if wr.st["attempts"] >= _int_of(C.general.get("max_attempts"), 2):
+            return hold(f"change security review {rid} keeps failing")
+        set_status(db, rid, "open")
+        return
+    _handle_change_review(db, i, s, rid, key, res, tool)
+
+
+def _handle_change_review(db, i, s, rid, key, res, tool) -> None:
+    """Approved or changes requested: update the record, file what follows, close the ticket.
+
+    Every step catches and logs its error and keeps the record (REQ-711)."""
+    rec = change_repo(s).get(db, key)
+    if rec is None or not rec.epic:
+        raise ValueError(f"{db}:{key}: no change record for the security review")
+    state = dict(getattr(rec, "security_review", None) or {})
+    epic = rec.epic
+    name = PurePosixPath(key).name
+    round_ = _int_of(state.get("round"), 1)
+    rejected = _int_of(state.get("rejected"))
+
+    def step(what: str, fn: Any) -> bool:
+        try:
+            fn()
+            return True
+        except Exception as e:  # noqa: BLE001 - never stops the loop; the record stays
+            log(f"{rid}: change security review ({what}): {one_line(e, 300)}")
+            return False
+
+    if note := review_note(tool):
+        step("note", lambda: notes_append(db, rid, note))
+    step("threats", lambda: _file_new_threats(db, rid, rid, i, res, s))  # rid is below the epic
+    if res["status"] == "approved":
+        if step("record", lambda: _store_review_state(s, db, key, status="approved")):
+            step("close", lambda: bd_close(db, rid, "Approved"))
+        return
+    if rejected + 1 < _int_of(C.general.get("max_review_rounds"), 2):
+        plan_role = "system-plan" if is_system_level(db) else "plan"
+        label = specs.change_label(specs.Ref(db, key))
+        plan: list[str] = []
+
+        def file_plan() -> None:
+            plan_labels = [f"role:{plan_role}"]
+            if label:
+                plan_labels.append(f"change:{label.removeprefix('change:')}")
+            plan.append(
+                ensure_ticket(
+                    db,
+                    changesecurity.fixes_key(db, key, round_),
+                    changesecurity.fixes_title(name, round_),
+                    changesecurity.fixes_description(
+                        name, round_, rid, res.get("findings"), res.get("requirements")
+                    ),
+                    plan_labels,
+                    i.get("priority", 2),
+                    epic,
+                    "task",
+                    create=bd_create,
+                    closed_ok=False,
+                    inherit_labels=False,
+                )
+            )
+
+        if step("planning ticket", file_plan) and step(
+            "record",
+            lambda: _store_review_state(
+                s, db, key, status="changes_requested", rejected=rejected + 1, plan=plan[0]
+            ),
+        ):
+            step("close", lambda: bd_close(db, rid, "Changes requested"))
+            log(f"{rid}: change security review round {round_} → planning ticket {plan[0]}")
+        return
+    count = rejected + 1
+    if step(
+        "record", lambda: _store_review_state(s, db, key, status="held", rejected=count, plan=None)
+    ):
+        step("close", lambda: bd_close(db, rid, "Changes requested"))
+    step(
+        "hold",
+        lambda: needs_human(
+            db, epic, f"security review: {count} rounds with changes requested, see {rid}"
+        ),
+    )
+
+
 @kind("review")
 def process_review(db, i, role, rc, s):
+    if (change := _change_review_record(db, i["id"], s)) is not None:
+        return _process_change_review(db, i, role, rc, s, change)
     repo = ticket_repo(s)
     rid = i["id"]
     linked = repo.review(db, rid)
