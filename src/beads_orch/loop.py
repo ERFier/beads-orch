@@ -2279,6 +2279,7 @@ def run(once=False, max_tickets=None):
                     pool.write_refusal(C.data / "merge-refusal.json", merge_waiting)
                     _gate_debt(s)
                     flakydebt.check(s)
+                    archreview.file_reviews(s)
                     save_state(s)
                     if not restarts:
                         offer(

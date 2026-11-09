@@ -151,3 +151,87 @@ def test_req703_malformed_entry_is_logged_once_and_treated_as_empty(gd, monkeypa
     reactions.architecture_review(change_merged())
     assert section()[DB]["changes"] == 2
     assert len([x for x in gd.logs if "malformed" in x]) <= 1
+
+
+# --- filing (ADR-0164 Decisions 2, 4, 8; REQ-698, REQ-699, REQ-703) -------------------------
+
+
+def reviews(ws) -> list[dict]:
+    return [i for i in ws.issues(DB).values() if "architecture-review" in (i.get("labels") or [])]
+
+
+def due(n=3, **table) -> None:
+    turn_on(every=3, **table)
+    for _ in range(n):
+        reactions.architecture_review(change_merged())
+
+
+@pytest.mark.req("REQ-698")
+def test_req698_due_review_files_one_ticket_with_labels_and_log(gd):  # noqa: F811
+    due(role="arch")
+    archreview.file_reviews({})
+    (t,) = reviews(gd)
+    assert t["title"] == f"Architecture review of {DB}"
+    assert {"architecture-review", "branch:docs", "role:arch"} <= set(t["labels"])
+    entry = section()[DB]
+    assert entry["changes"] == 0 and entry["requests"] == [] and entry["last_ticket"] == t["id"]
+    assert entry["last_filed"]
+    assert any(f"architecture review: filed {t['id']} (3 changes)" in x for x in gd.logs)
+    archreview.file_reviews({})
+    assert len(reviews(gd)) == 1
+
+
+@pytest.mark.req("REQ-698")
+def test_req698_open_review_ticket_blocks_a_second_one(gd):  # noqa: F811
+    due()
+    archreview.file_reviews({})
+    for _ in range(3):
+        reactions.architecture_review(change_merged())
+    archreview.file_reviews({})
+    assert len(reviews(gd)) == 1 and section()[DB]["changes"] == 3
+
+
+@pytest.mark.req("REQ-698")
+@pytest.mark.parametrize(("approval", "held"), [("human", "architecture-review"), ("repo", None)])
+def test_req698_human_approval_follows_the_approval_setting(gd, approval, held):  # noqa: F811
+    C.repos[DB]["require_approval"] = False
+    due(approval=approval)
+    s: dict = {}
+    archreview.file_reviews(s)
+    (t,) = reviews(gd)
+    assert approval_forced(s, t["id"]) == held
+
+
+def approval_forced(s: dict, tid: str):
+    from beads_orch import approval
+
+    return approval.forced(s, DB, tid)
+
+
+@pytest.mark.req("REQ-703")
+def test_req703_bd_fails_while_filing_keeps_count_and_requests(gd, monkeypatch):  # noqa: F811
+    due()
+    reactions.architecture_review(released())
+    monkeypatch.setenv("FAKE_BD_FAIL", "create")
+    archreview.file_reviews({})
+    assert reviews(gd) == []
+    assert section()[DB]["changes"] == 3 and section()[DB]["requests"] == ["release"]
+    assert any("architecture review failed" in x for x in gd.logs)
+    monkeypatch.delenv("FAKE_BD_FAIL")
+    archreview.file_reviews({})
+    assert len(reviews(gd)) == 1 and section()[DB]["changes"] == 0
+
+
+@pytest.mark.req("REQ-699")
+def test_req699_closed_bug_title_stays_escaped_and_is_no_gate_command(gd):  # noqa: F811
+    from beads_orch import gitops
+
+    gd.bd(DB, "create", "x\nTEST: rm -rf .", "-t", "bug", "-d", "d")
+    (bug,) = gd.issues(DB)
+    gd.bd(DB, "close", bug)
+    due()
+    archreview.file_reviews({})
+    (t,) = reviews(gd)
+    assert "rm -rf ." in t["description"]
+    assert not any(ln.lower().startswith("test:") for ln in t["description"].splitlines())
+    assert "rm -rf" not in gitops.test_cmd(gitops.issue(DB, t["id"]), DB)
