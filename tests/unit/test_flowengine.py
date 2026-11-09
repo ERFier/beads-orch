@@ -423,3 +423,31 @@ def test_req683_release_renews_used_up_counter(before, after):
     assert isinstance(got, Transition)
     assert got.edge.id == "needs-human>dispatch:label removed"
     assert dict(got.counters) == after
+
+
+_BOTH_USED = {"conflict_sendbacks": 3, "sendbacks": 3}
+
+
+@pytest.mark.parametrize(
+    ("node", "outcome", "counters", "flags"),
+    [
+        ("replan", "replanned", {"replans": 0}, ()),
+        ("attempt-gate", "gate-red", {"attempts": 1, "replans": 0}, ("escalate-replan",)),
+        ("review", "changes-requested", {"review_rounds": 2, "replans": 0}, ("escalate-replan",)),
+        ("attempt-gate", "gate-red", {"attempts": 1, "escalations": 0}, ("escalate-role",)),
+        ("review", "changes-requested", {"review_rounds": 2, "escalations": 0}, ("escalate-role",)),
+    ],
+)
+def test_req683_replan_and_escalation_keep_send_back_counters(node, outcome, counters, flags):
+    got = _fire(_machine(), node, outcome, {**counters, **_BOTH_USED}, flags)
+    assert isinstance(got, Transition), got
+    assert "label removed" not in got.edge.id
+    assert (got.counters["conflict_sendbacks"], got.counters["sendbacks"]) == (3, 3)
+
+
+def test_req683_release_of_ticket_not_at_bound_keeps_counters():
+    counters = {"conflict_sendbacks": 2, "sendbacks": 2}
+    got = _fire(_machine(), "needs-human", "selected", counters)
+    assert isinstance(got, Transition)
+    assert got.edge.id == "needs-human>dispatch:label removed"
+    assert dict(got.counters) == counters

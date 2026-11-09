@@ -509,6 +509,21 @@ def test_req681_red_merge_gate_counts_sendbacks(sb):
     assert _counts(s) == (1, 0)
 
 
+def test_req682_gate_failure_whose_text_names_conflicts_counts_sendbacks(sb):
+    s, _ = sb
+    _at(s, "merge")
+    why = "conflicts in: a.py. Merge it and resolve the conflicts."
+    assert gitops.route_merge_failure("db", ISSUE, s, why, "gate") == "sent back"
+    assert _counts(s) == (1, 0)
+
+
+def test_req682_conflict_kind_with_innocent_text_counts_conflicts(sb):
+    s, _ = sb
+    _at(s, "merge")
+    assert gitops.route_merge_failure("db", ISSUE, s, "the merge did not go through", "conflict")
+    assert _counts(s) == (0, 1)
+
+
 def test_req681_conflicts_and_red_gates_in_turn(sb):
     s, calls = sb
     _at(s, "merge")
