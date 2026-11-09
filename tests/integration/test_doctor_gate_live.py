@@ -491,3 +491,13 @@ def test_plain_doctor_inside_an_agent_run_writes_nothing(app, monkeypatch, tmp_p
     r, log = _cli(app, monkeypatch, tmp_path)
     assert "Traceback" not in r.stderr
     assert digest() == before and not log.exists()
+
+
+def test_req686_unparsable_fix_command_runs_nothing(app, tmp_path):
+    for key in ("test_command", "integration_test_command", "attempt_test_command", "gate_rerun"):
+        C.repos["app"].pop(key, None)
+    marker = tmp_path / "m"
+    (line,) = _gate(fix_command=f"FOO=1 $(touch {marker}) x")
+    assert line.status == "warn"
+    assert "cannot take the first program of fix_command" in line.message
+    assert not marker.exists()
