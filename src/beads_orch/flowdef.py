@@ -54,10 +54,10 @@ class Level:
 
 GUARDS = (
     Guard("base-check", "base check", "gitops.ensure_base"),
-    Guard("merge-gate", "merge gate", "gitops.run_gate"),
+    Guard("merge-gate", "merge gate", "app.gate.run_gate"),
     Guard("approval", "approval", "gitops.hold_for_approval"),
     Guard("merge-into", "merge into", "adapters.git.GitVcs"),
-    Guard("release-gate", "release gate", "gitops.release_gate"),
+    Guard("release-gate", "release gate", "app.gate.release_gate"),
 )
 BOUNDS = (
     Bound("attempts", "general.max_attempts", 2, "kinds.process_work"),
@@ -91,7 +91,7 @@ TICKET = Level(
             "agents.run_agent",
         ),
         Node("post-run-checks", "task", "orch", "post-run checks", "kinds.process_work"),
-        Node("attempt-gate", "gate", "orch", "attempt gate", "gitops.run_gate"),
+        Node("attempt-gate", "gate", "orch", "attempt gate", "app.gate.run_gate"),
         Node("replan", "task", "agent", "replan", "kinds.process_replan"),
         Node(
             "review",
@@ -272,6 +272,7 @@ CHANGE = Level(
         Node("plan", "task", "agent", "plan", "kinds.process_plan"),
         Node("tickets", "task", "agent", "tickets", "kinds.process_work", "ticket"),
         Node("replan", "task", "agent", "replan", "kinds.process_replan"),
+        Node("security-review", "task", "orch", "security review", "specs.sync_specs"),
         Node("archive", "task", "orch", "archive", "archive.process_archive", "archive"),
         Node("change-merge", "task", "orch", "change merge", "gitops.do_merge"),
         Node("done", "end", "orch", "done", "specs.sync_specs"),
@@ -288,16 +289,31 @@ CHANGE = Level(
         Edge("tickets", "replan", "replan", "replan required", bound="replans"),
         Edge("done", "replan", "revised", "finished change planned again", bound="replans"),
         Edge("replan", "tickets", "replanned", "replacement tickets created"),
-        Edge("tickets", "archive", "done", "tickets complete"),
+        Edge("tickets", "archive", "done", "tickets complete, no security review due"),
+        Edge(
+            "tickets",
+            "security-review",
+            "done",
+            "tickets complete, security review due",
+        ),
         Edge(
             "tickets",
             "change-merge",
             "done",
-            "tickets complete, no archive, integration branch configured",
+            "tickets complete, no archive, no security review due, integration branch configured",
         ),
         Edge("tickets", "done", "done", "tickets complete, no archive, no integration branch"),
         Edge("tickets", "done", "merged", "mini change epic merged"),
         Edge("tickets", "done", "epic closed", "mini change epic closed"),
+        Edge("security-review", "archive", "approved", "review approved, OpenSpec change"),
+        Edge("security-review", "change-merge", "approved", "review approved, no archive"),
+        Edge(
+            "security-review",
+            "security-review",
+            "changes requested",
+            "a new round after the fixes",
+            bound="review-rounds",
+        ),
         Edge("archive", "change-merge", "integration branch", "integration branch configured"),
         Edge("archive", "done", "no integration branch", "integration branch absent"),
         Edge(

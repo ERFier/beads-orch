@@ -779,6 +779,23 @@ def workspace(tmp_path, monkeypatch, workspace_template):
     return make
 
 
+@pytest.fixture
+def orch_agent_on_path(tmp_path, monkeypatch):
+    """Put this checkout's orch-agent wrapper first on PATH and return its directory.
+
+    Tests that call orch's run paths directly (kinds.process_review and similar, without loop.py)
+    never reach loop.py, the only code that writes the wrapper, so the fake agent's `orch-agent
+    result` would otherwise find whatever orch-agent the ambient PATH holds. Opt-in only: not
+    autouse, so other tests keep their PATH.
+    """
+    from beads_orch.agents import write_agent_wrapper
+
+    bin_dir = tmp_path / "orch-agent-bin"
+    write_agent_wrapper(bin_dir)
+    monkeypatch.setenv("PATH", f"{bin_dir}{os.pathsep}{os.environ['PATH']}")
+    return bin_dir
+
+
 def tier_of(path: Path) -> str | None:
     """Return the tier named by the first directory below tests/, or None."""
     try:

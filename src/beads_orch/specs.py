@@ -22,9 +22,11 @@ from pathlib import Path, PurePosixPath
 from string import Template
 from typing import NamedTuple, cast
 
-from . import gitops, openspec, pool, speckit
+from . import confkeys, gitops, openspec, pool, speckit
+from . import state as state_mod
 from .app import changeflow
 from .beads import (
+    _fresh_reads,
     all_issues,
     bd_close,
     bd_create,
@@ -49,6 +51,7 @@ from .config import (
     repo_path,
     root_of,
 )
+from .core.flow import Transition
 from .core.units import (
     ArchiveRecord,
     BugBatchRecord,
@@ -58,6 +61,7 @@ from .core.units import (
     UnitRef,
 )
 from .ports.units import ChangeUnit
+from .services import changesecurity
 from .store.changes import changes as change_repo
 from .util import bug_batch_of, git, log, replan_of
 
@@ -638,6 +642,20 @@ def _clear_open_plan(s: dict, ref: UnitRef) -> None:
         _write(s, unit.evolve(open_plan=None))
 
 
+def _archive_priority(repo: str, unit: ChangeUnit, name: str, s: dict) -> int:
+    """The priority of the archive ticket and of the security review: the change merge's."""
+    from .app import propagation as flags  # inside: app imports specs
+    from .services import propagation as carry_policy
+
+    return flags.first_priority(
+        carry_policy.ARCHIVE,
+        flags.merge_parent(repo, unit, name, s, tolerant=True, reader=lambda d, t: issue(d, t)),
+        (),
+        s,
+    )
+
+
+@changeflow.effect("change", "security-review>archive:approved")
 @changeflow.effect("change", "tickets>archive:done")
 def _fx_file_archive(s: dict, ref: UnitRef, _t: object) -> None:
     """Edge `tickets>archive:done`: adopt or file the archive ticket, store the Archive at start."""
@@ -673,12 +691,7 @@ def _fx_file_archive(s: dict, ref: UnitRef, _t: object) -> None:
             "branch:docs",
             *([lbl] if (lbl := change_label(Ref(repo, path))) else []),
         ],
-        flags.first_priority(
-            carry_policy.ARCHIVE,
-            flags.merge_parent(repo, unit, name, s, tolerant=True, reader=lambda d, t: issue(d, t)),
-            (),
-            s,
-        ),
+        _archive_priority(repo, unit, name, s),
         unit.epic,
         "chore",
         create=bd_create,
@@ -690,14 +703,147 @@ def _fx_file_archive(s: dict, ref: UnitRef, _t: object) -> None:
     log(f"{k}: all tickets done → archive ticket {aid}")
 
 
+def _review_state(rec: ChangeUnit) -> dict:
+    """The `security_review` field of a record as a dict; {} for none or a malformed one."""
+    value = getattr(rec, "security_review", None)  # a stored map is read-only
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _review_ticket(rec: ChangeUnit) -> str | None:
+    ticket = _review_state(rec).get("ticket")
+    return ticket if isinstance(ticket, str) else None
+
+
 def _late_children(repo: str, rec: ChangeUnit, cache: dict[str, list[dict]]) -> list[str]:
-    """Open descendants of the epic of `rec` except its archive ticket; [] without an epic."""
+    """Open descendants of the epic of `rec` except its archive and security review ticket."""
     epic = rec.epic
     if not epic:
         return []
     if repo not in cache:
         cache[repo] = open_issues(repo)
-    return [t for t in open_descendants(epic, cache[repo]) if t != _archive_ticket(rec)]
+    skip = (_archive_ticket(rec), _review_ticket(rec))
+    return [t for t in open_descendants(epic, cache[repo]) if t not in skip]
+
+
+def _int(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else 0
+
+
+def _security_role() -> str:
+    role = C.general.get("security_review_role", confkeys.default("general.security_review_role"))
+    return role if isinstance(role, str) else ""
+
+
+def _security_due(repo: str, unit: ChangeUnit) -> bool:
+    """True when the change gets a security review (ADR-0165 Decision 1)."""
+    epic = unit.epic
+    if not epic or not _branch(unit) or not isinstance(unit, (ChangeRecord, BugBatchRecord)):
+        return False
+    rows = {str(i.get("id")): i for i in all_issues(repo)}
+    ids = {epic, *(t for t in unit.tickets), *(r for r in rows if r.startswith(epic + "."))}
+    members = [labels(rows[t] if t in rows else issue(repo, t)) for t in sorted(ids)]
+    return changesecurity.due(unit.ref.kind, _branch(unit), _security_role(), members)
+
+
+def _folder_texts(repo: str, path: str) -> list[str]:
+    """The texts of the change folder's files in the snapshot slot; unreadable ones are skipped."""
+    out: list[str] = []
+    folder = snapshot_dir(Ref(repo, path))
+    try:
+        files = sorted(p for p in folder.rglob("*") if p.is_file() and not p.is_symlink())[:100]
+    except OSError:
+        return out
+    for p in files:
+        try:
+            with open(p, "rb") as fh:
+                out.append(fh.read(200_000).decode("utf-8", "replace"))
+        except OSError:
+            continue
+    return out
+
+
+def _hold_epic_once(repo: str, epic: str, why: str, who: str) -> None:
+    """Put `needs-human` with the reason on the epic unless it carries it; errors are logged."""
+    try:
+        with _fresh_reads():
+            held = "needs-human" in labels(issue(repo, epic))
+        if held:
+            return
+        log(f"{who}: {why}")
+        gitops.needs_human(repo, epic, why)
+    except Exception as e:  # noqa: BLE001 - the hold is best effort; the node stays anyway
+        log(f"{who}: {e}")
+
+
+@changeflow.effect("change", "security-review>security-review:changes requested")
+@changeflow.effect("change", "tickets>security-review:done")
+def _fx_file_security_review(s: dict, ref: UnitRef, _t: object) -> None:
+    """File the security review ticket of the next round and store it in the record (ADR-0165)."""
+    repo, path = ref.db, ref.key
+    unit = _unit(s, f"{repo}:{path}")
+    if not isinstance(unit, (ChangeRecord, BugBatchRecord)) or not unit.epic:
+        raise ValueError(f"{unit.key}: no epic to file a security review below")
+    role = _security_role().strip()
+    if not role:
+        raise ValueError(f"{unit.key}: general.security_review_role is empty")
+    epic = unit.epic
+    state = _review_state(unit)
+    round_ = _int(state.get("round")) + 1
+    name = PurePosixPath(path).name
+    rows = [(t, issue(repo, t)) for t in unit.tickets if t != epic]
+    texts = [str(i.get("description") or "") for _, i in rows] + _folder_texts(repo, path)
+    desc = changesecurity.review_description(
+        path,
+        unit.integration_branch or "",
+        base_of(repo),
+        [(t, str(i.get("title") or "")) for t, i in rows],
+        changesecurity.ids(texts),
+    )
+    lbls = [f"role:{role}", *([lbl] if (lbl := change_label(Ref(repo, path))) else [])]
+    key = changesecurity.review_key(repo, path, round_)
+    title = changesecurity.review_title(name, round_)
+    tid = ensure_ticket(
+        repo,
+        key,
+        title,
+        desc,
+        lbls,
+        _archive_priority(repo, unit, name, s),
+        epic,
+        "task",
+        create=bd_create,
+        closed_ok=False,
+        inherit_labels=False,
+    )
+    with _fresh_reads():
+        row = issue(repo, tid)
+    if not changesecurity.keyed_row_ok(row, epic=epic, title=title, lbls=lbls):
+        log(changesecurity.foreign_log(key, tid))  # a decoy carrying the marker (REQ-248 f)
+        _hold_epic_once(repo, epic, changesecurity.foreign_why(tid, key), unit.key)
+        raise ValueError(f"security review ticket {tid} is not one orch filed")
+    # the count is reset only here, after a round was filed from a released hold
+    rejected = 0 if state.get("status") == "held" else _int(state.get("rejected"))
+    _write(
+        s,
+        unit.security_review_set(
+            {
+                "round": round_,
+                "ticket": tid,
+                "plan": None,
+                "status": "open",
+                "rejected": rejected,
+            }
+        ),
+    )
+    log(f"{unit.key}: security review round {round_} → {tid}")
+
+
+@changeflow.effect("change", "security-review>change-merge:approved")
+def _fx_security_approved_merge(s: dict, ref: UnitRef, t: Transition) -> None:
+    """Edge `security-review>change-merge:approved`: the change merge starts."""
+    from .app import merge  # inside: app.merge imports specs
+
+    merge._fx_change_ready(s, ref, t)
 
 
 def _existing_archive_ticket(repo: str, epic: str, name: str) -> str | None:
@@ -745,7 +891,7 @@ def sync_specs(s):
             unit = crepo.get(ref.db, ref.key)
             if unit is None or unit.done or isinstance(unit, MiniChangeRecord):
                 continue
-        if unit.node not in ("tickets", "archive"):
+        if unit.node not in ("tickets", "security-review", "archive"):
             continue  # a change merge waits for approval or the queue (change-merge)
         epic = unit.epic
         if not all(_closed(repo, t) for t in unit.tickets if t != epic):
@@ -764,8 +910,12 @@ def sync_specs(s):
         if unit.archive and unit.archive.waiting_for:
             unit = _write(s, unit.waiting_cleared())
         flags = (*(("openspec",) if openspec else ()), *(("integration",) if _branch(unit) else ()))
+        if unit.node == "security-review":
+            _security_step(s, ref, unit, flags)
+            continue
         if unit.node == "tickets":
-            changeflow.fire(s, ref, "tickets-done", flags=flags)
+            if _fire_tickets_done(s, ref, unit, flags) is False:
+                continue
             if not adopted:
                 continue  # a new archive ticket is checked from the next pass on
             unit = crepo.get(ref.db, ref.key)
@@ -774,6 +924,77 @@ def sync_specs(s):
         aid = _archive_ticket(unit)
         if aid and _closed(repo, aid):  # a later rise is the worker's standing request (ADR-0145)
             changeflow.fire(s, ref, "archived", flags=flags)
+
+
+def _fire_tickets_done(s, ref: UnitRef, unit: ChangeUnit, flags: tuple[str, ...]) -> bool:
+    """Report `tickets-done`, with `security-review` when the review is due.
+
+    False when it failed and the node stays (the next pass reports again). A failure while the
+    review is due is logged here; any other failure raises as before (REQ-688, REQ-711).
+    """
+    try:
+        due = _security_due(ref.db, unit)
+    except Exception as e:  # noqa: BLE001 - never stop the loop; the node stays
+        log(f"{unit.key}: {e}")
+        return False
+    if not due:
+        changeflow.fire(s, ref, "tickets-done", flags=flags)
+        return True
+    try:
+        changeflow.fire(s, ref, "tickets-done", flags=(*flags, "security-review"))
+    except Exception as e:  # noqa: BLE001 - the node stays at tickets; the next pass retries
+        log(f"{unit.key}: {e}")
+        return False
+    return True
+
+
+def _closed_without_result(repo: str, ref: UnitRef, unit: ChangeUnit, tid: str) -> bool:
+    """Whether the review ticket is closed while the record, read fresh, is still open.
+
+    The review job closes the ticket before it saves the record (ADR-0046), so a record that is
+    open on disk while a `runs` entry names the ticket is a review being handled, not a bypass.
+    """
+    with _fresh_reads():
+        if not _closed(repo, tid):
+            return False
+    fresh = state_mod.load_state()
+    rec = change_repo(fresh).get(ref.db, ref.key)
+    if rec is None or _review_state(rec).get("status") != "open":
+        return False
+    return not any(e.get("tid") == tid for e in state_mod.runs(fresh).values())
+
+
+def _security_step(s, ref: UnitRef, unit: ChangeUnit, flags: tuple[str, ...]) -> None:
+    """At the node `security-review`: report the approved review or the next round."""
+    repo = ref.db
+    state = _review_state(unit)
+    status = state.get("status")
+    outcome = None
+    try:
+        if status == "approved":
+            outcome = "security-approved"
+        elif status == "changes_requested":
+            outcome = "security-round"
+        elif (
+            status == "held"
+            and isinstance(unit, (ChangeRecord, BugBatchRecord))
+            and unit.epic
+            and "needs-human" not in labels(issue(repo, unit.epic))
+        ):
+            outcome = "security-round"
+        if (
+            status == "open"
+            and isinstance(unit, (ChangeRecord, BugBatchRecord))
+            and unit.epic
+            and (tid := _review_ticket(unit))
+            and _closed_without_result(repo, ref, unit, tid)
+        ):
+            _hold_epic_once(repo, unit.epic, changesecurity.closed_why(tid), unit.key)
+        if outcome is None:
+            return
+        changeflow.fire(s, ref, outcome, flags=flags)
+    except Exception as e:  # noqa: BLE001 - the node stays; the next pass reports again
+        log(f"{unit.key}: {e}")
 
 
 def _branch(unit: ChangeUnit) -> bool:
@@ -883,6 +1104,21 @@ def _change_ticket(db: str, ref: Ref, given: str | None) -> str:
     return tid
 
 
+def _retire_archived(s: dict, ref: Ref) -> None:
+    """Drop the done record of an archived change before a new change of that name starts.
+
+    A change record belongs to one change instance: when a folder is proposed again after its
+    change was archived, the old record (done, with its archive step) is discarded (the archive
+    itself stays in git and Beads) and the new change starts a fresh record.
+    """
+    crepo = change_repo(s)
+    old = crepo.get(ref.repo, ref.path)
+    if not isinstance(old, ChangeRecord) or not old.done or old.archive is None:
+        return
+    crepo.discard(ref.repo, ref.path)
+    log(f"{ref.key}: the record of the archived change is dropped for the new change")
+
+
 def plan_change(
     s: dict, db: str, folder: str, intro: str = "", change_ticket: str | None = None
 ) -> str:
@@ -897,6 +1133,7 @@ def plan_change(
         raise PlanError(why)
     title, fmt = title_of(ref), format_on_base(ref)
     crepo = change_repo(s)
+    _retire_archived(s, ref)
     entry = _change(s, ref) or cast(
         ChangeRecord,
         crepo.put(  # `record_plan` sees this placeholder as an existing record

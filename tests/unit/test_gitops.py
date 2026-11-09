@@ -7,6 +7,7 @@ from contextlib import nullcontext
 import pytest
 
 from beads_orch import gitops
+from beads_orch.app import gate as gates
 from beads_orch.ports.vcs import MergeOutcome, SyncOutcome
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -37,6 +38,7 @@ def dm(monkeypatch, tmp_path):
     calls = {"ensure": 0, "gate": 0, "merge_into": [], "close": [], "update-ref": 0}
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
+    monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
     monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: ("/wt", "feature/x"))
@@ -56,7 +58,7 @@ def dm(monkeypatch, tmp_path):
         return True, "", "code"
 
     monkeypatch.setattr(gitops, "ensure_base", ensure)
-    monkeypatch.setattr(gitops, "run_gate", gate)
+    monkeypatch.setattr(gates, "run_gate", gate)
     results = []
 
     class Vcs:
@@ -97,6 +99,7 @@ def mc(monkeypatch, tmp_path, discards):
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: str(tmp_path))
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
+    monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
     monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
@@ -109,7 +112,7 @@ def mc(monkeypatch, tmp_path, discards):
         gitops, "git", lambda *a, **k: type("Result", (), {"returncode": 0, "stderr": ""})()
     )
     gate = []
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: gate.append(1) or (True, "", "code"))
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: gate.append(1) or (True, "", "code"))
     results = []
 
     class Vcs:
@@ -233,9 +236,9 @@ def test_do_merge_second_base_check_conflict(dm, monkeypatch):
 
 
 def test_do_merge_gate_failure_kinds(dm, monkeypatch):
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (False, "red", "env"))
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (False, "red", "env"))
     assert gitops.do_merge("db", "t-1", _s())[2] == "env"
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (False, "red", "code"))
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (False, "red", "code"))
     assert gitops.do_merge("db", "t-1", _s())[2] == "gate"
 
 

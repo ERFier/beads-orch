@@ -11,6 +11,7 @@ import pytest
 
 from beads_orch import gitops, hooks, pool, state
 from beads_orch.app import events as app_events
+from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
 from beads_orch.config import C
 from beads_orch.core.merge import MergeKind
@@ -32,7 +33,7 @@ from tests.integration.test_req_merge_mechanics import ISSUE, env, g, refs, run_
 def test_req620_unmovable_target_raises_before_anything_runs(merge_env, monkeypatch):  # noqa: F811
     e = merge_env
     calls: list[str] = []
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: calls.append("gate") or (True, "", ""))
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: calls.append("gate") or (True, "", ""))
     monkeypatch.setattr(gitops, "ensure_base", lambda *a, **k: calls.append("sync"))
     before = refs(e.repo)
     with pytest.raises(ValueError, match="not a branch orch may move"):
@@ -60,11 +61,11 @@ def test_req620_hostile_ticket_text_never_becomes_a_command(merge_env, monkeypat
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {**hostile, "id": tid})
     seen: list = []
     monkeypatch.setattr(
-        gitops, "run_gate", lambda db, i, path, *a, **k: seen.append(i) or (True, "", "code")
+        gates, "run_gate", lambda db, i, path, *a, **k: seen.append(i) or (True, "", "code")
     )
     assert run_merge(e) == (True, "", "")
     (issue,) = seen
-    assert gitops.gate_command(issue) == ("python -m pytest -q tests/ok.py", "description")
+    assert gates.gate_command(issue) == ("python -m pytest -q tests/ok.py", "description")
     commit = g(e.repo, "rev-parse", "develop")
     assert _record(e).history.count(f"Merged into develop at {commit[:12]}") == 1
     assert e.log.closes == ["Merged into develop"]

@@ -5,6 +5,7 @@ from datetime import UTC
 import pytest
 
 from beads_orch import gitops, pipeline
+from beads_orch.app import gate as gates
 from beads_orch.candidates import CUT_NOTE
 from beads_orch.store import runs as run_store
 from beads_orch.store.runs import runs, stored
@@ -56,7 +57,7 @@ def test_req326_text(monkeypatch: pytest.MonkeyPatch) -> None:
     assert all(line.startswith("> ") or line == ">" for line in block.splitlines())
     directives = ("test:", "spec:", "spec tasks:", "candidates:")
     assert not any(line.strip().lower().startswith(directives) for line in description.splitlines())
-    assert gitops.test_cmd({"description": description}, "test") == ""
+    assert gates.test_cmd({"description": description}, "test") == ""
 
     description = pipeline.follow_up_text("example", "v1.2.3", "run-1", path, commit, "x" * 20000)
     block = description.split("\n\n", 1)[1]
@@ -82,7 +83,7 @@ def test_req326_text_unreleased(monkeypatch: pytest.MonkeyPatch) -> None:
         "Do what still applies, then close this ticket."
     )
     assert block == "> TEST: x\n> - a"
-    assert gitops.test_cmd({"description": description}, "test") == ""
+    assert gates.test_cmd({"description": description}, "test") == ""
 
 
 def _assert_quoted(description: str) -> list[str]:
@@ -117,7 +118,7 @@ def test_req326_text_hostile(
     path = "openspec/changes/archive/2026-10-29-example/tasks.md"
     description = pipeline.follow_up_text("example", tag, "run-1", path, "a" * 40, section)
     _assert_quoted(description)
-    assert gitops.test_cmd({"description": description}, "test") == ""
+    assert gates.test_cmd({"description": description}, "test") == ""
 
 
 @pytest.mark.req("REQ-326")
@@ -140,7 +141,7 @@ def test_req326_text_cut_keeps_every_line_quoted(
     lines = _assert_quoted(description)
     if shape == "cut-after-newline":
         assert lines == ["> " + "x" * (cut - 3), CUT_NOTE]
-    assert gitops.test_cmd({"description": description}, "test") == ""
+    assert gates.test_cmd({"description": description}, "test") == ""
 
 
 @pytest.mark.req("REQ-326")

@@ -18,7 +18,7 @@ commonly tuned are shown below.
 | `max_sendbacks` | `3` | Send-backs allowed per ticket for red or timed-out merge gates; the next one goes to `needs-human` instead |
 | `max_conflict_sendbacks` | `3` | Base-conflict send-backs allowed per ticket (base merge into the branch after a run, before a review, or in the merge's base sync); the next one goes to `needs-human` with `conflict send-back limit reached: <reason>` |
 | `question_wait_minutes` | `60` | Minutes after which an open question for an answer agent (`opus`, `system`) is logged once as waiting; `0` switches it off |
-| `wip_limit` | `2` | New work (stage 4 of the dispatch order) starts only while the tickets that carry `awaiting-review` or `ready-to-merge` plus the running new work are below this number; `0` switches the limit off. Ranking tickets (role kind `rank`) are never held or counted |
+| `wip_limit` | `2` | New work (stage 4 of the dispatch order) starts only while the tickets that carry `awaiting-review` or `ready-to-merge` plus the running new work plus the gates waiting for capacity behind the first gate of their target branch (ADR-0138) are below this number; while one such gate wait counts, tickets of an already started change are held as well; `0` switches the limit off. Ranking tickets (role kind `rank`) are never held or counted |
 | `journal` | `true` | Append each agent run and gate to `<data_dir>/runs.jsonl`; `false` switches writing off, console lines stay |
 | `gate_shell` | `["bash", "-lc"]` | Argument list that runs the acceptance gate; the gate script is appended as the last argument |
 
@@ -1042,7 +1042,7 @@ The change pipeline runs a configured list of steps after each finished change o
 [repos.beads-orch.pipeline]
 steps = ["close-candidates", "follow-up", "trigger-release",
          "propose", "approve-proposal", "plan"]
-# validate_command = "openspec validate {change} --strict"   # the proposal ticket's TEST: line
+# validate_command = "openspec validate {change} --type change --strict"   # the proposal ticket's TEST: line
 # propose_role = "propose"                    # a [roles.*] of kind "work" with this repo's level
 # timeout_s = 3600                            # command steps and towncrier
 
@@ -1089,7 +1089,7 @@ Migration: since this release (ADR-0151) `propose_early` and a `release` step af
 | `human` | table of name → string | `{}` | Optional operator text for each `human:<name>` task. |
 | `release_branch` | branch name | `"main"` | Only for a deprecated `release` step: the branch it merges into and tags. New setups use [`[repos.<db>.release]`](#release-pipeline-reposdbrelease). |
 | `version_command` | non-empty string | absent | Only for a deprecated `release` step: prints the next version `X.Y.Z`. |
-| `validate_command` | non-empty string | `"openspec validate {change} --strict"` | The gate command (`TEST:` line) of a proposal ticket. Spec Kit repos must set it. |
+| `validate_command` | non-empty string | `"openspec validate {change} --type change --strict"` | The gate command (`TEST:` line) of a proposal ticket. The `--type change` keeps the check unambiguous when a spec folder has the change's name. Spec Kit repos must set it. |
 | `propose_role` | role name | `"propose"` | The role of the proposal ticket; checked only with a `propose` step. |
 | `timeout_s` | integer >= 1 | `[general] timeout_s` | Timeout of command steps, `version_command` and towncrier. |
 | `max_changes` | integer >= 1 (not a boolean) | `1` | Maximum number of planned changes in flight (a waiting plan of a non-expedited batch yields its place to an expedited batch); requires `integration_branches = true` and a `plan` step when greater than 1. |
@@ -2214,6 +2214,8 @@ Two kinds, set by `kind` (subclass `LocalBackend` or `RemoteBackend` from `beads
 
 A backend may set `definition`, a tuple of globs of the files that define what it runs (see below).
 
+**Adapter names.** A built-in backend in `gatebackends.py` uses only these public names of `adapters/gate.py`: `as_text`, `files_collection_failure`, `gate_hang`, `gate_hung_seen`, `gate_profile`, `gate_readings`, `gate_script`, `gate_started`, `gate_tree`, `GateRun`, `hang_dict`, `head`, `remove_status`, `run_root`, `safe`, `status_word`, `take_hang`, `take_profile`, `take_readings` and `take_started`. They are the adapter's contract (ADR-0163 Decision 3): a rename changes `gatebackends.py` in the same change. Names with a leading underscore are private. A plugin backend should not import `adapters.gate`; it uses the `Request`, `Result` and `LocalBackend`/`RemoteBackend` API described here.
+
 #### Request and result
 
 `Request` (frozen dataclass): `repo`, `worktree`, `tree`, `commit`, `stage` (`attempt`, `integration`, `base`, `release`), `selector` (the command orch selected, `gate_rules` included, unchanged), `check` (the attempt check, `""` elsewhere), `setup` (`gate_setup`), `changed` (paths, or `None` for everything), `report_dir`, `env` (the [gate variables](#gate-variables-and-files)), `timeout_s`, `rerun_tests`, `resources` (`gate_workers`, `nice`, `cpus`), `run_dir` and `options`.
@@ -2368,3 +2370,5 @@ Code inside orch reaches Beads and git through two ports in `src/beads_orch/port
 **Fakes for tests.** `tests/fakes/tracker.py` has `MemoryTracker`, an in-memory issue database with no process or filesystem access. `tests/fakes/vcs.py` has `MemoryVcs`, with commits, refs and checkouts in memory under a given root. Use them in unit tests instead of patching `beads.bd` or `gitops.git` one attribute at a time. The fake `bd` binary in `tests/fakes/bd` stays: `BeadsTracker` runs against it.
 
 **Contract suites.** `tests/integration/test_contract_tracker.py` runs each case against `BeadsTracker` over the fake `bd` and against `MemoryTracker`. `tests/integration/test_contract_vcs.py` runs each case against `GitVcs` over a temporary git repo and against `MemoryVcs`. Each suite also checks that both implementations are instances of the Protocol and that each public method has the Protocol's signature. A new adapter or fake for either port is added as one more parameter of its suite and must pass every case. A change to a port changes its Protocol, both implementations and the suite together.
+
+**The `GateRunner` port (ADR-0163).** The gate of a merge is the `GateRunner` port (`ports/gate_runner.py`): a `GateRequest` (unit, scope, command, checkout) goes in and a `GateOutcome` (passed, seconds, failure `env` or `code`, and the message `why`) comes out. The production adapter is `app.gate.TicketGate`, which runs the whole gate with reuse, state and the journal; `app/merge.py` builds it. `adapters/gate.py` holds the files and processes that the gate calls, and it is not a `GateRunner` itself. The test fake is `ScriptedGate` in `tests/fakes/gate.py`, which returns the outcome that a case sets and starts no process. `tests/integration/test_contract_gate.py` runs each case against both.

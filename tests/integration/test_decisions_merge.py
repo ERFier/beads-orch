@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import decisions, gitops
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -60,11 +61,11 @@ def test_req360_merge(env, fake, monkeypatch, case):  # noqa: F811
         assert "decisions" not in env.s and fake.created == [] and fake.closed == []
         return
     if case == "gate-fails":
-        monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (False, "red", "code"))
+        monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (False, "red", "code"))
         assert gitops.do_merge("db", "t-1", env.s)[2] == "gate"
         assert len(fake.created) == 1
         assert not decisions.registry(env.s, "db") and fake.closed == []
-        monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (True, "", "code"))
+        monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (True, "", "code"))
         assert gitops.do_merge("db", "t-1", env.s) == (True, "", "")
         assert len(fake.created) == 1 and "rec-1" in decisions.registry(env.s, "db")
         return

@@ -11,6 +11,7 @@ from unittest.mock import Mock
 import pytest
 
 from beads_orch import doctor
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.config import C
 from beads_orch.doctor import make_context
 
@@ -57,8 +58,8 @@ def test_req324_doctor_probes_rule(app):
 
 
 def test_req324_doctor_rule_equal_to_test_command_probed_once(app, monkeypatch):
-    probe = Mock(wraps=doctor.gitops.probe_gate)
-    monkeypatch.setattr(doctor.gitops, "probe_gate", probe)
+    probe = Mock(wraps=gate_adapter.probe_gate)
+    monkeypatch.setattr(gate_adapter, "probe_gate", probe)
     (line,) = _gate(test_command="ls -q", gate_rules=[{"name": "docs", "command": "ls -q"}])
     probe.assert_called_once()
     assert probe.call_args.args[2] == "command -v ls >/dev/null"
@@ -74,8 +75,8 @@ def test_req324_doctor_rule_equal_to_test_command_probed_once(app, monkeypatch):
     ],
 )
 def test_req324_doctor_never_runs_rule_command(app, tmp_path, monkeypatch, command, program):
-    probe = Mock(wraps=doctor.gitops.probe_gate)
-    monkeypatch.setattr(doctor.gitops, "probe_gate", probe)
+    probe = Mock(wraps=gate_adapter.probe_gate)
+    monkeypatch.setattr(gate_adapter, "probe_gate", probe)
     monkeypatch.chdir(tmp_path)
     probe_dirs: list[str] = []
     found_in_probe_dir: list[str] = []
@@ -102,8 +103,8 @@ def test_req324_doctor_never_runs_rule_command(app, tmp_path, monkeypatch, comma
 
 @pytest.mark.parametrize("command", ["$(x)", '"a b"'])
 def test_req324_doctor_rule_without_program_warns(app, monkeypatch, command):
-    probe = Mock(wraps=doctor.gitops.probe_gate)
-    monkeypatch.setattr(doctor.gitops, "probe_gate", probe)
+    probe = Mock(wraps=gate_adapter.probe_gate)
+    monkeypatch.setattr(gate_adapter, "probe_gate", probe)
     (line,) = _gate(test_command="", gate_rules=[{"name": "docs", "command": command}])
     assert (line.status, line.message) == (
         "warn",
@@ -113,8 +114,8 @@ def test_req324_doctor_rule_without_program_warns(app, monkeypatch, command):
 
 
 def test_req324_doctor_two_rules_same_program(app, monkeypatch):
-    probe = Mock(wraps=doctor.gitops.probe_gate)
-    monkeypatch.setattr(doctor.gitops, "probe_gate", probe)
+    probe = Mock(wraps=gate_adapter.probe_gate)
+    monkeypatch.setattr(gate_adapter, "probe_gate", probe)
     (line,) = _gate(
         test_command="",
         gate_rules=[

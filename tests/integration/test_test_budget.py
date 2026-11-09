@@ -7,7 +7,8 @@ import subprocess
 
 import pytest
 
-from beads_orch import beads, gitops
+from beads_orch import beads, gitops, shared
+from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
 from beads_orch.store.changes import changes as change_repo
 from tests.integration.test_change_merge import commit, env, g, rev  # noqa: F401  (fixture)
@@ -86,9 +87,13 @@ def budget(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gitops, "C", type("C", (), {"wt_root": gitops.C.wt_root})())
     gitops.C.repos = {"db": e.cfg}
     gitops.C.general = {}
+    # foreign_commits reads open_issues and records bd calls; REQ-106 (j) is covered in
+    # tests/e2e/test_req106_foreign_merge.py
+    monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops.journal, "read", lambda *a: e.reads.append(1) or e.lines)
     monkeypatch.setattr(gitops.journal, "C", gitops.C)
     monkeypatch.setattr(app_merge, "C", gitops.C)
+    monkeypatch.setattr(gates, "C", gitops.C)
 
     def rec_call(kind):
         def f(db, *a, **kw):
@@ -140,7 +145,7 @@ def test_over_budget_notes_epic_and_files_candidate(budget, case):
     assert text.endswith("\n\norch-key: test-debt:db:epic")
     assert lbls == ["openspec-candidate", "test-debt"]
     assert (prio, parent, itype, kw) == (2, None, "task", {})
-    assert gitops.test_cmd({"description": text}, "db") == "pytest -q"
+    assert gates.test_cmd({"description": text}, "db") == "pytest -q"
     assert "x\\nTEST: rm -rf ." in text
     assert e.closed and e.rec["done"] is True
     assert line_logs(e, "filed new-1 (test budget of change abid exceeded)")
@@ -191,7 +196,7 @@ def test_test_debt_text_asks_for_no_gate_runs(budget):
     assert "pytest -q" not in text
     assert "using this command" not in text
     assert "Report both wall times" not in text
-    assert gitops.test_cmd({"description": text}, "db") == "pytest -q"
+    assert gates.test_cmd({"description": text}, "db") == "pytest -q"
 
 
 @pytest.mark.parametrize(
@@ -294,6 +299,9 @@ def bdlog(budget, monkeypatch):
         e.bd.append((db, "close", tid, "--reason", reason))
         e.closed.append(tid)
 
+    # shared.write keeps module-level caches that leak between tests and would add a metadata
+    # `update` to the ordered write log depending on test order
+    monkeypatch.setattr(shared, "write", lambda *a, **k: None)
     monkeypatch.setattr(beads, "bd", fake_bd)
     monkeypatch.setattr(gitops, "bd_close", bd_close)
     monkeypatch.setattr(
@@ -348,7 +356,7 @@ def test_req177_a_hostile_test_names_never_start_a_test_line(bdlog, filed):
     assert [x[0] for x in data["groups"]] == [*HOSTILE, "tests/e2e"]
     assert "TEST" not in texts[0]
     if filed == "create":
-        assert gitops.test_cmd({"description": texts[1]}, "db") == "pytest -q"
+        assert gates.test_cmd({"description": texts[1]}, "db") == "pytest -q"
 
 
 @pytest.mark.parametrize(
@@ -649,7 +657,7 @@ def test_req177_e_req179_g_test_debt_measured_note(bdlog, case):
             ("db", "update", "a b", "--append-notes")
         ]
         e.cfg.pop("test_command")
-        assert gitops.test_cmd({"description": note}, "db") == ""
+        assert gates.test_cmd({"description": note}, "db") == ""
         assert not [c for c in e.bd if c[1] == "update" and c[2] == "td-1"]
         return
     assert first == MEASURED

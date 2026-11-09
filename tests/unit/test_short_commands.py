@@ -13,12 +13,14 @@ import beads_orch
 from beads_orch import cli
 
 
-def _imports(nodes, package: str) -> dict[str, str]:
+def _imports(nodes, package: str, base: str = "") -> dict[str, str]:
     aliases = {}
     for node in nodes:
         if not isinstance(node, ast.ImportFrom):
             continue
         if node.level == 1:
+            module = (f"{base}." if base and node.module else base) + (node.module or "")
+        elif node.level == 2 and base:
             module = node.module or ""
         elif node.level == 0 and node.module == package:
             module = ""
@@ -34,6 +36,12 @@ def _imports(nodes, package: str) -> dict[str, str]:
 def call_graph(root: Path, package: str) -> dict[str, set[str]]:
     """Resolve module-level functions and package imports using the ADR-0030 rules."""
     modules = {path.stem: ast.parse(path.read_text(encoding="utf-8")) for path in root.glob("*.py")}
+    modules.update(  # the composition root: app/gate.py is module "app.gate"
+        {
+            f"app.{path.stem}": ast.parse(path.read_text(encoding="utf-8"))
+            for path in root.glob("app/*.py")
+        }
+    )
     functions = {
         f"{module}.{node.name}": (module, node)
         for module, tree in modules.items()
@@ -43,8 +51,9 @@ def call_graph(root: Path, package: str) -> dict[str, set[str]]:
     graph = {name: set() for name in functions}
     for name, (module, function) in functions.items():
         body = [node for statement in function.body for node in ast.walk(statement)]
-        aliases = _imports(modules[module].body, package)
-        aliases.update(_imports(body, package))
+        base = "app" if module.startswith("app.") else ""
+        aliases = _imports(modules[module].body, package, base)
+        aliases.update(_imports(body, package, base))
 
         def resolve(node, aliases=aliases, module=module):
             if isinstance(node, ast.Name):
@@ -109,7 +118,9 @@ def _handlers(parser: argparse.ArgumentParser) -> set[str]:
 def test_req186_short_commands_guard(case, tmp_path):
     if case == "real":
         graph = call_graph(Path(beads_orch.__file__).parent, "beads_orch")
-        targets = frozenset({"gitops.do_merge", "gitops.run_gate", "agents.run_agent", "loop.run"})
+        targets = frozenset(
+            {"gitops.do_merge", "app.gate.run_gate", "agents.run_agent", "loop.run"}
+        )
         failures = [
             f"{handler} reaches {target}: {' -> '.join(path)}"
             for handler in sorted(_handlers(cli.build_parser()) - {"cli.cmd_run", "cli.cmd_doctor"})
@@ -117,6 +128,7 @@ def test_req186_short_commands_guard(case, tmp_path):
         ]
         assert not failures, "\n".join(failures)
         assert "loop.run" in paths_to(graph, "cli.cmd_run", targets)
+        assert "app.gate.run_gate" in paths_to(graph, "kinds._process_work", targets)
     else:
         root = tmp_path / "pkg"
         root.mkdir()

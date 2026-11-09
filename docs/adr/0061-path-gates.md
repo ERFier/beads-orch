@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-b6fw` · Spec `openspec/changes/path-gates` · Builds on ADR-0011 (gate shell, `gate_setup`), ADR-0013 (reuse, `gate_rerun`), ADR-0028 Decisions 1, 2, 5 and 6 and its docs-only-gate amendment, ADR-0029 (test budget), ADR-0040 (attempt check) and ADR-0049
 
+> **Note (2026-11-09):** These rules stand unchanged; their code now lives in `services/gate.py`, `adapters/gate.py` and `app/gate.py` ([ADR-0163](0163-gitops-gate-split.md)).
+
 ## Context
 
 - **Docs-only merges into the base branch run the whole suite.** The proposal merge of `beads-orch-xygp` ran the full `test_command` for 472 s, though it changed only files below `openspec/changes/`. Every change pays this twice into `develop`: once for its proposal and once for its archive ticket. Both are standalone ticket merges of scope `full` (ADR-0028 Decision 1), so `integration_test_command` does not apply to them.

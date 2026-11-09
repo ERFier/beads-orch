@@ -29,7 +29,6 @@ from . import (
     beads,
     confkeys,
     containers,
-    gitops,
     journal,
     openspec,
     secrets,
@@ -37,6 +36,7 @@ from . import (
 )
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
+from .adapters import gate as gate_adapter
 from .adapters.beads import tracker
 from .config import (
     TIERS,
@@ -437,7 +437,13 @@ def _tier_family_warnings(cfg: Config) -> list[Result]:
                         Result(
                             "warn",
                             f"review role {review_name} cannot reach a family other than"
-                            f" {fam} at tier {tier} or higher for {work_name}",
+                            f" {fam} at tier {tier} or higher for {work_name}"
+                            + (
+                                " (general.security_review_role also runs the change security"
+                                " review in repos with integration branches)"
+                                if review_name == default_review
+                                else ""
+                            ),
                             f"add a tool of tier {tier} or higher of another family"
                             f" to [roles.{review_name}] tools",
                         )
@@ -1470,7 +1476,7 @@ def _gate(ctx: Context) -> list[Result]:
     found: list[str] = []
     with tempfile.TemporaryDirectory(prefix="orch-doctor-gate-", ignore_cleanup_errors=True) as tmp:
         for prog in progs:
-            rc, setup_failed = gitops.probe_gate(
+            rc, setup_failed = gate_adapter.probe_gate(
                 db, tmp, f"command -v {shlex.quote(prog)} >/dev/null", timeout
             )
             if setup_failed:

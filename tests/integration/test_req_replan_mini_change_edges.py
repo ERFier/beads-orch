@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import gitops, specs
+from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
 from beads_orch.config import C
 from beads_orch.core.units import UnitKind, UnitRef
@@ -111,7 +112,7 @@ def env(tmp_path, monkeypatch):
         assert Path(path).is_dir()
         return True, "", "code"
 
-    monkeypatch.setattr(gitops, "run_gate", run_gate)
+    monkeypatch.setattr(gates, "run_gate", run_gate)
     return e
 
 
@@ -362,3 +363,24 @@ def test_req523_epic_closed_before_its_merge_is_recorded_is_merged_not_abandoned
     assert "own.py" in g(env.repo, "ls-tree", "--name-only", "develop")
     gitops.finish_closed_replans(DB, s, lambda t: t == "x-7")
     assert len(env.logs) == 1  # a replayed pass logs nothing new
+
+
+def test_req521_plan_epic_with_two_tickets_merges_into_one_integration_branch(env):
+    epic = {"id": "x-7", "title": "Measures", "issue_type": "epic", "labels": []}
+    s = fresh_state()
+    env.rows = [row("x-7.1"), row("x-7.2")]
+    assert gitops.open_replan_change(DB, epic, s) == KEY  # as the plan run opens it, after close
+    assert list(s["specs"]) == [KEY]
+    start = rev(env.repo, "develop")
+    for n in (1, 2):
+        path, _ = gitops.ticket_worktree(DB, {"id": f"x-7.{n}", "title": "t"}, s)
+        commit(path, f"sub{n}.py", "x\n")
+        env.rows = [row("x-7.2")] if n == 1 else []
+        assert gitops.do_merge(DB, f"x-7.{n}", s) == (True, "", "")
+        assert rev(env.repo, "develop") == start
+    path, _ = gitops.ticket_worktree(DB, {"id": "x-7", "title": "Measures"}, s)
+    commit(path, "own.py", "own\n")
+    assert gitops.do_merge(DB, "x-7", s) == (True, "", "")
+    assert g(env.repo, "rev-list", "--count", f"{start}..develop", "--first-parent") == "1"
+    files = set(g(env.repo, "ls-tree", "--name-only", "develop").split())
+    assert {"sub1.py", "sub2.py", "own.py"} <= files

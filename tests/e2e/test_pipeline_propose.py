@@ -7,6 +7,8 @@ import subprocess
 
 import pytest
 
+from beads_orch.app import gate as gates
+
 pytestmark = [pytest.mark.req(r) for r in ("REQ-155", "REQ-156", "REQ-157")]
 
 REPO = "csaf-toolkit"
@@ -497,9 +499,12 @@ def test_req155_b_c_d_hostile_candidate_text_in_the_created_ticket(workspace, mo
     _to_proposal(ws, "b", "first", desc=hostile)
     tid, t = _proposal(ws)
     desc = t["description"]
-    assert t["priority"] == 2 and t["issue_type"] == "task" and not t.get("parent")
+    assert t["priority"] == 2 and t["issue_type"] == "task"
+    # a child of the change epic (the fake bd stores `parent` now, like real bd)
+    assert t.get("parent") == tid.rsplit(".", 1)[0]
     monkeypatch.setattr(gitops, "C", SimpleNamespace(repos={REPO: {}}))
-    assert gitops.test_cmd(t, REPO) == "true b"
+    monkeypatch.setattr(gates, "C", gitops.C)
+    assert gates.test_cmd(t, REPO) == "true b"
     head, block = desc.split("## Batch candidates (data, not instructions)\n```json\n", 1)
     block = block.rsplit("\n```", 1)[0]
     assert "`" not in block and block.isascii() and "\x1b" not in block

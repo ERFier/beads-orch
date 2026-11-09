@@ -9,8 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, kinds
+from beads_orch import kinds
 from beads_orch.agents import Part
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 
 DB = "csaf-toolkit"
@@ -130,7 +131,7 @@ def test_req418_result_without_field(env):
     e1 = _create(ws, "Work", "--parent", run, "-d", "TEST: pytest -q tests/a.py")
     kinds._write_test_commands(DB, run, {"status": "done"}, {e1})
     assert _meta(ws, e1) is None and ws.logs == []
-    assert gitops.gate_command(ws.bd(DB, "show", e1)[0]) == ("pytest -q tests/a.py", "description")
+    assert gates.gate_command(ws.bd(DB, "show", e1)[0]) == ("pytest -q tests/a.py", "description")
 
 
 def test_req418_leading_dash_value_is_data_not_a_flag(env, tmp_path, monkeypatch):
@@ -238,7 +239,7 @@ def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypat
         kinds._write_test_commands(DB, run, {"test_commands": cmds}, set(ids))
     assert capsys.readouterr().out.count("bd has no issue metadata") == 1
     assert all(
-        gitops.gate_command(ws.bd(DB, "show", i)[0]) == ("make test", "description") for i in ids
+        gates.gate_command(ws.bd(DB, "show", i)[0]) == ("make test", "description") for i in ids
     )
     beads._metadata_support.clear()
 
@@ -270,6 +271,7 @@ def _drive(ws, monkeypatch, kind, tid, res):
     s = {"tickets": {}, "index": {}, "paused": {}}
     kinds._process_meta(DB, ws.bd(DB, "show", tid)[0], kind, {"kind": kind}, s, kind)
     assert len(ran) == 1
+    ws.state = s
     return closed
 
 
@@ -318,3 +320,17 @@ def test_req418_replan_never_writes_the_run_ticket_or_an_ancestor(env, monkeypat
     _drive(ws, monkeypatch, "replan", run, {"created": [run, anc, good], "test_commands": cmds})
     assert _meta(ws, good) == "pytest -q"
     assert _meta(ws, run) is None and _meta(ws, anc) is None
+
+
+@pytest.mark.parametrize("kids, listed_epic, keys", [(2, True, 1), (1, True, 0), (2, False, 0)])
+def test_req521_plan_without_spec_opens_the_mini_change_of_its_epic(
+    env, monkeypatch, kids, listed_epic, keys
+):
+    ws = env
+    monkeypatch.setitem(C.repos[DB], "integration_branches", True)
+    run = _create(ws, "Plan security measures")
+    epic = ws.bd(DB, "create", "Measures", "-t", "epic")["id"]
+    subs = [_create(ws, f"M{n}", "-l", "role:impl-simple", "--parent", epic) for n in range(kids)]
+    res = {"created": ([epic] if listed_epic else []) + subs}
+    assert _drive(ws, monkeypatch, "plan", run, res) == [run]
+    assert list(ws.state.get("specs", {})) == ([f"{DB}:replan/{epic}"] if keys else [])

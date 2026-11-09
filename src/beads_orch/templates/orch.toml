@@ -22,7 +22,7 @@ max_attempts         = 2
 max_review_rounds    = 2
 timeout_s            = 3600
 poll_s               = 30
-security_review_role = "security-review"
+security_review_role = "security-review"   # names the reviewer of the change security review in repos with integration branches, and still the per-ticket reviewer elsewhere; an empty value turns both off
 # gate_hang_idle_s     = 600  # stop a local gate whose processes use no CPU this many seconds (0 = off, else 60 to 86400)
 # gate_hang_factor     = 2    # ... once it ran this many times its usual duration (1 to 100)
 # gate_shell           = ["bash", "-lc"]  # argument list; the gate command is appended

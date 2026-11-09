@@ -39,6 +39,8 @@ FIRST_LINES = {
     "architect.md": "You are the **repo architect** of `$REPO` for ticket $TICKET. You work in "
     "your own worktree of this repo on branch `$BRANCH`. Your output is decisions and "
     "specifications that later become small tickets — not production code.",
+    "change-security-review.md": "You are the **change security reviewer** for change $CHANGE in repo `$REPO`. "
+    "Your working directory is the worktree with the whole change, branch `$BRANCH`. You change NOTHING. Review `git diff $BASE...$BRANCH` against the change folder, the sections of `$SECURITY_DIR/` that name the change or its ids, and the ids listed in the ticket. The ticket title is `Security review of change <name> (round <n>)`; the round number tells you which review this is, and every round is a full review.",
     "constitution.md": "# $REPO Constitution",
     "openspec-input.md": "",
     "planner.md": "You are the **repo architect** of `$REPO`, refining work into tickets for "
@@ -142,7 +144,7 @@ def test_the_planner_writes_test_commands_as_selections(workspace):
 def test_note_gate_commit_fills_last_gate(tmp_path):
     import subprocess
 
-    from beads_orch.gitops import note_gate_commit
+    from beads_orch.app.gate import note_gate_commit
 
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(
@@ -172,7 +174,7 @@ def test_note_gate_commit_fills_last_gate(tmp_path):
 def test_gate_result_is_substituted_in_one_pass(workspace):
     ws = workspace()
     _load(ws)
-    from beads_orch.gitops import gate_result
+    from beads_orch.app.gate import gate_result
 
     last = {"command": "pytest $TICKET $ORCH", "commit": "a" * 40, "passed": True, "rerun": False}
     out = render(
