@@ -27,13 +27,19 @@ def test_req704_change_security_review_flow(workspace, monkeypatch):
     _plan(ws)
     labelled = None
     epic = None
-    for _ in range(60):
-        ws.orch("run", "--once")
+    for _ in range(120):
+        # one ticket per pass until the label is set, so no member is worked before it
+        ws.orch("run", "--once", *(() if labelled else ("--max", "1")))
         if labelled is None:
             members = _members(ws)
             if members:
-                labelled = sorted(members)[0]
-                ws.bd(REPO, "label", "add", labelled, "security-sensitive")
+                current = ws.issues(REPO)
+                open_fresh = sorted(
+                    i for i in members if current[i]["status"] == "open" and f"{i}.1" not in current
+                )
+                if open_fresh:
+                    labelled = open_fresh[0]
+                    ws.bd(REPO, "label", "add", labelled, "security-sensitive")
         epic = ws.issues(REPO).get(_state(ws)["specs"][KEY].get("epic") or "")
         if epic and "ready-to-merge" in epic["labels"] and epic["status"] != "closed":
             ws.approve_and_run(epic["id"])
@@ -55,6 +61,7 @@ def test_req704_change_security_review_flow(workspace, monkeypatch):
     assert int(archive[0].rsplit(".", 1)[1]) > int(round2.rsplit(".", 1)[1])
     assert _git(ws, "branch", "--list", "feature/add-json-export") == ""
     # the security-sensitive ticket kept its normal review, with role:review
+    assert "security-sensitive" in issues[labelled]["labels"]
     review = issues[f"{labelled}.1"]
     assert review["title"] == f"Review {issues[labelled]['title']}"
     assert "role:review" in review["labels"]
