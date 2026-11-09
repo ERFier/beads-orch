@@ -49,6 +49,9 @@ integration_conflict_role = "merge-resolve"   # base conflicts on feature/<chang
 # PYTHONPATH must be absolute: a relative "src" would let pytest import the venv's editable
 # install (the main checkout) instead of the worktree.
 gate_setup       = '. ~/.venvs/beads-orch-gate/bin/activate && export PYTHONPATH="$PWD/src"'
+# fix_command (ADR-0160) set 2026-11-09 after v0.61.0 (follow-up beads-orch-moqfm item 1, candidate
+# beads-orch-1agv2): autofix lint and format after every agent run, before orch's commit.
+fix_command      = "ruff check --fix --exit-zero . && ruff format ."
 # --dist worksteal (2026-11-03, user decision on the gate-time problem, beads-orch-m63x): with
 # xdist's default 'load' scheduling each worker first gets a contiguous ~1/24 of the collection and
 # never gives it back; tests/e2e sorts first, so two workers held all ~1,070 s of e2e tests while
