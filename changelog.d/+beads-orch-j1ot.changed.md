@@ -1,1 +1,0 @@
-orch's flow engine now drives changes, bug batches, mini changes and archives; `orch flow show` has an `archive` level and no `decisions` node, and `change-merge` goes to `done` into base. The archive validation runs before the link rewrite, and a refused change-level transition holds the change's epic.
