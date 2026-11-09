@@ -1,1 +1,0 @@
-Gates that wait for capacity behind the first gate of their target branch now count against `wip_limit`, and while the limit is reached no further agent run of an already started change starts either, so agents stop outrunning merges. `orch status` and the `new work waits` log line show the counted gate waits per target.
