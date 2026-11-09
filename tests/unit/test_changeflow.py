@@ -172,3 +172,26 @@ def test_changeflow_imports_no_effect_module():
     names = {a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) for a in n.names}
     mods = {n.module or "" for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
     assert not (names | mods) & {"specs", "archive", "gitops", "merge", "kinds", "pipeline"}
+
+
+@pytest.mark.req("REQ-688")
+def test_req688_every_edge_has_an_effect():
+    import importlib
+
+    from beads_orch import flowdef
+
+    for module in ("specs", "gitops", "archive", "app.merge"):
+        importlib.import_module(f"beads_orch.{module}")  # effects register on import
+    ids = {
+        (level, f"{e.frm}>{e.to}:{e.label}")
+        for level in ("change", "archive")
+        for e in flowdef.engine_edges(level)
+    }
+    assert set(changeflow.EFFECTS) == ids
+    for key, fn in changeflow.EFFECTS.items():
+        assert fn is changeflow.NONE or callable(fn), key
+    for node in flowdef.CHANGE.nodes:
+        if node.code is not None:
+            module, _, name = node.code.rpartition(".")
+            mod = importlib.import_module(f"beads_orch.{module}")
+            assert callable(getattr(mod, name)), node.code
