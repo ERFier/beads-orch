@@ -1013,7 +1013,9 @@ def _process_work(db, i, role, rc, s, w):
         return w.call(fail, db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
 
     if review:  # read-only by a path check (REQ-701): only the target may change
-        extra = _review_changed(path, merge_tip, _arch_target(db))
+        extra = _review_changed(
+            path, merge_tip, start_tip, _arch_target(db), merging=merged == "conflict"
+        )
         if extra:
             _restore_review_worktree(path, branch, start_tip)
             _agent_done(db, tid, w)
@@ -2329,16 +2331,24 @@ def _tree_diff(path: str, a: str, b: str) -> set[str]:
     return {p for p in out.split("\0") if p}
 
 
-def _review_changed(path: str, base_tip: str, target: str) -> list[str]:
+def _review_changed(
+    path: str, base_tip: str, start_tip: str, target: str, *, merging: bool = False
+) -> list[str]:
     """Paths other than `target` a review run changed (REQ-701), commits of any run included.
 
     What would be committed is checked, not the worktree: hiding flags are cleared, everything
-    is staged and the resulting tree is compared. B is the tip of the branch orch merges, taken
-    before the run; F is `merge-base B HEAD`, an ancestor of B the agent cannot move. A path
-    counts when its entry differs from F's and from B's, so conflict resolutions that took the
-    base side do not. A non-regular target (symlink, directory, gitlink) counts as changed."""
-    mb = git("merge-base", base_tip, "HEAD", cwd=path, check=False) if base_tip else None
+    is staged and the resulting tree is compared. B is the tip of the branch orch merges and
+    `start_tip` the branch tip, both recorded by orch before the run; F is `merge-base B
+    start_tip`, never derived from the agent's HEAD. A path counts when its entry differs from
+    F's and from B's, so conflict resolutions that took the base side do not. HEAD must still
+    be `start_tip` and MERGE_HEAD exactly the merge orch left open (`merging`: B) or absent,
+    else `.git` counts as changed. A non-regular target (symlink, directory, gitlink) counts
+    as changed."""
+    mb = git("merge-base", base_tip, start_tip, cwd=path, check=False) if base_tip else None
     fork = mb.stdout.strip() if mb is not None and mb.returncode == 0 else ""
+    head = git("rev-parse", "-q", "--verify", "HEAD", cwd=path, check=False).stdout.strip()
+    mh = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).stdout.strip()
+    moved = (bool(start_tip) and head != start_tip) or mh != (base_tip if merging else "")
     stuck = _clear_hiding_flags(path)
     git("add", "-A", cwd=path)
     tree = git("write-tree", cwd=path).stdout.strip()
@@ -2348,6 +2358,8 @@ def _review_changed(path: str, base_tip: str, target: str) -> list[str]:
     changed |= stuck
     changed.discard(RESULT_NAME)
     changed.discard(target)
+    if moved and not changed:
+        changed.add(".git")
     entry = git("--literal-pathspecs", "ls-tree", "-z", tree, "--", target, cwd=path, check=False)
     if entry.stdout.strip("\0") and entry.stdout.split(" ", 1)[0] not in ("100644", "100755"):
         changed.add(target)
@@ -2355,12 +2367,15 @@ def _review_changed(path: str, base_tip: str, target: str) -> list[str]:
 
 
 def _restore_review_worktree(path: str, branch: str, start: str) -> None:
-    """Drop the agent's commits and edits after a failed review: back to the run's start."""
+    """Drop the agent's commits and edits after a failed review: back to the run's start.
+
+    Only the ticket branch is reset; another ref is never moved."""
     if not start:
         return
+    git("checkout", "-qf", "-B", branch, start, cwd=path, check=False)
     ref = git("symbolic-ref", "-q", "HEAD", cwd=path, check=False).stdout.strip()
     if ref != f"refs/heads/{branch}":
-        git("checkout", "-qf", branch, cwd=path, check=False)
+        return
     git("reset", "--hard", start, cwd=path, check=False)
     git("clean", "-fdq", "-e", RESULT_NAME, cwd=path, check=False)
 

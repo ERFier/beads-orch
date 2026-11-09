@@ -111,6 +111,7 @@ def _repo_git(path, *args):
 def test_req701_base_merge_conflict_resolved_with_base_side_is_not_a_change(
     tmp_path, resolved, expected
 ):
+    """Unit scope: the open conflict is built by hand; the orch flow is the forge test above."""
     g = functools.partial(_repo_git, tmp_path)
     (tmp_path / "src").mkdir()
     (tmp_path / "src/app.py").write_text("a = 0\n", encoding="utf-8")
@@ -125,14 +126,30 @@ def test_req701_base_merge_conflict_resolved_with_base_side_is_not_a_change(
     g("commit", "-qam", "base")
     base_tip = g("rev-parse", "develop")
     g("checkout", "-q", "feature")
-    subprocess.run(["git", "merge", "--no-commit", "-q", "develop"], cwd=tmp_path)
+    start_tip = g("rev-parse", "HEAD")
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@t",
+            "merge",
+            "--no-commit",
+            "-q",
+            "develop",
+        ],
+        cwd=tmp_path,
+    )
     (tmp_path / "src/app.py").write_text(
         "a = 2\n" if resolved == "base" else "a = 3\n", encoding="utf-8"
     )
     (tmp_path / TARGET).parent.mkdir(parents=True, exist_ok=True)
     (tmp_path / TARGET).write_text("# T\n", encoding="utf-8")
     g("add", "-A")
-    assert kinds._review_changed(str(tmp_path), base_tip, TARGET) == expected
+    assert (
+        kinds._review_changed(str(tmp_path), base_tip, start_tip, TARGET, merging=True) == expected
+    )
 
 
 @pytest.mark.req("REQ-701")
@@ -149,7 +166,30 @@ def test_req701_staged_change_hidden_with_skip_worktree_is_found(tmp_path):
     g("add", "src/app.py")
     g("update-index", "--skip-worktree", "src/app.py")
     (tmp_path / "src/app.py").write_text("orig\n", encoding="utf-8")
-    found = kinds._review_changed(str(tmp_path), tip, TARGET)
+    found = kinds._review_changed(str(tmp_path), tip, tip, TARGET)
     g("commit", "--allow-empty", "-qm", "r")
     assert g("show", "HEAD:src/app.py") == "orig"  # what orch commits is what was checked
     assert found == []
+
+
+@pytest.mark.req("REQ-701")
+def test_req701_moved_head_and_forged_merge_head_cannot_revert_a_base_change(tmp_path):
+    g = functools.partial(_repo_git, tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/sec.py").write_text("old\n", encoding="utf-8")
+    g("init", "-q", "-b", "develop")
+    g("add", "-A")
+    g("commit", "-qm", "old")
+    old = g("rev-parse", "HEAD")
+    (tmp_path / "src/sec.py").write_text("fixed\n", encoding="utf-8")
+    g("commit", "-qam", "security fix")
+    base_tip = g("rev-parse", "HEAD")
+    g("checkout", "-qb", "feature")  # orch's start: the branch is at B
+    start_tip = base_tip
+    g("reset", "-q", "--soft", old)  # the agent moves HEAD back ...
+    (tmp_path / ".git/MERGE_HEAD").write_text(base_tip + "\n", encoding="utf-8")  # ... forges
+    (tmp_path / "src/sec.py").write_text("old\n", encoding="utf-8")  # ... and reverts the fix
+    (tmp_path / TARGET).parent.mkdir(parents=True)
+    (tmp_path / TARGET).write_text("# T\n", encoding="utf-8")
+    found = kinds._review_changed(str(tmp_path), base_tip, start_tip, TARGET)
+    assert found and set(found) <= {".git", "src/sec.py"}
