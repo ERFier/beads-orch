@@ -4238,7 +4238,7 @@ register_feature(
 register_feature(
     Feature(
         "fix-command",
-        since="0.60.0",
+        since="0.61.0",
         keys=("repos.*.fix_command",),
         docs="docs/guide/how/fix-command.md, docs/reference/configuration.md",
         summary="a per-repo autofix command runs before each agent commit",
