@@ -24,6 +24,8 @@ Everything orch drives is a **unit** of a known kind (`core.units.UnitKind`). It
 
 > **Note (2026-11-07):** F2 is decided in [ADR-0144](0144-flow-engine-tickets.md): the engine drives every Ticket and Review transition. The record stores its node, and the engine picks the edge and changes the counters. Each edge's effect runs before the save, a refused transition holds the unit, and review units run their own `review` level. The shadow is removed. F3 (`beads-orch-j1ot`) adds the change and pipeline levels.
 
+> **Note (2026-11-09):** F3 is done, decided in [ADR-0161](0161-flow-engine-changes.md): the engine drives every Change, BugBatch, MiniChange and Archive transition from the node stored in the record, and archive units run their own `archive` level. The pipeline level stays a description; pipeline runs keep their run states. With F3 every step of the pinned order is done.
+
 ### Decision 2: Domain events with an outbox
 
 **Amendment (2026-11-05, `beads-orch-2c40`):** [ADR-0122](0122-events-outbox.md) Decision 4 sets a provisional version rule until unit records exist (C1, `beads-orch-td2a`): an event's version is one more than the highest stored version of that unit in the outbox, or 1; events of one publish call for one unit share it.
