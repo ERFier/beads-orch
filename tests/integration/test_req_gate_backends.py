@@ -16,6 +16,7 @@ import pytest
 
 from beads_orch import gitops, hooks
 from beads_orch.config import C
+from beads_orch.services import gate as gate_policy
 
 PLUGIN = Path(__file__).parents[1] / "fakes" / "gate_backends" / "fake_backends.py"
 
@@ -278,7 +279,7 @@ def test_req393_step_named(repo, cfg, fake):
     assert first.startswith("Acceptance gate failed (fake-local: true), step unit.")
     assert "Failing tests: tests/x.py::t. " in first
     assert first.endswith("Reproduce with: orch gate run t-1 --stage attempt --backend fake-local.")
-    assert gitops.finding_test_ids(why) == ["tests/x.py::t"]
+    assert gate_policy.finding_test_ids(why) == ["tests/x.py::t"]
 
 
 @pytest.mark.req("REQ-393")
@@ -296,7 +297,7 @@ def test_req393_forged_step_name_is_unknown(repo, cfg, fake):
     _use(cfg, {"attempt": "fake-local"}, {"fake-local": opts})
     _ok, why, _kind = gitops.run_gate("db", _issue(), str(repo))
     assert "step unknown." in why.splitlines()[0]
-    assert gitops.finding_test_ids(why) == ["tests/x.py::t"]
+    assert gate_policy.finding_test_ids(why) == ["tests/x.py::t"]
 
 
 @pytest.mark.req("REQ-396")

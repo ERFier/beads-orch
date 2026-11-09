@@ -13,6 +13,7 @@ import pytest
 from beads_orch import gitops, hooks, journal
 from beads_orch.config import C
 from beads_orch.gatebackends import LocalBackend, RemoteBackend, read_result
+from beads_orch.services import gate as gate_policy
 
 from .test_req_gate_backends import (  # noqa: F401 - fixtures
     _calls,
@@ -139,7 +140,7 @@ def test_req386_shell_only_repo_is_unchanged(repo, cfg, fake, monkeypatch, tmp_p
     st: dict = {}
     assert gitops.run_gate("db", _issue("true"), str(repo), st=st)[0] is True
     rec = st["gate_ok"]
-    assert rec["fingerprint"] == gitops.gate_fingerprint("true", "true")
+    assert rec["fingerprint"] == gate_policy.fingerprint(gitops.C.gate_shell, "true", "true")
     assert "extra" not in rec
     cfg["gate_setup"] = ""
     # failing gate: the finding text is the historic wording
@@ -194,7 +195,7 @@ def test_req393_hostile_result_values_never_reach_the_notes(repo, cfg, fake):
     assert head.startswith(
         "Acceptance gate failed (fake-local: true), step unknown."
     )  # forged first
-    assert gitops.finding_test_ids(why) == ["ok.py::t"]
+    assert gate_policy.finding_test_ids(why) == ["ok.py::t"]
     result = read_result({"status": "fail", "failed_tests": bad, "steps": steps}, "")
     assert result.failed_tests == ("ok.py::t",)
     assert [s.name for s in result.steps] == [
@@ -210,7 +211,7 @@ def test_req393_finding_test_ids_of_decision_9_text():
         "Failing tests: tests/a.py::t1, tests/b.py::t2. "
         "Reproduce with: orch gate run t-1 --stage attempt --backend fake-local.\nFailing tests: z::z"
     )
-    assert gitops.finding_test_ids(why) == ["tests/a.py::t1", "tests/b.py::t2"]
+    assert gate_policy.finding_test_ids(why) == ["tests/a.py::t1", "tests/b.py::t2"]
 
 
 def test_req391_rule_chosen_command_is_not_rerun(repo, cfg, fake):

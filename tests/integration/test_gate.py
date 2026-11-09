@@ -7,6 +7,7 @@ import types
 import pytest
 
 from beads_orch.gitops import gate_script
+from beads_orch.services import gate as gate_policy
 from tests.unit.test_gate import _gate_env, _git, _issue
 
 
@@ -791,7 +792,11 @@ def test_req265_recorded_command_and_fingerprint_do_not_depend_on_admission(monk
         finally:
             pool.uninstall()
         assert ok
-        return seen, [r.command for r in runs], gitops.gate_fingerprint("", "echo hi")
+        return (
+            seen,
+            [r.command for r in runs],
+            gate_policy.fingerprint(gitops.C.gate_shell, "", "echo hi"),
+        )
 
     assert run_once(False) == run_once(True)
 
@@ -922,13 +927,15 @@ def test_passing_gate_with_collection_text_stays_a_pass(jr, cfg):
     "out", ["error COLLECTING x\n", "Errors During Collection\n", "ERROR Collecting y\n"]
 )
 def test_collection_markers_ignore_case(out):
-    assert gitops.collection_failure(out)
+    assert gate_policy.collection_failure(out)
 
 
 def test_collection_marker_is_the_match_only_and_finding_stays_bounded():
     noise = "x" * 100_000
-    assert gitops.collection_failure(f"{noise}\nERROR collecting {noise}") == "ERROR collecting"
-    assert gitops.collection_failure(noise) == ""
+    assert (
+        gate_policy.collection_failure(f"{noise}\nERROR collecting {noise}") == "ERROR collecting"
+    )
+    assert gate_policy.collection_failure(noise) == ""
     out = noise + "\nerrors during collection\n" + noise
-    text = gitops._failed("CMD", out, out[-2500:], gitops.collection_failure(out))
+    text = gitops._failed("CMD", out, out[-2500:], gate_policy.collection_failure(out))
     assert len(text) < 2500 + 400

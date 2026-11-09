@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch.gitops import gate_script, gate_test_ids
+from beads_orch.gitops import gate_script
+from beads_orch.services import gate as gate_policy
+from beads_orch.services.gate import gate_test_ids
 
 
 def _marks(name):
@@ -283,17 +285,19 @@ def cfg(monkeypatch):
 
 
 def test_fingerprint_depends_on_every_part(cfg, monkeypatch):
-    base = gitops.gate_fingerprint("s", "c")
-    assert base == gitops.gate_fingerprint("s", "c")
-    assert base != gitops.gate_fingerprint("s2", "c")
-    assert base != gitops.gate_fingerprint("s", "c2")
-    assert gitops.gate_fingerprint("a", "b c") != gitops.gate_fingerprint("a b", "c")
+    base = gate_policy.fingerprint(gitops.C.gate_shell, "s", "c")
+    assert base == gate_policy.fingerprint(gitops.C.gate_shell, "s", "c")
+    assert base != gate_policy.fingerprint(gitops.C.gate_shell, "s2", "c")
+    assert base != gate_policy.fingerprint(gitops.C.gate_shell, "s", "c2")
+    assert gate_policy.fingerprint(gitops.C.gate_shell, "a", "b c") != gate_policy.fingerprint(
+        gitops.C.gate_shell, "a b", "c"
+    )
     monkeypatch.setattr(C, "gate_shell", ["sh", "-c"])
-    assert base != gitops.gate_fingerprint("s", "c")
+    assert base != gate_policy.fingerprint(gitops.C.gate_shell, "s", "c")
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"])
-    first = gitops.gate_fingerprint("", "x")
+    first = gate_policy.fingerprint(gitops.C.gate_shell, "", "x")
     monkeypatch.setattr(C, "gate_shell", ["bash -lc"])
-    assert first != gitops.gate_fingerprint("", "x")
+    assert first != gate_policy.fingerprint(gitops.C.gate_shell, "", "x")
 
 
 def _issue(cmd="true"):

@@ -120,6 +120,7 @@ from .gitops import (
 from .hooks import Feature, emit, kind, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
+from .services import gate as gate_policy
 from .services.questions import AnswerTicket
 from .state import (
     STOP_CAUSES,
@@ -196,7 +197,7 @@ def _attempts_context(st: dict, ticket: dict) -> str:
     findings = st.get("findings")
     if isinstance(findings, str) and findings:
         parts.append("Latest send-back findings:\n" + findings[:1800])
-        failing = _gitops.finding_test_ids(findings)
+        failing = gate_policy.finding_test_ids(findings)
         if failing and files:
             paths = _scope_paths(files)
             outside = [f for f in failing if not _gitops.path_in_scope(f, paths)]

@@ -14,6 +14,7 @@ import pytest
 from beads_orch import gitops, journal
 from beads_orch.adapters import git as adapters_git
 from beads_orch.gitops import C
+from beads_orch.services import gate as gate_policy
 from beads_orch.store.tickets import tickets as ticket_repo
 
 
@@ -267,14 +268,18 @@ def test_req323_no_rules(env):
     selected = gitops._selected_cmd(i, "db", merge=False, scope="attempt")
     assert scripts[-1] == (selected, "true")
     assert st["last_gate"]["command"] == f"true && {selected}"
-    assert st["gate_ok"]["fingerprint"] == gitops.gate_fingerprint("", f"true && {selected}")
+    assert st["gate_ok"]["fingerprint"] == gate_policy.fingerprint(
+        gitops.C.gate_shell, "", f"true && {selected}"
+    )
     env.mp.setattr(gitops, "changed_paths", real_diff)  # merge gates always diff
     for scope in ("full", "integration"):
         st = {}
         gitops.run_gate("db", i, env.repo, merge=True, st=st, scope=scope)
         selected = gitops._selected_cmd(i, "db", merge=True, scope=scope)
         assert scripts[-1] == (selected, "")
-        assert st["gate_ok"]["fingerprint"] == gitops.gate_fingerprint("", selected, scope)
+        assert st["gate_ok"]["fingerprint"] == gate_policy.fingerprint(
+            gitops.C.gate_shell, "", selected, scope
+        )
     assert not any("gate rules" in line for line in env.lines)
 
 

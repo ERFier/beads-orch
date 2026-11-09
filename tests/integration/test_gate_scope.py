@@ -16,6 +16,7 @@ import pytest
 from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
 from beads_orch.gitops import C
+from beads_orch.services import gate as gate_policy
 from beads_orch.store.tickets import tickets as ticket_repo
 
 ISSUE_DESC = "TEST: echo line >> $MARK"
@@ -178,7 +179,9 @@ def test_full_scope_record_is_reused(env):
     st = {}
     assert gitops.run_gate("db", i, path, merge=True, st=st)[0]
     assert ran(env) == ["full"]
-    assert st["gate_ok"]["fingerprint"] == gitops.gate_fingerprint("", env.cmds["test_command"])
+    assert st["gate_ok"]["fingerprint"] == gate_policy.fingerprint(
+        gitops.C.gate_shell, "", env.cmds["test_command"]
+    )
     assert gitops.run_gate("db", i, path, merge=True, st=st, scope="full")[0]
     assert ran(env) == ["full"]  # reused
     gitops.run_gate("db", i, path, merge=True, st=st, scope="integration")
@@ -189,10 +192,10 @@ def test_full_scope_record_is_reused(env):
 def test_fingerprint_unchanged_for_full_and_differs_for_integration():
     C.gate_shell = ["bash", "-lc"]
     expect = hashlib.sha256(json.dumps(["bash", "-lc", "s", "c"]).encode()).hexdigest()
-    assert gitops.gate_fingerprint("s", "c") == expect
-    assert gitops.gate_fingerprint("s", "c", "full") == expect
-    assert gitops.gate_fingerprint("s", "c", "attempt") == expect
-    other = gitops.gate_fingerprint("s", "c", "integration")
+    assert gate_policy.fingerprint(gitops.C.gate_shell, "s", "c") == expect
+    assert gate_policy.fingerprint(gitops.C.gate_shell, "s", "c", "full") == expect
+    assert gate_policy.fingerprint(gitops.C.gate_shell, "s", "c", "attempt") == expect
+    other = gate_policy.fingerprint(gitops.C.gate_shell, "s", "c", "integration")
     assert other != expect
     assert (
         other
