@@ -219,3 +219,16 @@ def test_req434_malformed_journal_lines_are_dropped_from_path(env):  # noqa: F81
     inst = next(i for i in model.graph.instances if i.id == f"{DB}:{tid}")
     assert inst.path is not None and len(inst.path) == 1
     assert dict(inst.path[0])["duration_s"] == 120
+
+
+def test_req666_builder_passes_the_record_node(env):  # noqa: F811
+    tid, _ = _ticket(env, branch="feature/a")
+    repo = ticket_repo(env.s)
+    repo.put(repo.ticket(DB, tid).evolve(node="human-approval"))
+    env.ws.bd(OTHER, "create", "Other", "-t", "task", "-l", "role:impl-simple")
+
+    model = builder.build(env.s, Need.GRAPH, scope=Scope())
+
+    steps = {i.id: i.step for i in model.graph.instances}
+    assert steps[f"{DB}:{tid}"] == "ticket:human-approval"
+    assert [s for i, s in steps.items() if i.startswith(f"{OTHER}:")] == ["ticket:start"]

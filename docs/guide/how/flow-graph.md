@@ -11,7 +11,7 @@ Only when you run one of the two commands. The loop never calls them.
 
 ## What you see
 
-- A diagram or a table per level (`pipeline`, `change`, `ticket`): nodes, edges, the conditions on each edge and the bounds that limit a loop.
+- A diagram or a table per level (`pipeline`, `change`, `ticket`, `review`): nodes, edges, the conditions on each edge and the bounds that limit a loop.
 - A ready-to-merge ticket stands at `human-approval`, `merge` or `approval`, by the same decision `orch status` and `orch pending` show.
 - With `--format json`, the `orch-flow` document that tools such as orch-ui read.
 - Bounds show the configured value next to the default, for example `general.max_attempts`.
@@ -21,7 +21,7 @@ Only when you run one of the two commands. The loop never calls them.
 - Choose a repo, a level and an output format with the options of `orch flow show` and `orch graph`, listed in [CLI](../../reference/cli.md).
 - The bounds follow your settings in [Configuration](../../reference/configuration.md).
 - The JSON contract is in [Flow graph](../../reference/flow-graph.md).
-- `orch flow drift` reports where this definition and the code differ; see [Flow shadow](flow-shadow.md).
+- `orch flow drift` reports transitions the engine refused; see [Flow engine](flow-engine.md).
 
 ## Details
 

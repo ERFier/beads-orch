@@ -69,15 +69,67 @@ def test_req399_change_level_links_ticket(tmp_path):
     assert next(n for n in graph["nodes"] if n["id"] == "tickets")["sublevel"] == "ticket"
 
 
+def test_req399_ticket_level_links_review_level(tmp_path):
+    graph = level(config(tmp_path), "ticket")
+    assert next(n for n in graph["nodes"] if n["id"] == "review")["sublevel"] == "review"
+
+
+def test_req399_review_level(tmp_path):
+    graph = level(config(tmp_path), "review")
+    assert [(n["id"], n["type"], n["actor"]) for n in graph["nodes"]] == [
+        ("start", "start", "orch"),
+        ("run", "task", "agent"),
+        ("needs-human", "wait", "human"),
+        ("approved", "end", "orch"),
+        ("changes-requested", "end", "orch"),
+        ("closed", "end", "human"),
+    ]
+    ids = {e["id"] for e in graph["edges"]}
+    assert {
+        "start>run:dispatched",
+        "start>closed:base conflict",
+        "run>run:failed",
+        "run>needs-human:attempts used up",
+        "run>needs-human:cannot run",
+        "run>approved:approved",
+        "run>changes-requested:changes requested",
+        "needs-human>run:label removed",
+        "needs-human>closed:closed",
+    } <= ids
+    assert edge(graph, "run", "run")["bound"] == "attempts"
+    assert [b["id"] for b in graph["bounds"]] == ["attempts"]
+
+
+def test_req399_ticket_edges_of_the_engine(tmp_path):
+    graph = level(config(tmp_path), "ticket")
+    ids = {e["id"] for e in graph["edges"]}
+    assert {
+        "implement>attempt-gate:failed",
+        "post-run-checks>attempt-gate:failed",
+        "implement>needs-human:cannot run",
+        "implement>replan:questions routed",
+        "attempt-gate>closed:no change",
+        "attempt-gate>implement:escalated",
+        "review>implement:escalated",
+        "review>replan:rounds used up",
+    } <= ids
+    assert edge(graph, "review", "implement", "escalated")["bound"] == "escalations"
+    # no orch.toml key; the value is the number of configured roles (here: one)
+    bound = next(b for b in graph["bounds"] if b["id"] == "escalations")
+    assert (bound["key"], bound["value"]) == (None, 1)
+    notes = {n["id"]: n["label"] for n in graph["nodes"]}
+    assert all("stays" in notes[node] for node in ("dispatch", "implement", "review", "merge"))
+
+
 def test_req401_enumerations(tmp_path):
     cfg = config(
         tmp_path,
         [
             "close-candidates",
+            "release",
             "propose",
             "approve-proposal",
             "plan",
-            "release",
             "command:install",
             "restart-self",
             "follow-up",
@@ -90,7 +142,12 @@ def test_req401_enumerations(tmp_path):
     assert set(doc) == {"schema", "v", "repo", "levels", "instances", "relations"}
     assert (doc["schema"], doc["v"], doc["repo"]) == ("orch-flow", 1, "sys")
     assert doc["instances"] == doc["relations"] == []
-    assert [g["level"] for g in doc["levels"]] == ["pipeline", "change", "ticket"]
+    assert [g["level"] for g in doc["levels"]] == [
+        "pipeline",
+        "change",
+        "ticket",
+        "review",
+    ]
     required = {
         "base": {"base-check", "merge-gate", "approval", "merge-into"},
         "integration": {"base-check", "merge-gate", "merge-into"},
@@ -179,17 +236,27 @@ def test_req400_new_builtin_step_kind(monkeypatch):
 def test_req400_renamed_bound_key():
     bounds = (replace(DEFINITION.bounds[0], key="general.max_retries"), *DEFINITION.bounds[1:])
     problems = drift(replace(DEFINITION, bounds=bounds))
-    assert any("max_retries" in problem and "quoted key missing" in problem for problem in problems)
+    assert not any("quoted key" in problem for problem in problems)
     assert any(
         "max_retries" in problem and "missing from templates" in problem for problem in problems
     )
 
 
 def test_req400_missing_function():
-    ticket, change = DEFINITION.levels
-    nodes = (replace(ticket.nodes[0], code="gitops.no_such_function"), *ticket.nodes[1:])
-    definition = replace(DEFINITION, levels=(replace(ticket, nodes=nodes), change))
+    ticket, change, review = DEFINITION.levels
+    nodes = (replace(change.nodes[0], code="gitops.no_such_function"), *change.nodes[1:])
+    definition = replace(DEFINITION, levels=(ticket, replace(change, nodes=nodes), review))
     assert any("gitops.no_such_function" in problem for problem in drift(definition))
+
+
+def test_req400_engine_run_levels_are_not_checked_here():
+    ticket, change, review = DEFINITION.levels
+    tnodes = (replace(ticket.nodes[0], code="gitops.no_such_function"), *ticket.nodes[1:])
+    rnodes = (replace(review.nodes[0], code="kinds.no_such_function"), *review.nodes[1:])
+    definition = replace(
+        DEFINITION, levels=(replace(ticket, nodes=tnodes), change, replace(review, nodes=rnodes))
+    )
+    assert drift(definition) == []
 
 
 def test_req400_bound_default_differs():
@@ -201,7 +268,7 @@ def test_req400_bound_default_differs():
     assert "value 2" in problems[0]
 
 
-def test_req399_only_shadow_reads_definition():
+def test_req399_only_the_engine_composition_reads_definition():
     import ast
     from pathlib import Path
 
@@ -220,15 +287,4 @@ def test_req399_only_shadow_reads_definition():
                 names = [a.name for a in node.names]
             if any(n.split(".")[-1] == "flowdef" for n in names):
                 importers.add(module)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "observe":
-                func = node.func
-                if (
-                    isinstance(func, ast.Attribute)
-                    and getattr(func.value, "id", "") == "flowshadow"
-                ):
-                    parents = [
-                        p for p in ast.walk(tree) if any(c is node for c in ast.iter_child_nodes(p))
-                    ]
-                    assert all(isinstance(p, ast.Expr) for p in parents), module
-    assert importers == {"cli", "graph", "app.flowshadow", "app.readmodel"}
+    assert importers == {"cli", "graph", "app.readmodel", "app.ticketflow"}

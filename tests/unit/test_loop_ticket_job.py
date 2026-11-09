@@ -113,3 +113,17 @@ def test_ticket_job_install_changed_is_never_excused_by_a_pipeline_step(world, m
     register(_bump_then_install_changed)
     assert loop._run_ticket_job("a", TICKET, "r", "9-1") == "install-changed"
     assert calls == [("status", "open"), ("nh", "installation changed during run of a-1: d")]
+
+
+def test_req663_refused_selected_skips_work(world, monkeypatch):
+    _, register = world
+    monkeypatch.setattr(C, "roles", {"r": {"kind": "work"}}, raising=False)
+    fired: list[str] = []
+    monkeypatch.setattr(
+        loop.ticketflow, "fire", lambda db, tid, outcome, **k: fired.append(outcome) or None
+    )
+    monkeypatch.setattr(loop, "adopt", lambda s, db, i: None)
+    called: list[int] = []
+    monkeypatch.setattr(loop, "KINDS", {"work": lambda *a: called.append(1)})
+    assert loop._run_ticket_job("a", TICKET, "r", "9-1") is None
+    assert fired == ["selected"] and called == []

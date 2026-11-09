@@ -78,7 +78,14 @@ def test_healthy_workspace(workspace, tmp_path):
     rows = lines_of(out)
     # `install` warns in a dev checkout: the orch on PATH is not this source tree's version.
     # `role-catalog` warns: the fixture's system roles have no description (ADR-0027 D4).
-    skip = ("warn install", "ok   install", "warn role-catalog", "warn decisions-file")
+    # `skills-installed` warns: no orch skills are installed in the test home.
+    skip = (
+        "warn install",
+        "ok   install",
+        "warn role-catalog",
+        "warn decisions-file",
+        "warn skills-installed",
+    )
     body = [r for r in rows[:-1] if not r.startswith(skip)]
     assert body and all(r.startswith("ok") for r in body), out
     assert rows[-1].startswith("doctor: ") and ", 0 fail" in rows[-1]

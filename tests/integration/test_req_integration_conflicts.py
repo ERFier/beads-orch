@@ -17,7 +17,9 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, config, gitops, kinds
+from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import Part
+from beads_orch.app import merge as app_merge
 from beads_orch.core.units import ResolutionState
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -36,6 +38,7 @@ KEY = "db:openspec/changes/x"
 
 @pytest.fixture
 def bd(world, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(adapters_git, "C", gitops.C)  # GitVcs reads the same worktree root
     world.created = []
     world.logs = []
     world.fail = False
@@ -525,6 +528,40 @@ def test_req225_a_blocked_change_still_holds_the_resolution_merge(merge):
     assert merge.gates == [] and merge.closed == []
 
 
+def test_req654_resolution_merged(merge, monkeypatch):
+    def no_sync(*a, **kw):
+        raise AssertionError("a resolution merge runs no integration sync")
+
+    monkeypatch.setattr(gitops, "sync_integration", no_sync)
+    assert gitops.do_merge("db", "e-1.1", merge.state) == (True, "", "")
+    assert g(merge.repo, "show", "-s", "--format=%P", "feature/x").count(" ") == 1  # merge commit
+    assert merge.closed == [("e-1.1", "Merged into feature/x")]
+
+
+def test_req654_blocked_change_holds_the_resolution(merge):
+    merge.record["blocked"] = "bad name"
+    ok, why, kind = gitops.do_merge("db", "e-1.1", merge.state)
+    assert (ok, kind) == (False, "change") and "is held; the merge waits." in why
+    assert merge.closed == []
+
+
+def test_req654_automatic_merge_shown_to_the_reviewer(merge):
+    refs = _refs(merge.repo)
+    section = _section(merge)
+    theirs = g(merge.repo, "merge-base", BRANCH, "develop")
+    built = app_merge.resolution_preview("db", "e-1.1", merge.state, theirs)
+    assert f"`{built.tree}`" in section and "Conflicted: a.py\n" in section
+    assert _refs(merge.repo) == refs
+    _no_automerge_left(merge)
+
+
+def test_req654_automatic_merge_fails(merge, monkeypatch):
+    monkeypatch.setattr(app_merge, "resolution_preview", lambda *a: None)
+    section = _section(merge)
+    assert "The automatic merge could not be built. Review the full diff" in section
+    assert "git diff feature/x...HEAD" in section
+
+
 def _section(w):
     return kinds.merge_resolution_section("db", "e-1.1", w.state, base="feature/x", path=w.wt)
 
@@ -555,7 +592,8 @@ def test_req226_the_section_lists_the_conflicted_path_and_paths_beyond(merge, mo
     refs = _refs(merge.repo)
     section = _section(merge)
     ours, theirs = "refs/heads/feature/x", g(merge.repo, "merge-base", BRANCH, "develop")
-    tree, conflicted = gitops.auto_merge("db", ours, theirs)
+    built = gitops.vcs("db").auto_merge(ours, theirs)
+    tree, conflicted = built.tree, list(built.paths)
     assert conflicted == ["a.py"]
     assert f"`{tree}`" in section and f"git diff {tree} HEAD" in section
     differing = g(merge.wt, "diff", "--name-only", tree, "HEAD").split()
@@ -569,14 +607,14 @@ def test_req226_the_section_lists_the_conflicted_path_and_paths_beyond(merge, mo
 
 def test_req226_a_failing_git_merge_gives_none_and_leaves_nothing(merge):
     refs = _refs(merge.repo)
-    assert gitops.auto_merge("db", "refs/heads/feature/x", "refs/heads/nope") is None
-    assert gitops.auto_merge("db", "refs/heads/nope", "develop") is None
+    assert gitops.vcs("db").auto_merge("refs/heads/feature/x", "refs/heads/nope") is None
+    assert gitops.vcs("db").auto_merge("refs/heads/nope", "develop") is None
     assert _refs(merge.repo) == refs
     _no_automerge_left(merge)
 
 
 def test_req226_a_section_without_a_tree_says_so(merge, monkeypatch):
-    monkeypatch.setattr(kinds, "auto_merge", lambda *a: None)
+    monkeypatch.setattr(app_merge, "resolution_preview", lambda *a: None)
     assert "automatic merge could not be built" in _section(merge)
 
 
@@ -611,7 +649,8 @@ def test_req226_a_conflicted_non_ascii_path_is_listed_as_conflicted(merge):
     g(merge.repo, "checkout", "-q", "develop")
     commit(merge.repo, "\u00e4.py", "base\n")
     g(merge.repo, "checkout", "-q", "human")
-    tree, conflicted = gitops.auto_merge("db", "refs/heads/feature/x", "develop")
+    built = gitops.vcs("db").auto_merge("refs/heads/feature/x", "develop")
+    conflicted = list(built.paths)
     assert conflicted == ["a.py", "\u00e4.py"]  # raw, not core.quotePath's "\\303\\244.py"
 
 

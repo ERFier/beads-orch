@@ -9,7 +9,7 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
-from beads_orch.ports.vcs import MergeOutcome, MoveOutcome, SyncOutcome
+from beads_orch.ports.vcs import AutoMerge, MergeOutcome, MoveOutcome, SyncOutcome
 
 
 class MemoryVcs:
@@ -23,6 +23,8 @@ class MemoryVcs:
         self.checkout_map: dict[Path, tuple[str, bool]] = {}
         self._locks: dict[str, threading.Lock] = {}
         self.conflicting: set[str] = set()  # target tips whose merge into a checkout conflicts
+        self.merge_commits: dict[tuple[str, str], str] = {}  # (tip, target) -> merge commit
+        self.auto_merges: dict[tuple[str, str], AutoMerge | None] = {}  # (ours, theirs)
         self.detached_opened = 0
         self.detached_closed = 0
 
@@ -81,6 +83,13 @@ class MemoryVcs:
             and parents[0] in accepted
             and self.is_ancestor(parents[1], tip)
         )
+
+    def merge_commit_of(self, tip: str, target: str) -> str | None:
+        tip_id = self.resolve(tip)
+        return self.merge_commits.get((tip_id or tip, target))
+
+    def auto_merge(self, ours: str, theirs: str) -> AutoMerge | None:
+        return self.auto_merges.get((ours, theirs))
 
     def checkouts(self, branch: str) -> tuple[Path, ...]:
         return tuple(path for path, (name, _) in self.checkout_map.items() if name == branch)

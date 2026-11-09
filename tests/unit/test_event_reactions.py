@@ -380,6 +380,21 @@ def test_req605_released_sets_due_on_the_requests_of_its_repo(fu):
     assert got["other:z@" + COMMIT]["due"] is False
 
 
+@pytest.mark.req("REQ-662")
+@pytest.mark.parametrize("kind", [UnitKind.TICKET, UnitKind.REVIEW])
+def test_req662_subscribers_ignore_ticket_and_review_transitions(st, monkeypatch, kind):
+    sent: list[object] = []
+    monkeypatch.setattr(reactions, "notify_event", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **k: sent.append(k))
+    event = UnitTransitioned(
+        UnitRef(kind, "db", "t-1"), 3, AT, before="attempt-gate", after="review", row=FLAGGED
+    )
+    for subscriber in (reactions.notifications, reactions.journal, reactions.follow_up):
+        subscriber(event)
+    assert sent == []
+    assert not (st / "state.json").exists()
+
+
 @pytest.mark.req("REQ-668")
 def test_req668_flag_propagation_registered_after_follow_up(st):
     from beads_orch.app import events as app_events

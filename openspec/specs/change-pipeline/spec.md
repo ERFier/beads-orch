@@ -421,39 +421,62 @@ REQ-577: In a run that a change merge started, or that orch started for a free s
 - **WHEN** all slots are full, no run is active, and the user runs `orch pipeline start z`
 - **THEN** the run proposes `z` without the check
 
-### Requirement: propose_early is removed and ignored
-REQ-578: A `[repos.<db>.pipeline]` table that sets `propose_early`, with any value, SHALL load, and orch SHALL ignore the key. The load SHALL warn once per process, and `orch doctor` SHALL warn, `[repos.<db>.pipeline] propose_early is removed and ignored (ADR-0118)`. `propose_early` SHALL NOT start a run or change when `propose` runs.
+### Requirement: propose_early is refused
+REQ-578: A `[repos.<db>.pipeline]` table that sets `propose_early`, with any value, SHALL NOT load. The error SHALL be `orch.toml: [repos.<db>.pipeline] propose_early was removed in 0.53.0; delete it (ADR-0118)`: `orch run` exits 2 at start, and a reload keeps the previous configuration. Neither the load nor `orch doctor` SHALL warn about the key, and the configuration catalog SHALL NOT list it.
 
 #### Scenario: Old configuration
 - **WHEN** `[repos.app.pipeline]` sets `propose_early = true`, `max_changes = 1` and `integration_branches = true`
-- **THEN** the configuration loads, the log has the warning once, `orch doctor` shows it, and the repo behaves as without the key
+- **THEN** `orch run` exits 2 with the error naming `propose_early` and `delete it`
 
 #### Scenario: Any value
 - **WHEN** `[repos.app.pipeline]` sets `propose_early = "yes"`
-- **THEN** the configuration loads with the same warning
+- **THEN** the configuration does not load, with the same error
 
 #### Scenario: Without the key
 - **WHEN** `[repos.app.pipeline]` does not set `propose_early`
-- **THEN** neither the load nor `orch doctor` warns about it
+- **THEN** the configuration loads, and neither the load nor `orch doctor` names `propose_early`
 
-### Requirement: release after propose in the change pipeline warns
-REQ-579: A change pipeline whose `steps` lists `release` after `propose` SHALL load and SHALL warn once per process at load, and in `orch doctor`, `[repos.<db>.pipeline] steps: release after propose runs only in a change merge's run; move it before propose or to [repos.<db>.release] (ADR-0118)`. A `release` before `propose` SHALL NOT get this warning.
+### Requirement: release after propose in the change pipeline is refused
+REQ-579: A change pipeline whose `steps` lists `release` after `propose` SHALL NOT load, with the error `orch.toml: [repos.<db>.pipeline] steps: release after propose is not allowed; move it before propose or to [repos.<db>.release] (ADR-0118)`. A `release` before `propose` SHALL load with only the deprecation warning of REQ-519.
 
 #### Scenario: Release after plan
 - **WHEN** `steps = ["close-candidates", "propose", "plan", "release"]` and the repo has no release table
-- **THEN** the configuration loads, and the log and `orch doctor` show the warning once besides the deprecation warning of release steps
+- **THEN** `orch run` exits 2 with the error naming `release after propose` and `move it before propose`
 
 #### Scenario: Release before propose
 - **WHEN** `steps = ["close-candidates", "release", "propose", "plan"]`
-- **THEN** only the deprecation warning of release steps is shown
+- **THEN** the configuration loads and only the deprecation warning of release steps is shown
 
 ### Requirement: A run without a change merge skips release
-REQ-580: When a run that no change merge started (a run for a free slot, a run after a park or a run of `orch pipeline start`) reaches `release`, the step SHALL be done without a version, merge, merge-back or tag, and the log SHALL have `run <run> skips release: no change merge in this run`. A run that a change merge started SHALL release as before.
+REQ-580: When a run reaches `release` and its stored steps list `release` after `propose` (a run started before REQ-579 refused that order), and no change merge started it (a run for a free slot, a run after a park or a run of `orch pipeline start`), the step SHALL be done without a version, merge, merge-back or tag, and the log SHALL have `run <run> skips release: no change merge in this run`. A run that a change merge started SHALL release as before.
 
 #### Scenario: Run for a free slot
-- **WHEN** `steps = ["close-candidates", "propose", "plan", "release"]`, `max_changes = 2`, and a run for a free slot plans batch `z`
+- **WHEN** a stored run for a free slot has the steps `["close-candidates", "propose", "plan", "release"]`, and `orch.toml` now lists a valid order
 - **THEN** the run logs `run <run> skips release: no change merge in this run`, no tag is created, and the release branch does not move
 
 #### Scenario: Change merge run
-- **WHEN** the same steps and change `y` merges
+- **WHEN** a stored run of change `y`'s merge has the same steps
 - **THEN** the run of `y` runs `release` as before
+
+### Requirement: Coverage readers read regular files only
+The merge-gate coverage check and `close-candidates` SHALL read `proposal.md` or `spec.md` only from a tree entry of mode `100644` or `100755`. A tree, symbolic link or submodule entry SHALL never be read as text. Such a present entry SHALL stop the read without a fallback to the next name or folder: the merge gate holds the proposal with `proposal coverage not readable`, and `close-candidates` counts every candidate as partial. A missing entry SHALL fall through as before. (REQ-676)
+
+#### Scenario: Directory named proposal.md at the merge gate
+- **WHEN** the active proposal's folder holds a directory `proposal.md/` with an entry named `Coverage: a1 full`, and a regular `spec.md` with `Coverage: a1 partial: rest`
+- **THEN** the merge gate holds the proposal with `proposal coverage not readable: <folder>/proposal.md is not a regular file`, the ticket gets `needs-human`, and nothing is merged
+
+#### Scenario: Symbolic link named proposal.md at the merge gate
+- **WHEN** the active proposal's folder holds a symbolic link `proposal.md` whose target is `Coverage: a1 full`
+- **THEN** the merge gate holds the proposal with `proposal coverage not readable` and nothing is merged
+
+#### Scenario: Non-regular proposal after the change merge
+- **WHEN** change `z` merged with a directory or symbolic link `proposal.md` in its folder, the candidate `a1` is open, and `close-candidates` runs
+- **THEN** `a1` counts as partial, stays open, and is not closed
+
+#### Scenario: Regular proposal is read as before
+- **WHEN** the folder holds a regular file `proposal.md` (mode `100644` or `100755`) with `Coverage: a1 full`
+- **THEN** the merge gate passes the coverage check and `close-candidates` closes `a1`
+
+#### Scenario: Missing proposal.md falls back to spec.md
+- **WHEN** the folder has no `proposal.md` entry and a regular `spec.md` with `Coverage: a1 partial: rest`
+- **THEN** the merge gate passes the coverage check and `close-candidates` keeps `a1` open as partial

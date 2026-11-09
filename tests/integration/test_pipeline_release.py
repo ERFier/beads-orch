@@ -604,8 +604,8 @@ class _VcsProxy:
 
 
 def patch_merge(monkeypatch, merge):
-    real_vcs = pipeline.vcs
-    monkeypatch.setattr(pipeline, "vcs", lambda db: _VcsProxy(real_vcs(db), merge))
+    real_vcs = gitops.vcs
+    monkeypatch.setattr(gitops, "vcs", lambda db: _VcsProxy(real_vcs(db), merge))
 
 
 def fail_once(monkeypatch, name, result):
@@ -885,7 +885,7 @@ def test_req153_a_guards_are_consulted(env, monkeypatch):
 
 
 def test_base_not_movable_at_step_5(env, monkeypatch):
-    monkeypatch.setattr(pipeline, "movable", lambda db, t, s: False)
+    monkeypatch.setattr(gitops, "movable", lambda db, t, s: False)
     held(run(env), "develop is not a branch orch may move")
 
 
@@ -1427,3 +1427,139 @@ def test_req602_sub_command_line(env):
     (line,) = [j for j in env.journal if j["step"] == "release:version"]
     assert line["outcome"] == "done" and line["exit"] == 0
     assert line["command"] == "printf '0.60.0'" and "kind" in line and line["kind"] == "pipeline"
+
+
+@pytest.mark.req("REQ-653")
+def test_req653_release_merged_into_the_release_target(env, monkeypatch):
+    seen = published(env, monkeypatch)
+    s = start(env)
+    e = tick(s)
+    main = rev(env, "main")
+    assert e["release"]["main_merge"] == main
+    assert rev(env, "refs/tags/v0.17.0^{commit}") == main
+    merged = [x for x in seen if x.NAME == "UnitMerged" and x.target == "main"]
+    assert [str(x.unit) for x in merged] == ["release-run:sys:r1"]
+    assert merged[0].commit == main and merged[0].version == 0
+    assert not [x for x in seen if x.NAME == "UnitClosed" and x.outcome == "merged"]
+
+
+@pytest.mark.req("REQ-653")
+def test_req653_release_commit_moved(env, monkeypatch):
+    seen = published(env, monkeypatch)
+    fail_once(monkeypatch, "merge_into", (False, "conflict", "target moved: x"))
+    s = start(env)
+    tick(s)
+    main0 = rev(env, "main")
+    git(env.repo, "checkout", "-q", "chore/release-0.17.0")
+    evil = commit(env.repo, {"src/evil.py": "boom\n"}, "evil")
+    git(env.repo, "checkout", "-q", "--detach")
+    seen.clear()
+    e = resume(s)
+    held(e, "moved since the release commit")
+    assert evil in e["hold"]["reason"] and rev(env, "main") == main0
+    assert not [x for x in seen if x.NAME in ("UnitMerged", "UnitClosed")]
+
+
+@pytest.mark.req("REQ-653")
+def test_req653_merge_back_after_a_moved_base(env, monkeypatch):
+    move_after_tag(env, monkeypatch)
+    seen = published(env, monkeypatch)
+    e = tick(start(env))
+    assert e["state"] == "done"
+    assert e["release"]["merged_back"] == rev(env, "develop")
+    merged = [x for x in seen if x.NAME == "UnitMerged"]
+    assert [x.target for x in merged] == ["main", "develop"]
+    assert {str(x.unit) for x in merged} == {"release-run:sys:r1"}
+
+
+@pytest.mark.req("REQ-653")
+def test_req653_merge_back_conflicts(env, monkeypatch):
+    move_after_tag(env, monkeypatch, moved_fragment)
+    seen = published(env, monkeypatch)
+    logged = []
+    monkeypatch.setattr(gitops, "log", lambda *a: logged.append(" ".join(map(str, a))))
+    e = tick(start(env))
+    dev = rev(env, "develop")
+    held(
+        e,
+        "develop moved since the release and the merge back conflicts in "
+        "changelog.d/+c.added.md; merge chore/release-0.17.0 into develop by hand, "
+        "then orch pipeline skip release",
+    )
+    assert "merged_back" not in e["release"]
+    assert git(env.repo, "log", "-1", "--format=%s", dev).strip() == "edits fragment"
+    assert not [m for m in logged if "merge gate passed" in m]
+    assert [x.target for x in seen if x.NAME == "UnitMerged"] == ["main"]
+
+
+@pytest.mark.req("REQ-653")
+def test_req653_no_gate_in_a_release_merge(env, monkeypatch):
+    monkeypatch.setattr(
+        gitops, "_journal_discarded", lambda **kw: pytest.fail("a release merge discards no gate")
+    )
+    runs = []
+    real = adapters_git.GitVcs.merge_into
+    monkeypatch.setattr(
+        adapters_git.GitVcs,
+        "merge_into",
+        lambda self, *a, **k: runs.append(len(env.gates)) or real(self, *a, **k),
+    )
+    e = run(env)
+    assert e["state"] == "done"
+    assert runs == [1, 1]  # only the release gate of the release commit ran, before both merges
+    assert [g["stage"] for g in env.gates] == ["release"]
+
+
+@pytest.mark.req("REQ-653")
+def test_req653_release_changes_only_its_merge_commits_and_one_tag_and_pushes_nothing(
+    env, monkeypatch
+):
+    argvs: list[list[str]] = []
+    real_run, real_popen = subprocess.run, subprocess.Popen
+
+    def spy_run(cmd, *a, **k):
+        argvs.append(list(cmd) if not isinstance(cmd, str) else [cmd])
+        return real_run(cmd, *a, **k)
+
+    class SpyPopen(real_popen):  # type: ignore[misc, valid-type]
+        def __init__(self, cmd, *a, **k):
+            argvs.append(list(cmd) if not isinstance(cmd, str) else [cmd])
+            super().__init__(cmd, *a, **k)
+
+    monkeypatch.setattr(subprocess, "run", spy_run)
+    monkeypatch.setattr(subprocess, "Popen", SpyPopen)
+
+    def refs():
+        out = git(env.repo, "for-each-ref", "--format=%(refname) %(objectname)")
+        return dict(line.split(" ") for line in out.splitlines())
+
+    before = refs()
+    e = run(env)
+    assert e["state"] == "done"
+    after = refs()
+    changed = {r for r in after if before.get(r) != after[r]}
+    new_tag = "refs/tags/v0.17.0"
+    assert {r for r in changed if r.startswith("refs/tags/")} == {new_tag}
+    assert not {r for r in before if r.startswith("refs/tags/") and r not in after}
+    assert after["refs/tags/v0.16.0"] == before["refs/tags/v0.16.0"]
+    assert {r for r in changed if r.startswith("refs/heads/")} <= {
+        "refs/heads/main",
+        "refs/heads/develop",
+        "refs/heads/chore/release-0.17.0",
+    }
+    for branch in ("main", "develop"):  # moved forward from the old tip, by a merge commit
+        git(
+            env.repo,
+            "merge-base",
+            "--is-ancestor",
+            before[f"refs/heads/{branch}"],
+            after[f"refs/heads/{branch}"],
+        )
+    assert e["release"]["main_merge"] == after["refs/heads/main"]
+    assert not [a for a in env.calls if a and a[0] in ("push", "send-pack", "remote")]
+    assert argvs, "the runner spy saw no process"
+    assert any(a[:1] == ["git"] for a in argvs)
+    assert not [a for a in argvs if {"push", "send-pack"} & set(a)], argvs
+    assert not any(
+        "--force" in a or "-f" in a for a in env.calls if a and a[0] in ("tag", "update-ref")
+    )

@@ -19,6 +19,7 @@ from ..core.units import (
     PARKED_MAX,
     PENDING_MAX,
     PROPOSED_MAX,
+    RELEASE_COMMIT_FIELDS,
     CloseCheck,
     InFlightChange,
     ParkedProposal,
@@ -85,6 +86,14 @@ _COMMON: dict[str, str] = {
 _RELEASE: dict[str, str] = {"pending": "map?", "by": "strs?", "last": "map?"}
 #: Stored names the entry owns besides the known fields: the schema and the record version.
 _OWN = ("v", "record_version")
+
+
+def set_release_commit(rel: dict, field: str, commit: str) -> None:
+    """Write a commit into the recorded release `rel` (`main_merge`, `merged_back`, ...)."""
+    if field not in RELEASE_COMMIT_FIELDS or not _COMMIT_RE.fullmatch(commit):
+        raise ValueError(f"not a release commit field or commit: {field!r}")
+    rel[field] = commit
+
 
 _SECTION = {"pipeline": "pipeline", "release": "release_pipeline"}
 _REQUESTS = {"pipeline": "pipeline_requests", "release": "release_requests"}

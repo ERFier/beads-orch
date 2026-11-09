@@ -1061,7 +1061,7 @@ steps = ["close-candidates", "propose", "approve-proposal", "plan"]
 
 A run for a free slot waits for `orch approve` at `approve-proposal` while a change merge is queued. The queued run, with its `close-candidates`, waits for that approval, as it waits today behind a merge run at `approve-proposal`. `orch pipeline` shows the queue. A repo that wants no such wait drops `approve-proposal`.
 
-Migration: remove `propose_early` from `orch.toml`; it is ignored with a warning and a later release refuses it (ADR-0118). A `release` step after `propose` runs only in a change merge's run; move it before `propose`, or use `[repos.<db>.release]` with `trigger-release` (ADR-0103). Before a downgrade, remove `max_changes` from `orch.toml`, because an older orch refuses unknown pipeline keys at load (exit 2). An older orch ignores the state fields. A run for a free slot in progress then continues as a run started by `orch pipeline start`.
+Migration: since this release (ADR-0151) `propose_early` and a `release` step after `propose` are refused at load. Delete `propose_early` from `orch.toml`. Move a `release` step after `propose` before `propose`, or use `[repos.<db>.release]` with `trigger-release` (ADR-0103). Before a downgrade, remove `max_changes` from `orch.toml`, because an older orch refuses unknown pipeline keys at load (exit 2). An older orch ignores the state fields. A run for a free slot in progress then continues as a run started by `orch pipeline start`.
 
 ### Keys and validation
 
@@ -1076,14 +1076,13 @@ Migration: remove `propose_early` from `orch.toml`; it is ignored with a warning
 | `propose_role` | role name | `"propose"` | The role of the proposal ticket; checked only with a `propose` step. |
 | `timeout_s` | integer >= 1 | `[general] timeout_s` | Timeout of command steps, `version_command` and towncrier. |
 | `max_changes` | integer >= 1 (not a boolean) | `1` | Maximum number of planned changes in flight (a waiting plan of a non-expedited batch yields its place to an expedited batch); requires `integration_branches = true` and a `plan` step when greater than 1. |
-| `propose_early` | (any) | absent | Removed and ignored with the warning `[repos.<db>.pipeline] propose_early is removed and ignored (ADR-0118)`; a later release refuses it. |
 
-Every error message stops each `orch` command with exit 2; on reload the old configuration is kept (`<w>` is `orch.toml: [repos.<db>.pipeline]`). The two rows marked "warning, not an error" are logged and the configuration loads:
+Every error message stops each `orch` command with exit 2; on reload the old configuration is kept (`<w>` is `orch.toml: [repos.<db>.pipeline]`).
 
 | Condition | Message |
 |---|---|
 | not a table | `<w> must be a table, got <v!r>` |
-| an unknown key | `<w> unknown key <k!r>; known: commands, human, max_changes, propose_early, propose_role, release_branch, steps, timeout_s, validate_command, version_command` |
+| an unknown key | `<w> unknown key <k!r>; known: commands, human, max_changes, propose_role, release_branch, steps, timeout_s, validate_command, version_command` |
 | `steps` missing, empty or not a list of strings | `<w> steps must be a non-empty list of step names, got <v!r>` |
 | a step name that is not `[a-z][a-z0-9-]{0,39}`, optionally followed by `:` and `[a-z0-9][a-z0-9_-]{0,39}` | `<w> steps: bad step name <name!r>` |
 | a step named twice | `<w> steps: step <name!r> appears twice` |
@@ -1105,8 +1104,8 @@ Every error message stops each `orch` command with exit 2; on reload the old con
 | `max_changes` not an integer >= 1 (a bool is not) | `<w> max_changes must be an integer >= 1, got <v!r>` |
 | `max_changes` > 1, without a `plan` step | `<w> max_changes needs a plan step` |
 | `max_changes` > 1, without `integration_branches = true` | `<w> max_changes needs integration_branches = true in [repos.<db>]` |
-| `propose_early` set (warning, not an error) | `[repos.<db>.pipeline] propose_early is removed and ignored (ADR-0118)` |
-| `release` after `propose` (warning, not an error) | `[repos.<db>.pipeline] steps: release after propose runs only in a change merge's run; move it before propose or to [repos.<db>.release] (ADR-0118)` |
+| `propose_early` set, with any value | `<w> propose_early was removed in 0.53.0; delete it (ADR-0118)` |
+| `release` after `propose` | `<w> steps: release after propose is not allowed; move it before propose or to [repos.<db>.release] (ADR-0118)` |
 
 **Plugin step names.** The configuration loads before plugins do, so loading accepts every well-formed step name. `orch run` checks right after loading plugins that every step has a built-in or plugin step kind; an unknown one prints `orch run: [repos.<db>.pipeline] steps: unknown step <name!r> (no built-in or plugin step kind)` and exits 2 before anything is written. A reload with an unknown step keeps the old configuration (`config reload failed: …`). `orch doctor` loads plugins, but its `config` check only recognizes built-in step kinds and warns about any pipeline step it cannot resolve itself; plugin step names therefore appear as warnings.
 
@@ -2138,7 +2137,7 @@ def trigger_ci(db, ticket, branch): ...
 
 | Event | Keyword arguments | When |
 |---|---|---|
-| `merged` | `db`, `ticket`, `branch` | after a merge into the ticket's base: the base branch, or the integration branch for a ticket of an integration change; after a change merge `ticket` is the epic (check `issue_type`) and `branch` the integration branch |
+| `merged` | `db`, `ticket`, `branch` | after a merge into the ticket's base: the base branch, or the integration branch for a ticket of an integration change; after a change merge `ticket` is the epic (check `issue_type`) and `branch` the integration branch; not called for release merges (ADR-0140) |
 | `ticket_done` | `db`, `ticket`, `role`, `result` | a work ticket passed its gate and was committed |
 | `closed_unchanged` | `db`, `ticket`, `target` | a work ticket passed its attempt gate with a branch equal to its target and was closed without review or merge |
 | `gate_flaky` | `db`, `ticket`, `command`, `output`, `tests` | a gate failed and passed on its `gate_rerun`; `output` is the first run's output tail; `tests` is the list of test ids named in the first run's output, possibly empty; a handler without `**kwargs` gets its TypeError logged |

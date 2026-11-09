@@ -36,6 +36,12 @@ class SyncOutcome:
     paths: tuple[str, ...] = ()  # the unmerged or blocking paths on a conflict
 
 
+@dataclass(frozen=True)
+class AutoMerge:
+    tree: str  # the tree id of git's automatic merge, conflict markers left in the files
+    paths: tuple[str, ...] = ()  # the conflicted paths
+
+
 @runtime_checkable
 class Vcs(Protocol):
     def resolve(self, rev: str, *, at: Path | None = None) -> str | None: ...
@@ -47,6 +53,21 @@ class Vcs(Protocol):
         whose second parent is an ancestor of `refs/heads/<target>`, or (b) a commit that has an
         accepted tip as ancestor and is itself an ancestor of the target (a fast-forward with no
         own commit). Fails closed: any error gives False.
+        """
+        ...
+
+    def merge_commit_of(self, tip: str, target: str) -> str | None:
+        """The merge commit on `target` that merged `tip` as a non-first parent, else None.
+
+        `tip` is a commit id. Fails closed: any error gives None.
+        """
+        ...
+
+    def auto_merge(self, ours: str, theirs: str) -> AutoMerge | None:
+        """Git's automatic merge of `theirs` into `ours` as a tree id plus conflicted paths.
+
+        Runs in a temporary worktree confined to the repo's worktree root; moves no ref and
+        removes the worktree in a `finally`. None on any git failure.
         """
         ...
 

@@ -92,6 +92,8 @@ Rejected:
 
 ### Decision 3: Observation sites call `observe` after the code acted
 
+*Amendment 2026-11-07:* superseded by [ADR-0144](0144-flow-engine-tickets.md) Decisions 2, 3 and 8. The observation calls and `OBSERVED` are removed. Each site reports an outcome to `app.ticketflow.fire`, and the engine makes the transition.
+
 `app.flowshadow.observe(db, unit, before, outcome, after, *, record, flags)` is called once per transition, after the code has made it (label set, status changed, record saved). It returns `None`. Its body runs inside one `try` that catches `Exception`, logs `flow shadow: <ExceptionType>` once per type and process, and returns. So a wrong rule, a missing value or a bug in the shadow cannot change what the code does next (REQ-649).
 
 `app.flowshadow.OBSERVED` maps every ticket-level edge id to its observation site (a code reference such as `kinds._process_work`) or to `None` with the reason `human` for an edge a human makes outside orch (`needs-human>closed:closed`). A unit test checks that `OBSERVED` and `flowdef.TICKET` have the same edge ids and that every code reference resolves, as `flowdef.drift()` does for node references.
@@ -119,6 +121,8 @@ Rejected:
 
 ### Decision 4: Review units on the review node
 
+*Amendment 2026-11-07:* superseded by [ADR-0144](0144-flow-engine-tickets.md) Decision 6. Review units run their own level `review`, keyed `review:<db>:<rid>` by the review ticket, and fire the verdict for the reviewed ticket.
+
 A review unit has no level of its own in `flowdef`. The shadow treats it as standing at the ticket-level node `review` for its whole life:
 
 - **Created.** Where the code creates a review ticket (`kinds._process_work` after `create_child`, and `loop._recover_review` when it adopts one), it observes `start → review` with the outcome `review-requested` for the review unit (`review:<db>:<id>`). The shadow checks that the reviewed ticket's last seen node is `review`; otherwise it reports `out-of-step` for the review unit.
@@ -130,6 +134,8 @@ Rejected:
 - **Shadowing only the ticket.** The candidate names Review units, and a review created for a ticket that is not at `review` (for example a duplicate after recovery) would stay unseen.
 
 ### Decision 5: Four drift kinds and an in-memory last-seen node
+
+*Amendment 2026-11-07:* superseded by [ADR-0144](0144-flow-engine-tickets.md) Decisions 1 and 5. The record stores its node, and the only difference left is a refused transition (kind `no-rule`). The last-seen memory is removed.
 
 For each observation the shadow reports:
 
@@ -149,7 +155,11 @@ Rejected:
 
 *Amendment 2026-11-07:* Amended by [ADR-0148](0148-flow-shadow-drift.md) (a `gate-red` from `attempt-gate` after `implement` or `post-run-checks` is a failure before the gate, and a `start` after `implement` is a new dispatch); see the amendment at the end.
 
+*Amendment 2026-11-08:* Amended by [ADR-0152](0152-flow-shadow-followup.md) (an observation from `merge` after `human-approval` follows an approval made in another process; a `start` after `attempt-gate` or `replan` is a new dispatch); see the amendment at the end.
+
 ### Decision 6: Journal every drift, rate-limit the log
+
+*Amendment 2026-11-07:* superseded by [ADR-0144](0144-flow-engine-tickets.md) Decision 5. The engine journals each refused transition as a `flow-drift` line of kind `no-rule` and keeps the log limit of 20 signatures. Older lines of the other kinds are still reported.
 
 Each drift is one journal line of the new type `flow-drift`, written by `journal.append_flow_drift`:
 
@@ -253,3 +263,12 @@ This holds for the shadow of this ADR. The later change `openspec/changes/flow-e
 - **A retry.** An observation `start → dispatch` of a unit last seen at `implement` is a new dispatch (commit `6835a081`, now specified and tested).
 
 The rules compare fixed node ids and the fixed outcome `gate-red` chosen by the code, never result or ticket text. Every other decision of this ADR stays.
+
+## Amendment (2026-11-08, ADR-0152): approval in another process and retry after an escalation
+
+[ADR-0152](0152-flow-shadow-followup.md) (change `flow-shadow-followup`, candidate `beads-orch-xz66u`, MODIFIED REQ-651) adds two reading rules to Decision 5, next to `start` after `needs-human` and the rules of ADR-0148:
+
+- **An approval in another process.** For a ticket unit, an observation from `merge` of a unit last seen at `human-approval` reports no `out-of-step`. It follows the step `human-approval>merge:orch approve`, which `orch approve` made and observed in its own process, where this shadow's per-process memory does not reach. The engine still checks it with the unit's counters and flags, so a wrong merge or send-back is still reported as `no-edge`, `no-rule` or `other-target`. It stands in for F2's merge queue, which fires `human-approved` itself when it finds the stored approval (`flow-engine-tickets`).
+- **A retry after an escalation.** An observation `start → dispatch` of a unit last seen at `attempt-gate` or `replan` is a new dispatch, like one last seen at `implement` (commit `641623ab`, now specified and tested).
+
+The rules compare fixed node ids chosen by the code, never result, ticket or approval text, and change no approval rule. Every other decision of this ADR stays.

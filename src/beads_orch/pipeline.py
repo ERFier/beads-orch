@@ -59,6 +59,7 @@ from .config import (
 )
 from .core.admission import StartRequest
 from .core.units import (
+    RELEASE_COMMIT_FIELDS,
     CloseCheck,
     InFlightChange,
     PipelineRunRecord,
@@ -85,7 +86,6 @@ from .gitops import (
     create_tag,
     hold_human,
     merge_base_into,
-    movable,
     parse_candidates_line,  # noqa: F401 - re-exported
     ref_dir,
     release_gate,
@@ -2276,33 +2276,19 @@ def _rb_movable(ctx: StepContext, target: str) -> bool:
 def _release_merge(
     ctx: StepContext, rel: dict, rb: str, directory: str, filename: str
 ) -> Outcome | None:
-    """Step 3: merge the release commit into the release branch."""
-    run_commit, db = ctx.record.commit, ctx.db
-    branch, commit = rel["branch"], rel["commit"]
-    tip = _rev(db, f"refs/heads/{branch}")
-    if tip != commit:
-        return _moved(f"refs/heads/{branch}", commit, tip)
-    r = git("rev-list", "--parents", "-n", "1", commit, cwd=ref_dir(db), check=False)
-    parents = (r.stdout or "").split()[1:]
-    if parents != [run_commit]:
-        return _moved(f"parent of {commit}", str(run_commit), " ".join(parents) or None)
-    bad = _diff_violation(db, str(run_commit), commit, directory, filename)
-    if bad is not None:
-        return _fail(
-            bad[1:]
-            if bad.startswith("!")
-            else f"release commit changes {bad} outside the changelog"
-        )
-    if not _rb_movable(ctx, rb):
-        return _fail(f"{rb} is not a branch orch may move")
-    res = vcs(db).merge_into(branch, rb, allowed=lambda b: _rb_movable(ctx, b))
-    if not res.ok:
-        return _fail(f"merge into {rb} failed ({res.kind}): {res.why}")
-    new = _rev(db, f"refs/heads/{rb}")
-    if new is None:
-        return _fail(f"branch {rb} not found")
-    rel["main_merge"] = new
-    return None
+    """Step 3: merge the release commit into the release branch (the merge service, REQ-653)."""
+    from .app import merge as app_merge
+    from .core.merge import MergeKind
+
+    spec = app_merge.release_spec(
+        ctx, rel, MergeKind.RELEASE_INTO_RELEASE_BRANCH, rel["branch"], rb
+    )
+    res = app_merge.merge_release(ctx, rel, spec, paths=(directory, filename))
+    if res.ok:
+        return None
+    if res.kind in ("check", "sync"):
+        return _fail(res.why)
+    return _fail(f"merge into {rb} failed ({res.kind}): {res.why}")
 
 
 def _release_tag(ctx: StepContext, rel: dict) -> Outcome | None:
@@ -2386,35 +2372,28 @@ def _release_back(
     ctx: StepContext, rel: dict, base: str, rb: str, directory: str, filename: str
 ) -> Outcome | None:
     """Step 5: merge the release branch back into the base (a moved base is merged in first)."""
-    db = ctx.db
-    tip = _rev(db, f"refs/heads/{rb}")
-    if tip != rel["main_merge"]:
-        return _moved(f"refs/heads/{rb}", rel["main_merge"], tip)
-    if not movable(db, base, ctx.s):
-        return _fail(f"{base} is not a branch orch may move")
+    from .app import merge as app_merge
+    from .core.merge import MergeKind
+
+    if rel.get("merged_back") is not None:
+        return None
+    db, branch = ctx.db, rel["branch"]
     base_ref = f"refs/heads/{base}"
-    back = rel.get("back")
-    if back is None and _is_ancestor(db, base_ref, f"refs/heads/{rb}"):
-        res = vcs(db).merge_into(rb, base, allowed=lambda b: movable(db, b, ctx.s))
-        if res.ok:
-            return None
-        if res.kind == "conflict":
-            return _fail(
-                f"{base} moved since the release; merge {rb} into {base} by hand, "
-                "then orch pipeline skip release"
-            )
-        return _fail(f"merge into {base} failed ({res.kind}): {res.why}")
-    if back is None or not _is_ancestor(db, base_ref, back):
-        if (out := _merge_base_into_release(ctx, rel, base, directory, filename)) is not None:
-            return out
-    branch = rel["branch"]
-    tip = _rev(db, f"refs/heads/{branch}")
-    if tip != rel["back"]:
-        return _moved(f"refs/heads/{branch}", rel["back"], tip)
-    res = vcs(db).merge_into(branch, base, allowed=lambda b: movable(db, b, ctx.s))
+    fast = rel.get("back") is None and _is_ancestor(db, base_ref, f"refs/heads/{rb}")
+    spec = app_merge.release_spec(
+        ctx, rel, MergeKind.RELEASE_MERGE_BACK, rb if fast else branch, base
+    )
+    res = app_merge.merge_release(ctx, rel, spec, paths=(directory, filename))
     if res.ok:
         return None
-    if res.kind == "conflict" and not _is_ancestor(db, base_ref, rel["back"]):
+    if res.kind in ("check", "sync"):
+        return _fail(res.why)
+    if fast and res.kind == "conflict":
+        return _fail(
+            f"{base} moved since the release; merge {rb} into {base} by hand, "
+            "then orch pipeline skip release"
+        )
+    if res.kind == "conflict" and not fast and not _is_ancestor(db, base_ref, rel["back"]):
         return Outcome("wait", f"{base} moved during the merge back; merging again")
     return _fail(f"merge into {base} failed ({res.kind}): {res.why}")
 
@@ -2435,7 +2414,7 @@ def _release_state_ok(
         return False
     return all(
         k not in rel or (isinstance(v := rel[k], str) and _COMMIT_RE.fullmatch(v))
-        for k in ("commit", "main_merge", "back")
+        for k in RELEASE_COMMIT_FIELDS
     )
 
 
@@ -3500,19 +3479,7 @@ def _pipeline_steps(cfg: Config) -> dict[str, list[str]]:
 
 def _pipeline_check(cfg: Config) -> list[str]:
     out: list[str] = []
-    raw = cfg.raw if isinstance(getattr(cfg, "raw", None), dict) else {}
-    repos = raw.get("repos")
-    if isinstance(repos, dict):
-        for db, repo in repos.items():
-            table = repo.get("pipeline") if isinstance(repo, dict) else None
-            if isinstance(table, dict) and "propose_early" in table:
-                out.append(config.removed_propose_early_text(str(db)))
     steps_by_db = _pipeline_steps(cfg)
-    out.extend(
-        config.release_after_propose_text(db)
-        for db, steps in steps_by_db.items()
-        if config.release_after_propose(steps)
-    )
     name = cfg.candidates.get("role") if isinstance(cfg.candidates, dict) else None
     role = cfg.roles.get(name) if isinstance(cfg.roles, dict) and isinstance(name, str) else None
     if isinstance(role, dict) and role.get("kind") == "rank":

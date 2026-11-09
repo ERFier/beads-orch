@@ -44,7 +44,8 @@ from . import (  # noqa: F401 - register the built-in kinds
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
 from .app import events as app_events
-from .app import flowshadow, propagation
+from .app import merge as app_merge
+from .app import propagation, ticketflow
 from .app.admission import count_wip, drain_entry, drain_progress, manager
 from .app.admission import facts as admission_facts
 from .beads import (
@@ -1656,23 +1657,32 @@ def _recover_review(db: str, tid: str, entry: dict, s: dict) -> bool | None:
     save_state(s)
     label_add(db, tid, "awaiting-review")
     repo.clear_pending_review(db, tid)
+    held = repo.ticket(db, tid)
+    if held is not None and held.node == "attempt-gate":
+        # the run died inside the request-review effect: the unit is at its review node
+        repo.put(held.evolve(node="review"))
     save_state(s)
     log(f"recovered interrupted run: {tid}, adopted review {rid}")
-    # F2 (beads-orch-r28a): the adopted review is a review unit, keyed by the reviewed ticket.
-    flowshadow.observe(
-        db, f"review:{db}:{tid}", "start", "review-requested", "review",
-        record=repo.ticket(db, tid), flags=("review-role",),
-    )  # fmt: skip
+    # the adopted review is a review unit at `start` (its record has no node yet)
     return True
 
 
-def _finish_merged(db: str, tid: str, s: dict) -> bool:
-    """Close an interrupted ticket whose branch was merged before the crash (never raises)."""
-    try:
-        return gitops.finish_merged(db, tid, s)
-    except Exception as e:  # noqa: BLE001 - a failing check falls back to the normal recovery
-        log(f"{tid}: merged-branch check failed: {one_line(str(e))}")
-        return False
+def _interrupted_tickets(
+    stale: list[tuple[str, dict]], claimed: list[tuple[str, dict, str]]
+) -> list[tuple[str, str]]:
+    """The tickets an interrupted run left that a merge may have finished (REQ-656 migration)."""
+    out: list[tuple[str, str]] = []
+    for _, entry in stale:
+        db, tid = entry.get("db"), entry.get("tid")
+        if not (isinstance(db, str) and isinstance(tid, str) and tid and db):
+            continue
+        if not HOLD_LABELS & set(labels(issue(db, tid))):
+            out.append((db, tid))
+    mine = instance_id()
+    for cdb, ci, who in claimed:
+        if who == mine and not HOLD_LABELS & set(labels(ci)) and (cdb, ci["id"]) not in out:
+            out.append((cdb, ci["id"]))
+    return out
 
 
 def _sweep_temp() -> None:
@@ -1740,12 +1750,16 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str, *, new: bool = Fal
         else:
             adopt(s, db, i)
             if rc.get("kind") == "work":
-                # F2 (beads-orch-r28a): the chosen ticket starts (after a needs-human stop, the
-                # shadow's memory turns this into needs-human>dispatch).
-                flowshadow.observe(
-                    db, i["id"], "start", "selected", "dispatch",
-                    record=ticket_repo(s).get(db, i["id"]),
-                )  # fmt: skip
+                # only a unit at `start` or `needs-human` is selected; a unit at `dispatch` or
+                # `implement` continues the work of that node (design Decision 4)
+                held = ticket_repo(s).ticket(db, i["id"])
+                if held.node == "closed":
+                    # a ticket reopened after a no-change close is worked again like a new one
+                    held = ticket_repo(s).put(held.evolve(node="start"))
+                if (held.node or "start") in ("start", "needs-human") and (
+                    ticketflow.fire(db, i["id"], "selected", state=s) is None
+                ):
+                    return None  # refused and held: no work
             proc(db, i, role, rc, s)
     except InstallChanged as e:
         set_status(db, i["id"], "open")
@@ -1998,6 +2012,16 @@ def run(once=False, max_tickets=None):
         old = s.get("running")
         if isinstance(old, dict):
             stale.append(("running", old))
+        mine = instance_id()
+        try:
+            claimed = _claimed_in_progress()  # one scan, for the migration and the recovery
+        except Exception as e:  # noqa: BLE001 - a failing bd read never stops the loop
+            log(f"claim scan skipped: {e}")
+            claimed = []
+        if "merges" not in s:
+            app_merge.migrate_steps(s, _interrupted_tickets(stale, claimed))
+            save_state(s)  # `resume_all` reads the stored section
+        resumed = app_merge.resume_all(s, busy=set())
         for stale_id, entry in stale:
             # We hold the lock and only the lock holder writes entries, so they are stale.
             # The PID is kept for diagnosis only: PIDs are reused, so it proves nothing.
@@ -2014,31 +2038,21 @@ def run(once=False, max_tickets=None):
 
                         needs_human(rdb, rtid, "several reviews of an interrupted run")
                     elif not holds:
-                        if not adopted and _finish_merged(rdb, rtid, s):
-                            pass
-                        else:
-                            set_status(rdb, rtid, "open")
-                            if not adopted:
-                                log(f"recovered interrupted run: {rtid}")
+                        set_status(rdb, rtid, "open")
+                        if not adopted:
+                            log(f"recovered interrupted run: {rtid}")
             remove_run(s, stale_id)
         if stale:
             s.pop("running", None)
             save_state(s)
-        mine = instance_id()
-        try:
-            claimed = _claimed_in_progress()
-        except Exception as e:  # noqa: BLE001 - a failing bd read never stops the loop
-            log(f"claim scan skipped: {e}")
-            claimed = []
         for cdb, ci, who in claimed:
             ctid = ci["id"]
             if ctid in recovered:
                 continue
             if who == mine:
+                if (cdb, ctid) in resumed:
+                    continue  # finished by `resume_all` just now; `ci` predates that merge
                 if not HOLD_LABELS & set(labels(ci)):
-                    if _finish_merged(cdb, ctid, s):
-                        recovered.add(ctid)
-                        continue
                     tracker(cdb).recover_claim(ctid)
                     recovered.add(ctid)
                     log(f"recovered interrupted run: {ctid} (claim)")
@@ -2226,6 +2240,7 @@ def run(once=False, max_tickets=None):
                     active = {p: e for p, e in pause_entries(s, now).items() if e["active"]}
                     paused_until = {p: _until_text(e["until"]) for p, e in active.items()}
                     sync_work_packages(s)
+                    app_merge.resume_all(s, busy={k for j in jobs.running() for k in j.keys})
                     specs.sync_specs(s)
                     _apply_flags(s)
                     check_changes(s)

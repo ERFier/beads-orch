@@ -5,7 +5,8 @@ from __future__ import annotations
 from typing import Protocol
 
 from ..core.events import Event
-from ..core.merge import MergeResult, MergeSpec
+from ..core.merge import MergeResult, MergeSpec, MergeStep
+from ..core.units import UnitRef
 from .vcs import SyncOutcome
 
 
@@ -34,4 +35,20 @@ class MergeEffects(Protocol):
 
     def extra_events(self, spec: MergeSpec, commit: str) -> tuple[Event, ...]:
         """Events a kind adds to the merge's own."""
+        ...
+
+
+class MergeSteps(Protocol):
+    """The store of unfinished merge steps, one per unit."""
+
+    def get(self, unit: UnitRef) -> MergeStep | None: ...
+
+    def put(self, step: MergeStep) -> None: ...
+
+    def drop(self, unit: UnitRef) -> None: ...
+
+    def all(self) -> tuple[MergeStep, ...]: ...
+
+    def drop_misfiled(self) -> tuple[str, ...]:
+        """Drop entries that parse but sit under another key than their unit; return the keys."""
         ...

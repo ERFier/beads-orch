@@ -159,6 +159,7 @@ class _RunRecord:
     approval_summary: Mapping[str, object] | None = None
     human_approval: str | None = None
     review_request: Mapping[str, object] | None = None
+    node: str | None = None
     extra: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
@@ -185,14 +186,20 @@ class _RunRecord:
         return self.evolve(history=(*self.history, *lines))
 
     def to_unit(self) -> UnitRecord:
-        """Give later services the unit view without inventing a lifecycle state."""
+        """The unit view; its state is the stored flow node (`start` for a record without one)."""
         data = dict(self.extra)
         data.update(
             (f.name, getattr(self, f.name))
             for f in fields(self)
             if f.name not in {"ref", "version", "schema", "extra"}
         )
-        return UnitRecord(self.ref, "recorded", version=self.version, schema=self.schema, data=data)
+        return UnitRecord(
+            self.ref,
+            self.node or "start",
+            version=self.version,
+            schema=self.schema,
+            data=data,
+        )
 
 
 @dataclass(frozen=True)
@@ -200,6 +207,7 @@ class TicketRecord(_RunRecord):
     """Typed, versioned run state of a ticket."""
 
     _KIND: ClassVar[UnitKind] = UnitKind.TICKET
+    escalations: int = 0
 
 
 @dataclass(frozen=True)
@@ -1032,6 +1040,11 @@ class PipelineRunRecord(_PipelineRecord):
     """The change pipeline entry of one repo."""
 
     _KIND: ClassVar[UnitKind] = UnitKind.PIPELINE_RUN
+
+
+#: The commit-valued fields of `ReleaseRunRecord.release`: the release commit, the merge into the
+#: release target, the merge-back commit on the release branch and the merge into the base.
+RELEASE_COMMIT_FIELDS = ("commit", "main_merge", "back", "merged_back")
 
 
 @dataclass(frozen=True, kw_only=True)

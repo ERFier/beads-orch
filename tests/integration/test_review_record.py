@@ -272,7 +272,7 @@ def test_tool_name_with_a_bad_character_writes_no_note(monkeypatch):
 
 @pytest.mark.req("REQ-166")
 def test_creating_a_review_pops_review_tool(monkeypatch):
-    src = inspect.getsource(kinds._process_work)
+    src = inspect.getsource(kinds._fx_request_review)  # the effect of the green gate
     assert 'st.pop("review_tool", None)' in src
 
 
@@ -571,7 +571,7 @@ def test_req166_e_change_merge_carries_the_trailer(change_env, rtools, monkeypat
 @pytest.mark.req("REQ-166")
 def test_req166_e_release_merges_carry_no_trailer(release_env, monkeypatch):  # noqa: F811
     seen = []
-    real_vcs = pipeline.vcs
+    real_vcs = gitops.vcs
 
     class Spy:
         def __init__(self, db):
@@ -581,10 +581,10 @@ def test_req166_e_release_merges_carry_no_trailer(release_env, monkeypatch):  # 
             return getattr(self._real, name)
 
         def merge_into(self, source, target, **kw):
-            seen.append((target, set(kw) - {"allowed"}))
+            seen.append((target, {k for k, v in kw.items() if v and k != "allowed"}))
             return self._real.merge_into(source, target, **kw)
 
-    monkeypatch.setattr(pipeline, "vcs", Spy)
+    monkeypatch.setattr(gitops, "vcs", Spy)
     e = release_run(release_env)
     assert e["state"] == "done"
     assert seen == [("main", set()), ("develop", set())]

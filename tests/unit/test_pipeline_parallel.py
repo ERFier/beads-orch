@@ -215,7 +215,6 @@ def done_entry(*, in_flight=1, queue=(), paused=False):
 @pytest.mark.parametrize(
     ("case", "kw", "cfg", "autonomy", "started"),
     [
-        ("Propose early with one slot", {}, {"max_changes": 1, "propose_early": True}, 3, False),
         ("Two changes in flight", {}, {}, 3, True),
         ("Both slots taken", {"in_flight": 2}, {}, 3, False),
         ("Below autonomy 3", {}, {}, 2, False),
@@ -1163,6 +1162,22 @@ def test_req580_run_without_a_change_merge_skips_release(env, monkeypatch, early
 
 
 @pytest.mark.req("REQ-580")
+def test_req580_stored_run_keeps_its_steps(env, monkeypatch) -> None:
+    calls = _no_git(monkeypatch)
+    stored_steps = ["close-candidates", "propose", "plan", "release"]
+    e = blank()
+    e.update(run=RUN, change=None, early=True, index=3, steps=stored_steps)
+    monkeypatch.setitem(
+        C.pipelines, "sys", {"steps": ["close-candidates", "release", "propose", "plan"]}
+    )
+    out, rec = pipeline._step_once(SimpleNamespace(), "sys", rec_of(e), NOW)
+    assert (out.state, out.message) == ("done", "skipped: no change merge in this run")
+    assert f"pipeline sys: run {RUN} skips release: no change merge in this run" in env.logs
+    assert calls == []
+    assert list(rec.steps) == stored_steps
+
+
+@pytest.mark.req("REQ-580")
 def test_req580_change_merge_run(env, monkeypatch):
     calls = _no_git(monkeypatch)
     out = pipeline._release(_release_ctx(change="sys:x", early=False))
@@ -1180,7 +1195,7 @@ def test_req580_release_only_steps_still_release(env, monkeypatch):
 
 
 @pytest.mark.parametrize("ranked", [True, False])
-def test_req578_pipeline_check_warns_with_and_without_a_rank_role(monkeypatch, ranked):
+def test_req578_pipeline_check_never_names_propose_early(monkeypatch, ranked):
     monkeypatch.setattr(
         C, "raw", {"repos": {"sys": {"pipeline": {"propose_early": True}}}}, raising=False
     )
@@ -1188,9 +1203,5 @@ def test_req578_pipeline_check_warns_with_and_without_a_rank_role(monkeypatch, r
     monkeypatch.setattr(C, "candidates", {"role": "r"}, raising=False)
     monkeypatch.setattr(C, "roles", {"r": {"kind": "rank" if ranked else "worker"}}, raising=False)
     found = pipeline._pipeline_check(C)
-    assert "[repos.sys.pipeline] propose_early is removed and ignored (ADR-0118)" in found
-    assert any("release after propose" in m and "(ADR-0118)" in m for m in found)
+    assert not any("propose_early" in m or "ADR-0118" in m for m in found)
     assert any("no rank role" in m for m in found) is (not ranked)
-    monkeypatch.setattr(C, "raw", {}, raising=False)
-    monkeypatch.setattr(C, "pipelines", {"sys": {"steps": ["release", "propose"]}}, raising=False)
-    assert not any("ADR-0118" in m for m in pipeline._pipeline_check(C))

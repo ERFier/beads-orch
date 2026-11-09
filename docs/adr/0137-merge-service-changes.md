@@ -126,6 +126,8 @@ Rejected:
 - **Keeping the `merged` case in `specs._finish`.** That is a second close of a merged change outside the epilogue: the events stay lost and the branch stays.
 - **Starting the merge inside the service.** The start writes the change record and queues the epic for the merge queue job, which owns the target key ([ADR-0052](0052-merge-queue.md)). The service runs only inside that job.
 
+*Amendment 2026-11-06:* amended by [ADR-0140](0140-merge-service-rest.md) Decision 5: `change_ready` loses its `merged` case; a record left `merged` is finished by the resume of its saved merge step.
+
 ### Decision 7: Boundary guard and parity rows
 
 - `tests/unit/test_merge_service_boundary.py`:

@@ -17,14 +17,16 @@ import time
 import xml.etree.ElementTree as ET
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path, PurePosixPath
+from types import SimpleNamespace
 from typing import Any, NamedTuple, TypeGuard
 
 from . import approval, confkeys, decisions, flow, hooks, journal, pool
 from .adapters.git import vcs
-from .app import flowshadow
+from .app import ticketflow
 from .app.admission import count as slot_count
 from .app.admission import limit as slot_limit
 from .beads import (
@@ -91,6 +93,7 @@ from .state import (
     save_state,
 )
 from .store.changes import changes as change_repo
+from .store.merges import steps as merge_steps
 from .store.questions import questions as question_repo
 from .store.runs import runs as run_repo
 from .store.tickets import _thaw
@@ -1214,10 +1217,43 @@ def coverage_problem(text: str, ids: list[str]) -> str | None:
     return None
 
 
+def _tree_file(cwd: str | Path, rev: str, path: str) -> tuple[str, str | None]:
+    """One tree entry at `rev`: ("absent", None), ("not-a-file", None) or ("text", text).
+
+    Only a single `100644`/`100755` blob record for exactly `path` is read (ADR-0150)."""
+    try:
+        r = git("ls-tree", "-z", "--full-tree", rev, "--", path, cwd=cwd, check=False)
+    except OSError:
+        return "absent", None
+    if r.returncode != 0:
+        return "absent", None
+    records = [x for x in (r.stdout or "").split("\0") if x]
+    if len(records) != 1:
+        return "absent", None
+    meta, sep, name = records[0].partition("\t")
+    fields = meta.split(" ")
+    if not sep or name != path or len(fields) != 3:
+        return "absent", None
+    mode, otype, oid = fields
+    if otype != "blob" or mode not in ("100644", "100755"):
+        return "not-a-file", None
+    if not OID_RE.fullmatch(oid):
+        return "absent", None
+    try:
+        c = git("cat-file", "blob", oid, cwd=cwd, check=False)
+    except OSError:
+        return "absent", None
+    if c.returncode != 0:
+        return "absent", None
+    return "text", c.stdout or ""
+
+
 def change_proposal_text(db: str, entry: dict) -> str | None:
     """The proposal of the merged change at the merge commit, read from the change folder or,
     when the change was archived, from its `archive/<date>-<name>` folder; None when unreadable
-    (the caller must then treat every candidate as partial, see `candidate_coverage`)."""
+    (the caller must then treat every candidate as partial, see `candidate_coverage`).
+    Only a regular tree entry is read; a present non-regular `proposal.md` or `spec.md`
+    makes the result None without looking further (ADR-0150)."""
     commit, key = entry.get("commit"), entry.get("change")
     if not (isinstance(commit, str) and OID_RE.fullmatch(commit) and isinstance(key, str)):
         return None
@@ -1225,17 +1261,19 @@ def change_proposal_text(db: str, entry: dict) -> str | None:
     if folder.startswith(("/", "-")) or ".." in folder.split("/"):
         return None
 
-    def read(where: str) -> str | None:
+    def read(where: str) -> tuple[bool, str | None]:
+        """(stop, text): stop is True for a present non-regular entry."""
         for name in ("proposal.md", "spec.md"):
-            try:
-                r = git("show", f"{commit}:{where}/{name}", cwd=repo_path(db), check=False)
-            except OSError:
-                continue
-            if r.returncode == 0:
-                return r.stdout or ""
-        return None
+            kind, body = _tree_file(repo_path(db), commit, f"{where}/{name}")
+            if kind == "not-a-file":
+                return True, None
+            if kind == "text":
+                return False, body or ""
+        return False, None
 
-    text = read(folder)
+    stop, text = read(folder)
+    if stop:
+        return None
     if text is not None:
         return text
     try:
@@ -1252,7 +1290,7 @@ def change_proposal_text(db: str, entry: dict) -> str | None:
     found = sorted(
         last for line in r.stdout.split("\n") if pattern.fullmatch(last := line.rsplit("/", 1)[-1])
     )
-    return read(f"openspec/changes/archive/{found[-1]}") if found else None
+    return read(f"openspec/changes/archive/{found[-1]}")[1] if found else None
 
 
 def _record_at(s: dict, state_key: object) -> ChangeUnit | None:
@@ -2442,51 +2480,9 @@ def do_merge(db, tid, s, target=None, *, decided: str | None = None, approved: b
         return False, f"Open sub-tickets: {', '.join(kids)}. Close them before merging.", "children"
     from .app import merge as app_merge  # inside: app.merge imports gitops
 
+    if approved:  # the merge queue found the stored approval of a unit that waited for it
+        _fire_at(db, tid, s, "human-approval", "human-approved")
     return app_merge.merge_ticket(db, tid, s, target, decided=decided, approved=approved)
-
-
-def _merged_into(rp, branch: str, target: str) -> bool:
-    """True when `merge_into` merged `branch`: its tip is a non-first parent of a merge commit
-    on `target` above the tip. A branch nothing was merged from never counts."""
-    tip = _head(str(rp), f"refs/heads/{branch}")
-    if not tip:
-        return False
-    r = git(
-        "rev-list", "--merges", "--parents", "--ancestry-path", f"{tip}..refs/heads/{target}",
-        cwd=rp, check=False,
-    )  # fmt: skip
-    return r.returncode == 0 and any(tip in ln.split()[2:] for ln in r.stdout.splitlines())
-
-
-def finish_merged(db: str, tid: str, s: dict) -> bool:
-    """Crash recovery: close a ticket whose branch `merge_into` already merged into its target.
-
-    The source and target are those of `do_merge`: a pending change epic merges its integration
-    branch into the base, any other ticket its branch into `ticket_base`. Runs the post-merge
-    bookkeeping; False when nothing was merged or the close failed, so the caller reopens the
-    ticket as before.
-    """
-    i = issue(db, tid)
-    if not i or i.get("status") == "closed":
-        return False
-    rp = ref_dir(db)
-    ce = change_epic(db, tid, s)
-    if ce is not None:
-        name = ce.integration_branch or integration_branch(ce.key, ce)
-        if not _merged_into(rp, name, base_of(db)):
-            return False
-        from .app import merge as app_merge  # inside: app.merge imports gitops
-
-        return app_merge.finish_change(
-            db, tid, s, i, ce.key, ce, name, base_of(db), what="recovered: "
-        )
-    branch = ticket_repo(s).ticket(db, tid).branch or branch_name(i)
-    target = ticket_base(db, i, s)
-    if not _merged_into(rp, branch, target):
-        return False
-    from .app import merge as app_merge  # inside: app.merge imports gitops
-
-    return app_merge.finish_ticket(db, tid, s, target)
 
 
 def _prepare_decision(s: dict, db: str, tid: str, i: dict, dscope: str) -> str | None:
@@ -2532,7 +2528,10 @@ def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> s
 
 
 def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
-    """Why the active pipeline proposal declares candidate coverage wrongly, or None."""
+    """Why the active pipeline proposal declares candidate coverage wrongly, or None.
+
+    Only a regular tree entry counts as a declaration; a present non-regular
+    `proposal.md` or `spec.md` fails closed (ADR-0150)."""
     p = flow.active_proposal(s, db)
     if p is None or p["ticket"] != tid:
         return None
@@ -2542,9 +2541,13 @@ def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
     folder = folder.strip("/") if isinstance(folder, str) else ""
     if folder and not folder.startswith("-") and ".." not in folder.split("/"):
         for name in ("proposal.md", "spec.md"):
-            r = git("show", f"{branch}:{folder}/{name}", cwd=ref_dir(db), check=False)
-            if r.returncode == 0:
-                why = coverage_problem(r.stdout or "", ids)
+            kind, text = _tree_file(ref_dir(db), branch, f"{folder}/{name}")
+            if kind == "not-a-file":
+                return "proposal " + approval.clean(
+                    f"coverage not readable: {folder}/{name} is not a regular file"
+                )
+            if kind == "text":
+                why = coverage_problem(text or "", ids)
                 return None if why is None else f"proposal {approval.clean(why)}"
     # no readable proposal/spec (or a malformed folder): fail closed, like missing lines
     return "proposal " + approval.clean("coverage not declared for " + ", ".join(ids[:5]))
@@ -2882,11 +2885,8 @@ def hold_for_approval(
             notify_ready(db, i, s)
         log(f"{tid}: ready to merge, waiting for approval ({_why(decision)})")
     if not sticky:  # the merge queue's re-check of a held unit is no new transition
-        # F2 (beads-orch-r28a): the approval gate holds the unit for a human.
-        flowshadow.observe(
-            db, tid, "approval", "approval-decided", "human-approval",
-            record=ticket_repo(s).get(db, tid), flags=("human-needed",),
-        )  # fmt: skip
+        # the approval gate holds the unit for a human
+        _fire_at(db, tid, s, "approval", "approval-decided", ("human-needed",))
     return True, decision
 
 
@@ -3028,10 +3028,8 @@ def merge_or_hold(db, i, s):
     # decided tips apply there.
     label_add(db, tid, "ready-to-merge")
     log(f"{tid}: ready to merge into {target}, queued for the merge queue")
-    # F2 (beads-orch-r28a): no human is needed (the held case is observed in hold_for_approval).
-    flowshadow.observe(
-        db, tid, "approval", "approval-decided", "merge", record=ticket_repo(s).get(db, tid)
-    )
+    # no human is needed (the held case is fired in hold_for_approval)
+    _fire_at(db, tid, s, "approval", "approval-decided")
 
 
 def _shared_fix(db: str, i: dict, s: dict, why: str) -> tuple[str, list[str]] | None:
@@ -3142,18 +3140,59 @@ def needs_human(db, tid, why, title: str | None = None):
     hold_human(db, tid, why, text=text)
 
 
-def _observe_send_back(db: str, tid: str, frm: str, rec: object, after: str) -> None:
-    # F2 (beads-orch-r28a): the counters are those before the code's own increment.
-    outcome = "merge-failed" if frm == "merge" else "base-conflict"
-    flowshadow.observe(db, tid, frm, outcome, after, record=rec)
+#: What the effect of a send-back edge needs: the issue row, the state, the finding, the path.
+_SEND: ContextVar[SimpleNamespace] = ContextVar("send_back")
 
 
-def send_back(
-    db: str, i: dict, s: dict, why: str, path: str | None = None, *, frm: str = "merge"
-) -> bool:
-    """Count a send-back of i to its implementer; False (needs-human, nothing sent) at the limit.
+def _fire_at(
+    db: str, tid: str, s: dict, node: str, outcome: str, flags: tuple[str, ...] = ()
+) -> Any:
+    """Fire `outcome` for a ticket that waits at `node`; nothing for a unit elsewhere.
 
-    `frm` is the flow node the ticket is sent back from (for the flow shadow only)."""
+    A unit not on the work path (a change's epic, a record from before the flow engine) moves
+    no node here. The caller saves `s`."""
+    rec = ticket_repo(s).get(db, tid)
+    if rec is None or rec.node != node:
+        return None
+    return ticketflow.fire(db, tid, outcome, flags=flags, state=s)
+
+
+def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> bool:
+    """Send i back to its implementer; False (needs-human, nothing sent) when the engine holds.
+
+    The flow engine decides by the send-back counter and its bound (`"max_sendbacks"` in
+    `[general]`):
+    `base-conflict` from the node `post-run-checks`, `merge-failed` from any other (a unit not
+    yet there is placed at `merge`). Its edge's effect records the finding (`_fx_send_back`)."""
+    tid = i["id"]
+    repo = ticket_repo(s)
+    rec = repo.ticket(db, tid)
+    if rec.node != "post-run-checks" and rec.node != "merge":
+        rec = repo.put(rec.evolve(node="merge"))
+    outcome = "base-conflict" if rec.node == "post-run-checks" else "merge-failed"
+    token = _SEND.set(SimpleNamespace(i=i, s=s, why=why, path=path))
+    try:
+        moved = ticketflow.fire(db, tid, outcome, state=s)
+    finally:
+        _SEND.reset(token)
+    return moved is not None and moved.after == "implement"
+
+
+@ticketflow.effect("post-run-checks>implement:base conflict")
+@ticketflow.effect("post-run-checks>needs-human:send-backs used up")
+@ticketflow.effect("merge>implement:send-back")
+@ticketflow.effect("merge>needs-human:send-backs used up")
+def _fx_send_back(db, tid, transition, w) -> None:
+    if (x := _SEND.get(None)) is None:
+        return  # fired outside `send_back`, as the engine's own tests do: nothing to act on
+    apply_send_back(db, x.i, x.s, x.why, x.path, held=transition.after != "implement")
+
+
+def apply_send_back(
+    db: str, i: dict, s: dict, why: str, path: str | None = None, *, held: bool
+) -> None:
+    """Record a send-back the flow engine decided (it counts it): the finding and the base to
+    detect a retry without change, or, when held, the needs-human hold."""
     tid = i["id"]
     repo = ticket_repo(s)
     rec = repo.ticket(db, tid)
@@ -3163,20 +3202,15 @@ def send_back(
             findings=why, review_tool=None, history=(*rec.history, f"Sent back: {why[:300]}")
         )
     )
-    count = rec.sendbacks
-    limit = C.general.get("max_sendbacks", confkeys.default("general.max_sendbacks"))
-    if not isinstance(count, int) or isinstance(count, bool) or count < 0 or count >= limit:
+    if held:
         label_rm(db, tid, "ready-to-merge")
         needs_human(db, tid, f"send-back limit reached: {first}", i.get("title"))
-        _observe_send_back(db, tid, frm, rec, "needs-human")
-        return False
+        return
     p = path or wt_path(db, tid)
     tree = _head(p, "HEAD^{tree}")
     base = _head(p, f"refs/heads/{ticket_base(db, i, s)}")
     sent_back = {"tree": tree, "base": base} if tree and base else None
-    repo.put(rec.evolve(sendbacks=count + 1, sent_back=sent_back))
-    _observe_send_back(db, tid, frm, rec, "implement")
-    return True
+    repo.put(rec.evolve(sent_back=sent_back))
 
 
 def _reproduce_command(why: str) -> str | None:
@@ -3432,6 +3466,8 @@ def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> No
             continue
         if not isinstance(epic, str) or not closed(epic):
             continue
+        if merge_steps(s).get(UnitRef(UnitKind.TICKET, db, epic)) is not None:
+            continue  # the merge service finishes it first (REQ-656)
         name = rec.integration_branch or integration_branch(rec.key, rec)
         base = base_of(db)
         ancestor = git(
@@ -3445,13 +3481,11 @@ def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> No
                 log(f"{rec.key}: could not delete {name}: {res.stderr[-300:]}")
             else:
                 log(f"{rec.key}: {epic} merged into {base}; {name} deleted")
-            # F2 (beads-orch-r28a): the replan is finished; its sub-tickets carry the work.
-            flowshadow.observe(db, epic, "replan", "replan-done", "closed")
+            _fire_at(db, epic, s, "replan", "replan-done")  # the sub-tickets carry the work
             continue
         _apply(s, rec, lambda r: r.finished())
         log(f"{rec.key}: {epic} closed without a merge; {name} kept")
-        # F2 (beads-orch-r28a): the replan is finished; its sub-tickets carry the work.
-        flowshadow.observe(db, epic, "replan", "replan-done", "closed")
+        _fire_at(db, epic, s, "replan", "replan-done")  # the sub-tickets carry the work
 
 
 def open_replan_change(db: str, i: dict, s: dict) -> str | None:
@@ -3820,50 +3854,6 @@ def _change_worktree(db: str, name: str) -> Path:
     if not path.resolve().is_relative_to(root.resolve()):
         raise ValueError(f"Integration worktree escapes {root}: {path}")
     return path
-
-
-def _automerge_worktree(db: str, ours: str) -> Path:
-    """Temporary worktree of `auto_merge`, confined to this repo's worktree directory."""
-    root = C.wt_root / db
-    name = re.sub(r"[^A-Za-z0-9._-]+", "-", ours.removeprefix("refs/heads/")).strip("-.") or "x"
-    path = root / f"_automerge-{name}"
-    if not path.resolve().is_relative_to(root.resolve()):
-        raise ValueError(f"Automerge worktree escapes {root}: {path}")
-    return path
-
-
-def auto_merge(db: str, ours: str, theirs: str) -> tuple[str, list[str]] | None:
-    """Git's automatic merge of `theirs` into `ours` as a tree id, plus the conflicted paths.
-
-    Runs `git merge --no-commit --no-ff` in a detached, orch-owned worktree and writes the tree
-    with the conflict markers left in the files. Moves no ref and removes the worktree in a
-    `finally`, so nothing of it survives, also when the merge fails. None on any git failure
-    (ADR-0019, ADR-0038).
-    """
-    rp = repo_path(db)
-    try:
-        path = _automerge_worktree(db, ours)
-    except ValueError:
-        return None
-    try:
-        if path.exists():
-            git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
-            shutil.rmtree(path, ignore_errors=True)
-        git("worktree", "prune", cwd=rp, check=False)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        git("worktree", "add", "--detach", str(path), ours, cwd=rp)
-        # the review needs the merge with conflict markers left in the files
-        state, paths = merge_base_into(path, theirs, no_commit=True, keep_conflict=True)
-        if state != "merged" and not paths:
-            return None  # a failure other than a conflict
-        git("add", "-A", cwd=path)
-        return git("write-tree", cwd=path).stdout.strip(), paths
-    except (OSError, subprocess.SubprocessError):
-        return None
-    finally:
-        git("worktree", "remove", "--force", str(path), cwd=rp, check=False)
-        shutil.rmtree(path, ignore_errors=True)
-        git("worktree", "prune", cwd=rp, check=False)
 
 
 def _conflict_role(db: str) -> str:

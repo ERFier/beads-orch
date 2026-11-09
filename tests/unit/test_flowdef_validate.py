@@ -59,10 +59,10 @@ def test_req402_builtin_flow_is_valid(tmp_path, configured):
         steps = (
             [
                 "close-candidates",
+                "release",
                 "propose",
                 "approve-proposal",
                 "plan",
-                "release",
                 "follow-up",
                 "restart-self",
                 "command:x",
@@ -89,6 +89,13 @@ def test_req402_unbounded_loop(doc):
         "ticket: cycle" in line and "attempt-gate" in line and "implement" in line
         for line in validate(altered)
     )
+
+
+def test_req402_escalation_cycle_needs_its_bound(doc):
+    edge = next(e for e in ticket(doc)["edges"] if e["id"] == "attempt-gate>implement:escalated")
+    assert edge["bound"] == "escalations"
+    edge["bound"] = None
+    assert any("ticket: cycle" in line and "attempt-gate" in line for line in validate(doc))
 
 
 def test_req402_unguarded_branch_move(doc):
