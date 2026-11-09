@@ -242,7 +242,9 @@ class GitMergeEffects:
     def _unarchived(self, spec: MergeSpec, rec: ChangeUnit | None) -> str | None:
         """The reason an OpenSpec change must not merge yet: its folder is still on the
         integration branch and no archive ticket was filed, whatever the record's done flag."""
-        if not isinstance(rec, ChangeRecord) or (rec.archive and rec.archive.ticket):
+        if not isinstance(rec, ChangeRecord) or not rec.epic:
+            return None
+        if rec.archive and rec.archive.ticket:
             return None
         folder = rec.ref.key
         if not folder.startswith("openspec/changes/") or not spec.source:
@@ -255,13 +257,12 @@ class GitMergeEffects:
             return None  # archived on the branch (or never there)
         from .. import specs  # inside: specs imports app.changeflow
 
-        epic = rec.epic
         name = folder.rpartition("/")[2]
-        if epic and specs._existing_archive_ticket(self.db, epic, name):
+        if specs._existing_archive_ticket(self.db, rec.epic, name):
             return None
         return (
-            f"Change {name} is still unarchived on {spec.source} and has no archive ticket; "
-            "the merge waits for its archive step."
+            f"Change {name} is still unarchived on {spec.source} and has no archive ticket. "
+            f"File or merge an archive ticket for {name} below {rec.epic}, then release the hold."
         )
 
     def _check_change(self, spec: MergeSpec) -> MergeResult | None:
