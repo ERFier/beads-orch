@@ -726,3 +726,45 @@ def test_stage_3_agent_run_is_held_by_counted_gate_waits_through_order_ready(mon
     assert len(facts_for[0][1].gated) == 1
     assert ids([cand]) == ["s3"]
     assert ids([cand, other]) == ["s3"]  # one place left, taken by the stage-3 ticket
+
+
+def _mark(kind, mark_id, db="app"):
+    return {"db": db, "kind": kind, "id": mark_id, "since": "2026-11-09T20:33:00Z"}
+
+
+def test_gate_marked_ticket_and_tree():
+    s = {"expedited": [_mark("ticket", "app-1")]}
+    assert adm.gate_marked(s, "app", "app-1")
+    assert adm.gate_marked(s, "app", "app-1.2")
+    assert not adm.gate_marked(s, "app", "app-2")
+    assert not adm.gate_marked({"expedited": [_mark("ticket", "app-1", "other")]}, "app", "app-1")
+    assert not adm.gate_marked(
+        {"expedited": [{"db": "app", "kind": "bogus", "id": "app-1"}]}, "app", "app-1"
+    )
+    assert not adm.gate_marked(s, "app", "")
+
+
+def test_gate_marked_bug_batch_member(monkeypatch):
+    s = _state()
+    s["specs"]["app:bug-batch/chg"] = {
+        "format": "bugs",
+        "epic": "app-20",
+        "tickets": {"app-21": {}},
+    }
+    s["expedited"] = [_mark("change", "bugs-chg")]
+    assert adm.gate_marked(s, "app", "app-21")
+    assert adm.gate_marked(s, "app", "app-20")
+    assert not adm.gate_marked(s, "app", "app-22")
+
+
+def test_gate_marked_openspec_change_member():
+    s = _state()
+    s["specs"]["app:openspec/changes/feat"] = {"epic": "app-30", "tickets": {"app-31": {}}}
+    s["expedited"] = [_mark("change", "feat")]
+    assert adm.gate_marked(s, "app", "app-31")
+    assert adm.gate_marked(s, "app", "app-30.4")
+    assert not adm.gate_marked(s, "app", "app-32")
+
+
+def test_gate_marked_unmarked_ticket_is_false():
+    assert not adm.gate_marked(_state(), "app", "app-40")
