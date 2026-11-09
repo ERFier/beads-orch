@@ -94,23 +94,31 @@ def valid_mark(mark: object) -> bool:
 _valid_mark = valid_mark  # old name (ADR-0025)
 
 
-def in_tree(c: Candidate, mark: dict, s: dict) -> bool:
-    """Return whether a valid expedite mark contains the candidate in current state."""
-    if not valid_mark(mark) or mark["db"] != c.db:
+def mark_covers(mark: dict, s: dict, db: str, tid: str, spec_key: str | None = None) -> bool:
+    """Return whether a valid expedite mark of `db` covers ticket `tid` (ADR-0025).
+
+    A ticket mark covers the ticket and its tree; a change mark covers the members and the
+    epic tree of its OpenSpec change record, or the record itself when `spec_key` names it.
+    """
+    if not valid_mark(mark) or mark["db"] != db:
         return False
-    tid = c.issue["id"]
     if mark["kind"] == "ticket":
         return tid == mark["id"] or tid.startswith(mark["id"] + ".")
-    record_key = f"{c.db}:openspec/changes/{mark['id']}"
-    if c.spec_key == record_key:
+    record_key = f"{db}:openspec/changes/{mark['id']}"
+    if spec_key == record_key:
         return True
-    rec = change_repo(s).get(c.db, f"openspec/changes/{mark['id']}")
+    rec = change_repo(s).get(db, f"openspec/changes/{mark['id']}")
     if rec is None:
         return False
     epic = rec.epic
     return tid in rec.tickets or (
         isinstance(epic, str) and bool(epic) and tid.startswith(epic + ".")
     )
+
+
+def in_tree(c: Candidate, mark: dict, s: dict) -> bool:
+    """Return whether a valid expedite mark contains the candidate in current state."""
+    return mark_covers(mark, s, c.db, c.issue["id"], c.spec_key)
 
 
 def expedite_rank(c: Candidate, expedited: list[dict], s: dict) -> int:
