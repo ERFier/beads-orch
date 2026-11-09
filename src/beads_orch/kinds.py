@@ -6,6 +6,7 @@ Plugins add kinds the same way (docs/extending.md).
 
 from __future__ import annotations
 
+import json
 import re
 import subprocess
 import time
@@ -1022,6 +1023,7 @@ def _process_work(db, i, role, rc, s, w):
             return w.call(
                 fail, db, i, role, rc, s, f"architecture review changed {paths_text(extra)}"
             )
+        _store_structural_debt(db, tid, st, res)
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
     if (
@@ -1797,6 +1799,26 @@ def _threat_change(db, tid, s, t):
     if not epic or getattr(found, "change_merge", None):
         return None
     return issue(db, epic), found.ref.key.rstrip("/").rsplit("/", 1)[-1]
+
+
+def _store_structural_debt(db, tid, st, res):
+    """Keep the valid `structural_debt` entries of an architecture review (REQ-702)."""
+    from .services.archreview import findings
+
+    valid, invalid = findings(res.get("structural_debt"))
+    if invalid:
+        log(f"{tid}: dropped invalid structural_debt entries {invalid}")
+    if not valid:
+        st.pop("structural_debt", None)
+        return
+    st["structural_debt"] = valid
+    body = json.dumps(valid, ensure_ascii=True, indent=2)
+    run = max((len(m) for m in re.findall(r"`+", body)), default=0)
+    fence = "`" * max(3, run + 1)
+    try:
+        notes_append(db, tid, f"Structural debt found:\n{fence}json\n{body}\n{fence}")
+    except Exception as e:  # noqa: BLE001 - a failing note never fails the review
+        log(f"{tid}: could not note the structural debt: {e}")
 
 
 def _file_new_threats(db, rid, tid, impl, res, s=None):
