@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import PurePosixPath
 
 from .. import config, decisions, hooks, journal, state
-from ..beads import bd_create, ensure_ticket, list_issues
+from ..beads import bd_create, ensure_ticket, list_issues, notes_append
 from ..config import C, all_dbs
 from ..services import archreview as review
 from ..store.tickets import tickets
@@ -258,6 +258,58 @@ def file_reviews(s: dict) -> None:
                 _file_one(s, db, cfg)
         except Exception as ex:  # noqa: BLE001 - the filing never stops the loop
             log(f"{db}: architecture review failed: {type(ex).__name__}: {str(ex)[:200]}")
+
+
+def file_candidates(db: str, tid: str) -> list[str]:
+    """File each stored finding of the merged review `tid` as a candidate (ADR-0164 Decision 7).
+
+    Never raises (REQ-703). The filed ids are noted on the review ticket and the stored field
+    is cleared; a finding whose ticket exists already (open or closed) is not filed again.
+    """
+    try:
+        doc = state._read_state_doc("architecture-review")
+        entry = (doc.get("tickets") or {}).get(f"{db}:{tid}")
+        stored = entry.get("structural_debt") if isinstance(entry, dict) else None
+        found, _ = review.findings(stored)
+        if not found:
+            return []
+        ids: list[str] = []
+        for finding in found:
+            try:
+                ids.append(
+                    ensure_ticket(
+                        db,
+                        review.candidate_key(db, finding["title"]),
+                        finding["title"],
+                        review.candidate_text(tid, finding),
+                        ["openspec-candidate", "structural-debt"],
+                        2,
+                        None,
+                        "task",
+                        create=bd_create,
+                    )
+                )
+            except Exception as ex:  # noqa: BLE001 - one finding never stops the others
+                log(f"{db}: architecture review {tid}: candidate failed: {type(ex).__name__}")
+        if not ids:
+            return []
+
+        def clear(disk: dict) -> dict:
+            row = (disk.get("tickets") or {}).get(f"{db}:{tid}")
+            if isinstance(row, dict):
+                row.pop("structural_debt", None)
+            return disk
+
+        state._rewrite_state(clear, "architecture-review")
+        try:
+            notes_append(db, tid, "Structural debt candidates filed: " + ", ".join(ids))
+        except Exception as ex:  # noqa: BLE001 - a failing note never fails the filing
+            log(f"{db}: architecture review {tid}: note failed: {type(ex).__name__}")
+        log(f"{db}: architecture review {tid}: filed {len(ids)} candidate(s)")
+        return ids
+    except Exception as ex:  # noqa: BLE001 - the filing never stops the loop
+        log(f"{db}: architecture review {tid}: filing failed: {type(ex).__name__}")
+        return []
 
 
 def _on(cfg: config.Config) -> bool:

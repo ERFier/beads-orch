@@ -270,6 +270,8 @@ def architecture_review(event: Event) -> None:
         if event.NAME == "UnitMerged":
             if unit.kind is UnitKind.CHANGE and getattr(event, "target", "") == base_of(unit.db):
                 archreview.record(unit.db, change=True)
+            elif unit.kind is UnitKind.TICKET:
+                archreview.file_candidates(unit.db, unit.key)
         elif event.NAME == "UnitTransitioned":
             if getattr(event, "after", "") == "released" and unit.kind in (
                 UnitKind.PIPELINE_RUN,
