@@ -1068,6 +1068,21 @@ def _change_ticket(db: str, ref: Ref, given: str | None) -> str:
     return tid
 
 
+def _retire_archived(s: dict, ref: Ref) -> None:
+    """Drop the done record of an archived change before a new change of that name starts.
+
+    A change record belongs to one change instance: when a folder is proposed again after its
+    change was archived, the old record (done, with its archive step) is discarded (the archive
+    itself stays in git and Beads) and the new change starts a fresh record.
+    """
+    crepo = change_repo(s)
+    old = crepo.get(ref.repo, ref.path)
+    if not isinstance(old, ChangeRecord) or not old.done or old.archive is None:
+        return
+    crepo.discard(ref.repo, ref.path)
+    log(f"{ref.key}: the record of the archived change is dropped for the new change")
+
+
 def plan_change(
     s: dict, db: str, folder: str, intro: str = "", change_ticket: str | None = None
 ) -> str:
@@ -1082,6 +1097,7 @@ def plan_change(
         raise PlanError(why)
     title, fmt = title_of(ref), format_on_base(ref)
     crepo = change_repo(s)
+    _retire_archived(s, ref)
     entry = _change(s, ref) or cast(
         ChangeRecord,
         crepo.put(  # `record_plan` sees this placeholder as an existing record
