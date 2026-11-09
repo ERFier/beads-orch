@@ -286,3 +286,20 @@ def test_unrecorded_open_plan_ticket_is_adopted_but_a_closed_one_is_not(env):
     assert env.calls == [] and s["specs"][KEY]["open_plan"] == "x-c.1"
     env.existing = [epic, {**plan, "status": "closed"}]
     assert specs.plan_change({}, "r", "openspec/changes/x") == "t-1"
+
+
+def test_new_change_reusing_an_archived_name_starts_a_fresh_record(env):
+    old = {
+        "done": True,
+        "epic": "wi027",
+        "commit": "abcdef0123456789",
+        "archive_ticket": "wi027.15",
+        "tickets": {"wi027.3": ["1.1"], "wi027.4": ["2.1"]},
+    }
+    s = {"specs": {"r:openspec/changes/x": old}}
+    assert specs.plan_change(s, "r", "openspec/changes/x") == "t-1"
+    fresh = s["specs"]["r:openspec/changes/x"]
+    assert not fresh.get("done") and fresh["epic"] == "x-c" and not fresh.get("tickets")
+    assert env[0][0].startswith("Change x") and env[1][0].startswith("Plan: x")
+    kept = s["specs"]["r:openspec/changes/x#archived-wi027"]
+    assert kept["done"] is True and kept["tickets"] == {"wi027.3": ["1.1"], "wi027.4": ["2.1"]}

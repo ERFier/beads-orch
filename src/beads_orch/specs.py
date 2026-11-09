@@ -49,6 +49,7 @@ from .config import (
     repo_path,
     root_of,
 )
+from .config import key as state_key
 from .core.units import (
     ArchiveRecord,
     BugBatchRecord,
@@ -883,6 +884,25 @@ def _change_ticket(db: str, ref: Ref, given: str | None) -> str:
     return tid
 
 
+def _retire_archived(s: dict, ref: Ref) -> None:
+    """Move the done record of an archived change out of the way of a new change of that name.
+
+    A change record belongs to one change instance: when a folder is proposed again after its
+    change was archived, the old record (done, with its archive step) is kept under the key
+    `<folder>#archived-<epic>` and the new change starts a fresh record.
+    """
+    crepo = change_repo(s)
+    old = crepo.get(ref.repo, ref.path)
+    if not isinstance(old, ChangeRecord) or not old.done or old.archive is None:
+        return
+    new_key = f"{ref.path}#archived-{old.epic or old.change_ticket or 'old'}"
+    crepo.put(replace(old, ref=UnitRef(UnitKind.CHANGE, ref.repo, new_key), version=1))
+    section = s.get("specs")
+    if isinstance(section, dict):
+        section.pop(state_key(ref.repo, ref.path), None)
+    log(f"{ref.key}: the record of the archived change is kept as {new_key}")
+
+
 def plan_change(
     s: dict, db: str, folder: str, intro: str = "", change_ticket: str | None = None
 ) -> str:
@@ -897,6 +917,7 @@ def plan_change(
         raise PlanError(why)
     title, fmt = title_of(ref), format_on_base(ref)
     crepo = change_repo(s)
+    _retire_archived(s, ref)
     entry = _change(s, ref) or cast(
         ChangeRecord,
         crepo.put(  # `record_plan` sees this placeholder as an existing record
