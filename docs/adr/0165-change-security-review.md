@@ -20,7 +20,7 @@ Facts behind this decision (proposal "Why", from the candidate):
 
 **No saving is claimed.** These numbers are the candidate's baseline, not a requirement. The Workflow follow-up of the change measures the security-review runs and their cost per change two weeks after the release.
 
-Goals: one security review per change with an integration branch and a security-sensitive ticket, before the change merge, on the whole change diff, with findings fixed inside the change and a bounded number of rounds.
+Goals: one security review per change with an integration branch, before the change merge, on the whole change diff, with findings fixed inside the change and a bounded number of rounds.
 
 Non-goals (proposal "Out of scope"):
 - per-operator review levels (`beads-orch-njiqa`, which this candidate blocks);
@@ -36,7 +36,7 @@ Functional rules live in OpenSpec specs (ADR-0044 Decision 5): the capability `c
 
 | ID | Requirement | Capability | Delta |
 |---|---|---|---|
-| REQ-704 | A change with a security-sensitive ticket gets one change security review | change-security-review | ADDED |
+| REQ-704 | A change with an integration branch gets one change security review | change-security-review | ADDED |
 | REQ-705 | Tickets of a reviewed change get their normal review | change-security-review | ADDED |
 | REQ-706 | orch files the change security review ticket | change-security-review | ADDED |
 | REQ-707 | The change security review has its own bundled prompt | change-security-review | ADDED |
@@ -50,17 +50,21 @@ Functional rules live in OpenSpec specs (ADR-0044 Decision 5): the capability `c
 
 ## Decision
 
-### Decision 1: The review is due for a Change or BugBatch with an integration branch and a security-sensitive ticket
+### Decision 1: The review is due for every Change or BugBatch with an integration branch
 
-A change gets the review when all of these hold:
+A change gets the review when both of these hold:
 - its record is a Change or BugBatch with an integration branch;
-- `general.security_review_role` is not empty;
-- its epic, or a ticket in its record or below its epic, carries `security-sensitive` (open or closed, read when the tickets are done).
+- `general.security_review_role` is not empty.
 
-A change without such a ticket merges as today. The label keeps its meaning for the planner ("this work needs a security review"), but now asks for it once per change.
+No Beads label decides whether the review is due. The due rule reads no label of the epic, of the record's tickets or of the epic's children. A change with no `security-sensitive` ticket at all gets the review too.
+
+Why no label (replanned 2026-11-09 on this unmerged change branch): an earlier text of this decision also asked for `security-sensitive` on the epic or a member. Any agent with `bd` in the change's database can remove that label, from every member and the epic, before the last ticket closes. Since Decision 2 gives members their normal `review_role`, the change would then merge with no security review at all (R-212, found by `beads-orch-gu8ff.17`). The human chose option C on `beads-orch-gu8ff.18`: review every change with an integration branch. REQ-131 (e) makes that binding. A rule that reads no label cannot be skipped by removing one, so no latch is needed.
+
+What `security-sensitive` still does: outside a change with an integration branch (standalone tickets, mini changes, repos without integration branches) it keeps the per-ticket swap of ADR-0027 (Decision 2). Inside such a change it tells the planner and the reviewers where security matters, but it changes neither who reviews a ticket nor whether the change review runs.
 
 Rejected:
-- **A review for every change.** Docs-only and tooling changes would pay an Opus run for nothing, and the label already marks where security matters.
+- **Label-based due rule** (the earlier text of this decision). One agent with `bd` removes the label and skips the review of the whole change (R-212).
+- **Label-based due rule with a latch** (option A of `beads-orch-gu8ff.18`). A label never set, or removed before orch's first read, still skips the review.
 - **A review for mini changes.** The replanned ticket's own review already sees the whole mini change (`$BASE...HEAD` of a branch that started from the mini change's integration branch), so the per-ticket swap covers it.
 
 ### Decision 2: The per-ticket swap stops only where the change review replaces it
@@ -77,7 +81,7 @@ The change level gains the node `security-review` (task, orch, effect owner `spe
 
 | Edge | Meaning | Flags / bound |
 |---|---|---|
-| `tickets>security-review:done` | tickets complete, security review due | flags `integration` and `security-review` |
+| `tickets>security-review:done` | tickets complete, security review due (Decision 1, no label read) | flags `integration` and `security-review` |
 | `security-review>archive:approved` | review approved, OpenSpec change | flag `openspec` |
 | `security-review>change-merge:approved` | review approved, no archive | – |
 | `security-review>security-review:changes requested` | a new round after the fixes | bound `review-rounds` |
@@ -177,14 +181,15 @@ An empty value (`""`) turns both off, as it turns off the per-ticket review toda
 ## Consequences and risks
 
 - **A late review finds more at once.** Findings that a per-ticket review caught early now come at the change's end, which can mean a larger fix round. The planner splits it, and the bound holds it for a human after two rounds.
-- **Changes without the label lose the security review.** Before, they had none either (the swap needed the label); this is unchanged.
+- **Every change with an integration branch pays one review.** Docs-only and tooling changes also get an Opus run (at least one round), which they did not get before. Accepted: it closes R-212, and the cost is one run per change instead of one per security-sensitive ticket. The Workflow follow-up measures it. A workspace that wants no security review sets `general.security_review_role = ""`.
+- **A change without any `security-sensitive` ticket now gets a security review.** Before, it had none (the swap needed the label).
 - **One Opus run sees a large diff.** The prompt gives ids and paths, not content, and the agent reads selectively; the follow-up measures the runs.
 - **A mid-upgrade change** at `tickets` whose tickets already had per-ticket security reviews gets one more change review. Accepted: it happens once per in-flight change.
-- **Security.** No new subprocess kind, push, tag, input or plugin-loading path. The review worktree is detached and discarded; nothing from it is merged. Recognition by the change record (not by a label or `review_of`) keeps an agent from turning a ticket into a change review. Findings are untrusted text and reach the planning ticket only escaped, cut and counted. The threat-model assessment and the requirement-index lines are the security architect's part of this change.
+- **Security.** No new subprocess kind, push, tag, input or plugin-loading path. The review worktree is detached and discarded; nothing from it is merged. Recognition by the change record (not by a label or `review_of`) keeps an agent from turning a ticket into a change review. The due rule reads no label, so an agent cannot skip the review by removing `security-sensitive` (R-212, REQ-131 (e)). Findings are untrusted text and reach the planning ticket only escaped, cut and counted. The threat-model assessment and the requirement-index lines are the security architect's part of this change.
 
 ## Migration plan
 
-- **Workspaces:** no `orch.toml` change. The meaning of `general.security_review_role` widens to the change review in repos with integration branches (one `changed` fragment). A workspace that wants no security review sets it to `""`, as today.
+- **Workspaces:** no `orch.toml` change. The meaning of `general.security_review_role` widens to the change review in repos with integration branches, for every change there whatever its labels (one `changed` fragment). A workspace that wants no security review sets it to `""`, as today.
 - **state.json:** change records gain `security_review` when a review is filed. A record without it reads as "no review yet" (Decision 8). An older orch keeps it as an unknown key.
 - **In-flight changes:** at `tickets` they get one change review when their tickets are done; at `archive`, `change-merge` or `done` they get none.
 - **Visible:** the node `security-review` in `orch flow show` and `orch graph`; the review and planning tickets below the epic; ticket reviews of reviewed changes under their normal `review_role`.
@@ -196,24 +201,24 @@ An empty value (`""`) turns both off, as it turns off the per-ticket review toda
 Tickets follow `openspec/changes/change-security-review/tasks.md` (tasks 2.1 to 4.1). Modules and signatures:
 
 - `services/changesecurity.py` (new; standard library and `core` only, no process, no file; one row in the module map of `docs/architecture.md`):
-  - `due(kind: str, has_branch: bool, role: str, labels_of_members: Iterable[Iterable[str]]) -> bool`: Decision 1 (`kind` in Change or BugBatch, `has_branch`, `role != ""`, some member with `security-sensitive`);
+  - `due(kind: str, has_branch: bool, role: str) -> bool`: Decision 1 (`kind` in Change or BugBatch, `has_branch`, `role != ""`); it takes no labels, and `specs._security_due` reads none from Beads (REQ-131 (e));
   - `review_title(name: str, round: int) -> str` and `review_description(folder: str, branch: str, base: str, tickets: Sequence[tuple[str, str]], ids: Sequence[str]) -> str`, with the 200 caps and the omitted counts;
   - `ids(texts: Iterable[str]) -> list[str]`: the sorted, unique REQ-/SREQ- ids;
   - `plan_title(name: str, round: int) -> str` and `plan_description(findings: Sequence[Mapping[str, object]], unsatisfied: Sequence[str]) -> str`: one escaped JSON block, at most 30 findings, each field cut to 500 characters, the omitted count;
   - `review_key(db: str, key: str, round: int) -> str` (`security-review:<db>:<key>:<round>`) and `plan_key(db: str, key: str, round: int) -> str` (`security-fixes:<db>:<key>:<round>`).
 - `core/units.py` / `store/changes.py`: `security_review: SecurityReview | None = None` on the Change and BugBatch records, with `SecurityReview(round: int, ticket: str, plan: str | None, status: Literal["open", "approved", "changes_requested", "held"], rejected: int)`; read and written as the map of Decision 4; absent reads as `None`; a malformed value reads as `None` and logs once per key (ADR-0131 Decision 6).
 - `flowdef.py`: the node and the four edges of Decision 3, the flag `security-review`, the guard on `tickets>archive:done` and `tickets>change-merge:done`. `services/flowengine.py`: rules for the four edges.
-- `specs.sync_specs`: compute the flag with `changesecurity.due`; skip the current review ticket as a late child; report `security-approved` and `security-round`; file a new round after a human removed `needs-human` at the bound.
+- `specs.sync_specs`: compute the flag with `changesecurity.due` from the change record only (no `bd` label read); skip the current review ticket as a late child; report `security-approved` and `security-round`; file a new round after a human removed `needs-human` at the bound.
 - `app/changeflow.py` effects registered by `specs.py`: file round 1 and later rounds (`ensure_ticket`, then store `security_review`); move on after approval; hold at the bound (`needs-human` on the epic with the text of Decision 7). Each catches and logs its errors and keeps the node.
 - `kinds.process_review`: the change review path (recognised only by `security_review.ticket`; detached worktree at the integration branch's head; `change-security-review.md` with `$CHANGE`, `$BASE`, `$BRANCH`; worktree discarded; on `approved` close the ticket and call `_file_new_threats` as for a change member; on `changes_requested` file the planning ticket or hold at the bound).
 - `kinds.process_work` and the `process_review` fallback check: no swap for a ticket of a change for which `due` holds, from orch's change record. `doctor.py`: the security review role check also names the change review.
 - `prompts/change-security-review.md` (new), registered with the feature `threat-modelling`; `prompts/planner.md`; `tests/fakes/agent` recognises `**change security reviewer**` before `**security reviewer**` and rejects while the round is at most `FAKE_CHANGE_SECURITY_REJECT`.
 - Error paths: an effect that raises leaves the record unsaved at its old node and is logged (REQ-711); a malformed or missing result is a failed review attempt as for every review; a `bd` failure while filing leaves no `security_review` entry, and the next pass files again (`ensure_ticket` keeps it once).
 - Tests:
-  - `tests/unit/test_change_security_review.py` (REQ-704 due rule, REQ-706 ids and caps, REQ-709 hostile finding text);
+  - `tests/unit/test_change_security_review.py` (REQ-704 due rule: no label, label removed, empty role, mini change; REQ-706 ids and caps, REQ-709 hostile finding text);
   - `tests/unit/test_flowdef.py`, `tests/unit/test_flowengine.py`, `tests/unit/test_changeflow.py` (the new edges, REQ-688);
   - `tests/unit/test_prompts.py` (REQ-707);
   - `tests/integration/test_change_security_review.py` (REQ-704 to REQ-711 with the fake `bd` and fake agent) and `tests/integration/test_fake_agent.py`;
-  - `tests/e2e/test_change_security_review_flow.py`: one change with a security-sensitive ticket through two rounds to the change merge.
+  - `tests/e2e/test_change_security_review_flow.py`: one change with an integration branch through two rounds to the change merge; one of its tickets carries `security-sensitive` and still gets its normal `review_role` (REQ-705). The no-label and label-removed cases are `test_req131_e_…` tests (REQ-131 (e)).
 - Mark the implementation tickets `security-sensitive`: they parse agent output, file tickets from it and run a review agent in a worktree.
 - Docs in the same change: `docs/guide/how/threat-modelling.md`, `docs/guide/how/review.md`, `docs/guide/how/integration-branches.md`, `docs/agents/security-reviewer.md`, `docs/agents/architect.md`, `docs/reference/configuration.md`, `docs/reference/prompts.md`, `docs/reference/labels.md`, the template comments for `security_review_role`, `docs/architecture.md`, the security index, and the `changed` fragment.

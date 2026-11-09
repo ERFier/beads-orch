@@ -19,7 +19,7 @@ When every ticket of a change, its archive ticket included, is merged into the i
 - **THEN** it merges into the base branch without waiting, and the log names its score
 
 #### Scenario: Change merge waits for the security review
-- **WHEN** every ticket of change `x` with a security-sensitive ticket is merged into `feature/x` and its change security review is open
+- **WHEN** every ticket of change `x` is merged into `feature/x` and its change security review is open
 - **THEN** the epic of `x` has no `ready-to-merge` and no archive ticket is filed
 
 ### Requirement: A new threat from a change's security review is filed in the change

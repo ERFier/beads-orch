@@ -7,7 +7,7 @@ Each task is one ticket. "Files" lists what it touches, and "Gate" is the ticket
 Where the tests go:
 - **Unit:** the pure helper (`tests/unit/test_change_security_review.py`): the due rule, the review and planning ticket texts, the id extraction with its caps, the escaped findings block. Also the flow definition and engine rules (`tests/unit/test_flowdef.py`, `tests/unit/test_flowengine.py`, `tests/unit/test_changeflow.py`) and the rendered prompts (`tests/unit/test_prompts.py`). They run in-process and start no process.
 - **Integration:** filing, approval, findings, the bound, the no-swap rule and the error paths with temporary git repos, the fake `bd` and the fake agent (`tests/integration/test_change_security_review.py`), and the fake agent's new role (`tests/integration/test_fake_agent.py`).
-- **e2e:** one test of the whole loop (`tests/e2e/test_change_security_review_flow.py`): a change with a security-sensitive ticket whose ticket gets a normal review, whose change review requests changes once, whose fix is planned and merged, and whose second round approves before the archive and the change merge. No lower tier shows that chain.
+- **e2e:** one test of the whole loop (`tests/e2e/test_change_security_review_flow.py`): a change with an integration branch whose `security-sensitive` ticket gets a normal review, whose change review requests changes once, whose fix is planned and merged, and whose second round approves before the archive and the change merge. No lower tier shows that chain.
 
 No test may call a real model or a real `bd`. No existing test is weakened or removed; an existing test that pins the per-ticket swap for a ticket of an integration change is changed to the new rule only where REQ-705 says so, and the PR names it. Requirement tests are named `test_req<n>_…`; one test per behaviour, parametrized where scenarios differ only by data.
 
@@ -32,13 +32,13 @@ Task 2.2 depends on 2.1. Task 2.3 depends on nothing in section 2. Task 2.4 depe
 
 - [ ] 2.1 The pure helper (REQ-704 due rule, REQ-706 texts, REQ-709 findings block).
   - `services/changesecurity.py` (new), standard library and `core` only. It holds:
-    - `due(kind, has_branch, role, labels_of_members) -> bool` for Decision 1 (Change or BugBatch, an integration branch, a non-empty role, a `security-sensitive` member);
+    - `due(kind, has_branch, role) -> bool` for Decision 1 (Change or BugBatch, an integration branch, a non-empty role); it takes no labels, and its caller reads none from Beads (REQ-131 (e));
     - the review ticket title and description from given values (folder, branches, ticket ids and titles, ids), with the 200 caps and the omitted counts;
     - `ids(texts) -> list[str]`, the sorted REQ-/SREQ- ids in the given texts;
     - the planning ticket title and description, with the findings and unsatisfied requirements as one escaped JSON block, at most 30 findings, each field cut to 500 characters, and the omitted count;
     - the orch-keys `security-review:<db>:<key>:<round>` and `security-fixes:<db>:<key>:<round>`.
   - Files: `src/beads_orch/services/changesecurity.py`, `tests/unit/test_change_security_review.py`, `docs/architecture.md` (one module-map row).
-  - Verify (unit): the REQ-704 due scenarios (with and without the label, empty role, mini change), the REQ-706 "Ids listed" scenario and the caps, and the REQ-709 "Hostile finding text" scenario for the description, each as `test_req<n>_…`; the import-boundary test passes.
+  - Verify (unit): the REQ-704 due scenarios (no label at all, label removed, empty role, mini change), the REQ-706 "Ids listed" scenario and the caps, and the REQ-709 "Hostile finding text" scenario for the description, each as `test_req<n>_…`; the import-boundary test passes.
   - Gate: `python -m pytest -q tests/unit/test_change_security_review.py tests/unit/test_import_boundaries.py`
 
 - [ ] 2.2 The change-level node, its effects and the record field (REQ-704, REQ-706, REQ-708 to REQ-711, modified REQ-688).
@@ -82,7 +82,7 @@ Task 2.2 depends on 2.1. Task 2.3 depends on nothing in section 2. Task 2.4 depe
 - [ ] 3.1 Update the docs and the role notes.
   - `docs/guide/how/threat-modelling.md` (under 4096 bytes, `Features: \`threat-modelling\``): the change review in repos with integration branches, the per-ticket review elsewhere, the rounds and the planning ticket, and Details naming ADR-0165 and the spec `change-security-review` as plain code text while the change is unarchived (decision of 2026-11-09).
   - `docs/guide/how/review.md` and `docs/guide/how/integration-branches.md`: one sentence each on the change review before the archive and the change merge.
-  - `docs/agents/security-reviewer.md`: the rules phrased for both subjects (ticket and change). `docs/agents/architect.md` and `src/beads_orch/prompts/planner.md`: `security-sensitive` asks for one security review of the change (per ticket in repos without integration branches).
+  - `docs/agents/security-reviewer.md`: the rules phrased for both subjects (ticket and change). `docs/agents/architect.md` and `src/beads_orch/prompts/planner.md`: every change with an integration branch gets one security review whatever its labels; `security-sensitive` marks where security matters and swaps the reviewer per ticket only outside such a change (standalone tickets, mini changes, repos without integration branches).
   - `docs/reference/configuration.md` and the `confkeys` help of `general.security_review_role`, the comments in `src/beads_orch/templates/orch.toml` and `orch-workspace.toml`, `docs/reference/prompts.md` (`change-security-review.md`, `$CHANGE`), `docs/reference/labels.md` (`security-sensitive`), `docs/reference/flow-graph.md` if it lists the change-level nodes.
   - `docs/architecture.md`: the change level's new node in the flow paragraph.
   - `changelog.d/+beads-orch-1j7c2.changed.md`: one fragment.
@@ -101,4 +101,4 @@ Task 2.2 depends on 2.1. Task 2.3 depends on nothing in section 2. Task 2.4 depe
 ## Workflow follow-up
 
 - Two weeks after the release, report from `orch metrics` and the journal: security-review runs and their cost per change, against the baseline in the proposal (288 runs, $169 since 2026-11-01, 42 changes), the rounds per change, and how many changes reached the bound.
-- For the first three changes with a security-sensitive ticket after the release, check that each got exactly one round-1 review ticket, that its tickets were reviewed with their normal `review_role`, and that the change merge waited for the approval. File a bug in the change's area for any deviation.
+- For the first three changes with an integration branch after the release, check that each got exactly one round-1 review ticket, that its tickets were reviewed with their normal `review_role`, and that the change merge waited for the approval. File a bug in the change's area for any deviation.

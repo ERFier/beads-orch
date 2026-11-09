@@ -1,18 +1,22 @@
 ## ADDED Requirements
 
-### Requirement: A change with a security-sensitive ticket gets one change security review
-When the tickets of a Change or BugBatch with an integration branch are done, orch SHALL move it to the change-level node `security-review` instead of `archive` or `change-merge` if `general.security_review_role` is not empty and its epic or a ticket in its record or below its epic carries `security-sensitive`. Otherwise the change SHALL go on as before. A MiniChange SHALL never get this review. (REQ-704)
+### Requirement: A change with an integration branch gets one change security review
+When the tickets of a Change or BugBatch with an integration branch are done and `general.security_review_role` is not empty, orch SHALL move it to the node `security-review` instead of `archive` or `change-merge`. No Beads label SHALL decide this; the rule SHALL read no label of the epic or its tickets (REQ-131 (e)). With an empty role the change SHALL go on as before. A MiniChange SHALL never get this review. (REQ-704)
 
-#### Scenario: Change with a security-sensitive ticket
-- **WHEN** every ticket of the OpenSpec change `x` with integration branch `feature/x` is closed and one of them carries `security-sensitive`
+#### Scenario: Change with an integration branch
+- **WHEN** every ticket of the OpenSpec change `x` with integration branch `feature/x` is closed
 - **THEN** the change moves `tickets → security-review`, no archive ticket is filed yet, and the epic of `x` has no `ready-to-merge`
 
-#### Scenario: Change without a security-sensitive ticket
-- **WHEN** every ticket of the OpenSpec change `y` with an integration branch is closed and none carries `security-sensitive`
-- **THEN** the change moves `tickets → archive` as before and no security review ticket is filed
+#### Scenario: Change without any security-sensitive ticket
+- **WHEN** every ticket of the OpenSpec change `y` with an integration branch is closed and neither its epic nor any ticket ever carried `security-sensitive`
+- **THEN** the change moves `tickets → security-review` and a security review ticket is filed
+
+#### Scenario: Label removed before the tickets are done
+- **WHEN** an agent removed `security-sensitive` from the epic and every member of change `x` with integration branch `feature/x` before its last ticket closed
+- **THEN** the change still moves `tickets → security-review` and a security review ticket is filed
 
 #### Scenario: Security review turned off
-- **WHEN** `[general] security_review_role = ""` and the tickets of change `x` with a security-sensitive ticket are done
+- **WHEN** `[general] security_review_role = ""` and the tickets of change `x` with integration branch `feature/x` are done
 - **THEN** the change moves `tickets → archive` and no security review ticket is filed
 
 #### Scenario: Mini change
