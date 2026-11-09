@@ -106,7 +106,7 @@ def test_defaults_filled(tmp_path):
     cfg = load(tmp_path, table('steps = ["close-candidates"]'))
     p = cfg.pipelines["sys"]
     assert p["release_branch"] == "main"
-    assert p["validate_command"] == "openspec validate {change} --strict"
+    assert p["validate_command"] == "openspec validate {change} --type change --strict"
     assert p["propose_role"] == "propose"
     assert p["commands"] == {} and p["human"] == {}
     assert p["max_changes"] == 1
