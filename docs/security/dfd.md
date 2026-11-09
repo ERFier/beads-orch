@@ -607,6 +607,7 @@ flowchart LR
 Trust-boundary crossings that matter:
 
 - **F121 → F122 (agent-controlled merge state → orch's decision to commit).** Whether orch commits, gates and reviews depends on git's view of a worktree the agent controls (REQ-97).
+- **F121 → F122 → P33 (agent-controlled ancestry → the base's history).** The agent can point `MERGE_HEAD` or its branch at another unit's commits; orch's commit and the later merge then carry them as ancestors, which no tree diff shows (R-213, REQ-106 (j), (k)).
 - **F124 (stored state replaces a gate).** An orch-written record decides that no gate runs (REQ-100). This is the mirror of ADR-0013's `gate_ok` reuse, and it fails closed: a match means "failed", not "passed".
 - **F126 → F127 → F128/F129/F130 (untrusted gate output → text in orch's records).** The ids cross into the finding, the history, the next prompt, the log, a plugin argument and another ticket's notes (REQ-95, REQ-51, REQ-52).
 - **F120/F123 (agent-chosen file names → the next prompt).** Path names cross as text.
