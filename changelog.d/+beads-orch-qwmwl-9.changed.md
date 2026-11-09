@@ -1,1 +1,0 @@
-A base conflict now counts against the new `[general] max_conflict_sendbacks` (default 3) instead of `max_sendbacks`, which keeps red or timed-out merge gates. Releasing a ticket from `needs-human` renews a used-up send-back budget. `orch status` shows both counters.
