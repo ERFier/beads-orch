@@ -50,7 +50,9 @@ def logs(capsys):
 
 
 @pytest.mark.req("REQ-687")
-def test_req687_transition_event():
+def test_req687_transition_event(monkeypatch):
+    # the registered effect files an archive ticket (bd); this test is about the event only
+    monkeypatch.setitem(changeflow.EFFECTS, TO_ARCHIVE, changeflow.NONE)
     s = seed("tickets")
     t = changeflow.fire(s, CHANGE, "tickets-done", flags=["openspec"])
     assert t is not None and t.edge.id == "tickets>archive:done" and t.after == "archive"
