@@ -82,6 +82,7 @@ from .core.units import (
 )
 from .flow import one_line
 from .gitops import (
+    RESULT_NAME,
     KeepError,
     _head,
     apply_send_back,
@@ -890,6 +891,10 @@ def _process_work(db, i, role, rc, s, w):
     if note:
         old = st.get("findings")
         st["findings"] = note + (f"\n\n{old}" if old else "")
+    review = ARCH_REVIEW_LABEL in labels(i)
+    start_tip = _head(path) if review else ""  # a failed review goes back to it
+    # B of the path check (REQ-701)
+    merge_tip = _head(path, f"refs/heads/{merge_base}") if review else ""
     with reference_lease(rc, db) as (snap, refs):
         fitted = _fit(
             db,
@@ -943,6 +948,18 @@ def _process_work(db, i, role, rc, s, w):
         return
 
     res = res or {}
+    if review and (not ok or res.get("status") != "done"):  # never the defect branch (REQ-701)
+        _restore_review_worktree(path, branch, start_tip)
+        if res.get("status") == "defect":
+            why = "architecture review returned status defect"
+        else:
+            why = (
+                res.get("summary")
+                or meta.get("result_error")
+                or (meta.get("detail") if meta["kind"] == "unfinished" else None)
+                or "agent run failed"
+            )
+        return w.call(fail, db, i, role, rc, s, why)
     if res.get("status") == "defect":  # the tester found a bug in production code
         _run_fix(db, tid, path, st)
         commit_all(path, commit_subject(db, path, i, st), commit_body(tid, res, meta["tool"]))
@@ -995,6 +1012,17 @@ def _process_work(db, i, role, rc, s, w):
         _agent_done(db, tid, w)
         return w.call(fail, db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
 
+    if review:  # read-only by a path check (REQ-701): only the target may change
+        extra = _review_changed(
+            path, merge_tip, start_tip, _arch_target(db), merging=merged == "conflict"
+        )
+        if extra:
+            _restore_review_worktree(path, branch, start_tip)
+            _agent_done(db, tid, w)
+            return w.call(
+                fail, db, i, role, rc, s, f"architecture review changed {paths_text(extra)}"
+            )
+
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
     if (
         merge_base != base
@@ -1007,8 +1035,9 @@ def _process_work(db, i, role, rc, s, w):
     if decision:
         st["decision"] = decision
     body = commit_body(tid, res, meta["tool"], decision)
-    _run_fix(db, tid, path, st)
-    if decision:
+    if not review:  # a fix command could change more than the target (REQ-701)
+        _run_fix(db, tid, path, st)
+    if decision or review:
         commit_all(path, subject, body, allow_empty=True)
     else:
         commit_all(path, subject, body)
@@ -1074,7 +1103,8 @@ def _process_work(db, i, role, rc, s, w):
 
     _plan_mitigations(db, i, res)
 
-    if rc.get("run_tests", True) and not st.get("decision"):
+    # a decision or an architecture review is reviewed even without a file change (REQ-701)
+    if rc.get("run_tests", True) and not st.get("decision") and not review:
         tree = _head(path, "HEAD^{tree}")
         if tree and tree == _head(path, f"refs/heads/{base}^{{tree}}"):
             reason = f"{NO_CHANGE_REASON}{base}"
@@ -2274,6 +2304,80 @@ def _arch_target(db: str) -> str:
     """The target document of the repo's architecture review (ADR-0164 Decision 1)."""
     table = _config.architecture_review(C.repos.get(db) or {})
     return table["target"] if table else _config._AR_TARGET
+
+
+_EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbd53f49"
+
+
+def _clear_hiding_flags(path: str) -> set[str]:
+    """Clear skip-worktree and assume-unchanged flags, so `add -A` sees every change.
+
+    `update-index` takes no `--` before paths, so a flagged name that starts with `-` cannot be
+    cleared safely: it is returned and counts as changed."""
+    out = git("ls-files", "-v", "-z", cwd=path, check=False).stdout
+    flagged = [e[2:] for e in out.split("\0") if len(e) > 2 and e[0] in "hsS"]
+    unsafe = {f for f in flagged if f.startswith("-")}
+    ok = [f for f in flagged if f not in unsafe]
+    for n in range(0, len(ok), 200):
+        for flag in ("--no-skip-worktree", "--no-assume-unchanged"):  # one flag per call
+            git("update-index", flag, *ok[n : n + 200], cwd=path, check=False)
+    return unsafe
+
+
+def _tree_diff(path: str, a: str, b: str) -> set[str]:
+    out = git(
+        "diff-tree", "-r", "--name-only", "--no-renames", "-z", a, b, cwd=path, check=False
+    ).stdout
+    return {p for p in out.split("\0") if p}
+
+
+def _review_changed(
+    path: str, base_tip: str, start_tip: str, target: str, *, merging: bool = False
+) -> list[str]:
+    """Paths other than `target` a review run changed (REQ-701), commits of any run included.
+
+    What would be committed is checked, not the worktree: hiding flags are cleared, everything
+    is staged and the resulting tree is compared. B is the tip of the branch orch merges and
+    `start_tip` the branch tip, both recorded by orch before the run; F is `merge-base B
+    start_tip`, never derived from the agent's HEAD. A path counts when its entry differs from
+    F's and from B's, so conflict resolutions that took the base side do not. HEAD must still
+    be `start_tip` and MERGE_HEAD exactly the merge orch left open (`merging`: B) or absent,
+    else `.git` counts as changed. A non-regular target (symlink, directory, gitlink) counts
+    as changed."""
+    mb = git("merge-base", base_tip, start_tip, cwd=path, check=False) if base_tip else None
+    fork = mb.stdout.strip() if mb is not None and mb.returncode == 0 else ""
+    head = git("rev-parse", "-q", "--verify", "HEAD", cwd=path, check=False).stdout.strip()
+    mh = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).stdout.strip()
+    moved = (bool(start_tip) and head != start_tip) or mh != (base_tip if merging else "")
+    stuck = _clear_hiding_flags(path)
+    git("add", "-A", cwd=path)
+    tree = git("write-tree", cwd=path).stdout.strip()
+    changed = _tree_diff(path, fork or _EMPTY_TREE, tree)
+    if base_tip:
+        changed &= _tree_diff(path, base_tip, tree)
+    changed |= stuck
+    changed.discard(RESULT_NAME)
+    changed.discard(target)
+    if moved and not changed:
+        changed.add(".git")
+    entry = git("--literal-pathspecs", "ls-tree", "-z", tree, "--", target, cwd=path, check=False)
+    if entry.stdout.strip("\0") and entry.stdout.split(" ", 1)[0] not in ("100644", "100755"):
+        changed.add(target)
+    return sorted(changed)
+
+
+def _restore_review_worktree(path: str, branch: str, start: str) -> None:
+    """Drop the agent's commits and edits after a failed review: back to the run's start.
+
+    Only the ticket branch is reset; another ref is never moved."""
+    if not start:
+        return
+    git("checkout", "-qf", "-B", branch, start, cwd=path, check=False)
+    ref = git("symbolic-ref", "-q", "HEAD", cwd=path, check=False).stdout.strip()
+    if ref != f"refs/heads/{branch}":
+        return
+    git("reset", "--hard", start, cwd=path, check=False)
+    git("clean", "-fdq", "-e", RESULT_NAME, cwd=path, check=False)
 
 
 def work_prompt_parts(
