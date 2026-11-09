@@ -22,6 +22,7 @@ LITERAL_FALLBACK = re.compile(
         ("general.timeout_s", 3600),
         ("general.max_sendbacks", 3),
         ("general.security_review_role", "security-review"),
+        ("repos.*.fix_command", ""),
     ],
 )
 def test_default_reads_the_catalog_value(path, expected):
