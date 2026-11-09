@@ -23,8 +23,10 @@ from string import Template
 from typing import NamedTuple, cast
 
 from . import confkeys, gitops, openspec, pool, speckit
+from . import state as state_mod
 from .app import changeflow
 from .beads import (
+    _fresh_reads,
     all_issues,
     bd_close,
     bd_create,
@@ -760,6 +762,19 @@ def _folder_texts(repo: str, path: str) -> list[str]:
     return out
 
 
+def _hold_epic_once(repo: str, epic: str, why: str, who: str) -> None:
+    """Put `needs-human` with the reason on the epic unless it carries it; errors are logged."""
+    try:
+        with _fresh_reads():
+            held = "needs-human" in labels(issue(repo, epic))
+        if held:
+            return
+        log(f"{who}: {why}")
+        gitops.needs_human(repo, epic, why)
+    except Exception as e:  # noqa: BLE001 - the hold is best effort; the node stays anyway
+        log(f"{who}: {e}")
+
+
 @changeflow.effect("change", "security-review>security-review:changes requested")
 @changeflow.effect("change", "tickets>security-review:done")
 def _fx_file_security_review(s: dict, ref: UnitRef, _t: object) -> None:
@@ -784,12 +799,15 @@ def _fx_file_security_review(s: dict, ref: UnitRef, _t: object) -> None:
         [(t, str(i.get("title") or "")) for t, i in rows],
         changesecurity.ids(texts),
     )
+    lbls = [f"role:{role}", *([lbl] if (lbl := change_label(Ref(repo, path))) else [])]
+    key = changesecurity.review_key(repo, path, round_)
+    title = changesecurity.review_title(name, round_)
     tid = ensure_ticket(
         repo,
-        changesecurity.review_key(repo, path, round_),
-        changesecurity.review_title(name, round_),
+        key,
+        title,
         desc,
-        [f"role:{role}", *([lbl] if (lbl := change_label(Ref(repo, path))) else [])],
+        lbls,
         _archive_priority(repo, unit, name, s),
         epic,
         "task",
@@ -797,17 +815,11 @@ def _fx_file_security_review(s: dict, ref: UnitRef, _t: object) -> None:
         closed_ok=False,
         inherit_labels=False,
     )
-    row = issue(repo, tid)
-    if not (
-        tid.startswith(epic + ".")
-        and f"role:{role}" in labels(row)
-        and row.get("status") != "closed"
-    ):  # a decoy carrying the marker is never the review (REQ-706)
-        log(f"{unit.key}: security review ticket {tid} is not one orch filed; ignored")
-        try:
-            label_add(repo, epic, "needs-human")
-        except Exception as e:  # noqa: BLE001 - the hold is best effort; the node stays anyway
-            log(f"{unit.key}: {e}")
+    with _fresh_reads():
+        row = issue(repo, tid)
+    if not changesecurity.keyed_row_ok(row, epic=epic, title=title, lbls=lbls):
+        log(changesecurity.foreign_log(key, tid))  # a decoy carrying the marker (REQ-248 f)
+        _hold_epic_once(repo, epic, changesecurity.foreign_why(tid, key), unit.key)
         raise ValueError(f"security review ticket {tid} is not one orch filed")
     # the count is reset only here, after a round was filed from a released hold
     rejected = 0 if state.get("status") == "held" else _int(state.get("rejected"))
@@ -936,6 +948,22 @@ def _fire_tickets_done(s, ref: UnitRef, unit: ChangeUnit, flags: tuple[str, ...]
     return True
 
 
+def _closed_without_result(repo: str, ref: UnitRef, unit: ChangeUnit, tid: str) -> bool:
+    """Whether the review ticket is closed while the record, read fresh, is still open.
+
+    The review job closes the ticket before it saves the record (ADR-0046), so a record that is
+    open on disk while a `runs` entry names the ticket is a review being handled, not a bypass.
+    """
+    with _fresh_reads():
+        if not _closed(repo, tid):
+            return False
+    fresh = state_mod.load_state()
+    rec = change_repo(fresh).get(ref.db, ref.key)
+    if rec is None or _review_state(rec).get("status") != "open":
+        return False
+    return not any(e.get("tid") == tid for e in state_mod.runs(fresh).values())
+
+
 def _security_step(s, ref: UnitRef, unit: ChangeUnit, flags: tuple[str, ...]) -> None:
     """At the node `security-review`: report the approved review or the next round."""
     repo = ref.db
@@ -954,6 +982,14 @@ def _security_step(s, ref: UnitRef, unit: ChangeUnit, flags: tuple[str, ...]) ->
             and "needs-human" not in labels(issue(repo, unit.epic))
         ):
             outcome = "security-round"
+        if (
+            status == "open"
+            and isinstance(unit, (ChangeRecord, BugBatchRecord))
+            and unit.epic
+            and (tid := _review_ticket(unit))
+            and _closed_without_result(repo, ref, unit, tid)
+        ):
+            _hold_epic_once(repo, unit.epic, changesecurity.closed_why(tid), unit.key)
         if outcome is None:
             return
         changeflow.fire(s, ref, outcome, flags=flags)
