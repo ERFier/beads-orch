@@ -783,13 +783,12 @@ def _fx_file_security_review(s: dict, ref: UnitRef, _t: object) -> None:
         [(t, str(i.get("title") or "")) for t, i in rows],
         changesecurity.ids(texts),
     )
-    lbl = change_label(Ref(repo, path))
     tid = ensure_ticket(
         repo,
         changesecurity.review_key(repo, path, round_),
         changesecurity.review_title(name, round_),
         desc,
-        [f"role:{role}", *([lbl] if lbl else [])],
+        [f"role:{role}", *([lbl] if (lbl := change_label(Ref(repo, path))) else [])],
         _archive_priority(repo, unit, name, s),
         epic,
         "task",
