@@ -94,6 +94,7 @@ from .gitops import (
     commit_body,
     commit_subject,
     ensure_base,
+    foreign_commits,
     keep_replanned,
     merge_or_hold,
     merge_unit,
@@ -1592,6 +1593,13 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
             base=base,
         )
         wi.repo.unlink_review(db, rid)
+        return
+    # REQ-106 (j): no reviewer on a branch carrying another open unit's commits
+    why = foreign_commits(db, tid, s, f"refs/heads/{branch}", base)
+    if why is not None:
+        _reset_checkout(path)
+        log(f"{tid}: {why}; no review")
+        fire("cannot-run", reason=why)
         return
     tool = _choose_for(
         s,
