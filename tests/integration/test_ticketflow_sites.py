@@ -452,7 +452,7 @@ def test_req664_conflict_before_the_review(workspace, monkeypatch, seen, tmp_pat
     assert _moves(seen, _rid(ws, tid)) == ["start>closed"]  # by base-conflict, never run
     moves = _moves(seen, tid)
     assert moves[moves.index("attempt-gate>review") + 1] == "review>implement"
-    assert _record(tid).sendbacks == 1
+    assert _record(tid).conflict_sendbacks == 1
     assert _moves(seen, _rid(ws, tid, 2))[-1] == "run>approved"  # the next round is reviewed
 
 
@@ -597,5 +597,5 @@ def test_base_conflict_after_checks_takes_the_send_back_edge_once(
     monkeypatch.setattr(kinds, "ensure_base", ensure_base)
     loop.run(once=True)
     assert _moves(seen, tid)[:4] == [*CHAIN[:3], "post-run-checks>implement"]
-    assert _record(tid).sendbacks == 1
+    assert _record(tid).conflict_sendbacks == 1
     _contiguous(seen, tid)

@@ -98,7 +98,7 @@ Optional keys, written by `orch graph` and absent when there is nothing to show:
 | Key | Type | Meaning |
 |---|---|---|
 | `role` | string or `null` | the ticket's role (`beads.role_of`) |
-| `loops` | object | bound id of the `ticket` level (`attempts`, `review-rounds`, `sendbacks`, `replans`) to an integer ≥ 0, so a reader can put a count on the edge that carries the bound |
+| `loops` | object | bound id of the `ticket` level (`attempts`, `review-rounds`, `sendbacks`, `conflict-sendbacks`, `replans`) to an integer ≥ 0, so a reader can put a count on the edge that carries the bound |
 | `path` | array of record | measured past steps from the run journal, in journal order: `{step, start, end, duration_s, outcome}`; `step` is an existing `<level>:<node>`, `start`, `end` and `outcome` are strings, `duration_s` is a number ≥ 0 |
 | `queue` | integer ≥ 1 | the 1-based dispatch queue position, as `orch queue` prints it; absent for items the loop would not start now; a ticket below a running ticket has no `queue`, as in `orch queue` |
 

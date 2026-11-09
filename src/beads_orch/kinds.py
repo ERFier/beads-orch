@@ -1710,7 +1710,7 @@ def _fx_review_stop(db, tid, transition, w) -> None:
 
 
 @ticketflow.effect("review>implement:base conflict")
-@ticketflow.effect("review>needs-human:send-backs used up")
+@ticketflow.effect("review>needs-human:conflicts used up")
 def _fx_review_conflict(db, tid, transition, w) -> None:
     if (x := _FX.get(None)) is None:
         return

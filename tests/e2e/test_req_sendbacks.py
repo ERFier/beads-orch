@@ -265,7 +265,8 @@ def test_req99_e_post_run_conflict_adds_one_and_shares_the_counter(workspace, tm
     subprocess.run(["git", "commit", "-qam", "Change readme on develop"], cwd=toolkit, check=True)
     ws.orch("run", "--max", "1")  # the agent aborts the conflicting merge: post-run send-back
     st = _st(ws, tid)
-    assert st["sendbacks"] == 2
+    assert st["sendbacks"] == 1  # a base conflict counts against its own bound
+    assert st["conflict_sendbacks"] == 1
     assert st["attempts"] == 0
     assert "conflicts after your run in: README" in st["findings"]
     assert sum(h.startswith("Sent back: ") for h in st["history"]) == 2

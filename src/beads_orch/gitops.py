@@ -3179,7 +3179,7 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
 
 
 @ticketflow.effect("post-run-checks>implement:base conflict")
-@ticketflow.effect("post-run-checks>needs-human:send-backs used up")
+@ticketflow.effect("post-run-checks>needs-human:conflicts used up")
 @ticketflow.effect("merge>implement:send-back")
 @ticketflow.effect("merge>needs-human:send-backs used up")
 def _fx_send_back(db, tid, transition, w) -> None:
