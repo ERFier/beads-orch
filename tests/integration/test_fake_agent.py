@@ -9,6 +9,8 @@ import sys
 import uuid
 from pathlib import Path
 
+import pytest
+
 FAKE = str(Path(__file__).parents[1] / "fakes" / "agent")
 
 
@@ -569,3 +571,56 @@ def test_engine_markers_call_podman_and_ignore_its_failure(tmp_path):
         "run -d alpine sleep 1000",
         "volume create agentvol",
     ]
+
+
+def run_change_security(tmp_path: Path, first: str, title: str, **extra: str) -> dict:
+    """Run the fake as a reviewer with an `orch-agent` stub that keeps the result it is given."""
+    bindir = tmp_path / "bin"
+    bindir.mkdir(exist_ok=True)
+    out = tmp_path / "result.json"
+    stub = bindir / "orch-agent"
+    stub.write_text(f"#!/bin/sh\ncat > {out}\n", encoding="utf-8")
+    stub.chmod(0o755)
+    env = {
+        **os.environ,
+        "ORCH_TICKET": "t-1",
+        "ORCH_DB": "db",
+        "PATH": f"{bindir}{os.pathsep}{os.environ['PATH']}",
+        **extra,
+    }
+    env.pop("FAKE_CHANGE_SECURITY_REJECT", None)
+    env.update(extra)
+    prompt = f"{first}\nbody\n# Ticket t-1: {title}\n"
+    subprocess.run(
+        [sys.executable, FAKE, "-p", prompt, "--session-id", "x"],
+        env=env,
+        capture_output=True,
+        text=True,
+        cwd=tmp_path,
+        check=True,
+    )
+    return json.loads(out.read_text(encoding="utf-8"))
+
+
+@pytest.mark.req("REQ-707")
+def test_req707_fake_agent(tmp_path):
+    change = "You are the **change security reviewer** for change c in repo `r`."
+    per_ticket = "You are the **security reviewer** for ticket t-1 in repo `r`."
+    r1 = "Security review of change c (round 1)"
+    r2 = "Security review of change c (round 2)"
+    assert run_change_security(tmp_path, change, r1)["status"] == "approved"
+    rejected = run_change_security(tmp_path, change, r1, FAKE_CHANGE_SECURITY_REJECT="1")
+    assert rejected["status"] == "changes_requested"
+    assert rejected["findings"] == [
+        {"file": "src/x.py:1", "issue": "[High] fake finding", "fix": "fake fix"}
+    ]
+    assert (
+        run_change_security(tmp_path, change, r2, FAKE_CHANGE_SECURITY_REJECT="1")["status"]
+        == "approved"
+    )
+    assert (
+        run_change_security(tmp_path, change, r1, FAKE_CHANGE_SECURITY_REJECT="x")["status"]
+        == "approved"
+    )
+    per = run_change_security(tmp_path, per_ticket, r1, FAKE_CHANGE_SECURITY_REJECT="1")
+    assert per["status"] == "approved" and per["new_threats"][0]["system"] is True
