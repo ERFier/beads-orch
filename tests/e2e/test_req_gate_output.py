@@ -2,7 +2,7 @@
 
 REQ-95 (a)-(e) are unit cases that tests/test_gate.py already proves (`gate_test_ids` and the
 failure finding); they are referenced below, with two finding-level additions here. (f) and (g)
-and all of REQ-96 live here. Unit cases run `gitops.run_gate` on a temporary git repo with
+and all of REQ-96 live here. Unit cases run `gates.run_gate` on a temporary git repo with
 `subprocess` spies; flow cases run the real `orch` against the fakes.
 """
 

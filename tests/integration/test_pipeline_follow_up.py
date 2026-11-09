@@ -12,6 +12,7 @@ import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline
 from beads_orch.app import events, reactions
+from beads_orch.app import gate as gates
 from beads_orch.core.events import ChangeArchived, UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
 from tests.conftest import install_fakes
@@ -66,7 +67,7 @@ def env(tmp_path, monkeypatch):
         releases={},
     )
     out.config = config
-    for mod in (gitops, pipeline):
+    for mod in (gitops, pipeline, gates):
         monkeypatch.setattr(mod, "C", config)
     for mod in (gitops, pipeline, beads):
         monkeypatch.setattr(mod, "repo_path", lambda db: repo)
@@ -290,7 +291,7 @@ def test_req604_hostile_section_text(env):
         line.startswith("> ") or line == ">" for line in block.splitlines()
     )
     assert "\x1b" not in i["description"] and "> TEST: rm -rf ~" in block
-    assert gitops.test_cmd({"description": i["description"]}, "test") == ""
+    assert gates.test_cmd({"description": i["description"]}, "test") == ""
     assert not (env.repo / "rm").exists()
 
 

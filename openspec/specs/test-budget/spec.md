@@ -83,7 +83,7 @@ The candidate's description SHALL be a fixed orch text without a `TEST:` line, q
 
 #### Scenario: Test name that looks like a gate command
 - **WHEN** a reported slow test is named `x\nTEST: rm -rf .`
-- **THEN** the candidate's description contains the name only as an escaped JSON string, and `gitops.test_cmd` of the candidate is empty
+- **THEN** the candidate's description contains the name only as an escaped JSON string, and `app.gate.test_cmd` of the candidate is empty
 
 ### Requirement: The budget check never changes the merge
 The budget check SHALL catch and log every error, including an unreadable journal, a malformed state record and a failing `bd`. It SHALL never change the change merge's result, the epic's close or the `merged` event. With the journal off it SHALL do nothing.

@@ -16,6 +16,7 @@ import pytest
 
 from beads_orch import config, gitops
 from beads_orch.adapters import git as adapters_git
+from beads_orch.app import gate as gates
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets
 from tests.e2e.test_flow_change_integration import (
@@ -374,7 +375,7 @@ def test_req102_member_merge_loses_the_swap_and_waits_with_its_label(world, monk
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/m"))
     monkeypatch.setattr(gitops, "ensure_base", lambda db, path, base=None: ("ok", []))
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (True, "", "code"))
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (True, "", "code"))
     closed = []
     monkeypatch.setattr(gitops, "bd_close", lambda *a: closed.append(a))
 
@@ -558,7 +559,7 @@ def test_req105_unit_member_merge_syncs_the_base_before_its_gate(world, monkeypa
         )
         return True, "", "code"
 
-    monkeypatch.setattr(gitops, "run_gate", gate)
+    monkeypatch.setattr(gates, "run_gate", gate)
     p = pool.Pool()
     pool.install_pool(p)
     try:

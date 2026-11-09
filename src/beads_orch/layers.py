@@ -1154,7 +1154,8 @@ def records(cfg: Any, selection: Selection) -> list[KeyRecord]:
 def components(cfg: Any, repo: str | None, paths: list[str]) -> list[dict]:
     """Per gate stage: the gate rules the paths match and the command a change touching only
     them runs (the existing rule selection)."""
-    from . import gitops
+    from .config import GATE_STAGES
+    from .services import gate as gate_policy
 
     if repo is None or not paths:
         return []
@@ -1164,8 +1165,8 @@ def components(cfg: Any, repo: str | None, paths: list[str]) -> list[dict]:
         return []
     setting = effective(merged, f"repos.{repo}.gate_rules")
     out = []
-    for stage in gitops.GATE_STAGES:
-        eligible = [r for r in rules if stage in r.get("stages", gitops.GATE_STAGES)]
+    for stage in GATE_STAGES:
+        eligible = [r for r in rules if stage in r.get("stages", GATE_STAGES)]
         if not eligible:
             continue
         hit = [
@@ -1176,9 +1177,9 @@ def components(cfg: Any, repo: str | None, paths: list[str]) -> list[dict]:
                 "line": setting.line,
             }
             for r in eligible
-            if any(gitops.glob_match(g, p) for g in r["paths"] for p in paths)
+            if any(gate_policy.glob_match(g, p) for g in r["paths"] for p in paths)
         ]
-        choice = gitops.choose_rules(rules, stage, tuple(paths))
+        choice = gate_policy.choose_rules(rules, stage, tuple(paths))
         out.append(
             {
                 "stage": stage,

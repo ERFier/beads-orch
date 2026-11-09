@@ -1,6 +1,6 @@
 """REQ-48 (a), REQ-49, REQ-50: the single gate rerun with the operator's own command.
 
-Unit cases spy on `subprocess.Popen` (and `gitops.sh`) around a direct `gitops.run_gate` call on
+Unit cases spy on `subprocess.Popen` (and `gitops.sh`) around a direct `gates.run_gate` call on
 a temporary git repo; flow cases run the real `orch` against the fakes with a gate that fails on
 its first call only (`<tmp>/once` lives outside the worktree).
 """
