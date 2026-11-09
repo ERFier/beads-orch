@@ -33,9 +33,11 @@ from .agents import (
     ticket_context,  # noqa: F401  (kept: tests and plugins patch it here)
     ticket_context_parts,
 )
+from .app import gate as gates
 from .app import ticketflow
 from .beads import (
     HOLD_LABELS,
+    ORCH_KEY_PREFIX,
     all_issues,
     bd_close,
     bd_create,
@@ -54,6 +56,7 @@ from .beads import (
     label_value,
     labels,
     notes_append,
+    open_issues,
     role_of,
     set_role,
     set_status,
@@ -91,21 +94,19 @@ from .gitops import (
     commit_body,
     commit_subject,
     ensure_base,
-    gate_result,
-    gate_row,
+    foreign_commits,
     keep_replanned,
     merge_or_hold,
     merge_unit,
     needs_human,
-    note_gate_commit,
     notify_ready,
     paths_text,
     reference_lease,
     remove_worktree,
+    replan_record_of,
     replanned_refs,
     resolution_of,
     run_fix,
-    run_gate,
     send_back,
     snapshot_lease,
     summary_worktree,
@@ -120,6 +121,7 @@ from .gitops import (
 from .hooks import Feature, emit, kind, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
+from .services import gate as gate_policy
 from .services.questions import AnswerTicket
 from .state import (
     STOP_CAUSES,
@@ -196,7 +198,7 @@ def _attempts_context(st: dict, ticket: dict) -> str:
     findings = st.get("findings")
     if isinstance(findings, str) and findings:
         parts.append("Latest send-back findings:\n" + findings[:1800])
-        failing = _gitops.finding_test_ids(findings)
+        failing = gate_policy.finding_test_ids(findings)
         if failing and files:
             paths = _scope_paths(files)
             outside = [f for f in failing if not _gitops.path_in_scope(f, paths)]
@@ -799,6 +801,34 @@ def _reset_checkout(path) -> None:
 # ------------------------------------------------------------------ work
 
 
+def _merge_head_is_one_base_commit(path, merge_base: str) -> bool:
+    """True when the pending merge names exactly one commit, on refs/heads/<merge_base>.
+
+    `rev-parse` resolves only the first line of MERGE_HEAD, but `git commit` takes every line as
+    a parent, so the file itself must hold that one commit. Its text is only compared, never
+    passed to a command: the only argument naming the merge is the literal ref MERGE_HEAD."""
+    named = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False)
+    if named.returncode != 0:
+        return False
+    try:
+        rel = git("rev-parse", "--git-path", "MERGE_HEAD", cwd=path, check=False).stdout.strip()
+        with open(Path(path) / rel, encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f if ln.strip()]
+    except (OSError, ValueError):
+        return False
+    if lines != [named.stdout.strip()]:
+        return False
+    on_base = git(
+        "merge-base",
+        "--is-ancestor",
+        "MERGE_HEAD",
+        f"refs/heads/{merge_base}",
+        cwd=path,
+        check=False,
+    )
+    return on_base.returncode == 0
+
+
 @kind("work")
 def process_work(db, i, role, rc, s):
     with _work(s, db, i["id"]) as w:
@@ -994,6 +1024,13 @@ def _process_work(db, i, role, rc, s, w):
     if bad := (unresolved_merge(path) if merging else unmerged_paths(path)):
         _agent_done(db, tid, w)
         return w.call(fail, db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
+    # A pending merge must name one commit on the base branch (REQ-106 (k), R-213): the commit
+    # below would otherwise record a parent the agent chose.
+    if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0:
+        if not _merge_head_is_one_base_commit(path, merge_base):
+            _agent_done(db, tid, w)
+            msg = f"base merge not resolved: MERGE_HEAD is not on {merge_base}"
+            return w.call(fail, db, i, role, rc, s, msg)
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
     if (
@@ -1054,8 +1091,8 @@ def _process_work(db, i, role, rc, s, w):
         return
     if rc.get("run_tests", True):
         # a bd list/ready row has no metadata; the gate reads the field from a bd show row
-        ok, why, gate_kind = run_gate(
-            db, gate_row(db, i), path, st=st, changed_base=f"refs/heads/{merge_base}"
+        ok, why, gate_kind = gates.run_gate(
+            db, gates.gate_row(db, i), path, st=st, changed_base=f"refs/heads/{merge_base}"
         )
         if not ok:
             if gate_kind == "env":
@@ -1068,7 +1105,7 @@ def _process_work(db, i, role, rc, s, w):
     else:
         st["last_gate"] = {"command": "", "commit": "", "passed": True, "rerun": False}
 
-    note_gate_commit(st, path)
+    gates.note_gate_commit(st, path)
     st["findings"] = None
     emit("ticket_done", db=db, ticket=i, role=role, result=res)
 
@@ -1309,7 +1346,7 @@ def _review_parts(
         REVIEW=rid,
         BRANCH=branch,
         BASE=base,
-        GATE_RESULT=gate_result(st_impl),
+        GATE_RESULT=gates.gate_result(st_impl),
         RESULT_PATH=str(result_path(path)),
     )
     ctx = ticket_context_parts(db, impl, {}, replanned=bool(st_impl.get("replans")))
@@ -1558,6 +1595,17 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
         )
         wi.repo.unlink_review(db, rid)
         return
+    # REQ-106 (j): no reviewer on a branch carrying another open unit's commits
+    own: tuple[str, ...] = ()
+    rrec = replan_record_of(db, tid, s, held=True)  # its own open mini change is not foreign
+    if rrec is not None and rrec.integration_branch:
+        own = (rrec.integration_branch,)
+    why = foreign_commits(db, tid, s, f"refs/heads/{branch}", base, own=own)
+    if why is not None:
+        _reset_checkout(path)
+        log(f"{tid}: {why}; no review")
+        fire("cannot-run", reason=why)
+        return
     tool = _choose_for(
         s,
         db,
@@ -1769,6 +1817,33 @@ def _threat_change(db, tid, s, t):
     return issue(db, epic), found.ref.key.rstrip("/").rsplit("/", 1)[-1]
 
 
+THREAT_EPIC_KEY = "threat-epic:"
+
+
+def _threat_epic(db: str, rid: str, tkey: str) -> str | None:
+    """The epic of one threat-mitigation run for a threat of the base branch: the threat ticket,
+    the planning ticket and the planned tickets go below it, and it is `discovered-from` the
+    review that found the threat. None when it cannot be made (the threat is then filed flat)."""
+    try:
+        epic = ensure_ticket(
+            db,
+            f"{THREAT_EPIC_KEY}{tkey}",
+            f"Threat mitigation from review {rid}",
+            f"Threat found in security review {rid}: the threat-model ticket, the planning "
+            "ticket and the planned tickets are children of this epic.",
+            [],
+            2,
+            None,
+            "epic",
+            create=bd_create,
+        )
+    except Exception as e:  # noqa: BLE001 - a failing epic never stops the review
+        log(f"{rid}: could not make the threat epic: {e}")
+        return None
+    dep_add(db, epic, rid, "discovered-from")
+    return epic
+
+
 def _file_new_threats(db, rid, tid, impl, res, s=None):
     for t in res.get("new_threats") or []:
         system = isinstance(t, dict) and t.get("system")
@@ -1807,6 +1882,9 @@ def _file_new_threats(db, rid, tid, impl, res, s=None):
                 inherit_labels=False,
             )
         else:
+            parent = None
+            if trole == "security-arch" and isinstance(t, dict) and t.get("pre_existing") is True:
+                parent = _threat_epic(db, rid, tkey)
             nid = ensure_ticket(
                 target,
                 tkey,
@@ -1814,9 +1892,10 @@ def _file_new_threats(db, rid, tid, impl, res, s=None):
                 desc,
                 [f"role:{trole}", "branch:docs"],
                 prio,
-                None,
+                parent,
                 "chore",
                 create=bd_create,
+                **({"inherit_labels": False} if parent else {}),
             )
         log(f"{rid}: new threat → {target}/{nid}" + (f" (change {member[1]})" if member else ""))
 
@@ -2450,7 +2529,10 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
                     epic = ""
                 ok = _live_created(db, tid, created, True, epic, before)
             _write_test_commands(db, tid, res, ok)
+        w.call(_depend_on_in_flight, db, tid, created, s)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
+        if not ref:
+            _open_plan_changes(db, i, s, created, w)
     else:
         remove_worktree(db, tid, st.get("branch"))
         st["replans"] = st.get("replans", 0) + 1
@@ -2467,6 +2549,29 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
         _replan_depends_on(db, i, st, res)
         w.call(_gitops.open_replan_change, db, i, s)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
+
+
+def _open_plan_changes(db, i, s, created, w) -> None:
+    """A plan that is not an OpenSpec change and files several tickets below one epic (or below
+    itself) builds them on one mini change, merged into the base once (ADR-0105)."""
+    tid = i["id"]
+    heads: list[dict] = [i]
+    try:
+        rows = {str(r.get("id")): r for r in open_issues(db)}
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
+        log(f"{tid}: created tickets not readable: {e}")
+        return
+    for cid in created:
+        row = rows.get(cid)
+        if cid != tid and row is not None and row.get("issue_type") == "epic":
+            heads.append(row)
+    row = rows.get(tid.rpartition(".")[0])  # an open epic parent, from the list read above
+    if row is not None and row.get("issue_type") == "epic":
+        marker = f"{ORCH_KEY_PREFIX}{THREAT_EPIC_KEY}"  # a threat-mitigation epic
+        if any(x.startswith(marker) for x in (row.get("description") or "").splitlines()):
+            heads.append(row)
+    for head in heads:
+        w.call(_gitops.open_replan_change, db, head, s)
 
 
 def _change_epic(db, tid):
@@ -2729,6 +2834,86 @@ def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
         st["history"].append(f"Replan: waits for {', '.join(acc)}")
         log(f"{tid}: waits for {', '.join(acc)} (depends_on)")
     return acc
+
+
+def _paths_overlap(a: set[str], b: set[str]) -> bool:
+    """True when a path of `a` equals a path of `b` or lies below it (or the reverse)."""
+    for x in a:
+        for y in b:
+            xs, ys = x.rstrip("/"), y.rstrip("/")
+            if xs == ys or xs.startswith(ys + "/") or ys.startswith(xs + "/"):
+                return True
+    return False
+
+
+def _integration_paths(db: str, rec) -> set[str]:
+    """The paths the change's integration branch already changed against the base (read-only)."""
+    branch = rec.integration_branch or _gitops.integration_branch(rec.key, rec)
+    try:
+        r = git(
+            "diff",
+            "--no-renames",
+            "--no-ext-diff",
+            "--name-only",
+            "-z",
+            f"refs/heads/{_gitops.base_of(db)}...refs/heads/{branch}",
+            "--",
+            cwd=_gitops.ref_dir(db),
+            check=False,
+        )
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        return set()
+    return {x for x in r.stdout.split("\0") if x} if r.returncode == 0 else set()
+
+
+def _change_paths(db: str, rec) -> set[str]:
+    """The paths an in-flight change touches until it merges into the base.
+
+    Those its integration branch already changed against the base, plus the `Files:` sections of
+    all its member tickets, open or closed (a closed one has merged into the branch)."""
+    found = _integration_paths(db, rec)
+    for member in rec.tickets:
+        try:
+            other = issue(db, member)
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            continue
+        found |= _scope_paths(_scope_sections(other.get("description") or "")[0])
+    return found
+
+
+def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None:
+    """Make a planned ticket wait for the epic of an in-flight change that touches its files.
+
+    The files are the paths of the ticket's `Files:` section; the change's are `_change_paths`.
+    Each added dependency is logged; a ticket of the change itself is skipped."""
+    changes = [r for r in change_repo(s).changes(db) if r.integration and r.epic]
+    changes = [r for r in changes if not r.done and not r.blocked]
+    if not changes:
+        return
+    cache: dict[str, set[str]] = {}
+    for x in created:
+        try:
+            i = issue(db, x)
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            continue
+        if i.get("id") != x or i.get("status") == "closed" or i.get("issue_type") == "epic":
+            continue
+        mine = _scope_paths(_scope_sections(i.get("description") or "")[0])
+        if not mine:
+            continue
+        own = _gitops.change_of(db, x, s, held=True)
+        for rec in changes:
+            epic = rec.epic
+            if not isinstance(epic, str) or (own is not None and own.epic == epic):
+                continue
+            if x.startswith(epic + ".") or x in rec.tickets:
+                continue
+            if epic not in cache:
+                cache[epic] = _change_paths(db, rec)
+            if not _paths_overlap(mine, cache[epic]):
+                continue
+            if _apply_depends_on(db, x, [epic], scope_ok=lambda _x, _o: ""):
+                log(f"{x}: waits for in-flight change {epic} (it touches the same files)")
 
 
 def _answer_depends_on(q: dict, res: dict, s) -> None:

@@ -11,8 +11,11 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline, pool
+from beads_orch import config as config_module
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events, reactions
+from beads_orch.app import gate as gates
 from beads_orch.ports.vcs import MergeOutcome
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -88,8 +91,9 @@ def env(tmp_path, monkeypatch):
         general=out.general,
         pipelines={"sys": out.cfg},
     )
-    for mod in (gitops, pipeline):
+    for mod in (gitops, pipeline, gate_adapter, gates):
         monkeypatch.setattr(mod, "C", config)
+    monkeypatch.setattr(config_module.C, "gate_shell", config.gate_shell, raising=False)
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
@@ -106,7 +110,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(
         reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
     )
-    monkeypatch.setattr(gitops, "_journal_gate", lambda **kw: out.gates.append(kw))
+    monkeypatch.setattr(gates, "journal_gate", lambda **kw: out.gates.append(kw))
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     hooks.step_kind("release", builtin=True)(pipeline._release)
     for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
@@ -514,8 +518,8 @@ def test_gate_setup_failure_and_timeout_and_towncrier_failure(env):
 def test_towncrier_timeout_and_setup_failure(env, monkeypatch):
     runs = iter(
         [
-            gitops.CommandRun(None, "", False, 1.0),
-            gitops.CommandRun(1, "no setup", True, 1.0),
+            gate_adapter.CommandRun(None, "", False, 1.0),
+            gate_adapter.CommandRun(1, "no setup", True, 1.0),
         ]
     )
     monkeypatch.setattr(pipeline, "run_command", lambda *a, **k: next(runs))
@@ -1495,7 +1499,7 @@ def test_req653_merge_back_conflicts(env, monkeypatch):
 @pytest.mark.req("REQ-653")
 def test_req653_no_gate_in_a_release_merge(env, monkeypatch):
     monkeypatch.setattr(
-        gitops, "_journal_discarded", lambda **kw: pytest.fail("a release merge discards no gate")
+        gates, "journal_discarded", lambda **kw: pytest.fail("a release merge discards no gate")
     )
     runs = []
     real = adapters_git.GitVcs.merge_into

@@ -17,7 +17,9 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops, kinds
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.agents import Part
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from tests.integration.test_req_change_integration_sync import world  # noqa: F401
 from tests.integration.test_req_integration_conflicts import (  # noqa: F401
@@ -67,7 +69,7 @@ def work(tmp_path, monkeypatch):
             w.act(Path(cwd))
         return True, dict(w.result), {"kind": "ok", "tool": "t"}
 
-    real_gate = gitops.run_gate
+    real_gate = gates.run_gate
 
     def run_gate(db, issue, path, **kw):
         out = real_gate(db, issue, path, **kw)
@@ -76,7 +78,6 @@ def work(tmp_path, monkeypatch):
 
     stubs = {
         "run_agent": run_agent,
-        "run_gate": run_gate,
         "_select_tool": lambda *a, **k: "t",
         "set_status": lambda *a: None,
         "claimed": lambda *a: True,
@@ -102,6 +103,7 @@ def work(tmp_path, monkeypatch):
     }
     for name, fn in stubs.items():
         monkeypatch.setattr(kinds, name, fn)
+    monkeypatch.setattr(gates, "run_gate", run_gate)
 
     def go(role="w"):
         kinds.process_work("db", w.issue, role, {"kind": "work"}, w.s)
@@ -144,6 +146,7 @@ def test_req684_defect_result(work):
 def test_req684_resolution_ticket(run, monkeypatch):  # noqa: F811
     fixer = "! grep -q '<<<<<<<' a.py && git ls-files -u | wc -l | grep -qx 0 && touch fixed"
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)  # read by gatebackends
     monkeypatch.setattr(gitops.C, "repos", {"db": {"fix_command": fixer}}, raising=False)
     run.go()
     wt = str(run.wt)
@@ -219,10 +222,10 @@ def test_req684_fixer_writes_no_gate_record(work, monkeypatch):
     C.repos["db"]["fix_command"] = "touch fixed"
     work.act = _write("b.txt", "b\n")
     journal_stages: list[str] = []
-    real_journal = gitops._journal_gate
+    real_journal = gates.journal_gate
     monkeypatch.setattr(
-        gitops,
-        "_journal_gate",
+        gates,
+        "journal_gate",
         lambda **f: (journal_stages.append(f.get("stage", "")), real_journal(**f))[1],
     )
     snaps: list[tuple[str, int]] = []
@@ -250,13 +253,13 @@ def test_req684_command_only_from_orch_toml(work, monkeypatch, configured):
     if configured:
         C.repos["db"]["fix_command"] = "touch ran"
     commands: list[str] = []
-    real_once = gitops._gate_once
+    real_once = gate_adapter.stage_run
 
     def spy(db, path, setup, command, *a, **k):
         commands.append(command)
         return real_once(db, path, setup, command, *a, **k)
 
-    monkeypatch.setattr(gitops, "_gate_once", spy)
+    monkeypatch.setattr(gate_adapter, "stage_run", spy)
     work.act = _write("b.txt", "b\n")
     work.go()
     assert not (work.repo / "pwned").exists()
@@ -270,6 +273,7 @@ def test_req684_unresolved_merge_skips_fixer(run, monkeypatch):  # noqa: F811
     run.mode = "leave"
     fixer = "echo ran >> a.py; touch fixed"
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)  # read by gatebackends
     monkeypatch.setattr(gitops.C, "repos", {"db": {"fix_command": fixer}}, raising=False)
     run.go()
     assert run.failed == ["base merge not resolved: a.py"]

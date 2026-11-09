@@ -16,6 +16,7 @@ import pytest
 
 from beads_orch import approval, gitops, loop
 from beads_orch.adapters import git as adapters_git
+from beads_orch.app import gate as gates
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.e2e.test_flow import _state_ticket
 from tests.fakes.vcs import merge_into as _vcs_merge_into
@@ -92,6 +93,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(adapters_git, "git", rec)
     monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(gitops.C, "state_file", tmp_path / "data" / "state.json", raising=False)
+    monkeypatch.setattr(gitops.C, "repos", {"db": {}}, raising=False)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
@@ -106,7 +108,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: log.notes.append(a))
     monkeypatch.setattr(gitops, "set_status", lambda db, tid, st: log.status.append(st))
     monkeypatch.setattr(gitops, "set_role", lambda *a: log.status.append(("role", *a)))
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (True, "", "code"))
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (True, "", "code"))
     state = {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
     ticket_repo(state).put(ticket_repo(state).ticket("db", "t-1").evolve(branch="feature/x"))
     return SimpleNamespace(
@@ -257,7 +259,7 @@ def test_req101d_target_moves_after_base_check_no_commit_tree_then_retried(env, 
             human_commit(env.repo, "human-1")
         return True, "", "code"
 
-    monkeypatch.setattr(gitops, "run_gate", gate)
+    monkeypatch.setattr(gates, "run_gate", gate)
     assert run_merge(env) == (True, "", "")
     assert len(calls) == 2
     assert len(env.rec.commands("commit-tree")) == 1  # none for the refused first attempt
@@ -450,7 +452,7 @@ def test_req10d_req103f_worktree_list_failure_is_env_hold(env):
 
 
 def test_req10d_merge_gate_that_cannot_start_is_env_hold(env, monkeypatch):
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (False, "gate setup failed", "env"))
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (False, "gate setup failed", "env"))
     ok, why, kind = run_merge(env)
     assert (ok, kind) == (False, "env") and "gate setup failed" in why
     assert g(env.repo, "rev-parse", "develop") == env.old
@@ -464,7 +466,7 @@ def test_req99a_always_timing_out_merge_gate_is_bound_at_three(env, monkeypatch)
     """REQ-99 (a): a merge gate that times out every time is sent back three times, then held."""
     timeout = "Acceptance gate timed out (sleep 60) after 10 s; last output:\n"
     monkeypatch.setattr(gitops.C, "general", {}, raising=False)  # the default limit
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (False, timeout, "code"))
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (False, timeout, "code"))
     for n in (1, 2, 3):
         ok, why, kind = run_merge(env)
         assert (ok, kind) == (False, "gate") and "timed out" in why

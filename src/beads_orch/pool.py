@@ -11,7 +11,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import mean
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from . import hooks, journal, util
 from .core.admission import Readings as CoreReadings
@@ -625,6 +625,15 @@ class Admission:
             self.write_waiting(self.waiting_path)
             self.condition.notify_all()  # observers of pool.json wake after the write
 
+    def gate_waits(self) -> list[tuple[str, str]]:
+        """The `(db, ticket)` of every gate start that waits for capacity, in queue order."""
+        with self.condition:
+            return [
+                (s.need.repo, s.need.ticket)
+                for s in self._waiting
+                if s.need.gate and s.need.ticket and s.reason
+            ]
+
     def write_waiting(self, path: Path) -> None:
         """Atomically publish the queue only when its contents change."""
         with self.condition:
@@ -767,6 +776,27 @@ def admit(need: Need, label: str, *, tool_limit: int | None = None) -> Iterator[
             yield
 
 
+def gate_waits() -> list[tuple[str, str]]:
+    """`(db, ticket)` of the waiting gate starts of the installed admission, else none."""
+    adm = _admission
+    return adm.gate_waits() if adm is not None else []
+
+
+def gate_waits_with_targets(s: dict) -> list[tuple[str, str, str]]:
+    """`(db, ticket, target)` of the waiting gates; an unreadable target is the base."""
+    from .config import base_of  # lazy, as `pool_need`: the pool stays free of the repo layers
+    from .gitops import ticket_base
+
+    out: list[tuple[str, str, str]] = []
+    for db, tid in gate_waits():
+        try:
+            target = ticket_base(db, {"id": tid}, s)
+        except Exception:  # noqa: BLE001 - a target that cannot be read must not stop the pass
+            target = base_of(db)
+        out.append((db, tid, target))
+    return out
+
+
 def write_waiting(path: Path) -> None:
     """Publish the installed pool's waiting list, if admission is active."""
     adm = _admission
@@ -833,3 +863,46 @@ hooks.register_feature(
     ),
     module=__name__,
 )
+
+
+_estimates: Estimates | None = None
+
+
+def _safe(fn: Callable[[], object]) -> Any:
+    """`fn()`, or None when it raises: a host reading never fails a start (ADR-0064)."""
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def pool_need(work: str, db: str, tool: str, *, gate: bool, ticket: str = "") -> Need:
+    """The admission need of one start, with memory and cores from the journal's history."""
+    global _estimates
+    if _admission is None:  # outside `orch run` nothing waits, so nothing is estimated
+        return Need(
+            work=work, repo=db, tool=tool, gate=gate, mem_mb=None, cores=None, ticket=ticket
+        )
+    if _estimates is None or _estimates.path != journal.path():
+        _estimates = Estimates()
+    profile = None
+    if gate:
+        from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
+        act = schedule.current()
+        profile = (
+            _safe(lambda: schedule.host_info().host),
+            act.gate_workers or _safe(schedule.usable_cpus),
+            act.nice or 0,
+        )
+    mem, cores, source = _estimates.estimate(work, db, tool, profile)
+    return Need(
+        work=work,
+        repo=db,
+        tool=tool,
+        gate=gate,
+        mem_mb=mem,
+        cores=cores,
+        source=source,
+        ticket=ticket,
+    )

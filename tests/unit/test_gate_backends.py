@@ -8,6 +8,7 @@ from dataclasses import replace
 import pytest
 
 from beads_orch import gatebackends, hooks
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.gatebackends import Result, Step, check_argv, read_result
 
 
@@ -226,7 +227,7 @@ def test_req386_shell_argv(tmp_path, monkeypatch):
     env: dict[str, str] = {}
     req = _request(tmp_path, setup="make dev", check="ruff check .", env=env)
     argv = backend.argv(req)
-    assert argv == ["bash", "-lc", gitops.gate_script("make dev", "pytest", "ruff check .")]
+    assert argv == ["bash", "-lc", gate_adapter.gate_script("make dev", "pytest", "ruff check .")]
     assert "ORCH_GATE_STATUS" in env and env["ORCH_GATE_STATUS"].startswith(str(tmp_path))
 
 

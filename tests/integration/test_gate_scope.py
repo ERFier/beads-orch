@@ -15,7 +15,9 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
+from beads_orch.app import gate as gates
 from beads_orch.gitops import C
+from beads_orch.services import gate as gate_policy
 from beads_orch.store.tickets import tickets as ticket_repo
 
 ISSUE_DESC = "TEST: echo line >> $MARK"
@@ -119,13 +121,13 @@ def test_member_of_change_without_integration_branch_runs_test_command(env):
 def test_member_merging_into_base_runs_test_command(env, monkeypatch):
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
     seen = []
-    real = gitops.run_gate
+    real = gates.run_gate
 
     def spy(*a, **k):
         seen.append(k)
         return real(*a, **k)
 
-    monkeypatch.setattr(gitops, "run_gate", spy)
+    monkeypatch.setattr(gates, "run_gate", spy)
     env.rec["tickets"]["t2"] = {}
     merge_ticket(env, "t2", "develop")
     assert ran(env) == ["full"]
@@ -145,8 +147,8 @@ def test_empty_integration_command_means_test_command(env, value):
 def test_both_commands_empty_falls_back_to_test_line(env):
     env.cmds["test_command"] = ""
     i = {"description": ISSUE_DESC}
-    assert gitops.test_cmd(i, "db", merge=True, scope="integration") == "echo line >> $MARK"
-    assert gitops.test_cmd(i, "db", merge=True) == "echo line >> $MARK"
+    assert gates.test_cmd(i, "db", merge=True, scope="integration") == "echo line >> $MARK"
+    assert gates.test_cmd(i, "db", merge=True) == "echo line >> $MARK"
 
 
 @pytest.mark.req("REQ-169")
@@ -154,11 +156,11 @@ def test_scope_command_precedence_and_attempt_ignores_scope(env):
     env.cmds["integration_test_command"] = "INT"
     env.cmds["attempt_test_command"] = "ATT"
     i = {"description": ""}
-    assert gitops.test_cmd(i, "db", merge=True, scope="integration") == "INT"
-    assert gitops.test_cmd(i, "db", merge=True) == env.cmds["test_command"]
-    assert gitops.test_cmd(i, "db", merge=False, scope="integration") == "ATT"
+    assert gates.test_cmd(i, "db", merge=True, scope="integration") == "INT"
+    assert gates.test_cmd(i, "db", merge=True) == env.cmds["test_command"]
+    assert gates.test_cmd(i, "db", merge=False, scope="integration") == "ATT"
     env.cmds["integration_test_command"] = 5  # not a string
-    assert gitops.test_cmd(i, "db", merge=True, scope="integration") == env.cmds["test_command"]
+    assert gates.test_cmd(i, "db", merge=True, scope="integration") == env.cmds["test_command"]
 
 
 @pytest.mark.req("REQ-169")
@@ -176,12 +178,14 @@ def test_full_scope_record_is_reused(env):
     path = env.repo
     g(path, "checkout", "-q", "feature/t2")
     st = {}
-    assert gitops.run_gate("db", i, path, merge=True, st=st)[0]
+    assert gates.run_gate("db", i, path, merge=True, st=st)[0]
     assert ran(env) == ["full"]
-    assert st["gate_ok"]["fingerprint"] == gitops.gate_fingerprint("", env.cmds["test_command"])
-    assert gitops.run_gate("db", i, path, merge=True, st=st, scope="full")[0]
+    assert st["gate_ok"]["fingerprint"] == gate_policy.fingerprint(
+        gitops.C.gate_shell, "", env.cmds["test_command"]
+    )
+    assert gates.run_gate("db", i, path, merge=True, st=st, scope="full")[0]
     assert ran(env) == ["full"]  # reused
-    gitops.run_gate("db", i, path, merge=True, st=st, scope="integration")
+    gates.run_gate("db", i, path, merge=True, st=st, scope="integration")
     assert ran(env) == ["full", "full"]  # same command, other scope: runs
 
 
@@ -189,10 +193,10 @@ def test_full_scope_record_is_reused(env):
 def test_fingerprint_unchanged_for_full_and_differs_for_integration():
     C.gate_shell = ["bash", "-lc"]
     expect = hashlib.sha256(json.dumps(["bash", "-lc", "s", "c"]).encode()).hexdigest()
-    assert gitops.gate_fingerprint("s", "c") == expect
-    assert gitops.gate_fingerprint("s", "c", "full") == expect
-    assert gitops.gate_fingerprint("s", "c", "attempt") == expect
-    other = gitops.gate_fingerprint("s", "c", "integration")
+    assert gate_policy.fingerprint(gitops.C.gate_shell, "s", "c") == expect
+    assert gate_policy.fingerprint(gitops.C.gate_shell, "s", "c", "full") == expect
+    assert gate_policy.fingerprint(gitops.C.gate_shell, "s", "c", "attempt") == expect
+    other = gate_policy.fingerprint(gitops.C.gate_shell, "s", "c", "integration")
     assert other != expect
     assert (
         other
@@ -210,7 +214,7 @@ def test_merge_gate_with_unknown_scope_raises_before_any_process(env, monkeypatc
     monkeypatch.setattr(gitops, "git", boom)
     monkeypatch.setattr(adapters_git, "git", boom)
     with pytest.raises(ValueError):
-        gitops.run_gate("db", {"id": "t"}, env.repo, merge=True, scope=scope)
+        gates.run_gate("db", {"id": "t"}, env.repo, merge=True, scope=scope)
     assert ran(env) == []
 
 
@@ -218,18 +222,18 @@ def test_merge_gate_with_unknown_scope_raises_before_any_process(env, monkeypatc
 def test_attempt_gate_ignores_scope_argument(env):
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
     i = {"id": "t", "description": f"TEST: echo attempt >> {env.marker}"}
-    assert gitops.run_gate("db", i, env.repo, scope="integration")[0]
+    assert gates.run_gate("db", i, env.repo, scope="integration")[0]
     assert ran(env) == ["attempt"]
 
 
 def test_journal_lines_carry_the_scope(env, monkeypatch):
     lines = []
-    monkeypatch.setattr(gitops, "_journal_gate", lambda **f: lines.append(f))
+    monkeypatch.setattr(gates, "journal_gate", lambda **f: lines.append(f))
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
     merge_ticket(env, "t1", "feature/x")
     assert gitops.do_merge("db", "epic", env.s) == (True, "", "")
     i = {"id": "a", "description": f"TEST: echo attempt >> {env.marker}"}
-    gitops.run_gate("db", i, env.repo)
+    gates.run_gate("db", i, env.repo)
     assert [(x["stage"], x["scope"]) for x in lines] == [
         ("merge", "integration"),
         ("merge", "full"),
@@ -265,6 +269,6 @@ def test_change_merge_runs_test_command_not_integration_command(env):
 @pytest.mark.req("REQ-169")
 def test_release_gate_runs_test_command_not_integration_command(env):
     env.cmds["integration_test_command"] = f"echo integration >> {env.marker}"
-    ok, why, _ = gitops.release_gate("db", env.repo)
+    ok, why, _ = gates.release_gate("db", env.repo)
     assert ok, why
     assert ran(env) == ["full"]

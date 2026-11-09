@@ -48,6 +48,8 @@ Each part of the outside world gets a `typing.Protocol` in `ports/`: the tracker
 
 *Note (2026-11-05):* [ADR-0125](0125-ports-tracker-vcs.md) implements this decision for the Tracker and Vcs ports.
 
+*Note (2026-11-09):* [ADR-0163](0163-gitops-gate-split.md) implements this decision for the gate and the `GateRunner` port: the gate leaves `gitops` for `services/gate.py`, `adapters/gate.py` and `app/gate.py`, and `app.gate.TicketGate` replaces `adapters.gate.GitGateRunner`.
+
 ### Decision 5: Typed unit store, one admission manager, one read model
 
 Repositories in `store/` read and write the unit records and the outbox over today's storage (`state.json` and the Beads orch record). One admission manager decides whether a unit may start. One read model per pass feeds every status view.

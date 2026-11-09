@@ -3980,7 +3980,7 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # and digests, one digest read right after creating each record), close +2 (registration at
     # the merge), list +10 (`bd list --all --label decision` per rendered prompt and repo);
     # update +10 (`bd update --set-metadata orch=...` once per changed shared ticket record, ADR-0081)
-    # 37 (was 36): ADR-0082, one bd show per gate run (gitops.gate_row in kinds.process_work,
+    # 37 (was 36): ADR-0082, one bd show per gate run (gates.gate_row in kinds.process_work,
     # because the bd ready row has no metadata key)
     # 40 and 283 (was 37 and 278): the fake planner hands test_commands, so orch writes the
     # gate command as metadata `test` and every gate run reads it with one more bd show
@@ -4524,3 +4524,47 @@ def test_answer_depends_on_makes_the_ticket_wait_until_the_blocker_merges(worksp
             break
     assert ws.issues("csaf-toolkit")[blocker]["status"] == "closed"
     assert starting in out
+
+
+def test_plan_ticket_waits_for_an_in_flight_change_over_the_same_files(workspace, monkeypatch):
+    """A plan run adds the dependency on the epic of an open change declaring the same files."""
+    monkeypatch.setenv("FAKE_PLAN_KID_DESC", "\nFiles: src/beads_orch/gitops.py")
+    ws = workspace()
+    repo = "csaf-toolkit"
+    flying = ws.bd(repo, "create", "In-flight change", "-t", "epic")["id"]
+    member = ws.bd(
+        repo,
+        "create",
+        "Split gitops",
+        "-t",
+        "task",
+        "--parent",
+        flying,
+        "-d",
+        "Files: src/beads_orch/gitops.py, docs/x.md",
+    )["id"]
+    sf = ws.sys / ".orchestra" / "state.json"
+    sf.parent.mkdir(exist_ok=True)
+    sf.write_text(
+        json.dumps(
+            {
+                "specs": {
+                    f"{repo}:openspec/changes/flying": {
+                        "integration": True,
+                        "epic": flying,
+                        "tickets": {member: ["1.1"]},
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    epic = ws.bd(repo, "create", "Other plan", "-t", "epic")["id"]
+    ws.bd(repo, "create", "Plan it", "-t", "task", "-l", "role:plan", "--parent", epic, "-p", "1")
+    ws.orch("run", "--once")
+    kids = [x for x in ws.issues(repo).values() if x["title"].startswith("Add account")]
+    assert len(kids) == 1
+    shown = ws.bd(repo, "show", kids[0]["id"])[0]
+    assert flying in json.dumps(shown.get("dependencies") or [])
+    console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
+    assert f"{kids[0]['id']}: waits for in-flight change {flying}" in console

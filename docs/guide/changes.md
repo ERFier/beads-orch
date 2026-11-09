@@ -26,3 +26,8 @@ A replan of a ticket outside a change and a bug batch can also build on one inte
 3. **One merge.** The replanned ticket is not a member. When its sub-tickets are closed it runs once more and merges into the base branch once, with the full merge gate and the repo's approval rule. Orch then deletes the integration branch. If you close the ticket by hand, the record is finished and the branch stays.
 4. **Direct path.** Otherwise each sub-ticket merges into the base branch one by one, and the log says why: `no integration branches`, `one sub-ticket` or `<id> already started`.
 5. **No pipeline.** A mini change starts no release or other pipeline step.
+6. **Plans without an OpenSpec ref.** A plan that is not an OpenSpec change (a mitigation plan, `orch plan <request>`) and files two or more work tickets below an epic runs the same way as mini change `replan/<epic>` and merges into the base branch once. A plan with a single ticket still merges directly.
+
+## Planned tickets and in-flight changes
+
+When a plan run creates a ticket, orch compares the paths in its `Files:` section with the `Files:` paths of the open tickets of every other in-flight change. A path matches when it is equal to, below or above another (`src/beads_orch/` matches `src/beads_orch/gitops.py`). On an overlap the new ticket depends on that change's epic, so it does not rewrite files a change is moving. Tickets of the change itself, epics and tickets without `Files:` are skipped. Orch logs each dependency: `<ticket>: waits for in-flight change <epic> (it touches the same files)`.

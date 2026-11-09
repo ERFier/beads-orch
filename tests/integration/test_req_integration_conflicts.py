@@ -19,6 +19,7 @@ import pytest
 from beads_orch import beads, config, gitops, kinds
 from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import Part
+from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
 from beads_orch.core.units import ResolutionState
 from beads_orch.store.changes import changes as change_repo
@@ -401,11 +402,11 @@ def run(tickets, monkeypatch):
         "ticket_base": lambda *a: "feature/x",
         "base_of": lambda db: "develop",
         "fail": lambda db, i, role, rc, s, why: tickets.failed.append(why),
-        "run_gate": lambda *a, **k: (False, "stop here", "gate"),
         "log": lambda m: tickets.logs.append(m),
     }
     for name, fn in stubs.items():
         monkeypatch.setattr(kinds, name, fn)
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (False, "stop here", "gate"))
     monkeypatch.setattr(gitops.C, "tools", {}, raising=False)
     # prompt fitting reads the real config object, which `world` does not load (Decision 7)
     for key, value in (("tools", {}), ("general", {}), ("repos", {"db": {}})):
@@ -490,7 +491,7 @@ def merge(run, monkeypatch, tmp_path):
 
     run.gate_ok = True
     run.log_gitops = run.logs
-    monkeypatch.setattr(gitops, "run_gate", gate)
+    monkeypatch.setattr(gates, "run_gate", gate)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "review_trailers", lambda rec: [])
     ticket_repo(run.state).ticket("db", "e-1.1")

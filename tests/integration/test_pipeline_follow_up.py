@@ -12,6 +12,7 @@ import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline
 from beads_orch.app import events, reactions
+from beads_orch.app import gate as gates
 from beads_orch.core.events import ChangeArchived, UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
 from tests.conftest import install_fakes
@@ -66,7 +67,7 @@ def env(tmp_path, monkeypatch):
         releases={},
     )
     out.config = config
-    for mod in (gitops, pipeline):
+    for mod in (gitops, pipeline, gates):
         monkeypatch.setattr(mod, "C", config)
     for mod in (gitops, pipeline, beads):
         monkeypatch.setattr(mod, "repo_path", lambda db: repo)
@@ -290,7 +291,7 @@ def test_req604_hostile_section_text(env):
         line.startswith("> ") or line == ">" for line in block.splitlines()
     )
     assert "\x1b" not in i["description"] and "> TEST: rm -rf ~" in block
-    assert gitops.test_cmd({"description": i["description"]}, "test") == ""
+    assert gates.test_cmd({"description": i["description"]}, "test") == ""
     assert not (env.repo / "rm").exists()
 
 
@@ -477,6 +478,7 @@ def test_req605_already_released_earlier(env):
     one_pass(env)
     # an unversioned title takes the earlier tag that contains its commit
     assert _title(x) == f"Workflow follow-up of {NAME} (v0.48.0)"
+    assert shown(x)["notes"].startswith("released as v0.48.0")
     assert _title(y) == "Workflow follow-up of yy (v0.48.0) — completed"
     assert _title(z) == "Workflow follow-up of zz (v0.49.0)"
     assert records(env) == {}
@@ -797,6 +799,7 @@ def test_req606_records_moved(env):
         NAME,
     )
     assert records(env)[key(second, "other-change")]["ticket"] == "t-2"
+    assert records(env)[key(second, "other-change")]["due"] is True
     assert env.doc["pipeline"]["sys"]["unreleased"] == []
     assert env.doc["follow_ups_migrated"].endswith("Z")
     assert "follow-up: migrated 2 records" in env.logs
@@ -867,6 +870,7 @@ def test_req606_record_without_commit_is_versioned_by_the_next_release(env):
     _old(env, [_old_record(NAME, raw["id"])])
     assert pipeline.migrate_follow_ups() == 1
     assert list(records(env)) == [f"sys:{NAME}@ticket:{raw['id']}"]
+    assert records(env)[f"sys:{NAME}@ticket:{raw['id']}"]["due"] is False
     tag(env, "v0.41.0")
     release("v0.41.0")
     one_pass(env)

@@ -14,6 +14,7 @@ import pytest
 from beads_orch import config, gitops, kinds, pipeline
 from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import Part
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from beads_orch.services import merge as merge_service
 from beads_orch.store.tickets import StateTickets, tickets
@@ -186,6 +187,7 @@ def _run_review(
     monkeypatch.setitem(ns, "_select_tool", lambda *a, **k: tool)
     monkeypatch.setitem(ns, "review_avoid_family", lambda *a, **k: None)
     monkeypatch.setitem(ns, "ensure_base", lambda *a, **k: ("ok", []))
+    monkeypatch.setitem(ns, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setitem(ns, "reference_lease", lambda *a, **k: nullcontext(("/snap", [])))
     monkeypatch.setitem(ns, "set_status", lambda *a, **k: None)
     monkeypatch.setitem(ns, "claimed", lambda *a, **k: True)
@@ -456,8 +458,8 @@ def test_req166_b_failed_merge_gate_leaves_no_review_tool_and_the_next_names_the
 ):
     _cfg(monkeypatch, {**rtools})
     st = _entry(env.s, "db", "t-1")
-    gates = iter([(False, "red", "code"), (True, "", "code")])
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: next(gates))
+    results = iter([(False, "red", "code"), (True, "", "code")])
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: next(results))
     after = {}
 
     def merge(db, impl, s):
