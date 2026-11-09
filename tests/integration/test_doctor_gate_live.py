@@ -73,6 +73,17 @@ def test_req238_b_doctor_probes_attempt_check_command(app):
     assert "orch-no-such-checker" in line.message
 
 
+def test_req686_doctor_probes_fix_command(app):
+    for key in ("test_command", "integration_test_command", "attempt_test_command", "gate_rerun"):
+        C.repos["app"].pop(key, None)
+    (line,) = _gate(fix_command="sh -c true")
+    assert (line.status, line.message) == ("ok", "sh found")
+
+    (line,) = _gate(fix_command="orch-no-such-fixer")
+    assert line.status != "ok"
+    assert "orch-no-such-fixer" in line.message
+
+
 def test_gate_setup_failed_and_timeout(app, monkeypatch):
     (line,) = _gate(gate_setup="(exit 3)", test_command="sh x")
     assert (line.status, line.message) == ("fail", "gate_setup failed (exit 3)")
