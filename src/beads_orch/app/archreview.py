@@ -67,6 +67,7 @@ hooks.register_feature(
         since="0.62.0",
         keys=("repos.*.architecture_review.every", "repos.*.architecture_review.on"),
         docs="docs/guide/how/architecture-review.md",
+        prompts=("architecture-review.md",),
         summary="a periodic architecture review of a repo against its target document",
         tunes=(
             "repos.*.architecture_review.role",
