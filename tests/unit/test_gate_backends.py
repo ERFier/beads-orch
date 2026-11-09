@@ -231,6 +231,39 @@ def test_req386_shell_argv(tmp_path, monkeypatch):
     assert "ORCH_GATE_STATUS" in env and env["ORCH_GATE_STATUS"].startswith(str(tmp_path))
 
 
+def test_run_local_marks_an_expedited_gate(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from beads_orch import gitops, pool, state, util
+
+    monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
+    mark = {"db": "app", "kind": "ticket", "id": "app-1", "since": "2026-11-06T11:30:00Z"}
+    monkeypatch.setattr(state, "load_state", lambda: {"expedited": [mark]})
+    calls: list[tuple[str, bool]] = []
+    real_need = pool.pool_need
+
+    def recording_need(*args, **kw):
+        calls.append((kw["ticket"], kw["expedited"]))
+        return real_need(*args, **kw)
+
+    monkeypatch.setattr(pool, "pool_need", recording_need)
+    # no process starts in the unit tier: the gate command is stubbed, its argv is checked
+    argvs: list[list[str]] = []
+
+    def fake_sh(cmd, **kw):
+        argvs.append(cmd)
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(util, "sh", fake_sh)
+    backend = gatebackends.ShellBackend({})
+    for ticket in ("app-1.2", "app-2"):
+        gatebackends.run_local(
+            backend, _request(tmp_path), db="app", stage="attempt", ticket=ticket
+        )
+    assert calls == [("app-1.2", True), ("app-2", False)]
+    assert len(argvs) == 2 and all(argv[:2] == ["bash", "-lc"] for argv in argvs)
+
+
 @pytest.mark.parametrize(
     ("rc", "word", "output", "status", "step", "step_status"),
     [
