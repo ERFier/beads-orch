@@ -3980,7 +3980,7 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # and digests, one digest read right after creating each record), close +2 (registration at
     # the merge), list +10 (`bd list --all --label decision` per rendered prompt and repo);
     # update +10 (`bd update --set-metadata orch=...` once per changed shared ticket record, ADR-0081)
-    # 37 (was 36): ADR-0082, one bd show per gate run (gitops.gate_row in kinds.process_work,
+    # 37 (was 36): ADR-0082, one bd show per gate run (gates.gate_row in kinds.process_work,
     # because the bd ready row has no metadata key)
     # 40 and 283 (was 37 and 278): the fake planner hands test_commands, so orch writes the
     # gate command as metadata `test` and every gate run reads it with one more bd show

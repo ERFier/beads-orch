@@ -1,6 +1,6 @@
 """REQ-392: edge cases of the remote gate controller (results, the daily cap, the fallbacks).
 
-Cases call `gitops.run_gate` on a temporary git repo with scripted `RemoteBackend` classes in
+Cases call `gates.run_gate` on a temporary git repo with scripted `RemoteBackend` classes in
 place of `fake-remote`; `gatebackends._sleep` is replaced, so polls are counted and no test waits.
 """
 
@@ -11,7 +11,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import gatebackends, gitops, hooks
+from beads_orch import gatebackends, hooks
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from beads_orch.gatebackends import RemoteBackend
 
@@ -177,6 +178,6 @@ def test_req392_no_fallback_passes_when_remote_never_passes(
         fallback=fallback,
         **options,
     )
-    ok, _why, _kind = gitops.run_gate("db", base._issue("false"), str(repo), merge=True, st={})
+    ok, _why, _kind = gates.run_gate("db", base._issue("false"), str(repo), merge=True, st={})
     assert ok is False
     assert seen["poll"] == []  # the stub would pass; it was never asked

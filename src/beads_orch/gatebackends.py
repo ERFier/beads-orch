@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from . import hooks
+from .services import gate as gate_policy
 from .util import log
 
 _ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
@@ -214,19 +215,21 @@ class ShellBackend(LocalBackend):
     """Today's gate: the ticket's command in the configured gate shell (ADR-0079 Decision 3)."""
 
     def argv(self, request: Request) -> list[str]:
-        from . import gitops
+        from . import config
+        from .adapters import gate as gate_adapter
 
         if not (request.setup or request.check):
-            return [*gitops.C.gate_shell, request.selector]
+            return [*config.C.gate_shell, request.selector]
         fd, status = tempfile.mkstemp(prefix="orch-gate-status-", dir=request.run_dir or None)
         os.close(fd)
         env: Any = request.env  # the runner's own dict, so the status path reaches the process
         env["ORCH_GATE_STATUS"] = status
-        script = gitops.gate_script(request.setup, request.selector, request.check)
-        return [*gitops.C.gate_shell, script]
+        script = gate_adapter.gate_script(request.setup, request.selector, request.check)
+        return [*config.C.gate_shell, script]
 
     def parse(self, request: Request, rc: int | None, output: str) -> dict:
-        from . import gitops
+        from . import config
+        from .adapters import gate as gate_adapter
         from .failures import classify_gate
 
         if rc is None:
@@ -234,18 +237,18 @@ class ShellBackend(LocalBackend):
         if rc == 0:
             return {"status": "pass", "steps": [_step("command", "pass")], "output": output}
         status = request.env.get("ORCH_GATE_STATUS", "")
-        word = gitops._status_word(status) if status else ""
+        word = gate_adapter.status_word(status) if status else ""
         if request.setup and word == "setup":
             name, state, kind = "setup", "env", "env"
         elif request.check and word == "check":
             name, state, kind = "check", "fail", "fail"
         else:
-            env = classify_gate(rc, output, shell=gitops.C.gate_shell[0]) == "env"
+            env = classify_gate(rc, output, shell=config.C.gate_shell[0]) == "env"
             name, state, kind = "command", "env" if env else "fail", "env" if env else "fail"
         return {
             "status": kind,
             "steps": [_step(name, state)],
-            "failed_tests": gitops.gate_test_ids(output),
+            "failed_tests": gate_policy.gate_test_ids(output),
             "output": output,
         }
 
@@ -271,15 +274,16 @@ def run_local(
     ticket: str,
     profile: bool = True,
 ) -> LocalRun:
-    """Run one local backend's argv as a gate process (the process part of `_gate_once`)."""
-    from . import config, gatephases, gitops, journal, pool, progress, schedule, util
+    """Run one local backend's argv as a gate process (the process part of `stage_run`)."""
+    from . import config, gatephases, journal, pool, progress, schedule, util
+    from .adapters import gate as gate_adapter
     from .util import TERM_ENV, temp_env
 
-    gitops._gate_readings.value = None
-    gitops._gate_hang.value = None
-    gitops._gate_profile.value = None
-    gitops._gate_started.value = None
-    run_dir = gitops.make_run_temp(gitops.run_root(), "gate")
+    gate_adapter.gate_readings.value = None
+    gate_adapter.gate_hang.value = None
+    gate_adapter.gate_profile.value = None
+    gate_adapter.gate_started.value = None
+    run_dir = util.make_run_temp(gate_adapter.run_root(), "gate")
     status = ""
     reader: gatephases.Reader | None = None
     phases = gatephases.Phases()
@@ -299,10 +303,10 @@ def run_local(
                 extra["ORCH_GATE_PHASES"] = str(phase_file)
                 reader = gatephases.Reader(phase_file)
         act = schedule.current() if profile else schedule.Active()
-        gitops._gate_profile.value = (
+        gate_adapter.gate_profile.value = (
             act.gate_workers,
             act.nice or 0,
-            gitops._safe(schedule.usable_cpus),
+            gate_adapter.safe(schedule.usable_cpus),
         )
         if act.gate_workers is not None:
             extra["ORCH_GATE_WORKERS"] = str(act.gate_workers)
@@ -313,7 +317,7 @@ def run_local(
             argv = check_argv(argv)
         admitted = (
             pool.admit(
-                gitops.pool_need(stage, db, "", gate=True), label=f"{ticket or db}: {stage} gate"
+                pool.pool_need(stage, db, "", gate=True), label=f"{ticket or db}: {stage} gate"
             )
             if stage
             else nullcontext()
@@ -327,12 +331,12 @@ def run_local(
             else nullcontext()
         )
         with admitted, shown:
-            gitops._gate_started.value = (journal.now(), time.monotonic())
+            gate_adapter.gate_started.value = (journal.now(), time.monotonic())
             hang = gatephases.HangWatch(
-                getattr(gitops.C, "gate_hang_idle_s", config.DEFAULT_GATE_HANG_IDLE_S),
-                getattr(gitops.C, "gate_hang_factor", config.DEFAULT_GATE_HANG_FACTOR),
+                getattr(config.C, "gate_hang_idle_s", config.DEFAULT_GATE_HANG_IDLE_S),
+                getattr(config.C, "gate_hang_factor", config.DEFAULT_GATE_HANG_FACTOR),
                 expect,
-                gitops._gate_started.value[1],
+                gate_adapter.gate_started.value[1],
                 util.current_group_cpu,
                 rerun=stage == "rerun",
             )
@@ -343,7 +347,7 @@ def run_local(
                 if hang is not None:
                     hang.check()
 
-            r = gitops.sh(
+            r = util.sh(
                 argv,
                 cwd=request.worktree,
                 check=False,
@@ -355,7 +359,7 @@ def run_local(
             )
         rc = r.returncode
         peak_rss_mb, cpu_s = getattr(r, "peak_rss_mb", None), getattr(r, "cpu_s", None)
-        word = gitops._status_word(status) if status and r.returncode else ""
+        word = gate_adapter.status_word(status) if status and r.returncode else ""
         setup_failed = bool(request.setup) and word == "setup"
         check_failed = bool(request.check) and word == "check"
     except subprocess.TimeoutExpired as e:
@@ -363,7 +367,7 @@ def run_local(
         if isinstance(e, util.GateHung):
             hung = (e.idle_s, e.after_s)
         return LocalRun(
-            None, gitops._as_text(e.stdout) + gitops._as_text(e.stderr), False, False, ""
+            None, gate_adapter.as_text(e.stdout) + gate_adapter.as_text(e.stderr), False, False, ""
         )
     finally:
         try:
@@ -377,12 +381,12 @@ def run_local(
                 phases.log_dropped(f"{ticket or db}: {stage or 'gate'}")
             else:
                 done = None
-            gitops._gate_readings.value = (peak_rss_mb, cpu_s, done)
-            gitops._gate_hang.value = (None if hang is None else hang.idle_max_s, hung)
+            gate_adapter.gate_readings.value = (peak_rss_mb, cpu_s, done)
+            gate_adapter.gate_hang.value = (None if hang is None else hang.idle_max_s, hung)
             if status:
-                gitops._remove_status(status)
+                gate_adapter.remove_status(status)
         finally:
-            gitops.remove_run_temp(run_dir)
+            util.remove_run_temp(run_dir)
     return LocalRun(r.returncode, r.stdout + r.stderr, setup_failed, check_failed, word)
 
 
@@ -413,9 +417,11 @@ def finding(
 def result_collection_failure(result: Result) -> str:
     """The collection-problem marker of a failed result (its output, else its JUnit files), or
     "". Such a failure is no test failure; a rerun cannot show it again (ny9l)."""
-    from . import gitops
+    from .adapters import gate as gate_adapter
 
-    return gitops.collection_failure(result.output) or gitops.files_collection_failure(result.junit)
+    return gate_policy.collection_failure(result.output) or gate_adapter.files_collection_failure(
+        result.junit
+    )
 
 
 def _outcome(status: str) -> str:
@@ -432,14 +438,14 @@ def stage_fingerprints(db: str, stage: str, request: Request) -> list[str] | Non
     A backend that is not registered, or whose `fingerprint` raises, disables reuse; it never
     fails the gate (ADR-0079 Decision 5).
     """
-    from . import gitops
+    from . import config
 
     parts: list[str] = []
-    for name in gitops.C.stage_backends(db, stage):
+    for name in config.C.stage_backends(db, stage):
         cls = hooks.GATE_BACKENDS.get(name)
         if cls is None:
             return None
-        options = gitops.C.backend_options(db, name)
+        options = config.C.backend_options(db, name)
         try:
             fp = cls(options).fingerprint(replace(request, options=options))
         except Exception as e:  # noqa: BLE001 - a plugin must not stop the loop
@@ -466,7 +472,8 @@ def _run_once(
     admit: bool = True,
 ) -> Result:
     """One backend run: process or refusal, the `report` call, never an exception."""
-    from . import gitops, journal
+    from . import journal
+    from .adapters import gate as gate_adapter
 
     t0, m0 = journal.now(), time.monotonic()
     result = _env_result()
@@ -495,18 +502,18 @@ def _run_once(
         log(f"gate: backend {name} raised {type(e).__name__}")
         result = _env_result()
     if local:
-        t0, m0 = gitops._take_started((t0, m0))  # the wait for admission is not run time
+        t0, m0 = gate_adapter.take_started((t0, m0))  # the wait for admission is not run time
     end, seconds = journal.now(), time.monotonic() - m0
-    peak_rss_mb, cpu_s, phases = gitops._take_readings() if local else (None, None, None)
-    workers, nice, cpus = gitops._take_profile() if local else (None, 0, None)
-    idle_max_s, hung = gitops._take_hang() if local else (None, None)
+    peak_rss_mb, cpu_s, phases = gate_adapter.take_readings() if local else (None, None, None)
+    workers, nice, cpus = gate_adapter.take_profile() if local else (None, 0, None)
+    idle_max_s, hung = gate_adapter.take_hang() if local else (None, None)
     outcome = _outcome(result.status)
     if outcome != "timeout":
         hung = None
-    gitops._gate_hung_seen.value = hung
+    gate_adapter.gate_hung_seen.value = hung
     try:
         report(
-            gitops.GateRun(
+            gate_adapter.GateRun(
                 rerun,
                 shown,
                 t0,
@@ -523,7 +530,7 @@ def _run_once(
                 [_step_line(s) for s in result.steps],
                 fallback_of,
                 phases,
-                gitops._hang_dict(hung),
+                gate_adapter.hang_dict(hung),
                 idle_max_s,
                 flaky_tests=tuple(request.rerun_tests) if rerun else (),
             )
@@ -551,7 +558,8 @@ def run_remote(backend: Backend, name: str, request: Request) -> tuple[Result, b
     submit; every fallback gives `env` (`ask`) or `timeout` (`wait`), never `pass`. No admission
     slot is held while waiting; waiting time is counted from `poll_s` per sleep.
     """
-    from . import gitops, state
+    from . import state
+    from .adapters import gate as gate_adapter
     from .journal import now
 
     submit = getattr(backend, "submit", None)
@@ -581,7 +589,7 @@ def run_remote(backend: Backend, name: str, request: Request) -> tuple[Result, b
 
     def _same_commit(result: Result) -> Result:
         # A pass counts only for the submitted commit (REQ-392): HEAD must not have moved.
-        if result.status == "pass" and gitops._head(request.worktree) != request.commit:
+        if result.status == "pass" and gate_adapter.head(request.worktree) != request.commit:
             log(f"gate: remote backend {name} passed but HEAD moved; no pass")
             return _env_result(f"remote backend {name} passed but HEAD moved while waiting")
         return result
@@ -604,8 +612,8 @@ def run_remote(backend: Backend, name: str, request: Request) -> tuple[Result, b
         return Result("timeout", output=f"remote backend {name} gave no result in time")
 
     try:
-        head = gitops._head(request.worktree, "HEAD^{tree}")
-        tree = gitops.gate_tree(request.worktree)
+        head = gate_adapter.head(request.worktree, "HEAD^{tree}")
+        tree = gate_adapter.gate_tree(request.worktree)
         if not request.commit or not head or tree != head:
             return fall("has uncommitted changes")
         if not state.take_remote_run(request.repo, name, cap, now().strftime("%Y-%m-%d")):
@@ -680,25 +688,25 @@ def run_stage(
 ) -> StageResult:
     """Run the backends of `stage` in order; the first result that is not `pass` ends it.
 
-    `report` gets one `gitops.GateRun` per backend run. `rerun` allows the rerun of a non-shell
+    `report` gets one `GateRun` per backend run. `rerun` allows the rerun of a non-shell
     backend whose options set `rerun = true` (ADR-0079 Decision 6). No backend exception
     escapes: it gives `env` (Decision 9). `backends` replaces the stage's configured list and
     `admit=False` runs without an admission slot (both for `orch gate run`).
     """
-    from . import gitops
+    from . import config
 
     shown = request.selector if shown is None else shown
     extras: list[str] = []
     flaky: tuple[str, str, tuple[str, ...]] | None = None
     last = ""
-    for name in gitops.C.stage_backends(db, stage) if backends is None else backends:
+    for name in config.C.stage_backends(db, stage) if backends is None else backends:
         last = name
         cls = hooks.GATE_BACKENDS.get(name)
         if cls is None:
             log(f"gate: backend {name} not registered")
             _report_refused(report, shown, name)
             return StageResult(_env_result(), name, flaky, "|".join(extras))
-        options = gitops.C.backend_options(db, name)
+        options = config.C.backend_options(db, name)
         asked = replace(request, stage=stage, options=options)
         try:
             backend = cls(options)
@@ -746,10 +754,13 @@ def run_stage(
 
 def _report_refused(report: Any, shown: str, name: str) -> None:
     """The `report` call of a backend that never ran (not registered, constructor raised)."""
-    from . import gitops, journal
+    from . import journal
+    from .adapters import gate as gate_adapter
 
     at = journal.now()
     try:
-        report(gitops.GateRun(False, shown, at, at, 0.0, "env", False, backend=name, steps=[]))
+        report(
+            gate_adapter.GateRun(False, shown, at, at, 0.0, "env", False, backend=name, steps=[])
+        )
     except Exception as e:  # noqa: BLE001 - a report must not change the gate result
         log(f"gate: report failed: {type(e).__name__}")

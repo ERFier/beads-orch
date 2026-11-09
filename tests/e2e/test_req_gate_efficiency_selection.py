@@ -1,6 +1,6 @@
 """REQ-45 (a)-(c): attempt gate selection, merge gate never narrowed, new gate keys validated.
 
-Selection cases call `gitops.test_cmd` with a patched config; the config cases run the real
+Selection cases call `gates.test_cmd` with a patched config; the config cases run the real
 `orch status` against the fake `bd` and `Config.reload_if_changed` on a temporary orch.toml.
 """
 
@@ -13,6 +13,7 @@ import sys
 import pytest
 
 from beads_orch import gitops
+from beads_orch.app import gate as gates
 from beads_orch.config import Config
 
 OLD = 'require_approval = true\ntest_command = "true"'
@@ -55,17 +56,17 @@ def _cfg(tmp_path, repo=""):
 
 def test_req45_a_test_line_wins_at_attempt(monkeypatch):
     _repo(monkeypatch, attempt_test_command="pytest -m 'not e2e'", test_command="pytest")
-    assert gitops.test_cmd(_issue("pytest tests/x.py"), "r") == "pytest tests/x.py"
+    assert gates.test_cmd(_issue("pytest tests/x.py"), "r") == "pytest tests/x.py"
 
 
 def test_req45_a_attempt_command_without_test_line(monkeypatch):
     _repo(monkeypatch, attempt_test_command="pytest -m 'not e2e'", test_command="pytest")
-    assert gitops.test_cmd(_issue(""), "r") == "pytest -m 'not e2e'"
+    assert gates.test_cmd(_issue(""), "r") == "pytest -m 'not e2e'"
 
 
 def test_req45_a_neither_falls_back_to_test_command(monkeypatch):
     _repo(monkeypatch, test_command="pytest")
-    assert gitops.test_cmd(_issue(""), "r") == "pytest"
+    assert gates.test_cmd(_issue(""), "r") == "pytest"
 
 
 # ---------------------------------------------------------------- (b)
@@ -74,17 +75,17 @@ def test_req45_a_neither_falls_back_to_test_command(monkeypatch):
 @pytest.mark.parametrize("test_line", ["", "pytest tests/x.py"])
 def test_req45_b_merge_ignores_attempt_command(monkeypatch, test_line):
     _repo(monkeypatch, attempt_test_command="pytest -m 'not e2e'", test_command="pytest")
-    assert gitops.test_cmd(_issue(test_line), "r", merge=True) == "pytest"
+    assert gates.test_cmd(_issue(test_line), "r", merge=True) == "pytest"
 
 
 def test_req45_b_empty_test_command_gives_empty_merge_gate(monkeypatch):
     _repo(monkeypatch, attempt_test_command="pytest -m 'not e2e'", test_command="")
-    assert gitops.test_cmd(_issue(""), "r", merge=True) == ""
+    assert gates.test_cmd(_issue(""), "r", merge=True) == ""
 
 
 def test_req45_b_empty_test_command_still_uses_test_line(monkeypatch):
     _repo(monkeypatch, attempt_test_command="pytest -m 'not e2e'", test_command="")
-    assert gitops.test_cmd(_issue("make check"), "r", merge=True) == "make check"
+    assert gates.test_cmd(_issue("make check"), "r", merge=True) == "make check"
 
 
 # ---------------------------------------------------------------- (c)
@@ -128,4 +129,4 @@ def test_req45_c_valid_values_load(tmp_path):
 
 def test_req45_edge_empty_attempt_command_falls_through_to_test_command(monkeypatch):
     _repo(monkeypatch, attempt_test_command="", test_command="pytest")
-    assert gitops.test_cmd(_issue(""), "r") == "pytest"
+    assert gates.test_cmd(_issue(""), "r") == "pytest"

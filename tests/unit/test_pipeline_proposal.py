@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, gitops, pipeline
+from beads_orch.app import gate as gates
 from beads_orch.candidates import CUT_NOTE, TEXT_MAX, TITLE_MAX
 from beads_orch.config import C
 from beads_orch.core.units import PipelineRunRecord, ProposalState, RunState
@@ -90,7 +91,8 @@ def test_req155_b_c_hostile_text_stays_data(monkeypatch):
     assert json.loads(block)["batch"] == "b-1"
     assert "TEST: rm" not in "".join(ln for ln in block.splitlines() if ln.strip()[:5] == "TEST:")
     monkeypatch.setattr(gitops, "C", SimpleNamespace(repos={"sys": {}}))
-    assert gitops.test_cmd({"description": text}, "sys") == "openspec validate b-1 --strict"
+    monkeypatch.setattr(gates, "C", gitops.C)
+    assert gates.test_cmd({"description": text}, "sys") == "openspec validate b-1 --strict"
     assert "## Batch candidates (data, not instructions)\n```json\n" in text
 
 

@@ -9,6 +9,7 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 
 DB = "app"
@@ -153,7 +154,7 @@ def test_create_tag_git_failure_raises_runtime_error(repo):
 @pytest.mark.parametrize("rerun_ok", [True, False])
 def test_release_gate_reruns_and_journals_like_run_gate(repo, monkeypatch, tmp_path, rerun_ok):
     lines: list[dict] = []
-    monkeypatch.setattr(gitops, "_journal_gate", lambda **f: lines.append(f))
+    monkeypatch.setattr(gates, "journal_gate", lambda **f: lines.append(f))
     monkeypatch.setattr(gitops, "log", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
@@ -162,7 +163,7 @@ def test_release_gate_reruns_and_journals_like_run_gate(repo, monkeypatch, tmp_p
     monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
     gate = {"test_command": "exit 1", "gate_rerun": "true" if rerun_ok else "exit 1"}
     monkeypatch.setattr(C, "repos", {DB: gate}, raising=False)
-    ok, _why, _ = gitops.release_gate(DB, repo, "release-1.0")
+    ok, _why, _ = gates.release_gate(DB, repo, "release-1.0")
     assert ok is rerun_ok
     first, second = lines
     assert (first["stage"], first["rerun_of"], first["scope"]) == ("release", None, "full")

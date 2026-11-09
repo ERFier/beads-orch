@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-20 · Amended by ADR-0049 (Decision 4: the debt window holds only gates with the profile of the newest counted gate) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0011 (gate shell, `gate_setup`, `ORCH_GATE_STATUS`), ADR-0013 (gate stages, reuse fingerprint, `gate_rerun`), ADR-0019 (integration branches, the change merge), ADR-0020 (test tiers, the parallel suite), ADR-0022 (run journal, `orch metrics`), ADR-0023 (doctor check registry), ADR-0026 (release gate; format), ADR-0027 (format)
 
+> **Note (2026-11-09):** These rules stand unchanged; their code now lives in `services/gate.py`, `adapters/gate.py` and `app/gate.py` ([ADR-0163](0163-gitops-gate-split.md)).
+
 *Amendment 2026-11-09:* when the gate-debt check creates a new ticket (not when it reuses an open one), it also calls `app.archreview.request_review(db, reason)`; see [ADR-0164](0164-architecture-review.md).
 
 ## Context
