@@ -1513,3 +1513,24 @@ def test_two_concurrent_saves_both_merge_steps_remain(st):
     save_state(s1)
     save_state(s2)
     assert set(steps(load_state()).all()) == set(made)
+
+
+def test_pre_existing_threat_is_filed_below_one_epic_found_by_the_review(keyed, monkeypatch):
+    from beads_orch import kinds
+    from beads_orch.config import C
+
+    monkeypatch.setattr(C, "system", "sys", raising=False)
+    monkeypatch.setattr(C, "roles", {}, raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"sys": {}, "a": {}}, raising=False)
+    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
+    links: list[tuple] = []
+    monkeypatch.setattr(kinds, "dep_add", lambda *a: links.append(a) or True)
+    res = {"new_threats": [{"threat": "spoofing of X", "pre_existing": True}]}
+    for _ in range(2):  # a replay reuses the epic and the threat ticket
+        kinds._file_new_threats("a", "a-5", "a-1", {"priority": 2}, res, {"specs": {}})
+    assert [(t, p) for t, p in keyed.created] == [
+        ("Threat mitigation from review a-5", None),
+        ("Update threat model: spoofing of X", "t1"),
+    ]
+    assert links == [("a", "t1", "a-5", "discovered-from")] * 2
