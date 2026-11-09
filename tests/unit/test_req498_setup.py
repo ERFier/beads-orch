@@ -89,6 +89,14 @@ BASELINE = [
     (
         "warn",
         "config-coverage",
+        "fix-command (since 0.61.0) is not set up: a per-repo autofix command runs before "
+        "each agent commit",
+        "add repos.*.fix_command; see docs/reference/configuration.md",
+        "docs/guide/how/fix-command.md",
+    ),
+    (
+        "warn",
+        "config-coverage",
         "flaky-debt (since 0.51.0) is not set up: a test that keeps passing only on its gate "
         "rerun files one ticket to fix it",
         "add repos.*.flaky_debt_threshold; see docs/reference/configuration.md",

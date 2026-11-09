@@ -87,6 +87,7 @@ _GATE_FIELDS = (
     "attempt_test_command",
     "attempt_check_command",
     "gate_rerun",
+    "fix_command",
 )
 _ENV_ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
 _PROGRAM_RE = re.compile(r"^[A-Za-z0-9_./+][A-Za-z0-9_./+-]{0,199}$")

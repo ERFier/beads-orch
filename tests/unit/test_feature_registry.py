@@ -6,7 +6,7 @@ from dataclasses import replace
 
 import pytest
 
-from beads_orch import hooks, kinds, reviewreq  # noqa: F401  (imported before the registry fixture runs)
+from beads_orch import gitops, hooks, kinds, reviewreq  # noqa: F401  (imported before the registry fixture runs)
 
 
 @pytest.fixture(autouse=True)
@@ -123,6 +123,14 @@ def test_review_requests_registered_with_its_keys(reload_restored):
     reload_restored(reviewreq)
     (f,) = [x for x in hooks.features() if x.name == "review-requests"]
     assert f.since == "0.47.0" and f.keys == ("repos.*.review_requests",)
+
+
+def test_req686_fix_command_feature_registered(reload_restored):
+    reload_restored(gitops)
+    (f,) = [x for x in hooks.features() if x.name == "fix-command"]
+    assert f.keys == ("repos.*.fix_command",)
+    assert f.default_on is False
+    assert f.docs.startswith("docs/guide/how/fix-command.md")
 
 
 @pytest.mark.parametrize(
