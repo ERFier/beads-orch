@@ -239,6 +239,31 @@ class GitMergeEffects:
                 return MergeResult(False, why, "change" if state == "conflict" else "moved")
         return None
 
+    def _unarchived(self, spec: MergeSpec, rec: ChangeUnit | None) -> str | None:
+        """The reason an OpenSpec change must not merge yet: its folder is still on the
+        integration branch and no archive ticket was filed, whatever the record's done flag."""
+        if not isinstance(rec, ChangeRecord) or (rec.archive and rec.archive.ticket):
+            return None
+        folder = rec.ref.key
+        if not folder.startswith("openspec/changes/") or not spec.source:
+            return None
+        rp = gitops.repo_path(self.db)
+        on_branch = gitops.git(
+            "cat-file", "-e", f"refs/heads/{spec.source}:{folder}", cwd=rp, check=False
+        )
+        if on_branch.returncode != 0:
+            return None  # archived on the branch (or never there)
+        from .. import specs  # inside: specs imports app.changeflow
+
+        epic = rec.epic
+        name = folder.rpartition("/")[2]
+        if epic and specs._existing_archive_ticket(self.db, epic, name):
+            return None
+        return (
+            f"Change {name} is still unarchived on {spec.source} and has no archive ticket; "
+            "the merge waits for its archive step."
+        )
+
     def _check_change(self, spec: MergeSpec) -> MergeResult | None:
         """The checks of a change merge, in the order `do_merge` made them (ADR-0038 Decision 9)."""
         s, db, tid = self.s, self.db, self.tid
@@ -254,6 +279,9 @@ class GitMergeEffects:
         if kids:
             why = f"Open sub-tickets: {', '.join(kids)}. Close them before merging."
             return MergeResult(False, why, "children")
+        unarchived = self._unarchived(spec, held)
+        if unarchived is not None:
+            return MergeResult(False, unarchived, "archive")
         foreign = gitops.foreign_commits(
             db, tid, s, f"refs/heads/{spec.source}", spec.target, own=(spec.source,)
         )
