@@ -22,9 +22,9 @@ GIT_PATH = (
 )
 
 
-def _set_merge_head(sha: str) -> str:
-    """Hook body: point the worktree's MERGE_HEAD at `sha`, then report done."""
-    return GIT_PATH + f"open(mh, 'w').write({sha + chr(10)!r})\n" + DONE + "EXIT = 0\n"
+def _set_merge_head(text: str) -> str:
+    """Hook body: write `text` (one sha per line) as the worktree's MERGE_HEAD, then report done."""
+    return GIT_PATH + f"open(mh, 'w').write({text!r})\n" + DONE + "EXIT = 0\n"
 
 
 def _commit_a_file() -> str:
@@ -67,10 +67,10 @@ def _commit_off(ws, parent: str, msg: str) -> str:
     return _git(ws, "commit-tree", tree, "-p", parent, "-m", msg).stdout.strip()
 
 
-def _run_with_merge_head(ws, tmp_path, sha: str) -> tuple[str, dict]:
-    """One ticket whose agent points MERGE_HEAD at `sha`; develop must not move."""
+def _run_with_merge_head(ws, tmp_path, text: str) -> tuple[str, dict]:
+    """One ticket whose agent writes `text` as MERGE_HEAD; develop must not move."""
     before = _develop_tip(ws)
-    tid = _ticket(ws, f"FAKE_HOOK: {_hook(tmp_path, _set_merge_head(sha))}")
+    tid = _ticket(ws, f"FAKE_HOOK: {_hook(tmp_path, _set_merge_head(text))}")
     ws.orch("run", "--max", "1")
     assert _develop_tip(ws) == before
     return tid, _state_ticket(ws, DB, tid)
@@ -85,7 +85,7 @@ def test_req106_merge_head_forged_fails_the_attempt(workspace, tmp_path):
     b_tip = _head(ws, b)
     assert b_tip != _develop_tip(ws)
 
-    tid, st = _run_with_merge_head(ws, tmp_path, b_tip)
+    tid, st = _run_with_merge_head(ws, tmp_path, b_tip + "\n")
 
     assert any("base merge not resolved: MERGE_HEAD is not on develop" in h for h in st["history"])
     assert _head(ws, tid) == _develop_tip(ws)
@@ -96,7 +96,21 @@ def test_req106_merge_head_ancestor_of_a_forged_tip_fails_the_attempt(workspace,
     mid = _commit_off(ws, _develop_tip(ws), "not on develop")
     _commit_off(ws, mid, "forged tip")  # mid is an ancestor of this tip, not of develop
 
-    tid, st = _run_with_merge_head(ws, tmp_path, mid)
+    tid, st = _run_with_merge_head(ws, tmp_path, mid + "\n")
+
+    assert any("base merge not resolved: MERGE_HEAD is not on develop" in h for h in st["history"])
+    assert _head(ws, tid) == _develop_tip(ws)
+
+
+def test_req106_merge_head_multi_line_fails_the_attempt(workspace, tmp_path):
+    ws = workspace()
+    (tmp_path / "b").mkdir()
+    b = _ticket(ws, f"FAKE_HOOK: {_hook(tmp_path / 'b', _commit_a_file())}", title="Ticket B")
+    ws.orch("run", "--max", "1")
+    b_tip = _head(ws, b)
+
+    # rev-parse reads only the first line (on develop); git commit would take B's tip as a parent
+    tid, st = _run_with_merge_head(ws, tmp_path, f"{_develop_tip(ws)}\n{b_tip}\n")
 
     assert any("base merge not resolved: MERGE_HEAD is not on develop" in h for h in st["history"])
     assert _head(ws, tid) == _develop_tip(ws)
@@ -138,7 +152,7 @@ def test_req106_merge_head_check_error_fails_the_attempt(workspace, tmp_path, mo
     (shim / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{shim}{os.pathsep}{os.environ['PATH']}")
 
-    tid, st = _run_with_merge_head(ws, tmp_path, _develop_tip(ws))
+    tid, st = _run_with_merge_head(ws, tmp_path, _develop_tip(ws) + "\n")
 
     assert any("base merge not resolved: MERGE_HEAD is not on develop" in h for h in st["history"])
     assert _head(ws, tid) == _develop_tip(ws)
