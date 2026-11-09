@@ -577,6 +577,12 @@ def _journal_steps(lines: list[dict]) -> tuple[flowview.JournalStep, ...]:
     return tuple(out)
 
 
+def _archive_field(rec: object, name: str) -> str | None:
+    arc = getattr(rec, "archive", None)
+    value = getattr(arc, name, None)
+    return value if isinstance(value, str) and value and (name == "node" or _ok(value)) else None
+
+
 def _graph_facts(
     s: dict,
     all_rows: dict[str, list[dict]],
@@ -609,6 +615,9 @@ def _graph_facts(
             change_ticket=ticket if _ok(ticket := getattr(rec, "change_ticket", None)) else None,
             integration=bool(rec.integration),
             tickets=tuple(t for t in rec.tickets if _ok(t)),
+            node=_str_or_none(getattr(rec, "node", None)),
+            archive_ticket=_archive_field(rec, "ticket"),
+            archive_node=_archive_field(rec, "node"),
         )
         for rec in change_repo(s).changes()
     )
