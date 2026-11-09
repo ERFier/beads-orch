@@ -104,11 +104,17 @@ CASES = [
     (
         "post-run-checks>implement:base conflict",
         "base-conflict",
-        {"sendbacks": 2},
+        {"conflict_sendbacks": 2},
         (),
-        {"sendbacks": 3},
+        {"conflict_sendbacks": 3},
     ),
-    ("post-run-checks>needs-human:send-backs used up", "base-conflict", {"sendbacks": 3}, (), {}),
+    (
+        "post-run-checks>needs-human:conflicts used up",
+        "base-conflict",
+        {"conflict_sendbacks": 3},
+        (),
+        {},
+    ),
     ("post-run-checks>implement:target red", "target-red", {"sendbacks": 1}, (), {}),
     ("attempt-gate>implement:red", "gate-red", {"attempts": 0}, (), {"attempts": 1}),
     (
@@ -185,8 +191,14 @@ CASES = [
         ("escalate-replan",),
         {"review_rounds": 0, "attempts": 0},
     ),
-    ("review>implement:base conflict", "base-conflict", {"sendbacks": 0}, (), {"sendbacks": 1}),
-    ("review>needs-human:send-backs used up", "base-conflict", {"sendbacks": 3}, (), {}),
+    (
+        "review>implement:base conflict",
+        "base-conflict",
+        {"conflict_sendbacks": 0},
+        (),
+        {"conflict_sendbacks": 1},
+    ),
+    ("review>needs-human:conflicts used up", "base-conflict", {"conflict_sendbacks": 3}, (), {}),
     (
         "review>needs-human:rounds used up",
         "changes-requested",
@@ -206,7 +218,15 @@ CASES = [
     ("approval>human-approval:human needed", "approval-decided", {}, ("human-needed",), {}),
     ("human-approval>merge:orch approve", "human-approved", {}, (), {}),
     ("merge>implement:send-back", "merge-failed", {"sendbacks": 2}, (), {"sendbacks": 3}),
+    (
+        "merge>implement:base conflict",
+        "base-conflict",
+        {"conflict_sendbacks": 2},
+        (),
+        {"conflict_sendbacks": 3},
+    ),
     ("merge>needs-human:send-backs used up", "merge-failed", {"sendbacks": 3}, (), {}),
+    ("merge>needs-human:conflicts used up", "base-conflict", {"conflict_sendbacks": 3}, (), {}),
     ("merge>merged:into base", "merged", {}, (), {}),
     ("merge>merged:into integration branch", "merged", {}, ("integration",), {}),
     ("needs-human>dispatch:label removed", "selected", {}, (), {}),
@@ -318,6 +338,17 @@ def test_req648_bound_arithmetic(bound):
         lambda got, n: got.counters["sendbacks"],
     )
     assert (seen, last) == (bound, bound)
+    # a base conflict is checked against conflict_sendbacks < max, then counts
+    for node in ("post-run-checks", "review", "merge"):
+        seen, last = _walk(
+            _machine(**{"conflict-sendbacks": bound}),
+            node,
+            "base-conflict",
+            "conflict_sendbacks",
+            "implement",
+            lambda got, n: got.counters["conflict_sendbacks"],
+        )
+        assert (seen, last) == (bound, bound)
     # a failed review run counts, then a retry needs attempts < max
     seen, last = _walk(
         _review_machine(attempts=bound),
@@ -349,3 +380,46 @@ def test_req648_fire_changes_nothing_it_was_given():
     state = FlowState("ticket", "attempt-gate", counters)
     FlowEngine(_machine()).fire(state, "gate-red", frozenset())
     assert counters == {"attempts": 0} and dict(state.counters) == {"attempts": 0}
+
+
+def test_req682_base_sync_conflict_at_merge():
+    got = _fire(_machine(), "merge", "base-conflict", {"conflict_sendbacks": 0, "sendbacks": 3})
+    assert isinstance(got, Transition)
+    assert got.edge.id == "merge>implement:base conflict"
+    assert (got.counters["conflict_sendbacks"], got.counters["sendbacks"]) == (1, 3)
+
+
+def test_req682_red_merge_gate():
+    got = _fire(_machine(), "merge", "merge-failed", {"sendbacks": 0, "conflict_sendbacks": 3})
+    assert isinstance(got, Transition)
+    assert got.edge.id == "merge>implement:send-back"
+    assert (got.counters["sendbacks"], got.counters["conflict_sendbacks"]) == (1, 3)
+
+
+@pytest.mark.parametrize("node", ["post-run-checks", "review", "merge"])
+def test_req682_conflicts_used_up(node):
+    counters = {"conflict_sendbacks": 3, "sendbacks": 1}
+    got = _fire(_machine(), node, "base-conflict", counters)
+    assert isinstance(got, Transition)
+    assert got.edge.id == f"{node}>needs-human:conflicts used up"
+    assert dict(got.counters) == counters
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ({"conflict_sendbacks": 3, "sendbacks": 1}, {"conflict_sendbacks": 0, "sendbacks": 1}),
+        ({"sendbacks": 3, "conflict_sendbacks": 1}, {"sendbacks": 0, "conflict_sendbacks": 1}),
+        ({"sendbacks": 3, "conflict_sendbacks": 3}, {"sendbacks": 0, "conflict_sendbacks": 0}),
+        ({"attempts": 2, "sendbacks": 3}, {"attempts": 2, "sendbacks": 0}),
+        (
+            {"review_rounds": 1, "replans": 1, "escalations": 1, "sendbacks": 3},
+            {"review_rounds": 1, "replans": 1, "escalations": 1, "sendbacks": 0},
+        ),
+    ],
+)
+def test_req683_release_renews_used_up_counter(before, after):
+    got = _fire(_machine(), "needs-human", "selected", before)
+    assert isinstance(got, Transition)
+    assert got.edge.id == "needs-human>dispatch:label removed"
+    assert dict(got.counters) == after

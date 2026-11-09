@@ -172,7 +172,7 @@ flowchart LR
     ticket_post_run_checks -->|"checked"| ticket_attempt_gate
     ticket_post_run_checks -->|"failed"| ticket_attempt_gate
     ticket_post_run_checks -. "base conflict" .-> ticket_implement
-    ticket_post_run_checks -->|"send-backs used up"| ticket_needs_human
+    ticket_post_run_checks -->|"conflicts used up"| ticket_needs_human
     ticket_post_run_checks -. "target red" .-> ticket_implement
     ticket_attempt_gate -. "red" .-> ticket_implement
     ticket_attempt_gate -. "escalated" .-> ticket_implement
@@ -187,14 +187,16 @@ flowchart LR
     ticket_review -. "base conflict" .-> ticket_implement
     ticket_review -. "escalated" .-> ticket_implement
     ticket_review -->|"rounds used up"| ticket_replan
-    ticket_review -->|"send-backs used up"| ticket_needs_human
+    ticket_review -->|"conflicts used up"| ticket_needs_human
     ticket_review -->|"rounds used up"| ticket_needs_human
     ticket_review -->|"approved"| ticket_approval
     ticket_approval -->|"no human needed"| ticket_merge
     ticket_approval -->|"human needed"| ticket_human_approval
     ticket_human_approval -->|"orch approve"| ticket_merge
     ticket_merge -. "send-back" .-> ticket_implement
+    ticket_merge -. "base conflict" .-> ticket_implement
     ticket_merge -->|"send-backs used up"| ticket_needs_human
+    ticket_merge -->|"conflicts used up"| ticket_needs_human
     ticket_merge -->|"into base"| ticket_merged
     ticket_merge -->|"into integration branch"| ticket_merged
     ticket_needs_human -->|"label removed"| ticket_dispatch
