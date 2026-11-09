@@ -244,7 +244,7 @@ run_tests = false
 [roles.impl-simple]
 level = "repo"
 kind = "work"
-description = "Small, fully specified changes: 1–3 files, about 150 changed lines at most, exact signatures, the relevant code pasted into the ticket, no decisions needed."
+description = "Small, fully specified changes: 1–3 files, about 150 changed lines at most, exact signatures, the files and functions to change named, no decisions needed."
 tool = "claude-sonnet"
 prompt = "worker.md"
 notes = "implementer"
