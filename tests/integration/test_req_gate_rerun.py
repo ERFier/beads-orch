@@ -16,7 +16,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, kinds
+from beads_orch import gitops, kinds, util
 from beads_orch.agents import Part
 from beads_orch.config import C
 
@@ -192,7 +192,7 @@ def test_req49_d_setup_status_written_by_gate_is_env_without_rerun(repo, cfg, mo
 def test_req49_e_status_path_differs_and_first_is_gone(repo, cfg, monkeypatch):
     cfg["gate_setup"] = "true"
     seen = []
-    real = gitops.sh
+    real = util.sh
 
     def spy(argv, **kw):
         if argv[0] == "bash":
@@ -200,7 +200,7 @@ def test_req49_e_status_path_differs_and_first_is_gone(repo, cfg, monkeypatch):
             seen.append((p, [q for q, _ in seen if os.path.exists(q)]))
         return real(argv, **kw)
 
-    monkeypatch.setattr(gitops, "sh", spy)
+    monkeypatch.setattr(util, "sh", spy)
     ok, _, _ = gitops.run_gate("db", _issue("exit 1"), str(repo))
     assert not ok and len(seen) == 2
     assert seen[0][0] != seen[1][0]
