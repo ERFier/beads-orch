@@ -95,6 +95,9 @@ def facts_of(rows_by_db, *, state=None, questions=(), system="sys", root_db=None
             rec.get("change_ticket"),
             rec.get("integration") is True,
             tuple(rec.get("tickets", {})),
+            rec.get("node"),
+            (rec.get("archive") or {}).get("ticket"),
+            (rec.get("archive") or {}).get("node"),
         )
         for key, rec in state.get("specs", {}).items()
     )
@@ -567,6 +570,32 @@ def test_req659_far_end_change():
     far = view.instances[0]
     assert (far.kind, far.step) == ("change", "change:plan")
     assert view.relations == (Relation("app:app-9", "blocks", "app:app-4"),)
+
+
+def _record(**fields):
+    return {"specs": {"app:openspec/changes/x": {"change_ticket": "app-4", **fields}}}
+
+
+def test_req690_change_merge():
+    change = row("app-4", issue_type="epic", labels=["change:x"])
+    plan = row("app-4.1", labels=["role:planner"])  # the REQ-432 rules would say change:plan
+    state = {**_record(node="change-merge"), **pipeline("app-4", "propose")}
+    assert step(change, "change", state=state, descendants=[plan]) == "change:change-merge"
+
+
+def test_req690_archive_running():
+    archive = row("app-4.2", labels=["role:archiver"])
+    state = _record(archive={"ticket": "app-4.2", "node": "run"})
+    assert step(archive, state=state) == "archive:run"
+
+
+def test_req690_proposal_without_a_record():
+    change = row("app-4", issue_type="epic", labels=["change:x"])
+    assert step(change, "change", state=pipeline("sys-1", "propose")) == "change:tickets"
+    change = row("sys-1", issue_type="epic", labels=["change:x"])
+    assert step(change, "change", state=pipeline("sys-1", "propose")) == "change:propose"
+    archive = row("app-4.2", labels=["role:archiver"])
+    assert step(archive) == "change:archive"
 
 
 # --- selection and relations (test_graph_relations.py) ---
