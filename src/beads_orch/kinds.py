@@ -76,6 +76,7 @@ from .core.units import (
     PendingReview,
     QuestionRecord,
     RankOpen,
+    RunState,
     TicketRecord,
     WorkPackageRecord,
 )
@@ -129,6 +130,7 @@ from .state import (
 from .store.changes import changes as change_repo
 from .store.questions import questions as question_repo
 from .store.ranking import ranking as ranking_repo
+from .store.runs import runs as run_repo
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
 from .store.work_packages import StateWorkPackages
@@ -1915,19 +1917,15 @@ def _close_pending(s, db: str, k: str) -> bool:
     Only the queued change and the current pipeline run can be before that step; every earlier
     change has passed it. An unreadable run counts as past it, so a kept-open candidate is ranked.
     """
-    sec = s.get("pipeline") if isinstance(s, dict) else None
-    run = sec.get(db) if isinstance(sec, dict) else None
-    if not isinstance(run, dict) or run.get("state") == "done":
+    run = run_repo(s).run("pipeline", db)
+    if run.run_state == RunState.DONE:
         return False
-    queue = run.get("queue")
-    if isinstance(queue, list) and k in queue:
+    if k in run.queue:
         return True
     name = k.split(":", 1)[-1].split("@")[0].rsplit("/", 1)[-1]
-    if run.get("change") != k and run.get("name") != name:
+    if run.change != k and run.name != name:
         return False
-    steps, index = run.get("steps"), run.get("index")
-    if not (isinstance(steps, list) and isinstance(index, int)):
-        return False
+    steps, index = run.steps, run.index
     return "close-candidates" in steps and steps.index("close-candidates") >= index
 
 
