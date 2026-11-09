@@ -3565,6 +3565,7 @@ def open_replan_change(db: str, i: dict, s: dict) -> str | None:
                 epic=tid,
                 integration=True,
                 branch_prefix=branch_prefix(i),
+                node="tickets",
                 **kept,
             )
         )
