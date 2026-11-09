@@ -39,6 +39,7 @@ from .app import ticketflow
 from .beads import (
     HOLD_LABELS,
     ORCH_KEY_PREFIX,
+    _fresh_reads,
     all_issues,
     bd_close,
     bd_create,
@@ -1567,6 +1568,38 @@ def _store_review_state(s: dict, db: str, key: str, **fields: object) -> None:
     change_repo(s).put(rec.security_review_set({**state, **fields}))
 
 
+def _hold_foreign_review(db: str, epic: str, tid: str, key: str) -> None:
+    """Log a decoy and put `needs-human` on the epic unless it carries it (REQ-248 f)."""
+    log(changesecurity.foreign_log(key, tid))
+    try:
+        with _fresh_reads():
+            held = "needs-human" in labels(issue(db, epic))
+        if not held:
+            needs_human(db, epic, changesecurity.foreign_why(tid, key))
+    except Exception as e:  # noqa: BLE001 - the hold is best effort; nothing runs anyway
+        log(f"{tid}: {one_line(e, 200)}")
+
+
+def _review_ticket_still_orchs(db: str, rid: str, rec: Any) -> bool:
+    """Read the review ticket fresh; hold the epic and return False when it is not orch's."""
+    sr = getattr(rec, "security_review", None) or {}
+    round_ = _int_of(sr.get("round"), 1)
+    key = changesecurity.review_key(db, rec.ref.key, round_)
+    role = C.general.get("security_review_role", confkeys.default("general.security_review_role"))
+    try:
+        with _fresh_reads():
+            row = issue(db, rid)
+        ok = changesecurity.review_ticket_ok(
+            row, epic=rec.epic, role=role if isinstance(role, str) else ""
+        )
+    except Exception as e:  # noqa: BLE001 - an unreadable ticket is not checked as orch's
+        log(f"{rid}: change security review ticket not read: {one_line(e, 200)}")
+        ok = False
+    if not ok:
+        _hold_foreign_review(db, rec.epic, rid, key)
+    return ok
+
+
 def _process_change_review(db, i, role, rc, s, rec) -> None:
     """Run the change security review of `rec` in a detached worktree and handle its result.
 
@@ -1581,6 +1614,8 @@ def _process_change_review(db, i, role, rc, s, rec) -> None:
         except Exception as e:  # noqa: BLE001 - the record is already decided; the ticket stays
             log(f"{rid}: change security review (close): {one_line(e, 300)}")
         return
+    if not _review_ticket_still_orchs(db, rid, rec):
+        return  # nothing runs: no worktree, no tool choice, no agent (REQ-248 f)
     with _work(s, db, rid, True) as wr:
         _run_change_review(db, i, role, rc, s, wr, rid, key, rec.integration_branch)
 
@@ -1708,23 +1743,29 @@ def _handle_change_review(db, i, s, rid, key, res, tool) -> None:
             plan_labels = [f"role:{plan_role}"]
             if label:
                 plan_labels.append(f"change:{label.removeprefix('change:')}")
-            plan.append(
-                ensure_ticket(
-                    db,
-                    changesecurity.fixes_key(db, key, round_),
-                    changesecurity.fixes_title(name, round_),
-                    changesecurity.fixes_description(
-                        name, round_, rid, res.get("findings"), res.get("requirements")
-                    ),
-                    plan_labels,
-                    i.get("priority", 2),
-                    epic,
-                    "task",
-                    create=bd_create,
-                    closed_ok=False,
-                    inherit_labels=False,
-                )
+            fkey = changesecurity.fixes_key(db, key, round_)
+            ftitle = changesecurity.fixes_title(name, round_)
+            pid = ensure_ticket(
+                db,
+                fkey,
+                ftitle,
+                changesecurity.fixes_description(
+                    name, round_, rid, res.get("findings"), res.get("requirements")
+                ),
+                plan_labels,
+                i.get("priority", 2),
+                epic,
+                "task",
+                create=bd_create,
+                closed_ok=False,
+                inherit_labels=False,
             )
+            with _fresh_reads():
+                row = issue(db, pid)
+            if not changesecurity.keyed_row_ok(row, epic=epic, title=ftitle, lbls=plan_labels):
+                _hold_foreign_review(db, epic, pid, fkey)
+                raise ValueError(f"planning ticket {pid} is not one orch filed")
+            plan.append(pid)
 
         if step("planning ticket", file_plan) and step(
             "record",

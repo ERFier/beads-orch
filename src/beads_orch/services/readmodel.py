@@ -14,6 +14,7 @@ from typing import Literal
 
 from ..core.units import UnitKind, UnitRef
 from . import flowview
+from .admission import gate_waits_text
 
 
 class Need(enum.Flag):
@@ -163,13 +164,15 @@ class WipFacts:
     running_new: int = 0
     limit: int = 0
     held: bool = False
+    gated: tuple[tuple[str, str], ...] = ()  # (key, target) of the counted gate waits
 
     @property
     def text(self) -> str:
         extra = f" (+{self.merging} merging, not counted)" if self.merging else ""
         return (
             f"{self.review} in review, {self.queued} queued for merge{extra}"
-            f", {self.running_new} new running, wip_limit {self.limit}"
+            f", {self.running_new} new running{gate_waits_text(self.gated)}"
+            f", wip_limit {self.limit}"
         )
 
 

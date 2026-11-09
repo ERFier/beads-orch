@@ -8,6 +8,7 @@ files the review ticket before the save. The `bd` calls are stand-ins, as in
 from __future__ import annotations
 
 import contextlib
+import copy
 import subprocess
 from pathlib import Path
 
@@ -39,6 +40,8 @@ def review(folder, monkeypatch, tmp_path):  # noqa: F811
     e.fail = None
     e.adopt = None
     e.role = "security-review"
+    e.filed = {}
+    e.row_over = {}
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(C, "snap", tmp_path / "snap", raising=False)
     monkeypatch.setattr(specs, "log", e.logs.append)
@@ -48,7 +51,16 @@ def review(folder, monkeypatch, tmp_path):  # noqa: F811
 
     def issue(db, tid):
         if tid not in ("epic", "epic.1", "epic.2"):  # a ticket the stand-in filed or adopted
-            return {"id": tid, "status": "open", "labels": [f"role:{e.role}"]}
+            title, lbls = e.filed.get("title", ""), e.filed.get("lbls", [])
+            lbls = [f"role:{e.role}" if x.startswith("role:") else x for x in lbls]
+            row = {
+                "id": tid,
+                "status": "open",
+                "parent": "epic" if tid.startswith("epic.") else "other",
+                "title": title,
+                "labels": lbls,
+            }
+            return {**row, **e.row_over.get(tid, {})}
         return {
             "id": tid,
             "status": "open",
@@ -62,6 +74,7 @@ def review(folder, monkeypatch, tmp_path):  # noqa: F811
         if e.fail:
             raise e.fail
         e.calls.append((key, title, desc, lbls, prio, parent, k))
+        e.filed.update(title=title, lbls=list(lbls))
         return e.adopt or f"epic.{8 + len(e.calls)}"
 
     monkeypatch.setattr(specs, "issue", issue)
@@ -178,7 +191,81 @@ def test_req706_decoy_with_the_key_is_not_the_review(review, adopt, role):
     specs.sync_specs(e.s)
     unit = _unit(e)
     assert unit.node == "tickets" and unit.security_review is None
-    assert any("is not one orch filed" in str(m) for m in e.logs)
+    assert any("does not match what orch files; ignored" in str(m) for m in e.logs)
+
+
+def _holds(monkeypatch, e, labels=()):
+    holds = []
+    monkeypatch.setattr(specs.gitops, "needs_human", lambda db, tid, why: holds.append((tid, why)))
+    base = specs.issue
+
+    def issue(db, tid):
+        row = base(db, tid)
+        return {**row, "labels": [*row.get("labels", []), *labels]} if tid == "epic" else row
+
+    monkeypatch.setattr(specs, "issue", issue)
+    return holds
+
+
+@pytest.mark.req("REQ-248")
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"labels": ["role:review", "change:x"]},
+        {"parent": "other"},
+        {"title": "Something else"},
+    ],
+    ids=["role", "parent", "title"],
+)
+def test_req248_f_review_decoy(review, monkeypatch, over):
+    e = review
+    e.adopt = "epic.5"
+    e.row_over["epic.5"] = over
+    holds = _holds(monkeypatch, e)
+    specs.sync_specs(e.s)
+    unit = _unit(e)
+    key = "security-review:db:x:1"
+    assert unit.node == "tickets" and unit.security_review is None
+    assert any(f"{key}: ticket epic.5 does not match what orch files; ignored" in m for m in e.logs)
+    assert holds == [
+        ("epic", f"security review: epic.5 carries orch-key {key} but was not filed by orch")
+    ]
+
+
+@pytest.mark.req("REQ-248")
+def test_req248_f_review_exact_decoy_is_stored(review, monkeypatch):
+    e = review
+    e.adopt = "epic.5"
+    holds = _holds(monkeypatch, e)
+    specs.sync_specs(e.s)
+    assert _unit(e).security_review["ticket"] == "epic.5" and holds == []
+
+
+@pytest.mark.req("REQ-248")
+@pytest.mark.parametrize(
+    ("held", "running"),
+    [(False, False), (True, False), (False, True)],
+    ids=["hold", "already-held", "review-job-running"],
+)
+def test_req248_f_review_closed_while_open(review, monkeypatch, held, running):
+    e = review
+    specs.sync_specs(e.s)
+    # the fresh state the step re-reads; the review job's runs entry lives until its final save
+    fresh = copy.deepcopy(e.s)
+    fresh["runs"] = {"job1": {"tid": "epic.9"}} if running else {}
+    monkeypatch.setattr(specs.state_mod, "load_state", lambda: fresh)
+    e.row_over["epic.9"] = {"status": "closed"}
+    holds = _holds(monkeypatch, e, ["needs-human"] if held else [])
+    monkeypatch.setattr(  # the `folder` stand-in keeps the review open; read its row instead
+        specs,
+        "_closed",
+        lambda db, tid: tid not in ("epic", "epic.9") or specs.issue(db, tid)["status"] == "closed",
+    )
+    fired = []
+    monkeypatch.setattr(specs.changeflow, "fire", lambda *a, **k: fired.append(a))
+    specs.sync_specs(e.s)
+    want = [] if held or running else [("epic", "security review: epic.9 closed without a result")]
+    assert holds == want and fired == []
 
 
 # ---- the review run and its result (ADR-0165 Decisions 4, 6 and 7), fake bd, fake agent, real git
@@ -433,6 +520,99 @@ def test_req709_fixes_merged(workspace, monkeypatch):
     assert ws.issues(REPO)[state["ticket"]]["title"].endswith("(round 2)")
     _run(ws, state["ticket"], s)  # the fake approves round 2
     assert _state(s, key)["status"] == "approved"
+
+
+FIXES_KEY = "security-fixes:csaf-toolkit:openspec/changes/x:1"
+FIXES_TITLE = "Plan fixes for the security findings of change x (round 1)"
+
+
+def _decoy(ws, epic, **over):
+    spec = {"title": FIXES_TITLE, "parent": epic, "labels": "role:plan,change:x", **over}
+    args = ["create", spec["title"], "-t", "task", "-d", f"x\n\norch-key: {FIXES_KEY}"]
+    if spec["parent"]:
+        args += ["--parent", spec["parent"]]
+    return ws.bd(REPO, *args, "-l", spec["labels"])["id"]
+
+
+def _foreign(out, pid):
+    return (
+        f"{FIXES_KEY}: ticket {pid} does not match what orch files; ignored" in out
+        and f"security review: {pid} carries orch-key {FIXES_KEY} but was not filed by orch" in out
+    )
+
+
+@pytest.mark.req("REQ-248")
+@pytest.mark.parametrize(
+    "over",
+    [{"labels": "role:review,change:x"}, {"parent": ""}, {"title": "Something else"}],
+    ids=["role", "parent", "title"],
+)
+def test_req248_f_fixes_decoy(workspace, monkeypatch, capsys, over):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws)
+    pid = _decoy(ws, epic, **over)
+    monkeypatch.setenv("FAKE_CHANGE_SECURITY_REJECT", "1")
+    _run(ws, rid, s)
+    assert _state(s, key) == {
+        "round": 1,
+        "ticket": rid,
+        "plan": None,
+        "status": "open",
+        "rejected": 0,
+    }
+    assert ws.issues(REPO)[rid]["status"] != "closed"
+    assert "needs-human" in ws.issues(REPO)[epic]["labels"]
+    assert _foreign(capsys.readouterr().out, pid)
+
+
+@pytest.mark.req("REQ-248")
+def test_req248_f_fixes_closed_decoy_ignored(workspace, monkeypatch):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws)
+    old = _decoy(ws, epic, labels="role:review")
+    ws.bd(REPO, "close", old)
+    monkeypatch.setenv("FAKE_CHANGE_SECURITY_REJECT", "1")
+    _run(ws, rid, s)
+    pid = _state(s, key)["plan"]
+    assert pid and pid != old
+    assert "needs-human" not in ws.issues(REPO)[epic]["labels"]
+
+
+@pytest.mark.req("REQ-248")
+def test_req248_f_fixes_exact_decoy_is_stored(workspace, monkeypatch):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws)
+    pid = _decoy(ws, epic)
+    monkeypatch.setenv("FAKE_CHANGE_SECURITY_REJECT", "1")
+    _run(ws, rid, s)
+    assert _state(s, key)["plan"] == pid and _state(s, key)["status"] == "changes_requested"
+    assert "needs-human" not in ws.issues(REPO)[epic]["labels"]
+
+
+@pytest.mark.req("REQ-248")
+@pytest.mark.parametrize("tamper", ["relabelled", "role-removed", "reparented"])
+def test_req248_f_tampered_review_held(workspace, monkeypatch, capsys, tamper):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws)
+    if tamper == "relabelled":
+        ws.bd(REPO, "label", "add", rid, "role:impl-simple")
+    elif tamper == "role-removed":
+        ws.bd(REPO, "label", "remove", rid, f"role:{ROLE}")
+    else:
+        other = ws.bd(REPO, "create", "Other", "-t", "epic")["id"]
+        ws.bd(REPO, "update", rid, "--parent", other)
+    started = []
+    monkeypatch.setattr(
+        kinds, "_change_review_worktree", lambda *a, **k: started.append("worktree")
+    )
+    monkeypatch.setattr(kinds, "run_agent", lambda *a, **k: started.append("agent"))
+    _run(ws, rid, s)
+    assert started == []
+    assert "needs-human" in ws.issues(REPO)[epic]["labels"]
+    out = capsys.readouterr().out
+    review_key = f"security-review:{REPO}:openspec/changes/x:1"
+    assert f"{review_key}: ticket {rid} does not match what orch files; ignored" in out
+    assert _state(s, key)["status"] == "open"
 
 
 @pytest.mark.req("REQ-709")

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Collection, Iterable, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 
 from ..core.units import UnitKind
 
@@ -48,6 +48,46 @@ def ids(texts: Iterable[str]) -> list[str]:
         for m in _ID_RE.finditer(text):
             found.add((m.group(1), int(m.group(2))))
     return [f"{p}-{n}" for p, n in sorted(found)]
+
+
+def _label_list(row: Mapping) -> list[str] | None:
+    value = row.get("labels")
+    if isinstance(value, list) and all(isinstance(x, str) for x in value):
+        return value
+    return None
+
+
+def keyed_row_ok(row: object, *, epic: str, title: str, lbls: Collection[str]) -> bool:
+    """True when a ticket found by its orch-key is open, below the epic and exactly orch's."""
+    if not isinstance(row, Mapping) or row.get("status") == "closed" or "status" not in row:
+        return False
+    if row.get("parent") != epic or row.get("title") != title:
+        return False
+    got = _label_list(row)
+    want = list(lbls)
+    return got is not None and len(got) == len(want) and set(got) == set(want)
+
+
+def review_ticket_ok(row: object, *, epic: str, role: str) -> bool:
+    """True when the row is a child of the epic with exactly one role label, `role:<role>`."""
+    if not isinstance(row, Mapping) or row.get("parent") != epic:
+        return False
+    got = _label_list(row)
+    if got is None or f"role:{role}" not in got:
+        return False
+    return not any(x.startswith("role:") and x != f"role:{role}" for x in got)
+
+
+def foreign_why(tid: str, key: str) -> str:
+    return f"security review: {tid} carries orch-key {key} but was not filed by orch"
+
+
+def closed_why(tid: str) -> str:
+    return f"security review: {tid} closed without a result"
+
+
+def foreign_log(key: str, tid: str) -> str:
+    return f"{key}: ticket {tid} does not match what orch files; ignored"
 
 
 def review_key(db: str, key: str, round_: int) -> str:
