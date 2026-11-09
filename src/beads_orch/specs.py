@@ -23,6 +23,7 @@ from string import Template
 from typing import NamedTuple, cast
 
 from . import confkeys, gitops, openspec, pool, speckit
+from . import state as state_mod
 from .app import changeflow
 from .beads import (
     _fresh_reads,
@@ -764,7 +765,9 @@ def _folder_texts(repo: str, path: str) -> list[str]:
 def _hold_epic_once(repo: str, epic: str, why: str, who: str) -> None:
     """Put `needs-human` with the reason on the epic unless it carries it; errors are logged."""
     try:
-        if "needs-human" in labels(issue(repo, epic)):
+        with _fresh_reads():
+            held = "needs-human" in labels(issue(repo, epic))
+        if held:
             return
         log(f"{who}: {why}")
         gitops.needs_human(repo, epic, why)
@@ -945,6 +948,22 @@ def _fire_tickets_done(s, ref: UnitRef, unit: ChangeUnit, flags: tuple[str, ...]
     return True
 
 
+def _closed_without_result(repo: str, ref: UnitRef, unit: ChangeUnit, tid: str) -> bool:
+    """Whether the review ticket is closed while the record, read fresh, is still open.
+
+    The review job closes the ticket before it saves the record (ADR-0046), so a record that is
+    open on disk while a `runs` entry names the ticket is a review being handled, not a bypass.
+    """
+    with _fresh_reads():
+        if not _closed(repo, tid):
+            return False
+    fresh = state_mod.load_state()
+    rec = change_repo(fresh).get(ref.db, ref.key)
+    if rec is None or _review_state(rec).get("status") != "open":
+        return False
+    return not any(e.get("tid") == tid for e in state_mod.runs(fresh).values())
+
+
 def _security_step(s, ref: UnitRef, unit: ChangeUnit, flags: tuple[str, ...]) -> None:
     """At the node `security-review`: report the approved review or the next round."""
     repo = ref.db
@@ -968,7 +987,7 @@ def _security_step(s, ref: UnitRef, unit: ChangeUnit, flags: tuple[str, ...]) ->
             and isinstance(unit, (ChangeRecord, BugBatchRecord))
             and unit.epic
             and (tid := _review_ticket(unit))
-            and _closed(repo, tid)
+            and _closed_without_result(repo, ref, unit, tid)
         ):
             _hold_epic_once(repo, unit.epic, changesecurity.closed_why(tid), unit.key)
         if outcome is None:

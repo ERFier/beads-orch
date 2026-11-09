@@ -7,6 +7,7 @@ files the review ticket before the save. The `bd` calls are stand-ins, as in
 
 from __future__ import annotations
 
+import copy
 import subprocess
 from pathlib import Path
 
@@ -240,10 +241,18 @@ def test_req248_f_review_exact_decoy_is_stored(review, monkeypatch):
 
 
 @pytest.mark.req("REQ-248")
-@pytest.mark.parametrize("held", [False, True], ids=["hold", "already-held"])
-def test_req248_f_review_closed_while_open(review, monkeypatch, held):
+@pytest.mark.parametrize(
+    ("held", "running"),
+    [(False, False), (True, False), (False, True)],
+    ids=["hold", "already-held", "review-job-running"],
+)
+def test_req248_f_review_closed_while_open(review, monkeypatch, held, running):
     e = review
     specs.sync_specs(e.s)
+    # the fresh state the step re-reads; the review job's runs entry lives until its final save
+    fresh = copy.deepcopy(e.s)
+    fresh["runs"] = {"job1": {"tid": "epic.9"}} if running else {}
+    monkeypatch.setattr(specs.state_mod, "load_state", lambda: fresh)
     e.row_over["epic.9"] = {"status": "closed"}
     holds = _holds(monkeypatch, e, ["needs-human"] if held else [])
     monkeypatch.setattr(  # the `folder` stand-in keeps the review open; read its row instead
@@ -254,7 +263,7 @@ def test_req248_f_review_closed_while_open(review, monkeypatch, held):
     fired = []
     monkeypatch.setattr(specs.changeflow, "fire", lambda *a, **k: fired.append(a))
     specs.sync_specs(e.s)
-    want = [] if held else [("epic", "security review: epic.9 closed without a result")]
+    want = [] if held or running else [("epic", "security review: epic.9 closed without a result")]
     assert holds == want and fired == []
 
 
