@@ -799,6 +799,34 @@ def _reset_checkout(path) -> None:
 # ------------------------------------------------------------------ work
 
 
+def _merge_head_is_one_base_commit(path, merge_base: str) -> bool:
+    """True when the pending merge names exactly one commit, on refs/heads/<merge_base>.
+
+    `rev-parse` resolves only the first line of MERGE_HEAD, but `git commit` takes every line as
+    a parent, so the file itself must hold that one commit. Its text is only compared, never
+    passed to a command: the only argument naming the merge is the literal ref MERGE_HEAD."""
+    named = git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False)
+    if named.returncode != 0:
+        return False
+    try:
+        rel = git("rev-parse", "--git-path", "MERGE_HEAD", cwd=path, check=False).stdout.strip()
+        with open(Path(path) / rel, encoding="utf-8") as f:
+            lines = [ln.strip() for ln in f if ln.strip()]
+    except (OSError, ValueError):
+        return False
+    if lines != [named.stdout.strip()]:
+        return False
+    on_base = git(
+        "merge-base",
+        "--is-ancestor",
+        "MERGE_HEAD",
+        f"refs/heads/{merge_base}",
+        cwd=path,
+        check=False,
+    )
+    return on_base.returncode == 0
+
+
 @kind("work")
 def process_work(db, i, role, rc, s):
     with _work(s, db, i["id"]) as w:
@@ -994,6 +1022,13 @@ def _process_work(db, i, role, rc, s, w):
     if bad := (unresolved_merge(path) if merging else unmerged_paths(path)):
         _agent_done(db, tid, w)
         return w.call(fail, db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
+    # A pending merge must name one commit on the base branch (REQ-106 (k), R-213): the commit
+    # below would otherwise record a parent the agent chose.
+    if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0:
+        if not _merge_head_is_one_base_commit(path, merge_base):
+            _agent_done(db, tid, w)
+            msg = f"base merge not resolved: MERGE_HEAD is not on {merge_base}"
+            return w.call(fail, db, i, role, rc, s, msg)
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
     if (
