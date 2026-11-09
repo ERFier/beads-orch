@@ -236,7 +236,7 @@ def test_req521_plan_opens_mini_change_for_two_tickets(
 
     epic = {"id": "e-1", "title": "Measures", "issue_type": "epic", "labels": []}
     env.rows = [row(t) for t in subs]
-    monkeypatch.setattr(kinds, "issue", lambda db, cid: epic if epic_row else row(cid))
+    monkeypatch.setattr(kinds, "open_issues", lambda db: [epic] if epic_row else [])
     s = state()
     plan = {"id": "p-1", "title": "Plan", "issue_type": "task", "labels": []}
     w = SimpleNamespace(call=lambda f, *a: f(*a))
