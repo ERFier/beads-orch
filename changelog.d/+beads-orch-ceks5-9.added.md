@@ -1,0 +1,1 @@
+The new optional `[repos.<db>] fix_command` runs a formatter or autofix in the ticket's worktree before orch commits an agent's work, and its changes become part of that commit. A failing fix command is logged, and the attempt gate still decides. `orch doctor --gate` probes the command.

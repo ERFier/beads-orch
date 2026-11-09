@@ -351,6 +351,13 @@ KEYS: tuple[Key, ...] = (
         since="0.28.0",
     ),
     Key(
+        "repos.*.fix_command",
+        "gate",
+        default="",
+        help="Autofix command before each agent commit.",
+        since="0.61.0",
+    ),
+    Key(
         "repos.*.attempt_test_command",
         "gate",
         help="Attempt command without a ticket gate.",
