@@ -70,7 +70,7 @@ orch SHALL classify an agent run as a tool failure when the tool's program canno
 - **THEN** orch does not crash, the ticket is labeled `needs-human`, and the loop continues
 
 ### Requirement: Environment failures at merge keep the ticket ready
-When the merge of an approved or automatic ticket fails for an environment reason, orch SHALL keep `ready-to-merge`, add `needs-human`, and notify; a new `orch approve` retries it at the loop's next pass. Environment reasons are a merge gate that could not start and uncommitted tracked changes in a working copy that has the target checked out, not a main checkout on another branch. orch SHALL NOT reopen the ticket, change its role or record a finding. Conflicts and real gate failures SHALL send it back, counted against `max_sendbacks`.
+When a ticket's merge fails for an environment reason (a merge gate that could not start, or uncommitted tracked changes in a working copy with the target checked out, not a checkout on another branch), orch SHALL keep `ready-to-merge`, add `needs-human`, notify, and not reopen the ticket, change its role or record a finding; a new `orch approve` retries it. A conflict SHALL send it back against `max_conflict_sendbacks`, a real gate failure against `max_sendbacks`.
 
 #### Scenario: Main checkout on another branch
 - **WHEN** an approved ticket is merged into `develop` while the main checkout is on `docs/x`
@@ -86,7 +86,7 @@ When the merge of an approved or automatic ticket fails for an environment reaso
 
 #### Scenario: Merge conflict
 - **WHEN** merging the base branch into the ticket branch conflicts
-- **THEN** the ticket is sent back to its implementer as before, and the send-back is counted
+- **THEN** the ticket is sent back to its implementer as before, and the send-back is counted in `conflict_sendbacks`
 
 #### Scenario: Approve again after the fix
 - **WHEN** the human cleans the main checkout of a held ticket and runs `orch approve` on it again
