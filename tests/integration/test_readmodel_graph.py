@@ -232,3 +232,23 @@ def test_req666_builder_passes_the_record_node(env):  # noqa: F811
     steps = {i.id: i.step for i in model.graph.instances}
     assert steps[f"{DB}:{tid}"] == "ticket:human-approval"
     assert [s for i, s in steps.items() if i.startswith(f"{OTHER}:")] == ["ticket:start"]
+
+
+def test_req690_builder_passes_change_and_archive_nodes(env):  # noqa: F811
+    tid, _ = _ticket(env, branch="feature/a")
+    arc = env.ws.bd(DB, "create", "Archive x", "-t", "task", "-l", "role:spec-archive")["id"]
+    epic = env.ws.bd(DB, "create", "Change x", "-t", "epic", "-l", "change:x")["id"]
+    env.s["specs"] = {
+        f"{DB}:openspec/changes/x": {
+            "change_ticket": epic,
+            "node": "change-merge",
+            "archive_ticket": arc,
+            "archive_node": "run",
+        }
+    }
+    model = builder.build(env.s, Need.GRAPH, scope=Scope())
+
+    steps = {i.id: i.step for i in model.graph.instances}
+    assert steps[f"{DB}:{arc}"] == "archive:run"
+    assert steps[f"{DB}:{epic}"] == "change:change-merge"
+    assert steps[f"{DB}:{tid}"] == "ticket:start"  # not an archive role row

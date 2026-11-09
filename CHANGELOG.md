@@ -6,6 +6,13 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.62.0] - 2026-11-09
+
+### Changed
+
+- orch's flow engine now drives changes, bug batches, mini changes and archives; `orch flow show` has an `archive` level and no `decisions` node, and `change-merge` goes to `done` into base. The archive validation runs before the link rewrite, and a refused change-level transition holds the change's epic.
+
+
 ## [0.61.0] - 2026-11-09
 
 ### Added
