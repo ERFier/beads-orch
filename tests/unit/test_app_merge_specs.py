@@ -187,6 +187,8 @@ def test_req640_change_checks_in_order(main, monkeypatch):
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "open_descendants", lambda tid, issues: ["e-1.1"])
     monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr(gitops, "git", lambda *a, **k: type("R", (), {"returncode": 1})())
     monkeypatch.setattr(gitops, "_prepare_decision", lambda *a: "no record")
     for kind in ("change", "children", "env"):
         result = effects.check(spec)
@@ -227,3 +229,32 @@ def test_req653_release_specs(monkeypatch, kind, source, target, rel, ancestor, 
     assert spec.gate_scope == "none" and spec.sync == sync and spec.checkout is None
     assert spec.approval.accepted is None and spec.conflict.retries == 0
     assert spec.conflict.moved_kind == "conflict" and spec.after.close_reason == ""
+
+
+def test_change_merge_holds_while_the_folder_is_unarchived_without_an_archive_ticket(
+    main, monkeypatch
+):
+    from beads_orch import specs
+
+    rec = _change(integration_branch="feature/c", done=True)
+    spec = app_merge.change_spec(DB, "e-1", {}, rec, decided=None, approved=False)
+    effects = app_merge.GitMergeEffects({}, DB, "e-1", {"id": "e-1"})
+    monkeypatch.setattr(gitops, "_record_at", lambda s, key: rec)
+    monkeypatch.setattr(gitops, "open_descendants", lambda tid, issues: [])
+    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
+    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
+    monkeypatch.setattr(gitops, "_prepare_decision", lambda *a: None)
+    on_branch = {"rc": 0}
+    monkeypatch.setattr(
+        gitops, "git", lambda *a, **k: type("R", (), {"returncode": on_branch["rc"]})()
+    )
+    found: dict[str, str | None] = {"id": None}
+    monkeypatch.setattr(specs, "_existing_archive_ticket", lambda *a: found["id"])
+    result = effects.check(spec)
+    assert result is not None and not result.ok and result.kind == "archive"
+    found["id"] = "e-1.9"  # an archive ticket exists: the merge goes on
+    assert effects.check(spec) is None
+    found["id"] = None
+    on_branch["rc"] = 1  # the folder is archived on the branch
+    assert effects.check(spec) is None
