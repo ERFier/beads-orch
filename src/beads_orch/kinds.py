@@ -2552,16 +2552,11 @@ def _open_plan_changes(db, i, s, created, w) -> None:
         row = rows.get(cid)
         if cid != tid and row is not None and row.get("issue_type") == "epic":
             heads.append(row)
-    parent = _change_epic(db, tid)
-    if parent:  # a threat-mitigation epic carries the mini change of its planned tickets
-        try:
-            row = issue(db, parent)
-        except Exception as e:  # noqa: BLE001
-            log(f"{tid}: parent {parent} not readable: {e}")
-        else:
-            marker = f"{ORCH_KEY_PREFIX}{THREAT_EPIC_KEY}"
-            if any(x.startswith(marker) for x in (row.get("description") or "").splitlines()):
-                heads.append(row)
+    row = rows.get(tid.rpartition(".")[0])  # an open epic parent, from the list read above
+    if row is not None and row.get("issue_type") == "epic":
+        marker = f"{ORCH_KEY_PREFIX}{THREAT_EPIC_KEY}"  # a threat-mitigation epic
+        if any(x.startswith(marker) for x in (row.get("description") or "").splitlines()):
+            heads.append(row)
     for head in heads:
         w.call(_gitops.open_replan_change, db, head, s)
 

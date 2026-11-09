@@ -254,8 +254,7 @@ def test_req521_threat_epic_of_a_plan_carries_the_mini_change(env, monkeypatch):
         "description": "x\n\norch-key: threat-epic:db:r-1:spoof",
     }
     env.rows = [row("e-1.3"), row("e-1.4")]
-    monkeypatch.setattr(kinds, "open_issues", lambda db: [])
-    monkeypatch.setattr(kinds, "issue", lambda db, cid: epic)
+    monkeypatch.setattr(kinds, "open_issues", lambda db: [epic])
     s = state()
     plan = {"id": "e-1.2", "title": "Plan", "issue_type": "task", "labels": []}
     w = SimpleNamespace(call=lambda f, *a: f(*a))
