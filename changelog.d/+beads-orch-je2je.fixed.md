@@ -1,1 +1,0 @@
-A pre-existing threat found by a security review now gets one epic with the threat-model ticket, the planning ticket and the planned tickets below it, linked `discovered-from` the review, so `orch status` and `orch graph` show the whole chain.
