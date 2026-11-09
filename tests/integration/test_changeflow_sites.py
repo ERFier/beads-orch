@@ -1,168 +1,176 @@
-"""The flow engine drives archive units: process_archive reports its outcomes (REQ-689).
+"""The flow engine makes the change-level transitions of the legacy sites (ADR-0161, REQ-688).
 
-The archive step runs in this process on a temporary directory; the CLI, the merge queue and the
-Beads holds are recorded by stand-ins, the record, the engine and `archive.rewrite_links` are real.
+`specs.sync_specs`, `specs.plan_change`, `gitops.finish_closed_replans` and the merge service
+report outcomes to `app.changeflow.fire`; the finishes, the archive filing and the change merge
+start are the registered effects of the edges. The `bd` calls are stand-ins, git is real.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
-from types import SimpleNamespace
+import itertools
 
 import pytest
 
-from beads_orch import archive, gitops, journal, state
-from beads_orch.app import changeflow, events, ticketflow
+from beads_orch import flowdef, gitops, specs
+from beads_orch.app import changeflow, ticketflow
+from beads_orch.app import propagation as flag_worker
 from beads_orch.config import C
-from beads_orch.core.units import ArchiveRecord, ChangeRecord, UnitKind, UnitRef
+from beads_orch.core.flow import FlowState, Transition
+from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
+from beads_orch.services import flowengine
 from beads_orch.store.changes import changes
+from tests.integration.test_change_merge import env, g, replan  # noqa: F401
+from tests.integration.test_change_merge import env as change_env  # noqa: F401
+from tests.integration.test_merge_service import published  # noqa: F401
 
-DB = "db"
-NAME = "add-x"
-KEY = f"openspec/changes/{NAME}"
-UNIT = UnitRef(UnitKind.ARCHIVE, DB, KEY)
-TID = "a-1"
-PAGE = "docs/guide/how/x.md"
-LINK = f"[spec](../../../{KEY}/specs/cap/spec.md)\n"
+K = "db:x"
+CHANGE = UnitRef(UnitKind.CHANGE, "db", "x")
 
 
-class Rig:
-    def __init__(self, tmp_path):
-        self.path = tmp_path / "wt"
-        self.calls: list[tuple] = []
-        self.holds: list[str] = []
-        self.ok = (True, "")
-        (self.path / KEY).mkdir(parents=True)
-        (self.path / KEY / "proposal.md").write_text("# p\n")
-        (self.path / "docs/guide/how").mkdir(parents=True)
-        (self.path / PAGE).write_text(LINK)
-        (self.path / "openspec/changes/archive/2026-11-09-add-x").mkdir(parents=True)
+def _moves(seen, key="x"):
+    return [
+        f"{e.before}>{e.after}" for e in seen if e.NAME == "UnitTransitioned" and e.unit.key == key
+    ]
 
 
 @pytest.fixture
-def rig(tmp_path, monkeypatch):
+def folder(change_env, published, monkeypatch):  # noqa: F811
+    """A change `db:x` (Spec Kit, tickets closed) and the `bd` stand-ins of `sync_specs`."""
+    e = change_env
+    ticketflow.reset()
+    e.published = published
+    e.created = []
+    e.rec.clear()  # no integration branch and no change merge until a test asks for them
+    e.rec.update(
+        epic="epic", format="speckit", tickets={"epic.1": [], "epic.2": []}, node="tickets"
+    )
+    prios = {"epic": 2, "epic.1": 1, "epic.2": 3}
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
+    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid not in ("epic", "epic.9"))
+    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr(specs, "all_issues", lambda repo: [])
+    monkeypatch.setattr(specs, "level_of", lambda repo: "repo")
+    monkeypatch.setattr(specs, "change_label", lambda ref: None)
+    monkeypatch.setattr(
+        specs, "issue", lambda db, tid: {"id": tid, "status": "open", "priority": prios[tid]}
+    )
+    monkeypatch.setattr(flag_worker, "issue", lambda db, tid: {"id": tid, "priority": prios[tid]})
+    monkeypatch.setattr(flag_worker, "publish_created", lambda *a, **k: None)
+    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: e.closed.append((tid, why)))
+    monkeypatch.setattr(
+        specs,
+        "ensure_ticket",
+        lambda db, key, title, desc, lbls, prio, *a, **k: e.created.append(prio) or "epic.9",
+    )
+    e.s["specs"] = {K: e.rec}
+    return e
+
+
+def _unit(e):
+    return changes(e.s).get("db", "x")
+
+
+def test_req688_tickets_done_without_archive_or_integration(folder):
+    e = folder
+    specs.sync_specs(e.s)
+    assert _moves(e.published) == ["tickets>done"]
+    assert e.closed == [("epic", "All tickets of the spec folder are merged")]
+    assert _unit(e).node == "done" and e.rec["done"] is True
+    closed = [x for x in e.published if x.NAME == "UnitClosed"]
+    assert [(str(x.unit), x.outcome) for x in closed] == [("change:db:x", "finished")]
+    specs.sync_specs(e.s)  # a finished change is not picked again
+    assert _moves(e.published) == ["tickets>done"] and len(e.closed) == 1
+
+
+def test_req688_openspec_change_files_its_archive(folder):
+    e = folder
+    e.rec["format"] = "openspec"
+    specs.sync_specs(e.s)
+    assert e.created == [1]  # the change merge priority: the highest of the change
+    assert _moves(e.published) == ["tickets>archive"]
+    unit = _unit(e)
+    assert unit.node == "archive"
+    assert (unit.archive.ticket, unit.archive.node) == ("epic.9", "start")
+    specs.sync_specs(e.s)  # the archive ticket is still open: nothing moves, nothing is filed
+    assert e.created == [1] and _moves(e.published) == ["tickets>archive"]
+
+
+def test_req688_archived_change_with_an_integration_branch(folder, monkeypatch):
+    e = folder
+    e.rec.update(format="openspec", node="archive", archive_ticket="a-1", integration=True)
+    e.rec["integration_branch"] = "feature/x"
+    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid not in ("epic", "epic.9"))
+    started = []
+    monkeypatch.setattr(gitops, "merge_or_hold", lambda db, i, s: started.append(i["id"]))
+    specs.sync_specs(e.s)
+    assert started == ["epic"] and _moves(e.published) == ["archive>change-merge"]
+    assert _unit(e).node == "change-merge" and e.rec["change_merge"] == "pending"
+    specs.sync_specs(e.s)  # a change merge that waits starts no second one
+    assert started == ["epic"] and _moves(e.published) == ["archive>change-merge"]
+
+
+def test_req688_change_merge_done(folder):
+    e = folder
+    e.rec.update(node="change-merge", integration=True, integration_branch="feature/x")
+    e.rec["change_merge"] = "pending"
+    assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
+    assert _moves(e.published) == ["change-merge>done"]
+    assert _unit(e).node == "done" and e.rec["done"] is True
+    assert g(e.repo, "branch", "--list", "feature/x") == ""
+
+
+def test_req688_late_child(folder, monkeypatch):
+    e = folder
+    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: ["epic.5"])
+    specs.sync_specs(e.s)
+    unit = _unit(e)
+    assert unit.node == "tickets" and unit.archive.waiting_for == ("epic.5",)
+    assert _moves(e.published) == [] and e.closed == []
+
+
+def test_req688_mini_change_closed_without_a_merge(replan, published, monkeypatch):  # noqa: F811
+    e = replan
+    ticketflow.reset()
+    e.s["tickets"]["db:x-7"]["node"] = "replan"
+    gitops.finish_closed_replans("db", e.s, lambda t: t == "x-7")
+    assert _moves(published, "replan/x-7") == ["tickets>done"]
+    assert _moves(published, "x-7") == ["replan>closed"]  # the epic's `replan-done` stays
+    assert e.rec["done"] is True and g(e.repo, "branch", "--list", "fix/replan-x-7")
+    assert "db:replan/x-7: x-7 closed without a merge; fix/replan-x-7 kept" in e.logs
+
+
+def _eid(edge):
+    return f"{edge.frm}>{edge.to}:{edge.label}"
+
+
+def _taking_flags(edge, rule):
+    """The flags with which the engine takes `edge` for its outcome."""
+    machine = ticketflow.engine("change")
+    for n in range(3):
+        for combo in itertools.combinations(("openspec", "integration"), n):
+            got = machine.fire(FlowState("change", edge.frm, {}), rule.outcome, frozenset(combo))
+            if isinstance(got, Transition) and got.edge.id == _eid(edge):
+                return combo
+    raise AssertionError(f"no flags take {edge.frm}>{edge.to}:{edge.label}")
+
+
+@pytest.mark.parametrize("edge", flowdef.engine_edges("change"), ids=lambda e: f"{e.frm}>{e.to}")
+def test_req688_every_change_edge_is_taken_once(edge, monkeypatch, tmp_path):
+    from beads_orch import state
+    from beads_orch.app import events
+
+    seen: list = []
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
     monkeypatch.setattr(C, "state_file", tmp_path / "state.json", raising=False)
-    monkeypatch.setattr(C, "general", {}, raising=False)
-    monkeypatch.setattr(C, "repos", {DB: {}}, raising=False)
+    monkeypatch.setattr(events, "publish", lambda *x: seen.extend(x))
     ticketflow.reset()
-    monkeypatch.setattr(events, "publish", lambda *e: None)
-    monkeypatch.setattr(gitops, "hold_human", lambda *a, **k: None)
-    r = Rig(tmp_path)
-    monkeypatch.setattr(archive, "ticket_worktree", lambda *a: (r.path, "feature/a-1"))
-    monkeypatch.setattr(archive, "claimed", lambda *a: True)
-    monkeypatch.setattr(archive, "_run", lambda cmd, cwd: _run(r, cmd))
-    monkeypatch.setattr(archive, "_tracked_markdown", lambda p: [PAGE])
-    monkeypatch.setattr(archive, "commit_all", lambda *a, **k: r.calls.append(("commit", a[1])))
-    monkeypatch.setattr(archive, "merge_or_hold", lambda *a: r.calls.append(("merge",)))
-    monkeypatch.setattr(archive, "needs_human", lambda db, tid, why, *a: r.holds.append(why))
-    monkeypatch.setattr(archive, "set_status", lambda db, tid, st: r.calls.append(("status", st)))
-    monkeypatch.setattr(archive, "log", lambda *a: None)
-    monkeypatch.setattr(archive, "git", lambda *a, **k: _git(r, a))
-    monkeypatch.setattr(archive, "spec_ref", lambda i, db: SimpleNamespace(repo=DB, path=KEY))
-    yield r
-    ticketflow.reset()
-
-
-def _run(r, cmd):
-    r.calls.append(("run", cmd[:2]))
-    return r.ok if cmd[1] == "validate" else (True, "")
-
-
-def _git(r, a):
-    r.calls.append(("git", a[0]))
-    code = 1 if a[0] == "rev-parse" else 0  # the dropped branch is gone
-    return SimpleNamespace(returncode=code, stdout="x" if a[0] == "status" else "", stderr="")
-
-
-def seed(node="start", ticket=TID):
+    for key in [k for k in changeflow.EFFECTS if k[0] == "change"]:
+        monkeypatch.setitem(changeflow.EFFECTS, key, changeflow.NONE)  # the sites are tested above
+    rule = flowengine._CHANGE_RULES[_eid(edge)]
+    flags = _taking_flags(edge, rule)
     s = state.load_state()
-    arc = ArchiveRecord(UNIT, ticket=ticket, node=node)
-    changes(s).put(ChangeRecord(UnitRef(UnitKind.CHANGE, DB, KEY), node="archive", archive=arc))
-    return s
-
-
-def node(s):
-    return changes(s).get(DB, KEY).archive.node
-
-
-def process(s):
-    archive.process_archive(DB, {"id": TID}, None, None, s)
-
-
-@pytest.mark.req("REQ-689")
-def test_req689_archived_and_merged(rig):
-    s = seed()
-    process(s)
-    assert node(s) == "merge"
-    assert ("commit", f"Archive OpenSpec change {NAME}") in rig.calls and ("merge",) in rig.calls
-    page = (rig.path / PAGE).read_text()
-    assert "openspec/specs/cap/spec.md" in page and "openspec/changes/" not in page
-    assert changeflow.fire(s, UNIT, "merged") is not None  # the merge epilogue's call
-    assert node(s) == "archived" and rig.holds == []
-
-
-@pytest.mark.req("REQ-689")
-def test_req689_validation_fails(rig):
-    rig.ok = (False, "bad spec")
-    s = seed()
-    process(s)
-    assert node(s) == "needs-human"
-    assert rig.holds == [f"archiving {NAME} failed:\nbad spec"]
-    assert ("git", "reset") in rig.calls and ("status", "open") in rig.calls
-    assert ("commit", f"Archive OpenSpec change {NAME}") not in rig.calls
-    assert (rig.path / PAGE).read_text() == LINK  # no link was rewritten
-
-
-@pytest.mark.req("REQ-689")
-def test_req689_link_rewrite_fails(rig, monkeypatch):
-    def boom(*a):
-        raise OSError("disk full")
-
-    monkeypatch.setattr(archive, "rewrite_links", boom)
-    s = seed()
-    process(s)
-    assert node(s) == "needs-human"
-    assert rig.holds == [f"archiving {NAME} failed:\ncould not rewrite the links to {NAME}: "
-                         "OSError('disk full')"]  # fmt: skip
-    assert not [c for c in rig.calls if c[0] in ("commit", "merge")]  # nothing is committed
-
-
-@pytest.mark.req("REQ-689")
-def test_req689_sent_back(rig, monkeypatch):
-    s = seed("merge")
-    repo = archive.ticket_repo(s)
-    repo.put(
-        repo.ticket(DB, TID).evolve(branch="feature/a-1", sent_back={"tree": "t", "base": "b"})
-    )
-    monkeypatch.setattr(archive, "repo_path", lambda db: Path("/repo"))
-    monkeypatch.setattr(archive, "wt_path", lambda db, tid: rig.path / "gone")
-    process(s)
-    assert ("git", "branch") in rig.calls  # the sent-back branch was dropped
-    assert repo.ticket(DB, TID).sent_back is None
-    assert ("run", ["openspec", "archive"]) in rig.calls  # archives again
-    assert node(s) == "merge"  # sent back to run, archived again
-
-
-@pytest.mark.parametrize("line", ["none", "bad"])
-def test_cannot_run_holds_without_the_cli(rig, monkeypatch, line):
-    if line == "none":
-        monkeypatch.setattr(archive, "spec_ref", lambda i, db: None)
-        why = "archive ticket without a Spec: line for this repo"
-    else:
-        monkeypatch.setattr(archive.openspec, "change_name", _bad)
-        why = "bad name"
-    s = seed()
-    process(s)
-    assert node(s) == "needs-human" and rig.holds == [why]
-    assert not [c for c in rig.calls if c[0] == "run"]
-
-
-def _bad(path):
-    raise ValueError("bad name")
-
-
-def test_needs_human_ticket_restarts_when_unblocked(rig):
-    s = seed("needs-human")
-    process(s)
-    assert node(s) == "merge" and journal.read() is not None
+    changes(s).put(ChangeRecord(CHANGE, node=edge.frm, epic="e-1"))
+    moved = changeflow.fire(s, CHANGE, rule.outcome, flags=flags)
+    assert moved is not None and moved.edge.id == _eid(edge)
+    assert [(e.before, e.after) for e in seen] == [(edge.frm, edge.to)]
+    assert changes(s).get("db", "x").node == edge.to

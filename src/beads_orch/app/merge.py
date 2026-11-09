@@ -175,6 +175,43 @@ def _fire_merged(db: str, tid: str, s: dict, spec: MergeSpec) -> None:
         gitops.log(f"{tid}: flow: merged not recorded: {type(e).__name__}")
 
 
+def _delete_branch(db: str, key: str, name: str) -> None:
+    r = gitops.git("branch", "-D", name, cwd=gitops.repo_path(db), check=False)
+    if r.returncode:
+        gitops.log(f"{key}: could not delete {name}: {r.stderr[-300:]}")
+
+
+def _report(s: dict, rec: ChangeUnit, outcome: str, at: str, effect: Any) -> None:
+    """Fire `outcome` for a unit at node `at`; a unit elsewhere (a retried close, a record from
+    before the flow engine) runs the effect without moving a node and without a refusal hold."""
+    if rec.node == at:
+        changeflow.fire(s, rec.ref, outcome)
+    else:
+        effect(s, rec.ref, None)
+
+
+@changeflow.effect("change", "change-merge>done:into base")
+def _fx_change_merged(s: dict, ref: UnitRef, _t: object) -> None:
+    """Edge `change-merge>done:into base`: the change is finished, its branch is deleted."""
+    rec = change_repo(s).get(ref.db, ref.key)
+    if rec is None:
+        return
+    done = gitops._apply(s, rec, lambda r: r.finished())
+    name = gitops._stored_branch(done)
+    _delete_branch(ref.db, done.key, name)
+
+
+@changeflow.effect("change", "tickets>done:merged")
+def _fx_mini_merged(s: dict, ref: UnitRef, _t: object) -> None:
+    """Edge `tickets>done:merged`: the mini change is finished, its branch is deleted."""
+    rec = change_repo(s).get(ref.db, ref.key)
+    if rec is None:
+        return
+    done = gitops._apply(s, rec, lambda r: r.finished())
+    name = done.integration_branch or gitops.integration_branch(done.key, done)
+    _delete_branch(ref.db, done.key, name)
+
+
 class GitMergeEffects:
     """`MergeEffects` over the legacy `gitops` functions."""
 
@@ -280,26 +317,17 @@ class GitMergeEffects:
                 self.s, self.db, self.tid, rec, spec.after.decision_scope, spec.target
             )
 
-    def _delete_branch(self, key: str, name: str) -> None:
-        r = gitops.git("branch", "-D", name, cwd=gitops.repo_path(self.db), check=False)
-        if r.returncode:
-            gitops.log(f"{key}: could not delete {name}: {r.stderr[-300:]}")
-
     def after_close(self, spec: MergeSpec) -> None:
         s, db = self.s, self.db
         if spec.kind in _CHANGE_KINDS:
-            key = spec.after.change_key
-            held = gitops._record_at(s, key)
+            held = gitops._record_at(s, spec.after.change_key)
             if held is not None:
-                gitops._apply(s, held, lambda r: r.finished())
-            self._delete_branch(key, spec.source)
+                _report(s, held, "merged", "change-merge", _fx_change_merged)
             return
         if spec.kind is MergeKind.MINI_CHANGE:
             found = gitops.replan_record_of(db, self.tid, s, held=True)
             if found is not None:
-                rec = gitops._apply(s, found, lambda r: r.finished())
-                name = rec.integration_branch or gitops.integration_branch(rec.key, rec)
-                self._delete_branch(rec.key, name)
+                _report(s, found, "merged", "tickets", _fx_mini_merged)
         gitops.remove_worktree(db, self.tid, spec.source)
 
     def extra_events(self, spec: MergeSpec, commit: str) -> tuple[Event, ...]:
@@ -459,6 +487,13 @@ def merge_change(
     return _service(db, tid, s, i, base).merge(unit, spec).as_tuple()
 
 
+@changeflow.effect("change", "tickets>change-merge:done")
+@changeflow.effect("change", "archive>change-merge:integration branch")
+def _fx_change_ready(s: dict, ref: UnitRef, _t: object) -> None:
+    """The change merge starts (once: `change_ready` waits on a pending or merged one)."""
+    change_ready(s, ref.db, f"{ref.db}:{ref.key}")
+
+
 def change_ready(s: dict, db: str, k: str) -> ChangeUnit:
     """All tickets of the change `k` (`<db>:<key>`) are merged: start its change merge."""
     rec = change_repo(s).get(db, k.partition(":")[2])
@@ -475,7 +510,8 @@ def change_ready(s: dict, db: str, k: str) -> ChangeUnit:
         return rec  # merged already: `resume_all` finishes it, never a second change merge
     if state == "merged":
         return rec  # merged: only the merge service and its store write steps (REQ-655)
-    change_repo(s).put(rec.merge_pending())  # written first: merge_or_hold reads it
+    # written first: merge_or_hold reads it, and a merge that completes inside it finds its node
+    change_repo(s).put(rec.evolve(change_merge="pending", node="change-merge"))
     store = tickets(s)
     store.put(store.ticket(db, epic).evolve(branch=rec.integration_branch))
     gitops.log(f"{k}: all tickets merged into {rec.integration_branch} → change merge")

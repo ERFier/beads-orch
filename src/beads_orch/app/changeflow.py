@@ -92,10 +92,15 @@ def fire(s: dict, ref: UnitRef, outcome: str, *, flags: Iterable[str] = ()) -> T
     if not isinstance(todo, _NoEffect):
         todo(s, ref, result)
         record, unit = _read(s, ref)
-    if archive:
-        nxt = record.evolve(archive=replace(unit, node=result.after))
+    if (unit.node or "start") != node:
+        # the effect moved the unit on itself (a change merge that completed inside it fired
+        # `merged`): that node stands, the record is not written over it
+        version = record.version
     else:
-        nxt = record.evolve(node=result.after)
-    saved = changes(s).put(nxt)
-    ticketflow.publish(ref, saved.version, node, result.after)
+        if archive:
+            nxt = record.evolve(archive=replace(unit, node=result.after))
+        else:
+            nxt = record.evolve(node=result.after)
+        version = changes(s).put(nxt).version
+    ticketflow.publish(ref, version, node, result.after)
     return result
