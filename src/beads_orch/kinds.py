@@ -892,8 +892,9 @@ def _process_work(db, i, role, rc, s, w):
         old = st.get("findings")
         st["findings"] = note + (f"\n\n{old}" if old else "")
     review = ARCH_REVIEW_LABEL in labels(i)
-    start_tip = _head(path)  # a failed review goes back to it
-    merge_tip = _head(path, f"refs/heads/{merge_base}")  # B of the path check (REQ-701)
+    start_tip = _head(path) if review else ""  # a failed review goes back to it
+    # B of the path check (REQ-701)
+    merge_tip = _head(path, f"refs/heads/{merge_base}") if review else ""
     with reference_lease(rc, db) as (snap, refs):
         fitted = _fit(
             db,
