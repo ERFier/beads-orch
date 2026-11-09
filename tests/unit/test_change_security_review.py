@@ -123,3 +123,55 @@ def test_req706_review_text_is_bounded_in_bytes():
     text = cs.review_description(None, "b", "d", tickets, [])
     assert len(text.encode()) <= cs.TEXT_MAX_BYTES
     assert "more tickets omitted" in text
+
+
+_ROW = {
+    "status": "open",
+    "parent": "epic",
+    "title": "T",
+    "labels": ["role:sec", "change:x"],
+}
+
+
+@pytest.mark.req("REQ-248")
+@pytest.mark.parametrize(
+    "over",
+    [
+        {},
+        {"status": "closed"},
+        {"parent": "epic.1"},
+        {"parent": None},
+        {"title": "other"},
+        {"labels": ["role:sec", "change:x", "needs-human"]},
+        {"labels": ["role:sec"]},
+        {"labels": ["role:review", "change:x"]},
+        {"labels": "role:sec change:x"},
+        {"labels": ["role:sec", "change:x", "change:x"]},
+    ],
+)
+def test_req248_f_keyed_row_ok(over):
+    row = {**_ROW, **over}
+    assert cs.keyed_row_ok(row, epic="epic", title="T", lbls=["role:sec", "change:x"]) is (not over)
+
+
+@pytest.mark.req("REQ-248")
+def test_req248_f_keyed_row_ok_other_types():
+    kw = {"epic": "epic", "title": "T", "lbls": ["role:sec", "change:x"]}
+    no_parent = {k: v for k, v in _ROW.items() if k != "parent"}
+    assert not any(cs.keyed_row_ok(r, **kw) for r in ([_ROW], None, "x", no_parent))
+
+
+@pytest.mark.req("REQ-248")
+@pytest.mark.parametrize(
+    ("over", "want"),
+    [
+        ({}, True),
+        ({"labels": ["role:sec", "role:plan"]}, False),
+        ({"parent": "elsewhere"}, False),
+        ({"labels": ["change:x"]}, False),
+        ({"status": "closed"}, True),
+    ],
+)
+def test_req248_f_review_ticket_ok(over, want):
+    assert cs.review_ticket_ok({**_ROW, **over}, epic="epic", role="sec") is want
+    assert cs.review_ticket_ok(None, epic="epic", role="sec") is False
