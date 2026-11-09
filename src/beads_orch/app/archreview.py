@@ -14,6 +14,7 @@ from .. import config, decisions, hooks, journal, state
 from ..beads import bd_create, ensure_ticket, list_issues, notes_append
 from ..config import C, all_dbs
 from ..services import archreview as review
+from ..store._fields import thaw
 from ..store.tickets import tickets
 from ..util import git, log, parse_time, utc_z
 
@@ -267,10 +268,9 @@ def file_candidates(db: str, tid: str) -> list[str]:
     is cleared; a finding whose ticket exists already (open or closed) is not filed again.
     """
     try:
-        doc = state._read_state_doc("architecture-review")
-        entry = (doc.get("tickets") or {}).get(f"{db}:{tid}")
-        stored = entry.get("structural_debt") if isinstance(entry, dict) else None
-        found, _ = review.findings(stored)
+        repo = tickets(state.load_state())
+        record = repo.get(db, tid)
+        found, _ = review.findings(thaw(record.structural_debt) if record else None)
         if not found:
             return []
         ids: list[str] = []
@@ -294,13 +294,11 @@ def file_candidates(db: str, tid: str) -> list[str]:
         if not ids:
             return []
 
-        def clear(disk: dict) -> dict:
-            row = (disk.get("tickets") or {}).get(f"{db}:{tid}")
-            if isinstance(row, dict):
-                row.pop("structural_debt", None)
-            return disk
-
-        state._rewrite_state(clear, "architecture-review")
+        # a fresh read: the filing above took time, the record may have moved on
+        repo = tickets(state.load_state())
+        fresh = repo.get(db, tid)
+        if fresh is not None:
+            repo.commit(fresh.evolve(structural_debt=None))
         try:
             notes_append(db, tid, "Structural debt candidates filed: " + ", ".join(ids))
         except Exception as ex:  # noqa: BLE001 - a failing note never fails the filing

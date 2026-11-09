@@ -278,7 +278,7 @@ def test_req702_two_findings_filed_when_the_review_merges(gd):  # noqa: F811
     for x in found:
         assert sorted(x["labels"]) == ["openspec-candidate", "structural-debt"]
         assert x["priority"] == 2 and RID in x["description"]
-    assert "structural_debt" not in state._read_state_doc("test")["tickets"][f"{DB}:{RID}"]
+    assert not state._read_state_doc("test")["tickets"][f"{DB}:{RID}"].get("structural_debt")
 
 
 @pytest.mark.req("REQ-702")
