@@ -134,11 +134,13 @@ def order(
     open_rows: list[dict],
     expedited: list[dict],
     free: Callable[[], int],
+    gated: Callable[[], int] = lambda: 0,
 ) -> list[Candidate]:
     """Return a new list ordered by expedite rank, stage, then position in bd ready.
 
     Of the non-expedited stage-4 rows only the first free() stay, in their sorted order; free is
-    called at most once and only when such a row exists.
+    called at most once and only when such a row exists. While gated() (the gate waits behind the
+    first of a target's queue that count as WIP) is above 0, the stage-3 rows share that room.
     """
     if not isinstance(expedited, list):
         expedited = []
@@ -147,11 +149,14 @@ def order(
         ((expedite_rank(c, expedited, s), stage(c, s, open_rows), c) for c in rows),
         key=lambda p: (p[0], p[1], p[2].index),
     )
-    if any(rank == unmarked and n == 4 and held_kind(c) for rank, n, c in staged):
+    held_stages: tuple[int, ...] = (4,)
+    if any(rank == unmarked and n == 3 and held_kind(c) for rank, n, c in staged) and gated() > 0:
+        held_stages = (3, 4)
+    if any(rank == unmarked and n in held_stages and held_kind(c) for rank, n, c in staged):
         room = free()
         kept: list[tuple[int, int, Candidate]] = []
         for p in staged:
-            if p[0] == unmarked and p[1] == 4 and held_kind(p[2]):
+            if p[0] == unmarked and p[1] in held_stages and held_kind(p[2]):
                 if room <= 0:
                     continue
                 room -= 1
