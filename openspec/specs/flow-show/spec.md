@@ -5,8 +5,8 @@ TBD - created by archiving change flow-show. Update Purpose after archive.
 
 ## Requirements
 
-### Requirement: Today's flow is defined as data at four levels
-orch SHALL hold a built-in definition of its flow at the levels `pipeline` (a repo's configured steps), `change` (proposal, plan, decision tickets, tickets, replan, archive, change merge), `ticket` (dispatch, implement, post-run checks, attempt gate, review, approval, merge, and the attempt, replan, review-round, send-back and escalation loops) and `review` (the review unit). The flow engine SHALL run the ticket and review levels (REQ-663). (REQ-399)
+### Requirement: Today's flow is defined as data at five levels
+orch SHALL hold a built-in definition of its flow at the levels `pipeline` (a repo's configured steps), `change` (proposal, plan, tickets, replan, archive, change merge), `ticket` (dispatch, implement, post-run checks, attempt gate, review, approval, merge and their loops), `review` (the review unit) and `archive` (the archive unit). The flow engine SHALL run the ticket, review, change and archive levels (REQ-663, REQ-688). (REQ-399)
 
 #### Scenario: Ticket level
 - **WHEN** the ticket level is built with default configuration
@@ -24,12 +24,20 @@ orch SHALL hold a built-in definition of its flow at the levels `pipeline` (a re
 - **WHEN** the ticket level is built
 - **THEN** its node `review` has the sub-level `review`, whose nodes include `start`, `run`, `needs-human`, `approved`, `changes-requested` and `closed`
 
+#### Scenario: Change level links to the archive level
+- **WHEN** the change level is built
+- **THEN** its node `archive` has the sub-level `archive`, whose nodes include `start`, `run`, `merge`, `needs-human`, `archived` and `closed`, and the change level has no node `decisions`
+
+#### Scenario: Change merge moves the base
+- **WHEN** the change level is built
+- **THEN** its edge `change-merge>done:into base` moves `base` and carries the guards base check, merge gate, approval and merge into
+
 #### Scenario: Only the shadow reads the definition at run time
 - **WHEN** the source of `src/beads_orch` is scanned for imports of `flowdef`
-- **THEN** the only importers are `cli`, `graph` and `app/ticketflow`, and the engine's machine is built from `flowdef` only in `app/ticketflow`
+- **THEN** the only importers are `cli`, `graph`, `app/ticketflow` and `app/changeflow`, and the engine's machines are built from `flowdef` only in `app/ticketflow`
 
 ### Requirement: The flow definition stays in step with the code
-`flowdef.drift()` SHALL return one line per mismatch between definition and code outside the levels the engine runs: a built-in step kind without a pipeline template or a template naming no built-in step kind, a change-level or guard code reference that does not resolve, a bound the bundled `orch.toml` template does not show, a bound default that differs from the template. The test suite SHALL assert it returns nothing. (REQ-400)
+`flowdef.drift()` SHALL return one line per mismatch between definition and code outside the levels the engine runs: a built-in step kind without a pipeline template or a template naming no built-in step kind, a step-template, bound or guard code reference that does not resolve, a bound the bundled `orch.toml` template does not show, a bound default that differs from the template. The test suite SHALL assert it returns nothing. (REQ-400)
 
 #### Scenario: In step
 - **WHEN** `flowdef.drift()` runs on the shipped code
@@ -44,11 +52,11 @@ orch SHALL hold a built-in definition of its flow at the levels `pipeline` (a re
 - **THEN** `drift()` returns a line naming `max_retries`
 
 #### Scenario: Missing function
-- **WHEN** a change-level node's code reference is `gitops.no_such_function`
-- **THEN** `drift()` returns a line naming `gitops.no_such_function`
+- **WHEN** a step template's code reference is `pipeline.no_such_function`
+- **THEN** `drift()` returns a line naming `pipeline.no_such_function`
 
 #### Scenario: Engine-run levels are not checked here
-- **WHEN** a ticket-level node's code reference does not resolve
+- **WHEN** a ticket-level or change-level node's code reference does not resolve
 - **THEN** `drift()` returns no line for it, and the engine's effect-table test fails instead
 
 ### Requirement: One versioned graph document for flow and instances
@@ -56,7 +64,7 @@ orch SHALL describe the flow as one JSON document with `"schema": "orch-flow"` a
 
 #### Scenario: JSON document
 - **WHEN** `orch flow show --format json` runs
-- **THEN** stdout is one JSON object with `schema` `orch-flow`, `v` 1, the repo, four levels, and empty `instances` and `relations`
+- **THEN** stdout is one JSON object with `schema` `orch-flow`, `v` 1, the repo, five levels, and empty `instances` and `relations`
 
 #### Scenario: Enumerations
 - **WHEN** the document is built
@@ -120,11 +128,11 @@ The pipeline level of a repo SHALL have one node per configured step, in order, 
 - **THEN** the pipeline level has only the start and end node and an edge between them naming the missing table
 
 ### Requirement: orch flow show prints the flow in five formats
-`orch flow show [--repo DB] [--level pipeline|change|ticket|review] [--format text|mermaid|dot|bpmn|json]` SHALL print the flow of one repo (default: the system repo), every level in the order pipeline, change, ticket, review unless `--level` names one, in `text` unless `--format` names another. An unknown repo SHALL exit 2 naming it; a document that fails validation SHALL print the problems on stderr and exit 1. (REQ-405)
+`orch flow show [--repo DB] [--level pipeline|change|ticket|review|archive] [--format text|mermaid|dot|bpmn|json]` SHALL print the flow of one repo (default: the system repo), every level in the order pipeline, change, ticket, review, archive unless `--level` names one, in `text` unless `--format` names another. An unknown repo SHALL exit 2 naming it; a document that fails validation SHALL print the problems on stderr and exit 1. (REQ-405)
 
 #### Scenario: Default text
 - **WHEN** the user runs `orch flow show`
-- **THEN** the output has the headings `pipeline (<system repo>)`, `change (<system repo>)`, `ticket (<system repo>)` and `review (<system repo>)` in that order, and exit code 0
+- **THEN** the output has the headings `pipeline (<system repo>)`, `change (<system repo>)`, `ticket (<system repo>)`, `review (<system repo>)` and `archive (<system repo>)` in that order, and exit code 0
 
 #### Scenario: Mermaid of one level
 - **WHEN** the user runs `orch flow show --level ticket --format mermaid`

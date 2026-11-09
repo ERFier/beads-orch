@@ -7,8 +7,8 @@ so that legacy modules can import it without cycles.
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping
-from dataclasses import fields
+from collections.abc import Callable, Collection, Iterator, Mapping
+from dataclasses import fields, replace
 from typing import Any
 
 from ..config import key as state_key
@@ -21,6 +21,8 @@ from ..core.units import (
     StaleRecord,
     UnitKind,
     UnitRef,
+    derive_archive_node,
+    derive_change_node,
 )
 from ..ports.units import ChangeUnit
 from ._fields import META, malformed, read_fields, thaw, valid
@@ -35,11 +37,13 @@ _COMMON: dict[str, str] = {
     "conflict": "strs?",
     "conflict_ticket": "str?",
     "done": "any",
+    "node": "str?",
 }
 _MERGE: dict[str, str] = {
     "tasks": "map?",
     "change_merge": "str?",
     "archive_ticket": "str?",
+    "archive_node": "str?",
     "waiting_for": "strs?",
     "test_budget": "map?",
 }
@@ -55,6 +59,11 @@ _KINDS: dict[type, dict[str, str]] = {
     BugBatchRecord: {**_COMMON, **_MERGE, "slot": "str?", "slot_since": "str?"},
     MiniChangeRecord: {**_COMMON, "branch_prefix": "str?"},
 }
+#: The nodes a stored `node` may hold; any other value reads as missing and is derived.
+CHANGE_NODES = frozenset({"plan", "replan", "tickets", "change-merge", "archive", "done"})
+ARCHIVE_NODES = frozenset({"start", "run", "merge", "needs-human", "archived", "closed"})
+#: `rows(db, tid)` gives a ticket's Beads labels and status, or None when it has no row.
+RowOf = Callable[[str, str], "tuple[Collection[str], str] | None"]
 _FORMAT = {BugBatchRecord: "bugs", MiniChangeRecord: "replan"}
 _UNIT_KIND = {
     ChangeRecord: UnitKind.CHANGE,
@@ -106,6 +115,14 @@ def _members(entry_key: str, raw: object) -> dict[str, tuple[str, ...]]:
     return {}
 
 
+def _checked(entry_key: str, name: str, value: object, nodes: frozenset[str]) -> str | None:
+    """A stored node of its level; a value of another level reads as missing."""
+    if value is None or value in nodes:
+        return value
+    malformed(entry_key, name, value)
+    return None
+
+
 def _values(cls: type, db: str, key: str, raw: object) -> dict[str, Any]:
     """The constructor fields of `cls` read from a stored entry."""
     entry_key = state_key(db, key)
@@ -119,6 +136,7 @@ def _values(cls: type, db: str, key: str, raw: object) -> dict[str, Any]:
         malformed(entry_key, "integration", integration)
     paths = tuple(f["conflict"] or ())
     ticket = f["conflict_ticket"]
+    node = _checked(entry_key, "node", f["node"], CHANGE_NODES)
     v: dict[str, Any] = {
         "ref": UnitRef(_UNIT_KIND[cls], db, key),
         "version": f["version"],
@@ -135,18 +153,22 @@ def _values(cls: type, db: str, key: str, raw: object) -> dict[str, Any]:
             else None
         ),
         "done": bool(done),
+        "node": node,
     }
     if cls is MiniChangeRecord:
         v["branch_prefix"] = f["branch_prefix"]
         return v
     waiting = tuple(f["waiting_for"] or ())
+    arc_node = _checked(entry_key, "archive_node", f["archive_node"], ARCHIVE_NODES)
     v.update(
         tasks=f["tasks"],
         change_merge=f["change_merge"],
         test_budget=f["test_budget"],
         archive=(
-            ArchiveRecord(UnitRef(UnitKind.ARCHIVE, db, key), f["archive_ticket"], waiting)
-            if f["archive_ticket"] is not None or waiting
+            ArchiveRecord(
+                UnitRef(UnitKind.ARCHIVE, db, key), f["archive_ticket"], waiting, arc_node
+            )
+            if f["archive_ticket"] is not None or waiting or arc_node is not None
             else None
         ),
     )
@@ -176,6 +198,7 @@ def _flatten(cls: type, v: Mapping[str, Any]) -> dict[str, Any]:
         "conflict": list(res.paths) if res is not None and res.paths else _ABSENT,
         "conflict_ticket": _opt(res.ticket) if res is not None else _ABSENT,
         "done": True if v["done"] else _ABSENT,
+        "node": _opt(v["node"]),
     }
     out["format"] = _opt(out["format"])  # a bug batch and a mini change store a fixed format
     if cls is MiniChangeRecord:
@@ -186,6 +209,7 @@ def _flatten(cls: type, v: Mapping[str, Any]) -> dict[str, Any]:
         tasks=_opt(v["tasks"]),
         change_merge=_opt(v["change_merge"]),
         archive_ticket=_opt(arc.ticket) if arc is not None else _ABSENT,
+        archive_node=_opt(arc.node) if arc is not None else _ABSENT,
         waiting_for=list(arc.waiting_for) if arc is not None and arc.waiting_for else _ABSENT,
         test_budget=_opt(v["test_budget"]),
     )
@@ -211,15 +235,25 @@ def _same(a: object, b: object) -> bool:
 class StateChanges:
     """`ChangeRepository` over the state dict of one pass."""
 
-    def __init__(self, s: dict) -> None:
+    def __init__(self, s: dict, rows: RowOf | None = None) -> None:
         self._s = s
+        self._rows = rows
 
     def _read(self) -> dict:
         sec = self._s.get("specs")
         return sec if isinstance(sec, dict) else {}
 
     def _build(self, cls: type, db: str, key: str, raw: object) -> Any:
-        return cls(**_values(cls, db, key, raw))
+        record = cls(**_values(cls, db, key, raw))
+        arc = getattr(record, "archive", None)
+        if arc is not None and arc.node is None:
+            # A missing node is derived once; the next put stores it.
+            row = self._rows(db, arc.ticket) if self._rows is not None and arc.ticket else None
+            node = derive_archive_node(*(row if row is not None else (None, None)))
+            record = replace(record, archive=replace(arc, node=node))
+        if record.node is None:
+            record = replace(record, node=derive_change_node(record))
+        return record
 
     def get(self, db: str, key: str) -> ChangeUnit | None:
         raw = self._read().get(state_key(db, key))
@@ -285,6 +319,6 @@ class StateChanges:
                 yield self._build(_classify(key, raw), d, key, raw)
 
 
-def changes(s: dict) -> StateChanges:
-    """Build the repository over a pass's state dict."""
-    return StateChanges(s)
+def changes(s: dict, rows: RowOf | None = None) -> StateChanges:
+    """Build the repository over a pass's state dict; `rows` lets it derive an Archive's node."""
+    return StateChanges(s, rows)

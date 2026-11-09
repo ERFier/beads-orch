@@ -152,6 +152,7 @@ def test_req622_change_merge_epilogue(change_env, published):  # noqa: F811
     assert {x.NAME: str(x.unit) for x in published} == {
         "UnitMerged": "change:db:x",
         "UnitClosed": "change:db:x",
+        "UnitTransitioned": "change:db:x",  # `merged` of the engine: change-merge -> done
     }
     assert e.rec["done"] is True and e.rec["change_merge"] == "merged"
 
@@ -251,7 +252,10 @@ def test_req641_epic_closed_by_hand(change_env, published, monkeypatch):  # noqa
     app_merge.resume_all(e.s, busy=set())
     assert e.rec["done"] is True and e.closed == []
     assert gitops.git("branch", "--list", "feature/x", cwd=e.repo).stdout.strip() == ""
-    assert published == []
+    # no merge or close event; the engine reports the move of the change
+    assert [(x.NAME, x.before, x.after) for x in published] == [
+        ("UnitTransitioned", "change-merge", "done")
+    ]
 
 
 def test_req641_repo_without_integration_branches(change_env, published, monkeypatch):  # noqa: F811

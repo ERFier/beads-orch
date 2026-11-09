@@ -62,7 +62,7 @@ def _show(capsys, ws, *args):
 
 def test_req405_default_text(ws, capsys):
     rc, out, _ = _show(capsys, ws)
-    heads = [f"{lv} (s)" for lv in ("pipeline", "change", "ticket", "review")]
+    heads = [f"{lv} (s)" for lv in ("pipeline", "change", "ticket", "review", "archive")]
     positions = [out.index(h) for h in heads]
     assert rc == 0
     assert positions == sorted(positions)
@@ -80,7 +80,7 @@ def test_req405_dot(ws, capsys):
     rc, out, _ = _show(capsys, ws, "--format", "dot")
     assert rc == 0
     assert out.count("digraph orch_flow") == 1
-    assert out.count('subgraph "cluster_') == 4
+    assert out.count('subgraph "cluster_') == 5
 
 
 def test_req405_unknown_repo(ws, capsys):
@@ -98,6 +98,7 @@ def test_req401_json_document(ws, capsys):
         "change",
         "ticket",
         "review",
+        "archive",
     ]
     assert doc["instances"] == [] and doc["relations"] == []
     assert "plugin" not in out  # configured plugins are never loaded (ADR-0080 Decision 8)

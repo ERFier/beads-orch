@@ -46,6 +46,8 @@ Functional rules live in OpenSpec specs (ADR-0044 Decision 5). The ADDED require
 
 *Amendment 2026-11-07:* amended by [ADR-0144](0144-flow-engine-tickets.md): the flow engine runs the `ticket` level and the new `review` level of the definition and makes every ticket and review transition from the node stored in the record; the pipeline and change levels remain a description until F3 (MODIFIED REQ-399).
 
+*Amendment 2026-11-09:* amended by [ADR-0161](0161-flow-engine-changes.md): the flow engine also runs the `change` level and the new `archive` level, so it runs four of the five levels; only the pipeline level remains a description (RENAMED and MODIFIED REQ-399).
+
 **Level `ticket`** (one ticket of kind `work`):
 
 | Node | Type | Actor | Code |
@@ -104,6 +106,8 @@ Rejected:
 ### Decision 2: A drift check keeps the definition in step (REQ-400)
 
 *Amendment 2026-11-07:* amended by [ADR-0144](0144-flow-engine-tickets.md) Decision 8: `drift()` no longer checks the `ticket` and `review` levels (their code references and the bound keys in module sources), because the engine's rule and effect tables are checked when it is built; it keeps checks 1 and 4, the change level's references and the bound defaults against the template (MODIFIED REQ-400).
+
+*Amendment 2026-11-09:* amended by [ADR-0161](0161-flow-engine-changes.md) Decision 8: `drift()` no longer checks the change level's code references, which the effect-table test of `app/changeflow` resolves; it keeps the step templates, the guards, the bound code references and the bound defaults against the template (MODIFIED REQ-400).
 
 `flowdef.drift(definition=None) -> list[str]` returns one line per mismatch (the argument, default the shipped definition, lets tests pass an altered copy). `tests/unit/test_flowdef.py` asserts it returns `[]`:
 
