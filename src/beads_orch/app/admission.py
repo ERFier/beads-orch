@@ -337,6 +337,20 @@ def batch_marked(s: dict, db: str, k: str) -> bool:
     return False
 
 
+def gate_marked(s: dict, db: str, ticket: str) -> bool:
+    """An expedite mark covers the gate of `ticket`: its tree or its change (as flow.in_tree)."""
+    if not ticket:
+        return False
+    marks = s.get("expedited") if isinstance(s, dict) else None
+    if any(flow.mark_covers(m, s, db, ticket) for m in (marks if isinstance(marks, list) else [])):
+        return True
+    for k, rec in _records(s, db, read_tickets=False):
+        ids = _record_ids(rec)
+        if ticket in ids and _marked(s, db, change_name_of(k) or "", ids[0], ids[1:]):
+            return True
+    return False
+
+
 def _bug_priority(s: dict, db: str, k: str, rec: _Held, by_id: dict[str, object]) -> int:
     epic = _id_or_none(rec.epic) or ""
     members = [t for t in rec.tickets if t != epic]
