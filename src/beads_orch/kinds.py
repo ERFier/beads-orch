@@ -103,6 +103,7 @@ from .gitops import (
     remove_worktree,
     replanned_refs,
     resolution_of,
+    run_fix,
     run_gate,
     send_back,
     snapshot_lease,
@@ -941,6 +942,7 @@ def _process_work(db, i, role, rc, s, w):
 
     res = res or {}
     if res.get("status") == "defect":  # the tester found a bug in production code
+        _run_fix(db, tid, path, st)
         commit_all(path, commit_subject(db, path, i, st), commit_body(tid, res, meta["tool"]))
         fix, below = create_child(
             db,
@@ -1003,6 +1005,7 @@ def _process_work(db, i, role, rc, s, w):
     if decision:
         st["decision"] = decision
     body = commit_body(tid, res, meta["tool"], decision)
+    _run_fix(db, tid, path, st)
     if decision:
         commit_all(path, subject, body, allow_empty=True)
     else:
@@ -1093,6 +1096,13 @@ def _process_work(db, i, role, rc, s, w):
     else:
         if _fire(db, tid, w, "gate-green", i=i, s=s):
             _decide_approval(db, tid, w, i, s)
+
+
+def _run_fix(db: str, tid: str, path: str | Path, st: dict[str, Any]) -> None:
+    """Run the repo's fix command before a commit; a failing fixer never fails the run."""
+    if cause := run_fix(db, path, tid):
+        log(f"{tid}: fix command failed ({cause})")
+        st["history"].append(f"Fix command failed ({cause})")
 
 
 def _agent_done(db: str, tid: str, w: _Work) -> None:

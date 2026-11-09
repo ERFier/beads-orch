@@ -1,0 +1,177 @@
+"""REQ-684, REQ-685: the repo's fix_command runs before orch commits a done or defect result.
+
+`kinds.process_work` on a temporary git repo with a stand-in agent that edits the worktree; the
+fix commands are plain shell (`sed`, `touch`, `test`).
+"""
+
+from __future__ import annotations
+
+import subprocess
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from beads_orch import gitops, kinds
+from beads_orch.agents import Part
+from beads_orch.config import C
+from tests.integration.test_req_change_integration_sync import world  # noqa: F401
+from tests.integration.test_req_integration_conflicts import (  # noqa: F401
+    bd,
+    run,
+    tickets,
+)
+from tests.integration.test_req_integration_conflicts import g as _g
+from tests.unit.test_loop_merge_queues import world as loop_world  # noqa: F401
+
+
+def _git(path, *args):
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@e", *args],
+        cwd=path,
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+
+
+@pytest.fixture
+def work(tmp_path, monkeypatch):
+    repo = tmp_path / "r"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    (repo / "a.txt").write_text("a\n")
+    _git(repo, "add", "a.txt")
+    _git(repo, "commit", "-qm", "init")
+    for k, v in (("NAME", "t"), ("EMAIL", "t@e")):
+        monkeypatch.setenv(f"GIT_AUTHOR_{k}", v)
+        monkeypatch.setenv(f"GIT_COMMITTER_{k}", v)
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(C, "tools", {}, raising=False)
+    monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
+
+    w = SimpleNamespace(
+        repo=repo, logs=[], failed=[], gates=[], act=None, result={"status": "done"}
+    )
+    w.st = {"attempts": 0, "history": []}
+    w.s = {"tickets": {"db:t-1": w.st}}
+    w.issue = {"id": "t-1", "description": "TEST: git diff --quiet HEAD"}
+
+    def run_agent(db, tool, prompt, cwd, tid, refs, **kw):
+        if w.act:
+            w.act(Path(cwd))
+        return True, dict(w.result), {"kind": "ok", "tool": "t"}
+
+    real_gate = gitops.run_gate
+
+    def run_gate(db, issue, path, **kw):
+        out = real_gate(db, issue, path, **kw)
+        w.gates.append((out[0], _git(path, "rev-parse", "HEAD")))
+        return False, "stop here", "code"  # end the run right after the attempt gate
+
+    stubs = {
+        "run_agent": run_agent,
+        "run_gate": run_gate,
+        "_select_tool": lambda *a, **k: "t",
+        "set_status": lambda *a: None,
+        "claimed": lambda *a: True,
+        "ticket_worktree": lambda *a: (str(repo), "main"),
+        "ticket_base": lambda *a: "main",
+        "resolution_of": lambda *a: None,
+        "sync_with_base": lambda *a, **k: True,
+        "reference_lease": lambda *a, **k: nullcontext(("/snap", [])),
+        "render": lambda *a, **k: "p",
+        "render_parts": lambda *a, **k: [Part("", "role-prompt", "p")],
+        "ticket_context_parts": lambda *a, **k: [Part("", "ticket", "")],
+        "ticket_context": lambda *a: "",
+        "route_questions": lambda *a: False,
+        "handle_unavailable": lambda *a, **k: False,
+        "_questions": lambda: SimpleNamespace(open_for=lambda *a: [], total=lambda *a: 0),
+        "commit_subject": lambda *a, **k: "s",
+        "commit_body": lambda *a, **k: "b",
+        "ensure_base": lambda *a, **k: ("ok", []),
+        "create_child": lambda *a, **k: ("t-2", False),
+        "dep_add": lambda *a: None,
+        "fail": lambda db, i, role, rc, s, why: w.failed.append(why),
+        "log": lambda m: w.logs.append(m),
+    }
+    for name, fn in stubs.items():
+        monkeypatch.setattr(kinds, name, fn)
+
+    def go(role="w"):
+        kinds.process_work("db", w.issue, role, {"kind": "work"}, w.s)
+
+    w.go = go
+    w.files = lambda ref="HEAD": _git(repo, "ls-tree", "-r", "--name-only", ref).split("\n")
+    return w
+
+
+def _write(name, text):
+    return lambda cwd: (cwd / name).write_text(text)
+
+
+def test_req684_formatter_changes_are_committed(work):
+    C.repos["db"]["fix_command"] = "sed -i 's/  *$//' a.txt"
+    work.act = _write("a.txt", "x   \n")
+    work.go()
+    assert _git(work.repo, "show", "HEAD:a.txt") == "x"
+    assert work.gates == [(True, _git(work.repo, "rev-parse", "HEAD"))]
+
+
+def test_req684_setup_applies(work):
+    C.repos["db"].update(
+        gate_setup="export FIX_MARK=1", fix_command='test "$FIX_MARK" = 1 && touch fixed'
+    )
+    work.act = _write("b.txt", "b\n")
+    work.go()
+    assert "fixed" in work.files()
+
+
+def test_req684_defect_result(work):
+    C.repos["db"]["fix_command"] = "touch fixed"
+    work.act = _write("test_new.py", "t\n")
+    work.result = {"status": "defect", "defects": ["bug"]}
+    work.go("test")
+    assert {"fixed", "test_new.py"} <= set(work.files())
+    assert work.gates == []  # a defect result ends before the gate
+
+
+def test_req684_resolution_ticket(run, monkeypatch):  # noqa: F811
+    fixer = "! grep -q '<<<<<<<' a.py && git ls-files -u | wc -l | grep -qx 0 && touch fixed"
+    monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(gitops.C, "repos", {"db": {"fix_command": fixer}}, raising=False)
+    run.go()
+    wt = str(run.wt)
+    assert "fixed" in _g(wt, "ls-tree", "-r", "--name-only", "HEAD").split("\n")
+    assert _g(wt, "log", "-1", "--format=%s") == "Merge branch 'develop' into feature/x"
+    assert len(_g(wt, "log", "-1", "--format=%P").split()) == 2
+
+
+def test_req684_failed_result(work):
+    C.repos["db"]["fix_command"] = "touch fixed"
+    work.act = _write("b.txt", "b\n")
+    work.result = {"status": "failed", "summary": "nope"}
+    work.go()
+    assert not (work.repo / "fixed").exists()
+    assert work.failed == ["nope"]
+
+
+def test_req685_fixer_exits_non_zero(work):
+    C.repos["db"]["fix_command"] = "touch partial && exit 3"
+    work.act = _write("b.txt", "b\n")
+    work.go()
+    assert "partial" in work.files()
+    assert "t-1: fix command failed (exit 3)" in work.logs
+    assert "Fix command failed (exit 3)" in work.st["history"]
+    assert [ok for ok, _ in work.gates] == [True]
+
+
+def test_req685_fixer_setup_fails(work):
+    C.repos["db"].update(gate_setup="false", fix_command="touch fixed")
+    work.act = _write("b.txt", "b\n")
+    work.go()
+    assert "t-1: fix command failed (gate_setup failed)" in work.logs
+    assert len(work.gates) == 1  # the run reached the attempt gate
+    assert work.st["attempts"] == 0 and not work.st.get("labels")
