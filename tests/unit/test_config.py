@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shlex
 import sys
 import tomllib
 import types
@@ -12,6 +13,7 @@ import pytest
 from beads_orch import config as config_mod
 from beads_orch.config import (
     DEFAULT_GATE_SHELL,
+    PIPELINE_DEFAULTS,
     C,
     Config,
     ConfigError,
@@ -22,6 +24,7 @@ from beads_orch.config import (
     tool_provider,
     tool_strategy,
 )
+from beads_orch.pipeline import render
 
 BASE = """
 {general}
@@ -711,3 +714,17 @@ def test_journal_line_in_templates(name):
     text = resources.files("beads_orch").joinpath(f"templates/{name}").read_text(encoding="utf-8")
     line = "# journal              = true # append each agent run and gate to <data_dir>/runs.jsonl"
     assert line in text.splitlines()
+
+
+def test_default_validate_command_is_typed_for_a_change_named_like_a_spec():
+    # openspec/specs/<name> may exist for an archived change of the same name; without
+    # --type change the CLI then reports "Ambiguous item", so the default must type it.
+    rendered = render(PIPELINE_DEFAULTS["validate_command"], {"change": "event-reactions"})
+    assert shlex.split(rendered) == [
+        "openspec",
+        "validate",
+        "event-reactions",
+        "--type",
+        "change",
+        "--strict",
+    ]
