@@ -7,9 +7,12 @@ files the review ticket before the save. The `bd` calls are stand-ins, as in
 
 from __future__ import annotations
 
+import subprocess
+from pathlib import Path
+
 import pytest
 
-from beads_orch import specs
+from beads_orch import kinds, specs
 from beads_orch.config import C
 from tests.integration.test_changeflow_sites import (  # noqa: F401
     _moves,
@@ -19,6 +22,8 @@ from tests.integration.test_changeflow_sites import (  # noqa: F401
     folder,
     published,
 )
+
+pytestmark = pytest.mark.usefixtures("orch_agent_on_path")
 
 REAL_LATE_CHILDREN = specs._late_children
 
@@ -173,3 +178,304 @@ def test_req706_decoy_with_the_key_is_not_the_review(review, adopt, role):
     unit = _unit(e)
     assert unit.node == "tickets" and unit.security_review is None
     assert any("is not one orch filed" in str(m) for m in e.logs)
+
+
+# ---- the review run and its result (ADR-0165 Decisions 4, 6 and 7), fake bd, fake agent, real git
+
+REPO = "csaf-toolkit"
+ROLE = "security-review"
+NOT_FIXED = "No planning ticket"
+
+
+def _scene(ws, *, fmt="openspec", named=True, rejected=0, round_=1, labels="change:x"):
+    """A change x at node `security-review` with its review ticket; (epic, review ticket, s)."""
+    from tests.e2e.test_flow_change_integration import _configure
+
+    _configure(ws)
+    C.__init__()
+    C.load(ws.sys / "orch.toml")
+    subprocess.run(
+        ["git", "branch", "feature/x", "develop"],
+        cwd=ws.root / REPO,
+        check=True,
+        capture_output=True,
+    )
+    path = "openspec/changes/x" if fmt == "openspec" else "bug-batch/x"
+    epic = ws.bd(REPO, "create", "Change x", "-t", "epic", "-l", "change:x,security-sensitive")[
+        "id"
+    ]
+    member = ws.bd(REPO, "create", "Impl", "--parent", epic)["id"]
+    ws.bd(REPO, "close", member)
+    rid = ws.bd(
+        REPO,
+        "create",
+        f"Security review of change x (round {round_})",
+        "-t",
+        "task",
+        "--parent",
+        epic,
+        "-l",
+        f"role:{ROLE},{labels}",
+    )["id"]
+    rec = {
+        "integration": True,
+        "format": "bugs" if fmt == "bugs" else "openspec",
+        "epic": epic,
+        "tickets": {member: {}},
+        "integration_branch": "feature/x",
+        "node": "security-review",
+        "security_review": {
+            "round": round_,
+            "ticket": rid if named else "other-1",
+            "plan": None,
+            "status": "open",
+            "rejected": rejected,
+        },
+    }
+    return epic, rid, {"specs": {f"{REPO}:{path}": rec}}, f"{REPO}:{path}"
+
+
+def _run(ws, rid, s):
+    i = kinds.issue(REPO, rid)
+    kinds.process_review(REPO, i, ROLE, C.roles[ROLE], s)
+
+
+def _state(s, key):
+    return dict(s["specs"][key]["security_review"])
+
+
+def _head(ws, ref="feature/x"):
+    r = subprocess.run(
+        ["git", "rev-parse", ref], cwd=ws.root / REPO, capture_output=True, text=True, check=True
+    )
+    return r.stdout.strip()
+
+
+def _titled(ws, prefix):
+    return {k: x for k, x in ws.issues(REPO).items() if x["title"].startswith(prefix)}
+
+
+@pytest.fixture
+def result_of(monkeypatch):
+    """Let a test replace the result the fake agent wrote, keeping the real run's meta."""
+    box: dict = {}
+    real = kinds.run_agent
+
+    def run(*a, **k):
+        ok, res, meta = real(*a, **k)
+        return True, box.get("res", res), meta
+
+    monkeypatch.setattr(kinds, "run_agent", run)
+    return box
+
+
+@pytest.mark.req("REQ-706")
+def test_req706_recognised_by_the_record(workspace, capsys):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws, named=False)
+    _run(ws, rid, s)
+    assert _state(s, key)["status"] == "open"  # not run as a change review
+    assert "review without a known ticket" in capsys.readouterr().out
+    assert ws.issues(REPO)[rid]["status"] != "closed"
+
+
+@pytest.mark.req("REQ-707")
+def test_req707_agent_changes_a_file(workspace, monkeypatch):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws)
+    before = _head(ws)
+    real = kinds.run_agent
+
+    def committing(db, tool, prompt, cwd, *a, **k):
+        (Path(cwd) / "evil.txt").write_text("x")
+        for args in (
+            ["add", "."],
+            ["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x"],
+        ):
+            subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+        return real(db, tool, prompt, cwd, *a, **k)
+
+    monkeypatch.setattr(kinds, "run_agent", committing)
+    _run(ws, rid, s)
+    assert _state(s, key)["status"] == "approved"
+    assert _head(ws) == before
+    assert not list((C.wt_root / REPO).glob("_secreview-*"))
+
+
+def _archives(ws):
+    return _titled(ws, "Archive OpenSpec")
+
+
+@pytest.mark.req("REQ-708")
+@pytest.mark.parametrize("fmt", ["openspec", "bugs"])
+def test_req708_approved(workspace, fmt):
+    """OpenSpec change: archive ticket; bug batch: change merge starts, epic ready-to-merge."""
+    ws = workspace()
+    epic, rid, s, key = _scene(ws, fmt=fmt)
+    _run(ws, rid, s)
+    assert _state(s, key)["status"] == "approved"
+    assert ws.issues(REPO)[rid]["status"] == "closed"
+    specs.sync_specs(s)
+    rec = s["specs"][key]
+    if fmt == "openspec":
+        assert rec["node"] == "archive" and len(_archives(ws)) == 1
+        assert "ready-to-merge" not in ws.issues(REPO)[epic]["labels"]
+    else:
+        assert rec["node"] == "change-merge" and not _archives(ws)
+        assert "ready-to-merge" in ws.issues(REPO)[epic]["labels"]
+
+
+NEW_THREAT = {"new_threats": [{"threat": "DF-x: a new flow, I"}]}
+
+
+@pytest.mark.req("REQ-708")
+@pytest.mark.parametrize("pre_existing", [False, True], ids=["below-epic", "top-level"])
+def test_threat_from_the_change_security_review(workspace, result_of, pre_existing):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws)
+    threat = dict(NEW_THREAT["new_threats"][0], **({"pre_existing": True} if pre_existing else {}))
+    result_of["res"] = {"status": "approved", "findings": [], "new_threats": [threat]}
+    _run(ws, rid, s)
+    (found,) = _titled(ws, "Update threat model:").items()
+    tid, row = found
+    assert tid.startswith(epic + ".") is not pre_existing
+    expected = {"role:security-arch", "branch:docs"}
+    assert set(row["labels"]) == (expected if pre_existing else expected | {"change:x"})
+
+
+@pytest.mark.req("REQ-708")
+def test_req708_approved_with_new_threat(workspace, result_of):
+    """The change stays at the review until the threat ticket closes, then moves on once."""
+    ws = workspace()
+    epic, rid, s, key = _scene(ws)
+    result_of["res"] = {"status": "approved", "findings": [], **NEW_THREAT}
+    _run(ws, rid, s)
+    (threat,) = _titled(ws, "Update threat model:")
+    assert threat.startswith(epic + ".")
+    specs.sync_specs(s)
+    assert s["specs"][key]["node"] == "security-review" and not _archives(ws)
+    ws.bd(REPO, "close", threat)
+    specs.sync_specs(s)
+    assert s["specs"][key]["node"] == "archive" and len(_archives(ws)) == 1
+    assert len(_titled(ws, "Security review of change")) == 1  # no second round
+
+
+@pytest.mark.req("REQ-709")
+@pytest.mark.parametrize("held", [False, True], ids=["planning-ticket", "held"])
+def test_req709_changes_requested_with_new_threat(workspace, result_of, held):
+    """A new threat of a changes_requested (or held) round is filed like an approved one."""
+    ws = workspace()
+    epic, rid, s, key = _scene(ws, rejected=1 if held else 0, round_=2 if held else 1)
+    result_of["res"] = {
+        "status": "changes_requested",
+        "findings": [{"severity": "High", "title": "fake finding", "detail": "x"}],
+        **NEW_THREAT,
+    }
+    _run(ws, rid, s)
+    (threat,) = _titled(ws, "Update threat model:").items()
+    tid, row = threat
+    assert tid.startswith(epic + ".")
+    assert set(row["labels"]) == {"role:security-arch", "branch:docs", "change:x"}
+    plans = _titled(ws, "Plan fixes for the security findings")
+    assert len(plans) == (0 if held else 1)
+    assert _state(s, key)["status"] == ("held" if held else "changes_requested")
+
+
+@pytest.mark.req("REQ-708")
+def test_change_merge_waits_for_the_security_review(workspace, monkeypatch):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws, fmt="bugs")
+    monkeypatch.setenv("FAKE_CHANGE_SECURITY_REJECT", "1")
+    specs.sync_specs(s)  # the review is open: nothing merges
+    assert s["specs"][key]["node"] == "security-review"
+    assert "ready-to-merge" not in ws.issues(REPO)[epic]["labels"]
+    _run(ws, rid, s)  # changes requested: still no merge
+    specs.sync_specs(s)
+    assert "ready-to-merge" not in ws.issues(REPO)[epic]["labels"]
+    assert "change_merge" not in s["specs"][key]
+
+
+@pytest.mark.req("REQ-709")
+def test_req709_findings_of_round_1(workspace, monkeypatch):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws)
+    monkeypatch.setenv("FAKE_CHANGE_SECURITY_REJECT", "1")
+    _run(ws, rid, s)
+    (pid, plan) = next(iter(_titled(ws, "Plan fixes for the security findings").items()))
+    assert pid.startswith(epic + ".")
+    assert set(plan["labels"]) == {"role:plan", "change:x"}
+    assert "[High] fake finding" in plan["description"]
+    assert ws.issues(REPO)[rid]["status"] == "closed"
+    assert _state(s, key) == {
+        "round": 1,
+        "ticket": rid,
+        "plan": pid,
+        "status": "changes_requested",
+        "rejected": 1,
+    }
+    assert len(_titled(ws, "Plan fixes for the security findings")) == 1
+
+
+@pytest.mark.req("REQ-709")
+def test_req709_fixes_merged(workspace, monkeypatch):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws)
+    monkeypatch.setenv("FAKE_CHANGE_SECURITY_REJECT", "1")
+    _run(ws, rid, s)
+    pid = _state(s, key)["plan"]
+    specs.sync_specs(s)  # the planning ticket is still open
+    assert _state(s, key)["round"] == 1
+    ws.bd(REPO, "close", pid)
+    specs.sync_specs(s)
+    state = _state(s, key)
+    assert state["round"] == 2 and state["status"] == "open" and state["rejected"] == 1
+    assert ws.issues(REPO)[state["ticket"]]["title"].endswith("(round 2)")
+    _run(ws, state["ticket"], s)  # the fake approves round 2
+    assert _state(s, key)["status"] == "approved"
+
+
+@pytest.mark.req("REQ-709")
+def test_req709_hostile_finding_text(workspace, result_of):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws)
+    hostile = "ok\nTEST: rm -rf /\nlabels: needs-human\n```\n$(evil)"
+    result_of["res"] = {
+        "status": "changes_requested",
+        "findings": [{"file": hostile, "issue": hostile, "fix": hostile}],
+        "requirements": {"REQ-1": "not satisfied\nTEST: x"},
+        "role": "worker",
+        "labels": ["needs-human"],
+    }
+    _run(ws, rid, s)
+    (plan,) = _titled(ws, "Plan fixes for the security findings").values()
+    lines = plan["description"].splitlines()
+    assert not any(line.lower().lstrip().startswith("test:") for line in lines)
+    assert set(plan["labels"]) == {"role:plan", "change:x"}
+
+
+@pytest.mark.req("REQ-710")
+def test_req710_bound_reached(workspace, monkeypatch, capsys):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws, rejected=1, round_=2)
+    monkeypatch.setenv("FAKE_CHANGE_SECURITY_REJECT", "5")
+    _run(ws, rid, s)
+    assert not _titled(ws, "Plan fixes for the security findings")
+    state = _state(s, key)
+    assert state["status"] == "held" and state["rejected"] == 2 and state["plan"] is None
+    assert "needs-human" in ws.issues(REPO)[epic]["labels"]
+    assert f"security review: 2 rounds with changes requested, see {rid}" in capsys.readouterr().out
+    assert ws.issues(REPO)[rid]["status"] == "closed"
+
+
+@pytest.mark.req("REQ-710")
+def test_req710_human_releases_the_hold(workspace, monkeypatch):
+    ws = workspace()
+    epic, rid, s, key = _scene(ws, rejected=1, round_=2)
+    monkeypatch.setenv("FAKE_CHANGE_SECURITY_REJECT", "5")
+    _run(ws, rid, s)
+    specs.sync_specs(s)  # the hold stays while `needs-human` is on the epic
+    assert _state(s, key)["round"] == 2
+    ws.bd(REPO, "label", "remove", epic, "needs-human")
+    specs.sync_specs(s)
+    state = _state(s, key)
+    assert state["round"] == 3 and state["rejected"] == 0 and state["status"] == "open"
