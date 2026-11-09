@@ -193,3 +193,18 @@ def test_req701_moved_head_and_forged_merge_head_cannot_revert_a_base_change(tmp
     (tmp_path / TARGET).write_text("# T\n", encoding="utf-8")
     found = kinds._review_changed(str(tmp_path), base_tip, start_tip, TARGET)
     assert found and set(found) <= {".git", "src/sec.py"}
+
+
+@pytest.mark.req("REQ-702")
+def test_req702_invalid_entry_is_logged_and_only_the_valid_one_is_stored(workspace):
+    debt = [
+        {"title": "-bad", "details": "x", "files": []},
+        {"title": "kinds.py imports cli", "details": "move it", "files": ["src/a.py"]},
+    ]
+    ws, tid, out = _review(workspace, "FAKE_ARCH: target\nFAKE_ARCH_DEBT: " + json.dumps(debt))
+    assert "dropped invalid structural_debt entries [0]" in out
+    stored = _state(ws, tid)["structural_debt"]
+    assert stored == [debt[1]]
+    notes = ws.bd(REPO, "show", tid)[0]["notes"]
+    assert "kinds.py imports cli" in notes
+    assert "-bad" not in notes
