@@ -15,7 +15,7 @@ import tempfile
 import threading
 import time
 import xml.etree.ElementTree as ET
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -2545,6 +2545,66 @@ def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> s
         return None
     shown = ", ".join(approval.clean(x).replace("\n", " ") for x in bad[:5])
     return f"proposal changes {shown} outside {folder}"
+
+
+def _common_git_dir(db: str) -> Path | None:
+    r = git("rev-parse", "--git-common-dir", cwd=repo_path(db), check=False)
+    out = r.stdout.strip()
+    return (repo_path(db) / out).resolve() if r.returncode == 0 and out else None
+
+
+def foreign_commits(
+    db: str, tid: str, s: dict, head: str, target: str, *, own: Iterable[str] = ()
+) -> str | None:
+    """REQ-106 (j): the refusal text when `head` carries unmerged commits of another open unit's
+    branch, else None. Uses only refs and orch's records; a failing git answer refuses."""
+    cwd = repo_path(db)
+    tickets = list(ticket_repo(s).tickets())
+    parts = tid.split(".")
+    ancestors = {".".join(parts[:i]) for i in range(1, len(parts))}
+    exempt = {target, *own}
+    for rec in tickets:
+        if rec.ref.db == db and (rec.ref.key == tid or rec.ref.key in ancestors) and rec.branch:
+            exempt.add(rec.branch)
+    mine = _common_git_dir(db)
+    if mine is None or head.startswith("-"):
+        return f"foreign commits not checked: git failed for {approval.clean(target)}"
+    cand: set[str] = set()
+    for d in C.repos:
+        if d != db and _common_git_dir(d) != mine:
+            continue
+        open_ids = {str(x.get("id")) for x in open_issues(d)}
+        for rec in tickets:
+            if rec.ref.db == d and rec.ref.key in open_ids and rec.branch:
+                cand.add(rec.branch)
+        for ch in change_repo(s).changes(d):
+            if ch.integration and not ch.done and ch.integration_branch:
+                cand.add(ch.integration_branch)
+    for b in sorted(x for x in cand if isinstance(x, str) and x and x not in exempt):
+        ref = f"refs/heads/{b}"
+        failed = f"foreign commits not checked: git failed for {approval.clean(b)}"
+        v = git("rev-parse", "-q", "--verify", ref, cwd=cwd, check=False)
+        if v.returncode == 1 and not v.stdout.strip():
+            continue
+        if v.returncode != 0:
+            return failed
+        m = git("merge-base", "--all", head, ref, cwd=cwd, check=False)
+        if m.returncode == 1 and not m.stdout.strip():
+            continue
+        bases = m.stdout.split()
+        if m.returncode != 0 or not bases:
+            return failed
+        if not all(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", x) for x in bases):
+            return failed
+        for base in bases:
+            a = git(
+                "merge-base", "--is-ancestor", base, f"refs/heads/{target}", cwd=cwd, check=False
+            )
+            if a.returncode == 1:
+                return f"foreign commits from {approval.clean(b)}"
+            if a.returncode != 0:
+                return failed
+    return None
 
 
 def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
