@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from beads_orch.services.debt import Detector, Finding, candidate_text, plan
+from beads_orch.services.debt import Detector, Finding, alone, candidate_text, plan, utilisation
 
 
 def _finding(key: str, rank: float) -> Finding:
@@ -77,3 +77,47 @@ def test_req717_detector_cap_must_be_positive():
             applies=lambda journal, repo: True,
             detect=lambda journal: [],
         )
+
+
+def _gate(start: str, end: str, duration_s: float, cpu_s: float, workers: object = 6) -> dict:
+    return {
+        "type": "gate",
+        "start": start,
+        "end": end,
+        "duration_s": duration_s,
+        "cpu_s": cpu_s,
+        "gate_workers": workers,
+    }
+
+
+def test_req721_low_utilisation_alone():
+    # Three window gates of 800 s on 6 workers, each using 1200 CPU-s: 1200 / (800 * 6) = 0.25.
+    # The third overlaps another gate line (of another run), so only two count as alone.
+    first = _gate("2026-11-01T10:00:00Z", "2026-11-01T10:13:20Z", 800, 1200)
+    second = _gate("2026-11-01T11:00:00Z", "2026-11-01T11:13:20Z", 800, 1200)
+    third = _gate("2026-11-01T12:00:00Z", "2026-11-01T12:13:20Z", 800, 1200)
+    other = _gate("2026-11-01T12:05:00Z", "2026-11-01T12:20:00Z", 900, 10)
+    window = [first, second, third]
+    assert utilisation(window) == 0.25
+    assert alone(window, [*window, other]) == {"count": 2, "median_duration_s": 800}
+
+
+@pytest.mark.parametrize("workers", ["auto", None, True, 2.0, 0])
+def test_req721_workers_auto(workers):
+    lines = [_gate("2026-11-01T10:00:00Z", "2026-11-01T10:13:20Z", 800, 1200, workers=workers)]
+    assert utilisation(lines) is None
+
+
+@pytest.mark.parametrize(
+    ("other_start", "other_end", "counted"),
+    [
+        # The other repo's gate overlaps the window gate: the window gate is not alone.
+        ("2026-11-01T10:04:00Z", "2026-11-01T10:20:00Z", 0),
+        # The other repo's gate starts exactly when the window gate ends: no overlap.
+        ("2026-11-01T10:13:20Z", "2026-11-01T10:20:00Z", 1),
+    ],
+)
+def test_req721_alone_counts_overlap_with_other_repo(other_start, other_end, counted):
+    gate = _gate("2026-11-01T10:00:00Z", "2026-11-01T10:13:20Z", 800, 1200)
+    other = {"type": "gate", "start": other_start, "end": other_end}
+    assert alone([gate], [gate, other])["count"] == counted
