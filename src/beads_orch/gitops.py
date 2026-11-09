@@ -3101,7 +3101,7 @@ def route_merge_failure(db, i, s, why, kind) -> str:
             repo.put(repo.ticket(db, tid).noted(f"Held behind {fix}: merge gate failed in {where}"))
             log(f"{tid}: merge gate failed in {where}, held behind {fix}")
             return "waiting"
-    reopen_after_merge_failure(db, i, s, why)
+    reopen_after_merge_failure(db, i, s, why, kind)
     return "sent back"
 
 
@@ -3157,20 +3157,25 @@ def _fire_at(
     return ticketflow.fire(db, tid, outcome, flags=flags, state=s)
 
 
-def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> bool:
+def send_back(
+    db: str, i: dict, s: dict, why: str, path: str | None = None, *, conflict: bool = False
+) -> bool:
     """Send i back to its implementer; False (needs-human, nothing sent) when the engine holds.
 
     The flow engine decides by the send-back counter and its bound (`"max_sendbacks"` in
     `[general]`):
-    `base-conflict` from the node `post-run-checks`, `merge-failed` from any other (a unit not
-    yet there is placed at `merge`). Its edge's effect records the finding (`_fx_send_back`)."""
+    `base-conflict` from the node `post-run-checks`, or from `merge` when `conflict` (the merge
+    service's base sync conflict, counted in `conflict_sendbacks`, ADR-0157); `merge-failed` from
+    any other (a unit not yet there is placed at `merge`). Its edge's effect records the finding
+    (`_fx_send_back`)."""
     tid = i["id"]
     repo = ticket_repo(s)
     rec = repo.ticket(db, tid)
     if rec.node != "post-run-checks" and rec.node != "merge":
         rec = repo.put(rec.evolve(node="merge"))
-    outcome = "base-conflict" if rec.node == "post-run-checks" else "merge-failed"
-    token = _SEND.set(SimpleNamespace(i=i, s=s, why=why, path=path))
+    is_conflict = rec.node == "post-run-checks" or conflict
+    outcome = "base-conflict" if is_conflict else "merge-failed"
+    token = _SEND.set(SimpleNamespace(i=i, s=s, why=why, path=path, conflict=is_conflict))
     try:
         moved = ticketflow.fire(db, tid, outcome, state=s)
     finally:
@@ -3182,14 +3187,25 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
 @ticketflow.effect("post-run-checks>needs-human:conflicts used up")
 @ticketflow.effect("merge>implement:send-back")
 @ticketflow.effect("merge>needs-human:send-backs used up")
+@ticketflow.effect("merge>implement:base conflict")
+@ticketflow.effect("merge>needs-human:conflicts used up")
 def _fx_send_back(db, tid, transition, w) -> None:
     if (x := _SEND.get(None)) is None:
         return  # fired outside `send_back`, as the engine's own tests do: nothing to act on
-    apply_send_back(db, x.i, x.s, x.why, x.path, held=transition.after != "implement")
+    apply_send_back(
+        db, x.i, x.s, x.why, x.path, held=transition.after != "implement", conflict=x.conflict
+    )
 
 
 def apply_send_back(
-    db: str, i: dict, s: dict, why: str, path: str | None = None, *, held: bool
+    db: str,
+    i: dict,
+    s: dict,
+    why: str,
+    path: str | None = None,
+    *,
+    held: bool,
+    conflict: bool = False,
 ) -> None:
     """Record a send-back the flow engine decided (it counts it): the finding and the base to
     detect a retry without change, or, when held, the needs-human hold."""
@@ -3204,7 +3220,8 @@ def apply_send_back(
     )
     if held:
         label_rm(db, tid, "ready-to-merge")
-        needs_human(db, tid, f"send-back limit reached: {first}", i.get("title"))
+        limit = "conflict send-back limit reached" if conflict else "send-back limit reached"
+        needs_human(db, tid, f"{limit}: {first}", i.get("title"))
         return
     p = path or wt_path(db, tid)
     tree = _head(p, "HEAD^{tree}")
@@ -3323,9 +3340,9 @@ def target_red_held(db: str, i: dict, s: dict) -> str | None:
     return f"{target} still red at {tip[:12]}"
 
 
-def reopen_after_merge_failure(db, i, s, why):
+def reopen_after_merge_failure(db, i, s, why, kind=""):
     tid = i["id"]
-    if not send_back(db, i, s, why):
+    if not send_back(db, i, s, why, conflict=kind == "conflict"):
         return
     label_rm(db, tid, "ready-to-merge")
     role = role_of(i)

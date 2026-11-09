@@ -113,7 +113,8 @@ def test_conflicting_base_before_the_merge_gate_sends_the_ticket_back(workspace)
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
     st = _state_ticket(ws, REPO, tid)
     assert "conflicts in: README." in st["findings"]
-    assert st["sendbacks"] == 1
+    assert st["conflict_sendbacks"] == 1
+    assert not st.get("sendbacks")
 
 
 def test_moved_base_at_approve_runs_the_merge_gate_on_the_merged_tree(workspace, tmp_path):
