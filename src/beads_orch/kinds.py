@@ -1124,11 +1124,7 @@ def _process_work(db, i, role, rc, s, w):
                 _publish_unchanged(db, tid, w, i, base, reason)
             return
 
-    review_role = rc.get("review_role", "")
-    if review_role and "security-sensitive" in labels(i):
-        review_role = C.general.get(
-            "security_review_role", confkeys.default("general.security_review_role")
-        )
+    review_role = _review_role_for(db, tid, i, rc, s)
     if review_role:
         _fire(
             db, tid, w, "gate-green", ("review-role",),
@@ -1750,6 +1746,48 @@ def _handle_change_review(db, i, s, rid, key, res, tool) -> None:
     )
 
 
+def _change_review_due(db: str, tid: str, s: dict) -> bool:
+    """True when `tid` belongs to a change whose change security review is due (REQ-705).
+
+    Membership comes only from orch's change store (record tickets), never from labels. The
+    epic of the change keeps the per-ticket swap. Any failure reads as "not due"."""
+    try:
+        for rec in change_repo(s).changes(db):
+            if rec.done or not rec.epic or tid == rec.epic or tid not in rec.tickets:
+                continue
+            if not isinstance(rec, (ChangeRecord, BugBatchRecord)):
+                continue
+            state = specs._review_state(rec)
+            if not (
+                rec.node in ("plan", "replan", "tickets")
+                or (rec.node == "security-review" and state.get("status") != "approved")
+            ):
+                continue  # the change review is behind: a late ticket keeps its own review
+            role = C.general.get(
+                "security_review_role", confkeys.default("general.security_review_role")
+            )
+            members = [labels(issue(db, t)) for t in sorted({*rec.tickets, rec.epic})]
+            if changesecurity.due(
+                rec.ref.kind, bool(rec.integration_branch), role if isinstance(role, str) else "",
+                members,
+            ):  # fmt: skip
+                return True
+    except Exception as e:  # noqa: BLE001 - an unreadable store keeps the per-ticket swap
+        log(f"{tid}: change records not read: {one_line(e, 200)}")
+    return False
+
+
+def _review_role_for(db: str, tid: str, i: dict, rc: dict, s: dict) -> str:
+    """The role that reviews `tid`: its role's `review_role`, or the security review role for a
+    `security-sensitive` ticket whose change review is not due (REQ-705)."""
+    review_role = rc.get("review_role", "")
+    if review_role and "security-sensitive" in labels(i) and not _change_review_due(db, tid, s):
+        review_role = C.general.get(
+            "security_review_role", confkeys.default("general.security_review_role")
+        )
+    return review_role
+
+
 @kind("review")
 def process_review(db, i, role, rc, s):
     if (change := _change_review_record(db, i["id"], s)) is not None:
@@ -1765,7 +1803,7 @@ def process_review(db, i, role, rc, s):
         if tid:
             impl = issue(db, tid)
             expected = C.roles.get(role_of(impl) or "", {}).get("review_role", "")
-            if "security-sensitive" in labels(impl):
+            if "security-sensitive" in labels(impl) and not _change_review_due(db, tid, s):
                 expected = C.general.get(
                     "security_review_role", confkeys.default("general.security_review_role")
                 )
