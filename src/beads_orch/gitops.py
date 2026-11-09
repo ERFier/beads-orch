@@ -26,7 +26,7 @@ from typing import Any, NamedTuple, TypeGuard
 
 from . import approval, confkeys, decisions, flow, hooks, journal, pool
 from .adapters.git import vcs
-from .app import changeflow, ticketflow
+from .app import archreview, changeflow, ticketflow
 from .app.admission import count as slot_count
 from .app.admission import limit as slot_limit
 from .beads import (
@@ -2792,6 +2792,7 @@ def _test_budget(db: str, tid: str, rec: ChangeUnit, s: dict) -> None:
         if new not in before:  # an open ticket of this debt is reused, never created twice
             log(f"{db}: filed {new} (test budget of change {name} exceeded)")
             flags.publish_created("gitops", db, new, carry_policy.TEST_DEBT, tid)
+            archreview.request_review(db, "test-debt")
         else:
             block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
             notes_append(
