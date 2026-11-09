@@ -2806,7 +2806,7 @@ def _integration_paths(db: str, rec) -> set[str]:
             "--no-ext-diff",
             "--name-only",
             "-z",
-            f"{_gitops.base_of(db)}...{branch}",
+            f"refs/heads/{_gitops.base_of(db)}...refs/heads/{branch}",
             "--",
             cwd=_gitops.ref_dir(db),
             check=False,
