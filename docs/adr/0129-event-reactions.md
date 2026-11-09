@@ -42,8 +42,8 @@ Functional rules live in OpenSpec specs (ADR-0044 Decision 5): [`openspec/change
 | REQ-602 | Pipeline journal lines are written by a subscriber | event-reactions | ADDED |
 | REQ-603 | A change merge requests its Workflow follow-up | event-reactions | ADDED |
 | REQ-604 | Requested follow-ups are filed each pass | event-reactions | ADDED |
-| REQ-605 | A release versions the follow-ups it contains | event-reactions | ADDED |
-| REQ-606 | Follow-up state migrates once and the step stays valid | event-reactions | ADDED |
+| REQ-605 | A release versions the follow-ups it contains (modified by the change `event-reactions` of 2026-11-09 (`beads-orch-sum9m`)) | event-reactions | ADDED |
+| REQ-606 | Follow-up state migrates once and the step stays valid (modified by the change `event-reactions` of 2026-11-09 (`beads-orch-sum9m`)) | event-reactions | ADDED |
 | REQ-607 | No reaction is called inline | event-reactions | ADDED |
 | REQ-585 | Merges, no-change closes and archives emit domain events (`UnitMerged.change`, `ChangeArchived` target and commit, `UnitClosed` outcome `finished`) | domain-events | MODIFIED |
 | REQ-586 | The outbox keeps only recent and pending entries (a delivered entry also drops `data`) | domain-events | MODIFIED |
@@ -126,6 +126,8 @@ Rejected: **keeping the journal lines inline and moving only the notifications.*
 
 A `UnitTransitioned` with `after` = `released` sets `due` on every ticketed record of its repo. The `released` notification lists the names of the ticketed records plus the run's own change, as today.
 
+*Note (2026-11-09):* The spec text of REQ-605 (an unversioned title takes the lowest containing tag, a versioned title is only logged) now matches this decision. `beads-orch-x8a6v` put it into the code at `3f876a33`. The change is `event-reactions` of 2026-11-09 (`beads-orch-sum9m`).
+
 Rejected: **filing the ticket inside the subscriber.** A `bd` failure would lose the follow-up for good (at most once), where today it holds and is retried.
 
 ### Decision 7: Migration and the `follow-up` step
@@ -133,6 +135,8 @@ Rejected: **filing the ticket inside the subscriber.** A `bd` failure would lose
 At dispatcher start, before `app_events.drain()`, when `state.json` has no `follow_ups_migrated`: each pipeline entry's `unreleased` record becomes a ticketed record (a record without a commit counts as contained, REQ-513's rule; a record with a commit is `due`, so the next pass versions it with the lowest tag containing that commit, because a release made before the upgrade ran the old code and never marked it), and each change run that has a change name and has not passed its `follow-up` step gets a request at the run's `commit`. Then `unreleased` is emptied, `follow_ups_migrated` is set, and the log has `follow-up: migrated <n> records`.
 
 The step `follow-up` keeps its name, its order rule and the `follow-up` feature's `configured` check, and is done at once with `follow-up: filed at the change merge`. The listing remains the opt-in.
+
+*Note (2026-11-09):* The spec text of REQ-606 (a migrated record with a commit is due) now matches this decision. `beads-orch-x8a6v` put it into the code at `3f876a33`. The change is `event-reactions` of 2026-11-09 (`beads-orch-sum9m`).
 
 Rejected: **removing the step.** It breaks every `orch.toml` that lists it, which needs an ADR and a `removed` fragment of its own.
 
