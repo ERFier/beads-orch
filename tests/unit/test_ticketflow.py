@@ -236,3 +236,11 @@ def test_the_flow_shadow_is_gone():
     src = Path(beads_orch.__file__).parent
     assert not (src / "app" / "flowshadow.py").exists()
     assert [p.name for p in src.rglob("*.py") if "flowshadow" in p.read_text("utf-8")] == []
+
+
+@pytest.mark.parametrize("unit", ["change:db:x", "archive:db:x", "bug-batch:db:x"])
+def test_report_takes_the_unit_kind_from_the_prefix(unit):
+    (g,) = ticketflow.report(
+        [{"type": "flow-drift", "repo": "db", "unit": unit, "kind": "no-rule"}], "db"
+    )
+    assert g["unit_kind"] == unit.partition(":")[0]

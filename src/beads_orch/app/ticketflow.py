@@ -42,6 +42,8 @@ NONE: Final = _NoEffect()
 
 MAX_SIGNATURES = 20
 _LEVELS = {"ticket": flowdef.TICKET, "review": flowdef.REVIEW}
+#: The unit kinds `orch flow drift` reports; any other prefix is a ticket (a bare Beads id).
+_UNIT_KINDS = ("ticket", "review", "change", "bug-batch", "mini-change", "archive")
 _COUNTERS = ("attempts", "review_rounds", "sendbacks", "replans", "escalations")
 
 #: Edge id -> its effect, or `NONE`. The ticket and review levels share some edge ids.
@@ -123,9 +125,16 @@ def _engine(level: str) -> FlowEngine:
     with _lock:
         engine = _engines.get(key)
         if engine is None:
-            edges = tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in _LEVELS[level].edges)
+            edges = tuple(
+                FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.engine_edges(level)
+            )
             engine = _engines[key] = FlowEngine(FlowMachine(level, edges, bounds))
         return engine
+
+
+def engine(level: str) -> FlowEngine:
+    """The cached engine of a level (`ticket`, `review`, `change`, `archive`); app/changeflow's."""
+    return _engine(level)
 
 
 def _split(db: str, unit: str) -> tuple[UnitKind, str]:
@@ -149,9 +158,17 @@ def _counters(record: object) -> dict[str, int]:
 
 def _refuse(db: str, kind: UnitKind, tid: str, node: str, outcome: str) -> None:
     """Hold the unit at its node, journal one `no-rule` line and log once per signature."""
+    refuse(db, kind, tid, node, outcome, hold=tid)
+
+
+def refuse(db: str, kind: UnitKind, key: str, node: str, outcome: str, *, hold: str | None) -> None:
+    """The refusal path of every level: journal, log once per signature, hold `hold` if any.
+
+    The signature set and the limit of 20 are shared by all levels (`app/changeflow` too).
+    """
     from .. import gitops  # lazy: app.ticketflow imports no legacy effect module
 
-    unit = f"{kind.value}:{db}:{tid}"
+    unit = f"{kind.value}:{db}:{key}"
     signature = (kind.value, node, outcome)
     with _lock:
         new = signature not in _signatures
@@ -173,7 +190,13 @@ def _refuse(db: str, kind: UnitKind, tid: str, node: str, outcome: str) -> None:
     )
     if say:
         log(say)
-    gitops.hold_human(db, tid, f"flow: no edge for {outcome} at {node}")
+    if hold:
+        gitops.hold_human(db, hold, f"flow: no edge for {outcome} at {node}")
+
+
+def publish(ref: UnitRef, version: int, before: str, after: str) -> None:
+    """Publish `UnitTransitioned`; a failure is logged, never raised."""
+    _publish(ref, version, before, after)
 
 
 def _publish(ref: UnitRef, version: int, before: str, after: str) -> None:
@@ -285,7 +308,8 @@ def report(lines: Iterable[Mapping], repo: str | None) -> list[dict]:
         unit = _field(line, "unit")
         if not unit:
             continue
-        unit_kind = "review" if unit.startswith("review:") else "ticket"
+        prefix, sep, _ = unit.partition(":")
+        unit_kind = prefix if sep and prefix in _UNIT_KINDS else "ticket"
         sig = (
             _field(line, "kind", 32),
             unit_kind,
