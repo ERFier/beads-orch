@@ -1909,10 +1909,33 @@ def _rank_fail(db, tid, why):
     needs_human(db, tid, why)
 
 
+def _close_pending(s, db: str, k: str) -> bool:
+    """True while close-candidates has not yet run for change `k` of `db`.
+
+    Only the queued change and the current pipeline run can be before that step; every earlier
+    change has passed it. An unreadable run counts as past it, so a kept-open candidate is ranked.
+    """
+    sec = s.get("pipeline") if isinstance(s, dict) else None
+    run = sec.get(db) if isinstance(sec, dict) else None
+    if not isinstance(run, dict) or run.get("state") == "done":
+        return False
+    queue = run.get("queue")
+    if isinstance(queue, list) and k in queue:
+        return True
+    name = k.split(":", 1)[-1].split("@")[0].rsplit("/", 1)[-1]
+    if run.get("change") != k and run.get("name") != name:
+        return False
+    steps, index = run.get("steps"), run.get("index")
+    if not (isinstance(steps, list) and isinstance(index, int)):
+        return False
+    return "close-candidates" in steps and steps.index("close-candidates") >= index
+
+
 def _merged_candidates(s) -> set[tuple[str, str]]:
-    """(db, id) of the candidates named by every merged change; close-candidates closes them.
+    """(db, id) of the candidates of merged changes whose close-candidates step is still to run.
 
     A ranking triggered by a change merge can run before that step, so its input leaves them out.
+    Afterwards a candidate still open (kept open: partly covered) is real work and is ranked.
     """
     out: set[tuple[str, str]] = set()
     for rec in change_repo(s).changes():
@@ -1920,6 +1943,8 @@ def _merged_candidates(s) -> set[tuple[str, str]]:
             continue
         db = rec.ref.db
         k = key(db, rec.ref.key)
+        if not _close_pending(s, db, k):
+            continue
         try:
             out.update((db, x) for x in change_candidate_ids(s, db, k))
         except Exception as e:  # noqa: BLE001 - a lookup failure only keeps the row in the input
