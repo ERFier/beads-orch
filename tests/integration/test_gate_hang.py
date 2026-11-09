@@ -11,6 +11,7 @@ import time
 import pytest
 
 from beads_orch import gatephases, util
+from beads_orch.app import gate as gates
 
 pytestmark = pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc")
 
@@ -110,7 +111,7 @@ def test_req539_hung_rerun_fails_the_gate_and_frees_a_pending_install(tmp_path, 
     hang), counted as a failed gate; the install step waiting for it then proceeds (210c)."""
     import threading
 
-    from beads_orch import gitops, pipeline, pool, progress
+    from beads_orch import pipeline, pool, progress
     from beads_orch.config import C
 
     def git(*a):
@@ -141,7 +142,7 @@ def test_req539_hung_rerun_fails_the_gate_and_frees_a_pending_install(tmp_path, 
     def gate() -> None:
         try:
             result.append(
-                gitops.run_gate("db", {"id": "t-1", "description": "TEST: exit 1"}, str(tmp_path))
+                gates.run_gate("db", {"id": "t-1", "description": "TEST: exit 1"}, str(tmp_path))
             )
         finally:
             running.clear()

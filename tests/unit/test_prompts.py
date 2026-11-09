@@ -301,7 +301,7 @@ def test_no_bundled_prompt_adds_the_change_label():
 
 
 def test_gate_result_wordings():
-    from beads_orch.gitops import gate_result
+    from beads_orch.app.gate import gate_result
 
     sha = "abc1234" + "d" * 33
     ok = {"command": "pytest tests/test_a.py", "commit": sha, "passed": True, "rerun": False}

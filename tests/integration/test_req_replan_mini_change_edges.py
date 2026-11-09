@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import gitops, specs
+from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
 from beads_orch.config import C
 from beads_orch.core.units import UnitKind, UnitRef
@@ -111,7 +112,7 @@ def env(tmp_path, monkeypatch):
         assert Path(path).is_dir()
         return True, "", "code"
 
-    monkeypatch.setattr(gitops, "run_gate", run_gate)
+    monkeypatch.setattr(gates, "run_gate", run_gate)
     return e
 
 

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import cli, gitops
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 
 from . import test_req_gate_backends as base
@@ -36,7 +37,7 @@ def ws(repo, cfg, fake, tmp_path, monkeypatch):
     def boom(**kw):
         raise AssertionError("a gate replay must not journal")
 
-    monkeypatch.setattr(gitops, "_journal_gate", boom)
+    monkeypatch.setattr(gates, "journal_gate", boom)
     monkeypatch.setattr(cli, "find_db", lambda tid, state=None: "db" if tid == "t-1" else None)
     monkeypatch.setattr(cli, "issue", lambda db, tid: dict(ITEM))
     _git(repo, "worktree", "add", "-q", "-b", "feature/t-1", str(tmp_path / "wt" / "db" / "t-1"))
@@ -79,7 +80,7 @@ def test_req394_branch_temporary_worktree(ws, cfg, monkeypatch, command, raises,
     _feature_branch(ws)
     cfg["test_command"] = command
     seen: list[tuple[str, str]] = []
-    real = gitops.replay_gate
+    real = gates.replay_gate
 
     def spy(db, item, path, *args, **kw):
         seen.append((str(path), _git(path, "rev-parse", "--abbrev-ref", "HEAD")))
@@ -87,7 +88,7 @@ def test_req394_branch_temporary_worktree(ws, cfg, monkeypatch, command, raises,
             raise RuntimeError("gate blew up")
         return real(db, item, path, *args, **kw)
 
-    monkeypatch.setattr(gitops, "replay_gate", spy)
+    monkeypatch.setattr(gates, "replay_gate", spy)
     if raises:
         with pytest.raises(RuntimeError):
             _run("feature/x", "--stage", "base")
@@ -135,3 +136,17 @@ def test_req394_dash_name_refused_before_git(ws, monkeypatch, capsys, dashed):
         )
     assert args.f(args) == 2
     assert "must not start with '-'" in capsys.readouterr().err
+
+
+def test_req692_failing_gate_setup(repo, cfg, tmp_path, monkeypatch):
+    """A gate stage whose `gate_setup` exits 1 fails as env with today's message."""
+    from beads_orch.adapters import gate as gate_adapter
+
+    monkeypatch.setattr(C, "tmp_root", tmp_path / "tmp", raising=False)
+    (tmp_path / "tmp").mkdir()
+    cfg["gate_setup"] = "echo setup-said-no; false"
+    ok, why, kind, flaky = gate_adapter.execute(
+        "db", "true", str(repo), stage="merge", changed=None, rerun=False
+    )
+    assert (ok, kind, flaky) == (False, "env", None)
+    assert why == "gate setup failed (exit 1)\nsetup-said-no\n"

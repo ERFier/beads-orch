@@ -11,6 +11,7 @@ import pytest
 from beads_orch import gitops, hooks
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
+from beads_orch.app import gate as gates
 from beads_orch.app import reactions
 from beads_orch.config import C
 from beads_orch.core.units import ChangeState
@@ -66,7 +67,7 @@ def env(tmp_path, monkeypatch):
             raise e.close_error
         e.closed.append((tid, reason))
 
-    monkeypatch.setattr(gitops, "run_gate", run_gate)
+    monkeypatch.setattr(gates, "run_gate", run_gate)
     monkeypatch.setattr(gitops, "bd_close", bd_close)
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])

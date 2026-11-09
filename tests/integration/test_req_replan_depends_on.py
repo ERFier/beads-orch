@@ -12,6 +12,7 @@ import pytest
 
 from beads_orch import kinds, specs
 from beads_orch.agents import Part
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from tests.e2e.test_flow import _state_ticket
 
@@ -206,7 +207,7 @@ def test_req38_h_other_kinds_ignore_depends_on(env, monkeypatch, kind):
         monkeypatch.setattr(kinds, "sync_with_base", lambda *a, **k: True)
         monkeypatch.setattr(kinds, "reference_lease", lambda *a, **k: nullcontext(("/snap", [])))
         monkeypatch.setattr(kinds, "commit_all", lambda *a, **k: None)
-        monkeypatch.setattr(kinds, "run_gate", lambda *a, **k: (False, ""), raising=False)
+        monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (False, ""), raising=False)
         with contextlib.suppress(Exception):  # only the dep and log lines matter after the run
             kinds.process_work(DB, i, "w", {"kind": "work"}, s)
     assert len(ran) == 1

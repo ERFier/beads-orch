@@ -1,6 +1,6 @@
 """REQ-392, REQ-396: the remote gate controller, with `fake-remote` and no real sleeping.
 
-Cases call `gitops.run_gate` on a temporary git repo; `gatebackends._sleep` is replaced, so
+Cases call `gates.run_gate` on a temporary git repo; `gatebackends._sleep` is replaced, so
 polls are counted and no test waits.
 """
 
@@ -11,7 +11,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import gatebackends, gitops
+from beads_orch import gatebackends
+from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 
 from . import test_req_gate_backends as base
@@ -109,7 +111,7 @@ def test_req392_other_commit(repo, cfg, fake, sleeps):
 def test_req392_uncommitted_changes(repo, cfg, fake, sleeps):
     _remote(cfg, fallback="ask")
     (repo / "new.txt").write_text("x\n")
-    ok, _why, kind = gitops.run_gate("db", _issue(), str(repo))
+    ok, _why, kind = gates.run_gate("db", _issue(), str(repo))
     assert (ok, kind) == (False, "env")
     assert _calls(fake, "submit") == []
 
@@ -129,6 +131,6 @@ def test_req539_remote_backend(repo, cfg, fake, sleeps, monkeypatch):
     monkeypatch.setattr(
         gatebackends, "run_local", lambda *a, **k: pytest.fail("a remote backend has no watch")
     )
-    gitops._gate_hang.value = None
+    gate_adapter.gate_hang.value = None
     _merge(repo)
-    assert gitops._take_hang() == (None, None)
+    assert gate_adapter.take_hang() == (None, None)

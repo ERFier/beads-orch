@@ -54,10 +54,10 @@ class Level:
 
 GUARDS = (
     Guard("base-check", "base check", "gitops.ensure_base"),
-    Guard("merge-gate", "merge gate", "gitops.run_gate"),
+    Guard("merge-gate", "merge gate", "app.gate.run_gate"),
     Guard("approval", "approval", "gitops.hold_for_approval"),
     Guard("merge-into", "merge into", "adapters.git.GitVcs"),
-    Guard("release-gate", "release gate", "gitops.release_gate"),
+    Guard("release-gate", "release gate", "app.gate.release_gate"),
 )
 BOUNDS = (
     Bound("attempts", "general.max_attempts", 2, "kinds.process_work"),
@@ -91,7 +91,7 @@ TICKET = Level(
             "agents.run_agent",
         ),
         Node("post-run-checks", "task", "orch", "post-run checks", "kinds.process_work"),
-        Node("attempt-gate", "gate", "orch", "attempt gate", "gitops.run_gate"),
+        Node("attempt-gate", "gate", "orch", "attempt gate", "app.gate.run_gate"),
         Node("replan", "task", "agent", "replan", "kinds.process_replan"),
         Node(
             "review",

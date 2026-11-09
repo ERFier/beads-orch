@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
-from beads_orch.adapters.gate import GitGateRunner
+from beads_orch.app import gate as gates
+from beads_orch.app.gate import TicketGate
 from beads_orch.core.merge import (
     AfterEffects,
     ApprovalPolicy,
@@ -88,9 +88,9 @@ def test_gate_runner_maps_the_legacy_gate(monkeypatch, gate, want):
         seen.update(db=db, tid=tid, path=path, **kw)
         return gate
 
-    monkeypatch.setattr(gitops, "_gate_of", fake)
+    monkeypatch.setattr(gates, "gate_of", fake)
     req = GateRequest(UnitRef(UnitKind.TICKET, "db", "t-1"), "full", "cmd", Path("/co"))
-    out = GitGateRunner({}, "db", "t-1", {}, "main").run(req)
+    out = TicketGate({}, "db", "t-1", {}, "main").run(req)
     assert isinstance(out, GateOutcome)
     assert (out.passed, out.failure, out.why) == want and out.seconds >= 0
     assert seen == {

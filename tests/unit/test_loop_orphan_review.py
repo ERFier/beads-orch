@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import loop
+from beads_orch.app import gate as gates
 
 STARTED = "2026-11-01T10:00:00"
 PENDING = {
@@ -145,9 +146,6 @@ def test_a_raising_create_child_keeps_the_pending_review(monkeypatch):
         "commit_body": lambda *a, **k: "b",
         "_head": lambda path, ref, *a, **k: "base" if "refs/heads" in ref else "tree",
         "ensure_base": lambda *a, **k: ("ok", []),
-        "run_gate": lambda *a, **k: (True, "", "ok"),
-        "gate_row": lambda db, i: i,
-        "note_gate_commit": lambda *a, **k: None,
         "_plan_mitigations": lambda *a, **k: None,
         "emit": lambda *a, **k: None,
         "log": lambda *a, **k: None,
@@ -164,6 +162,9 @@ def test_a_raising_create_child_keeps_the_pending_review(monkeypatch):
         monkeypatch.setattr(config.C, key, value, raising=False)
     for name, value in stubs.items():
         monkeypatch.setattr(kinds, name, value)
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (True, "", "ok"))
+    monkeypatch.setattr(gates, "gate_row", lambda db, i: i)
+    monkeypatch.setattr(gates, "note_gate_commit", lambda *a, **k: None)
 
     def boom(*a, **k):
         raise ValueError("not json")
