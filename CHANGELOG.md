@@ -6,6 +6,21 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.61.0] - 2026-11-09
+
+### Added
+
+- The new optional `[repos.<db>] fix_command` runs a formatter or autofix in the ticket's worktree before orch commits an agent's work, and its changes become part of that commit. A failing fix command is logged, and the attempt gate still decides. `orch doctor --gate` probes the command.
+
+### Changed
+
+- A base conflict now counts against the new `[general] max_conflict_sendbacks` (default 3) instead of `max_sendbacks`, which keeps red or timed-out merge gates. Releasing a ticket from `needs-human` renews a used-up send-back budget. `orch status` shows both counters.
+
+### Fixed
+
+- A candidate that `close-candidates` kept open as partly covered is ranked again; only a candidate whose change has not yet passed `close-candidates` is left out of a ranking.
+
+
 ## [0.60.0] - 2026-11-08
 
 ### Added
