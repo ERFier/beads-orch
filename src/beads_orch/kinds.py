@@ -103,6 +103,7 @@ from .gitops import (
     paths_text,
     reference_lease,
     remove_worktree,
+    replan_record_of,
     replanned_refs,
     resolution_of,
     run_fix,
@@ -1595,7 +1596,11 @@ def _process_review(db, i, role, rc, s, wi, wr, rid, tid, impl):
         wi.repo.unlink_review(db, rid)
         return
     # REQ-106 (j): no reviewer on a branch carrying another open unit's commits
-    why = foreign_commits(db, tid, s, f"refs/heads/{branch}", base)
+    own: tuple[str, ...] = ()
+    rrec = replan_record_of(db, tid, s, held=True)  # its own open mini change is not foreign
+    if rrec is not None and rrec.integration_branch:
+        own = (rrec.integration_branch,)
+    why = foreign_commits(db, tid, s, f"refs/heads/{branch}", base, own=own)
     if why is not None:
         _reset_checkout(path)
         log(f"{tid}: {why}; no review")
