@@ -13,7 +13,13 @@ from beads_orch.core.flow import (
     Refusal,
     Transition,
 )
-from beads_orch.services.flowengine import PRE_COUNT, REVIEW_RULES, RULES, FlowEngine
+from beads_orch.services.flowengine import (
+    LEVEL_RULES,
+    PRE_COUNT,
+    REVIEW_RULES,
+    RULES,
+    FlowEngine,
+)
 
 DEFAULTS = {b.id: b.default for b in flowdef.BOUNDS}
 
@@ -24,6 +30,11 @@ def _edges() -> tuple[FlowEdge, ...]:
 
 def _review_edges() -> tuple[FlowEdge, ...]:
     return tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.REVIEW.edges)
+
+
+def _level_machine(level: str, **bounds: int) -> FlowMachine:
+    edges = tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.engine_edges(level))
+    return FlowMachine(level, edges, {**DEFAULTS, "escalations": 2, **bounds})
 
 
 def _machine(**bounds: int) -> FlowMachine:
@@ -78,6 +89,34 @@ def test_req648_rules_match_definition():
             FlowEngine(extra)
         with pytest.raises(ValueError, match="without an edge"):
             FlowEngine(FlowMachine(level, edges[1:], DEFAULTS))
+
+
+def test_req648_rules_match_the_definition():
+    """An added reachable edge without a rule, or a rule without an edge, fails the build."""
+    for level in ("change", "archive"):
+        machine = _level_machine(level)
+        assert set(LEVEL_RULES[level]) == {e.id for e in machine.edges}
+        with pytest.raises(ValueError, match="a>b:x"):
+            FlowEngine(FlowMachine(level, (*machine.edges, FlowEdge("a", "b", "x")), DEFAULTS))
+        with pytest.raises(ValueError, match="without an edge"):
+            FlowEngine(FlowMachine(level, machine.edges[1:], DEFAULTS))
+
+
+def test_req648_proposal_edges_have_no_rule():
+    ids = {f"{e.frm}>{e.to}:{e.label}" for e in flowdef.engine_edges("change")}
+    proposal = [
+        f"{e.frm}>{e.to}:{e.label}"
+        for e in flowdef.CHANGE.edges
+        if e.frm in ("start", "propose", "approve-proposal", "proposal-merge")
+    ]
+    assert proposal
+    assert not set(proposal) & (ids | set(LEVEL_RULES["change"]))
+
+
+def test_req648_change_tickets_done():
+    machine = _level_machine("change")
+    got = _fire(machine, "tickets", "tickets-done", flags=("openspec", "integration"))
+    assert isinstance(got, Transition) and got.edge.id == "tickets>archive:done"
 
 
 def test_req648_no_rule_fits():
@@ -265,6 +304,49 @@ REVIEW_CASES = [
 def test_req648_cases_cover_every_edge():
     assert {c[0] for c in CASES} == {e.id for e in _edges()}
     assert {c[0] for c in REVIEW_CASES} == {e.id for e in _review_edges()}
+
+
+# edge id, outcome, counters before, flags, counter changes
+CHANGE_CASES = [
+    ("plan>tickets:planned", "plan-closed", {}, (), {}),
+    ("tickets>replan:replan", "replan-requested", {}, (), {}),
+    ("done>replan:revised", "replan-requested", {}, (), {}),
+    ("replan>tickets:replanned", "plan-closed", {}, (), {}),
+    ("tickets>archive:done", "tickets-done", {}, ("openspec",), {}),
+    ("tickets>archive:done", "tickets-done", {}, ("openspec", "integration"), {}),
+    ("tickets>change-merge:done", "tickets-done", {}, ("integration",), {}),
+    ("tickets>done:done", "tickets-done", {}, (), {}),
+    ("tickets>done:merged", "merged", {}, (), {}),
+    ("tickets>done:epic closed", "epic-closed", {}, (), {}),
+    ("archive>change-merge:integration branch", "archived", {}, ("integration",), {}),
+    ("archive>done:no integration branch", "archived", {}, (), {}),
+    ("change-merge>done:into base", "merged", {}, ("integration",), {}),
+]
+ARCHIVE_CASES = [
+    ("start>run:dispatched", "dispatched", {}, (), {}),
+    ("start>needs-human:cannot run", "cannot-run", {}, (), {}),
+    ("run>merge:archived", "archived", {}, (), {}),
+    ("run>needs-human:failed", "archive-failed", {}, (), {}),
+    ("merge>run:sent back", "sent-back", {"sendbacks": 1}, (), {}),
+    ("merge>archived:merged", "merged", {}, (), {}),
+    ("needs-human>start:label removed", "selected", {}, (), {}),
+    ("needs-human>closed:closed", "closed", {}, (), {}),
+]
+
+
+def test_req648_cases_cover_the_change_and_archive_edges():
+    assert {c[0] for c in CHANGE_CASES} == {e.id for e in _level_machine("change").edges}
+    assert {c[0] for c in ARCHIVE_CASES} == {e.id for e in _level_machine("archive").edges}
+
+
+@pytest.mark.parametrize("case", CHANGE_CASES, ids=[f"{c[0]}|{c[3]}" for c in CHANGE_CASES])
+def test_req648_each_change_edge_is_the_only_one_fired(case):
+    _check_fire(_level_machine("change"), LEVEL_RULES["change"], case)
+
+
+@pytest.mark.parametrize("case", ARCHIVE_CASES, ids=[c[0] for c in ARCHIVE_CASES])
+def test_req648_each_archive_edge_is_the_only_one_fired(case):
+    _check_fire(_level_machine("archive"), LEVEL_RULES["archive"], case)
 
 
 def _check_fire(machine, rules, case):

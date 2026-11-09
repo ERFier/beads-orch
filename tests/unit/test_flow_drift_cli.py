@@ -131,3 +131,23 @@ def test_req652_reads_refusals_and_older_shadow_lines(ws, capsys, kind):
     rc, out, _ = run(capsys, ws)
     assert rc == 1 and out.startswith(f"1x {kind} ticket review --gate-red--> review")
     assert "(flowdef: none)" in out
+
+
+@pytest.mark.parametrize(
+    ("unit", "kind"),
+    [
+        ("change:a:openspec/changes/x", "change"),
+        ("bug-batch:a:b-1", "bug-batch"),
+        ("mini-change:a:t-1", "mini-change"),
+        ("archive:a:openspec/changes/x", "archive"),
+        ("review:a:r-1", "review"),
+        ("a-1", "ticket"),
+    ],
+)
+def test_req652_change_level_unit_kind(ws, capsys, unit, kind):
+    journal.append_flow_drift(
+        repo="a", unit=unit, kind="no-rule", frm="plan", outcome="archived", to="plan",
+        expected=None,
+    )  # fmt: skip
+    rc, out, _ = run(capsys, ws, "--format", "json")
+    assert rc == 1 and json.loads(out)["drifts"][0]["unit_kind"] == kind

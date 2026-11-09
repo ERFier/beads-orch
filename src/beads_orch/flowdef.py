@@ -270,10 +270,9 @@ CHANGE = Level(
         Node("approve-proposal", "wait", "human", "approve proposal", "pipeline._approve_proposal"),
         Node("proposal-merge", "task", "orch", "proposal merge", "gitops.do_merge"),
         Node("plan", "task", "agent", "plan", "kinds.process_plan"),
-        Node("decisions", "task", "agent", "decisions", "kinds.process_work"),
         Node("tickets", "task", "agent", "tickets", "kinds.process_work", "ticket"),
         Node("replan", "task", "agent", "replan", "kinds.process_replan"),
-        Node("archive", "task", "orch", "archive", "archive.process_archive"),
+        Node("archive", "task", "orch", "archive", "archive.process_archive", "archive"),
         Node("change-merge", "task", "orch", "change merge", "gitops.do_merge"),
         Node("done", "end", "orch", "done", "specs.sync_specs"),
     ),
@@ -285,24 +284,80 @@ CHANGE = Level(
         Edge("propose", "proposal-merge", "no approval step", "approve-proposal step absent"),
         Edge("approve-proposal", "proposal-merge", "approved", "proposal approved"),
         Edge("proposal-merge", "plan", "into base", "proposal merged", _BASE_GUARDS, "base"),
-        Edge("plan", "decisions", "decisions created", "architecture or security tickets created"),
-        Edge("plan", "tickets", "no decisions", "no decision tickets created"),
-        Edge("decisions", "tickets", "done", "decisions complete"),
+        Edge("plan", "tickets", "planned", "plan run created the tickets"),
         Edge("tickets", "replan", "replan", "replan required", bound="replans"),
+        Edge("done", "replan", "revised", "finished change planned again", bound="replans"),
         Edge("replan", "tickets", "replanned", "replacement tickets created"),
         Edge("tickets", "archive", "done", "tickets complete"),
+        Edge(
+            "tickets",
+            "change-merge",
+            "done",
+            "tickets complete, no archive, integration branch configured",
+        ),
+        Edge("tickets", "done", "done", "tickets complete, no archive, no integration branch"),
+        Edge("tickets", "done", "merged", "mini change epic merged"),
+        Edge("tickets", "done", "epic closed", "mini change epic closed"),
         Edge("archive", "change-merge", "integration branch", "integration branch configured"),
         Edge("archive", "done", "no integration branch", "integration branch absent"),
         Edge(
             "change-merge",
             "done",
-            "into integration branch",
+            "into base",
             "change merged",
-            _INTEGRATION_GUARDS,
-            "integration",
+            _BASE_GUARDS,
+            "base",
         ),
     ),
 )
+
+ARCHIVE = Level(
+    nodes=(
+        Node("start", "start", "orch", "start", "archive.process_archive"),
+        Node("run", "task", "orch", "run", "archive.process_archive"),
+        Node("merge", "task", "orch", "merge", "gitops.do_merge"),
+        Node("needs-human", "wait", "human", "needs human", "gitops.needs_human"),
+        Node("archived", "end", "orch", "archived", "gitops.do_merge"),
+        Node("closed", "end", "human", "closed", None),
+    ),
+    edges=(
+        Edge("start", "run", "dispatched", "worktree and claim ready"),
+        Edge("start", "needs-human", "cannot run", "no Spec line for the repo, or invalid name"),
+        Edge("run", "merge", "archived", "archive CLI ok and validation passed"),
+        Edge("run", "needs-human", "failed", "archive CLI, a check or the validation failed"),
+        Edge(
+            "merge",
+            "run",
+            "sent back",
+            "archive ticket sent back, branch dropped",
+            bound="sendbacks",
+        ),
+        Edge("merge", "archived", "merged", "archive ticket merged"),
+        Edge("needs-human", "start", "label removed", "human unblocked archive ticket"),
+        Edge("needs-human", "closed", "closed", "human closed archive ticket"),
+    ),
+)
+
+#: Entry nodes of the levels whose engine machine holds only the edges reachable from them
+#: (ADR-0161 Decision 2); the edges out of the other start nodes stay in the document only.
+ENTRIES: dict[str, tuple[str, ...]] = {"change": ("plan", "tickets"), "archive": ("start",)}
+
+
+def engine_edges(name: str) -> tuple[Edge, ...]:
+    """The edges of level `name` reachable from its entry nodes (all edges without entries)."""
+    level = {"ticket": TICKET, "change": CHANGE, "review": REVIEW, "archive": ARCHIVE}[name]
+    entries = ENTRIES.get(name)
+    if entries is None:
+        return level.edges
+    seen: set[str] = set()
+    pending = list(entries)
+    while pending:
+        node = pending.pop()
+        if node not in seen:
+            seen.add(node)
+            pending.extend(e.to for e in level.edges if e.frm == node)
+    return tuple(e for e in level.edges if e.frm in seen)
+
 
 STEP_TEMPLATES = {
     "close-candidates": Node(
@@ -329,7 +384,9 @@ class Definition:
     guards: tuple[Guard, ...]
 
 
-DEFINITION = Definition(tuple(STEP_TEMPLATES.items()), (TICKET, CHANGE, REVIEW), BOUNDS, GUARDS)
+DEFINITION = Definition(
+    tuple(STEP_TEMPLATES.items()), (TICKET, CHANGE, REVIEW, ARCHIVE), BOUNDS, GUARDS
+)
 
 
 def drift(definition: Definition | None = None) -> list[str]:
@@ -350,10 +407,9 @@ def drift(definition: Definition | None = None) -> list[str]:
     for kind in sorted(template_kinds - hooks.BUILTIN_STEP_KINDS):
         problems.append(f"step kind {kind}: template names no built-in step kind")
 
-    # Levels are (ticket, change, review). The flow engine runs the ticket and review levels;
-    # their code references are checked by the effect table (`app.ticketflow.EFFECTS`).
-    nodes = [node for level in definition.levels[1:2] for node in level.nodes]
-    nodes.extend(node for _, node in definition.step_templates)
+    # The flow engine runs every level; their code references are checked by the effect tables
+    # (`app.ticketflow.EFFECTS`, `app.changeflow.EFFECTS`), not here.
+    nodes = [node for _, node in definition.step_templates]
     references = {node.code for node in nodes if node.code is not None}
     references.update(bound.code for bound in definition.bounds if bound.code is not None)
     references.update(guard.code for guard in definition.guards)
@@ -486,6 +542,7 @@ def build(cfg: Config, db: str, levels: Sequence[str] | None = None) -> dict:
         "change": CHANGE,
         "ticket": TICKET,
         "review": REVIEW,
+        "archive": ARCHIVE,
     }
     return {
         "schema": "orch-flow",

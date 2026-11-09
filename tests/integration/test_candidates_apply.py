@@ -894,6 +894,7 @@ def test_req505_batch_applied(python_bd, env, monkeypatch):
         "integration": True,
         "version": 1,
         "schema": 1,
+        "node": "tickets",
     }
 
 

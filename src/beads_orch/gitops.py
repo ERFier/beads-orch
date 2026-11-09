@@ -19,8 +19,8 @@ from typing import Any, NamedTuple, TypeGuard
 from . import approval, confkeys, decisions, flow, journal, pool
 from .adapters import gate as gate_adapter
 from .adapters.git import vcs
+from .app import changeflow, ticketflow
 from .app import gate as gates
-from .app import ticketflow
 from .app.admission import count as slot_count
 from .app.admission import limit as slot_limit
 from .beads import (
@@ -2113,24 +2113,41 @@ def finish_closed_replans(db: str, s: dict, closed: Callable[[str], bool]) -> No
             continue
         if merge_steps(s).get(UnitRef(UnitKind.TICKET, db, epic)) is not None:
             continue  # the merge service finishes it first (REQ-656)
-        name = rec.integration_branch or integration_branch(rec.key, rec)
-        base = base_of(db)
-        ancestor = git(
-            "merge-base", "--is-ancestor", f"refs/heads/{name}", f"refs/heads/{base}",
-            cwd=ref_dir(db), check=False,
-        )  # fmt: skip
-        if ancestor.returncode == 0:
-            _apply(s, rec, lambda r: r.finished())
-            res = git("branch", "-D", name, cwd=repo_path(db), check=False)
-            if res.returncode:
-                log(f"{rec.key}: could not delete {name}: {res.stderr[-300:]}")
-            else:
-                log(f"{rec.key}: {epic} merged into {base}; {name} deleted")
-            _fire_at(db, epic, s, "replan", "replan-done")  # the sub-tickets carry the work
-            continue
-        _apply(s, rec, lambda r: r.finished())
-        log(f"{rec.key}: {epic} closed without a merge; {name} kept")
+        if rec.node == "tickets":
+            changeflow.fire(s, rec.ref, "epic-closed")
+        else:  # a record from before the flow engine: the effect without a node move
+            _finish_closed_replan(s, rec.ref)
         _fire_at(db, epic, s, "replan", "replan-done")  # the sub-tickets carry the work
+
+
+@changeflow.effect("change", "tickets>done:epic closed")
+def _fx_epic_closed(s: dict, ref: UnitRef, _t: object) -> None:
+    """Edge `tickets>done:epic closed`: a mini change whose epic closed is finished. A branch
+    contained in the base was merged and is deleted; otherwise it is kept (REQ-523)."""
+    _finish_closed_replan(s, ref)
+
+
+def _finish_closed_replan(s: dict, ref: UnitRef) -> None:
+    db = ref.db
+    rec = change_repo(s).get(db, ref.key)
+    if rec is None:
+        return
+    epic = rec.epic
+    name = rec.integration_branch or integration_branch(rec.key, rec)
+    base = base_of(db)
+    ancestor = git(
+        "merge-base", "--is-ancestor", f"refs/heads/{name}", f"refs/heads/{base}",
+        cwd=ref_dir(db), check=False,
+    )  # fmt: skip
+    _apply(s, rec, lambda r: r.finished())
+    if ancestor.returncode == 0:
+        res = git("branch", "-D", name, cwd=repo_path(db), check=False)
+        if res.returncode:
+            log(f"{rec.key}: could not delete {name}: {res.stderr[-300:]}")
+        else:
+            log(f"{rec.key}: {epic} merged into {base}; {name} deleted")
+        return
+    log(f"{rec.key}: {epic} closed without a merge; {name} kept")
 
 
 def open_replan_change(db: str, i: dict, s: dict) -> str | None:
@@ -2210,6 +2227,7 @@ def open_replan_change(db: str, i: dict, s: dict) -> str | None:
                 epic=tid,
                 integration=True,
                 branch_prefix=branch_prefix(i),
+                node="tickets",
                 **kept,
             )
         )
