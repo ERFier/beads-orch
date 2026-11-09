@@ -884,20 +884,18 @@ def _change_ticket(db: str, ref: Ref, given: str | None) -> str:
 
 
 def _retire_archived(s: dict, ref: Ref) -> None:
-    """Move the done record of an archived change out of the way of a new change of that name.
+    """Drop the done record of an archived change before a new change of that name starts.
 
     A change record belongs to one change instance: when a folder is proposed again after its
-    change was archived, the old record (done, with its archive step) is kept under the key
-    `<folder>#archived-<epic>` and the new change starts a fresh record.
+    change was archived, the old record (done, with its archive step) is discarded (the archive
+    itself stays in git and Beads) and the new change starts a fresh record.
     """
     crepo = change_repo(s)
     old = crepo.get(ref.repo, ref.path)
     if not isinstance(old, ChangeRecord) or not old.done or old.archive is None:
         return
-    new_key = f"{ref.path}#archived-{old.epic or old.change_ticket or 'old'}"
-    crepo.put(replace(old, ref=UnitRef(UnitKind.CHANGE, ref.repo, new_key), version=1))
     crepo.discard(ref.repo, ref.path)
-    log(f"{ref.key}: the record of the archived change is kept as {new_key}")
+    log(f"{ref.key}: the record of the archived change is dropped for the new change")
 
 
 def plan_change(

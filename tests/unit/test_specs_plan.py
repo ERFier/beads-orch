@@ -301,5 +301,4 @@ def test_new_change_reusing_an_archived_name_starts_a_fresh_record(env):
     fresh = s["specs"]["r:openspec/changes/x"]
     assert not fresh.get("done") and fresh["epic"] == "x-c" and not fresh.get("tickets")
     assert env[0][0].startswith("Change x") and env[1][0].startswith("Plan: x")
-    kept = s["specs"]["r:openspec/changes/x#archived-wi027"]
-    assert kept["done"] is True and kept["tickets"] == {"wi027.3": ["1.1"], "wi027.4": ["2.1"]}
+    assert list(s["specs"]) == ["r:openspec/changes/x"]  # the old record is dropped, no ghost
