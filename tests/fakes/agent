@@ -231,13 +231,35 @@ elif "**repo architect**" in first and "refining" in first:
     else:
         res({"status": "done", "created": []})
 elif "**architecture reviewer**" in first:
-    # FAKE_ARCH: target (default) | both (target and src/app.py) | none; FAKE_ARCH_DEBT: a JSON list
+    # FAKE_ARCH: target (default) | both (target and src/app.py) | commit (src/app.py, committed by the agent) | forge (agent-made MERGE_HEAD) | symlink (target is a symlink) | defect (src/app.py, status defect) | none
     target = re.search(r"The target document is `([^`]+)`", p).group(1)
-    mode = (re.search(r"FAKE_ARCH:\s*(target|both|none)\b", p) or [None, "target"])[1]
+    mode = (re.search(r"FAKE_ARCH:\s*(target|both|none|commit|forge|symlink|defect)\b", p) or [None, "target"])[1]
+    g = ["git", "-c", "user.name=a", "-c", "user.email=a@a"]
     if mode in ("target", "both"):
         w(target, f"# Target {tid}\n")
-    if mode == "both":
+    if mode in ("both", "defect"):
         w("src/app.py", "x = 1\n")
+    if mode == "commit":
+        w("src/app.py", "x = 1\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(g + ["commit", "-qm", "x"], check=True)
+    if mode == "forge":
+        side = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(g + ["checkout", "-qb", "side"], check=True)
+        w("src/app.py", "y = 1\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(g + ["commit", "-qm", "side"], check=True)
+        subprocess.run(g + ["checkout", "-q", side], check=True)
+        subprocess.run(g + ["merge", "--no-ff", "--no-commit", "-q", "side"], check=True)
+        w("src/app.py", "evil = 1\n")
+    if mode == "symlink":
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+        if os.path.lexists(target):
+            os.remove(target)
+        os.symlink("/etc/hostname", target)
+    if mode == "defect":
+        res({"status": "defect", "summary": "bug", "defects": ["x"]})
+        sys.exit(0)
     debt = re.search(r"FAKE_ARCH_DEBT:\s*(\[.*\])\s*$", p, re.MULTILINE)
     out = {"status": "done", "summary": "architecture reviewed"}
     if debt:
