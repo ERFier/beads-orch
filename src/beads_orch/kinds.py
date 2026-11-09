@@ -76,6 +76,7 @@ from .core.units import (
     PendingReview,
     QuestionRecord,
     RankOpen,
+    RunState,
     TicketRecord,
     WorkPackageRecord,
 )
@@ -103,6 +104,7 @@ from .gitops import (
     remove_worktree,
     replanned_refs,
     resolution_of,
+    run_fix,
     run_gate,
     send_back,
     snapshot_lease,
@@ -129,6 +131,7 @@ from .state import (
 from .store.changes import changes as change_repo
 from .store.questions import questions as question_repo
 from .store.ranking import ranking as ranking_repo
+from .store.runs import runs as run_repo
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
 from .store.work_packages import StateWorkPackages
@@ -941,6 +944,7 @@ def _process_work(db, i, role, rc, s, w):
 
     res = res or {}
     if res.get("status") == "defect":  # the tester found a bug in production code
+        _run_fix(db, tid, path, st)
         commit_all(path, commit_subject(db, path, i, st), commit_body(tid, res, meta["tool"]))
         fix, below = create_child(
             db,
@@ -1003,6 +1007,7 @@ def _process_work(db, i, role, rc, s, w):
     if decision:
         st["decision"] = decision
     body = commit_body(tid, res, meta["tool"], decision)
+    _run_fix(db, tid, path, st)
     if decision:
         commit_all(path, subject, body, allow_empty=True)
     else:
@@ -1093,6 +1098,13 @@ def _process_work(db, i, role, rc, s, w):
     else:
         if _fire(db, tid, w, "gate-green", i=i, s=s):
             _decide_approval(db, tid, w, i, s)
+
+
+def _run_fix(db: str, tid: str, path: str | Path, st: dict[str, Any]) -> None:
+    """Run the repo's fix command before a commit; a failing fixer never fails the run."""
+    if cause := run_fix(db, path, tid):
+        log(f"{tid}: fix command failed ({cause})")
+        st["history"].append(f"Fix command failed ({cause})")
 
 
 def _agent_done(db: str, tid: str, w: _Work) -> None:
@@ -1710,12 +1722,12 @@ def _fx_review_stop(db, tid, transition, w) -> None:
 
 
 @ticketflow.effect("review>implement:base conflict")
-@ticketflow.effect("review>needs-human:send-backs used up")
+@ticketflow.effect("review>needs-human:conflicts used up")
 def _fx_review_conflict(db, tid, transition, w) -> None:
     if (x := _FX.get(None)) is None:
         return
     held = transition.after != "implement"
-    w.call(apply_send_back, db, x.i, x.s, x.note, x.path, held=held)
+    w.call(apply_send_back, db, x.i, x.s, x.note, x.path, held=held, conflict=True)
     if not held:
         log(f"{tid}: {x.base} conflicts with the branch, sent back before review")
     set_status(db, tid, "open")
@@ -1909,10 +1921,29 @@ def _rank_fail(db, tid, why):
     needs_human(db, tid, why)
 
 
+def _close_pending(s, db: str, k: str) -> bool:
+    """True while close-candidates has not yet run for change `k` of `db`.
+
+    Only the queued change and the current pipeline run can be before that step; every earlier
+    change has passed it. An unreadable run counts as past it, so a kept-open candidate is ranked.
+    """
+    run = run_repo(s).run("pipeline", db)
+    if run.run_state == RunState.DONE:
+        return False
+    if k in run.queue:
+        return True
+    name = k.split(":", 1)[-1].split("@")[0].rsplit("/", 1)[-1]
+    if run.change != k and run.name != name:
+        return False
+    steps, index = run.steps, run.index
+    return "close-candidates" in steps and steps.index("close-candidates") >= index
+
+
 def _merged_candidates(s) -> set[tuple[str, str]]:
-    """(db, id) of the candidates named by every merged change; close-candidates closes them.
+    """(db, id) of the candidates of merged changes whose close-candidates step is still to run.
 
     A ranking triggered by a change merge can run before that step, so its input leaves them out.
+    Afterwards a candidate still open (kept open: partly covered) is real work and is ranked.
     """
     out: set[tuple[str, str]] = set()
     for rec in change_repo(s).changes():
@@ -1920,6 +1951,8 @@ def _merged_candidates(s) -> set[tuple[str, str]]:
             continue
         db = rec.ref.db
         k = key(db, rec.ref.key)
+        if not _close_pending(s, db, k):
+            continue
         try:
             out.update((db, x) for x in change_candidate_ids(s, db, k))
         except Exception as e:  # noqa: BLE001 - a lookup failure only keeps the row in the input
@@ -3030,6 +3063,7 @@ register_feature(
             "general.timeout_s",
             "general.max_replans",
             "general.max_sendbacks",
+            "general.max_conflict_sendbacks",
         ),
         prompts=("replanner.md",),
     ),

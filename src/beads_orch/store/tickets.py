@@ -30,6 +30,7 @@ _BASE_FIELDS = (
     "attempts",
     "review_rounds",
     "sendbacks",
+    "conflict_sendbacks",
     "replans",
     "history",
     "findings",
@@ -41,6 +42,7 @@ _KINDS: dict[str, str] = {
     "attempts": "int",
     "review_rounds": "int",
     "sendbacks": "int",
+    "conflict_sendbacks": "int",
     "replans": "int",
     "history": "strs",
     "findings": "str?",
@@ -173,6 +175,7 @@ class StateTickets:
                 "attempts": 0,
                 "review_rounds": 0,
                 "sendbacks": 0,
+                "conflict_sendbacks": 0,
                 "replans": 0,
                 "history": [],
                 "findings": None,
@@ -207,7 +210,7 @@ class StateTickets:
             value = getattr(record, name)
             if value is None and name not in present:
                 continue
-            if name == "escalations" and value == 0 and name not in present:
+            if name in ("escalations", "conflict_sendbacks") and value == 0 and name not in present:
                 continue  # a zero counter is the default; an older entry stays as it was
             entry[name] = _thaw(value)
         entry["version"] = record.version

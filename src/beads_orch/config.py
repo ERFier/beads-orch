@@ -157,6 +157,13 @@ def _check_general(general: dict) -> None:
             raise ConfigError(
                 f"orch.toml: [general] max_sendbacks must be an integer >= 1, got {value!r}"
             )
+    if "max_conflict_sendbacks" in general:
+        value = general["max_conflict_sendbacks"]
+        if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+            raise ConfigError(
+                "orch.toml: [general] max_conflict_sendbacks must be an integer >= 1, "
+                f"got {value!r}"
+            )
     if "wip_limit" in general:
         value = general["wip_limit"]
         if not isinstance(value, int) or isinstance(value, bool) or value < 0:
@@ -215,6 +222,7 @@ def _check_gate_keys(general: dict, repos: dict) -> None:
             "gate_setup",
             "attempt_test_command",
             "attempt_check_command",
+            "fix_command",
             "integration_test_command",
             "gate_rerun",
         ):

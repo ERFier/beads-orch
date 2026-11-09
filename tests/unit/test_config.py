@@ -94,6 +94,14 @@ def test_max_sendbacks_accepted(tmp_path, value):
     assert cfg.general["max_sendbacks"] == value
 
 
+@pytest.mark.parametrize("value", ["0", "-1", '"3"', "true"])
+def test_req681_max_conflict_sendbacks_default_and_invalid(tmp_path, value):
+    assert Config().load(write(tmp_path)).general.get("max_conflict_sendbacks", 3) == 3
+    p = write(tmp_path, f"[general]\nmax_conflict_sendbacks = {value}")
+    with pytest.raises(ConfigError, match="max_conflict_sendbacks"):
+        Config().load(p)
+
+
 def test_max_sendbacks_defaults_to_three(tmp_path):
     cfg = Config().load(write(tmp_path))
     assert cfg.general.get("max_sendbacks", 3) == 3
@@ -113,11 +121,18 @@ def test_reload_keeps_max_sendbacks(tmp_path, capsys):
 BAD_GATE_VALUES = [
     ("attempt_test_command", '["pytest"]'),
     ("attempt_check_command", '["ruff"]'),
+    ("fix_command", '["ruff"]'),
     ("gate_rerun", "1"),
     ("reuse_gate_results", '"yes"'),
     ("integration_branches", '"yes"'),
     ("integration_branches", "1"),
 ]
+
+
+def test_req686_non_string_fix_command_is_rejected(tmp_path):
+    p = write(tmp_path, repo='fix_command = ["ruff", "format", "."]')
+    with pytest.raises(ConfigError, match=r"\[repos\.sys\] fix_command"):
+        Config().load(p)
 
 
 @pytest.mark.parametrize(("key", "value"), BAD_GATE_VALUES)

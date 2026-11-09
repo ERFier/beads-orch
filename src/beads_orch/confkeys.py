@@ -156,6 +156,13 @@ KEYS: tuple[Key, ...] = (
         since="0.9.0",
     ),
     Key(
+        "general.max_conflict_sendbacks",
+        "shared",
+        default=3,
+        help="Base-conflict send-backs before a human stop.",
+        since="0.60.0",
+    ),
+    Key(
         "general.wip_limit",
         "shared",
         default=2,
@@ -342,6 +349,13 @@ KEYS: tuple[Key, ...] = (
         "gate",
         help="Static checks before attempt gates.",
         since="0.28.0",
+    ),
+    Key(
+        "repos.*.fix_command",
+        "gate",
+        default="",
+        help="Autofix command before each agent commit.",
+        since="0.61.0",
     ),
     Key(
         "repos.*.attempt_test_command",

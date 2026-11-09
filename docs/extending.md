@@ -15,7 +15,8 @@ commonly tuned are shown below.
 | `poll_s` | `30` | Polling interval between dispatcher loop iterations, in seconds |
 | `security_review_role` | `"security-review"` | Role used for security reviews |
 | `max_replans` | `1` | Completed replans allowed per ticket before the next replan escalation goes to `needs-human` instead of spawning another replan |
-| `max_sendbacks` | `3` | Send-backs allowed per ticket (merge conflict, failed merge gate, base conflict after a run or before a review); the next send-back goes to `needs-human` instead |
+| `max_sendbacks` | `3` | Send-backs allowed per ticket for red or timed-out merge gates; the next one goes to `needs-human` instead |
+| `max_conflict_sendbacks` | `3` | Base-conflict send-backs allowed per ticket (base merge into the branch after a run, before a review, or in the merge's base sync); the next one goes to `needs-human` with `conflict send-back limit reached: <reason>` |
 | `question_wait_minutes` | `60` | Minutes after which an open question for an answer agent (`opus`, `system`) is logged once as waiting; `0` switches it off |
 | `wip_limit` | `2` | New work (stage 4 of the dispatch order) starts only while the tickets that carry `awaiting-review` or `ready-to-merge` plus the running new work are below this number; `0` switches the limit off. Ranking tickets (role kind `rank`) are never held or counted |
 | `journal` | `true` | Append each agent run and gate to `<data_dir>/runs.jsonl`; `false` switches writing off, console lines stay |
@@ -27,14 +28,23 @@ replan also fails and a second replan escalation would fire, it becomes
 This key is backwards compatible: workspaces without it behave as if `max_replans = 1`.
 
 `max_sendbacks` is optional (ADR-0018). orch *sends a ticket back* to its implementer when
-the work was accepted once and then fails on the base: a merge conflict or a failed or timed-out
-merge gate at `orch run` after an approval, a base that conflicts with the branch after the agent's run, or
-before a review run. Each send-back counts. At the default of 3, send-backs 1, 2 and 3 happen; the
+the work was accepted once and then fails on the base: a failed or timed-out merge gate at
+`orch run` after an approval counts here. Base conflicts count against `max_conflict_sendbacks`
+instead. Each send-back counts. At the default of 3, send-backs 1, 2 and 3 happen; the
 fourth is not sent but labelled `needs-human` with `send-back limit reached: <reason>`. The
-counter is never reset, neither by escalation nor by a replan. The value must be an integer ≥ 1;
+counter is not reset by escalation or by a replan; a human release (removing `needs-human`) resets
+it only when it reached its limit (ADR-0157). The value must be an integer ≥ 1;
 anything else (`0`, `"3"`, `true`) stops every `orch` command with exit 2 naming the key (on
 reload the previous configuration is kept). There is no "unbounded" value, only a higher limit.
 This key is backwards compatible: workspaces without it behave as if `max_sendbacks = 3`.
+
+`max_conflict_sendbacks` is optional (ADR-0157). It bounds the base-conflict send-backs of the same
+ticket, counted in their own counter `conflict_sendbacks`. The fourth one at the default is not sent
+but labelled `needs-human` with `conflict send-back limit reached: <reason>`. A human release
+(removing `needs-human`) sets it to 0 when it reached the limit, as it does for `max_sendbacks`;
+replans and escalations reset nothing. The value must be an integer ≥ 1, checked like
+`max_sendbacks`. This key is backwards compatible: workspaces without it behave as if
+`max_conflict_sendbacks = 3`.
 
 `wip_limit` is optional (ADR-0021). The value must be an integer ≥ 0; anything else (`-1`, `1.5`,
 `"2"`, `true`) stops every `orch` command with exit 2 naming the key (on reload the previous
@@ -180,6 +190,13 @@ after `gate_setup` in the same gate shell process. The command recorded in logs,
 a failed attempt and is never rerun. If the check cannot run (exit 127), the failure is
 classified as `env`. Merge, release and rerun gates do not run this check. Once this key is
 set, drop the same checks from `attempt_test_command`. Older orch versions ignore the key.
+
+**`fix_command`** (string, default `""`). Runs in the ticket's worktree after `gate_setup`
+through the gate shell, after a `done` or defect result and before orch's commit, so its
+changes (formatting, generated files) are part of the commit the attempt gate tests. A failure
+is logged as `<ticket>: fix command failed (<cause>)` and never fails the run. It is not a
+gate: it is not reused and not journaled as one. It uses `[general] timeout_s`. See
+[The fix command](guide/how/fix-command.md) and ADR-0160.
 
 **`attempt_test_command`** (string, default `""`). The attempt gate runs the ticket's
 `TEST:` line, else `attempt_test_command`, else `test_command`. The merge gate never uses

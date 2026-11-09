@@ -28,6 +28,7 @@ security_review_role = "security-review"
 # gate_shell           = ["bash", "-lc"]  # argument list; the gate command is appended
 # max_replans          = 1    # completed replans per ticket before escalation goes to needs-human
 # max_sendbacks        = 3    # send-backs per ticket before it goes to needs-human
+# max_conflict_sendbacks = 3    # base-conflict send-backs per ticket before it goes to needs-human
 # prompt_share_pct   = 10    # share of a tool's context_tokens for the start prompt (1 to 50; ADR-0107)
 # wip_limit            = 2    # new work waits while more tickets are in review or merge; 0 = off
 # question_wait_minutes = 60 # log an open question for an answer agent waiting longer than this; 0 = off
@@ -61,6 +62,7 @@ ntfy_url = ""   # empty = console only; better: { secret = "ntfy-url" } (orch se
 # test_command:     merge gate, and attempt gate when a ticket has no TEST: line and no attempt_test_command; empty = no gate
 # gate_setup:       shell lines run before every gate command, in the same shell (venv activation, exports); POSIX shell; never call exit; the worker and tester prompts show it to agents as GATE_SETUP (ADR-0071), so keep secrets out
 # attempt_check_command: static check before every attempt gate command; never used at merge, release or rerun
+# fix_command:      autofix before each agent commit; a failure is logged, the attempt gate decides
 # attempt_test_command: attempt gate when a ticket has no TEST: line (faster subset); never used at merge
 # reuse_gate_results: skip a gate that already passed on the same tree and command (default true)
 # gate_rerun:       run once after a code failure; a pass counts as passed and is reported as flaky
@@ -100,6 +102,7 @@ require_approval = true
 test_command     = $test_command
 # gate_setup       = ". .venv/bin/activate"
 # attempt_check_command = "ruff check . && ruff format --check ."
+# fix_command = "ruff check --fix --exit-zero . && ruff format ."
 # attempt_test_command = "pytest -m 'not e2e'"
 # reuse_gate_results = true
 # gate_rerun = "pytest -q --lf --lfnf=none"
