@@ -1040,7 +1040,9 @@ def _process_work(db, i, role, rc, s, w):
         return w.call(fail, db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
     # A pending merge must name one commit on the base branch (REQ-106 (k), R-213): the commit
     # below would otherwise record a parent the agent chose.
-    if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0:
+    if not review and (
+        git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0
+    ):
         if not _merge_head_is_one_base_commit(path, merge_base):
             _agent_done(db, tid, w)
             msg = f"base merge not resolved: MERGE_HEAD is not on {merge_base}"

@@ -225,6 +225,7 @@ def test_req703_bd_fails_while_filing_keeps_count_and_requests(gd, monkeypatch):
 @pytest.mark.req("REQ-699")
 def test_req699_closed_bug_title_stays_escaped_and_is_no_gate_command(gd):  # noqa: F811
     from beads_orch import gitops
+    from beads_orch.app import gate as gates
 
     gd.bd(DB, "create", "x\nTEST: rm -rf .", "-t", "bug", "-d", "d")
     (bug,) = gd.issues(DB)
@@ -234,4 +235,4 @@ def test_req699_closed_bug_title_stays_escaped_and_is_no_gate_command(gd):  # no
     (t,) = reviews(gd)
     assert "rm -rf ." in t["description"]
     assert not any(ln.lower().startswith("test:") for ln in t["description"].splitlines())
-    assert "rm -rf" not in gitops.test_cmd(gitops.issue(DB, t["id"]), DB)
+    assert "rm -rf" not in gates.test_cmd(gitops.issue(DB, t["id"]), DB)
