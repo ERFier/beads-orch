@@ -293,6 +293,17 @@ elif "**tester**" in first:
         w("tests_new.py", "def test(): pass\n"); res({"status": "defect", "summary": "bug", "defects": ["delete.py:1 — expected 403"]})
     else:
         w("tests_new.py", "# more\n"); change(); res({"status": "done", "summary": "security cases"})
+elif "**change security reviewer**" in first:
+    try:
+        reject = int(os.environ.get("FAKE_CHANGE_SECURITY_REJECT", "0"))
+    except ValueError:
+        reject = 0
+    rnd = re.search(r"\(round (\d+)\)", title)
+    if rnd and int(rnd.group(1)) <= reject:
+        res({"status": "changes_requested",
+             "findings": [{"file": "src/x.py:1", "issue": "[High] fake finding", "fix": "fake fix"}]})
+    else:
+        res({"status": "approved", "findings": []})
 elif "**security reviewer**" in first:
     res({"status": "approved", "findings": [], "new_threats": [{"threat": "DF-x: deletion event to pipeline, I", "system": True}]})
 elif "**code reviewer**" in first:

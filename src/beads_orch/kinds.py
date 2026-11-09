@@ -3116,6 +3116,7 @@ register_feature(
         default_on=True,
         tunes=("general.security_review_role", "repos.*.security_dir"),
         prompts=(
+            "change-security-review.md",
             "security-architect.md",
             "security-review.md",
             "system-security-architect.md",
