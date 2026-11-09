@@ -187,6 +187,7 @@ def _run_review(
     monkeypatch.setitem(ns, "_select_tool", lambda *a, **k: tool)
     monkeypatch.setitem(ns, "review_avoid_family", lambda *a, **k: None)
     monkeypatch.setitem(ns, "ensure_base", lambda *a, **k: ("ok", []))
+    monkeypatch.setitem(ns, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setitem(ns, "reference_lease", lambda *a, **k: nullcontext(("/snap", [])))
     monkeypatch.setitem(ns, "set_status", lambda *a, **k: None)
     monkeypatch.setitem(ns, "claimed", lambda *a, **k: True)
