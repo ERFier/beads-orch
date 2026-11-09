@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import state as state_mod
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from beads_orch.state import load_state, save_state
 
@@ -1233,7 +1234,6 @@ def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, mo
         "commit_body": "b",
         "commit_all": None,
         "ensure_base": ("ok", []),
-        "note_gate_commit": None,
         "emit": None,
         "_plan_mitigations": None,
         "save_state": None,
@@ -1248,6 +1248,7 @@ def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, mo
     for name, value in quiet.items():
         monkeypatch.setattr(kinds, name, lambda *a, _v=value, **k: _v)
     monkeypatch.setattr(kinds, "note_run", lambda rec, meta: rec)
+    monkeypatch.setattr(gates, "note_gate_commit", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "create_child", beads.create_child)
     monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: ("/w", "b"))
     monkeypatch.setattr(kinds, "reference_lease", lease)

@@ -7,6 +7,8 @@ import json
 import pytest
 
 from beads_orch import gitops, journal, schedule
+from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gate as gates
 from tests.integration.test_gate import cfg, jr, repo  # noqa: F401 - fixtures
 
 GATE_KEYS = {
@@ -65,15 +67,15 @@ def test_req112_b_forged_passed_line_does_not_skip_the_gate(repo, cfg, jr, tmp_p
         _forge(journal.path(), stage=stage, command=cmd, outcome="passed")
         _forge(journal.path(), stage=stage, command=cmd, outcome="reused")
     st: dict = {}
-    assert gitops.run_gate("db", _issue(cmd), str(repo), st=st) == (True, "", "code")
+    assert gates.run_gate("db", _issue(cmd), str(repo), st=st) == (True, "", "code")
     assert counter.read_text().count("run") == 1
     # a red gate with forged "passed" lines in the journal stays red
     bad = "false"
     _forge(journal.path(), command=bad, outcome="passed")
-    ok, _, kind = gitops.run_gate("db", _issue(bad), str(repo), st={})
+    ok, _, kind = gates.run_gate("db", _issue(bad), str(repo), st={})
     assert (ok, kind) == (False, "code")
     # merge gate too
-    assert gitops.run_gate("db", _issue(cmd), str(repo), merge=True, st={})[0] is True
+    assert gates.run_gate("db", _issue(cmd), str(repo), merge=True, st={})[0] is True
     assert counter.read_text().count("run") == 2
 
 
@@ -83,7 +85,7 @@ def test_req112_b_journal_never_read_by_run_gate(repo, cfg, jr, monkeypatch):  #
 
     monkeypatch.setattr(journal, "read", boom)
     jr.script([(0, "", False)], seconds=(1,))
-    assert gitops.run_gate("db", _issue(), str(repo), st={}) == (True, "", "code")
+    assert gates.run_gate("db", _issue(), str(repo), st={}) == (True, "", "code")
 
 
 def test_req113_d_raising_report_matches_no_report(jr, cfg):  # noqa: F811
@@ -102,23 +104,23 @@ def test_req113_d_raising_report_matches_no_report(jr, cfg):  # noqa: F811
     for replies in scenarios:
         n = len(replies)
         jr.script(list(replies), seconds=(1,) * n)
-        plain = gitops._execute_gate("db", "CMD", "/x")
+        plain = gate_adapter.execute("db", "CMD", "/x")
         jr.script(list(replies), seconds=(1,) * n)
-        assert gitops._execute_gate("db", "CMD", "/x", boom) == plain
+        assert gate_adapter.execute("db", "CMD", "/x", boom) == plain
 
 
 def test_req113_d_run_gate_survives_journal_failure(jr, cfg, monkeypatch):  # noqa: F811
     jr.script([(1, "", False)], seconds=(1,))
-    expected = gitops.run_gate("db", _issue(), "/x")
+    expected = gates.run_gate("db", _issue(), "/x")
     monkeypatch.setattr(journal, "append", lambda e: (_ for _ in ()).throw(OSError("full")))
     jr.script([(1, "", False)], seconds=(1,))
-    assert gitops.run_gate("db", _issue(), "/x") == expected
+    assert gates.run_gate("db", _issue(), "/x") == expected
 
 
 def test_req111_c_gate_line_keys_are_the_gate_set(jr, cfg):  # noqa: F811
     cfg["gate_rerun"] = "RERUN"
     jr.script([(1, "SECRET=hunter2 FAILED\n", False), (0, "SECRET=hunter2\n", False)], (1, 1))
-    gitops.run_gate("db", _issue(), "/x")
+    gates.run_gate("db", _issue(), "/x")
     raw = journal.path().read_text()
     assert "hunter2" not in raw
     lines = [json.loads(x) for x in raw.splitlines()]
@@ -133,7 +135,7 @@ def test_req111_c_long_command_is_cut_to_2000(jr, cfg):  # noqa: F811
     cmd = "echo " + "a" * 2995
     assert len(cmd) == 3000
     jr.script([(0, "", False)], seconds=(1,))
-    gitops.run_gate("db", _issue(cmd), "/x")
+    gates.run_gate("db", _issue(cmd), "/x")
     (line,) = jr.journal()
     assert line["command"] == cmd[:2000] and len(line["command"]) == 2000
     # the gate still ran the whole command
@@ -144,8 +146,8 @@ def test_req111_c_command_cut_on_reuse_line(repo, cfg, jr):  # noqa: F811
     cmd = "true # " + "b" * 2993
     st: dict = {}
     jr.script([(0, "", False)], seconds=(1,))
-    gitops.run_gate("db", _issue(cmd), str(repo), st=st)
-    gitops.run_gate("db", _issue(cmd), str(repo), st=st)
+    gates.run_gate("db", _issue(cmd), str(repo), st=st)
+    gates.run_gate("db", _issue(cmd), str(repo), st=st)
     first, reused = jr.journal()
     assert reused["outcome"] == "reused"
     assert len(first["command"]) == len(reused["command"]) == 2000
@@ -154,7 +156,7 @@ def test_req111_c_command_cut_on_reuse_line(repo, cfg, jr):  # noqa: F811
 
 def test_gate_scenario_merge_gate(jr, cfg):  # noqa: F811
     jr.script([(0, "", False)], seconds=(312,))
-    assert gitops.run_gate("db", _issue(), "/x", merge=True) == (True, "", "code")
+    assert gates.run_gate("db", _issue(), "/x", merge=True) == (True, "", "code")
     assert jr.lines == [
         "t-1: merge gate started",
         "t-1: gate report: no JUnit files",
@@ -167,7 +169,7 @@ def test_gate_scenario_merge_gate(jr, cfg):  # noqa: F811
 def test_gate_scenario_flaky_gate(jr, cfg):  # noqa: F811
     cfg["gate_rerun"] = "RERUN"
     jr.script([(1, "FAILED tests/a.py::t\n", False), (0, "", False)], seconds=(5, 7))
-    assert gitops.run_gate("db", _issue(), "/x")[0] is True
+    assert gates.run_gate("db", _issue(), "/x")[0] is True
     first, second = jr.journal()
     assert (first["outcome"], first["flaky"], first["stage"]) == ("failed", False, "attempt")
     assert (second["stage"], second["outcome"], second["flaky"]) == ("rerun", "passed", True)
@@ -177,8 +179,8 @@ def test_gate_scenario_flaky_gate(jr, cfg):  # noqa: F811
 def test_gate_scenario_reused_gate(repo, cfg, jr):  # noqa: F811
     st: dict = {}
     jr.script([(0, "", False)], seconds=(1,))
-    gitops.run_gate("db", _issue(), str(repo), st=st)
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     assert len(jr.commands) == 1
     assert [r["outcome"] for r in jr.journal()] == ["passed", "reused"]
 
@@ -186,7 +188,7 @@ def test_gate_scenario_reused_gate(repo, cfg, jr):  # noqa: F811
 def test_gate_scenario_journal_off(jr, cfg):  # noqa: F811
     gitops.C.general["journal"] = False
     jr.script([(0, "", False)], seconds=(312,))
-    gitops.run_gate("db", _issue(), "/x", merge=True)
+    gates.run_gate("db", _issue(), "/x", merge=True)
     assert jr.lines == [
         "t-1: merge gate started",
         "t-1: gate report: no JUnit files",
@@ -198,8 +200,8 @@ def test_gate_scenario_journal_off(jr, cfg):  # noqa: F811
 def test_req273_reused_gate_has_no_resource_fields(repo, cfg, jr):  # noqa: F811
     st: dict = {}
     jr.script([(0, "", False)], seconds=(1,))
-    gitops.run_gate("db", _issue(), str(repo), st=st)
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     ran, reused = jr.journal()
     assert reused["outcome"] == "reused"
     assert "peak_rss_mb" not in reused and "cpu_s" not in reused
@@ -209,13 +211,13 @@ def test_req273_reused_gate_has_no_resource_fields(repo, cfg, jr):  # noqa: F811
 # ------------------------------------------------------------------ REQ-283
 
 
-_REAL_ONCE = gitops._gate_once
+_REAL_ONCE = gate_adapter.stage_run
 
 
 def _profile_lines(monkeypatch, acts, run):
     """Gate lines of `run()` with the real `_gate_once`; each of its runs sees the next `acts`."""
     seen: list = []
-    monkeypatch.setattr(gitops, "_journal_gate", lambda **f: seen.append(f))
+    monkeypatch.setattr(gates, "journal_gate", lambda **f: seen.append(f))
     calls = iter(acts)
     real = _REAL_ONCE
 
@@ -224,7 +226,7 @@ def _profile_lines(monkeypatch, acts, run):
         monkeypatch.setattr(schedule, "current", lambda: act)
         return real(*a, **k)
 
-    monkeypatch.setattr(gitops, "_gate_once", once)
+    monkeypatch.setattr(gate_adapter, "stage_run", once)
     run()
     return seen
 
@@ -238,7 +240,7 @@ def _profile_lines(monkeypatch, acts, run):
 )
 def test_req283_gate_line_profile(repo, cfg, monkeypatch, act, workers, nice):  # noqa: F811
     def run():
-        gitops.run_gate("db", _issue("true"), str(repo))
+        gates.run_gate("db", _issue("true"), str(repo))
 
     (line,) = _profile_lines(monkeypatch, [act], run)
     (plain,) = _profile_lines(monkeypatch, [schedule.Active()], run)
@@ -250,8 +252,8 @@ def test_req283_reused_gate_line_profile(repo, cfg, jr, monkeypatch):  # noqa: F
     monkeypatch.setattr(schedule, "current", lambda: schedule.Active(gate_workers=4))
     st: dict = {}
     jr.script([(0, "", False)], seconds=(1,))
-    gitops.run_gate("db", _issue(), str(repo), st=st)
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     ran, reused = jr.journal()
     assert reused["outcome"] == "reused"
     assert (reused["gate_workers"], reused["nice"]) == (4, 0)
@@ -263,7 +265,7 @@ def test_req283_rerun_line_records_its_own_profile(repo, cfg, monkeypatch):  # n
     acts = [schedule.Active(gate_workers=2), schedule.Active(gate_workers=3, nice=5)]
 
     def run():
-        gitops.run_gate("db", _issue("false"), str(repo))
+        gates.run_gate("db", _issue("false"), str(repo))
 
     first, second = _profile_lines(monkeypatch, acts, run)
     assert (first["stage"], first["gate_workers"], first["nice"]) == ("attempt", 2, 0)
@@ -273,7 +275,7 @@ def test_req283_rerun_line_records_its_own_profile(repo, cfg, monkeypatch):  # n
 def test_req283_release_gate_line_profile(repo, cfg, monkeypatch):  # noqa: F811
     cfg["test_command"] = "true"
     act = schedule.Active(gate_workers=4, nice=10)
-    (line,) = _profile_lines(monkeypatch, [act], lambda: gitops.release_gate("db", repo, "rel"))
+    (line,) = _profile_lines(monkeypatch, [act], lambda: gates.release_gate("db", repo, "rel"))
     assert (line["stage"], line["gate_workers"], line["nice"]) == ("release", 4, 10)
 
 
@@ -286,7 +288,7 @@ def test_req334_gate_line_host(repo, cfg, tmp_path, monkeypatch, named):  # noqa
     monkeypatch.setattr("socket.gethostname", lambda: "secret-box-7")
     schedule.reset()
     monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
-    assert gitops.run_gate("db", _issue("true"), str(repo))[0] is True
+    assert gates.run_gate("db", _issue("true"), str(repo))[0] is True
     (line,) = (r for r in journal.read() if r["type"] == "gate")
     assert isinstance(line["cpus"], int) and line["cpus"] >= 1
     if named:
@@ -305,7 +307,7 @@ def test_req535_merge_gate_with_phases(repo, cfg, monkeypatch, tmp_path):  # noq
         'echo "begin mypy" >> "$ORCH_GATE_PHASES"; '
         'echo "begin pytest" >> "$ORCH_GATE_PHASES"; exit 1'
     )
-    ok, _why, _kind = gitops.run_gate("db", _issue(cmd), str(repo), merge=True)
+    ok, _why, _kind = gates.run_gate("db", _issue(cmd), str(repo), merge=True)
     assert ok is False
     (line,) = [x for x in journal.read() if x["type"] == "gate"]
     phases = line["phases"]
@@ -314,3 +316,37 @@ def test_req535_merge_gate_with_phases(repo, cfg, monkeypatch, tmp_path):  # noq
     for p in phases:
         assert set(p) == {"name", "start", "end", "duration_s", "rc"}
         assert p["start"] <= p["end"]
+
+
+@pytest.mark.req("REQ-693")
+def test_req693_attempt_gate_reused(repo, cfg, jr, monkeypatch):  # noqa: F811
+    st: dict = {}
+    jr.script([(0, "", False)], seconds=(1,))
+    assert gates.run_gate("db", _issue(), str(repo), st=st) == (True, "", "code")
+    commit = st["gate_ok"]["commit"]
+    jr.lines.clear()
+
+    def no_process(*a, **k):
+        raise AssertionError("a gate process started")
+
+    monkeypatch.setattr(gate_adapter, "stage_run", no_process)
+    assert gates.run_gate("db", _issue(), str(repo), st=st) == (True, "", "code")
+    assert jr.lines == [f"t-1: gate skipped, passed on {commit} with the same tree and command"]
+    assert [r["outcome"] for r in jr.journal()] == ["passed", "reused"]
+    assert st["last_gate"]["passed"] is True
+
+
+@pytest.mark.req("REQ-693")
+def test_req693_flaky_pass_recorded(repo, cfg, jr, monkeypatch):  # noqa: F811
+    cfg["gate_rerun"] = "RERUN"
+    notes: list = []
+    monkeypatch.setattr(gates, "flaky_note", lambda *a, **kw: notes.append((a, kw)) or "n-1")
+    st: dict = {}
+    jr.script([(1, "FAILED tests/a.py::t\n", False), (0, "", False)], seconds=(5, 7))
+    assert gates.run_gate("db", _issue(), str(repo), merge=True, st=st) == (True, "", "code")
+    first, second = jr.journal()
+    assert (first["stage"], first["outcome"], first["flaky"]) == ("merge", "failed", False)
+    assert (second["stage"], second["rerun_of"], second["flaky"]) == ("rerun", "merge", True)
+    ((args, kw),) = notes
+    assert args[:2] == ("db", "t-1") and kw["tests"] == ["tests/a.py::t"]
+    assert st["flaky_gates"] == 1 and st["history"] == ["Gate flaky: tests/a.py::t (CMD)"]

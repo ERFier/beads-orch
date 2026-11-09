@@ -13,6 +13,7 @@ import pytest
 
 from beads_orch import cli, gitops, kinds, loop, pipeline, schedule
 from beads_orch import notify as notify_module
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from beads_orch.core.units import PipelineRunRecord
 from beads_orch.notify import Notification
@@ -128,9 +129,9 @@ def _release_started(monkeypatch):
     def stop(*a, **k):
         raise Stop
 
-    monkeypatch.setattr(pipeline, "test_cmd", lambda *a, **k: "true")
+    monkeypatch.setattr(gates, "test_cmd", lambda *a, **k: "true")
     monkeypatch.setattr(pipeline, "release_worktree", worktree)
-    monkeypatch.setattr(pipeline, "release_gate", stop)
+    monkeypatch.setattr(gates, "release_gate", stop)
     ctx = SimpleNamespace(record=PipelineRunRecord(db="app", commit="c", change="add-x"), db="app")
     with pytest.raises(Stop):
         pipeline._release_commit(ctx, {"version": "1.2.3", "branch": "release/1.2.3"}, ".", "f")
@@ -348,8 +349,8 @@ def test_req352_provider_resumed_sent_once(sent, monkeypatch):
 
 @pytest.mark.req("REQ-352")
 def test_req352_gate_flaky_sent_once(sent, monkeypatch):
-    monkeypatch.setattr(gitops, "flaky_note", lambda *a, **k: None)
-    gitops._record_flaky("app", {"id": "app-7", "title": "Fix login"}, "pytest", "t", ["a", "b"])
+    monkeypatch.setattr(gates, "flaky_note", lambda *a, **k: None)
+    gates.record_flaky("app", {"id": "app-7", "title": "Fix login"}, "pytest", "t", ["a", "b"])
     (n,) = sent
     assert (n.event, n.db, n.subject) == ("gate-flaky", "app", "app:app-7")
     assert "app-7 Fix login (app)" in n.text and "2 test" in n.text

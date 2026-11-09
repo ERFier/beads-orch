@@ -6,7 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch.gitops import gate_script, gate_test_ids
+from beads_orch.adapters import gate as gate_adapter
+from beads_orch.adapters.gate import gate_script
+from beads_orch.app import gate as gates
+from beads_orch.services import gate as gate_policy
+from beads_orch.services.gate import gate_test_ids
 
 
 def _marks(name):
@@ -40,7 +44,7 @@ def test_exact_script():
 
 import tempfile  # noqa: E402
 
-from beads_orch import gitops  # noqa: E402
+from beads_orch import gitops, util  # noqa: E402
 
 
 def _gate_env(monkeypatch, setup):
@@ -66,9 +70,9 @@ def test_run_gate_without_setup_argv_exact(monkeypatch, tmp_path):
     def no_mkstemp(*a, **k):
         raise AssertionError("mkstemp called")
 
-    monkeypatch.setattr(gitops, "sh", fake_sh)
+    monkeypatch.setattr(util, "sh", fake_sh)
     monkeypatch.setattr(gitops.tempfile, "mkstemp", no_mkstemp)
-    assert gitops.run_gate("r", _issue("pytest"), tmp_path) == (True, "", "code")
+    assert gates.run_gate("r", _issue("pytest"), tmp_path) == (True, "", "code")
     assert calls[0][0] == [*gitops.C.gate_shell, "pytest"]
     env = calls[0][1].get("extra_env")
     # ADR-0042: the run's own temp dir, only through the environment, removed afterwards.
@@ -79,7 +83,7 @@ def test_run_gate_without_setup_argv_exact(monkeypatch, tmp_path):
         | {"ORCH_GATE_PHASES": str(tmp.parent / "phases")}
         | {"COLUMNS": "200", "LINES": "50"}
     )
-    assert tmp.parent.parent == gitops.run_root() and tmp.parent.name.startswith("gate-")
+    assert tmp.parent.parent == gate_adapter.run_root() and tmp.parent.name.startswith("gate-")
     assert not tmp.parent.exists()
 
 
@@ -94,8 +98,8 @@ def test_run_gate_timeout_removes_file(monkeypatch, tmp_path):
         assert seen[0].exists()
         raise subprocess.TimeoutExpired(argv, 1)
 
-    monkeypatch.setattr(gitops, "sh", boom)
-    ok, why, kind = gitops.run_gate("r", _issue("true"), tmp_path)
+    monkeypatch.setattr(util, "sh", boom)
+    ok, why, kind = gates.run_gate("r", _issue("true"), tmp_path)
     assert (ok, kind) == (False, "code") and "timed out" in why
     # The status file lives in the run's own dir, and both are gone (ADR-0042).
     assert seen[0].parent.parent == tmp_path and seen[0].parent.name.startswith("gate-")
@@ -110,9 +114,9 @@ def test_run_gate_mkstemp_oserror_propagates(monkeypatch, tmp_path):
         raise OSError("no space")
 
     monkeypatch.setattr(gitops.tempfile, "mkstemp", bad)
-    monkeypatch.setattr(gitops, "sh", lambda *a, **k: called.append(1))
+    monkeypatch.setattr(util, "sh", lambda *a, **k: called.append(1))
     with pytest.raises(OSError):
-        gitops.run_gate("r", _issue("true"), tmp_path)
+        gates.run_gate("r", _issue("true"), tmp_path)
     assert not called
 
 
@@ -123,12 +127,12 @@ def test_run_gate_mkstemp_oserror_propagates(monkeypatch, tmp_path):
 def test_setup_failed_content(tmp_path, content, expected):
     f = tmp_path / "s"
     f.write_text(content)
-    assert gitops._setup_failed(str(f)) is expected
+    assert gate_adapter.setup_failed(str(f)) is expected
 
 
 def test_setup_failed_missing_and_directory(tmp_path):
-    assert gitops._setup_failed(str(tmp_path / "nope")) is False
-    assert gitops._setup_failed(str(tmp_path)) is False
+    assert gate_adapter.setup_failed(str(tmp_path / "nope")) is False
+    assert gate_adapter.setup_failed(str(tmp_path)) is False
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="POSIX only")
@@ -138,7 +142,7 @@ def test_setup_failed_fifo_does_not_block(tmp_path):
     import time
 
     t = time.monotonic()
-    assert gitops._setup_failed(str(fifo)) is False
+    assert gate_adapter.setup_failed(str(fifo)) is False
     assert time.monotonic() - t < 30  # bounds a hang only
 
 
@@ -146,7 +150,7 @@ def test_remove_status_directory_logs(tmp_path, capsys):
     d = tmp_path / "d"
     d.mkdir()
     (d / "x").write_text("1")
-    gitops._remove_status(str(d))
+    gate_adapter.remove_status(str(d))
     assert "gate status file not removed" in capsys.readouterr().out
 
 
@@ -155,7 +159,7 @@ def test_remove_status_symlink_keeps_target(tmp_path):
     target.write_text("keep")
     link = tmp_path / "l"
     link.symlink_to(target)
-    gitops._remove_status(str(link))
+    gate_adapter.remove_status(str(link))
     assert not link.exists() and not link.is_symlink()
     assert target.read_text() == "keep"
 
@@ -165,16 +169,16 @@ def test_test_cmd_merge_prefers_test_command(monkeypatch):
 
     monkeypatch.setattr(gitops.C, "repos", {"r": {"test_command": "full"}}, raising=False)
     i = {"description": "x\nTEST: narrow"}
-    assert gitops.test_cmd(i, "r", merge=True) == "full"
-    assert gitops.test_cmd(i, "r") == "narrow"
-    assert gitops.test_cmd({"description": "x"}, "r") == "full"
+    assert gates.test_cmd(i, "r", merge=True) == "full"
+    assert gates.test_cmd(i, "r") == "narrow"
+    assert gates.test_cmd({"description": "x"}, "r") == "full"
 
 
 def test_test_cmd_merge_falls_back_to_test_line(monkeypatch):
     from beads_orch import gitops
 
     monkeypatch.setattr(gitops.C, "repos", {"r": {"test_command": ""}}, raising=False)
-    assert gitops.test_cmd({"description": "TEST: `narrow`"}, "r", merge=True) == "narrow"
+    assert gates.test_cmd({"description": "TEST: `narrow`"}, "r", merge=True) == "narrow"
 
 
 # --- gate shell ---
@@ -188,8 +192,8 @@ def test_run_gate_default_shell_is_bash_lc(monkeypatch, tmp_path):
         seen.append((argv, kw))
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(gitops, "sh", spy)
-    gitops.run_gate("r", _issue("pytest"), tmp_path)
+    monkeypatch.setattr(util, "sh", spy)
+    gates.run_gate("r", _issue("pytest"), tmp_path)
     assert seen[0][0] == ["bash", "-lc", gate_script("export A=1", "pytest")]
 
 
@@ -197,7 +201,7 @@ def test_run_gate_passes_shell_to_classify_gate(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "")
     monkeypatch.setattr(gitops.C, "gate_shell", ["mysh", "-c"], raising=False)
     monkeypatch.setattr(
-        gitops, "sh", lambda argv, **kw: subprocess.CompletedProcess(argv, 3, "out", "err")
+        util, "sh", lambda argv, **kw: subprocess.CompletedProcess(argv, 3, "out", "err")
     )
     rec = []
 
@@ -205,8 +209,8 @@ def test_run_gate_passes_shell_to_classify_gate(monkeypatch, tmp_path):
         rec.append((rc, output, kw))
         return "code"
 
-    monkeypatch.setattr(gitops, "classify_gate", classify)
-    ok, _, kind = gitops.run_gate("r", _issue("x"), tmp_path)
+    monkeypatch.setattr(gate_adapter, "classify_gate", classify)
+    ok, _, kind = gates.run_gate("r", _issue("x"), tmp_path)
     assert (ok, kind) == (False, "code")
     assert rec == [(3, "outerr", {"shell": "mysh", "setup_failed": False})]
 
@@ -227,9 +231,10 @@ def test_no_orch_variable_is_inherited():
 
 def _tc(monkeypatch, repo):
     from beads_orch import gitops
+    from beads_orch.app import gate
 
     monkeypatch.setattr(gitops.C, "repos", {"r": repo}, raising=False)
-    return gitops
+    return gate
 
 
 def test_attempt_test_command_precedence(monkeypatch):
@@ -283,17 +288,19 @@ def cfg(monkeypatch):
 
 
 def test_fingerprint_depends_on_every_part(cfg, monkeypatch):
-    base = gitops.gate_fingerprint("s", "c")
-    assert base == gitops.gate_fingerprint("s", "c")
-    assert base != gitops.gate_fingerprint("s2", "c")
-    assert base != gitops.gate_fingerprint("s", "c2")
-    assert gitops.gate_fingerprint("a", "b c") != gitops.gate_fingerprint("a b", "c")
+    base = gate_policy.fingerprint(gitops.C.gate_shell, "s", "c")
+    assert base == gate_policy.fingerprint(gitops.C.gate_shell, "s", "c")
+    assert base != gate_policy.fingerprint(gitops.C.gate_shell, "s2", "c")
+    assert base != gate_policy.fingerprint(gitops.C.gate_shell, "s", "c2")
+    assert gate_policy.fingerprint(gitops.C.gate_shell, "a", "b c") != gate_policy.fingerprint(
+        gitops.C.gate_shell, "a b", "c"
+    )
     monkeypatch.setattr(C, "gate_shell", ["sh", "-c"])
-    assert base != gitops.gate_fingerprint("s", "c")
+    assert base != gate_policy.fingerprint(gitops.C.gate_shell, "s", "c")
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"])
-    first = gitops.gate_fingerprint("", "x")
+    first = gate_policy.fingerprint(gitops.C.gate_shell, "", "x")
     monkeypatch.setattr(C, "gate_shell", ["bash -lc"])
-    assert first != gitops.gate_fingerprint("", "x")
+    assert first != gate_policy.fingerprint(gitops.C.gate_shell, "", "x")
 
 
 def _issue(cmd="true"):
@@ -311,7 +318,7 @@ class _R:
 
 
 def _setup_gate(monkeypatch, replies, setup="", rerun="RERUN", shell=("bash", "-lc")):
-    """Patch gitops.sh with a scripted sequence; returns the recorded calls."""
+    """Patch every `sh` the gate reaches with a scripted sequence; returns the recorded calls."""
     calls = []
     it = iter(replies)
     repo = {"gate_setup": setup, "gate_rerun": rerun, "test_command": "CMD"}
@@ -330,12 +337,13 @@ def _setup_gate(monkeypatch, replies, setup="", rerun="RERUN", shell=("bash", "-
             r = r(kw)
         return r
 
-    monkeypatch.setattr(gitops, "sh", fake)
+    for mod in (util, gate_adapter, gitops):  # the gate shell, the tree reading, the rest
+        monkeypatch.setattr(mod, "sh", fake)
     return calls
 
 
 def _go(st=None):
-    return gitops.run_gate("r", {"id": "t-1"}, "/nowhere", st=st)
+    return gates.run_gate("r", {"id": "t-1"}, "/nowhere", st=st)
 
 
 def _mark_setup(kw):
@@ -529,8 +537,8 @@ FIRST_ID = "tests/test_strategies.py::test_claude_code_req66_fast"
 def _flaky_gate(monkeypatch, first="x" * 2000):
     calls = _setup_gate(monkeypatch, [_R(1, first), _R(0)])
     logged, notes = [], []
-    monkeypatch.setattr(gitops, "log", logged.append)
-    monkeypatch.setattr(gitops, "flaky_note", lambda *a, **kw: notes.append((a, kw)) or "n-1")
+    monkeypatch.setattr(gates, "log", logged.append)
+    monkeypatch.setattr(gates, "flaky_note", lambda *a, **kw: notes.append((a, kw)) or "n-1")
     return calls, logged, notes
 
 
@@ -546,7 +554,7 @@ def test_flaky_pass_logs_emits_and_notes(monkeypatch):
         return False  # a return value never changes the verdict
 
     monkeypatch.setitem(hooks.HOOKS, "gate_flaky", [handler])
-    monkeypatch.setattr(gitops, "gate_tree", lambda path: "tree")
+    monkeypatch.setattr(gate_adapter, "gate_tree", lambda path: "tree")
     assert _go(st) == (True, "", "code")
     assert [m for m in logged if "gate flaky" in m] == [f"t-1: gate flaky: {FIRST_ID} (CMD)"]
     assert seen == [
@@ -591,8 +599,8 @@ def test_flaky_handler_without_kwargs_is_logged_and_verdict_kept(monkeypatch, ca
 
 def test_flaky_pass_with_st_does_not_record_gate_ok(monkeypatch):
     _, _, notes = _flaky_gate(monkeypatch)
-    monkeypatch.setattr(gitops, "emit", lambda *a, **kw: None)
-    monkeypatch.setattr(gitops, "gate_tree", lambda path: "tree")
+    monkeypatch.setattr(gates, "emit", lambda *a, **kw: None)
+    monkeypatch.setattr(gate_adapter, "gate_tree", lambda path: "tree")
     st = {}
     assert _go(st) == (True, "", "code")
     assert "gate_ok" not in st and len(notes) == 1
@@ -600,12 +608,12 @@ def test_flaky_pass_with_st_does_not_record_gate_ok(monkeypatch):
 
 def test_flaky_note_failure_is_logged_and_pass_kept(monkeypatch):
     _, logged, _ = _flaky_gate(monkeypatch)
-    monkeypatch.setattr(gitops, "emit", lambda *a, **kw: None)
+    monkeypatch.setattr(gates, "emit", lambda *a, **kw: None)
 
     def boom(*a, **kw):
         raise RuntimeError("bd down")
 
-    monkeypatch.setattr(gitops, "flaky_note", boom)
+    monkeypatch.setattr(gates, "flaky_note", boom)
     assert _go() == (True, "", "code")
     assert "t-1: could not record flaky gate: bd down" in logged
 
@@ -658,12 +666,12 @@ def _check_repo(monkeypatch, **keys):
 )
 def test_req236_b_test_cmd_with_check(monkeypatch, keys, line, merge, expected):
     _check_repo(monkeypatch, **keys)
-    assert gitops.test_cmd({"description": line}, "r", merge=merge) == expected
+    assert gates.test_cmd({"description": line}, "r", merge=merge) == expected
 
 
 def test_req236_b_all_commands_empty_gives_empty(monkeypatch):
     monkeypatch.setattr(gitops.C, "repos", {"r": {"attempt_check_command": "chk"}}, raising=False)
-    assert gitops.test_cmd({"description": ""}, "r") == ""
+    assert gates.test_cmd({"description": ""}, "r") == ""
 
 
 def _mark_check(kw):
@@ -697,8 +705,8 @@ def test_req236_tc4_attempt_check_ignores_env_ticket_and_state(monkeypatch):
     monkeypatch.setenv("ORCH_ATTEMPT_CHECK_COMMAND", "touch pwned")
     st = {"attempt_check_command": "touch pwned", "check": "touch pwned"}
     issue = {"id": "t-1", "description": 'attempt_check_command = "touch pwned"\nTEST: x'}
-    assert gitops.attempt_check("r") == ""
-    assert gitops.test_cmd(issue, "r") == "x"
+    assert gates.attempt_check("r") == ""
+    assert gates.test_cmd(issue, "r") == "x"
     assert st == {"attempt_check_command": "touch pwned", "check": "touch pwned"}
 
 
@@ -713,27 +721,27 @@ def _argv_spy(monkeypatch, tmp_path):
         calls.append((argv, kw))
         return _R(0, "")
 
-    monkeypatch.setattr(gitops, "sh", fake)
+    monkeypatch.setattr(util, "sh", fake)
     return calls
 
 
 def test_req236_tc6_run_command_sends_no_check(monkeypatch, tmp_path):
     calls = _argv_spy(monkeypatch, tmp_path)
-    gitops.run_command("r", tmp_path, "OP", 5)
+    gate_adapter.run_command("r", tmp_path, "OP", 5)
     assert [c[0] for c in calls] == [["bash", "-lc", "OP"]]
     assert not (calls[0][1].get("extra_env") or {}).get("ORCH_GATE_STATUS")
 
 
 def test_req236_tc6_probe_gate_sends_no_check(monkeypatch, tmp_path):
     calls = _argv_spy(monkeypatch, tmp_path)
-    gitops.probe_gate("r", str(tmp_path), "PROBE", 5)
+    gate_adapter.probe_gate("r", str(tmp_path), "PROBE", 5)
     assert [c[0] for c in calls] == [["bash", "-lc", "PROBE"]]
     assert not (calls[0][1].get("extra_env") or {}).get("ORCH_GATE_STATUS")
 
 
 def test_req236_tc6_release_gate_sends_no_check(monkeypatch, tmp_path):
     calls = _argv_spy(monkeypatch, tmp_path)
-    gitops.release_gate("r", tmp_path)
+    gates.release_gate("r", tmp_path)
     gate = [c for c in calls if c[0][0] == "bash"]
     assert [c[0] for c in gate] == [["bash", "-lc", "CMD"]]
     assert not (gate[0][1].get("extra_env") or {}).get("ORCH_GATE_STATUS")
@@ -746,5 +754,5 @@ def test_req684_run_fix_without_key_starts_nothing(monkeypatch, repo_cfg):
     def boom(*a, **kw):
         raise AssertionError("_gate_once must not run")
 
-    monkeypatch.setattr(gitops, "_gate_once", boom)
+    monkeypatch.setattr(gate_adapter, "stage_run", boom)
     assert gitops.run_fix("r", "/nonexistent", "t-1") is None
