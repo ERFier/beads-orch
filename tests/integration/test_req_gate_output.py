@@ -2,7 +2,7 @@
 
 REQ-95 (a)-(e) are unit cases that tests/test_gate.py already proves (`gate_test_ids` and the
 failure finding); they are referenced below, with two finding-level additions here. (f) and (g)
-and all of REQ-96 live here. Unit cases run `gitops.run_gate` on a temporary git repo with
+and all of REQ-96 live here. Unit cases run `gates.run_gate` on a temporary git repo with
 `subprocess` spies; flow cases run the real `orch` against the fakes.
 """
 
@@ -16,8 +16,9 @@ import time
 
 import pytest
 
-from beads_orch import gitops, schedule, util
+from beads_orch import schedule, util
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
@@ -145,7 +146,7 @@ def test_req96_a_timeout_keeps_end_of_output_within_cap(repo, cfg):
     C.general["timeout_s"] = 3
     cmd = f"{START}; {BIG}; {END}; sleep 60"
     start = time.monotonic()
-    ok, why, kind = gitops.run_gate("db", _issue(cmd), str(repo))
+    ok, why, kind = gates.run_gate("db", _issue(cmd), str(repo))
     assert time.monotonic() - start < 40
     assert (ok, kind) == (False, "code")
     assert why.startswith(HEAD) and cmd in why and "after 3 s" in why
@@ -156,7 +157,7 @@ def test_req96_a_timeout_keeps_end_of_output_within_cap(repo, cfg):
 @POSIX
 def test_req96_b_silent_gate_reason_ends_with_last_output(repo, cfg):
     C.general["timeout_s"] = 1  # nothing must finish first, only the timeout is under test
-    ok, why, kind = gitops.run_gate("db", _issue("sleep 30"), str(repo))
+    ok, why, kind = gates.run_gate("db", _issue("sleep 30"), str(repo))
     assert (ok, kind) == (False, "code")
     assert why.startswith(HEAD) and why.endswith("last output:\n")
 
@@ -168,7 +169,7 @@ def test_req96_c_one_gate_start_and_grandchild_gone(repo, cfg, monkeypatch, tmp_
     pidfile = tmp_path / "pid"
     calls = _spy(monkeypatch)
     cmd = f"sleep 60 & echo $! > {pidfile}; wait"
-    ok, why, kind = gitops.run_gate("db", _issue(cmd), str(repo))
+    ok, why, kind = gates.run_gate("db", _issue(cmd), str(repo))
     assert not ok and why.startswith(HEAD)
     assert len(_gate_starts(calls)) == 1
     pid = int(pidfile.read_text().strip())
@@ -188,7 +189,7 @@ def test_req96_c_one_gate_start_and_grandchild_gone(repo, cfg, monkeypatch, tmp_
 @POSIX
 def test_req95_a_finding_names_ids_before_tail(repo, cfg):
     cmd = "printf 'FAILED tests/test_a.py::test_x - E\\nERROR tests/test_b.py::test_y\\n'; exit 1"
-    ok, why, _ = gitops.run_gate("db", _issue(cmd), str(repo))
+    ok, why, _ = gates.run_gate("db", _issue(cmd), str(repo))
     assert not ok
     ids = "Failing tests: tests/test_a.py::test_x, tests/test_b.py::test_y."
     assert ids in why and f"Reproduce with: {cmd}." in why
@@ -197,7 +198,7 @@ def test_req95_a_finding_names_ids_before_tail(repo, cfg):
 
 @POSIX
 def test_req95_d_finding_without_ids_has_no_failing_tests_sentence(repo, cfg):
-    ok, why, _ = gitops.run_gate("db", _issue("echo boom; exit 1"), str(repo))
+    ok, why, _ = gates.run_gate("db", _issue("echo boom; exit 1"), str(repo))
     assert not ok and "Failing tests:" not in why
     assert "Reproduce with: echo boom; exit 1." in why and why.endswith("boom\n")
 
@@ -209,7 +210,7 @@ FORGED = "printf 'FAILED tests/t.py::test_a\\nFAILED $(touch pwned)\\nFAILED --h
 def test_req95_f_ids_never_reach_a_subprocess_argv(repo, cfg, monkeypatch, tmp_path):
     cfg["gate_rerun"] = "printf 'FAILED tests/t.py::test_a\\n'; exit 1"
     calls = _spy(monkeypatch)
-    ok, why, _ = gitops.run_gate("db", _issue(FORGED), str(repo))
+    ok, why, _ = gates.run_gate("db", _issue(FORGED), str(repo))
     assert not ok and "Failing tests: tests/t.py::test_a." in why
     assert "$(touch pwned)" not in why.split("Failing tests:")[1].split("Reproduce")[0]
     assert not (repo / "pwned").exists() and not (tmp_path / "pwned").exists()
@@ -229,8 +230,8 @@ def test_req236_check_runs_before_a_test_line_after_setup(repo, cfg, tmp_path, m
     cfg["gate_setup"] = "export GATE_MARK=1"
     cfg["attempt_check_command"] = 'test "$GATE_MARK" = 1'
     seen = []
-    monkeypatch.setattr(gitops, "_journal_gate", lambda **f: seen.append(f))
-    ok, _, _ = gitops.run_gate("db", _issue("true"), str(repo))
+    monkeypatch.setattr(gates, "journal_gate", lambda **f: seen.append(f))
+    ok, _, _ = gates.run_gate("db", _issue("true"), str(repo))
     assert ok
     assert seen[0]["command"] == 'test "$GATE_MARK" = 1 && true'
 
@@ -239,7 +240,7 @@ def test_req236_check_runs_before_a_test_line_after_setup(repo, cfg, tmp_path, m
 def test_req237_lint_failure_is_named(repo, cfg):
     check = "printf 'Would reformat: src/a.py\\n'; false"
     cfg["attempt_check_command"] = check
-    ok, why, kind = gitops.run_gate("db", _issue("true"), str(repo))
+    ok, why, kind = gates.run_gate("db", _issue("true"), str(repo))
     assert not ok and kind == "code"
     assert why.startswith("Attempt check failed (")
     assert "Would reformat: src/a.py" in why
@@ -249,7 +250,7 @@ def test_req237_lint_failure_is_named(repo, cfg):
 @POSIX
 def test_req237_missing_checker_is_an_environment_failure(repo, cfg):
     cfg["attempt_check_command"] = "orch-no-such-checker"
-    ok, _, kind = gitops.run_gate("db", _issue("true"), str(repo))
+    ok, _, kind = gates.run_gate("db", _issue("true"), str(repo))
     assert (ok, kind) == (False, "env")
 
 
@@ -265,7 +266,7 @@ _CHECK_TAIL = '} || { s=$?; printf check > "$ORCH_GATE_STATUS"; exit "$s"; }'
 
 def _gate_with_check(repo, cfg, check, command):
     cfg["attempt_check_command"] = check
-    return gitops.run_gate("db", _issue(command), str(repo))
+    return gates.run_gate("db", _issue(command), str(repo))
 
 
 @POSIX
@@ -338,7 +339,7 @@ def test_req236_b_ticket_text_and_result_file_never_choose_the_check(
     seen = []
     real = util.sh
     monkeypatch.setattr(util, "sh", lambda argv, **kw: (seen.append(argv), real(argv, **kw))[1])
-    ok, _, _ = gitops.run_gate("db", issue, str(repo))
+    ok, _, _ = gates.run_gate("db", issue, str(repo))
     assert ok and not pwned.exists()
     assert [a[2] for a in seen if a[0] == "bash"] == [_CHECK_SCRIPT]
 
@@ -346,7 +347,7 @@ def test_req236_b_ticket_text_and_result_file_never_choose_the_check(
 @POSIX
 def test_req237_e_test_line_writing_check_passes_on_exit_0(repo, cfg):
     cfg["attempt_check_command"] = "true"
-    ok, _, kind = gitops.run_gate("db", _issue('printf check > "$ORCH_GATE_STATUS"'), str(repo))
+    ok, _, kind = gates.run_gate("db", _issue('printf check > "$ORCH_GATE_STATUS"'), str(repo))
     assert (ok, kind) == (True, "code")
 
 
@@ -356,7 +357,7 @@ def test_req237_e_test_line_writing_check_passes_on_exit_0(repo, cfg):
 def _gate_text(repo, cmd, act, monkeypatch):
     """Output of a failing gate `cmd` run through `run_gate` under the active profile `act`."""
     monkeypatch.setattr(schedule, "current", lambda: act)
-    return gitops.run_gate("db", _issue(f"{cmd}; exit 1"), str(repo))[1]
+    return gates.run_gate("db", _issue(f"{cmd}; exit 1"), str(repo))[1]
 
 
 def test_req260_gate_reads_worker_count(repo, cfg, monkeypatch):
@@ -434,7 +435,7 @@ def test_req540_normal_gate_records_idle_max(repo, cfg, monkeypatch, tmp_path):
 
     monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(C, "tmp_root", None, raising=False)
-    ok, _, kind = gitops.run_gate("db", {"id": "t-1", "description": "TEST: sleep 2.5"}, str(repo))
+    ok, _, kind = gates.run_gate("db", {"id": "t-1", "description": "TEST: sleep 2.5"}, str(repo))
     assert (ok, kind) == (True, "code")
     gate = [e for e in journal.read() if e.get("type") == "gate"]
     assert len(gate) == 1 and gate[0]["outcome"] == "passed"

@@ -11,7 +11,8 @@ from argparse import Namespace
 
 import pytest
 
-from beads_orch import cli, gitops, journal, loop
+from beads_orch import cli, journal, loop
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 
 HOSTILE = [
@@ -195,7 +196,7 @@ def test_req537_hostile_names_never_start_a_test_line_and_fence_stays_closed():
     assert text.startswith(loop.DEBT_HEADING) and text.endswith("\n```")
     data = block(text)
     assert set(HOSTILE) <= set(data["phases"])  # data, byte for byte, inside the JSON block
-    assert gitops.gate_command({"id": "x", "description": text}) is None
+    assert gates.gate_command({"id": "x", "description": text}) is None
     assert block(text)["phases"]["a\n```\nTEST: x\n```"]["gates"] == 1
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import gatephases, util
+from beads_orch.app import gate as gates
 
 
 class World:
@@ -117,7 +118,7 @@ def _hung_gate(monkeypatch, tmp_path, *, hang=True):
         raise subprocess.TimeoutExpired(argv, 1800)
 
     monkeypatch.setattr(util, "sh", fake_sh)
-    verdict = gitops.run_gate("app", {"id": "app-7", "description": "TEST: true"}, str(tmp_path))
+    verdict = gates.run_gate("app", {"id": "app-7", "description": "TEST: true"}, str(tmp_path))
     from beads_orch import journal
 
     return verdict, logged, journal.read()

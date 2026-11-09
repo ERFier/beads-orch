@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops, util
+from beads_orch import util
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gate as gates
 from beads_orch.gitops import C
 
 
@@ -63,7 +64,7 @@ def setup_cmd(env, tmp_path, **cfg):
 
 
 def merge_gate(env, base="develop", **kw):
-    return gitops.run_gate("db", {"id": "t1"}, str(env), merge=True, changed_base=base, **kw)
+    return gates.run_gate("db", {"id": "t1"}, str(env), merge=True, changed_base=base, **kw)
 
 
 @pytest.mark.req("REQ-170")
@@ -110,7 +111,7 @@ def test_diff_oserror_writes_star(env, monkeypatch):
 @pytest.mark.req("REQ-170")
 def test_release_gate_empty_file_and_scope_full(env, tmp_path):
     out = setup_cmd(env, tmp_path)
-    ok, why, _ = gitops.release_gate("db", env)
+    ok, why, _ = gates.release_gate("db", env)
     assert (ok, why) == (True, "")
     assert (out / "changed").read_bytes() == b""
     assert (out / "scope").read_text().strip() == "full"
@@ -120,7 +121,7 @@ def test_release_gate_empty_file_and_scope_full(env, tmp_path):
 @pytest.mark.req("REQ-170")
 def test_attempt_gate_scope_only(env, tmp_path):
     out = setup_cmd(env, tmp_path)
-    assert gitops.run_gate("db", {"id": "t1"}, str(env))[0]
+    assert gates.run_gate("db", {"id": "t1"}, str(env))[0]
     assert (out / "scope").read_text().strip() == "attempt"
     assert (out / "path").read_text().strip() == ""
     assert not (out / "changed").exists()
@@ -193,7 +194,7 @@ def test_mkstemp_oserror_is_env_result_without_gate_process(env, tmp_path, monke
     assert (ok, kind) == (False, "env")
     assert why == "gate data files not created: disk full"
     assert not ran.exists()
-    assert gitops.release_gate("db", env) == (
+    assert gates.release_gate("db", env) == (
         False,
         "release gate data files not created: disk full",
         "",
@@ -297,7 +298,7 @@ def test_req170_c_missing_ref_star_and_release_empty(env, tmp_path):
     out = setup_cmd(env, tmp_path)
     assert merge_gate(env, base="refs/heads/missing")[0]
     assert (out / "changed").read_bytes() == b"*\0"
-    assert gitops.release_gate("db", env)[0]
+    assert gates.release_gate("db", env)[0]
     assert (out / "changed").read_bytes() == b""
 
 
@@ -331,7 +332,7 @@ def test_req170_e_gate_shell_argv_same_with_and_without_file(env, tmp_path, monk
         return real(c, *a, **k)
 
     monkeypatch.setattr(util, "sh", spy)
-    assert gitops.run_gate("db", {"id": "t1"}, str(env))[0]  # attempt: no file
+    assert gates.run_gate("db", {"id": "t1"}, str(env))[0]  # attempt: no file
     assert merge_gate(env)[0]  # merge: with file
     (a, ea), (m, em) = calls
     assert a == m == [*C.gate_shell, cmd]

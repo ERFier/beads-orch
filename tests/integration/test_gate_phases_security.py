@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from tests.integration.test_req_gate_reuse import _git, _issue
 
@@ -113,10 +113,10 @@ def test_req534_same_result_with_and_without_phases(repo, tmp_path, capsys):
     cmd = f"[ ! -e {flag} ] || printf 'begin $(x)\\nbegin a\\nend a 0\\n' >> \"$ORCH_GATE_PHASES\""
     plain: dict = {}
     marked: dict = {}
-    assert gitops.run_gate("db", _issue(cmd), str(repo), st=plain)[0]
+    assert gates.run_gate("db", _issue(cmd), str(repo), st=plain)[0]
     assert "dropped" not in capsys.readouterr().out
     flag.write_text("x")
-    assert gitops.run_gate("db", _issue(cmd), str(repo), st=marked)[0]
+    assert gates.run_gate("db", _issue(cmd), str(repo), st=marked)[0]
     assert "dropped 1 lines" in capsys.readouterr().out
     assert plain["gate_ok"] == marked["gate_ok"]
 

@@ -10,6 +10,7 @@ import pytest
 from beads_orch import gitops, kinds, util
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.agents import Part
+from beads_orch.app import gate as gates
 from beads_orch.gitops import C
 
 
@@ -47,6 +48,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("MARK", str(marker))
     lines: list[str] = []
     monkeypatch.setattr(gitops, "log", lambda msg, *a, **k: lines.append(str(msg)))
+    monkeypatch.setattr(gates, "log", lambda msg, *a, **k: lines.append(str(msg)))
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
@@ -86,7 +88,7 @@ def ran(e):
 
 
 def attempt(e, base="refs/heads/develop"):
-    return gitops.run_gate("db", {"id": "t", "description": ""}, e.repo, st={}, changed_base=base)
+    return gates.run_gate("db", {"id": "t", "description": ""}, e.repo, st={}, changed_base=base)
 
 
 def spy_sh(e):
@@ -225,7 +227,6 @@ def test_req31_f_attempt_diff_uses_full_ref(env):
         "handle_unavailable": lambda *a, **k: False,
         "_questions": lambda: SimpleNamespace(open_for=lambda *a: [], total=lambda *a: 0),
         "ensure_base": lambda *a, **k: ("ok", []),
-        "note_gate_commit": lambda *a, **k: None,
         "_plan_mitigations": lambda *a, **k: None,
         "merge_or_hold": lambda *a, **k: seen.update(merged=True),
         "emit": lambda *a, **k: None,
@@ -233,6 +234,7 @@ def test_req31_f_attempt_diff_uses_full_ref(env):
     }
     for n, v in stubs.items():
         mp.setattr(kinds, n, v)
+    mp.setattr(gates, "note_gate_commit", lambda *a, **k: None)
     i = {"id": "t2", "title": "T", "description": "", "labels": []}
     kinds.process_work("db", i, "impl", {"run_tests": True, "review_role": ""}, env.s)
     assert seen.get("merged")
@@ -253,7 +255,7 @@ def test_req31_f_choice_ignores_changed_file(env):
     ticket(env, "t2", ["docs/a.md"], checkout=True)
     i = {"id": "t2", "description": ""}
     for _ in range(2):
-        assert gitops.run_gate("db", i, env.repo, merge=True, changed_base="refs/heads/develop")[0]
+        assert gates.run_gate("db", i, env.repo, merge=True, changed_base="refs/heads/develop")[0]
     assert ran(env) == ["docs", "docs"]
     chosen = [x for x in env.lines if "gate rules" in x]
     assert chosen == ["t2: gate rules docs chosen for 1 changed paths"] * 2

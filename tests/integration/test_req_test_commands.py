@@ -9,8 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, kinds
+from beads_orch import kinds
 from beads_orch.agents import Part
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 
 DB = "csaf-toolkit"
@@ -130,7 +131,7 @@ def test_req418_result_without_field(env):
     e1 = _create(ws, "Work", "--parent", run, "-d", "TEST: pytest -q tests/a.py")
     kinds._write_test_commands(DB, run, {"status": "done"}, {e1})
     assert _meta(ws, e1) is None and ws.logs == []
-    assert gitops.gate_command(ws.bd(DB, "show", e1)[0]) == ("pytest -q tests/a.py", "description")
+    assert gates.gate_command(ws.bd(DB, "show", e1)[0]) == ("pytest -q tests/a.py", "description")
 
 
 def test_req418_leading_dash_value_is_data_not_a_flag(env, tmp_path, monkeypatch):
@@ -238,7 +239,7 @@ def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypat
         kinds._write_test_commands(DB, run, {"test_commands": cmds}, set(ids))
     assert capsys.readouterr().out.count("bd has no issue metadata") == 1
     assert all(
-        gitops.gate_command(ws.bd(DB, "show", i)[0]) == ("make test", "description") for i in ids
+        gates.gate_command(ws.bd(DB, "show", i)[0]) == ("make test", "description") for i in ids
     )
     beads._metadata_support.clear()
 
