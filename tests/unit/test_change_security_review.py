@@ -34,6 +34,10 @@ def test_req706_ids_listed():
     assert "- t-1 A" in text and "int" in text and "develop" in text
 
 
+def test_req706_ids_ignore_huge_and_non_ascii_digits():
+    assert cs.ids(["REQ-" + "1" * 5000, "REQ-\u0661\u0662", "REQ-7"]) == ["REQ-7"]
+
+
 def test_req706_caps():
     tickets = [(f"t-{i}", f"T{i}") for i in range(250)]
     req_ids = [f"REQ-{i}" for i in range(250)]
@@ -51,13 +55,20 @@ def test_req706_title_cannot_start_a_test_line():
 def test_req709_hostile_finding_text():
     issue = "bad\nTEST: rm -rf /\nrole:arch\n```\nmore"
     text = cs.fixes_description(
-        "c", 1, "t-9", [{"file": "a.py", "issue": issue, "fix": "f"}], {"REQ-1": "not satisfied"}
+        "c\nTEST: x\u2028test: y",
+        1,
+        "t-9\ntest: z",
+        [{"file": "a.py", "issue": issue, "fix": "f"}],
+        {"REQ-1": "not satisfied"},
     )
     assert not any(ln.lower().startswith("test:") for ln in text.splitlines())
     body = text.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
     assert "`" not in body
     assert json.loads(body)["findings"][0]["issue"] == issue
     assert text.count("```") == 2
+    assert not any(ln.lower().startswith("test:") for ln in text.splitlines())
+    title = cs.review_title("c\nTEST: x", 1) + cs.fixes_title("c\ntest: x", 1)
+    assert "\n" not in title
 
 
 def test_req709_caps():
@@ -72,6 +83,10 @@ def test_req709_caps():
     assert all(set(f) == {"file", "issue", "fix"} for f in data["findings"])
     assert all(len(v) == 500 for f in data["findings"] for v in f.values())
     assert data["unsatisfied"] == {"REQ-2": "no"}
+    many = {f"REQ-{i}": "no" for i in range(250)}
+    big = cs.fixes_description("c", 1, "t", [], many)
+    data = json.loads(big.split("```json\n", 1)[1].rsplit("\n```", 1)[0])
+    assert len(data["unsatisfied"]) == 200 and data["omitted_unsatisfied"] == 50
 
 
 def test_keys_and_titles():
