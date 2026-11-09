@@ -853,6 +853,7 @@ def plan_change(
                 UnitRef(UnitKind.CHANGE, db, ref.path),
                 format=fmt,
                 integration=bool(integration_branches(db)),
+                node="plan",
             )
         ),
     )
