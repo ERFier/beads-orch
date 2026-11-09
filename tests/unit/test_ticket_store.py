@@ -69,6 +69,15 @@ def test_req587_malformed_whole_entry(capsys):
     assert "state: db:t entry malformed (list); read as default" in capsys.readouterr().out
 
 
+def test_req681_conflict_sendbacks_round_trip_and_absent_reads_zero():
+    s = {"tickets": {"db:old": {"attempts": 1}}}
+    repo = tickets(s)
+    assert repo.get(DB, "old").conflict_sendbacks == 0
+    repo.put(repo.ticket(DB, "t").evolve(conflict_sendbacks=2))
+    assert s["tickets"]["db:t"]["conflict_sendbacks"] == 2
+    assert repo.get(DB, "t").conflict_sendbacks == 2
+
+
 def test_req588_missing_ticket_created():
     s = {}
     rec = tickets(s).ticket(DB, "t")
@@ -77,6 +86,7 @@ def test_req588_missing_ticket_created():
         "attempts": 0,
         "review_rounds": 0,
         "sendbacks": 0,
+        "conflict_sendbacks": 0,
         "replans": 0,
         "history": [],
         "findings": None,
