@@ -243,6 +243,7 @@ def test_req590_beads_record_unchanged(workspace):
         "attempts",
         "review_rounds",
         "sendbacks",
+        "conflict_sendbacks",
         "replans",
         "history",
         "findings",

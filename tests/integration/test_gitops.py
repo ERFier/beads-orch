@@ -458,6 +458,118 @@ def test_route_merge_failure(sb, kind, outcome):
         assert calls["status"] == ["open"]
 
 
+def _counts(s):
+    st = ticket_repo(s).ticket("db", "t-1")
+    return st.sendbacks, st.conflict_sendbacks
+
+
+def _at(s, node, **counters):
+    repo = ticket_repo(s)
+    repo.put(repo.ticket("db", "t-1").evolve(node=node, **counters))
+
+
+def _merge_conflict(s):
+    why = "Merging develop into feature/x conflicts in: README. Merge it and resolve."
+    return gitops.route_merge_failure("db", ISSUE, s, why, "conflict")
+
+
+def _red_gate(s):
+    return gitops.route_merge_failure("db", ISSUE, s, "After merging develop: red", "gate")
+
+
+def test_req681_post_run_conflict_counts_conflict(sb):
+    s, _ = sb
+    _at(s, "post-run-checks")
+    assert gitops.send_back("db", ISSUE, s, "conflicts after your run in: README") is True
+    assert _counts(s) == (0, 1)
+
+
+def test_req681_pre_review_conflict_counts_conflict(sb):
+    from beads_orch.app import ticketflow
+
+    s, _ = sb
+    _at(s, "review")
+    assert ticketflow.fire("db", "t-1", "base-conflict", state=s).after == "implement"
+    assert _counts(s) == (0, 1)
+
+
+def test_req681_merge_base_sync_conflict_counts_conflict(sb):
+    s, calls = sb
+    _at(s, "merge")
+    assert _merge_conflict(s) == "sent back"
+    assert _counts(s) == (0, 1)
+    assert calls["status"] == ["open"] and calls["role"] == [("impl-simple", "impl-complex")]
+    assert any("sent back" in m for m in calls["notify"])
+
+
+def test_req681_red_merge_gate_counts_sendbacks(sb):
+    s, _ = sb
+    _at(s, "merge")
+    assert _red_gate(s) == "sent back"
+    assert _counts(s) == (1, 0)
+
+
+def test_req682_gate_failure_whose_text_names_conflicts_counts_sendbacks(sb):
+    s, _ = sb
+    _at(s, "merge")
+    why = "conflicts in: a.py. Merge it and resolve the conflicts."
+    assert gitops.route_merge_failure("db", ISSUE, s, why, "gate") == "sent back"
+    assert _counts(s) == (1, 0)
+
+
+def test_req682_conflict_kind_with_innocent_text_counts_conflicts(sb):
+    s, _ = sb
+    _at(s, "merge")
+    assert gitops.route_merge_failure("db", ISSUE, s, "the merge did not go through", "conflict")
+    assert _counts(s) == (0, 1)
+
+
+def test_req681_conflicts_and_red_gates_in_turn(sb):
+    s, calls = sb
+    _at(s, "merge")
+    assert [f(s) for f in (_merge_conflict, _red_gate, _merge_conflict, _red_gate)] == [
+        "sent back"
+    ] * 4
+    assert _counts(s) == (2, 2)
+    assert calls["label_add"] == []  # never needs-human
+
+
+def test_req681_conflict_budget_used_up(sb):
+    s, calls = sb
+    _at(s, "merge", conflict_sendbacks=3)
+    assert _merge_conflict(s) == "sent back"  # the route is reported; the unit is held
+    assert _counts(s) == (0, 3)
+    assert calls["status"] == []
+    assert calls["label_rm"] == ["ready-to-merge"]
+    assert calls["label_add"] == ["needs-human"]
+    assert any("conflict send-back limit reached: Merging develop" in m for m in calls["notify"])
+    assert ticket_repo(s).ticket("db", "t-1").node == "needs-human"
+
+
+def test_req681_red_gate_budget_keeps_its_own_hold_text(sb):
+    s, calls = sb
+    _at(s, "merge", sendbacks=3, conflict_sendbacks=1)
+    _red_gate(s)
+    assert any(
+        "send-back limit reached: After" in m and "conflict send-back" not in m
+        for m in calls["notify"]
+    )
+
+
+def test_req683_conflict_budget_renewed(sb):
+    from beads_orch.app import ticketflow
+
+    s, _ = sb
+    _at(s, "merge", sendbacks=1, conflict_sendbacks=3)
+    _merge_conflict(s)  # held at the conflict limit
+    # the human removes needs-human: the loop fires `selected` for a held ticket
+    assert ticketflow.fire("db", "t-1", "selected", state=s) is not None
+    assert _counts(s) == (1, 0)
+    ticket_repo(s).put(ticket_repo(s).ticket("db", "t-1").evolve(node="merge"))
+    assert _merge_conflict(s) == "sent back"
+    assert _counts(s) == (1, 1)
+
+
 def _s():
     return {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
 

@@ -44,7 +44,14 @@ MAX_SIGNATURES = 20
 _LEVELS = {"ticket": flowdef.TICKET, "review": flowdef.REVIEW}
 #: The unit kinds `orch flow drift` reports; any other prefix is a ticket (a bare Beads id).
 _UNIT_KINDS = ("ticket", "review", "change", "bug-batch", "mini-change", "archive")
-_COUNTERS = ("attempts", "review_rounds", "sendbacks", "replans", "escalations")
+_COUNTERS = (
+    "attempts",
+    "review_rounds",
+    "sendbacks",
+    "conflict_sendbacks",
+    "replans",
+    "escalations",
+)
 
 #: Edge id -> its effect, or `NONE`. The ticket and review levels share some edge ids.
 EFFECTS: dict[str, Effect | _NoEffect] = {

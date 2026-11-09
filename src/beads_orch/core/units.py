@@ -140,6 +140,7 @@ class _RunRecord:
     attempts: int = 0
     review_rounds: int = 0
     sendbacks: int = 0
+    conflict_sendbacks: int = 0
     replans: int = 0
     history: tuple[str, ...] = ()
     findings: str | None = None

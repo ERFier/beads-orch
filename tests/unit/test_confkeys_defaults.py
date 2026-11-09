@@ -21,6 +21,7 @@ LITERAL_FALLBACK = re.compile(
     [
         ("general.timeout_s", 3600),
         ("general.max_sendbacks", 3),
+        ("general.max_conflict_sendbacks", 3),
         ("general.security_review_role", "security-review"),
     ],
 )
@@ -55,3 +56,9 @@ def test_gate_hang_keys_are_released_and_tune_acceptance_gate(path):
     assert path in gate.tunes
     gate_doc = (PACKAGE.parents[1] / "docs/guide/how/gate.md").read_text(encoding="utf-8")
     assert path.rsplit(".", 1)[-1] in gate_doc
+
+
+@pytest.mark.parametrize("name", ["orch.toml", "orch-workspace.toml"])
+def test_req681_templates_carry_the_commented_conflict_key(name):
+    text = (PACKAGE / "templates" / name).read_text(encoding="utf-8")
+    assert "# max_conflict_sendbacks = 3 " in text
