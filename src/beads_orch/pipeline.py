@@ -24,6 +24,7 @@ from pathlib import PurePosixPath
 from typing import TypeGuard
 
 from . import __version__, agents, candidates, config, confkeys, hooks, pool, progress
+from .adapters.gate import run_command
 from .adapters.git import vcs
 from .agents import install_fingerprint
 from .app import admission
@@ -91,7 +92,6 @@ from .gitops import (
     release_gate,
     release_movable,
     release_worktree,
-    run_command,
     slug,
     tag_exists,
     test_cmd,

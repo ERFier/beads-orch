@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import gitops
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.config import C
 from tests.integration.test_req_gate_reuse import _git, _issue
 
@@ -94,7 +95,7 @@ def test_req252_reuse_survives_a_new_temp_dir_per_run(roots, repo, tmp_path):
     C.general["timeout_s"] = 60
     log = tmp_path / "seen.txt"
     i = _issue(f'echo "$TMPDIR" >> {log}')
-    tree = gitops.gate_tree(str(repo))
+    tree = gate_adapter.gate_tree(str(repo))
     first: dict = {}
     second: dict = {}
     assert gitops.run_gate("db", i, str(repo), st=first)[0]
@@ -107,6 +108,6 @@ def test_req252_reuse_survives_a_new_temp_dir_per_run(roots, repo, tmp_path):
     assert first["gate_ok"]["fingerprint"] == second["gate_ok"]["fingerprint"]
     assert gitops.run_gate("db", i, str(repo), st=first)[0]
     assert len(_seen(log)) == 2  # reused, not run
-    assert gitops.gate_tree(str(repo)) == tree
+    assert gate_adapter.gate_tree(str(repo)) == tree
     assert _git(repo, "status", "--porcelain") == ""
     assert list(root.iterdir()) == []

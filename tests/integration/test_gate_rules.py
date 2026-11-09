@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops, journal
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.gitops import C
 from beads_orch.services import gate as gate_policy
@@ -249,7 +250,7 @@ def test_req323_no_rules(env):
     env.cmds["attempt_check_command"] = "true"
     del env.cmds["gate_rules"]
     scripts = []
-    real = gitops._gate_once
+    real = gate_adapter.stage_run
 
     def spy(db, path, setup, command, *a, **k):
         scripts.append((command, k.get("check", "")))
@@ -258,9 +259,9 @@ def test_req323_no_rules(env):
     def no_diff(*a, **k):
         raise AssertionError("git diff ran without rules")
 
-    env.mp.setattr(gitops, "_gate_once", spy)
-    real_diff = gitops.changed_paths
-    env.mp.setattr(gitops, "changed_paths", no_diff)
+    env.mp.setattr(gate_adapter, "stage_run", spy)
+    real_diff = gate_adapter.changed_paths
+    env.mp.setattr(gate_adapter, "changed_paths", no_diff)
     ticket(env, "t2", ["docs/a.md"], checkout=True)
     i = {"id": "t2", "description": ""}
     st: dict = {}
@@ -271,7 +272,7 @@ def test_req323_no_rules(env):
     assert st["gate_ok"]["fingerprint"] == gate_policy.fingerprint(
         gitops.C.gate_shell, "", f"true && {selected}"
     )
-    env.mp.setattr(gitops, "changed_paths", real_diff)  # merge gates always diff
+    env.mp.setattr(gate_adapter, "changed_paths", real_diff)  # merge gates always diff
     for scope in ("full", "integration"):
         st = {}
         gitops.run_gate("db", i, env.repo, merge=True, st=st, scope=scope)

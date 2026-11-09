@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import gitops
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.gitops import C
 
 
@@ -24,7 +25,7 @@ def gate(monkeypatch, tmp_path):
         commands.append(command)
         return (0, "", False, False)
 
-    monkeypatch.setattr(gitops, "_gate_once", once)
+    monkeypatch.setattr(gate_adapter, "stage_run", once)
 
     def run(i):
         assert gitops.run_gate("db", i, "/x")[0] is True
@@ -72,7 +73,7 @@ def test_req416_field_wins_over_test_line(gate):
 def test_req416_gate_rules_see_the_field(monkeypatch):
     rules = [{"name": "docs", "paths": ["docs/**"], "command": "make docs"}]
     monkeypatch.setattr(C, "repos", {"db": {"gate_rules": rules}}, raising=False)
-    monkeypatch.setattr(gitops, "changed_paths", lambda path, base: ("docs/a.md",))
+    monkeypatch.setattr(gate_adapter, "changed_paths", lambda path, base: ("docs/a.md",))
     own = {"id": "t-1", "metadata": {"test": "make check"}, "description": ""}
     plan = gitops.gate_plan("db", own, "/x", merge=False, scope="attempt", changed_base="b")
     assert (plan.selected, plan.by_rules) == ("make check", False)

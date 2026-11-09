@@ -7,7 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from beads_orch import config as config_module
 from beads_orch import gitops, loop
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.services import gate as gate_policy
 
 RED = 'echo "FAILED tests/other.py::test_a"; test ! -f bad.txt'
@@ -45,10 +47,13 @@ def env(tmp_path, monkeypatch):
         tmp_root=None,
     )
     monkeypatch.setattr(gitops, "C", config)
+    monkeypatch.setattr(gate_adapter, "C", config)
+    # gatebackends reads config.C, the real object
+    monkeypatch.setattr(config_module.C, "gate_shell", config.gate_shell, raising=False)
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "change_of", lambda db, tid, s: None)
-    monkeypatch.setattr(gitops, "run_root", lambda: tmp_path / "run")
+    monkeypatch.setattr(gate_adapter, "run_root", lambda: tmp_path / "run")
     return repo
 
 
@@ -71,7 +76,7 @@ def _no_run(env, monkeypatch, findings):
         calls.append(cmd)
         raise RuntimeError("must not run")
 
-    monkeypatch.setattr(gitops, "run_command", spy)
+    monkeypatch.setattr(gate_adapter, "run_command", spy)
     s = _state(findings)
     assert gitops.target_red("db", ITEM, s, str(env)) is False
     assert calls == []
@@ -120,7 +125,7 @@ def test_worktree_is_removed_when_the_run_raises(env, tmp_path, monkeypatch, exc
     def boom(*a, **k):
         raise exc
 
-    monkeypatch.setattr(gitops, "run_command", boom)
+    monkeypatch.setattr(gate_adapter, "run_command", boom)
     s = _state(_findings(RED, NAMED))
     assert gitops.target_red("db", ITEM, s, str(env)) is False
     assert "target_red" not in s["tickets"]["db:t-1"]

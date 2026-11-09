@@ -6,7 +6,8 @@ import types
 
 import pytest
 
-from beads_orch.gitops import gate_script
+from beads_orch.adapters import gate as gate_adapter
+from beads_orch.adapters.gate import gate_script
 from beads_orch.services import gate as gate_policy
 from tests.unit.test_gate import _gate_env, _git, _issue
 
@@ -46,19 +47,19 @@ def test_trailing_backslash_setup(tmp_path):
 
 import tempfile  # noqa: E402
 
-from beads_orch import gitops  # noqa: E402
+from beads_orch import gitops, util  # noqa: E402
 
 
 def test_run_gate_setup_composes_and_passes(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "export A=1")
     seen = []
-    real = gitops.sh
+    real = util.sh
 
     def spy(argv, **kw):
         seen.append(argv)
         return real(argv, **kw)
 
-    monkeypatch.setattr(gitops, "sh", spy)
+    monkeypatch.setattr(util, "sh", spy)
     cmd = 'test "$A" = 1'
     assert gitops.run_gate("r", _issue(cmd), tmp_path) == (True, "", "code")
     assert seen[0][-1] == gate_script("export A=1", cmd)
@@ -92,13 +93,13 @@ def test_run_gate_uses_configured_gate_shell(monkeypatch, tmp_path):
     bash = shutil.which("bash")
     monkeypatch.setattr(gitops.C, "gate_shell", [bash, "-lc"], raising=False)
     seen = []
-    real = gitops.sh
+    real = util.sh
 
     def spy(argv, **kw):
         seen.append(argv)
         return real(argv, **kw)
 
-    monkeypatch.setattr(gitops, "sh", spy)
+    monkeypatch.setattr(util, "sh", spy)
     assert gitops.run_gate("r", _issue('test "$A" = 1'), tmp_path) == (True, "", "code")
     assert seen == [[bash, "-lc", gate_script("export A=1", 'test "$A" = 1')]]
 
@@ -131,7 +132,7 @@ def test_gate_tree_matches_write_tree_and_keeps_index(repo):
     (repo / "new.txt").write_text("n\n")
     (repo / "a.txt").write_text("changed\n")
     before = _git(repo, "diff", "--cached", "--name-only")
-    tree = gitops.gate_tree(str(repo))
+    tree = gate_adapter.gate_tree(str(repo))
     assert _git(repo, "diff", "--cached", "--name-only") == before == ""
     _git(repo, "add", "-A")
     assert tree == _git(repo, "write-tree")
@@ -140,31 +141,31 @@ def test_gate_tree_matches_write_tree_and_keeps_index(repo):
 def test_gate_tree_none_outside_git(tmp_path):
     d = tmp_path / "plain"
     d.mkdir()
-    assert gitops.gate_tree(str(d)) is None
+    assert gate_adapter.gate_tree(str(d)) is None
 
 
 def test_gate_tree_none_when_add_fails(repo, monkeypatch):
-    real = gitops.sh
+    real = gate_adapter.sh
 
     def fake(cmd, **kw):
         if cmd[:2] == ["git", "add"]:
             return subprocess.CompletedProcess(cmd, 1, "", "boom")
         return real(cmd, **kw)
 
-    monkeypatch.setattr(gitops, "sh", fake)
-    assert gitops.gate_tree(str(repo)) is None
+    monkeypatch.setattr(gate_adapter, "sh", fake)
+    assert gate_adapter.gate_tree(str(repo)) is None
 
 
 def test_gate_tree_none_when_write_tree_fails(repo, monkeypatch):
-    real = gitops.sh
+    real = gate_adapter.sh
 
     def fake(cmd, **kw):
         if cmd[:2] == ["git", "write-tree"]:
             return subprocess.CompletedProcess(cmd, 1, "", "boom")
         return real(cmd, **kw)
 
-    monkeypatch.setattr(gitops, "sh", fake)
-    assert gitops.gate_tree(str(repo)) is None
+    monkeypatch.setattr(gate_adapter, "sh", fake)
+    assert gate_adapter.gate_tree(str(repo)) is None
 
 
 def test_green_run_writes_record_then_skips(repo, cfg, monkeypatch):
@@ -224,7 +225,7 @@ def test_switch_off_runs_but_records(repo, cfg, monkeypatch):
 
 
 def test_tree_failure_runs_gate_without_record(repo, cfg, monkeypatch):
-    monkeypatch.setattr(gitops, "gate_tree", lambda path: None)
+    monkeypatch.setattr(gate_adapter, "gate_tree", lambda path: None)
     calls = _gate_calls(monkeypatch)
     st: dict = {}
     assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
@@ -279,7 +280,7 @@ def test_timeout_real_process_keeps_output(monkeypatch):
     monkeypatch.setattr(gitops.C, "general", {"timeout_s": 3}, raising=False)
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-c"], raising=False)
     t0 = time.monotonic()
-    ok, why, kind = gitops._execute_gate("r", "echo MARK; sleep 60", ".")[:3]
+    ok, why, kind = gate_adapter.execute("r", "echo MARK; sleep 60", ".")[:3]
     assert time.monotonic() - t0 < 30
     assert (ok, kind) == (False, "code") and "MARK" in why and "after 3 s" in why
 
@@ -300,14 +301,14 @@ def run(tmp_path, setup, command):
 def _gate_calls(monkeypatch):
     """Spy on gate-shell runs only."""
     calls = []
-    real = gitops.sh
+    real = util.sh
 
     def spy(cmd, **kw):
         if cmd[0] == "bash":
             calls.append(cmd)
         return real(cmd, **kw)
 
-    monkeypatch.setattr(gitops, "sh", spy)
+    monkeypatch.setattr(util, "sh", spy)
     return calls
 
 
@@ -322,6 +323,7 @@ def jr(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
     logged: list[str] = []
     monkeypatch.setattr(gitops, "log", logged.append)
+    monkeypatch.setattr(gate_adapter, "log", logged.append)
 
     class Rig:
         lines = logged
@@ -335,14 +337,14 @@ def jr(cfg, monkeypatch, tmp_path):
                 ticks += [1000.0, 1000.0 + n]
             self.replies, self.ticks = list(replies), ticks
             clock = types.SimpleNamespace(monotonic=lambda: self.ticks.pop(0))
-            monkeypatch.setattr(gitops, "time", clock)  # only gitops sees the fake clock
+            monkeypatch.setattr(gate_adapter, "time", clock)  # only the adapter sees the fake clock
 
             def once(db, path, setup, command, timeout, *, env=None, check="", **kw):
                 self.commands.append(command)
                 reply = self.replies.pop(0)
                 return reply if len(reply) == 4 else (*reply, False)
 
-            monkeypatch.setattr(gitops, "_gate_once", once)
+            monkeypatch.setattr(gate_adapter, "stage_run", once)
 
         def journal(self):
             return [r for r in journal.read() if r["type"] == "gate"]
@@ -453,9 +455,9 @@ def test_failing_report_does_not_change_the_result(jr, cfg):
         raise RuntimeError("nope")
 
     jr.script(list(replies), seconds=(1, 1))
-    plain = gitops._execute_gate("db", "CMD", "/x")
+    plain = gate_adapter.execute("db", "CMD", "/x")
     jr.script(list(replies), seconds=(1, 1))
-    assert gitops._execute_gate("db", "CMD", "/x", boom) == plain
+    assert gate_adapter.execute("db", "CMD", "/x", boom) == plain
     assert "gate: report failed: RuntimeError" in jr.lines
 
 
@@ -474,25 +476,25 @@ def test_journal_write_failure_is_contained(jr, monkeypatch):
 
 def test_probe_gate_without_setup(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "")
-    assert gitops.probe_gate("r", str(tmp_path), "true", 30) == (0, False)
-    assert gitops.probe_gate("r", str(tmp_path), "false", 30) == (1, False)
+    assert gate_adapter.probe_gate("r", str(tmp_path), "true", 30) == (0, False)
+    assert gate_adapter.probe_gate("r", str(tmp_path), "false", 30) == (1, False)
 
 
 def test_probe_gate_failed_setup(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "fail3() { return 3; }; fail3")
-    assert gitops.probe_gate("r", str(tmp_path), "true", 30) == (3, True)
+    assert gate_adapter.probe_gate("r", str(tmp_path), "true", 30) == (3, True)
 
 
 def test_probe_gate_returns_no_output(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "echo SECRET-MARK")
-    result = gitops.probe_gate("r", str(tmp_path), "echo SECRET-MARK", 30)
+    result = gate_adapter.probe_gate("r", str(tmp_path), "echo SECRET-MARK", 30)
     assert result == (0, False)
     assert "SECRET-MARK" not in repr(result)
 
 
 def test_probe_gate_timeout(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "")
-    assert gitops.probe_gate("r", str(tmp_path), "sleep 5", 1) == (None, False)
+    assert gate_adapter.probe_gate("r", str(tmp_path), "sleep 5", 1) == (None, False)
 
 
 # --- pool admission of gates (ADR-0046 D3, REQ-265) ---
@@ -513,7 +515,7 @@ def test_req265_gate_outside_orch_run_starts_without_waiting(monkeypatch, tmp_pa
     _gate_env(monkeypatch, "")
     pool.uninstall()
     (tmp_path / "go-a").write_text("")
-    rc, *_ = gitops._gate_once(
+    rc, *_ = gate_adapter.stage_run(
         "r", str(tmp_path), "", _gate_script(tmp_path, "a"), 60, stage="attempt", ticket="r-1"
     )
     assert rc == 0
@@ -534,7 +536,7 @@ def test_req265_second_gate_waits_for_the_first(monkeypatch, tmp_path):
     events = tmp_path / "events"
 
     def gate(name, stage):
-        gitops._gate_once(
+        gate_adapter.stage_run(
             "r", str(tmp_path), "", _gate_script(tmp_path, name), 60, stage=stage, ticket=name
         )
 
@@ -582,7 +584,7 @@ def test_req267_waiting_gate_duration_excludes_the_wait(monkeypatch, tmp_path):
     runs = []
 
     def gate(name):
-        gitops._execute_gate("r", _gate_script(tmp_path, name), str(tmp_path), runs.append)
+        gate_adapter.execute("r", _gate_script(tmp_path, name), str(tmp_path), runs.append)
 
     threads = [threading.Thread(target=gate, args=(n,)) for n in "ab"]
     try:
@@ -666,7 +668,7 @@ def _release(tmp_path, *names):
 def _hold_first_gate(adm, tmp_path):
     """Start gate `a` (attempt) and wait until it runs and holds the only gate slot."""
     t, box = _in_thread(
-        lambda: gitops._gate_once(
+        lambda: gate_adapter.stage_run(
             "r", str(tmp_path), "", _gate_script(tmp_path, "a"), 60, stage="attempt", ticket="a"
         )
     )
@@ -684,7 +686,7 @@ def test_req265_probe_gate_never_waits_at_max_gates(monkeypatch, tmp_path):
     adm = _install_pool(monkeypatch, tmp_path)
     first = _hold_first_gate(adm, tmp_path)
     try:
-        rc, setup_failed = gitops.probe_gate("r", str(tmp_path), "echo probe >> events", 60)
+        rc, setup_failed = gate_adapter.probe_gate("r", str(tmp_path), "echo probe >> events", 60)
         assert (rc, setup_failed) == (0, False)
         assert _events(tmp_path) == ["start a", "probe"]
         assert not adm._waiting
@@ -697,8 +699,10 @@ def test_req265_probe_gate_never_waits_at_max_gates(monkeypatch, tmp_path):
 def _second_gate(kind, tmp_path):
     script = _gate_script(tmp_path, "b")
     if kind == "pipeline":
-        return lambda: gitops.run_command("r", tmp_path, script, 60, ticket="b")
-    return lambda: gitops._gate_once("r", str(tmp_path), "", script, 60, stage=kind, ticket="b")
+        return lambda: gate_adapter.run_command("r", tmp_path, script, 60, ticket="b")
+    return lambda: gate_adapter.stage_run(
+        "r", str(tmp_path), "", script, 60, stage=kind, ticket="b"
+    )
 
 
 @pytest.mark.parametrize("kind", ["attempt", "rerun", "merge", "release", "pipeline"])
@@ -726,7 +730,7 @@ def _assert_next_gate_runs(adm, tmp_path):
     assert not adm._running and not adm._waiting
     _release(tmp_path, "n")
     t, box = _in_thread(
-        lambda: gitops._gate_once(
+        lambda: gate_adapter.stage_run(
             "r", str(tmp_path), "", _gate_script(tmp_path, "n"), 60, stage="merge", ticket="n"
         )
     )
@@ -741,7 +745,7 @@ def test_req265_timed_out_gate_releases_its_admission(monkeypatch, tmp_path):
 
     adm = _install_pool(monkeypatch, tmp_path)
     try:
-        rc, *_ = gitops._gate_once(
+        rc, *_ = gate_adapter.stage_run(
             "r", str(tmp_path), "", "sleep 60", 1, stage="attempt", ticket="slow"
         )
         assert rc is None
@@ -754,16 +758,16 @@ def test_req265_raising_gate_releases_its_admission(monkeypatch, tmp_path):
     from beads_orch import pool
 
     adm = _install_pool(monkeypatch, tmp_path)
-    real = gitops.sh
+    real = util.sh
 
     def boom(*a, **k):
-        monkeypatch.setattr(gitops, "sh", real)
+        monkeypatch.setattr(util, "sh", real)
         raise OSError("no shell")
 
-    monkeypatch.setattr(gitops, "sh", boom)
+    monkeypatch.setattr(util, "sh", boom)
     try:
         with pytest.raises(OSError, match="no shell"):
-            gitops._gate_once("r", str(tmp_path), "", "true", 60, stage="attempt", ticket="x")
+            gate_adapter.stage_run("r", str(tmp_path), "", "true", 60, stage="attempt", ticket="x")
         _assert_next_gate_runs(adm, tmp_path)
     finally:
         pool.uninstall()
@@ -772,7 +776,7 @@ def test_req265_raising_gate_releases_its_admission(monkeypatch, tmp_path):
 def test_req265_recorded_command_and_fingerprint_do_not_depend_on_admission(monkeypatch, tmp_path):
     from beads_orch import pool
 
-    real = gitops.sh
+    real = util.sh
 
     def run_once(with_pool):
         seen, runs = [], []
@@ -781,14 +785,14 @@ def test_req265_recorded_command_and_fingerprint_do_not_depend_on_admission(monk
             seen.append(argv)
             return real(argv, **kw)
 
-        monkeypatch.setattr(gitops, "sh", spy)
+        monkeypatch.setattr(util, "sh", spy)
         if with_pool:
             _install_pool(monkeypatch, tmp_path)
         else:
             _gate_env(monkeypatch, "")
             pool.uninstall()
         try:
-            ok, *_ = gitops._execute_gate("r", "echo hi", str(tmp_path), runs.append)
+            ok, *_ = gate_adapter.execute("r", "echo hi", str(tmp_path), runs.append)
         finally:
             pool.uninstall()
         assert ok
@@ -851,7 +855,7 @@ def test_merge_gate_report_of_collection_failures_is_not_rerun(jr, cfg, monkeypa
             f.write(f"<testsuite>{cases}</testsuite>")
         return 1, "FAILED nothing readable\n", False, False
 
-    monkeypatch.setattr(gitops, "_gate_once", once)
+    monkeypatch.setattr(gate_adapter, "stage_run", once)
     ok, why, _kind = gitops.run_gate("db", _issue(), "/x", merge=True)
     assert ok is False and seen == [seen[0]] and "RERUN" not in seen
     assert "Collection problem" in why and "collection failure" in why
@@ -870,8 +874,8 @@ _REAL = '<testcase classname="tests.x" name="test_a"><failure message="assert 0"
 def test_report_mixing_a_real_failure_with_worker_errors_is_no_collection_failure(tmp_path):
     cases = _REAL + _GW.format(n=1)
     p = _junit(tmp_path / "r.xml", cases)
-    assert gitops.files_collection_failure([p]) == ""
-    assert gitops.report_collection_failure(str(tmp_path)) == ""
+    assert gate_adapter.files_collection_failure([p]) == ""
+    assert gate_adapter.report_collection_failure(str(tmp_path)) == ""
 
 
 def test_mixed_report_still_reruns(jr, cfg, monkeypatch):
@@ -889,7 +893,7 @@ def test_mixed_report_still_reruns(jr, cfg, monkeypatch):
             else (0, "", False, False)
         )
 
-    monkeypatch.setattr(gitops, "_gate_once", once)
+    monkeypatch.setattr(gate_adapter, "stage_run", once)
     ok, _why, _kind = gitops.run_gate("db", _issue(), "/x", merge=True)
     assert "RERUN" in seen and ok is True
 
@@ -897,23 +901,23 @@ def test_mixed_report_still_reruns(jr, cfg, monkeypatch):
 def test_unreadable_reports_yield_nothing_and_never_raise(tmp_path, monkeypatch):
     good = _junit(tmp_path / "good.xml", _GW.format(n=1))
     empty = _junit(tmp_path / "empty.xml", '<testcase classname="t" name="ok"/>')
-    assert gitops.files_collection_failure([empty]) == ""
+    assert gate_adapter.files_collection_failure([empty]) == ""
     bad = tmp_path / "bad.xml"
     bad.write_text("<testsuite><testcase")
-    assert gitops.files_collection_failure([str(bad)]) == ""
+    assert gate_adapter.files_collection_failure([str(bad)]) == ""
     link = tmp_path / "link" / "r.xml"
     link.parent.mkdir()
     link.symlink_to(good)
-    assert gitops.files_collection_failure([str(link)]) == ""
-    assert gitops.report_collection_failure(str(link.parent)) == ""
+    assert gate_adapter.files_collection_failure([str(link)]) == ""
+    assert gate_adapter.report_collection_failure(str(link.parent)) == ""
     txt = tmp_path / "r.txt"
     txt.write_text(f"<testsuite>{_GW.format(n=1)}</testsuite>")
-    assert gitops.files_collection_failure([str(txt)]) == ""
-    assert gitops.files_collection_failure([str(tmp_path / "missing.xml")]) == ""
-    assert gitops.report_collection_failure(str(tmp_path / "nodir")) == ""
-    assert gitops.files_collection_failure([good]) == "collection failure"
-    monkeypatch.setattr(gitops, "_REPORT_READ_LIMIT", 10)
-    assert gitops.files_collection_failure([good]) == ""
+    assert gate_adapter.files_collection_failure([str(txt)]) == ""
+    assert gate_adapter.files_collection_failure([str(tmp_path / "missing.xml")]) == ""
+    assert gate_adapter.report_collection_failure(str(tmp_path / "nodir")) == ""
+    assert gate_adapter.files_collection_failure([good]) == "collection failure"
+    monkeypatch.setattr(gate_adapter, "_REPORT_READ_LIMIT", 10)
+    assert gate_adapter.files_collection_failure([good]) == ""
 
 
 def test_passing_gate_with_collection_text_stays_a_pass(jr, cfg):
@@ -937,5 +941,5 @@ def test_collection_marker_is_the_match_only_and_finding_stays_bounded():
     )
     assert gate_policy.collection_failure(noise) == ""
     out = noise + "\nerrors during collection\n" + noise
-    text = gitops._failed("CMD", out, out[-2500:], gate_policy.collection_failure(out))
+    text = gate_adapter.failed_finding("CMD", out, out[-2500:], gate_policy.collection_failure(out))
     assert len(text) < 2500 + 400

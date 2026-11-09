@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline, pool
+from beads_orch import config as config_module
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events, reactions
 from beads_orch.ports.vcs import MergeOutcome
@@ -88,8 +90,9 @@ def env(tmp_path, monkeypatch):
         general=out.general,
         pipelines={"sys": out.cfg},
     )
-    for mod in (gitops, pipeline):
+    for mod in (gitops, pipeline, gate_adapter):
         monkeypatch.setattr(mod, "C", config)
+    monkeypatch.setattr(config_module.C, "gate_shell", config.gate_shell, raising=False)
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
@@ -514,8 +517,8 @@ def test_gate_setup_failure_and_timeout_and_towncrier_failure(env):
 def test_towncrier_timeout_and_setup_failure(env, monkeypatch):
     runs = iter(
         [
-            gitops.CommandRun(None, "", False, 1.0),
-            gitops.CommandRun(1, "no setup", True, 1.0),
+            gate_adapter.CommandRun(None, "", False, 1.0),
+            gate_adapter.CommandRun(1, "no setup", True, 1.0),
         ]
     )
     monkeypatch.setattr(pipeline, "run_command", lambda *a, **k: next(runs))

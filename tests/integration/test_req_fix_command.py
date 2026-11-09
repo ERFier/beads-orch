@@ -17,6 +17,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops, kinds
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.agents import Part
 from beads_orch.config import C
 from tests.integration.test_req_change_integration_sync import world  # noqa: F401
@@ -144,6 +145,7 @@ def test_req684_defect_result(work):
 def test_req684_resolution_ticket(run, monkeypatch):  # noqa: F811
     fixer = "! grep -q '<<<<<<<' a.py && git ls-files -u | wc -l | grep -qx 0 && touch fixed"
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)  # read by gatebackends
     monkeypatch.setattr(gitops.C, "repos", {"db": {"fix_command": fixer}}, raising=False)
     run.go()
     wt = str(run.wt)
@@ -250,13 +252,13 @@ def test_req684_command_only_from_orch_toml(work, monkeypatch, configured):
     if configured:
         C.repos["db"]["fix_command"] = "touch ran"
     commands: list[str] = []
-    real_once = gitops._gate_once
+    real_once = gate_adapter.stage_run
 
     def spy(db, path, setup, command, *a, **k):
         commands.append(command)
         return real_once(db, path, setup, command, *a, **k)
 
-    monkeypatch.setattr(gitops, "_gate_once", spy)
+    monkeypatch.setattr(gate_adapter, "stage_run", spy)
     work.act = _write("b.txt", "b\n")
     work.go()
     assert not (work.repo / "pwned").exists()
@@ -270,6 +272,7 @@ def test_req684_unresolved_merge_skips_fixer(run, monkeypatch):  # noqa: F811
     run.mode = "leave"
     fixer = "echo ran >> a.py; touch fixed"
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)  # read by gatebackends
     monkeypatch.setattr(gitops.C, "repos", {"db": {"fix_command": fixer}}, raising=False)
     run.go()
     assert run.failed == ["base merge not resolved: a.py"]

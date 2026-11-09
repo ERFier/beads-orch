@@ -32,6 +32,7 @@ from . import (
     util,
 )
 from .adapters.beads import tracker
+from .adapters.gate import run_root
 from .beads import (
     GATE_KEY,
     HOLD_LABELS,
@@ -71,10 +72,9 @@ from .gitops import (
     gate_command,
     gate_row,
     id_order,
-    pool_need,
-    run_root,
     test_line,
 )
+from .pool import pool_need
 from .state import decisions_text, memories_text
 from .store.questions import questions as question_repo
 from .util import TERM_ENV, direct_url_editable, git, log, program_path, run_temp, sh, temp_env

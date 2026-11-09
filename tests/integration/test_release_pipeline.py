@@ -15,6 +15,8 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline, pool
+from beads_orch import config as config_module
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events, reactions
 
@@ -97,7 +99,7 @@ def env(tmp_path, monkeypatch):
         pipelines={},
         releases={"sys": out.release},
     )
-    for mod in (gitops, pipeline):
+    for mod in (gitops, pipeline, gate_adapter, config_module):
         monkeypatch.setattr(mod, "C", config)
     out.config = config
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)

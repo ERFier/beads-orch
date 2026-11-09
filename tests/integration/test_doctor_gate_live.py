@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import doctor, hooks
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.config import C
 from beads_orch.doctor import make_context
 from beads_orch.strategies import Failure, Strategy
@@ -388,7 +389,7 @@ def test_req121_d_timeout_is_capped_at_600(app, monkeypatch):
         seen.append(timeout)
         return 0, False
 
-    monkeypatch.setattr(doctor.gitops, "probe_gate", probe)
+    monkeypatch.setattr(gate_adapter, "probe_gate", probe)
     C.general["timeout_s"] = 99999
     _gate(test_command="sh x")
     C.general["timeout_s"] = 30

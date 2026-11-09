@@ -7,6 +7,7 @@ import json
 import pytest
 
 from beads_orch import gitops, journal, schedule
+from beads_orch.adapters import gate as gate_adapter
 from tests.integration.test_gate import cfg, jr, repo  # noqa: F401 - fixtures
 
 GATE_KEYS = {
@@ -102,9 +103,9 @@ def test_req113_d_raising_report_matches_no_report(jr, cfg):  # noqa: F811
     for replies in scenarios:
         n = len(replies)
         jr.script(list(replies), seconds=(1,) * n)
-        plain = gitops._execute_gate("db", "CMD", "/x")
+        plain = gate_adapter.execute("db", "CMD", "/x")
         jr.script(list(replies), seconds=(1,) * n)
-        assert gitops._execute_gate("db", "CMD", "/x", boom) == plain
+        assert gate_adapter.execute("db", "CMD", "/x", boom) == plain
 
 
 def test_req113_d_run_gate_survives_journal_failure(jr, cfg, monkeypatch):  # noqa: F811
@@ -209,7 +210,7 @@ def test_req273_reused_gate_has_no_resource_fields(repo, cfg, jr):  # noqa: F811
 # ------------------------------------------------------------------ REQ-283
 
 
-_REAL_ONCE = gitops._gate_once
+_REAL_ONCE = gate_adapter.stage_run
 
 
 def _profile_lines(monkeypatch, acts, run):
@@ -224,7 +225,7 @@ def _profile_lines(monkeypatch, acts, run):
         monkeypatch.setattr(schedule, "current", lambda: act)
         return real(*a, **k)
 
-    monkeypatch.setattr(gitops, "_gate_once", once)
+    monkeypatch.setattr(gate_adapter, "stage_run", once)
     run()
     return seen
 

@@ -135,3 +135,17 @@ def test_req394_dash_name_refused_before_git(ws, monkeypatch, capsys, dashed):
         )
     assert args.f(args) == 2
     assert "must not start with '-'" in capsys.readouterr().err
+
+
+def test_req692_failing_gate_setup(repo, cfg, tmp_path, monkeypatch):
+    """A gate stage whose `gate_setup` exits 1 fails as env with today's message."""
+    from beads_orch.adapters import gate as gate_adapter
+
+    monkeypatch.setattr(C, "tmp_root", tmp_path / "tmp", raising=False)
+    (tmp_path / "tmp").mkdir()
+    cfg["gate_setup"] = "echo setup-said-no; false"
+    ok, why, kind, flaky = gate_adapter.execute(
+        "db", "true", str(repo), stage="merge", changed=None, rerun=False
+    )
+    assert (ok, kind, flaky) == (False, "env", None)
+    assert why == "gate setup failed (exit 1)\nsetup-said-no\n"

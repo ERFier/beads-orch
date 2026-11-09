@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch import gitops, util
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.gitops import C
 
 
@@ -96,12 +97,14 @@ def test_diff_oserror_writes_star(env, monkeypatch):
     def boom(*a, **k):
         raise OSError("no git")
 
-    monkeypatch.setattr(gitops, "sh", boom)
-    f = gitops.gate_files(str(env), "full", changed=True, changed_base="develop", report=False)
+    monkeypatch.setattr(gate_adapter, "sh", boom)
+    f = gate_adapter.gate_files(
+        str(env), "full", changed=True, changed_base="develop", report=False
+    )
     try:
         assert Path(f.changed).read_bytes() == b"*\0"
     finally:
-        gitops.remove_gate_files(f)
+        gate_adapter.remove_gate_files(f)
 
 
 @pytest.mark.req("REQ-170")
@@ -126,10 +129,10 @@ def test_attempt_gate_scope_only(env, tmp_path):
 @pytest.mark.req("REQ-170")
 def test_probe_and_run_command_get_no_gate_variables(env, tmp_path):
     out = setup_cmd(env, tmp_path)
-    gitops.probe_gate("db", str(env), C.repos["db"]["test_command"], 30)
+    gate_adapter.probe_gate("db", str(env), C.repos["db"]["test_command"], 30)
     assert (out / "scope").read_text().strip() == ""
     assert not (out / "changed").exists()
-    gitops.run_command("db", env, C.repos["db"]["test_command"], 30)
+    gate_adapter.run_command("db", env, C.repos["db"]["test_command"], 30)
     assert (out / "scope").read_text().strip() == ""
     assert not (out / "changed").exists()
 
@@ -160,7 +163,7 @@ def test_failure_timeout_and_raising_shell_remove_file(env, tmp_path, monkeypatc
     assert not merge_gate(env)[0]
     assert not os.path.exists(seen.read_text().strip())
     made = []
-    real = gitops.gate_files
+    real = gate_adapter.gate_files
 
     def spy(*a, **k):
         f = real(*a, **k)
@@ -170,8 +173,8 @@ def test_failure_timeout_and_raising_shell_remove_file(env, tmp_path, monkeypatc
     def raising(*a, **k):
         raise RuntimeError("shell gone")
 
-    monkeypatch.setattr(gitops, "gate_files", spy)
-    monkeypatch.setattr(gitops, "_gate_once", raising)
+    monkeypatch.setattr(gate_adapter, "gate_files", spy)
+    monkeypatch.setattr(gate_adapter, "stage_run", raising)
     with pytest.raises(RuntimeError):
         merge_gate(env)
     assert made and not os.path.exists(made[0])
@@ -199,18 +202,18 @@ def test_mkstemp_oserror_is_env_result_without_gate_process(env, tmp_path, monke
 
 @pytest.mark.req("REQ-170")
 def test_report_dir_created_and_removed_and_failed_removal_logged(env, monkeypatch):
-    f = gitops.gate_files(str(env), "full", changed=True, changed_base="", report=True)
+    f = gate_adapter.gate_files(str(env), "full", changed=True, changed_base="", report=True)
     assert Path(f.report).is_dir() and f.env["ORCH_GATE_REPORT"] == f.report
     assert stat.S_IMODE(os.stat(f.changed).st_mode) == 0o600
-    gitops.remove_gate_files(f)
+    gate_adapter.remove_gate_files(f)
     assert not os.path.exists(f.report) and not os.path.exists(f.changed)
     logged = []
-    monkeypatch.setattr(gitops, "log", logged.append)
+    monkeypatch.setattr(gate_adapter, "log", logged.append)
     monkeypatch.setattr(Path, "unlink", lambda *a, **k: (_ for _ in ()).throw(OSError("x")))
     monkeypatch.setattr(
-        gitops.shutil, "rmtree", lambda *a, **k: (_ for _ in ()).throw(OSError("y"))
+        gate_adapter.shutil, "rmtree", lambda *a, **k: (_ for _ in ()).throw(OSError("y"))
     )
-    gitops.remove_gate_files(f)
+    gate_adapter.remove_gate_files(f)
     assert logged == [
         "gate changed-paths file not removed: x",
         "gate report directory not removed: y",
@@ -231,7 +234,7 @@ def test_report_mkdtemp_failure_removes_changed_file(env, monkeypatch):
         tempfile, "mkdtemp", lambda *a, **k: (_ for _ in ()).throw(OSError("nodir"))
     )
     with pytest.raises(OSError):
-        gitops.gate_files(str(env), "full", changed=True, changed_base="", report=True)
+        gate_adapter.gate_files(str(env), "full", changed=True, changed_base="", report=True)
     assert made and not os.path.exists(made[0])
 
 
@@ -250,13 +253,13 @@ HOSTILE = [
 def test_req170_a_diff_argv_is_the_fixed_list(env, tmp_path, monkeypatch):
     setup_cmd(env, tmp_path)
     calls = []
-    real = gitops.sh
+    real = gate_adapter.sh
 
     def spy(cmd, *a, **k):
         calls.append(list(cmd))
         return real(cmd, *a, **k)
 
-    monkeypatch.setattr(gitops, "sh", spy)
+    monkeypatch.setattr(gate_adapter, "sh", spy)
     assert merge_gate(env, base="refs/heads/develop")[0]
     diffs = [c for c in calls if c[:2] == ["git", "diff"]]
     assert diffs == [
@@ -300,7 +303,9 @@ def test_req170_c_missing_ref_star_and_release_empty(env, tmp_path):
 
 @pytest.mark.req("REQ-170")
 def test_req170_d_file_location_and_mode(env, tmp_path):
-    f = gitops.gate_files(str(env), "full", changed=True, changed_base="develop", report=False)
+    f = gate_adapter.gate_files(
+        str(env), "full", changed=True, changed_base="develop", report=False
+    )
     try:
         p = Path(f.changed)
         assert p.parent.parent == C.tmp_root and p.parent.name.startswith("files-")
@@ -308,7 +313,7 @@ def test_req170_d_file_location_and_mode(env, tmp_path):
         wt = env.resolve()
         assert wt not in p.resolve().parents
     finally:
-        gitops.remove_gate_files(f)
+        gate_adapter.remove_gate_files(f)
     assert not os.path.exists(f.changed)
     assert list(C.tmp_root.iterdir()) == []
 
@@ -318,14 +323,14 @@ def test_req170_e_gate_shell_argv_same_with_and_without_file(env, tmp_path, monk
     setup_cmd(env, tmp_path)
     cmd = C.repos["db"]["test_command"]
     calls = []
-    real = gitops.sh
+    real = util.sh
 
     def spy(c, *a, **k):
         if list(c[: len(C.gate_shell)]) == list(C.gate_shell):
             calls.append((list(c), k.get("extra_env")))
         return real(c, *a, **k)
 
-    monkeypatch.setattr(gitops, "sh", spy)
+    monkeypatch.setattr(util, "sh", spy)
     assert gitops.run_gate("db", {"id": "t1"}, str(env))[0]  # attempt: no file
     assert merge_gate(env)[0]  # merge: with file
     (a, ea), (m, em) = calls
@@ -346,16 +351,26 @@ def test_req170_f_removed_after_pass(env, tmp_path):
 def test_req170_g_pipeline_command_step_gets_no_gate_variable(env, tmp_path, monkeypatch):
     from beads_orch import pipeline
 
-    assert pipeline.run_command is gitops.run_command
+    assert pipeline.run_command is gate_adapter.run_command
     seen = []
-    real = gitops.sh
+    real = util.sh
 
     def spy(c, *a, **k):
         seen.append(k.get("extra_env"))
         return real(c, *a, **k)
 
-    monkeypatch.setattr(gitops, "sh", spy)
-    gitops.run_command("db", env, "true", 30)
+    monkeypatch.setattr(util, "sh", spy)
+    gate_adapter.run_command("db", env, "true", 30)
     # ORCH_GATE_PHASES is offered to every local gate run (REQ-533); the files are not
     names = {k for e in seen if e for k in e if k.startswith("ORCH_GATE_")}
     assert seen and names <= {"ORCH_GATE_PHASES"}
+
+
+@pytest.mark.req("REQ-692")
+def test_req692_computed_paths_reach_the_data_file(env, tmp_path):
+    """With a rule the plan's paths are computed and written; without, the diff is."""
+    out = setup_cmd(env, tmp_path)
+    rule = {"name": "py", "paths": ["**/*.py"], "command": C.repos["db"]["test_command"]}
+    C.repos["db"]["gate_rules"] = [rule]
+    assert merge_gate(env)[0]
+    assert (out / "changed").read_bytes() == b"$(touch pwned).py\0a.py\0"

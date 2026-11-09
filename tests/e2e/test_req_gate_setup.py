@@ -15,8 +15,9 @@ import time
 
 import pytest
 
-from beads_orch import gitops
-from beads_orch.gitops import gate_script
+from beads_orch import gitops, util
+from beads_orch.adapters import gate as gate_adapter
+from beads_orch.adapters.gate import gate_script
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 MARKER = "zz-status-marker-zz"
@@ -83,7 +84,8 @@ def test_req26_a_no_setup_is_command_and_argv_unchanged(monkeypatch, tmp_path):
         calls.append((argv, kw))
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(gitops, "sh", fake_sh)
+    for mod in (util, gate_adapter, gitops):
+        monkeypatch.setattr(mod, "sh", fake_sh)
     assert gitops.run_gate("r", _issue("pytest"), tmp_path) == (True, "", "code")
     assert calls[0][0] == ["bash", "-lc", "pytest"]
 
@@ -185,7 +187,7 @@ def test_req27_e_mkstemp_oserror_propagates_and_gate_not_started(monkeypatch, tm
         raise OSError("disk full")
 
     monkeypatch.setattr(gitops.tempfile, "mkstemp", bad)
-    monkeypatch.setattr(gitops, "sh", lambda *a, **k: started.append(1))
+    monkeypatch.setattr(util, "sh", lambda *a, **k: started.append(1))
     with pytest.raises(OSError):
         gitops.run_gate("r", _issue("true"), tmp_path)
     assert not started
@@ -290,7 +292,7 @@ def test_req28_c_exit_zero_passes_and_no_read(monkeypatch, tmp_path):
     def no_read(status):
         raise AssertionError("status file read on a zero exit")
 
-    monkeypatch.setattr(gitops, "_setup_failed", no_read)
+    monkeypatch.setattr(gate_adapter, "setup_failed", no_read)
     ok, why, kind = gitops.run_gate(
         "r", _issue('printf setup > "$ORCH_GATE_STATUS"; exit 0'), tmp_path
     )

@@ -359,6 +359,7 @@ def test_req337_hj5_only_journal_writes_and_estimates_read_the_host():
             names = {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute)}
             if names & {"host_info", "host_name"}:
                 users.setdefault(file.name, set()).add(fn.name)
-    # agent line writer (agents), admission estimate and gate line writer (gitops): reports only
-    assert users["gitops.py"] == {"pool_need", "_journal_gate"}
-    assert set(users) == {"agents.py", "gitops.py"}
+    # agent line writer (agents), admission estimate (pool) and gate line writer (gitops): reports only
+    assert users["gitops.py"] == {"_journal_gate"}
+    assert users["pool.py"] == {"pool_need"}
+    assert set(users) == {"agents.py", "gitops.py", "pool.py"}

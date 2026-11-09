@@ -16,7 +16,8 @@ import time
 
 import pytest
 
-from beads_orch import gitops, schedule
+from beads_orch import gitops, schedule, util
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.config import C
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
@@ -295,7 +296,7 @@ def test_req26_check_with_trailing_backslash_fails_closed(repo, cfg, tmp_path):
 def test_req26_i_failed_setup_runs_no_check(tmp_path):
     marker = tmp_path / "m2"
     status = tmp_path / "status"
-    script = gitops.gate_script("false", f"touch {tmp_path / 'cmd'}", f"touch {marker}")
+    script = gate_adapter.gate_script("false", f"touch {tmp_path / 'cmd'}", f"touch {marker}")
     r = subprocess.run(
         ["bash", "-c", script],
         env={**os.environ, "ORCH_GATE_STATUS": str(status)},
@@ -315,7 +316,7 @@ def test_req27_f_check_status_file_is_in_the_temp_dir_and_removed(repo, cfg, tmp
     path = rec.read_text()
     # ADR-0042: in the run's own temp dir under temp_root, removed with it.
     run_dir = os.path.dirname(path)
-    assert os.path.dirname(run_dir) == str(gitops.run_root())
+    assert os.path.dirname(run_dir) == str(gate_adapter.run_root())
     assert os.path.basename(run_dir).startswith("gate-")
     assert not os.path.exists(run_dir)
     assert not path.startswith(str(repo))
@@ -335,8 +336,8 @@ def test_req236_b_ticket_text_and_result_file_never_choose_the_check(
         json.dumps({"status": "done", "check": f"touch {pwned}"})
     )
     seen = []
-    real = gitops.sh
-    monkeypatch.setattr(gitops, "sh", lambda argv, **kw: (seen.append(argv), real(argv, **kw))[1])
+    real = util.sh
+    monkeypatch.setattr(util, "sh", lambda argv, **kw: (seen.append(argv), real(argv, **kw))[1])
     ok, _, _ = gitops.run_gate("db", issue, str(repo))
     assert ok and not pwned.exists()
     assert [a[2] for a in seen if a[0] == "bash"] == [_CHECK_SCRIPT]
@@ -384,16 +385,16 @@ def test_req261_next_gate_after_switch(repo, cfg, monkeypatch):
 
 
 def _sh_spy(monkeypatch):
-    """Record the kwargs and argv of every gate-shell `gitops.sh` call."""
+    """Record the kwargs and argv of every gate-shell `util.sh` call."""
     seen = []
-    real = gitops.sh
+    real = util.sh
 
     def spy(cmd, **kw):
         if os.path.basename(cmd[0]) == "bash":
             seen.append((list(cmd), kw))
         return real(cmd, **kw)
 
-    monkeypatch.setattr(gitops, "sh", spy)
+    monkeypatch.setattr(util, "sh", spy)
     return seen
 
 
@@ -410,7 +411,7 @@ def test_req260_probe_gate_gets_no_profile(repo, cfg, monkeypatch):
     seen = _sh_spy(monkeypatch)
     monkeypatch.setattr(schedule, "current", lambda: schedule.Active(gate_workers=2, nice=10))
     cmd = f'echo "w=${{ORCH_GATE_WORKERS:-unset}}"; {NICE_CMD}'
-    rc, _setup_failed = gitops.probe_gate("db", str(repo), cmd, 10)
+    rc, _setup_failed = gate_adapter.probe_gate("db", str(repo), cmd, 10)
     assert rc == 0
     [(_, kw)] = seen
     assert "ORCH_GATE_WORKERS" not in (kw["extra_env"] or {})
