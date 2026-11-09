@@ -1026,6 +1026,26 @@ def run_command(db: str, path: Path, command: str, timeout: int, ticket: str = "
     return CommandRun(rc, output, setup_failed, time.monotonic() - started)
 
 
+def run_fix(db: str, path: str | Path, ticket: str) -> str | None:
+    """Run the repo's fix_command in a ticket worktree; return the failure cause, if any."""
+    command = C.repos.get(db, {}).get("fix_command")
+    if not isinstance(command, str) or not command:
+        return None
+    rc, _out, setup_failed, _check_failed = _gate_once(
+        db,
+        str(path),
+        C.repos[db].get("gate_setup", ""),
+        command,
+        C.general.get("timeout_s", confkeys.default("general.timeout_s")),
+        ticket=ticket,
+    )
+    if setup_failed:
+        return "gate_setup failed"
+    if rc is None:
+        return "timed out"
+    return None if rc == 0 else f"exit {rc}"
+
+
 def probe_gate(db: str, cwd: str, command: str, timeout: int) -> tuple[int | None, bool]:
     """Run `command` like a gate of repo `db` in `cwd` (ADR-0023 D5); output dropped."""
     setup = C.repos[db].get("gate_setup", "")
@@ -4248,6 +4268,17 @@ register_feature(
         summary="a failed gate is rerun once and a pass is recorded as flaky",
         default_on=True,
         tunes=("repos.*.gate_rerun",),
+    ),
+    module=__name__,
+)
+
+register_feature(
+    Feature(
+        "fix-command",
+        since="0.61.0",
+        keys=("repos.*.fix_command",),
+        docs="docs/guide/how/fix-command.md, docs/reference/configuration.md",
+        summary="a per-repo autofix command runs before each agent commit",
     ),
     module=__name__,
 )
