@@ -3911,6 +3911,22 @@ A same-priority unit waiting long behind a stream of higher-priority units is th
 
 **REQs touched** REQ-571..REQ-575 (class `spec`, change-slots), REQ-576 (dispatch-order); REQ-109, REQ-549, REQ-367, REQ-159, REQ-554, REQ-370 and "Stage counts and ages" MODIFIED, names and numbers kept; no new `security` REQ. **Outcome** no new risk, no new DFD id or STRIDE row, no rating of an existing risk changes, no human question. The requirement ↔ test mapping (status **planned**) is the paragraph after the Requirement index in `security-requirements.md`.
 
+## Change security review (ADR-0165)
+
+[ADR-0165](../adr/0165-change-security-review.md) and `openspec/changes/change-security-review` replace the per-ticket security review of a Change or BugBatch with an integration branch, one of whose tickets carries `security-sensitive`, by one review of the whole change at the change-level node `security-review` (REQ-704, REQ-705). Nothing of it is in `src/` on this branch.
+
+**Change assessed:** a new change-level node, a review ticket per round filed by orch, a new bundled prompt, and a planning ticket filed from a `changes_requested` result. **Crossings touched:** the existing agent output → orch crossing (the review's result file, as for every security review) and orch → Beads (tickets orch files, D2). No trust boundary and no class of untrusted input is new.
+
+- **Findings reach a planning ticket only escaped, cut and counted (REQ-709).** The `findings` and the unsatisfied requirements of a `changes_requested` result are agent output; orch puts them into the planning ticket's description only as one escaped JSON block of at most 30 findings, each field cut to 500 characters, with the omitted count. orch sets every label, parent, role and orch-key itself; the change name, epic and branches come from orch's change record, never from the result file. No finding text becomes a `TEST:` line, an argument or code (agent output stays untrusted data); the planner's `test_commands` go through the existing checks.
+- **The review is recognised by its change record, never by a label or link (REQ-706).** `process_review` treats a ticket as the change security review only when the record's `security_review.ticket` names it; a label or a `review_of` link, which an agent can add with `bd`, never makes a ticket a change review, so an agent cannot turn a ticket into one or approve a change through one.
+- **The review runs read-only and orch merges nothing from it (REQ-707).** The reviewer runs in a detached worktree at the integration branch's head; orch merges nothing from that worktree and discards any change the agent makes there with the worktree. No subprocess kind, push, tag, branch move, input or plugin-loading path is added; merges still go through `GitVcs.merge_into` after the approval rules.
+- **The loop never stops (REQ-711):** errors while filing, reading the result or moving on are logged and keep the node; no hook event is added. Bounded rounds (REQ-710) end in `needs-human` on the epic, availability only.
+- **Ticket reviews (REQ-705):** a ticket of a reviewed change gets its role's normal `review_role`; membership comes from orch's change record, not from a label, so dropping the label cannot skip the change review. A change without the label had no security review before either (the swap needed the label).
+
+**Threats rated** none new: tampering with the record field `security_review` needs a direct `state.json` write with the operator's privileges (out of scope (operator-privileged actor), the R-35 class); hostile finding text is covered by REQ-709's escaped block.
+
+**REQs touched** REQ-704..REQ-711 (class `spec`, change-security-review), indexed in `security-requirements.md`; no new `security` REQ. **Outcome** the change adds no DFD element or flow and no risk, no STRIDE row, no rating of an existing risk changes, no human question.
+
 ## Main threats and current controls
 
 | Threat | Control | Residual risk |
