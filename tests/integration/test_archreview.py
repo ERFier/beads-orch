@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import loop, state
+from beads_orch import flakydebt, loop, state
 from beads_orch.app import archreview, reactions
+from beads_orch.app import events as app_events
 from beads_orch.config import C
 from beads_orch.core.events import UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
+from tests.integration import test_flaky_debt as flaky
 from tests.integration.test_change_merge import env  # noqa: F401  (fixture)
 from tests.integration.test_gate_debt import DB, fill
 from tests.integration.test_test_budget import budget, merge  # noqa: F401  (fixture)
@@ -34,6 +36,9 @@ def gd(workspace, monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "_debt_seen", None)
     ws.logs = logs
     return ws
+
+
+flaky_env = flaky.env  # the flaky-debt setup of test_flaky_debt
 
 
 def section() -> dict:
@@ -79,6 +84,14 @@ def test_req697_change_merge_and_release_are_counted(gd):  # noqa: F811
     reactions.architecture_review(released())
     assert section()[DB]["changes"] == 1
     assert section()[DB]["requests"] == ["release"]
+    # the registration: the same events through the real bus count once more
+    app_events.reset()
+    try:
+        app_events.publish(change_merged(), released())
+    finally:
+        app_events.reset()
+    assert section()[DB]["changes"] == 2
+    assert section()[DB]["requests"] == ["release"]
 
 
 @pytest.mark.req("REQ-697")
@@ -108,6 +121,24 @@ def test_req697_reused_test_debt_ticket_requests_nothing(budget, monkeypatch):  
     e.open = [{"id": "td-1", "labels": ["test-debt"], "status": "open"}]
     merge(e)
     assert [c[0] for c in e.calls] == ["note", "note"] and asked == []
+
+
+@pytest.mark.req("REQ-697")
+def test_req697_new_test_debt_ticket_requests_a_review(budget, monkeypatch):  # noqa: F811
+    asked: list[tuple] = []
+    monkeypatch.setattr(archreview, "request_review", lambda *a: asked.append(a))
+    e = budget
+    e.open = []
+    merge(e)
+    assert "create" in [c[0] for c in e.calls] and asked == [("db", "test-debt")]
+
+
+@pytest.mark.req("REQ-697")
+def test_req697_new_flaky_debt_ticket_requests_a_review(flaky_env):
+    turn_on(on=["debt"])
+    flaky.journal_flakes()
+    flakydebt.check({})
+    assert section()[DB]["requests"] == ["debt:flaky-debt"]
 
 
 @pytest.mark.req("REQ-703")
