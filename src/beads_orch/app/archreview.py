@@ -6,7 +6,49 @@ prompt come with later tickets of the change.
 
 from __future__ import annotations
 
-from .. import config, hooks
+from .. import config, hooks, state
+from ..config import C
+from ..services import archreview as review
+from ..util import log
+
+SECTION = "architecture_review"
+_logged: set[str] = set()  # repos whose malformed entry was logged (once per process)
+
+
+def _repo_on(db: str) -> bool:
+    repo = C.repos.get(db)
+    return isinstance(repo, dict) and config.architecture_review(repo) is not None
+
+
+def record(db: str, *, change: bool = False, request: str | None = None) -> None:
+    """Add one change and/or a request to the repo's entry; never raises (REQ-703)."""
+    try:
+        if not _repo_on(db):
+            return
+
+        def apply(doc: dict) -> dict:
+            section = doc.get(SECTION)
+            if not isinstance(section, dict):
+                section = doc[SECTION] = {}
+            entry, bad = review.read_entry(section.get(db))
+            if bad and db not in _logged:
+                _logged.add(db)
+                log(f"{db}: architecture review state entry malformed, treated as empty")
+            if change:
+                entry["changes"] += 1
+            if request is not None and request not in entry["requests"]:
+                entry["requests"].append(request)
+            section[db] = entry
+            return doc
+
+        state._rewrite_state(apply, "architecture-review")
+    except Exception as ex:  # noqa: BLE001 - a trigger never stops the loop
+        log(f"{db}: architecture review record failed: {type(ex).__name__}")
+
+
+def request_review(db: str, reason: str) -> None:
+    """Record `debt:<reason>` for the repo's next review when the review is on; never raises."""
+    record(db, request=f"debt:{reason}")
 
 
 def _on(cfg: config.Config) -> bool:
