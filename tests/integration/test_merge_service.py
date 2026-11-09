@@ -13,8 +13,10 @@ import pytest
 
 from beads_orch import gitops, hooks, pool, specs
 from beads_orch import state as state_mod
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
+from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
 from beads_orch.config import C
 from beads_orch.core.merge import MergeKind, MergeStep
@@ -31,6 +33,8 @@ from tests.integration.test_pipeline_release import start as release_start
 from tests.integration.test_pipeline_release import tick as release_tick
 from tests.integration.test_req_empty_branch import _noop, _workspace
 from tests.integration.test_req_merge_mechanics import env, g, run_merge  # noqa: F401
+
+REAL_RUN_GATE = gates.run_gate  # before any fixture stubs it
 
 
 @pytest.fixture
@@ -115,18 +119,35 @@ def test_req620_target_moved_during_the_gate(merge_env, monkeypatch):
 @pytest.mark.parametrize(("approved", "kind"), [(True, "approval-moved"), (False, "moved")])
 def test_req620_head_moved_after_the_approval(merge_env, monkeypatch, approved, kind):
     e = merge_env
-    gates = []
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: gates.append(a) or (True, "", "code"))
+    ran = []
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: ran.append(a) or (True, "", "code"))
     ok, why, got = gitops.do_merge("db", "t-1", e.s, decided="a" * 40, approved=approved)
     assert (ok, got) == (False, kind) and "moved after the approval" in why
-    assert gates == [] and e.log.closes == []
+    assert ran == [] and e.log.closes == []
 
 
 def test_req620_failing_gate(merge_env, monkeypatch):
     e = merge_env
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (False, "red", "code"))
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (False, "red", "code"))
     before = g(e.repo, "rev-parse", "develop")
     assert run_merge(e) == (False, "After merging develop: red", "gate")
+    assert g(e.repo, "rev-parse", "develop") == before and e.log.closes == []
+
+
+@pytest.mark.req("REQ-693")
+def test_req693_merge_service_gate(merge_env, monkeypatch):
+    e = merge_env
+    monkeypatch.setattr(gates, "run_gate", REAL_RUN_GATE)  # the env stubs it; TicketGate runs it
+    monkeypatch.setitem(C.repos["db"], "test_command", "false")
+    monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
+    monkeypatch.setattr(C, "general", {}, raising=False)
+    monkeypatch.setattr(
+        gate_adapter, "stage_run", lambda *a, **k: (1, "boom: it is red", False, False)
+    )
+    before = g(e.repo, "rev-parse", "develop")
+    ok, why, kind = run_merge(e)
+    assert (ok, kind) == (False, "gate")
+    assert why.startswith("After merging develop: ") and "boom: it is red" in why
     assert g(e.repo, "rev-parse", "develop") == before and e.log.closes == []
 
 

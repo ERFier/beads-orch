@@ -143,3 +143,49 @@ def test_req522_replan_record_names_and_membership(monkeypatch):
     assert gitops.replan_record_of("db", "x-7", s) == record(s, rk)
     assert gitops.replan_record_of("db", "x-7.1", s) is None
     assert gitops.ticket_base("db", {"id": "x-7"}, s) == "develop"
+
+
+def _plan_env(monkeypatch, issues: dict[str, dict]):
+    """kinds with a fake Beads: `issues` by id; returns the logs and the added dependencies."""
+    from beads_orch import kinds
+
+    logs: list[str] = []
+    deps: list[tuple] = []
+    monkeypatch.setattr(kinds, "log", logs.append)
+    monkeypatch.setattr(kinds, "issue", lambda db, x: issues.get(x, {}))
+    monkeypatch.setattr(kinds, "blocks_ids", lambda i: [])
+    monkeypatch.setattr(kinds, "depends_transitively", lambda db, a, b: False)
+    monkeypatch.setattr(kinds, "dep_add", lambda db, a, b, t=None: deps.append((a, b, t)) or True)
+    return kinds, logs, deps
+
+
+def _issue(tid: str, files: str, **kw) -> dict:
+    return {"id": tid, "status": "open", "description": f"Files: {files}\n", **kw}
+
+
+@pytest.mark.parametrize(
+    ("files", "waits"),
+    [
+        ("src/beads_orch/gitops.py", True),
+        ("src/beads_orch/gitops.py, docs/x.md", True),
+        ("src/beads_orch/", True),
+        ("src/beads_orch/other.py", False),
+    ],
+)
+def test_plan_ticket_waits_for_in_flight_change_touching_its_files(monkeypatch, files, waits):
+    issues = {
+        "db-1": {"id": "db-1", "status": "open", "issue_type": "epic"},
+        "db-1.1": _issue("db-1.1", "src/beads_orch/gitops.py"),
+        "ex-2.1": _issue("ex-2.1", files),
+    }
+    kinds, logs, deps = _plan_env(monkeypatch, issues)
+    kinds._depend_on_in_flight("db", "ex-2", ["ex-2.1"], state())
+    assert deps == ([("ex-2.1", "db-1", "blocks")] if waits else [])
+    assert any("waits for in-flight change db-1" in line for line in logs) is waits
+
+
+def test_plan_ticket_of_the_change_itself_gets_no_dependency(monkeypatch):
+    issues = {"db-1.1": _issue("db-1.1", "a.py"), "db-1.2": _issue("db-1.2", "a.py")}
+    kinds, _logs, deps = _plan_env(monkeypatch, issues)
+    kinds._depend_on_in_flight("db", "db-1", ["db-1.2"], state())
+    assert deps == []

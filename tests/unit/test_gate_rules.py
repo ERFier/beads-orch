@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops
-from beads_orch.gitops import RuleChoice, choose_rules, glob_match
+from beads_orch.services import gate as gate_policy
+from beads_orch.services.gate import RuleChoice, choose_rules, glob_match
 
 
 @pytest.mark.parametrize(
@@ -36,7 +36,7 @@ def test_req322_glob(pattern, path, expected):
 
 
 def test_req322_glob_linear(monkeypatch):
-    original = gitops.fnmatch.fnmatchcase
+    original = gate_policy.fnmatch.fnmatchcase
     comparisons = 0
 
     def counted(name, pattern):
@@ -44,7 +44,7 @@ def test_req322_glob_linear(monkeypatch):
         comparisons += 1
         return original(name, pattern)
 
-    monkeypatch.setattr(gitops.fnmatch, "fnmatchcase", counted)
+    monkeypatch.setattr(gate_policy.fnmatch, "fnmatchcase", counted)
 
     def count(size):
         nonlocal comparisons
@@ -119,7 +119,7 @@ def test_req322_choice(rules, stage, paths, expected):
 
 
 def test_req322_glob_bounded(monkeypatch):
-    original = gitops.fnmatch.fnmatchcase
+    original = gate_policy.fnmatch.fnmatchcase
     comparisons = 0
 
     def counted(name, pattern):
@@ -127,7 +127,7 @@ def test_req322_glob_bounded(monkeypatch):
         comparisons += 1
         return original(name, pattern)
 
-    monkeypatch.setattr(gitops.fnmatch, "fnmatchcase", counted)
+    monkeypatch.setattr(gate_policy.fnmatch, "fnmatchcase", counted)
 
     long_path = "/".join(["docs", "x" * 95] + ["a"] * 1998)
     assert len(long_path) == 4096

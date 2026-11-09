@@ -13,6 +13,8 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline
+from beads_orch import config as config_module
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import events, reactions
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -56,7 +58,7 @@ def env(tmp_path, monkeypatch):
         general={"timeout_s": 60},
         pipelines={"sys": out.cfg},
     )
-    for mod in (gitops, pipeline):
+    for mod in (gitops, pipeline, gate_adapter, config_module):
         monkeypatch.setattr(mod, "C", config)
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)

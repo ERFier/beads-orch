@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 
 from beads_orch import gitops, util
+from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gate as gates
 from beads_orch.config import Config
 
 SRC = str(Path(__file__).resolve().parents[2] / "src")
@@ -152,7 +154,7 @@ def test_req32_e_one_popen_argument_list_no_shell_true(monkeypatch, tmp_path, sh
     monkeypatch.setattr(util.subprocess, "Popen", spy)
     wt = tmp_path / "wt"
     wt.mkdir()
-    ok, _why, _kind = gitops.run_gate("r", {"description": "TEST: true"}, wt)
+    ok, _why, _kind = gates.run_gate("r", {"description": "TEST: true"}, wt)
     assert ok
     assert len(calls) == 1
     args, kw = calls[0]
@@ -161,7 +163,7 @@ def test_req32_e_one_popen_argument_list_no_shell_true(monkeypatch, tmp_path, sh
     assert argv[0] == util.resolve(shell)[0]  # sh() resolves a bare program name via PATH
     assert argv[1 : len(shell)] == shell[1:]
     assert len(argv) == len(shell) + 1
-    assert argv[-1] == gitops.gate_script(setup, "true")
+    assert argv[-1] == gate_adapter.gate_script(setup, "true")
     assert not kw.get("shell")
 
 

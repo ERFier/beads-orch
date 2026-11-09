@@ -7,7 +7,9 @@ import subprocess
 
 import pytest
 
-from beads_orch import gitops, journal
+from beads_orch import journal
+from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gate as gates
 from beads_orch.gitops import C
 
 JUNIT = (
@@ -40,14 +42,15 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
     monkeypatch.delenv("ORCH_GATE_REPORT", raising=False)
     logs, lines = [], []
-    monkeypatch.setattr(gitops, "log", lambda m, *a, **k: logs.append(m))
-    monkeypatch.setattr(gitops, "_journal_gate", lambda **f: lines.append(f))
+    monkeypatch.setattr(gates, "log", lambda m, *a, **k: logs.append(m))
+    monkeypatch.setattr(gate_adapter, "log", lambda m, *a, **k: logs.append(m))
+    monkeypatch.setattr(gates, "journal_gate", lambda **f: lines.append(f))
     return repo, logs, lines, tmp_path
 
 
 def merge_gate(repo, cmd):
     C.repos["db"]["test_command"] = cmd
-    return gitops.run_gate("db", {"id": "t1"}, str(repo), merge=True, changed_base="develop")
+    return gates.run_gate("db", {"id": "t1"}, str(repo), merge=True, changed_base="develop")
 
 
 def report_logs(logs):
@@ -99,7 +102,7 @@ def test_attempt_gate_and_rerun_have_no_report_dir(env):
     C.repos["db"]["gate_rerun"] = f'echo "rerun:${{ORCH_GATE_REPORT-unset}}" >> {out}/env'
     cmd = f'echo "first:${{ORCH_GATE_REPORT-unset}}" >> {out}/env; false'
     C.repos["db"]["test_command"] = cmd
-    assert gitops.run_gate("db", {"id": "a", "description": f"TEST: {cmd}"}, str(repo))
+    assert gates.run_gate("db", {"id": "a", "description": f"TEST: {cmd}"}, str(repo))
     cmd = f'echo "merge:${{ORCH_GATE_REPORT-unset}}" >> {out}/env; false'
     merge_gate(repo, cmd)  # each rerun passes: flaky, still no report variable
     got = (out / "env").read_text().splitlines()
@@ -118,14 +121,14 @@ def test_report_dir_is_outside_the_worktree_and_removed(env):
     assert d and not d.startswith(str(repo)) and "orch-gate-report-" in d
     # ADR-0042: inside the gate's per-run dir under temp_root, removed with it.
     run_dir = os.path.dirname(d)
-    assert os.path.dirname(run_dir) == str(gitops.run_root())
+    assert os.path.dirname(run_dir) == str(gate_adapter.run_root())
     assert not os.path.exists(run_dir)
 
 
 def test_release_gate_journals_tests(env):
     repo, logs, lines, _ = env
     C.repos["db"]["test_command"] = f"echo '{JUNIT}' > $ORCH_GATE_REPORT/r.xml"
-    ok, why, _ = gitops.release_gate("db", repo, "rel")
+    ok, why, _ = gates.release_gate("db", repo, "rel")
     assert ok and not why
     assert lines[0]["stage"] == "release" and isinstance(lines[0]["tests"], dict)
     assert report_logs(logs) == []
@@ -134,7 +137,7 @@ def test_release_gate_journals_tests(env):
 def test_release_gate_without_report_and_with_parser_failure(env, monkeypatch):
     repo, logs, lines, _ = env
     C.repos["db"]["test_command"] = "true"
-    assert gitops.release_gate("db", repo, "rel")[0]
+    assert gates.release_gate("db", repo, "rel")[0]
     assert lines[0]["tests"] is None
     assert report_logs(logs) == ["rel: gate report: no JUnit files"]
 
@@ -142,7 +145,7 @@ def test_release_gate_without_report_and_with_parser_failure(env, monkeypatch):
         raise RuntimeError("x")
 
     monkeypatch.setattr(journal, "junit_summary", boom)
-    assert gitops.release_gate("db", repo, "rel")[0]
+    assert gates.release_gate("db", repo, "rel")[0]
     assert lines[1]["tests"] is None and lines[1]["outcome"] == "passed"
     assert report_logs(logs)[-1] == "rel: gate report: failed"
 

@@ -15,8 +15,11 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, gitops, hooks, pipeline, pool
+from beads_orch import config as config_module
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events, reactions
+from beads_orch.app import gate as gates
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
@@ -97,7 +100,7 @@ def env(tmp_path, monkeypatch):
         pipelines={},
         releases={"sys": out.release},
     )
-    for mod in (gitops, pipeline):
+    for mod in (gitops, pipeline, gate_adapter, config_module, gates):
         monkeypatch.setattr(mod, "C", config)
     out.config = config
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
@@ -114,7 +117,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(pipeline, "install_fingerprint", lambda: (("a", 1),))
     monkeypatch.setattr(pipeline, "_agent_hold", set())
     monkeypatch.setattr(pipeline, "_agent_step", set())
-    monkeypatch.setattr(gitops, "_journal_gate", lambda **kw: None)
+    monkeypatch.setattr(gates, "journal_gate", lambda **kw: None)
     monkeypatch.setattr(pipeline, "_write_log", lambda db, step, o: out.outputs.append(o))
     monkeypatch.setattr(pipeline, "hold_human", lambda *a, **k: None)
     monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
