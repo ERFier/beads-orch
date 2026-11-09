@@ -8,7 +8,8 @@ from argparse import Namespace
 
 import pytest
 
-from beads_orch import cli, gitops, journal, loop
+from beads_orch import cli, journal, loop
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 
 
@@ -119,4 +120,4 @@ def test_req537_test_prefix_name():
     text = loop.gate_debt_text("r", 100, 10, 1, LAST, window_lines=lines)
     assert "TEST:rm -rf x" in block(text)["phases"]
     assert all(not ln.strip().upper().startswith("TEST:") for ln in text.splitlines())
-    assert gitops.gate_command({"id": "x", "description": text}) is None
+    assert gates.gate_command({"id": "x", "description": text}) is None

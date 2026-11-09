@@ -10,6 +10,7 @@ import subprocess
 import pytest
 
 from beads_orch import gitops
+from beads_orch.app import gate as gates
 
 REPO = "csaf-toolkit"
 FOLDER = "openspec/changes/x"
@@ -401,7 +402,7 @@ def test_req158_a_b_d_e_h_a_failing_command_holds_cleaned_and_other_tickets_run(
     # (e) no TEST: line, so the hold ticket yields no gate command
     assert not any(x.strip().upper().startswith("TEST:") for x in desc.splitlines())
     monkeypatch.setattr(gitops.C, "repos", {REPO: {}}, raising=False)
-    assert gitops.test_cmd(hold, REPO) == ""
+    assert gates.test_cmd(hold, REPO) == ""
     # (h) the other ticket ran, and its attempt count is untouched
     assert f"{other} ({REPO}): starting" in out
     st = _state(ws).get("tickets", {}).get(REPO, {}).get(other, {})

@@ -7,7 +7,7 @@ import subprocess
 import pytest
 
 from beads_orch.config import DEFAULT_GATE_SHELL, C
-from beads_orch.gitops import compose
+from beads_orch.services.gate import compose
 
 
 @pytest.mark.parametrize(

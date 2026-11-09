@@ -8,6 +8,8 @@ from datetime import datetime
 
 import pytest
 
+from beads_orch.app import gate as gates
+
 T = "csaf-toolkit-1"
 
 
@@ -725,7 +727,7 @@ def test_req334_hj1_no_raw_host_value_in_journal_status_doctor_or_csv(
     import hashlib
     from datetime import UTC
 
-    from beads_orch import agents, cli, doctor, gitops
+    from beads_orch import agents, cli, doctor
     from beads_orch.config import C
     from beads_orch.doctor import make_context
 
@@ -743,7 +745,7 @@ def test_req334_hj1_no_raw_host_value_in_journal_status_doctor_or_csv(
     # the production writers: the agent line (agents) and the gate line (gitops)
     agents._journal_run("csaf-toolkit", T, "fake", object(), "implementer", 1, "s", None,
                         run, "agent", False)  # fmt: skip
-    gitops._journal_gate(
+    gates.journal_gate(
         ticket=T, repo="csaf-toolkit", stage="merge", rerun_of=None, command="pytest", start=t,
         end=t, duration_s=1.0, outcome="passed", flaky=False, scope="full", cpus=4,
     )  # fmt: skip

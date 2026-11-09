@@ -52,6 +52,7 @@ from . import (
 )
 from .adapters.beads import tracker
 from .app import admission as _admission
+from .app import gate as gates
 from .app import readmodel as _read_model
 from .beads import (
     RELEASE_AFTER_KEY,
@@ -4195,9 +4196,9 @@ _STATUS_OF_OUTCOME = {"passed": "pass", "failed": "fail", "timeout": "timeout", 
 @contextlib.contextmanager
 def _replay_worktree(rp: Path, ref: str):
     """A temporary detached worktree of `ref` under the run root, gone afterwards."""
-    from . import gitops
+    from .adapters import gate as gate_adapter
 
-    root = gitops.run_root()
+    root = gate_adapter.run_root()
     root.mkdir(parents=True, exist_ok=True)
     top = Path(tempfile.mkdtemp(prefix="orch-gate-run-", dir=root))
     path = top / "wt"
@@ -4268,7 +4269,7 @@ def cmd_gate_run(a):
         runs = [keep] if keep else []
     with contextlib.ExitStack() as stack:
         where = path if path is not None else stack.enter_context(_replay_worktree(rp, ref))
-        done = gitops.replay_gate(db, item, where, a.stage, runs, ticket=ticket)
+        done = gates.replay_gate(db, item, where, a.stage, runs, ticket=ticket)
     if done is None:
         print(f"gate run: no gate command for stage {a.stage} in {db}", file=sys.stderr)
         return 2

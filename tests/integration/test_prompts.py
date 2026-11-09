@@ -144,7 +144,7 @@ def test_the_planner_writes_test_commands_as_selections(workspace):
 def test_note_gate_commit_fills_last_gate(tmp_path):
     import subprocess
 
-    from beads_orch.gitops import note_gate_commit
+    from beads_orch.app.gate import note_gate_commit
 
     subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
     subprocess.run(
@@ -174,7 +174,7 @@ def test_note_gate_commit_fills_last_gate(tmp_path):
 def test_gate_result_is_substituted_in_one_pass(workspace):
     ws = workspace()
     _load(ws)
-    from beads_orch.gitops import gate_result
+    from beads_orch.app.gate import gate_result
 
     last = {"command": "pytest $TICKET $ORCH", "commit": "a" * 40, "passed": True, "rerun": False}
     out = render(
