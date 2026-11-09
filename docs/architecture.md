@@ -119,7 +119,6 @@ flowchart LR
     change_approve_proposal[/"approve proposal"/]
     change_proposal_merge["proposal merge"]
     change_plan["plan"]
-    change_decisions["decisions"]
     change_tickets["tickets"]
     change_replan["replan"]
     change_archive["archive"]
@@ -130,15 +129,18 @@ flowchart LR
     change_propose -->|"no approval step"| change_proposal_merge
     change_approve_proposal -->|"approved"| change_proposal_merge
     change_proposal_merge -->|"into base"| change_plan
-    change_plan -->|"decisions created"| change_decisions
-    change_plan -->|"no decisions"| change_tickets
-    change_decisions -->|"done"| change_tickets
+    change_plan -->|"planned"| change_tickets
     change_tickets -. "replan" .-> change_replan
+    change_done -. "revised" .-> change_replan
     change_replan -->|"replanned"| change_tickets
     change_tickets -->|"done"| change_archive
+    change_tickets -->|"done"| change_change_merge
+    change_tickets -->|"done"| change_done
+    change_tickets -->|"merged"| change_done
+    change_tickets -->|"epic closed"| change_done
     change_archive -->|"integration branch"| change_change_merge
     change_archive -->|"no integration branch"| change_done
-    change_change_merge -->|"into integration branch"| change_done
+    change_change_merge -->|"into base"| change_done
   end
 ```
 <!-- end generated: flow change -->
@@ -231,6 +233,30 @@ flowchart LR
   end
 ```
 <!-- end generated: flow review -->
+
+The archive level (the sub-level of the change node `archive`):
+
+<!-- generated: flow archive -->
+```mermaid
+flowchart LR
+  subgraph archive["archive"]
+    archive_start(["start"])
+    archive_run["run"]
+    archive_merge["merge"]
+    archive_needs_human[/"needs human"/]
+    archive_archived(["archived"])
+    archive_closed(["closed"])
+    archive_start -->|"dispatched"| archive_run
+    archive_start -->|"cannot run"| archive_needs_human
+    archive_run -->|"archived"| archive_merge
+    archive_run -->|"failed"| archive_needs_human
+    archive_merge -. "sent back" .-> archive_run
+    archive_merge -->|"merged"| archive_archived
+    archive_needs_human -->|"label removed"| archive_start
+    archive_needs_human -->|"closed"| archive_closed
+  end
+```
+<!-- end generated: flow archive -->
 
 ## A ticket's life
 

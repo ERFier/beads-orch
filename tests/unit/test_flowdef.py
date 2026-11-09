@@ -69,6 +69,20 @@ def test_req399_change_level_links_ticket(tmp_path):
     assert next(n for n in graph["nodes"] if n["id"] == "tickets")["sublevel"] == "ticket"
 
 
+def test_req399_change_level_links_to_the_archive_level(tmp_path):
+    graph = level(config(tmp_path), "change")
+    assert next(n for n in graph["nodes"] if n["id"] == "archive")["sublevel"] == "archive"
+    assert "decisions" not in {n["id"] for n in graph["nodes"]}
+    assert level(config(tmp_path), "archive")["level"] == "archive"
+
+
+def test_req399_change_merge_moves_the_base(tmp_path):
+    graph = level(config(tmp_path), "change")
+    merge = edge(graph, "change-merge", "done", "into base")
+    assert merge["moves"] == "base"
+    assert merge["guards"] == ["base-check", "merge-gate", "approval", "merge-into"]
+
+
 def test_req399_ticket_level_links_review_level(tmp_path):
     graph = level(config(tmp_path), "ticket")
     assert next(n for n in graph["nodes"] if n["id"] == "review")["sublevel"] == "review"
@@ -147,6 +161,7 @@ def test_req401_enumerations(tmp_path):
         "change",
         "ticket",
         "review",
+        "archive",
     ]
     required = {
         "base": {"base-check", "merge-gate", "approval", "merge-into"},
@@ -243,18 +258,19 @@ def test_req400_renamed_bound_key():
 
 
 def test_req400_missing_function():
-    ticket, change, review = DEFINITION.levels
+    ticket, change, *rest = DEFINITION.levels
     nodes = (replace(change.nodes[0], code="gitops.no_such_function"), *change.nodes[1:])
-    definition = replace(DEFINITION, levels=(ticket, replace(change, nodes=nodes), review))
+    definition = replace(DEFINITION, levels=(ticket, replace(change, nodes=nodes), *rest))
     assert any("gitops.no_such_function" in problem for problem in drift(definition))
 
 
 def test_req400_engine_run_levels_are_not_checked_here():
-    ticket, change, review = DEFINITION.levels
+    ticket, change, review, archive = DEFINITION.levels
     tnodes = (replace(ticket.nodes[0], code="gitops.no_such_function"), *ticket.nodes[1:])
     rnodes = (replace(review.nodes[0], code="kinds.no_such_function"), *review.nodes[1:])
     definition = replace(
-        DEFINITION, levels=(replace(ticket, nodes=tnodes), change, replace(review, nodes=rnodes))
+        DEFINITION,
+        levels=(replace(ticket, nodes=tnodes), change, replace(review, nodes=rnodes), archive),
     )
     assert drift(definition) == []
 
@@ -268,7 +284,7 @@ def test_req400_bound_default_differs():
     assert "value 2" in problems[0]
 
 
-def test_req399_only_the_engine_composition_reads_definition():
+def test_req399_only_the_shadow_reads_the_definition():
     import ast
     from pathlib import Path
 
@@ -287,4 +303,5 @@ def test_req399_only_the_engine_composition_reads_definition():
                 names = [a.name for a in node.names]
             if any(n.split(".")[-1] == "flowdef" for n in names):
                 importers.add(module)
-    assert importers == {"cli", "graph", "app.readmodel", "app.ticketflow"}
+    # app/changeflow joins app/ticketflow once it exists (spec task 4.1); it may not be there yet.
+    assert importers - {"app.changeflow"} == {"cli", "graph", "app.readmodel", "app.ticketflow"}
