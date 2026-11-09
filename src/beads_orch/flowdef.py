@@ -64,6 +64,7 @@ BOUNDS = (
     Bound("review-rounds", "general.max_review_rounds", 2, "kinds.process_review"),
     Bound("replans", "general.max_replans", 1, "kinds.process_replan"),
     Bound("sendbacks", "general.max_sendbacks", 3, "gitops.send_back"),
+    Bound("conflict-sendbacks", "general.max_conflict_sendbacks", 3, "gitops.send_back"),
     # No orch.toml key: the value is the number of configured roles (ADR-0144 Decision 4).
     Bound("escalations", None, 0, None),
 )
@@ -138,12 +139,18 @@ TICKET = Level(
             "failed",
             "invalid decision, unresolved base merge or no change after a send-back",
         ),
-        Edge("post-run-checks", "implement", "base conflict", "send-back", bound="sendbacks"),
+        Edge(
+            "post-run-checks",
+            "implement",
+            "base conflict",
+            "send-back",
+            bound="conflict-sendbacks",
+        ),
         Edge(
             "post-run-checks",
             "needs-human",
-            "send-backs used up",
-            "base merge conflicts at the send-back limit",
+            "conflicts used up",
+            "conflict send-back limit reached",
         ),
         Edge(
             "post-run-checks",
@@ -186,7 +193,13 @@ TICKET = Level(
             "review requests changes",
             bound="review-rounds",
         ),
-        Edge("review", "implement", "base conflict", "send-back before review", bound="sendbacks"),
+        Edge(
+            "review",
+            "implement",
+            "base conflict",
+            "send-back before review",
+            bound="conflict-sendbacks",
+        ),
         Edge(
             "review",
             "implement",
@@ -195,12 +208,7 @@ TICKET = Level(
             bound="escalations",
         ),
         Edge("review", "replan", "rounds used up", "review rounds used up, escalated to a replan"),
-        Edge(
-            "review",
-            "needs-human",
-            "send-backs used up",
-            "base conflicts before the review at the send-back limit",
-        ),
+        Edge("review", "needs-human", "conflicts used up", "conflict send-back limit reached"),
         Edge("review", "needs-human", "rounds used up", "no escalation applies"),
         Edge("review", "approval", "approved", "review approved"),
         Edge(
@@ -211,8 +219,10 @@ TICKET = Level(
         ),
         Edge("approval", "human-approval", "human needed", "approval required"),
         Edge("human-approval", "merge", "orch approve", "human approved"),
-        Edge("merge", "implement", "send-back", "conflict or red merge gate", bound="sendbacks"),
+        Edge("merge", "implement", "send-back", "red merge gate", bound="sendbacks"),
+        Edge("merge", "implement", "base conflict", "send-back", bound="conflict-sendbacks"),
         Edge("merge", "needs-human", "send-backs used up", "send-back limit reached"),
+        Edge("merge", "needs-human", "conflicts used up", "conflict send-back limit reached"),
         Edge("merge", "merged", "into base", "base branch merge", _BASE_GUARDS, "base"),
         Edge(
             "merge",

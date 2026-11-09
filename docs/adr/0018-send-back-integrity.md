@@ -97,6 +97,8 @@ def send_back(db: str, i: dict, s: dict, why: str, path: str | None = None) -> b
 
 With the default, send-backs 1, 2 and 3 happen; the fourth becomes `needs-human` ("after the third send-back the ticket is labeled `needs-human` instead of being sent back a fourth time").
 
+*Amendment 2026-11-08:* base conflicts (after the run, before the review, and in the merge service's base sync) count against `[general] max_conflict_sendbacks` in the counter `conflict_sendbacks`, not against `max_sendbacks`, which keeps red and timed-out merge gates; a human release renews a used-up send-back counter. See [ADR-0157](0157-conflict-sendback-budget.md).
+
 ### 6. "No change after send-back"
 
 - On every counted send-back (`send_back` step 4) orch stores `st["sent_back"] = {"tree": <git rev-parse HEAD^{tree}>, "base": <git rev-parse <base>>}`, both run in the ticket worktree. If either call fails (empty output), `sent_back` is removed instead of written, so the check below cannot fire on bad data.

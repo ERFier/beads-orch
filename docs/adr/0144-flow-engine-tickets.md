@@ -124,6 +124,8 @@ Rejected:
 - **A counter field on `flowdef.Edge`.** It would add a key to every edge of the `orch-flow` document for what is an engine rule. Outcomes and conditions already live in the rule table (ADR-0139 Decision 2).
 - **Unifying the bound arithmetic** (for example, checking every bound before counting). It changes how many attempts or send-backs a ticket gets, which breaks parity.
 
+*Amendment 2026-11-08:* the bound `conflict-sendbacks` (`general.max_conflict_sendbacks`) uses the send-back arithmetic (check `conflict_sendbacks < max_conflict_sendbacks`, then count), and the release edge `needs-human>dispatch:label removed` renews used-up send-back counters: it sets `sendbacks` and `conflict_sendbacks` to 0 where each has reached its bound. See [ADR-0157](0157-conflict-sendback-budget.md).
+
 ### Decision 3: Effects per edge, run before the save
 
 *Amendment 2026-11-09:* [ADR-0161](0161-flow-engine-changes.md) Decision 4: the change and archive levels follow the same order (decide, run the effect, save, publish) in `app/changeflow`, with their own `EFFECTS` table; `app/changeflow` imports no effect module either.

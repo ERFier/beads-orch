@@ -28,6 +28,7 @@ security_review_role = "security-review"
 # gate_shell           = ["bash", "-lc"]  # argument list; the gate command is appended
 # max_replans          = 1    # completed replans per ticket before escalation goes to needs-human
 # max_sendbacks        = 3    # send-backs per ticket before it goes to needs-human
+# max_conflict_sendbacks = 3    # base-conflict send-backs per ticket before it goes to needs-human
 # prompt_share_pct   = 10    # share of a tool's context_tokens for the start prompt (1 to 50; ADR-0107)
 # wip_limit            = 2    # new work waits while more tickets are in review or merge; 0 = off
 # question_wait_minutes = 60 # log an open question for an answer agent waiting longer than this; 0 = off
