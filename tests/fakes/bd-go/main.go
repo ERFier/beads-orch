@@ -25,6 +25,7 @@ type Issue struct {
 	Assignee    string     `json:"assignee"`
 	Labels      []string   `json:"labels"`
 	Deps        []string   `json:"deps"`
+	Parent      string     `json:"parent,omitempty"`
 	Links       [][]string `json:"links,omitempty"`
 	Notes       string     `json:"notes,omitempty"`
 	Comments    []Comment  `json:"comments,omitempty"`
@@ -590,6 +591,9 @@ func main() {
 			Labels:    labels,
 			Deps:      []string{},
 		}
+		if parentVal, ok := optMaybe(args, "--parent"); ok && parentVal != "" {
+			issue.Parent = parentVal
+		}
 		if raw, ok := optMaybe(args, "--metadata"); ok {
 			var meta map[string]json.RawMessage
 			if err := json.Unmarshal([]byte(raw), &meta); err != nil {
@@ -680,6 +684,7 @@ func main() {
 		}
 		issue.Title = opt(args, "--title", issue.Title)
 		issue.Status = opt(args, "--status", issue.Status)
+		issue.Parent = opt(args, "--parent", issue.Parent)
 		issue.Assignee = opt(args, "--assignee", issue.Assignee)
 		for _, arg := range args {
 			if strings.HasPrefix(arg, "--assignee=") {
