@@ -2935,15 +2935,36 @@ def _paths_overlap(a: set[str], b: set[str]) -> bool:
     return False
 
 
+def _integration_paths(db: str, rec) -> set[str]:
+    """The paths the change's integration branch already changed against the base (read-only)."""
+    branch = rec.integration_branch or _gitops.integration_branch(rec.key, rec)
+    try:
+        r = git(
+            "diff",
+            "--no-renames",
+            "--no-ext-diff",
+            "--name-only",
+            "-z",
+            f"refs/heads/{_gitops.base_of(db)}...refs/heads/{branch}",
+            "--",
+            cwd=_gitops.ref_dir(db),
+            check=False,
+        )
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        return set()
+    return {x for x in r.stdout.split("\0") if x} if r.returncode == 0 else set()
+
+
 def _change_paths(db: str, rec) -> set[str]:
-    """The paths the open tickets of an in-flight change declare in their `Files:` sections."""
-    found: set[str] = set()
+    """The paths an in-flight change touches until it merges into the base.
+
+    Those its integration branch already changed against the base, plus the `Files:` sections of
+    all its member tickets, open or closed (a closed one has merged into the branch)."""
+    found = _integration_paths(db, rec)
     for member in rec.tickets:
         try:
             other = issue(db, member)
         except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
-            continue
-        if other.get("status") == "closed":
             continue
         found |= _scope_paths(_scope_sections(other.get("description") or "")[0])
     return found
@@ -2952,8 +2973,8 @@ def _change_paths(db: str, rec) -> set[str]:
 def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None:
     """Make a planned ticket wait for the epic of an in-flight change that touches its files.
 
-    The files are the paths of the ticket's `Files:` section; the change's are those of its open
-    member tickets. Each added dependency is logged; a ticket of the change itself is skipped."""
+    The files are the paths of the ticket's `Files:` section; the change's are `_change_paths`.
+    Each added dependency is logged; a ticket of the change itself is skipped."""
     changes = [r for r in change_repo(s).changes(db) if r.integration and r.epic]
     changes = [r for r in changes if not r.done and not r.blocked]
     if not changes:
