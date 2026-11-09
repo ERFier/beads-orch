@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import shutil
@@ -314,3 +315,55 @@ def test_req102_second_move_keeps_the_hold_without_needs_human(workspace, calls)
     assert _state(ws)["specs"][KEY]["change_merge"] != "merged"
     assert _git(ws, "branch", "--list", BRANCH)
     assert _epic(ws) == eid
+
+
+# ---- an unarchived change is not merged ------------------------------------------------------
+
+
+def test_change_merge_is_held_while_the_folder_is_unarchived_without_an_archive_ticket(
+    workspace, calls, tmp_path
+):
+    """The record has no archive ticket and the folder is on the integration branch: the change
+    merge holds (kind `archive`); with an archive ticket below the epic it goes on."""
+    ws = workspace()
+    _setup(ws, calls)
+    develop = _rev(ws, "develop")
+    eid = _drive_to_epic(ws)["id"]
+    # the state of event-reactions: folder on the branch, no archive ticket
+    wt = tmp_path / "wt"
+    _git(ws, "worktree", "add", "-q", "--detach", str(wt), BRANCH)
+    folder = wt / KEY.split(":", 1)[1]
+    folder.mkdir(parents=True)
+    (folder / "proposal.md").write_text("# Proposal\n", encoding="utf-8")
+    for args in (["add", "."], ["commit", "-qm", "Unarchive"]):
+        subprocess.run([REAL_GIT, *args], cwd=wt, check=True, capture_output=True)
+    n = subprocess.run(
+        [REAL_GIT, "rev-parse", "HEAD"], cwd=wt, check=True, capture_output=True, text=True
+    ).stdout.strip()
+    _git(ws, "update-ref", f"refs/heads/{BRANCH}", n)
+    _git(ws, "worktree", "remove", "--force", str(wt))
+    db = ws.root / REPO / ".beads" / "db.json"
+    data = json.loads(db.read_text(encoding="utf-8"))
+    archive = next(i for i, x in data["i"].items() if x["title"].startswith("Archive"))
+    title = data["i"][archive]["title"]
+    data["i"][archive]["title"] = "Something else"
+    db.write_text(json.dumps(data), encoding="utf-8")
+    state_file = ws.sys / ".orchestra" / "state.json"
+    state = json.loads(state_file.read_text(encoding="utf-8"))
+    state["specs"][KEY].pop("archive_ticket", None)
+    state["specs"][KEY].pop("archive_node", None)
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    out = ws.approve_and_run(eid)
+
+    assert _rev(ws, "develop") == develop
+    assert "still unarchived" in out and "no archive ticket" in out
+    assert _state(ws)["specs"][KEY]["change_merge"] != "merged"
+
+    data = json.loads(db.read_text(encoding="utf-8"))
+    data["i"][archive]["title"] = title  # the archive ticket exists again
+    db.write_text(json.dumps(data), encoding="utf-8")
+    ws.bd(REPO, "label", "remove", eid, "needs-human")
+    ws.approve_and_run(eid)
+
+    assert _rev(ws, "develop") != develop
