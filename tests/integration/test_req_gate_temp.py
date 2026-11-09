@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from tests.integration.test_req_gate_reuse import _git, _issue
 
@@ -57,7 +57,7 @@ def test_req251_killed_gate_leaves_no_temp_entry(roots, repo, tmp_path, setup):
         'mkdir -p "$TMPDIR/pytest-of-x/pytest-0" && touch "$TMPDIR/pytest-of-x/pytest-0/f"; '
         "sleep 30"
     )
-    ok, why, _kind = gitops.run_gate("db", _issue(cmd), str(repo))
+    ok, why, _kind = gates.run_gate("db", _issue(cmd), str(repo))
     assert not ok and "timed out" in why
     [[tmpdir, temp, tmp, status]] = _seen(log)
     assert tmpdir == temp == tmp
@@ -77,7 +77,7 @@ def test_req251_merge_gate_files_live_in_the_run_dir(roots, repo, tmp_path):
     log = tmp_path / "seen.txt"
     cmd = f'echo "$TMPDIR" "$ORCH_GATE_CHANGED" "$ORCH_GATE_REPORT" > {log}'
     C.repos["db"]["test_command"] = cmd
-    ok, _why, _kind = gitops.run_gate("db", {"id": "t-1"}, str(repo), merge=True)
+    ok, _why, _kind = gates.run_gate("db", {"id": "t-1"}, str(repo), merge=True)
     assert ok
     [[tmpdir, changed, report]] = _seen(log)
     files_dir = Path(changed).parent
@@ -98,15 +98,15 @@ def test_req252_reuse_survives_a_new_temp_dir_per_run(roots, repo, tmp_path):
     tree = gate_adapter.gate_tree(str(repo))
     first: dict = {}
     second: dict = {}
-    assert gitops.run_gate("db", i, str(repo), st=first)[0]
-    assert gitops.run_gate("db", i, str(repo), st=second)[0]
+    assert gates.run_gate("db", i, str(repo), st=first)[0]
+    assert gates.run_gate("db", i, str(repo), st=second)[0]
     runs = _seen(log)
     assert len(runs) == 2 and runs[0] != runs[1]
     assert all(Path(r[0]).parent.parent == root for r in runs)
     # Same tree, same fingerprint: the path reaches neither the command text nor gate_setup.
     assert first["gate_ok"]["tree"] == second["gate_ok"]["tree"] == tree
     assert first["gate_ok"]["fingerprint"] == second["gate_ok"]["fingerprint"]
-    assert gitops.run_gate("db", i, str(repo), st=first)[0]
+    assert gates.run_gate("db", i, str(repo), st=first)[0]
     assert len(_seen(log)) == 2  # reused, not run
     assert gate_adapter.gate_tree(str(repo)) == tree
     assert _git(repo, "status", "--porcelain") == ""

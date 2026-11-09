@@ -1,6 +1,6 @@
 """REQ-46..REQ-48: gate fingerprint, skip only on an exact match, record after an own green run.
 
-Unit cases call `gate_policy.fingerprint`, `gate_adapter.gate_tree` and `gitops.run_gate(..., st=...)`
+Unit cases call `gate_policy.fingerprint`, `gate_adapter.gate_tree` and `gates.run_gate(..., st=...)`
 on a temporary git repo; flow cases run the real `orch` against the fakes with a gate that
 appends a line to a counter file (outside the worktree) per run.
 """
@@ -14,8 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops, schedule, util
+from beads_orch import schedule, util
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 
 
@@ -163,14 +164,14 @@ def test_req47_d_gate_ok_dict_tree_int_unit(repo, cfg, monkeypatch):
     calls = _spy(monkeypatch)
     for bad in (None, "x", {"tree": "t"}, {"fingerprint": "f"}, {"tree": 7, "fingerprint": 7}):
         st = {} if bad is None else {"gate_ok": bad}
-        assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+        assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is True
     assert len(calls) == 5
 
 
 def test_req47_e_tree_failure_runs_gate_and_writes_no_record(repo, cfg, monkeypatch):
     calls = _spy(monkeypatch)
     st: dict = {}
-    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is True
     assert len(calls) == 1 and "gate_ok" in st
     # a failing `git` makes gate_tree return None: no skip despite the record, no new record
     real = gate_adapter.sh
@@ -184,11 +185,11 @@ def test_req47_e_tree_failure_runs_gate_and_writes_no_record(repo, cfg, monkeypa
     assert gate_adapter.gate_tree(str(repo)) is None
     st2 = {"gate_ok": dict(st["gate_ok"])}
     before = json.dumps(st2["gate_ok"], sort_keys=True)
-    assert gitops.run_gate("db", _issue(), str(repo), st=st2)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), st=st2)[0] is True
     assert len(calls) == 2
     assert json.dumps(st2["gate_ok"], sort_keys=True) == before  # last_gate is separate
     st3: dict = {}
-    gitops.run_gate("db", _issue(), str(repo), st=st3)
+    gates.run_gate("db", _issue(), str(repo), st=st3)
     assert "gate_ok" not in st3
 
 
@@ -198,13 +199,13 @@ def test_req47_f_untracked_runs_ignored_skips(repo, cfg, monkeypatch):
     _git(repo, "commit", "-qm", "ignore")
     calls = _spy(monkeypatch)
     st: dict = {}
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     assert len(calls) == 1
     (repo / "ignored.tmp").write_text("x\n")  # ignored: tree unchanged → skipped (R-34)
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     assert len(calls) == 1
     (repo / "new.txt").write_text("x\n")  # untracked, not ignored → runs
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     assert len(calls) == 2
 
 
@@ -212,12 +213,12 @@ def test_req47_g_merge_with_untracked_file_runs_and_records_nothing(repo, cfg, m
     calls = _spy(monkeypatch)
     st: dict = {}
     (repo / "dirty.txt").write_text("d\n")
-    assert gitops.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
     assert "gate_ok" not in st
     # even with a matching attempt record (tree incl. the untracked file) the merge gate runs
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     assert "gate_ok" in st and len(calls) == 2
-    assert gitops.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
     assert len(calls) == 3
 
 
@@ -226,11 +227,11 @@ def test_req47_g_merge_with_untracked_file_runs_and_records_nothing(repo, cfg, m
 
 def test_req48_b_failing_run_on_other_tree_keeps_record_byte_identical(repo, cfg):
     st: dict = {}
-    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is True
     before = json.dumps(st["gate_ok"], sort_keys=True)
     assert st["gate_ok"]["tree"]
     (repo / "b.txt").write_text("b\n")
-    assert gitops.run_gate("db", _issue("false"), str(repo), st=st)[0] is False
+    assert gates.run_gate("db", _issue("false"), str(repo), st=st)[0] is False
     assert json.dumps(st["gate_ok"], sort_keys=True) == before
     assert st["last_gate"]["passed"] is False  # the attempt outcome is recorded separately
 
@@ -238,7 +239,7 @@ def test_req48_b_failing_run_on_other_tree_keeps_record_byte_identical(repo, cfg
 def test_req48_c_timeout_writes_no_record(repo, cfg, monkeypatch):
     monkeypatch.setattr(C, "general", {"timeout_s": 1})
     st: dict = {}
-    ok, why, kind = gitops.run_gate("db", _issue("sleep 5"), str(repo), st=st)
+    ok, why, kind = gates.run_gate("db", _issue("sleep 5"), str(repo), st=st)
     assert not ok and "timed out" in why and kind == "code"
     assert "gate_ok" not in st
 
@@ -246,7 +247,7 @@ def test_req48_c_timeout_writes_no_record(repo, cfg, monkeypatch):
 def test_req48_c_setup_failure_writes_no_record(repo, cfg):
     cfg["gate_setup"] = "false"
     st: dict = {}
-    ok, why, kind = gitops.run_gate("db", _issue("true"), str(repo), st=st)
+    ok, why, kind = gates.run_gate("db", _issue("true"), str(repo), st=st)
     assert not ok and kind == "env" and "gate setup failed" in why
     assert "gate_ok" not in st
 
@@ -254,10 +255,10 @@ def test_req48_c_setup_failure_writes_no_record(repo, cfg):
 def test_req48_d_gate_that_writes_untracked_file_writes_no_record(repo, cfg, monkeypatch):
     calls = _spy(monkeypatch)
     st: dict = {}
-    assert gitops.run_gate("db", _issue("touch artefact.txt"), str(repo), st=st)[0] is True
+    assert gates.run_gate("db", _issue("touch artefact.txt"), str(repo), st=st)[0] is True
     assert "gate_ok" not in st
     # merge gate over a worktree with that artefact still runs
-    gitops.run_gate("db", _issue("true"), str(repo), merge=True, st=st)
+    gates.run_gate("db", _issue("true"), str(repo), merge=True, st=st)
     assert len(calls) == 2 and "gate_ok" not in st
     assert os.path.exists(repo / "artefact.txt")
 
@@ -279,12 +280,12 @@ def test_req236_changed_check_runs_the_gate_again(repo, cfg, monkeypatch):
     calls = _spy(monkeypatch)
     cfg["attempt_check_command"] = "true"
     st: dict = {}
-    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is True
     assert len(calls) == 1 and "gate_ok" in st
-    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is True
     assert len(calls) == 1
     cfg["attempt_check_command"] = ":"
-    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is True
     assert len(calls) == 2
 
 
@@ -292,22 +293,22 @@ def test_req260_reuse_across_switch(repo, cfg, monkeypatch):
     calls = _spy(monkeypatch)
     monkeypatch.setattr(schedule, "current", lambda: schedule.Active())
     st: dict = {}
-    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is True
     recorded = dict(st["last_gate"])
     monkeypatch.setattr(schedule, "current", lambda: schedule.Active(gate_workers=2))
-    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is True
     assert len(calls) == 1
     assert st["last_gate"]["command"] == recorded["command"]
 
 
 def test_req260_fingerprint_and_command_unchanged(repo, cfg, monkeypatch):
     journalled = []
-    monkeypatch.setattr(gitops, "_journal_gate", lambda **kw: journalled.append(kw["command"]))
+    monkeypatch.setattr(gates, "journal_gate", lambda **kw: journalled.append(kw["command"]))
     seen = []
     for workers in (None, 2):
         monkeypatch.setattr(schedule, "current", lambda w=workers: schedule.Active(gate_workers=w))
         st: dict = {}
-        assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+        assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is True
         seen.append((st["gate_ok"]["fingerprint"], st["last_gate"]["command"]))
     assert seen[0] == seen[1]
     assert journalled[0] == journalled[1] == seen[0][1]

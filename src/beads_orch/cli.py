@@ -52,6 +52,7 @@ from . import (
 )
 from .adapters.beads import tracker
 from .app import admission as _admission
+from .app import gate as gates
 from .app import readmodel as _read_model
 from .beads import (
     RELEASE_AFTER_KEY,
@@ -4267,7 +4268,7 @@ def cmd_gate_run(a):
         runs = [keep] if keep else []
     with contextlib.ExitStack() as stack:
         where = path if path is not None else stack.enter_context(_replay_worktree(rp, ref))
-        done = gitops.replay_gate(db, item, where, a.stage, runs, ticket=ticket)
+        done = gates.replay_gate(db, item, where, a.stage, runs, ticket=ticket)
     if done is None:
         print(f"gate run: no gate command for stage {a.stage} in {db}", file=sys.stderr)
         return 2

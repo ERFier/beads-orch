@@ -4,7 +4,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from beads_orch import agents, gitops
+from beads_orch import agents
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from beads_orch.hooks import STRATEGIES
 from beads_orch.strategies import Strategy
@@ -25,7 +26,7 @@ def test_lu9q_gate_gets_fixed_terminal_size(monkeypatch, tmp_path):
     monkeypatch.setattr(C, "general", {"timeout_s": 60}, raising=False)
     monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
 
-    ok, _, _ = gitops.run_gate("db", _issue(f'echo "$COLUMNS $LINES" > {seen}'), str(repo))
+    ok, _, _ = gates.run_gate("db", _issue(f'echo "$COLUMNS $LINES" > {seen}'), str(repo))
 
     assert ok
     assert seen.read_text(encoding="utf-8").strip() == "200 50"

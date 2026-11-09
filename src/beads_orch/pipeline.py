@@ -28,6 +28,7 @@ from .adapters.gate import run_command
 from .adapters.git import vcs
 from .agents import install_fingerprint
 from .app import admission
+from .app import gate as gates
 from .approval import clean
 from .beads import (
     all_issues,
@@ -89,12 +90,10 @@ from .gitops import (
     merge_base_into,
     parse_candidates_line,  # noqa: F401 - re-exported
     ref_dir,
-    release_gate,
     release_movable,
     release_worktree,
     slug,
     tag_exists,
-    test_cmd,
     throwaway_clone,
 )
 from .journal import iso
@@ -2174,7 +2173,7 @@ def _diff_violation(db: str, old: str, new: str, directory: str, filename: str) 
 def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) -> Outcome | None:
     """Step 2: gate, towncrier and the release commit in the release worktree."""
     rec, db = ctx.record, ctx.db
-    if not test_cmd({}, db, merge=True):
+    if not gates.test_cmd({}, db, merge=True):
         return _fail(f"release needs [repos.{db}] test_command")
     reuse = tuple(x for x in (rec.commit, rel.get("commit")) if isinstance(x, str))
     version = rel["version"]
@@ -2188,7 +2187,7 @@ def _release_commit(ctx: StepContext, rel: dict, directory: str, filename: str) 
             notify_event("release-started", text, db=db, subject=db)
         except Exception as ex:  # noqa: BLE001 - a failed notification never stops the release
             log(f"pipeline {db}: notification failed: {type(ex).__name__}")
-        ok, why, out = release_gate(db, path, f"release-{version}")
+        ok, why, out = gates.release_gate(db, path, f"release-{version}")
         if not ok:
             return _fail(why, out)
         date = datetime.now(UTC).strftime("%Y-%m-%d")

@@ -14,6 +14,7 @@ import pytest
 from beads_orch import gitops, journal
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
+from beads_orch.app import gate as gates
 from beads_orch.gitops import C
 from beads_orch.services import gate as gate_policy
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -55,6 +56,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setenv("MARK", str(marker))
     lines: list[str] = []
     monkeypatch.setattr(gitops, "log", lambda msg, *a, **k: lines.append(str(msg)))
+    monkeypatch.setattr(gates, "log", lambda msg, *a, **k: lines.append(str(msg)))
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
@@ -101,7 +103,7 @@ def merge(e, tid, target):
 
 def attempt(e, st, i=None, base="refs/heads/develop"):
     i = i or {"id": "t", "description": ""}
-    return gitops.run_gate("db", i, e.repo, st=st, changed_base=base)
+    return gates.run_gate("db", i, e.repo, st=st, changed_base=base)
 
 
 @pytest.mark.req("REQ-322")
@@ -184,7 +186,7 @@ def test_req322_reuse_by_command(env):
     env.cmds["gate_rules"] = [rule("docs", ["docs/**"], f"echo docs >> {env.marker}")]
     ticket(env, "t2", ["docs/a.md"], checkout=True)
     st: dict = {}
-    run = lambda: gitops.run_gate(  # noqa: E731
+    run = lambda: gates.run_gate(  # noqa: E731
         "db",
         {"id": "t2", "description": ""},
         env.repo,
@@ -215,7 +217,7 @@ def test_req323_diff_fails(env):
     env.cmds["test_command"] = f"tr '\\0' '\\n' < \"$ORCH_GATE_CHANGED\" >> {env.marker}"
     ticket(env, "t2", ["docs/a.md"], checkout=True)
     i = {"id": "t2", "description": ""}
-    ok = gitops.run_gate("db", i, env.repo, merge=True, changed_base="refs/heads/gone")[0]
+    ok = gates.run_gate("db", i, env.repo, merge=True, changed_base="refs/heads/gone")[0]
     assert ok
     assert ran(env) == ["*"]
     assert "t2: gate rules not used: changed paths unknown" in env.lines
@@ -240,7 +242,7 @@ def test_req323_no_rerun(env):
 def test_req323_release_full(env):
     env.cmds["gate_rules"] = [rule("all", ["**"], f"echo docs >> {env.marker}", ["base"])]
     ticket(env, "t2", ["docs/a.md"], checkout=True)
-    assert gitops.release_gate("db", env.repo)[0]
+    assert gates.release_gate("db", env.repo)[0]
     assert ran(env) == ["full"]
 
 
@@ -266,7 +268,7 @@ def test_req323_no_rules(env):
     i = {"id": "t2", "description": ""}
     st: dict = {}
     assert attempt(env, st, i)[0]
-    selected = gitops._selected_cmd(i, "db", merge=False, scope="attempt")
+    selected = gates.selected_cmd(i, "db", merge=False, scope="attempt")
     assert scripts[-1] == (selected, "true")
     assert st["last_gate"]["command"] == f"true && {selected}"
     assert st["gate_ok"]["fingerprint"] == gate_policy.fingerprint(
@@ -275,8 +277,8 @@ def test_req323_no_rules(env):
     env.mp.setattr(gate_adapter, "changed_paths", real_diff)  # merge gates always diff
     for scope in ("full", "integration"):
         st = {}
-        gitops.run_gate("db", i, env.repo, merge=True, st=st, scope=scope)
-        selected = gitops._selected_cmd(i, "db", merge=True, scope=scope)
+        gates.run_gate("db", i, env.repo, merge=True, st=st, scope=scope)
+        selected = gates.selected_cmd(i, "db", merge=True, scope=scope)
         assert scripts[-1] == (selected, "")
         assert st["gate_ok"]["fingerprint"] == gate_policy.fingerprint(
             gitops.C.gate_shell, "", selected, scope
@@ -294,10 +296,10 @@ def test_req325_journaled(env, tmp_path):
     ticket(env, "t3", ["src/a.py"])
     assert merge(env, "t2", "develop")[0]
     assert merge(env, "t3", "develop")[0]
-    gates = {x["ticket"]: x for x in journal.read() if x["type"] == "gate"}
-    assert (gates["t2"]["stage"], gates["t2"]["scope"], gates["t2"]["rules"]) == (
+    lines = {x["ticket"]: x for x in journal.read() if x["type"] == "gate"}
+    assert (lines["t2"]["stage"], lines["t2"]["scope"], lines["t2"]["rules"]) == (
         "merge",
         "full",
         ["docs"],
     )
-    assert gates["t3"]["stage"] == "merge" and "rules" not in gates["t3"]
+    assert lines["t3"]["stage"] == "merge" and "rules" not in lines["t3"]

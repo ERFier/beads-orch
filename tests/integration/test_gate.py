@@ -8,6 +8,7 @@ import pytest
 
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters.gate import gate_script
+from beads_orch.app import gate as gates
 from beads_orch.services import gate as gate_policy
 from tests.unit.test_gate import _gate_env, _git, _issue
 
@@ -61,14 +62,14 @@ def test_run_gate_setup_composes_and_passes(monkeypatch, tmp_path):
 
     monkeypatch.setattr(util, "sh", spy)
     cmd = 'test "$A" = 1'
-    assert gitops.run_gate("r", _issue(cmd), tmp_path) == (True, "", "code")
+    assert gates.run_gate("r", _issue(cmd), tmp_path) == (True, "", "code")
     assert seen[0][-1] == gate_script("export A=1", cmd)
 
 
 def test_run_gate_setup_failure_is_env_and_file_removed(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "false")
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    ok, why, kind = gitops.run_gate("r", _issue("true"), tmp_path)
+    ok, why, kind = gates.run_gate("r", _issue("true"), tmp_path)
     assert (ok, kind) == (False, "env")
     assert why.startswith("gate setup failed (exit 1)")
     assert list(tmp_path.iterdir()) == []  # status file and its run dir gone (ADR-0042)
@@ -77,7 +78,7 @@ def test_run_gate_setup_failure_is_env_and_file_removed(monkeypatch, tmp_path):
 def test_run_gate_command_failure_after_setup_is_code(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "true")
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
-    ok, why, kind = gitops.run_gate("r", _issue("false"), tmp_path)
+    ok, why, kind = gates.run_gate("r", _issue("false"), tmp_path)
     assert (ok, kind) == (False, "code")
     assert why.startswith("Acceptance gate failed")
     assert list(tmp_path.iterdir()) == []  # status file and its run dir gone (ADR-0042)
@@ -100,7 +101,7 @@ def test_run_gate_uses_configured_gate_shell(monkeypatch, tmp_path):
         return real(argv, **kw)
 
     monkeypatch.setattr(util, "sh", spy)
-    assert gitops.run_gate("r", _issue('test "$A" = 1'), tmp_path) == (True, "", "code")
+    assert gates.run_gate("r", _issue('test "$A" = 1'), tmp_path) == (True, "", "code")
     assert seen == [[bash, "-lc", gate_script("export A=1", 'test "$A" = 1')]]
 
 
@@ -171,26 +172,26 @@ def test_gate_tree_none_when_write_tree_fails(repo, monkeypatch):
 def test_green_run_writes_record_then_skips(repo, cfg, monkeypatch):
     calls = _gate_calls(monkeypatch)
     st: dict = {}
-    assert gitops.run_gate("db", _issue(), str(repo), st=st) == (True, "", "code")
+    assert gates.run_gate("db", _issue(), str(repo), st=st) == (True, "", "code")
     assert len(calls) == 1
     rec = st["gate_ok"]
     assert rec["commit"] == "" and rec["rerun"] is False and rec["command"] == "true"
-    gitops.note_gate_commit(st, str(repo))
+    gates.note_gate_commit(st, str(repo))
     head = _git(repo, "rev-parse", "HEAD")
     assert rec["commit"] == head
-    gitops.note_gate_commit(st, str(repo))  # a filled record is not rewritten
+    gates.note_gate_commit(st, str(repo))  # a filled record is not rewritten
     assert rec["commit"] == head
-    assert gitops.run_gate("db", _issue(), str(repo), st=st) == (True, "", "code")
+    assert gates.run_gate("db", _issue(), str(repo), st=st) == (True, "", "code")
     assert len(calls) == 1
 
 
 def test_skip_logs_commit(repo, cfg, monkeypatch):
     logged = []
-    monkeypatch.setattr(gitops, "log", logged.append)
+    monkeypatch.setattr(gates, "log", logged.append)
     st = {}
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     st["gate_ok"]["commit"] = "abc123"
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     assert [m for m in logged if "skipped" in m] == [
         "t-1: gate skipped, passed on abc123 with the same tree and command"
     ]
@@ -198,8 +199,8 @@ def test_skip_logs_commit(repo, cfg, monkeypatch):
 
 def test_without_st_neither_skips_nor_records(repo, cfg, monkeypatch):
     calls = _gate_calls(monkeypatch)
-    gitops.run_gate("db", _issue(), str(repo))
-    gitops.run_gate("db", _issue(), str(repo))
+    gates.run_gate("db", _issue(), str(repo))
+    gates.run_gate("db", _issue(), str(repo))
     assert len(calls) == 2
 
 
@@ -210,7 +211,7 @@ def test_without_st_neither_skips_nor_records(repo, cfg, monkeypatch):
 def test_unusable_record_runs_gate(repo, cfg, monkeypatch, bad):
     calls = _gate_calls(monkeypatch)
     st = {} if bad is None else {"gate_ok": bad}
-    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is True
     assert len(calls) == 1
     assert st["gate_ok"]["tree"]
 
@@ -219,8 +220,8 @@ def test_switch_off_runs_but_records(repo, cfg, monkeypatch):
     cfg["reuse_gate_results"] = False
     calls = _gate_calls(monkeypatch)
     st: dict = {}
-    gitops.run_gate("db", _issue(), str(repo), st=st)
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     assert len(calls) == 2 and st["gate_ok"]["tree"]
 
 
@@ -228,22 +229,22 @@ def test_tree_failure_runs_gate_without_record(repo, cfg, monkeypatch):
     monkeypatch.setattr(gate_adapter, "gate_tree", lambda path: None)
     calls = _gate_calls(monkeypatch)
     st: dict = {}
-    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is True
     assert len(calls) == 1 and "gate_ok" not in st
 
 
 def test_failed_run_keeps_older_record(repo, cfg):
     st: dict = {}
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     before = dict(st["gate_ok"])
     (repo / "b.txt").write_text("b\n")
-    assert gitops.run_gate("db", _issue("false"), str(repo), st=st)[0] is False
+    assert gates.run_gate("db", _issue("false"), str(repo), st=st)[0] is False
     assert st["gate_ok"] == before
 
 
 def test_gate_artefact_at_attempt_writes_no_record(repo, cfg):
     st: dict = {}
-    assert gitops.run_gate("db", _issue("touch artefact.txt"), str(repo), st=st)[0] is True
+    assert gates.run_gate("db", _issue("touch artefact.txt"), str(repo), st=st)[0] is True
     assert "gate_ok" not in st
 
 
@@ -251,13 +252,13 @@ def test_merge_requires_tree_equal_head_tree(repo, cfg, monkeypatch):
     calls = _gate_calls(monkeypatch)
     st: dict = {}
     (repo / "dirty.txt").write_text("d\n")  # tree differs from HEAD^{tree}
-    assert gitops.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
     assert "gate_ok" not in st
     _git(repo, "add", "-A")
     _git(repo, "commit", "-qm", "c")
-    assert gitops.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
     assert st["gate_ok"]["commit"] == _git(repo, "rev-parse", "HEAD")
-    assert gitops.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
+    assert gates.run_gate("db", _issue(), str(repo), merge=True, st=st)[0] is True
     assert len(calls) == 2
 
 
@@ -265,9 +266,9 @@ def test_head_empty_without_repo(tmp_path):
     d = tmp_path / "plain"
     d.mkdir()
     st = {"gate_ok": {"commit": ""}}
-    gitops.note_gate_commit(st, str(d))
+    gates.note_gate_commit(st, str(d))
     assert st["gate_ok"]["commit"] == ""
-    gitops.note_gate_commit({"gate_ok": "x"}, str(d))  # malformed: no exception
+    gates.note_gate_commit({"gate_ok": "x"}, str(d))  # malformed: no exception
 
 
 # --- rerun (ADR-0013 Decision 3) ---
@@ -322,7 +323,7 @@ def jr(cfg, monkeypatch, tmp_path):
     """Scripted `_gate_once` replies, a patched monotonic clock, a temporary journal."""
     monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
     logged: list[str] = []
-    monkeypatch.setattr(gitops, "log", logged.append)
+    monkeypatch.setattr(gates, "log", logged.append)
     monkeypatch.setattr(gate_adapter, "log", logged.append)
 
     class Rig:
@@ -363,7 +364,7 @@ def jr(cfg, monkeypatch, tmp_path):
 )
 def test_attempt_gate_logs_and_journals(jr, reply, outcome, text):
     jr.script([reply], seconds=(4,))
-    gitops.run_gate("db", _issue(), "/x")
+    gates.run_gate("db", _issue(), "/x")
     assert jr.lines[0] == "t-1: attempt gate started"
     assert jr.lines[1] == f"t-1: attempt gate {text}"
     (line,) = jr.journal()
@@ -374,7 +375,7 @@ def test_attempt_gate_logs_and_journals(jr, reply, outcome, text):
 
 def test_merge_gate_stage(jr):
     jr.script([(0, "", False)], seconds=(312,))
-    gitops.run_gate("db", _issue(), "/x", merge=True)
+    gates.run_gate("db", _issue(), "/x", merge=True)
     assert jr.lines == [
         "t-1: merge gate started",
         "t-1: gate report: no JUnit files",
@@ -402,7 +403,7 @@ def test_discarded_merge_gate_is_journaled(jr):
 def test_rerun_is_logged_and_journaled(jr, cfg):
     cfg["gate_rerun"] = "RERUN"
     jr.script([(1, "FAILED tests/a.py::t\n", False), (0, "", False)], seconds=(2, 3))
-    assert gitops.run_gate("db", _issue(), "/x")[0] is True
+    assert gates.run_gate("db", _issue(), "/x")[0] is True
     assert "t-1: attempt gate failed in 2 s, rerun started" in jr.lines
     assert "t-1: attempt gate rerun passed in 3 s" in jr.lines
     first, second = jr.journal()
@@ -414,7 +415,7 @@ def test_rerun_is_logged_and_journaled(jr, cfg):
 def test_rerun_failing_is_not_flaky(jr, cfg):
     cfg["gate_rerun"] = "RERUN"
     jr.script([(1, "", False), (1, "", False)], seconds=(1, 1))
-    assert gitops.run_gate("db", _issue(), "/x")[0] is False
+    assert gates.run_gate("db", _issue(), "/x")[0] is False
     assert "t-1: attempt gate rerun failed in 1 s" in jr.lines
     assert [r["flaky"] for r in jr.journal()] == [False, False]
 
@@ -422,10 +423,10 @@ def test_rerun_failing_is_not_flaky(jr, cfg):
 def test_reused_gate_line(repo, cfg, jr):
     st: dict = {}
     jr.script([(0, "", False)], seconds=(1,))
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     st["gate_ok"]["commit"] = "abc123"
     jr.lines.clear()
-    gitops.run_gate("db", _issue(), str(repo), st=st)
+    gates.run_gate("db", _issue(), str(repo), st=st)
     assert jr.lines == ["t-1: gate skipped, passed on abc123 with the same tree and command"]
     first, reused = jr.journal()
     assert first["outcome"] == "passed"
@@ -435,14 +436,14 @@ def test_reused_gate_line(repo, cfg, jr):
 
 
 def test_no_command_logs_and_journals_nothing(jr):
-    assert gitops.run_gate("db", {"id": "t-1", "description": ""}, "/x") == (True, "", "code")
+    assert gates.run_gate("db", {"id": "t-1", "description": ""}, "/x") == (True, "", "code")
     assert jr.lines == [] and not journal.path().exists()
 
 
 def test_journal_off_keeps_console_lines(jr, cfg):
     gitops.C.general["journal"] = False
     jr.script([(0, "", False)], seconds=(2,))
-    gitops.run_gate("db", _issue(), "/x")
+    gates.run_gate("db", _issue(), "/x")
     assert jr.lines == ["t-1: attempt gate started", "t-1: attempt gate passed in 2 s"]
     assert not journal.path().exists()
 
@@ -467,7 +468,7 @@ def test_journal_write_failure_is_contained(jr, monkeypatch):
 
     monkeypatch.setattr(journal, "append_gate", boom)
     jr.script([(0, "", False)], seconds=(1,))
-    assert gitops.run_gate("db", _issue(), "/x") == (True, "", "code")
+    assert gates.run_gate("db", _issue(), "/x") == (True, "", "code")
     assert "journal: gate line failed: RuntimeError" in jr.lines
 
 
@@ -820,7 +821,7 @@ def test_req265_recorded_command_and_fingerprint_do_not_depend_on_admission(monk
 def test_collection_failure_is_not_rerun(jr, cfg, out):
     cfg["gate_rerun"] = "RERUN"
     jr.script([(1, out, False), (0, "", False)], seconds=(1, 1))
-    ok, why, _kind = gitops.run_gate("db", _issue(), "/x")
+    ok, why, _kind = gates.run_gate("db", _issue(), "/x")
     assert ok is False
     assert "Collection problem" in why
     assert [r["flaky"] for r in jr.journal()] == [False]
@@ -831,7 +832,7 @@ def test_plain_test_failure_is_still_rerun(jr, cfg):
     jr.script(
         [(1, "FAILED tests/x.py::test_a - assert 0\n", False), (0, "", False)], seconds=(1, 1)
     )
-    ok, _why, _kind = gitops.run_gate("db", _issue(), "/x")
+    ok, _why, _kind = gates.run_gate("db", _issue(), "/x")
     assert ok is True
     assert [r["flaky"] for r in jr.journal()][-1] is True
 
@@ -856,7 +857,7 @@ def test_merge_gate_report_of_collection_failures_is_not_rerun(jr, cfg, monkeypa
         return 1, "FAILED nothing readable\n", False, False
 
     monkeypatch.setattr(gate_adapter, "stage_run", once)
-    ok, why, _kind = gitops.run_gate("db", _issue(), "/x", merge=True)
+    ok, why, _kind = gates.run_gate("db", _issue(), "/x", merge=True)
     assert ok is False and seen == [seen[0]] and "RERUN" not in seen
     assert "Collection problem" in why and "collection failure" in why
     assert [r["flaky"] for r in jr.journal()] == [False]
@@ -894,7 +895,7 @@ def test_mixed_report_still_reruns(jr, cfg, monkeypatch):
         )
 
     monkeypatch.setattr(gate_adapter, "stage_run", once)
-    ok, _why, _kind = gitops.run_gate("db", _issue(), "/x", merge=True)
+    ok, _why, _kind = gates.run_gate("db", _issue(), "/x", merge=True)
     assert "RERUN" in seen and ok is True
 
 
@@ -923,7 +924,7 @@ def test_unreadable_reports_yield_nothing_and_never_raise(tmp_path, monkeypatch)
 def test_passing_gate_with_collection_text_stays_a_pass(jr, cfg):
     cfg["gate_rerun"] = "RERUN"
     jr.script([(0, "Different tests were collected between gw0 and gw1\n", False)], seconds=(1,))
-    ok, why, _kind = gitops.run_gate("db", _issue(), "/x")
+    ok, why, _kind = gates.run_gate("db", _issue(), "/x")
     assert ok is True and why == ""
 
 

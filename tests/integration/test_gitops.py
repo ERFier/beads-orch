@@ -12,6 +12,7 @@ import pytest
 from beads_orch import gitops, pool
 from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import result_path
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from beads_orch.ports.vcs import MoveOutcome
 from beads_orch.store import tickets as tickets_store
@@ -595,7 +596,7 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
         commit(wt, "late.txt", "late\n", "late")
         return True, "", "code"
 
-    monkeypatch.setattr(gitops, "run_gate", gate)
+    monkeypatch.setattr(gates, "run_gate", gate)
     seen = []
     patch_vcs(monkeypatch, merge_into=lambda *a, **kw: seen.append(a))
     ok, why, kind = gitops.do_merge("db", "t-1", _s())
@@ -1204,14 +1205,14 @@ def test_do_merge_of_a_member_stops_when_sync_does_not_finish(dmh, monkeypatch, 
 def test_record_flaky_counts_every_call_in_the_state():
     st: dict = {}
     for _ in range(2):
-        gitops._record_flaky("db", {"id": "x-1"}, "cmd", "tail", ["t::a"], st)
+        gates.record_flaky("db", {"id": "x-1"}, "cmd", "tail", ["t::a"], st)
     assert st["flaky_gates"] == 2
     assert len(st["history"]) == 2
 
 
 def test_record_flaky_restarts_from_zero_for_a_bool_counter():
     st = {"flaky_gates": True}
-    gitops._record_flaky("db", {"id": "x-1"}, "cmd", "tail", [], st)
+    gates.record_flaky("db", {"id": "x-1"}, "cmd", "tail", [], st)
     assert st["flaky_gates"] == 1
 
 

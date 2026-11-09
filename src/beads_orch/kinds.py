@@ -33,6 +33,7 @@ from .agents import (
     ticket_context,  # noqa: F401  (kept: tests and plugins patch it here)
     ticket_context_parts,
 )
+from .app import gate as gates
 from .app import ticketflow
 from .beads import (
     HOLD_LABELS,
@@ -91,13 +92,10 @@ from .gitops import (
     commit_body,
     commit_subject,
     ensure_base,
-    gate_result,
-    gate_row,
     keep_replanned,
     merge_or_hold,
     merge_unit,
     needs_human,
-    note_gate_commit,
     notify_ready,
     paths_text,
     reference_lease,
@@ -105,7 +103,6 @@ from .gitops import (
     replanned_refs,
     resolution_of,
     run_fix,
-    run_gate,
     send_back,
     snapshot_lease,
     summary_worktree,
@@ -1055,8 +1052,8 @@ def _process_work(db, i, role, rc, s, w):
         return
     if rc.get("run_tests", True):
         # a bd list/ready row has no metadata; the gate reads the field from a bd show row
-        ok, why, gate_kind = run_gate(
-            db, gate_row(db, i), path, st=st, changed_base=f"refs/heads/{merge_base}"
+        ok, why, gate_kind = gates.run_gate(
+            db, gates.gate_row(db, i), path, st=st, changed_base=f"refs/heads/{merge_base}"
         )
         if not ok:
             if gate_kind == "env":
@@ -1069,7 +1066,7 @@ def _process_work(db, i, role, rc, s, w):
     else:
         st["last_gate"] = {"command": "", "commit": "", "passed": True, "rerun": False}
 
-    note_gate_commit(st, path)
+    gates.note_gate_commit(st, path)
     st["findings"] = None
     emit("ticket_done", db=db, ticket=i, role=role, result=res)
 
@@ -1310,7 +1307,7 @@ def _review_parts(
         REVIEW=rid,
         BRANCH=branch,
         BASE=base,
-        GATE_RESULT=gate_result(st_impl),
+        GATE_RESULT=gates.gate_result(st_impl),
         RESULT_PATH=str(result_path(path)),
     )
     ctx = ticket_context_parts(db, impl, {}, replanned=bool(st_impl.get("replans")))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import gitops
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from beads_orch.gitops import FixCandidate
 from beads_orch.services import gate as gate_policy
@@ -143,8 +144,8 @@ def test_test_line_matches_test_cmd(monkeypatch, description, expected):
         raising=False,
     )
     ticket = {"description": description}
-    assert gitops.test_line(ticket) == expected
-    assert gitops.test_cmd(ticket, "db") == (
+    assert gates.test_line(ticket) == expected
+    assert gates.test_cmd(ticket, "db") == (
         expected if description and "TEST:" in description.upper() else "attempt"
     )
 

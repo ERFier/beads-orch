@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from tests.integration.test_req_gate_reuse import _git, _issue
 
@@ -107,8 +107,8 @@ def test_req534_same_fingerprint(repo, tmp_path):
     i = _issue(f"echo run >> {log}; printf 'begin a\\n' >> \"$ORCH_GATE_PHASES\"")
     first: dict = {}
     second: dict = {}
-    assert gitops.run_gate("db", i, str(repo), st=first)[0]
-    assert gitops.run_gate("db", i, str(repo), st=second)[0]
+    assert gates.run_gate("db", i, str(repo), st=first)[0]
+    assert gates.run_gate("db", i, str(repo), st=second)[0]
     assert first["gate_ok"]["fingerprint"] == second["gate_ok"]["fingerprint"]
-    assert gitops.run_gate("db", i, str(repo), st=first)[0]
+    assert gates.run_gate("db", i, str(repo), st=first)[0]
     assert len(log.read_text().splitlines()) == 2  # the third call was reused, not run

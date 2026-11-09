@@ -1,6 +1,6 @@
 """REQ-384, REQ-387..REQ-391: the controller runs each gate stage through its backends.
 
-Cases call `gitops.run_gate` and `gitops.release_gate` on a temporary git repo with the fake
+Cases call `gates.run_gate` and `gates.release_gate` on a temporary git repo with the fake
 plugin `tests/fakes/gate_backends/fake_backends.py` loaded through `[plugins] files`; the
 fake local backend starts `fake_gate.py`, so a gate process really runs, offline.
 """
@@ -14,8 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops, hooks, util
+from beads_orch import hooks, util
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from beads_orch.services import gate as gate_policy
 
@@ -67,7 +68,7 @@ def fake(monkeypatch, cfg):
 @pytest.fixture
 def notes(monkeypatch):
     seen: list[tuple] = []
-    monkeypatch.setattr(gitops, "flaky_note", lambda db, tid, cmd, tail, tests=(): seen.append(cmd))
+    monkeypatch.setattr(gates, "flaky_note", lambda db, tid, cmd, tail, tests=(): seen.append(cmd))
     return seen
 
 
@@ -99,12 +100,12 @@ def _spy_shell(monkeypatch):
 
 def _journal(monkeypatch):
     lines: list[dict] = []
-    monkeypatch.setattr(gitops, "_journal_gate", lambda **kw: lines.append(kw))
+    monkeypatch.setattr(gates, "journal_gate", lambda **kw: lines.append(kw))
     return lines
 
 
 def _merge(repo, st=None, base="main"):
-    return gitops.run_gate(
+    return gates.run_gate(
         "db", _issue(), str(repo), merge=True, st=st, scope="full", changed_base=base
     )
 
@@ -118,13 +119,13 @@ def test_req387_stage_mapping(repo, cfg, fake, monkeypatch):
     assert [c[1] for c in _calls(fake, "argv")] == ["base"]
     assert [(line["stage"], line["outcome"]) for line in lines] == [("merge", "passed")] * 2
     fake["reset"]()
-    assert gitops.run_gate("db", _issue(), str(repo))[0] is True  # the attempt stage: shell alone
+    assert gates.run_gate("db", _issue(), str(repo))[0] is True  # the attempt stage: shell alone
     assert len(shell) == 2 and _calls(fake, "argv") == []
 
 
 def test_req387_release_stage(repo, cfg, fake):
     _use(cfg, {"release": "fake-local"})
-    ok, why, _tail = gitops.release_gate("db", repo)
+    ok, why, _tail = gates.release_gate("db", repo)
     assert ok and why == ""
     assert [(c[1], c[2]) for c in _calls(fake, "argv")] == [("release", "true")]
 
@@ -132,7 +133,7 @@ def test_req387_release_stage(repo, cfg, fake):
 def test_req384_selector_is_selected_command(repo, cfg, fake):
     _use(cfg, {"attempt": "fake-local"})
     line = "pytest tests/unit/test_x.py"
-    assert gitops.run_gate("db", _issue(line), str(repo))[0] is True
+    assert gates.run_gate("db", _issue(line), str(repo))[0] is True
     assert [(c[1], c[2]) for c in _calls(fake, "argv")] == [("attempt", line)]
 
 
@@ -163,7 +164,7 @@ def test_req384_argv_not_a_list(repo, cfg, fake, monkeypatch):
     started = []
     real = util.sh
     monkeypatch.setattr(util, "sh", lambda cmd, **kw: started.append(cmd) or real(cmd, **kw))
-    ok, _why, kind = gitops.run_gate("db", _issue(), str(repo))
+    ok, _why, kind = gates.run_gate("db", _issue(), str(repo))
     assert (ok, kind) == (False, "env")
     assert not any(c == "make test" or c[0] == "make test" for c in started)
     assert _calls(fake, "parse") == []
@@ -185,21 +186,21 @@ def test_req388_first_backend_fails(repo, cfg, fake, monkeypatch):
 
 def test_req389_not_registered(repo, cfg, fake, capsys):
     _use(cfg, {"attempt": "dagger"})
-    ok, _why, kind = gitops.run_gate("db", _issue(), str(repo))
+    ok, _why, kind = gates.run_gate("db", _issue(), str(repo))
     assert (ok, kind) == (False, "env")
     assert "gate: backend dagger not registered" in capsys.readouterr().out
 
 
 def test_req389_raising_parse(repo, cfg, fake, capsys):
     _use(cfg, {"attempt": "fake-local"}, {"fake-local": {"parse_error": True}})
-    ok, _why, kind = gitops.run_gate("db", _issue(), str(repo))
+    ok, _why, kind = gates.run_gate("db", _issue(), str(repo))
     assert (ok, kind) == (False, "env")
     assert "RuntimeError" in capsys.readouterr().out
 
 
 def test_req389_remote_backend_is_env(repo, cfg, fake, capsys):
     _use(cfg, {"attempt": "fake-remote"}, {"fake-remote": {"unavailable": "no network"}})
-    ok, _why, kind = gitops.run_gate("db", _issue(), str(repo))
+    ok, _why, kind = gates.run_gate("db", _issue(), str(repo))
     assert (ok, kind) == (False, "env")
     assert "gate: backend fake-remote unavailable: no network" in capsys.readouterr().out
 
@@ -248,10 +249,10 @@ def test_req391_flaky_pass_on_rerun(repo, cfg, fake, notes, tmp_path, monkeypatc
     lines = _journal(monkeypatch)
     st: dict = {}
     if stage == "attempt":
-        assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
+        assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is True
         assert st["flaky_gates"] == 1
     else:
-        assert gitops.release_gate("db", repo)[0] is True
+        assert gates.release_gate("db", repo)[0] is True
     first, second = _calls(fake, "argv")
     assert first[4] == () and second[4] == ("tests/x.py::t",) and second[5] == ""
     assert len(notes) == 1 and "fake-local" in notes[0]
@@ -262,7 +263,7 @@ def test_req391_flaky_pass_on_rerun(repo, cfg, fake, notes, tmp_path, monkeypatc
 def test_req391_no_rerun_without_option(repo, cfg, fake, notes):
     _use(cfg, {"attempt": "fake-local"}, {"fake-local": {"outcome": "fail"}})
     st: dict = {}
-    assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is False
+    assert gates.run_gate("db", _issue(), str(repo), st=st)[0] is False
     assert len(_calls(fake, "argv")) == 1 and "flaky_gates" not in st
 
 
@@ -274,7 +275,7 @@ def test_req393_step_named(repo, cfg, fake):
     ]
     opts = {"outcome": "fail", "steps": steps, "failed_tests": ["tests/x.py::t"]}
     _use(cfg, {"attempt": "fake-local"}, {"fake-local": opts})
-    ok, why, kind = gitops.run_gate("db", _issue(), str(repo))
+    ok, why, kind = gates.run_gate("db", _issue(), str(repo))
     assert (ok, kind) == (False, "code")
     first = why.splitlines()[0]
     assert first.startswith("Acceptance gate failed (fake-local: true), step unit.")
@@ -286,7 +287,7 @@ def test_req393_step_named(repo, cfg, fake):
 @pytest.mark.req("REQ-393")
 def test_req393_no_step(repo, cfg, fake):
     _use(cfg, {"attempt": "fake-local"}, {"fake-local": {"outcome": "fail"}})
-    _ok, why, _kind = gitops.run_gate("db", _issue(), str(repo))
+    _ok, why, _kind = gates.run_gate("db", _issue(), str(repo))
     assert why.startswith("Acceptance gate failed (fake-local: true), step unknown. Reproduce")
 
 
@@ -296,7 +297,7 @@ def test_req393_forged_step_name_is_unknown(repo, cfg, fake):
     steps = [{"name": name, "status": "fail", "duration_s": 1, "cache_hit": False}]
     opts = {"outcome": "fail", "steps": steps, "failed_tests": ["tests/x.py::t"]}
     _use(cfg, {"attempt": "fake-local"}, {"fake-local": opts})
-    _ok, why, _kind = gitops.run_gate("db", _issue(), str(repo))
+    _ok, why, _kind = gates.run_gate("db", _issue(), str(repo))
     assert "step unknown." in why.splitlines()[0]
     assert gate_policy.finding_test_ids(why) == ["tests/x.py::t"]
 
@@ -347,7 +348,7 @@ def test_collection_failure_of_a_backend_is_not_rerun(repo, cfg, fake, notes, tm
     }
     _use(cfg, {"attempt": "fake-local"}, {"fake-local": opts})
     st: dict = {}
-    ok, why, _kind = gitops.run_gate("db", _issue(), str(repo), st=st)
+    ok, why, _kind = gates.run_gate("db", _issue(), str(repo), st=st)
     assert ok is False and "Collection problem" in why
     assert len(_calls(fake, "argv")) == 1 and "flaky_gates" not in st and notes == []
 

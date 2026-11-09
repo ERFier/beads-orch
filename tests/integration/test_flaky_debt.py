@@ -8,7 +8,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import flakydebt, gitops, journal
+from beads_orch import flakydebt, journal
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 
 DB = "csaf-toolkit"
@@ -79,7 +80,7 @@ def test_req559_attempt_gate_of_the_ticket(env):
     journal_flakes()
     flakydebt.check({})
     (t,) = flaky_tickets(env)
-    cmd = gitops.test_cmd(t, DB)
+    cmd = gates.test_cmd(t, DB)
     assert cmd in (C.repos[DB]["attempt_test_command"], C.repos[DB]["test_command"])
     assert GROUP not in cmd
 
@@ -137,7 +138,7 @@ def test_req559_hostile_id_reaches_bd_only_inside_title_and_description(env, hos
     body, last = desc.rsplit("\n\n", 1)
     assert json.loads(body.split("```json\n")[1].rsplit("\n```", 1)[0])["group"] == grp
     assert last == f"orch-key: flaky-debt:{DB}:{flakydebt.key_part(grp)}"
-    assert gitops.gate_command(t) is None
+    assert gates.gate_command(t) is None
 
 
 def test_req559_orch_key_holds_a_digest_not_the_id(env):
@@ -161,7 +162,7 @@ def test_req561_default_unchanged(env, tmp_path, monkeypatch):
     monkeypatch.setattr(C, "gate_shell", ["bash", "-lc"], raising=False)
     C.repos[DB]["gate_rerun"] = "true"
     first = "echo 'FAILED tests/a.py::t[x]'; exit 1"
-    ok, *_ = gitops.run_gate(DB, {"id": "t-1", "description": f"TEST: {first}"}, str(repo))
+    ok, *_ = gates.run_gate(DB, {"id": "t-1", "description": f"TEST: {first}"}, str(repo))
     assert ok is True
     lines = [x for x in journal.read() if x["type"] == "gate"]
     assert len(lines) == 2

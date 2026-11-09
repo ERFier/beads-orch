@@ -19,6 +19,7 @@ import pytest
 from beads_orch import gitops, kinds
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.agents import Part
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from tests.integration.test_req_change_integration_sync import world  # noqa: F401
 from tests.integration.test_req_integration_conflicts import (  # noqa: F401
@@ -68,7 +69,7 @@ def work(tmp_path, monkeypatch):
             w.act(Path(cwd))
         return True, dict(w.result), {"kind": "ok", "tool": "t"}
 
-    real_gate = gitops.run_gate
+    real_gate = gates.run_gate
 
     def run_gate(db, issue, path, **kw):
         out = real_gate(db, issue, path, **kw)
@@ -77,7 +78,6 @@ def work(tmp_path, monkeypatch):
 
     stubs = {
         "run_agent": run_agent,
-        "run_gate": run_gate,
         "_select_tool": lambda *a, **k: "t",
         "set_status": lambda *a: None,
         "claimed": lambda *a: True,
@@ -103,6 +103,7 @@ def work(tmp_path, monkeypatch):
     }
     for name, fn in stubs.items():
         monkeypatch.setattr(kinds, name, fn)
+    monkeypatch.setattr(gates, "run_gate", run_gate)
 
     def go(role="w"):
         kinds.process_work("db", w.issue, role, {"kind": "work"}, w.s)
@@ -221,10 +222,10 @@ def test_req684_fixer_writes_no_gate_record(work, monkeypatch):
     C.repos["db"]["fix_command"] = "touch fixed"
     work.act = _write("b.txt", "b\n")
     journal_stages: list[str] = []
-    real_journal = gitops._journal_gate
+    real_journal = gates.journal_gate
     monkeypatch.setattr(
-        gitops,
-        "_journal_gate",
+        gates,
+        "journal_gate",
         lambda **f: (journal_stages.append(f.get("stage", "")), real_journal(**f))[1],
     )
     snaps: list[tuple[str, int]] = []

@@ -1,6 +1,6 @@
 """REQ-48 (a), REQ-49, REQ-50: the single gate rerun with the operator's own command.
 
-Unit cases spy on `subprocess.Popen` (and `gitops.sh`) around a direct `gitops.run_gate` call on
+Unit cases spy on `subprocess.Popen` (and `gitops.sh`) around a direct `gates.run_gate` call on
 a temporary git repo; flow cases run the real `orch` against the fakes with a gate that fails on
 its first call only (`<tmp>/once` lives outside the worktree).
 """
@@ -16,8 +16,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, kinds, util
+from beads_orch import kinds, util
 from beads_orch.agents import Part
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
@@ -119,7 +120,7 @@ def test_req49_b_rerun_argv_is_the_operators_command_only(repo, cfg, tmp_path, m
     cfg["gate_rerun"] = "pytest --lf"
     calls = _popen_spy(monkeypatch)
     evil = "tests/test_x.py::test_y FAILED --deselect z $(touch pwned)"
-    ok, why, kind = gitops.run_gate("db", _issue(f"echo '{evil}'; exit 1"), str(repo))
+    ok, why, kind = gates.run_gate("db", _issue(f"echo '{evil}'; exit 1"), str(repo))
     assert (ok, kind) == (False, "code")
     assert len(calls) == 2
     assert calls[1][0][1:] == ["-lc", "pytest --lf"]
@@ -134,7 +135,7 @@ def test_req49_b_rerun_argv_is_the_operators_command_only(repo, cfg, tmp_path, m
 def test_req49_c_no_gate_rerun_runs_once(repo, cfg, monkeypatch):
     del cfg["gate_rerun"]
     calls = _popen_spy(monkeypatch)
-    ok, _, kind = gitops.run_gate("db", _issue("exit 1"), str(repo))
+    ok, _, kind = gates.run_gate("db", _issue("exit 1"), str(repo))
     assert (ok, kind) == (False, "code") and len(calls) == 1
 
 
@@ -142,7 +143,7 @@ def test_req49_c_no_gate_rerun_runs_once(repo, cfg, monkeypatch):
 def test_req49_c_setup_failure_is_not_rerun(repo, cfg, monkeypatch):
     cfg["gate_setup"] = "false"
     calls = _popen_spy(monkeypatch)
-    ok, why, kind = gitops.run_gate("db", _issue("true"), str(repo))
+    ok, why, kind = gates.run_gate("db", _issue("true"), str(repo))
     assert (ok, kind) == (False, "env") and len(calls) == 1
     assert "gate setup failed" in why
 
@@ -150,7 +151,7 @@ def test_req49_c_setup_failure_is_not_rerun(repo, cfg, monkeypatch):
 @POSIX
 def test_req49_c_command_not_found_line_is_not_rerun(repo, cfg, monkeypatch):
     calls = _popen_spy(monkeypatch)
-    ok, _, kind = gitops.run_gate(
+    ok, _, kind = gates.run_gate(
         "db", _issue("echo 'bash: foo: command not found' >&2; exit 1"), str(repo)
     )
     assert (ok, kind) == (False, "env") and len(calls) == 1
@@ -159,7 +160,7 @@ def test_req49_c_command_not_found_line_is_not_rerun(repo, cfg, monkeypatch):
 @POSIX
 def test_req49_c_exit_127_is_not_rerun(repo, cfg, monkeypatch):
     calls = _popen_spy(monkeypatch)
-    ok, _, kind = gitops.run_gate("db", _issue("exit 127"), str(repo))
+    ok, _, kind = gates.run_gate("db", _issue("exit 127"), str(repo))
     assert (ok, kind) == (False, "env") and len(calls) == 1
 
 
@@ -167,7 +168,7 @@ def test_req49_c_exit_127_is_not_rerun(repo, cfg, monkeypatch):
 def test_req49_c_timeout_is_not_rerun(repo, cfg, monkeypatch):
     monkeypatch.setattr(C, "general", {"timeout_s": 1})
     calls = _popen_spy(monkeypatch)
-    ok, why, kind = gitops.run_gate("db", _issue("sleep 30"), str(repo))
+    ok, why, kind = gates.run_gate("db", _issue("sleep 30"), str(repo))
     assert (ok, kind) == (False, "code") and len(calls) == 1
     assert "timed out" in why and "Rerun" not in why
 
@@ -179,7 +180,7 @@ def test_req49_c_timeout_is_not_rerun(repo, cfg, monkeypatch):
 def test_req49_d_setup_status_written_by_gate_is_env_without_rerun(repo, cfg, monkeypatch):
     cfg["gate_setup"] = "true"
     calls = _popen_spy(monkeypatch)
-    ok, _, kind = gitops.run_gate(
+    ok, _, kind = gates.run_gate(
         "db", _issue('printf setup > "$ORCH_GATE_STATUS"; exit 1'), str(repo)
     )
     assert (ok, kind) == (False, "env") and len(calls) == 1
@@ -201,7 +202,7 @@ def test_req49_e_status_path_differs_and_first_is_gone(repo, cfg, monkeypatch):
         return real(argv, **kw)
 
     monkeypatch.setattr(util, "sh", spy)
-    ok, _, _ = gitops.run_gate("db", _issue("exit 1"), str(repo))
+    ok, _, _ = gates.run_gate("db", _issue("exit 1"), str(repo))
     assert not ok and len(seen) == 2
     assert seen[0][0] != seen[1][0]
     assert seen[1][1] == []  # the first path did not exist when the rerun started
@@ -214,7 +215,7 @@ def test_req49_e_status_path_differs_and_first_is_gone(repo, cfg, monkeypatch):
 @POSIX
 def test_req49_f_rerun_exit_5_is_failure_and_counts_attempt(repo, cfg):
     cfg["gate_rerun"] = "exit 5"
-    ok, why, kind = gitops.run_gate("db", _issue("exit 1"), str(repo))
+    ok, why, kind = gates.run_gate("db", _issue("exit 1"), str(repo))
     assert (ok, kind) == (False, "code") and "Rerun failed (exit 5)" in why
 
 
@@ -225,7 +226,7 @@ def test_req49_f_rerun_exit_5_is_failure_and_counts_attempt(repo, cfg):
 def test_req50_a_reason_keeps_both_end_markers_and_is_bounded(repo, cfg):
     cfg["gate_rerun"] = "printf S%s 2; head -c 9996 /dev/zero | tr '\\0' y; printf E%s 2; exit 1"
     first = "printf S%s 1; head -c 9996 /dev/zero | tr '\\0' x; printf E%s 1; exit 1"
-    ok, why, kind = gitops.run_gate("db", _issue(first), str(repo))
+    ok, why, kind = gates.run_gate("db", _issue(first), str(repo))
     assert (ok, kind) == (False, "code")
     assert "E1" in why and "E2" in why
     assert "S1" not in why and "S2" not in why
@@ -238,7 +239,7 @@ def test_req50_a_reason_keeps_both_end_markers_and_is_bounded(repo, cfg):
 def test_req50_b_rerun_timeout_names_the_command(repo, cfg, monkeypatch):
     cfg["gate_rerun"] = "sleep 60"
     monkeypatch.setattr(C, "general", {"timeout_s": 3})
-    ok, why, kind = gitops.run_gate("db", _issue(f"test -e {repo}/.git && exit 1"), str(repo))
+    ok, why, kind = gates.run_gate("db", _issue(f"test -e {repo}/.git && exit 1"), str(repo))
     assert (ok, kind) == (False, "code")
     assert "Rerun timed out (" in why and "sleep 60" in why
 
@@ -252,10 +253,10 @@ def test_req48_a_pass_on_rerun_writes_no_record_and_next_gate_runs(repo, cfg, tm
     counter = tmp_path / "count"
     cmd = f"echo run >> {counter}; {_once_fail(tmp_path)}"
     st = {}
-    assert gitops.run_gate("db", _issue(cmd), str(repo), st=st) == (True, "", "code")
+    assert gates.run_gate("db", _issue(cmd), str(repo), st=st) == (True, "", "code")
     assert "gate_ok" not in st
     assert len(counter.read_text().splitlines()) == 1
-    assert gitops.run_gate("db", _issue(cmd), str(repo), st=st) == (True, "", "code")
+    assert gates.run_gate("db", _issue(cmd), str(repo), st=st) == (True, "", "code")
     assert len(counter.read_text().splitlines()) == 2  # same tree, not skipped
     assert "gate_ok" in st
 
@@ -267,7 +268,7 @@ def test_req48_a_pass_on_rerun_writes_no_record_and_next_gate_runs(repo, cfg, tm
 def test_req49_g_check_failure_starts_no_rerun(repo, cfg, monkeypatch):
     cfg["attempt_check_command"] = "false"
     calls = _popen_spy(monkeypatch)
-    ok, why, kind = gitops.run_gate("db", _issue("true"), str(repo))
+    ok, why, kind = gates.run_gate("db", _issue("true"), str(repo))
     assert (ok, kind) == (False, "code") and why.startswith("Attempt check failed (")
     assert len(calls) == 1
 
@@ -277,7 +278,7 @@ def test_req49_h_command_failure_after_passing_check_reruns_once(repo, cfg, tmp_
     cfg["attempt_check_command"] = "true"
     cfg["gate_rerun"] = "true"
     calls = _popen_spy(monkeypatch)
-    ok, _, kind = gitops.run_gate("db", _issue(_once_fail(tmp_path)), str(repo))
+    ok, _, kind = gates.run_gate("db", _issue(_once_fail(tmp_path)), str(repo))
     assert (ok, kind) == (True, "code")
     assert len(calls) == 2
     assert calls[1][0][1:] == ["-lc", "true"]
@@ -291,7 +292,7 @@ def test_req237_c_merge_gate_writing_check_is_an_ordinary_failure_with_one_rerun
     cfg["gate_rerun"] = "true"
     cfg["test_command"] = 'printf check > "$ORCH_GATE_STATUS"; exit 1'
     calls = _popen_spy(monkeypatch)
-    ok, why, kind = gitops.run_gate("db", {"id": "t-1"}, str(repo), merge=True)
+    ok, why, kind = gates.run_gate("db", {"id": "t-1"}, str(repo), merge=True)
     assert (ok, kind) == (True, "code") and why == ""
     assert len(calls) == 2
 
