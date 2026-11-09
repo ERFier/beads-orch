@@ -113,11 +113,18 @@ def test_reload_keeps_max_sendbacks(tmp_path, capsys):
 BAD_GATE_VALUES = [
     ("attempt_test_command", '["pytest"]'),
     ("attempt_check_command", '["ruff"]'),
+    ("fix_command", '["ruff"]'),
     ("gate_rerun", "1"),
     ("reuse_gate_results", '"yes"'),
     ("integration_branches", '"yes"'),
     ("integration_branches", "1"),
 ]
+
+
+def test_req686_non_string_fix_command_is_rejected(tmp_path):
+    p = write(tmp_path, repo='fix_command = ["ruff", "format", "."]')
+    with pytest.raises(ConfigError, match=r"\[repos\.sys\] fix_command"):
+        Config().load(p)
 
 
 @pytest.mark.parametrize(("key", "value"), BAD_GATE_VALUES)

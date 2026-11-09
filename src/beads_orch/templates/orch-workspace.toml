@@ -103,6 +103,7 @@ require_approval = true
 # integration_conflict_role = ""   # work role that resolves a base-branch conflict on an integration branch; empty = merge by hand
 test_command     = "pytest"
 # attempt_check_command = "ruff check . && ruff format --check ."
+# fix_command = "ruff check --fix --exit-zero . && ruff format ."
 # integration_test_command = "pytest"   # ticket merges into an integration branch; default test_command
 # gate_target_s = 300   # file a gate-debt ticket when the median full merge gate exceeds 300 s
 # gate_target_window = 10   # number of full merge gates in the median
