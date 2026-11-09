@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import agents, config, kinds, specs
+from beads_orch.app import gate as gates
 from beads_orch.config import Config
 from beads_orch.core.units import QuestionRecord
 
@@ -153,7 +154,7 @@ def test_req525_review_parts_equal_todays_text(cfg, tmp_path):
                 REVIEW="r-1.r",
                 BRANCH="feature/r-1",
                 BASE="develop",
-                GATE_RESULT=kinds.gate_result(st),
+                GATE_RESULT=gates.gate_result(st),
                 RESULT_PATH=str(agents.result_path(tmp_path)),
             )
             + "\n\n"

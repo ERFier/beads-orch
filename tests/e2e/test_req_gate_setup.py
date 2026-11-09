@@ -15,8 +15,10 @@ import time
 
 import pytest
 
-from beads_orch import gitops
-from beads_orch.gitops import gate_script
+from beads_orch import gitops, util
+from beads_orch.adapters import gate as gate_adapter
+from beads_orch.adapters.gate import gate_script
+from beads_orch.app import gate as gates
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 MARKER = "zz-status-marker-zz"
@@ -83,8 +85,9 @@ def test_req26_a_no_setup_is_command_and_argv_unchanged(monkeypatch, tmp_path):
         calls.append((argv, kw))
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    monkeypatch.setattr(gitops, "sh", fake_sh)
-    assert gitops.run_gate("r", _issue("pytest"), tmp_path) == (True, "", "code")
+    for mod in (util, gate_adapter, gitops):
+        monkeypatch.setattr(mod, "sh", fake_sh)
+    assert gates.run_gate("r", _issue("pytest"), tmp_path) == (True, "", "code")
     assert calls[0][0] == ["bash", "-lc", "pytest"]
 
 
@@ -119,7 +122,7 @@ def test_req27_a_status_file_in_tempdir_not_worktree(monkeypatch, tmp_path):
     wt = _worktree(tmp_path)
     _gate_env(monkeypatch, "true")
     rec = tmp_path / "rec"
-    ok, _, _ = gitops.run_gate("r", _issue(f'printf %s "$ORCH_GATE_STATUS" > {rec}'), wt)
+    ok, _, _ = gates.run_gate("r", _issue(f'printf %s "$ORCH_GATE_STATUS" > {rec}'), wt)
     assert ok
     p = rec.read_text()
     # ADR-0042: in the run's own dir below the temp root, removed with it.
@@ -143,7 +146,7 @@ def test_req27_b_status_file_mode_0600(monkeypatch, tmp_path):
         "python3 -c 'import os,sys; "
         'print(oct(os.stat(sys.argv[1]).st_mode & 0o777))\' "$ORCH_GATE_STATUS" > ' + str(rec)
     )
-    ok, _, _ = gitops.run_gate("r", _issue(cmd), tmp_path)
+    ok, _, _ = gates.run_gate("r", _issue(cmd), tmp_path)
     assert ok
     assert rec.read_text().strip() == "0o600"
     assert stat.S_IMODE(0o600) == 0o600
@@ -163,7 +166,7 @@ def test_req27_c_status_file_removed(monkeypatch, tmp_path, setup, command, time
     d = _tmpdir(monkeypatch, tmp_path)
     _gate_env(monkeypatch, setup, timeout)
     start = time.monotonic()
-    gitops.run_gate("r", _issue(command), tmp_path)
+    gates.run_gate("r", _issue(command), tmp_path)
     assert time.monotonic() - start < 20
     assert list(d.iterdir()) == []  # status file and its run dir gone (ADR-0042)
 
@@ -172,7 +175,7 @@ def test_req27_d_no_setup_no_file_no_env(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "")
     spied = []
     monkeypatch.setattr(gitops.tempfile, "mkstemp", lambda *a, **k: spied.append(1))
-    ok, _, kind = gitops.run_gate("r", _issue('test -z "${ORCH_GATE_STATUS+x}"'), tmp_path)
+    ok, _, kind = gates.run_gate("r", _issue('test -z "${ORCH_GATE_STATUS+x}"'), tmp_path)
     assert (ok, kind) == (True, "code")
     assert not spied
 
@@ -185,9 +188,9 @@ def test_req27_e_mkstemp_oserror_propagates_and_gate_not_started(monkeypatch, tm
         raise OSError("disk full")
 
     monkeypatch.setattr(gitops.tempfile, "mkstemp", bad)
-    monkeypatch.setattr(gitops, "sh", lambda *a, **k: started.append(1))
+    monkeypatch.setattr(util, "sh", lambda *a, **k: started.append(1))
     with pytest.raises(OSError):
-        gitops.run_gate("r", _issue("true"), tmp_path)
+        gates.run_gate("r", _issue("true"), tmp_path)
     assert not started
 
 
@@ -290,8 +293,8 @@ def test_req28_c_exit_zero_passes_and_no_read(monkeypatch, tmp_path):
     def no_read(status):
         raise AssertionError("status file read on a zero exit")
 
-    monkeypatch.setattr(gitops, "_setup_failed", no_read)
-    ok, why, kind = gitops.run_gate(
+    monkeypatch.setattr(gate_adapter, "setup_failed", no_read)
+    ok, why, kind = gates.run_gate(
         "r", _issue('printf setup > "$ORCH_GATE_STATUS"; exit 0'), tmp_path
     )
     assert (ok, why, kind) == (True, "", "code")
@@ -346,7 +349,7 @@ def test_req29_b_run_gate_returns_within_5s(monkeypatch, tmp_path):
     d = _tmpdir(monkeypatch, tmp_path)
     _gate_env(monkeypatch, "true")
     start = time.monotonic()
-    ok, why, kind = gitops.run_gate(
+    ok, why, kind = gates.run_gate(
         "r", _issue('rm "$ORCH_GATE_STATUS" && mkfifo "$ORCH_GATE_STATUS"; exit 1'), tmp_path
     )
     assert time.monotonic() - start < 30  # the status read itself must not hang
@@ -402,7 +405,7 @@ def test_req30_b_exit_status_named(workspace, tmpdir_env):
 
 def test_req30_b_cause_starts_with_setup_failed(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "f() { echo boom; return 3; }; f")
-    ok, why, kind = gitops.run_gate("r", _issue("true"), tmp_path)
+    ok, why, kind = gates.run_gate("r", _issue("true"), tmp_path)
     assert (ok, kind) == (False, "env")
     assert why.startswith("gate setup failed (exit 3)")
     assert "boom" in why
@@ -410,7 +413,7 @@ def test_req30_b_cause_starts_with_setup_failed(monkeypatch, tmp_path):
 
 def test_req30_b_cause_output_tail_bounded(monkeypatch, tmp_path):
     _gate_env(monkeypatch, "f() { head -c 6000 /dev/zero | tr '\\\\0' x; return 2; }; f")
-    ok, why, kind = gitops.run_gate("r", _issue("true"), tmp_path)
+    ok, why, kind = gates.run_gate("r", _issue("true"), tmp_path)
     assert kind == "env"
     head, _, tail = why.partition("\n")
     assert head == "gate setup failed (exit 2)"

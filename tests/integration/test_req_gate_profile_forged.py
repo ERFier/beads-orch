@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import gitops, journal, loop, schedule
+from beads_orch.app import gate as gates
 from beads_orch.config import C
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gate_debt import DB, calls, debt_tickets
@@ -287,10 +288,10 @@ def test_req337_hj5_renaming_the_host_changes_only_the_host_of_new_lines(
         machine.write_text(f'[host]\nname = "{name}"\n', encoding="utf-8")
         schedule.reset()
         journal.path().unlink(missing_ok=True)
-        gates = [gitops.run_gate("db", _issue(cmd), str(repo), merge=True, st={}) for cmd in cmds]
+        runs = [gates.run_gate("db", _issue(cmd), str(repo), merge=True, st={}) for cmd in cmds]
         lines = [ln for ln in journal.read() if ln["type"] == "gate"]
         decisions = {k: approval.decide(v, pol()) for k, v in cases.items()}
-        return gates, lines, decisions
+        return runs, lines, decisions
 
     try:
         gates_a, lines_a, decisions_a = run("alpha")

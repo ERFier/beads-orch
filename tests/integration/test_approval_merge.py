@@ -12,6 +12,7 @@ import subprocess
 import pytest
 
 from beads_orch import approval, gitops, loop
+from beads_orch.app import gate as gates
 from beads_orch.beads import label_add
 from beads_orch.config import C
 from beads_orch.ports.vcs import MergeOutcome
@@ -87,7 +88,7 @@ def test_agent_commit_after_the_approval_voids_it(run):
 
 
 def test_gate_failure_sends_the_unit_back_and_removes_the_entry(run, monkeypatch):
-    monkeypatch.setattr(gitops, "run_gate", lambda *a, **k: (False, "red", "code"))
+    monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (False, "red", "code"))
     out = run.pass_()
     assert f"{run.tid}: approval removed, sent back" in out
     assert run.s["approvals"] == {} and run.merges == []
