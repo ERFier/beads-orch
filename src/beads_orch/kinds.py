@@ -6,7 +6,6 @@ Plugins add kinds the same way (docs/extending.md).
 
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 import time
@@ -2307,85 +2306,51 @@ def _arch_target(db: str) -> str:
 _EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbd53f49"
 
 
-def _status_paths(path: str) -> list[str]:
-    """Changed and untracked paths of a worktree, apart from the result file (`status -z`)."""
-    out = git("status", "--porcelain", "-z", "--untracked-files=all", cwd=path).stdout
-    entries = out.split("\0")
-    found: list[str] = []
-    n = 0
-    while n < len(entries):
-        entry = entries[n]
-        n += 1
-        if len(entry) < 4:
-            continue
-        found.append(entry[3:])
-        if entry[0] in "RC" or entry[1] in "RC":  # a rename or copy lists its origin next
-            if n < len(entries) and entries[n]:
-                found.append(entries[n])
-            n += 1
-    return sorted({p for p in found if p != RESULT_NAME})
+def _clear_hiding_flags(path: str) -> set[str]:
+    """Clear skip-worktree and assume-unchanged flags, so `add -A` sees every change.
+
+    `update-index` takes no `--` before paths, so a flagged name that starts with `-` cannot be
+    cleared safely: it is returned and counts as changed."""
+    out = git("ls-files", "-v", "-z", cwd=path, check=False).stdout
+    flagged = [e[2:] for e in out.split("\0") if len(e) > 2 and e[0] in "hsS"]
+    unsafe = {f for f in flagged if f.startswith("-")}
+    ok = [f for f in flagged if f not in unsafe]
+    for n in range(0, len(ok), 200):
+        for flag in ("--no-skip-worktree", "--no-assume-unchanged"):  # one flag per call
+            git("update-index", flag, *ok[n : n + 200], cwd=path, check=False)
+    return unsafe
 
 
-def _wt_entry(path: str, name: str) -> tuple[str, bytes] | None:
-    f = Path(path) / name
-    try:
-        if f.is_symlink():
-            return ("l", os.fsencode(os.readlink(f)))
-        if f.is_file():
-            return ("x" if f.stat().st_mode & 0o111 else "f", f.read_bytes())
-        return ("d", b"") if f.exists() else None
-    except OSError:
-        return ("d", b"")
-
-
-def _commit_entry(path: str, commit: str, name: str) -> tuple[str, bytes] | None:
-    out = git("ls-tree", "-z", commit, "--", name, cwd=path, check=False).stdout
-    if not out.strip("\0"):
-        return None
-    meta = out.split("\t", 1)[0].split()
-    kind = {"120000": "l", "100755": "x", "100644": "f"}.get(meta[0], "d")
-    if kind == "d":
-        return ("d", b"")
-    blob = git("cat-file", "blob", meta[2], cwd=path, check=False, binary=True)
-    return (kind, blob.stdout if blob.returncode == 0 else b"?")
+def _tree_diff(path: str, a: str, b: str) -> set[str]:
+    out = git(
+        "diff-tree", "-r", "--name-only", "--no-renames", "-z", a, b, cwd=path, check=False
+    ).stdout
+    return {p for p in out.split("\0") if p}
 
 
 def _review_changed(path: str, base_tip: str, target: str) -> list[str]:
     """Paths other than `target` a review run changed (REQ-701), commits of any run included.
 
-    B is the tip of the branch orch merges, taken before the run; F is `merge-base B HEAD`, an
-    ancestor of B the agent cannot move. A path counts when its worktree content (tracked or
-    untracked, apart from the result file) differs from F's and from B's version, so conflict
-    resolutions that took the base side do not. A non-regular target counts as changed."""
+    What would be committed is checked, not the worktree: hiding flags are cleared, everything
+    is staged and the resulting tree is compared. B is the tip of the branch orch merges, taken
+    before the run; F is `merge-base B HEAD`, an ancestor of B the agent cannot move. A path
+    counts when its entry differs from F's and from B's, so conflict resolutions that took the
+    base side do not. A non-regular target (symlink, directory, gitlink) counts as changed."""
     mb = git("merge-base", base_tip, "HEAD", cwd=path, check=False) if base_tip else None
     fork = mb.stdout.strip() if mb is not None and mb.returncode == 0 else ""
-    from_ = fork or _EMPTY_TREE
-    found = set(_status_paths(path))
-    diff = git("diff", "--name-only", "-z", from_, cwd=path, check=False).stdout
-    found |= {p for p in diff.split("\0") if p}
-    own = git("ls-files", "--others", "--exclude-standard", "-z", cwd=path, check=False).stdout
-    found |= {p for p in own.split("\0") if p}
-    found.discard(RESULT_NAME)
-    changed: set[str] = set()
-    for p in found:
-        here = _wt_entry(path, p)
-        if here == _commit_entry(path, from_, p) or (
-            base_tip and here == _commit_entry(path, base_tip, p)
-        ):
-            continue
-        changed.add(p)
+    stuck = _clear_hiding_flags(path)
+    git("add", "-A", cwd=path)
+    tree = git("write-tree", cwd=path).stdout.strip()
+    changed = _tree_diff(path, fork or _EMPTY_TREE, tree)
+    if base_tip:
+        changed &= _tree_diff(path, base_tip, tree)
+    changed |= stuck
+    changed.discard(RESULT_NAME)
     changed.discard(target)
-    if _target_unsafe(path, target):
+    entry = git("--literal-pathspecs", "ls-tree", "-z", tree, "--", target, cwd=path, check=False)
+    if entry.stdout.strip("\0") and entry.stdout.split(" ", 1)[0] not in ("100644", "100755"):
         changed.add(target)
     return sorted(changed)
-
-
-def _target_unsafe(path: str, target: str) -> bool:
-    """True when the target is, in worktree or HEAD, something other than a regular file."""
-    for e in (_wt_entry(path, target), _commit_entry(path, "HEAD", target)):
-        if e is not None and e[0] not in ("f", "x"):
-            return True
-    return False
 
 
 def _restore_review_worktree(path: str, branch: str, start: str) -> None:

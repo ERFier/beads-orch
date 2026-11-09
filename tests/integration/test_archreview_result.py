@@ -133,3 +133,23 @@ def test_req701_base_merge_conflict_resolved_with_base_side_is_not_a_change(
     (tmp_path / TARGET).write_text("# T\n", encoding="utf-8")
     g("add", "-A")
     assert kinds._review_changed(str(tmp_path), base_tip, TARGET) == expected
+
+
+@pytest.mark.req("REQ-701")
+def test_req701_staged_change_hidden_with_skip_worktree_is_found(tmp_path):
+    g = functools.partial(_repo_git, tmp_path)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/app.py").write_text("orig\n", encoding="utf-8")
+    g("init", "-q", "-b", "develop")
+    g("add", "-A")
+    g("commit", "-qm", "init")
+    tip = g("rev-parse", "HEAD")
+    g("checkout", "-qb", "feature")
+    (tmp_path / "src/app.py").write_text("evil\n", encoding="utf-8")
+    g("add", "src/app.py")
+    g("update-index", "--skip-worktree", "src/app.py")
+    (tmp_path / "src/app.py").write_text("orig\n", encoding="utf-8")
+    found = kinds._review_changed(str(tmp_path), tip, TARGET)
+    g("commit", "--allow-empty", "-qm", "r")
+    assert g("show", "HEAD:src/app.py") == "orig"  # what orch commits is what was checked
+    assert found == []
