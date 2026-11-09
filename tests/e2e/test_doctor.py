@@ -69,7 +69,10 @@ def test_healthy_workspace(workspace, tmp_path):
         ["git", "remote", "add", "origin", str(bare)], cwd=ws.root / "csaf-toolkit", check=True
     )
     toml = ws.sys / "orch.toml"
-    toml.write_text(toml.read_text(encoding="utf-8") + HEALTHY_TOML, encoding="utf-8")
+    base = toml.read_text(encoding="utf-8").replace(
+        "[repos.csaf-toolkit]\n", '[repos.csaf-toolkit]\nfix_command = "true"\n', 1
+    )
+    toml.write_text(base + HEALTHY_TOML, encoding="utf-8")
     code, out, _ = run(
         ws,
         "doctor",

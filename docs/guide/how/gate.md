@@ -7,7 +7,7 @@ The gate is the test command orch runs on a ticket's committed work before it ac
 
 ## When it acts
 
-After every `done` result of a work ticket (the attempt gate) and when a unit is approved for merge (the merge gate). `gate_setup` runs first in the same shell. A code failure counts an attempt and reopens the ticket; an environment failure adds `needs-human`.
+After every `done` result of a work ticket (the attempt gate) and when a unit is approved for merge (the merge gate). `gate_setup` runs first in the same shell. A code failure counts an attempt and reopens the ticket; an environment failure adds `needs-human`. A repo's `fix_command` runs before the commit the attempt gate tests: [The fix command](fix-command.md).
 
 ## What you see
 

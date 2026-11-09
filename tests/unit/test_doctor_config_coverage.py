@@ -278,7 +278,8 @@ def test_repo_shaped_config_is_ok(tmp_path, monkeypatch):
     extra = (
         '[notify]\nntfy_url = "https://ntfy.example/x"\n'
         '[repos.app]\npath = "app"\nintegration_branches = true\n'
-        'integration_test_command = "true"\nflaky_debt_threshold = 3\n'
+        'integration_test_command = "true"\n'
+        'fix_command = "true"\nflaky_debt_threshold = 3\n'
         'flaky_debt_role = "propose"\n'
         '[repos.app.pipeline]\nsteps = ["propose", "trigger-release"]\n'
         '[repos.app.release]\nsteps = ["release", "follow-up"]\n'
