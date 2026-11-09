@@ -930,7 +930,7 @@ def _head(path: str | Path, rev: str = "HEAD") -> str:
     return vcs("").resolve(rev, at=Path(path)) or ""
 
 
-MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children", "proposal"})
+MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children", "proposal", "foreign"})
 MERGE_WAIT_KINDS = frozenset({"moved", "change", "approval-moved"})
 
 

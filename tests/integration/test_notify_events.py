@@ -62,6 +62,7 @@ def test_req352_pipeline_step_when_enabled(release_env, recorded, monkeypatch): 
 
 @pytest.mark.req("REQ-352")
 def test_req352_change_merged(merge_env, recorded, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "title": "Add login"})
     merge_env.s["specs"]["db:x"]["integration_branch"] = "feature/x"
     assert gitops.do_merge("db", "epic", merge_env.s) == (True, "", "")

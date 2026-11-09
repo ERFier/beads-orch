@@ -42,6 +42,7 @@ def stub(monkeypatch):
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "open_descendants", lambda tid, issues: [])
     monkeypatch.setattr(gitops, "sync_integration", lambda db, k, rec: ("ok", []))
+    monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "_proposal_outside", lambda *a: None)
     monkeypatch.setattr(gitops, "_proposal_coverage", lambda *a: None)
     monkeypatch.setattr(gitops, "_prepare_decision", lambda *a: None)
@@ -185,6 +186,7 @@ def test_req640_change_checks_in_order(main, monkeypatch):
     monkeypatch.setattr(gitops, "_ticket", lambda db, tid: {"status": "open"})
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "open_descendants", lambda tid, issues: ["e-1.1"])
+    monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "_prepare_decision", lambda *a: "no record")
     for kind in ("change", "children", "env"):
         result = effects.check(spec)
