@@ -98,6 +98,18 @@ def test_change_labels_and_counters(env):
     assert set(s["tickets"]) == {key(DB, x) for x in (t1, t2, epic, other)}
 
 
+def test_req681_conflict_and_gate_sendbacks_score_as_two(env):
+    ws, repo = env
+    t = new_ticket(ws, "t")
+    g(repo, "branch", "feature/t", "develop")
+    unit = Unit(DB, t, "ticket", "feature/t", (t,))
+    s = {"tickets": {key(DB, t): {"sendbacks": 1, "conflict_sendbacks": 1}}}
+    got = approval.inputs(DB, unit, s)
+    assert got.sendbacks == 2
+    d = approval.decide(got, approval.policy(DB))
+    assert dict(d.contributions) == {"send-backs": 20}
+
+
 def test_bad_counters_count_zero_and_no_entry_created(env):
     ws, repo = env
     t1 = new_ticket(ws, "t1")

@@ -1720,12 +1720,12 @@ def _fx_review_stop(db, tid, transition, w) -> None:
 
 
 @ticketflow.effect("review>implement:base conflict")
-@ticketflow.effect("review>needs-human:send-backs used up")
+@ticketflow.effect("review>needs-human:conflicts used up")
 def _fx_review_conflict(db, tid, transition, w) -> None:
     if (x := _FX.get(None)) is None:
         return
     held = transition.after != "implement"
-    w.call(apply_send_back, db, x.i, x.s, x.note, x.path, held=held)
+    w.call(apply_send_back, db, x.i, x.s, x.note, x.path, held=held, conflict=True)
     if not held:
         log(f"{tid}: {x.base} conflicts with the branch, sent back before review")
     set_status(db, tid, "open")
@@ -3040,6 +3040,7 @@ register_feature(
             "general.timeout_s",
             "general.max_replans",
             "general.max_sendbacks",
+            "general.max_conflict_sendbacks",
         ),
         prompts=("replanner.md",),
     ),

@@ -131,7 +131,7 @@ def test_req97_e_abort_is_merged_again_and_sent_back_without_attempt(workspace, 
     _conflicting(ws, tid)
     ws.orch("run", "--max", "1")
     st = _state_ticket(ws, DB, tid)
-    assert st["sendbacks"] == 1
+    assert st["conflict_sendbacks"] == 1
     assert st["attempts"] == 0
     assert "conflicts after your run in: README" in st["findings"]
     assert any(h.startswith("Sent back:") for h in st["history"]), st["history"]

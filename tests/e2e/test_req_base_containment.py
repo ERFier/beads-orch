@@ -58,7 +58,7 @@ def test_req98_b_conflicting_base_move_supersedes_the_review_and_starts_no_revie
     assert "awaiting-review" not in issues[tid]["labels"]
     st = _state_ticket(ws, REPO, tid)
     assert "README" in st["findings"]
-    assert st["sendbacks"] == 1
+    assert st["conflict_sendbacks"] == 1
     assert st["review_rounds"] == 0
     wt = ws.root / ".orch-worktrees" / REPO / tid
     head = subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=wt)
@@ -82,7 +82,8 @@ def test_req98_c_approved_ticket_conflicting_with_the_base_runs_no_merge_gate(wo
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
     st = _state_ticket(ws, REPO, tid)
     assert "README" in st["findings"]
-    assert st["sendbacks"] == 1
+    assert st["conflict_sendbacks"] == 1
+    assert not st.get("sendbacks")
 
 
 def test_req98_d_nonconflicting_moved_base_runs_the_merge_gate_on_the_merged_tree(

@@ -281,6 +281,20 @@ def test_req411_wrong_typed_counters_are_dropped_field_by_field(monkeypatch, cap
     assert "below local" not in capsys.readouterr().out
 
 
+def test_req681_conflict_sendbacks_are_shared_and_never_adopted_below_local(monkeypatch):
+    monkeypatch.setattr(util, "git", _fake_git)
+    monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
+    monkeypatch.setattr(shared, "_logged", set())
+    entry = {"attempts": 0, "conflict_sendbacks": 2, "history": [], "findings": None}
+    assert json.loads(shared.record_of(entry))["conflict_sendbacks"] == 2
+    s = _local(0)
+    s["tickets"]["d:t1"]["conflict_sendbacks"] = 2
+    shared.adopt(s, "d", _row({"v": 1, "conflict_sendbacks": 1}))
+    assert s["tickets"]["d:t1"]["conflict_sendbacks"] == 2
+    shared.adopt(s, "d", _row({"v": 1, "conflict_sendbacks": 3}))
+    assert s["tickets"]["d:t1"]["conflict_sendbacks"] == 3
+
+
 def test_req411_below_local_logged_once(monkeypatch, capsys):
     monkeypatch.setattr(util, "git", _fake_git)
     monkeypatch.setattr(config, "repo_path", lambda db: Path("."))

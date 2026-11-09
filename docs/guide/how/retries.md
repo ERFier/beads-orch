@@ -20,9 +20,12 @@ After every agent attempt and every failed gate or review: orch counts attempts 
 - `general.max_attempts`: agent attempts before escalation.
 - `general.timeout_s`: seconds an agent or gate may run.
 - `general.max_replans`: completed replans before a human stop.
-- `general.max_sendbacks`: send-backs before a human stop.
-- All four are in [Configuration](../../reference/configuration.md). Answer a stopped ticket with `orch answer`, listed in [CLI](../../reference/cli.md).
+- `general.max_sendbacks`: red or timed-out merge gates before a human stop.
+- `general.max_conflict_sendbacks`: base-conflict send-backs before a human stop.
+- All five are in [Configuration](../../reference/configuration.md). Answer a stopped ticket with `orch answer`, listed in [CLI](../../reference/cli.md).
+
+Base conflicts have their own budget, so they do not use up `max_sendbacks`. Releasing a ticket (removing `needs-human`) renews a used-up send-back budget.
 
 ## Details
 
-[ADR-0006](../../adr/0006-loop-safeguards.md) (loop safeguards) and [ADR-0018](../../adr/0018-send-back-integrity.md) (send-backs).
+[ADR-0006](../../adr/0006-loop-safeguards.md) (loop safeguards), [ADR-0018](../../adr/0018-send-back-integrity.md) (send-backs) and [ADR-0157](../../adr/0157-conflict-sendback-budget.md) (conflict budget).

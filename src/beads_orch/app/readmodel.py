@@ -504,7 +504,10 @@ def _row_facts(
     held = ticket_repo(s).get(db, tid) if _ok(tid) else None
     linked = ticket_repo(s).review(db, tid) if _ok(tid) else None
     local = (
-        {f: getattr(held, f) for f in ("attempts", "review_rounds", "sendbacks", "replans")}
+        {
+            f: getattr(held, f)
+            for f in ("attempts", "review_rounds", "sendbacks", "conflict_sendbacks", "replans")
+        }
         if held is not None
         else None
     )

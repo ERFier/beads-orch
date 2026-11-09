@@ -124,6 +124,8 @@ Rejected:
 - **A counter field on `flowdef.Edge`.** It would add a key to every edge of the `orch-flow` document for what is an engine rule. Outcomes and conditions already live in the rule table (ADR-0139 Decision 2).
 - **Unifying the bound arithmetic** (for example, checking every bound before counting). It changes how many attempts or send-backs a ticket gets, which breaks parity.
 
+*Amendment 2026-11-08:* the bound `conflict-sendbacks` (`general.max_conflict_sendbacks`) uses the send-back arithmetic (check `conflict_sendbacks < max_conflict_sendbacks`, then count), and the release edge `needs-human>dispatch:label removed` renews used-up send-back counters: it sets `sendbacks` and `conflict_sendbacks` to 0 where each has reached its bound. See [ADR-0157](0157-conflict-sendback-budget.md).
+
 ### Decision 3: Effects per edge, run before the save
 
 `app/ticketflow.EFFECTS` maps every (level, edge id) of the ticket and review levels to one effect function, or to the explicit `NONE`. The key holds the level because both levels have an edge `needs-human>closed:closed`. The functions are today's code, moved out of the decision sites:
