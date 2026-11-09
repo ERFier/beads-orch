@@ -565,6 +565,34 @@ def test_req705_change_review_due(monkeypatch, tid, branch, tickets, due):
 
 @pytest.mark.req("REQ-705")
 @pytest.mark.parametrize(
+    ("node", "status"),
+    [("archive", "approved"), ("change-merge", "approved"), ("security-review", "approved")],
+)
+def test_req705_late_ticket_after_the_change_review_keeps_the_swap(monkeypatch, node, status):
+    s = _scene705(monkeypatch, tickets=("m.1",))
+    rec = s["specs"][f"{REPO}:openspec/changes/x"]
+    rec.update(node=node, security_review={"status": status})
+    assert kinds._change_review_due(REPO, "m.1", s) is False
+
+
+@pytest.mark.req("REQ-705")
+@pytest.mark.parametrize(
+    ("tid", "branch", "expected"),
+    [
+        ("m.1", "feature/x", "review"),  # ticket of a reviewed change
+        ("solo", "feature/x", "security-review"),  # standalone, label change:x does not count
+        ("m.1", "", "security-review"),  # repo without integration branches
+    ],
+    ids=["change-ticket", "standalone", "no-integration-branch"],
+)
+def test_req705_review_role_of_a_security_sensitive_ticket(monkeypatch, tid, branch, expected):
+    s = _scene705(monkeypatch, tickets=("m.1",), branch=branch)
+    rc = {"review_role": "review"}
+    assert kinds._review_role_for(REPO, tid, kinds.issue(REPO, tid), rc, s) == expected
+
+
+@pytest.mark.req("REQ-705")
+@pytest.mark.parametrize(
     ("tid", "role", "accepted"),
     [
         ("m.1", "review", True),
