@@ -121,6 +121,7 @@ flowchart LR
     change_plan["plan"]
     change_tickets["tickets"]
     change_replan["replan"]
+    change_security_review["security review"]
     change_archive["archive"]
     change_change_merge["change merge"]
     change_done(["done"])
@@ -134,10 +135,14 @@ flowchart LR
     change_done -. "revised" .-> change_replan
     change_replan -->|"replanned"| change_tickets
     change_tickets -->|"done"| change_archive
+    change_tickets -->|"done"| change_security_review
     change_tickets -->|"done"| change_change_merge
     change_tickets -->|"done"| change_done
     change_tickets -->|"merged"| change_done
     change_tickets -->|"epic closed"| change_done
+    change_security_review -->|"approved"| change_archive
+    change_security_review -->|"approved"| change_change_merge
+    change_security_review -. "changes requested" .-> change_security_review
     change_archive -->|"integration branch"| change_change_merge
     change_archive -->|"no integration branch"| change_done
     change_change_merge -->|"into base"| change_done

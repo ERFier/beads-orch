@@ -60,6 +60,8 @@ OUTCOMES = frozenset(
         "archived",
         "archive-failed",
         "epic-closed",
+        "security-approved",
+        "security-round",
     }
 )
 FLAGS = frozenset(
@@ -68,6 +70,7 @@ FLAGS = frozenset(
         "human-needed",
         "integration",
         "openspec",
+        "security-review",
         "env-failure",
         "escalate-role",
         "escalate-replan",
@@ -265,15 +268,23 @@ _REVIEW_RULES: Mapping[str, Rule] = {
     "needs-human>closed:closed": Rule("closed", _always),
 }
 
+_NO_SECURITY = _flag("security-review", False)
+
 _CHANGE_RULES: Mapping[str, Rule] = {
     "plan>tickets:planned": Rule("plan-closed", _always),
     "tickets>replan:replan": Rule("replan-requested", _always),
     "done>replan:revised": Rule("replan-requested", _always),
     "replan>tickets:replanned": Rule("plan-closed", _always),
-    "tickets>archive:done": Rule("tickets-done", _flag("openspec")),
-    "tickets>change-merge:done": Rule(
-        "tickets-done", _all(_flag("openspec", False), _flag("integration"))
+    "tickets>archive:done": Rule("tickets-done", _all(_flag("openspec"), _NO_SECURITY)),
+    "tickets>security-review:done": Rule(
+        "tickets-done", _all(_flag("integration"), _flag("security-review"))
     ),
+    "tickets>change-merge:done": Rule(
+        "tickets-done", _all(_flag("openspec", False), _flag("integration"), _NO_SECURITY)
+    ),
+    "security-review>archive:approved": Rule("security-approved", _flag("openspec")),
+    "security-review>change-merge:approved": Rule("security-approved", _flag("openspec", False)),
+    "security-review>security-review:changes requested": Rule("security-round", _always),
     "tickets>done:done": Rule(
         "tickets-done", _all(_flag("openspec", False), _flag("integration", False))
     ),
