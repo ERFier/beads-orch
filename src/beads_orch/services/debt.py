@@ -10,9 +10,12 @@ it appears only inside the JSON block, never as a line of instructions.
 from __future__ import annotations
 
 import json
+import math
 import re
-from collections.abc import Callable, Collection, Sequence
+import statistics
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any, Literal, get_args
 
 Trigger = Literal["pass", "change-merge"]
@@ -128,3 +131,87 @@ def plan(
     reuse = [f for f in unique if f.key in open_keys]
     fresh = sorted((f for f in unique if f.key not in open_keys), key=lambda f: -f.rank)
     return fresh[:cap], reuse, fresh[cap:]
+
+
+def _finite_number(value: object) -> float | None:
+    """Return `value` as a float when it is a finite real number (bool is not a number here)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    number = float(value)
+    return number if math.isfinite(number) else None
+
+
+def _interval(line: Mapping[str, Any]) -> tuple[datetime, datetime] | None:
+    """Return the (start, end) of a journal gate line, or None when either does not parse.
+
+    A naive timestamp is read as UTC, so the comparison never mixes aware and naive times.
+    """
+    times: list[datetime] = []
+    for key in ("start", "end"):
+        value = line.get(key)
+        if not isinstance(value, str):
+            return None
+        try:
+            moment = datetime.fromisoformat(value)
+        except ValueError:
+            return None
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        times.append(moment)
+    return times[0], times[1]
+
+
+def utilisation(lines: Sequence[Mapping[str, Any]]) -> float | None:
+    """Median CPU use of the gates per worker-second they had (ADR-0166 Decision 6, REQ-721).
+
+    A line counts with a finite `cpu_s` >= 0, a finite `duration_s` > 0 and an integer
+    `gate_workers` >= 1; its value is `cpu_s / (duration_s * gate_workers)`. Rounded to 0.01;
+    None when no line counts.
+    """
+    values: list[float] = []
+    for line in lines:
+        cpu = _finite_number(line.get("cpu_s"))
+        duration = _finite_number(line.get("duration_s"))
+        workers = line.get("gate_workers")
+        if cpu is None or duration is None or cpu < 0 or duration <= 0:
+            continue
+        if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+            continue
+        values.append(cpu / (duration * workers))
+    if not values:
+        return None
+    return round(statistics.median(values), 2)
+
+
+def alone(
+    window: Sequence[Mapping[str, Any]],
+    gate_lines: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Count the window gates that ran alone, and their median duration (ADR-0166 Decision 6).
+
+    A window gate is alone when its start-to-end interval overlaps no other line of
+    `gate_lines` (compared by identity). Two intervals overlap when each starts before the
+    other ends, so touching ends do not overlap. A window line without parseable times does
+    not count. Returns `{"count": int, "median_duration_s": float | None}`; the median is over
+    the finite `duration_s` of the counted lines.
+    """
+    others = [(line, _interval(line)) for line in gate_lines]
+    durations: list[float] = []
+    count = 0
+    for line in window:
+        mine = _interval(line)
+        if mine is None:
+            continue
+        s1, e1 = mine
+        overlapped = any(
+            other is not line and interval is not None and s1 < interval[1] and interval[0] < e1
+            for other, interval in others
+        )
+        if overlapped:
+            continue
+        count += 1
+        duration = _finite_number(line.get("duration_s"))
+        if duration is not None:
+            durations.append(duration)
+    median = statistics.median(durations) if durations else None
+    return {"count": count, "median_duration_s": median}
