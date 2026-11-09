@@ -994,6 +994,21 @@ def _process_work(db, i, role, rc, s, w):
     if bad := (unresolved_merge(path) if merging else unmerged_paths(path)):
         _agent_done(db, tid, w)
         return w.call(fail, db, i, role, rc, s, f"base merge not resolved: {paths_text(bad)}")
+    # A pending merge must name a commit on the base branch (REQ-106 (k), R-213): the commit
+    # below would otherwise record a parent the agent chose.
+    if git("rev-parse", "-q", "--verify", "MERGE_HEAD", cwd=path, check=False).returncode == 0:
+        on_base = git(
+            "merge-base",
+            "--is-ancestor",
+            "MERGE_HEAD",
+            f"refs/heads/{merge_base}",
+            cwd=path,
+            check=False,
+        )
+        if on_base.returncode != 0:
+            _agent_done(db, tid, w)
+            msg = f"base merge not resolved: MERGE_HEAD is not on {merge_base}"
+            return w.call(fail, db, i, role, rc, s, msg)
 
     reason = "Complete tests after defect fix" if role == "test" and st.get("had_defect") else None
     if (
