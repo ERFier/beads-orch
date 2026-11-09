@@ -253,7 +253,7 @@ Notes:
 - **No tests, no review.** A role with `run_tests = false` skips step 3 (`$GATE_RESULT` then says no gate ran) and, when `review_role` is empty, step 5. Only the merge gate of step 7 runs.
 - **Tester `defect`.** When the tester's tests expose a bug in production code it answers `defect`. orch commits the tests, creates a `Fix defect found by <ticket>` ticket for `impl-complex` below the tester ticket, which then waits for it as for any open sub-ticket (a fix created by the fallback of [Ticket tree](#ticket-tree) gets a dependency instead). The tests stay and the fix must make them pass; the tester ticket then continues with a "Complete tests after defect fix" commit.
 - **`changes_requested`.** The findings go back to the implementer's ticket, which is reopened for another round of steps 2 to 5. After `max_review_rounds` the ticket escalates to the role's `escalate_to`, or to `needs-human` when there is none.
-- **Send-back.** A base conflict in step 3 or 5, or a conflict or failed merge gate in step 7, sends the ticket back to its implementer for another round of steps 2 to 7. Send-backs are counted and bounded by `max_sendbacks`; see [Send-backs and the four bounds](#send-backs-and-the-four-bounds).
+- **Send-back.** A base conflict in step 3 or 5, or a conflict or failed merge gate in step 7, sends the ticket back to its implementer for another round of steps 2 to 7. Gate send-backs are counted and bounded by `max_sendbacks`, base-conflict send-backs by `max_conflict_sendbacks` (ADR-0157); see [Send-backs and the four bounds](#send-backs-and-the-four-bounds).
 - **A replanned ticket's mini change (ADR-0105).** When a replan of a ticket outside any change ends with 2 or more open work or replan sub-tickets, none of them started, and the repo has `integration_branches = true`, `gitops.open_replan_change` writes the plan record `<db>:replan/<ticket>` (format `replan`, epic the replanned ticket, no change folder). The sub-tickets build on the integration branch `<prefix>/replan-<ticket>` and merge into it with `integration_test_command`, as the members of a change do. The replanned ticket is the record's epic, not a member: when its sub-tickets are closed it runs once more from the integration branch, and its one merge into the base branch carries the whole mini change with the full merge gate and the repo's approval rule (REQ-521 to REQ-523). After that merge orch deletes the integration branch and finishes the record; a record whose ticket was closed by hand is finished at the next pass and keeps its branch. The direct path stays, with the log line `<ticket>: sub-tickets merge into <base> one by one: <reason>`, for `no integration branches`, `one sub-ticket` and `<id> already started`. A ticket inside a change or bug batch keeps that change's rules. No pipeline run starts after a mini change.
 - **A replan keeps the work.** Before the replanner runs, orch keeps the replanned ticket's branch tip (only if it has commits over its base) as `refs/orch/replanned/<ticket>/<n>`, a ref that is no branch or tag and is never pushed. The replanner prompt names it, and a work ticket below a replanned ancestor gets an `Earlier attempt` section with the ancestors' refs. If git cannot keep the tip (a ref write fails, the branch cannot be inspected), the replan does not start: the ticket gets `needs-human` and keeps its branch. The refs are pruned when the ticket merges and, in every loop pass, when the ticket and all its sub-tickets are closed (merged or not); a tree with open work, a ticket not found or unreadable ticket status keeps them. Only `refs/orch/replanned/` is touched. The refs and the mini change are independent: when the replanned ticket enters a mini change (ADR-0105), the kept refs stay the earlier attempt's record, the sub-tickets build on the integration branch `<prefix>/replan-<ticket>` and not on the ticket's old branch, which the replan resets, and the pruning rule above is unchanged, so the refs go when the ticket merges or the whole tree is closed.
 - **No gate for other kinds.** `plan`, `replan`, `answer` and `delegate` tickets run no gate and no review; they create tickets or answers instead of code.
@@ -428,7 +428,7 @@ Dependency direction: `secrets` sits below `config`/`util`. It imports only the 
 | Decision registry, `decisions`: per database, record id → `sha`, `date`, `adr`, `areas`, `change`, `scope`, `source`, `superseded_by`, `retired` (`{date, reason}` or null); written only by `decisions.py`, read after a field-by-field check (`decisions.load_map`); older versions ignore it | `.orchestra/state.json` | Shared, later; stays where it is |
 | Sequential id reservations, `ids`: `<db>:<prefix><n>` → `ticket` and `at`; held until the base branch contains an id at least as high | `.orchestra/state.json`; older versions ignore it | Shared, later; stays where it is |
 | Reviewing tool, `review_tool` per ticket: the tool that ran the approving review; set on approval, removed when a new review ticket is created, on `changes_requested` and at a send-back; read only by `gitops.review_trailers`, which ignores a value that is not a configured tool | `.orchestra/state.json`; older versions ignore it | Shared, needs integrity first; stays in `state.json` |
-| Per-ticket send-backs: the count (`sendbacks` and `conflict_sendbacks`, never reset) and the tree and base at the last one (`sent_back`, absent until a send-back) | `.orchestra/state.json` | Shared, moved: Beads `orch` record; `state.json` keeps a copy |
+| Per-ticket send-backs: the counts `sendbacks` (gate failures) and `conflict_sendbacks` (base conflicts), both reset only when a human releases a ticket whose counter reached its limit (ADR-0157), and the tree and base at the last one (`sent_back`, absent until a send-back) | `.orchestra/state.json` | Shared, moved: Beads `orch` record; `state.json` keeps a copy |
 | Questions and answers; `notify_deferred` is `true` on a human question whose notification waits for the end of the run, because it may route the ticket to a replan (cleared when sent or routed); `asked_for` is the `--answerer` the agent gave, `triage_role` the answer role a human question was triaged to (ADR-0037), `reused_from` the id of the earlier question whose answer a repeat took over (it still counts toward the questions since the last replan), `stop` (`attempts` or `review-rounds`, written only by orch) marks a limit stop triaged before `needs-human` (ADR-0048); every file also holds `version` and `schema` (ADR-0136), and is read and written only through `store/questions.py` | `.orchestra/questions/<db>__<id>.json`; older versions ignore these fields | Shared, later; stays where it is |
 | Questions already asked when the last replan finished, `questions_at_replan` (a malformed value counts as 0): from the `state.QUESTION_ROUTE_AT = 3`rd question since then, a ticket whose open questions all go to a human is routed to the replan role (while `max_replans` allows) instead of notifying | `.orchestra/state.json`; older versions ignore it | Shared, moved: Beads `orch` record; `state.json` keeps a copy |
 | General answers not yet documented | `.orchestra/decisions/<db>.jsonl` | Shared, later; stays where it is |
@@ -930,7 +930,7 @@ entry in `s["paused"]` keyed by provider, holding the class, the end time, a det
 | Kind | Trigger | Treatment |
 |---|---|---|
 | `children` | The ticket has open sub-tickets (checked first, before the worktree, base check and gate) | `ready-to-merge` kept; `needs-human` added; **no attempt counted** |
-| `conflict` | The base is not an ancestor of the branch and merging it conflicts (`Merging <base> into <branch> conflicts in: <paths>. Merge it and resolve the conflicts.`) | Send-back: ticket back to `open` for rework, counted |
+| `conflict` | The base is not an ancestor of the branch and merging it conflicts (`Merging <base> into <branch> conflicts in: <paths>. Merge it and resolve the conflicts.`) | Send-back: ticket back to `open` for rework, counted as a conflict send-back (`conflict_sendbacks`, bound `max_conflict_sendbacks`) |
 | `gate` | Merge gate fails or times out after the base check (`code` failure) | Send-back: ticket back to `open` for rework, counted |
 | `env` | Merge gate fails after the base check (`env` failure); a merge branch is missing; `git commit-tree` fails (for example no git identity) | `ready-to-merge` kept; `needs-human` added |
 | `checkout` | Uncommitted tracked changes in a working copy that has the merge target checked out, a failed fast-forward there, or the target checked out more than once | `ready-to-merge` kept; `needs-human` added |
@@ -965,10 +965,16 @@ or because the base moved under it (ADR-0018). There are four sources:
 
 All of them go through one helper, `gitops.send_back`. It sets the ticket's findings to the reason
 and appends `Sent back: <first 300 characters>` to its history, which the next prompt shows under
-earlier failed attempts. While `st["sendbacks"]` is below `[general] max_sendbacks` (default 3) it
-counts the send-back and records `st["sent_back"]`; at the limit it removes `ready-to-merge`, adds
-`needs-human` with `send-back limit reached: <first line of the reason>` and sends nothing. With
-the default, send-backs 1 to 3 happen and the fourth becomes `needs-human`. `needs_human` lives in
+earlier failed attempts. A send-back is counted in one of two counters. A base conflict (the
+`conflict` failure, and the two base conflicts above) counts `st["conflict_sendbacks"]` while it is
+below `[general] max_conflict_sendbacks` (default 3); the limit hold is `conflict send-back limit
+reached: <first line of the reason>`. Any other send-back (the `gate` failure) counts
+`st["sendbacks"]` while it is below `[general] max_sendbacks` (default 3); the limit hold is
+`send-back limit reached: <first line of the reason>`. Either way a counted send-back records
+`st["sent_back"]`; at the limit it removes `ready-to-merge`, adds `needs-human` and sends nothing.
+With the defaults, send-backs 1 to 3 of each kind happen and the fourth of that kind becomes
+`needs-human`. A human release (removing `needs-human`) sets each counter that reached its limit to
+0 and leaves the other one alone; replans and escalations reset neither (ADR-0157). `needs_human` lives in
 `gitops` so that `send_back` can call it; `kinds` re-exports it.
 
 **No change after send-back.** `st["sent_back"]` holds the tree (`HEAD^{tree}`) and the base
@@ -1008,14 +1014,15 @@ The answer role answers or escalates as for any question. An escalation or a fai
 - **Bound:** one triage per ticket and cause. The question files are the record: when a question file with the same `db`, `blocks` and `stop` exists, answered or not, the next stop of that cause sets `needs-human` with the reason `<why> (after triage <qid>)`.
 - Stop questions are not asked by the agent and do not count toward the third-question replan routing (`state.question_total` skips them). They appear in `Answered without you:`, `orch questions --triaged` and on the `Waiting for an answer:` line like any triaged question.
 
-**The four bounds** keep every ticket from looping (ADR-0006 Decision 2, ADR-0018 Decision 5):
+**The bounds** keep every ticket from looping (ADR-0006 Decision 2, ADR-0018 Decision 5):
 
 | Bound | Counts | Reset by `escalate` or a replan | At the limit |
 |---|---|---|---|
 | `max_attempts` | failed attempts (`fail`) | yes | escalation to `escalate_to`, else `needs-human` |
 | `max_review_rounds` | `changes_requested` verdicts | yes | escalation to `escalate_to`, else `needs-human` |
 | `max_replans` | completed replans | no | `needs-human` instead of another replan |
-| `max_sendbacks` | send-backs | no | `needs-human` instead of another send-back |
+| `max_sendbacks` | send-backs (red or timed-out merge gates) | no | `needs-human` instead of another send-back |
+| `max_conflict_sendbacks` | base-conflict send-backs | no | `needs-human` instead of another base-conflict send-back |
 
 ### Human retry
 
