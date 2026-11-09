@@ -148,7 +148,7 @@ def test_agent_aborting_the_merge_is_sent_back_without_attempt(workspace, tmp_pa
     _conflicting(ws, tid)
     ws.orch("run", "--max", "1")
     st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert st["sendbacks"] == 1
+    assert st["conflict_sendbacks"] == 1
     assert st["attempts"] == 0
     assert "conflicts after your run in: README" in st["findings"]
     assert ws.issues("csaf-toolkit")[tid]["status"] == "open"

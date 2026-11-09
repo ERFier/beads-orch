@@ -89,7 +89,7 @@ def test_conflicting_base_before_the_review_sends_the_implementer_back(workspace
     assert "awaiting-review" not in issues[tid]["labels"]
     st = _state_ticket(ws, REPO, tid)
     assert "Merging develop into" in st["findings"] and "conflicts in: README." in st["findings"]
-    assert st["sendbacks"] == 1
+    assert st["conflict_sendbacks"] == 1
     assert st["review_rounds"] == 0
     wt = ws.root / ".orch-worktrees" / REPO / tid
     r = subprocess.run(["git", "rev-parse", "-q", "--verify", "MERGE_HEAD"], cwd=wt)
