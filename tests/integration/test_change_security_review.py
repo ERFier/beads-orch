@@ -31,6 +31,8 @@ def review(folder, monkeypatch, tmp_path):  # noqa: F811
     e.calls = []
     e.logs = []
     e.fail = None
+    e.adopt = None
+    e.role = "security-review"
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(C, "snap", tmp_path / "snap", raising=False)
     monkeypatch.setattr(specs, "log", e.logs.append)
@@ -39,6 +41,8 @@ def review(folder, monkeypatch, tmp_path):  # noqa: F811
     sensitive = {"epic.1"}
 
     def issue(db, tid):
+        if tid not in ("epic", "epic.1", "epic.2"):  # a ticket the stand-in filed or adopted
+            return {"id": tid, "status": "open", "labels": [f"role:{e.role}"]}
         return {
             "id": tid,
             "status": "open",
@@ -52,7 +56,7 @@ def review(folder, monkeypatch, tmp_path):  # noqa: F811
         if e.fail:
             raise e.fail
         e.calls.append((key, title, desc, lbls, prio, parent, k))
-        return f"epic.{8 + len(e.calls)}"
+        return e.adopt or f"epic.{8 + len(e.calls)}"
 
     monkeypatch.setattr(specs, "issue", issue)
     monkeypatch.setattr(specs, "ensure_ticket", ensure)
@@ -154,3 +158,18 @@ def test_req688_security_review_filed_by_its_edge(review):
     unit = _unit(e)
     assert (unit.node, unit.security_review["ticket"]) == ("security-review", "epic.9")
     assert [m for m in _moves(e.published)] == ["tickets>security-review"]
+
+
+@pytest.mark.req("REQ-706")
+@pytest.mark.parametrize(
+    ("adopt", "role"),
+    [("other.5", "security-review"), ("epic.5", "review")],
+    ids=["outside-the-epic", "wrong-role"],
+)
+def test_req706_decoy_with_the_key_is_not_the_review(review, adopt, role):
+    e = review
+    e.adopt, e.role = adopt, role
+    specs.sync_specs(e.s)
+    unit = _unit(e)
+    assert unit.node == "tickets" and unit.security_review is None
+    assert any("is not one orch filed" in str(m) for m in e.logs)

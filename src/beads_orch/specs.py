@@ -748,12 +748,13 @@ def _folder_texts(repo: str, path: str) -> list[str]:
     out: list[str] = []
     folder = snapshot_dir(Ref(repo, path))
     try:
-        files = sorted(p for p in folder.rglob("*") if p.is_file())[:100]
+        files = sorted(p for p in folder.rglob("*") if p.is_file() and not p.is_symlink())[:100]
     except OSError:
         return out
     for p in files:
         try:
-            out.append(p.read_bytes()[:200_000].decode("utf-8", "replace"))
+            with open(p, "rb") as fh:
+                out.append(fh.read(200_000).decode("utf-8", "replace"))
         except OSError:
             continue
     return out
@@ -793,9 +794,23 @@ def _fx_file_security_review(s: dict, ref: UnitRef, _t: object) -> None:
         epic,
         "task",
         create=bd_create,
-        closed_ok=True,
+        closed_ok=False,
         inherit_labels=False,
     )
+    row = issue(repo, tid)
+    if not (
+        tid.startswith(epic + ".")
+        and f"role:{role}" in labels(row)
+        and row.get("status") != "closed"
+    ):  # a decoy carrying the marker is never the review (REQ-706)
+        log(f"{unit.key}: security review ticket {tid} is not one orch filed; ignored")
+        try:
+            label_add(repo, epic, "needs-human")
+        except Exception as e:  # noqa: BLE001 - the hold is best effort; the node stays anyway
+            log(f"{unit.key}: {e}")
+        raise ValueError(f"security review ticket {tid} is not one orch filed")
+    # the count is reset only here, after a round was filed from a released hold
+    rejected = 0 if state.get("status") == "held" else _int(state.get("rejected"))
     _write(
         s,
         unit.security_review_set(
@@ -804,7 +819,7 @@ def _fx_file_security_review(s: dict, ref: UnitRef, _t: object) -> None:
                 "ticket": tid,
                 "plan": None,
                 "status": "open",
-                "rejected": _int(state.get("rejected")),
+                "rejected": rejected,
             }
         ),
     )
@@ -927,21 +942,20 @@ def _security_step(s, ref: UnitRef, unit: ChangeUnit, flags: tuple[str, ...]) ->
     state = _review_state(unit)
     status = state.get("status")
     outcome = None
-    if status == "approved":
-        outcome = "security-approved"
-    elif status == "changes_requested":
-        outcome = "security-round"
-    elif (
-        status == "held"
-        and isinstance(unit, (ChangeRecord, BugBatchRecord))
-        and unit.epic
-        and "needs-human" not in labels(issue(repo, unit.epic))
-    ):
-        outcome = "security-round"
-        unit = _write(s, unit.security_review_set({**state, "rejected": 0}))
-    if outcome is None:
-        return
     try:
+        if status == "approved":
+            outcome = "security-approved"
+        elif status == "changes_requested":
+            outcome = "security-round"
+        elif (
+            status == "held"
+            and isinstance(unit, (ChangeRecord, BugBatchRecord))
+            and unit.epic
+            and "needs-human" not in labels(issue(repo, unit.epic))
+        ):
+            outcome = "security-round"
+        if outcome is None:
+            return
         changeflow.fire(s, ref, outcome, flags=flags)
     except Exception as e:  # noqa: BLE001 - the node stays; the next pass reports again
         log(f"{unit.key}: {e}")
