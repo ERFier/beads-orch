@@ -269,6 +269,7 @@ class ArchiveRecord:
     ref: UnitRef
     ticket: str | None = None
     waiting_for: tuple[str, ...] = ()
+    node: str | None = None
 
     def __post_init__(self) -> None:
         _check_ref(self, self.ref, self._KIND)
@@ -322,6 +323,7 @@ class _ChangeLevelRecord:
     blocked: str | None = None
     resolution: ResolutionRecord | None = None
     done: bool = False
+    node: str | None = None
     extra: Mapping[str, object] = field(default_factory=lambda: MappingProxyType({}))
 
     def __post_init__(self) -> None:
@@ -371,15 +373,19 @@ class _ChangeLevelRecord:
         return replace(self, version=self.version + 1, **changes)  # type: ignore[arg-type]
 
     def to_unit(self) -> UnitRecord:
-        """The unit view with the derived state; sub-records appear in `data`."""
+        """The unit view with the stored flow node as state; sub-records appear in `data`."""
         data = dict(self.extra)
         data.update(
             (f.name, getattr(self, f.name))
             for f in fields(self)
-            if f.name not in {"ref", "version", "schema", "extra"}
+            if f.name not in {"ref", "version", "schema", "extra", "node"}
         )
         return UnitRecord(
-            self.ref, self.state.value, version=self.version, schema=self.schema, data=data
+            self.ref,
+            self.node or derive_change_node(self),
+            version=self.version,
+            schema=self.schema,
+            data=data,
         )
 
     def _resolution(self) -> ResolutionRecord:
@@ -416,6 +422,29 @@ class _ChangeLevelRecord:
             if "change_merge" in {f.name for f in fields(self)}:
                 changes["change_merge"] = None
         return self.evolve(**changes)
+
+
+def derive_change_node(record: _ChangeLevelRecord) -> str:
+    """The node of a change-level record stored without one (ADR-0161 Decision 1)."""
+    if record.done:
+        return "done"
+    if getattr(record, "change_merge", None):
+        return "change-merge"
+    archive = getattr(record, "archive", None)
+    if archive is not None and archive.ticket:
+        return "archive"
+    if getattr(record, "open_plan", None):
+        return "replan" if record.tickets else "plan"
+    return "tickets"
+
+
+def derive_archive_node(labels: Collection[str] | None, status: str | None) -> str:
+    """The node of an Archive stored without one, from its ticket's labels and status."""
+    if labels is None or status is None:
+        return "start"
+    if "ready-to-merge" in labels or status == "closed":
+        return "merge"
+    return "run" if status == "in_progress" else "start"
 
 
 @dataclass(frozen=True, kw_only=True)

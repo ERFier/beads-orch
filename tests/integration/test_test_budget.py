@@ -377,7 +377,8 @@ def test_req177_cd_create_argv_and_epic_note_line(bdlog, case):
     scenario(e, case)
     e.lines[-1]["tests"]["slowest"] = [[n, 1.0] for n in HOSTILE]
     assert merge(e) == (True, "", "")
-    note, create = [c for c in e.bd if c[1] in ("update", "create")]
+    (note,) = [c for c in e.bd if c[1] == "update" and "--append-notes" in c]
+    (create,) = [c for c in e.bd if c[1] == "create"]
     assert note == ("db", "update", "epic", "--append-notes", SPEC_NOTE)
     assert (
         "epic: test budget +60.0 s estimated gate time, +0 e2e tests; wall +210.8 s, noise 148.3 s "

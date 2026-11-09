@@ -405,3 +405,21 @@ def test_req668_flag_propagation_registered_after_follow_up(st):
     finally:
         app_events.reset()
     assert names.index("flag-propagation") == names.index("follow-up") + 1
+
+
+@pytest.mark.req("REQ-687")
+@pytest.mark.parametrize(
+    "kind", [UnitKind.CHANGE, UnitKind.BUG_BATCH, UnitKind.MINI_CHANGE, UnitKind.ARCHIVE]
+)
+@pytest.mark.parametrize("after", ["done", "archive", "released", "started"])
+def test_req687_subscribers_ignore_change_level_transitions(
+    st, monkeypatch, sent, lines, kind, after
+):
+    marked = []
+    monkeypatch.setattr(reactions, "_mark_due", lambda *a: marked.append(a))
+    event = UnitTransitioned(UnitRef(kind, "db", "x"), 2, AT, before="tickets", after=after)
+    reactions.notifications(event)
+    reactions.journal(event)
+    reactions.follow_up(event)
+    reactions.release_trigger(event)
+    assert sent == [] and lines == [] and marked == [] and triggers(st) == {}

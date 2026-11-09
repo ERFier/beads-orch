@@ -2833,6 +2833,7 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: RankingRecord, tid: str) ->
                 epic=epic,
                 integration=True,
                 slot_waiting_since=since,
+                node="tickets",
             )
         )
     save_state(s)  # before the writes: a retry finds the members through the record

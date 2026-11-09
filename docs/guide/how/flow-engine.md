@@ -3,7 +3,7 @@ Features: `flow-engine`
 
 ## What it does
 
-Every ticket and review transition of `orch run` is made by orch's built-in flow engine, which follows the ticket and review flow that `orch flow show` prints. The code reports what happened; the engine picks the edge, counts attempts, review rounds, send-backs and escalations, and stores the unit's node.
+Every ticket and review transition of `orch run` is made by orch's built-in flow engine, which follows the ticket and review flow that `orch flow show` prints. The code reports what happened; the engine picks the edge, counts attempts, review rounds, send-backs and escalations, and stores the unit's node. The engine also moves changes, bug batches, mini changes and archives; a refused change-level transition holds the change's epic with a `flow:` reason.
 
 ## When it acts
 
@@ -25,4 +25,4 @@ On every ticket and review transition, such as a failed attempt, a review verdic
 
 ## Details
 
-[ADR-0144](../../adr/0144-flow-engine-tickets.md) and the spec `flow-engine`.
+[ADR-0144](../../adr/0144-flow-engine-tickets.md), [ADR-0161](../../adr/0161-flow-engine-changes.md) and the spec `flow-engine`.

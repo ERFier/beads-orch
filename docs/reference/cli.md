@@ -26,6 +26,6 @@ With `--json` it prints one object:
 
 ## orch flow
 
-`orch flow show` prints orch's built-in flow, read-only. `--level` takes `pipeline`, `change`, `ticket` or `review`; without it all four levels print. `--format` takes `text`, `mermaid`, `dot`, `bpmn` or `json`.
+`orch flow show` prints orch's built-in flow, read-only. `--level` takes `pipeline`, `change`, `archive`, `ticket` or `review`; without it all five levels print. `--format` takes `text`, `mermaid`, `dot`, `bpmn` or `json`.
 
-`orch flow drift` reports the transitions the flow engine refused (a ticket or review held with `flow: no edge for <outcome> at <node>`), grouped by signature and read from the run journal only. It takes `--repo DB` and `--format text|json`. Exit codes: 0 none (or the journal is off), 1 refused transitions recorded, 2 unknown repo. See [Flow engine](../guide/how/flow-engine.md).
+`orch flow drift` reports the transitions the flow engine refused (a ticket, review, change, bug batch, mini change or archive held with `flow: no edge for <outcome> at <node>`), grouped by signature and read from the run journal only. It takes `--repo DB` and `--format text|json`. Exit codes: 0 none (or the journal is off), 1 refused transitions recorded, 2 unknown repo. See [Flow engine](../guide/how/flow-engine.md).
