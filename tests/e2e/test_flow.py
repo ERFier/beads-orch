@@ -236,7 +236,8 @@ def test_merge_conflict_on_approve_sends_ticket_back(workspace):
     i = ws.issues("csaf-toolkit")[tid]
     assert i["status"] == "open" and "ready-to-merge" not in i["labels"]
     st = _state_ticket(ws, "csaf-toolkit", tid)
-    assert st["sendbacks"] == 1
+    assert st.get("sendbacks", 0) == 0
+    assert st["conflict_sendbacks"] == 1
     assert "conflicts in: README." in st["findings"]
 
 
