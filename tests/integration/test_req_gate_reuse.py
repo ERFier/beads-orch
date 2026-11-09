@@ -1,6 +1,6 @@
 """REQ-46..REQ-48: gate fingerprint, skip only on an exact match, record after an own green run.
 
-Unit cases call `gate_policy.fingerprint`, `gitops.gate_tree` and `gitops.run_gate(..., st=...)`
+Unit cases call `gate_policy.fingerprint`, `gate_adapter.gate_tree` and `gitops.run_gate(..., st=...)`
 on a temporary git repo; flow cases run the real `orch` against the fakes with a gate that
 appends a line to a counter file (outside the worktree) per run.
 """
@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops, schedule
+from beads_orch import gitops, schedule, util
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.config import C
 
 
@@ -54,14 +55,14 @@ def _issue(cmd="true"):
 def _spy(monkeypatch):
     """Count gate-shell runs (the only `bash` subprocesses)."""
     calls = []
-    real = gitops.sh
+    real = util.sh
 
     def spy(cmd, **kw):
         if cmd[0] == "bash":
             calls.append(cmd)
         return real(cmd, **kw)
 
-    monkeypatch.setattr(gitops, "sh", spy)
+    monkeypatch.setattr(util, "sh", spy)
     return calls
 
 
@@ -172,15 +173,15 @@ def test_req47_e_tree_failure_runs_gate_and_writes_no_record(repo, cfg, monkeypa
     assert gitops.run_gate("db", _issue(), str(repo), st=st)[0] is True
     assert len(calls) == 1 and "gate_ok" in st
     # a failing `git` makes gate_tree return None: no skip despite the record, no new record
-    real = gitops.sh
+    real = gate_adapter.sh
 
     def broken(cmd, **kw):
         if cmd[0] == "git":
             return subprocess.CompletedProcess(cmd, 1, "", "boom")
         return real(cmd, **kw)
 
-    monkeypatch.setattr(gitops, "sh", broken)
-    assert gitops.gate_tree(str(repo)) is None
+    monkeypatch.setattr(gate_adapter, "sh", broken)
+    assert gate_adapter.gate_tree(str(repo)) is None
     st2 = {"gate_ok": dict(st["gate_ok"])}
     before = json.dumps(st2["gate_ok"], sort_keys=True)
     assert gitops.run_gate("db", _issue(), str(repo), st=st2)[0] is True
@@ -267,11 +268,11 @@ def test_req242_gate_tree_after_mypy_run(repo):
     (repo / ".gitignore").write_text(ignore_lines[ignore_lines.index(".mypy_cache/")] + "\n")
     _git(repo, "add", ".gitignore")
     _git(repo, "commit", "-qm", "ignore mypy cache")
-    before = gitops.gate_tree(str(repo))
+    before = gate_adapter.gate_tree(str(repo))
     assert before is not None
     (repo / ".mypy_cache").mkdir()
     (repo / ".mypy_cache" / "x").write_text("cache\n")
-    assert gitops.gate_tree(str(repo)) == before
+    assert gate_adapter.gate_tree(str(repo)) == before
 
 
 def test_req236_changed_check_runs_the_gate_again(repo, cfg, monkeypatch):

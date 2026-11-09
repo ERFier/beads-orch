@@ -11,7 +11,7 @@ from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from statistics import mean
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from . import hooks, journal, util
 from .core.admission import Readings as CoreReadings
@@ -833,3 +833,35 @@ hooks.register_feature(
     ),
     module=__name__,
 )
+
+
+_estimates: Estimates | None = None
+
+
+def _safe(fn: Callable[[], object]) -> Any:
+    """`fn()`, or None when it raises: a host reading never fails a start (ADR-0064)."""
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def pool_need(work: str, db: str, tool: str, *, gate: bool) -> Need:
+    """The admission need of one start, with memory and cores from the journal's history."""
+    global _estimates
+    if _admission is None:  # outside `orch run` nothing waits, so nothing is estimated
+        return Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=None, cores=None)
+    if _estimates is None or _estimates.path != journal.path():
+        _estimates = Estimates()
+    profile = None
+    if gate:
+        from . import schedule  # lazy: agentcli must not import it (REQ-255)
+
+        act = schedule.current()
+        profile = (
+            _safe(lambda: schedule.host_info().host),
+            act.gate_workers or _safe(schedule.usable_cpus),
+            act.nice or 0,
+        )
+    mem, cores, source = _estimates.estimate(work, db, tool, profile)
+    return Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=mem, cores=cores, source=source)

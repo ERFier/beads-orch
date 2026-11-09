@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops, hooks
+from beads_orch import gitops, hooks, util
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.config import C
 from beads_orch.services import gate as gate_policy
 
@@ -85,14 +86,14 @@ def _calls(fake, method):
 
 def _spy_shell(monkeypatch):
     calls: list = []
-    real = gitops.sh
+    real = util.sh
 
     def spy(cmd, **kw):
         if cmd[0] == "bash":
             calls.append(cmd)
         return real(cmd, **kw)
 
-    monkeypatch.setattr(gitops, "sh", spy)
+    monkeypatch.setattr(util, "sh", spy)
     return calls
 
 
@@ -143,14 +144,14 @@ def test_req384_merge_request_changed_paths(repo, cfg, fake, monkeypatch):
     _git(repo, "commit", "-qm", "add")
     _use(cfg, {"base": "fake-local"})
     seen = []
-    real = gitops.gate_files
+    real = gate_adapter.gate_files
 
     def spy(*a, **kw):
         files = real(*a, **kw)
         seen.append(files.env["ORCH_GATE_REPORT"])
         return files
 
-    monkeypatch.setattr(gitops, "gate_files", spy)
+    monkeypatch.setattr(gate_adapter, "gate_files", spy)
     assert _merge(repo)[0] is True
     (call,) = _calls(fake, "argv")
     assert call[3] == ("src/a.py",)
@@ -160,8 +161,8 @@ def test_req384_merge_request_changed_paths(repo, cfg, fake, monkeypatch):
 def test_req384_argv_not_a_list(repo, cfg, fake, monkeypatch):
     _use(cfg, {"attempt": "fake-local"}, {"fake-local": {"bad_argv": True}})
     started = []
-    real = gitops.sh
-    monkeypatch.setattr(gitops, "sh", lambda cmd, **kw: started.append(cmd) or real(cmd, **kw))
+    real = util.sh
+    monkeypatch.setattr(util, "sh", lambda cmd, **kw: started.append(cmd) or real(cmd, **kw))
     ok, _why, kind = gitops.run_gate("db", _issue(), str(repo))
     assert (ok, kind) == (False, "env")
     assert not any(c == "make test" or c[0] == "make test" for c in started)

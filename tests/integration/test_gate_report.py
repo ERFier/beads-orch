@@ -8,6 +8,7 @@ import subprocess
 import pytest
 
 from beads_orch import gitops, journal
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.gitops import C
 
 JUNIT = (
@@ -41,6 +42,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.delenv("ORCH_GATE_REPORT", raising=False)
     logs, lines = [], []
     monkeypatch.setattr(gitops, "log", lambda m, *a, **k: logs.append(m))
+    monkeypatch.setattr(gate_adapter, "log", lambda m, *a, **k: logs.append(m))
     monkeypatch.setattr(gitops, "_journal_gate", lambda **f: lines.append(f))
     return repo, logs, lines, tmp_path
 
@@ -118,7 +120,7 @@ def test_report_dir_is_outside_the_worktree_and_removed(env):
     assert d and not d.startswith(str(repo)) and "orch-gate-report-" in d
     # ADR-0042: inside the gate's per-run dir under temp_root, removed with it.
     run_dir = os.path.dirname(d)
-    assert os.path.dirname(run_dir) == str(gitops.run_root())
+    assert os.path.dirname(run_dir) == str(gate_adapter.run_root())
     assert not os.path.exists(run_dir)
 
 

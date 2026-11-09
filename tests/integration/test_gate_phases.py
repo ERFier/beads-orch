@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import gitops
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.config import C
 from tests.integration.test_req_gate_reuse import _git, _issue
 
@@ -36,8 +37,8 @@ def cfg(monkeypatch, tmp_path):
 
 
 def _run(repo, command, *, setup="", check="", timeout=30):
-    got = gitops._gate_once("db", str(repo), setup, command, timeout, check=check)
-    return got, gitops._take_readings()[2]
+    got = gate_adapter.stage_run("db", str(repo), setup, command, timeout, check=check)
+    return got, gate_adapter.take_readings()[2]
 
 
 def _brief(phases):

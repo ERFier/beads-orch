@@ -4194,9 +4194,9 @@ _STATUS_OF_OUTCOME = {"passed": "pass", "failed": "fail", "timeout": "timeout", 
 @contextlib.contextmanager
 def _replay_worktree(rp: Path, ref: str):
     """A temporary detached worktree of `ref` under the run root, gone afterwards."""
-    from . import gitops
+    from .adapters import gate as gate_adapter
 
-    root = gitops.run_root()
+    root = gate_adapter.run_root()
     root.mkdir(parents=True, exist_ok=True)
     top = Path(tempfile.mkdtemp(prefix="orch-gate-run-", dir=root))
     path = top / "wt"

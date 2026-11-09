@@ -101,6 +101,7 @@ def _hung_gate(monkeypatch, tmp_path, *, hang=True):
     import subprocess
 
     from beads_orch import gitops
+    from beads_orch.adapters import gate as gate_adapter
 
     monkeypatch.setattr(gitops.C, "repos", {"app": {}}, raising=False)
     monkeypatch.setattr(gitops.C, "general", {"timeout_s": 1800}, raising=False)
@@ -108,14 +109,14 @@ def _hung_gate(monkeypatch, tmp_path, *, hang=True):
     monkeypatch.setattr(gitops.C, "tmp_root", None, raising=False)
     monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
     logged: list[str] = []
-    monkeypatch.setattr(gitops, "log", logged.append)
+    monkeypatch.setattr(gate_adapter, "log", logged.append)
 
     def fake_sh(argv, **kw):
         if hang:
             raise util.GateHung(argv, 1800, idle_s=600, after_s=900)
         raise subprocess.TimeoutExpired(argv, 1800)
 
-    monkeypatch.setattr(gitops, "sh", fake_sh)
+    monkeypatch.setattr(util, "sh", fake_sh)
     verdict = gitops.run_gate("app", {"id": "app-7", "description": "TEST: true"}, str(tmp_path))
     from beads_orch import journal
 

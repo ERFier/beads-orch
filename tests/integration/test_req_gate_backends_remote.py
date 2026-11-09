@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 import pytest
 
 from beads_orch import gatebackends, gitops
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.config import C
 
 from . import test_req_gate_backends as base
@@ -129,6 +130,6 @@ def test_req539_remote_backend(repo, cfg, fake, sleeps, monkeypatch):
     monkeypatch.setattr(
         gatebackends, "run_local", lambda *a, **k: pytest.fail("a remote backend has no watch")
     )
-    gitops._gate_hang.value = None
+    gate_adapter.gate_hang.value = None
     _merge(repo)
-    assert gitops._take_hang() == (None, None)
+    assert gate_adapter.take_hang() == (None, None)

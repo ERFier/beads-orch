@@ -4,25 +4,20 @@ from __future__ import annotations
 
 import bisect
 import json
-import os
 import re
 import shutil
-import stat
 import subprocess
 import tempfile
-import threading
-import time
-import xml.etree.ElementTree as ET
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
-from datetime import datetime
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any, NamedTuple, TypeGuard
 
 from . import approval, confkeys, decisions, flow, hooks, journal, pool
+from .adapters import gate as gate_adapter
 from .adapters.git import vcs
 from .app import ticketflow
 from .app.admission import count as slot_count
@@ -66,15 +61,10 @@ from .config import (
     root_of,
 )
 from .core.units import MiniChangeRecord, ResolutionRecord, TicketRecord, UnitKind, UnitRef
-from .failures import classify_gate
 from .gatebackends import (
     _ID_OK,
     RemoteBackend,
-    Request,
-    ShellBackend,
     StageResult,
-    finding,
-    run_local,
     run_stage,
     stage_fingerprints,
 )
@@ -101,10 +91,7 @@ from .util import (
     bug_batch_of,
     git,
     log,
-    make_run_temp,
-    remove_run_temp,
     replan_of,
-    run_temp,
     sh,
     utc_z,
 )
@@ -664,314 +651,12 @@ def _selected_cmd(i, db, merge=False, *, scope: str = "full") -> str:
     return C.repos[db].get("test_command", "")
 
 
-def gate_script(setup: str, command: str, check: str = "") -> str:
-    """The script for the gate shell (ADR-0011 Decision 1, ADR-0040 Decision 2).
-
-    `command` alone when setup and check are empty; the setup and check blocks each report
-    their failure through ORCH_GATE_STATUS.
-    """
-    head = ""
-    for name, body in (("setup", setup), ("check", check)):
-        if not body:
-            continue
-        mark = '[ -z "${ORCH_GATE_PHASES:-}" ] || printf '
-        begin = f"{mark}'begin {name}\\n' >> \"$ORCH_GATE_PHASES\"\n"
-        end = f'{mark}\'end {name} %s\\n\' "$s" >> "$ORCH_GATE_PHASES"'
-        ok = f"}} && s=0 || s=$?\n{end}\n"
-        fail = f'[ "$s" = 0 ] || {{ printf {name} > "$ORCH_GATE_STATUS"; exit "$s"; }}\n'
-        head += f"{begin}{{ {body}\n{ok}{fail}"
-    return head + command
-
-
-def _remove_status(status: str) -> None:
-    """Remove the gate status file; a failed removal is logged, never raised."""
-    try:
-        Path(status).unlink(missing_ok=True)
-    except OSError as e:
-        log(f"gate status file not removed: {e}")
-
-
-def _status_word(status: str) -> str:
-    """The stripped content of the status file; any problem means ""."""
-    try:
-        fd = os.open(status, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
-        try:
-            if not stat.S_ISREG(os.fstat(fd).st_mode):
-                return ""
-            return os.read(fd, 64).decode("utf-8", errors="replace").strip()
-        finally:
-            os.close(fd)
-    except OSError:
-        return ""
-
-
-def _setup_failed(status: str) -> bool:
-    """True when the status file holds exactly `setup`; any problem means False."""
-    return _status_word(status) == "setup"
-
-
-def _as_text(value: object) -> str:
-    """Output attached to a TimeoutExpired: str, bytes or None."""
-    if isinstance(value, bytes):
-        return value.decode("utf-8", errors="replace")
-    return value if isinstance(value, str) else ""
-
-
-class GateFiles(NamedTuple):
-    """The data files of one gate (ADR-0028 Decisions 2 and 4)."""
-
-    env: dict[str, str]  # ORCH_GATE_SCOPE, and ORCH_GATE_CHANGED / ORCH_GATE_REPORT when made
-    changed: str  # path of the changed-paths file, "" when none
-    report: str  # path of the report directory, "" when none
-    run_dir: str = ""  # the per-run directory holding both (ADR-0042), "" when none
-
-
-def run_root() -> Path:
-    """Where per-run temp dirs go: `[workspace] temp_root`, or the system temp dir unloaded."""
-    root = getattr(C, "tmp_root", None)
-    return root if isinstance(root, Path) else Path(tempfile.gettempdir())
-
-
-def changed_paths(path: str, changed_base: str | None) -> tuple[str, ...] | None:
-    """The paths changed against `changed_base` by git's own diff; None when git cannot tell."""
-    if changed_base is None:
-        return None
-    try:
-        r = sh(
-            ["git", "diff", "--name-only", "-z", "--no-renames", "--no-ext-diff"]
-            + [f"{changed_base}...HEAD", "--"],
-            cwd=path,
-            check=False,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return None
-    if r.returncode:
-        return None
-    return tuple(p for p in r.stdout.split("\0") if p)
-
-
-def _changed_paths(path: str, changed_base: str | None) -> bytes:
-    """NUL-separated changed paths against `changed_base`; `*\0` when git cannot tell."""
-    return _changed_bytes(changed_paths(path, changed_base))
-
-
-def _changed_bytes(paths: tuple[str, ...] | None) -> bytes:
-    if paths is None:
-        return b"*\0"
-    return "".join(p + "\0" for p in paths).encode("utf-8", errors="replace")
-
-
-_NOT_COMPUTED = gate_policy.NOT_COMPUTED  # sentinel, compared by identity
-
-
-def gate_files(
-    path: str,
-    scope: str,
-    *,
-    changed: bool,
-    changed_base: str | None,
-    report: bool,
-    paths: tuple[str, ...] | None = _NOT_COMPUTED,
-) -> GateFiles:
-    """Create the gate's data files (ADR-0028 Decisions 2 and 4); a git failure writes `*`.
-
-    Both go into one per-run directory under `run_root()` (ADR-0042), removed with them.
-    `paths` is the diff run_gate already computed; left out, it is computed here.
-    """
-    env = {"ORCH_GATE_SCOPE": scope}
-    changed_path = report_path = ""
-    data = b""
-    if changed:
-        if changed_base == "":
-            data = b""
-        elif paths is _NOT_COMPUTED:
-            data = _changed_paths(path, changed_base)
-        else:
-            data = _changed_bytes(paths)
-    run_dir = make_run_temp(run_root(), "files") if changed or report else None
-    where = None if run_dir is None else str(run_dir)
-    try:
-        if changed:
-            fd, changed_path = tempfile.mkstemp(prefix="orch-gate-changed-", dir=where)
-            with os.fdopen(fd, "wb") as f:
-                f.write(data)
-            env["ORCH_GATE_CHANGED"] = changed_path
-        if report:
-            report_path = tempfile.mkdtemp(prefix="orch-gate-report-", dir=where)
-            env["ORCH_GATE_REPORT"] = report_path
-    except OSError:
-        remove_gate_files(GateFiles(env, changed_path, report_path, where or ""))
-        raise
-    return GateFiles(env, changed_path, report_path, where or "")
-
-
-def remove_gate_files(f: GateFiles) -> None:
-    """Remove both and their per-run directory; a failed removal is logged, never raised."""
-    try:
-        _remove_gate_files(f)
-    finally:
-        if f.run_dir:
-            remove_run_temp(Path(f.run_dir))
-
-
-def _remove_gate_files(f: GateFiles) -> None:
-    if f.changed:
-        try:
-            Path(f.changed).unlink(missing_ok=True)
-        except OSError as e:
-            log(f"gate changed-paths file not removed: {e}")
-    if f.report:
-        try:
-            shutil.rmtree(f.report)
-        except OSError as e:
-            log(f"gate report directory not removed: {e}")
-
-
-_gate_readings = threading.local()  # (peak_rss_mb, cpu_s, phases) of this thread's last _gate_once
-
-
-_gate_profile = threading.local()  # (gate_workers, nice, cpus) of this thread's last _gate_once
-
-
-_gate_started = threading.local()  # (start, monotonic) after admission of this thread's last gate
-
-
-_gate_hang = threading.local()  # (idle_max_s, (idle_s, after_s) | None) of the last local gate
-
-
-def _take_hang() -> tuple[int | None, tuple[int, int] | None]:
-    """The hang readings of the last local gate of this thread, cleared by the read."""
-    got = getattr(_gate_hang, "value", None) or (None, None)
-    _gate_hang.value = None
-    return got
-
-
-def _take_started(default: tuple[datetime, float]) -> tuple[datetime, float]:
-    """When the last `_gate_once` of this thread's process started (after admission), once."""
-    got = getattr(_gate_started, "value", None) or default
-    _gate_started.value = None
-    return got
-
-
-def _take_readings() -> tuple[float | None, float | None, list[dict] | None]:
-    """The readings of the last `_gate_once` of this thread, cleared by the read."""
-    got = getattr(_gate_readings, "value", None) or (None, None, None)
-    _gate_readings.value = None
-    return got
-
-
-def _take_profile() -> tuple[int | None, int, int | None]:
-    """The (gate_workers, nice, cpus) of the last `_gate_once` of this thread, cleared by the
-    read."""
-    got = getattr(_gate_profile, "value", None) or (None, 0, None)
-    _gate_profile.value = None
-    return got
-
-
-_estimates: pool.Estimates | None = None
-
-
-def pool_need(work: str, db: str, tool: str, *, gate: bool) -> pool.Need:
-    """The admission need of one start, with memory and cores from the journal's history."""
-    global _estimates
-    if pool._admission is None:  # outside `orch run` nothing waits, so nothing is estimated
-        return pool.Need(work=work, repo=db, tool=tool, gate=gate, mem_mb=None, cores=None)
-    if _estimates is None or _estimates.path != journal.path():
-        _estimates = pool.Estimates()
-    profile = None
-    if gate:
-        from . import schedule  # lazy: agentcli must not import it (REQ-255)
-
-        act = schedule.current()
-        profile = (
-            _safe(lambda: schedule.host_info().host),
-            act.gate_workers or _safe(schedule.usable_cpus),
-            act.nice or 0,
-        )
-    mem, cores, source = _estimates.estimate(work, db, tool, profile)
-    return pool.Need(
-        work=work, repo=db, tool=tool, gate=gate, mem_mb=mem, cores=cores, source=source
-    )
-
-
-def _gate_once(
-    db: str,
-    path: str,
-    setup: str,
-    command: str,
-    timeout: int,
-    *,
-    env: Mapping[str, str] | None = None,
-    check: str = "",
-    profile: bool = True,
-    stage: str = "",
-    ticket: str = "",
-) -> tuple[int | None, str, bool, bool]:
-    """(returncode or None on timeout, stdout+stderr, setup_failed, check_failed).
-
-    With a `stage` (attempt, rerun, merge, release, pipeline) the process start waits for
-    `pool.admit` as a gate (ADR-0046 D3); without one, as for `probe_gate`, it starts at once.
-
-    `profile`: the active schedule profile adds ORCH_GATE_WORKERS to the environment and lowers
-    the priority of the process group (ADR-0045 D6, D7); only the environment, so the
-    fingerprint and the recorded command stay as they are.
-
-    The run gets its own temp dir under `run_root()` as TMPDIR, TEMP and TMP, only through the
-    environment, so neither the command text nor the reuse fingerprint changes (ADR-0042). It
-    holds the status file and is removed afterwards, also after a timeout or an interrupt.
-    """
-    request = Request(
-        repo=db,
-        worktree=path,
-        tree="",
-        commit="",
-        stage=stage,
-        selector=command,
-        check=check,
-        setup=setup,
-        changed=None,
-        report_dir="",
-        env=dict(env or {}),
-        timeout_s=timeout,
-        resources={},
-        run_dir="",
-        options={},
-    )
-    run = run_local(ShellBackend({}), request, db=db, stage=stage, ticket=ticket, profile=profile)
-    return run.rc, run.output, run.setup_failed, run.check_failed
-
-
-@dataclass(frozen=True)
-class CommandRun:
-    rc: int | None
-    output: str
-    setup_failed: bool
-    duration_s: float
-
-
-def run_command(db: str, path: Path, command: str, timeout: int, ticket: str = "") -> CommandRun:
-    """Run an operator command with the repository's gate setup and shell (ADR-0026 D5)."""
-    started = time.monotonic()
-    _gate_started.value = None
-    rc, output, setup_failed, _check_failed = _gate_once(
-        db,
-        str(path),
-        C.repos[db].get("gate_setup", ""),
-        command,
-        timeout,
-        stage="pipeline",
-        ticket=ticket,
-    )
-    _t0, started = _take_started((journal.now(), started))
-    return CommandRun(rc, output, setup_failed, time.monotonic() - started)
-
-
 def run_fix(db: str, path: str | Path, ticket: str) -> str | None:
     """Run the repo's fix_command in a ticket worktree; return the failure cause, if any."""
     command = C.repos.get(db, {}).get("fix_command")
     if not isinstance(command, str) or not command:
         return None
-    rc, _out, setup_failed, _check_failed = _gate_once(
+    rc, _out, setup_failed, _check_failed = gate_adapter.stage_run(
         db,
         str(path),
         C.repos[db].get("gate_setup", ""),
@@ -984,15 +669,6 @@ def run_fix(db: str, path: str | Path, ticket: str) -> str | None:
     if rc is None:
         return "timed out"
     return None if rc == 0 else f"exit {rc}"
-
-
-def probe_gate(db: str, cwd: str, command: str, timeout: int) -> tuple[int | None, bool]:
-    """Run `command` like a gate of repo `db` in `cwd` (ADR-0023 D5); output dropped."""
-    setup = C.repos[db].get("gate_setup", "")
-    rc, _out, setup_failed, _check_failed = _gate_once(
-        db, cwd, setup, command, timeout, profile=False
-    )
-    return rc, setup_failed
 
 
 CANDIDATES_LINE_RE = re.compile(r"^Candidates:[ \t]*(?P<ids>[^\n]+)$", re.MULTILINE)
@@ -1339,389 +1015,6 @@ def change_candidate_ids(s: dict, db: str, k: str) -> list[str]:
     )
 
 
-def _stage_backends(db: str, stage: str) -> list[str]:
-    """The backend names of a gate stage; `["shell"]` when the config has no such setting."""
-    getter = getattr(C, "stage_backends", None)
-    return getter(db, stage) if getter else ["shell"]
-
-
-_WORKER_ID = re.compile(r"(?:^|::)gw\d+$")
-_REPORT_READ_LIMIT = 8 * 1024 * 1024
-
-
-def report_collection_failure(directory: str) -> str:
-    """ "collection failure" when the JUnit report in `directory` has failures and every one is
-    a worker id (`::gw3`) or says `collection failure`, else "". Never raises (ny9l)."""
-    try:
-        names = sorted(os.listdir(directory))
-    except OSError:
-        return ""
-    return files_collection_failure([os.path.join(directory, n) for n in names])
-
-
-def files_collection_failure(paths: Sequence[str]) -> str:
-    """The same rule over the given JUnit files (non-`.xml`, links, oversize ones skipped)."""
-    try:
-        failing = 0
-        for path in paths:
-            if (
-                not path.endswith(".xml")
-                or os.path.islink(path)
-                or not os.path.isfile(path)
-                or os.path.getsize(path) > _REPORT_READ_LIMIT
-            ):
-                continue
-            with open(path, "rb") as f:
-                root = ET.fromstring(f.read())  # noqa: S314 (own report, size capped)
-            for case in root.iter("testcase"):
-                bad = [c for c in case if c.tag in ("failure", "error")]
-                if not bad:
-                    continue
-                failing += 1
-                label = f"{case.get('classname') or ''}::{case.get('name') or ''}"
-                said = any("collection failure" in (c.get("message") or "") for c in bad)
-                if not said and not _WORKER_ID.search(label):
-                    return ""
-        return "collection failure" if failing else ""
-    except Exception:  # noqa: BLE001 - a report must not change the gate result
-        return ""
-
-
-def _failed(cmd: str, out: str, tail: str, why: str = "") -> str:
-    """Gate failure finding: failing test ids (display only), the reproduce command, the tail."""
-    ids = gate_policy.gate_test_ids(out)
-    named = f" Failing tests: {', '.join(ids)}." if ids else ""
-    why = why or gate_policy.collection_failure(out)
-    cause = f" Collection problem, not a test failure ({why}); no rerun." if why else ""
-    return f"Acceptance gate failed ({cmd}).{cause}{named} Reproduce with: {cmd}.\n{tail}"
-
-
-class GateRun(NamedTuple):
-    """One gate command run, handed to the `report` callback of `_execute_gate` (ADR-0022)."""
-
-    rerun: bool  # False: the gate command; True: gate_rerun
-    command: str
-    start: datetime  # aware UTC, wall clock
-    end: datetime
-    seconds: float  # time.monotonic() difference
-    outcome: str  # "passed" | "failed" | "timeout" | "env"
-    more: bool  # a rerun follows this run
-    peak_rss_mb: float | None = None  # measured by orch (REQ-273), never from agent output
-    cpu_s: float | None = None
-    gate_workers: int | None = None  # the profile of this run (ADR-0049), as asked for
-    nice: int = 0
-    cpus: int | None = None  # the CPUs orch could use when the gate started (ADR-0064)
-    backend: str | None = None  # set for every run of a stage that is not ["shell"] (ADR-0079)
-    steps: list[dict] | None = None  # the bounded steps of that run
-    fallback_of: str | None = None  # the remote backend a `local` fallback stands for
-    phases: list[dict] | None = None  # the phases the gate reported (ADR-0108), if any
-    hang: dict | None = None  # {"idle_s", "after_s"} of a hung gate (REQ-540); outcome "timeout"
-    idle_max_s: int | None = None  # longest stretch below the CPU threshold (local gates)
-    flaky_tests: tuple[str, ...] = ()  # the first run's test ids; set only on a rerun (REQ-561)
-
-
-_gate_hung_seen = threading.local()  # (idle_s, after_s) | None of the last backend run
-
-
-def _hang_dict(hung: tuple[int, int] | None) -> dict | None:
-    return None if hung is None else {"idle_s": hung[0], "after_s": hung[1]}
-
-
-def _hang_why(cmd: str, hung: tuple[int, int], db: str, stage: str, ticket: str, out: str) -> str:
-    """Log the hang and return the finding of a hung gate (REQ-540)."""
-    from . import progress  # lazy: progress imports the journal readers
-
-    expect = progress.estimate("gate", db, {"stage": stage, "outcome": "passed"})
-    usually = "no estimate" if expect is None else f"usually {journal.duration_text(expect)}"
-    if hung[0] == 0:  # a real hang has idle_s >= gate_hang_idle_s (>= 60): 0 is the rerun bound
-        what = f"rerun still running after {hung[1]} s, past its bound ({usually})"
-    else:
-        what = f"no CPU for {hung[0]} s after {hung[1]} s ({usually})"
-    log(f"{ticket or db}: {stage} gate hung: {what}")
-    return f"Acceptance gate hung ({cmd}): {what}; last output:\n{out[-2500:]}"
-
-
-def gate_request(
-    db: str,
-    path: str | Path,
-    stage: str,
-    selector: str,
-    *,
-    check: str = "",
-    changed: tuple[str, ...] | None = None,
-    tree: str = "",
-    files: GateFiles | None = None,
-    resources: bool = True,
-) -> Request:
-    """The `Request` of one gate stage for the backends (ADR-0079); shared by every gate path."""
-    act = None
-    if resources:
-        from . import schedule  # lazy: agentcli must not import it (REQ-255)
-
-        act = schedule.current()
-        cpus = _safe(schedule.usable_cpus)
-    return Request(
-        repo=db,
-        worktree=str(path),
-        tree=tree,
-        commit=_head(path),
-        stage=stage,
-        selector=selector,
-        check=check,
-        setup=C.repos[db].get("gate_setup", ""),
-        changed=changed,
-        report_dir=files.report if files is not None else "",
-        env=dict(files.env) if files is not None else {},
-        timeout_s=C.general.get("timeout_s", confkeys.default("general.timeout_s")),
-        resources=(
-            {
-                "gate_workers": act.gate_workers,
-                "nice": act.nice or 0,
-                "cpus": cpus,
-            }
-            if act is not None
-            else {}
-        ),
-        run_dir="",
-        options={},
-    )
-
-
-def _execute_gate(
-    db,
-    cmd,
-    path,
-    report: Callable[[GateRun], None] | None = None,
-    *,
-    files: GateFiles | None = None,
-    check: str = "",
-    command: str | None = None,
-    stage: str = "attempt",
-    ticket: str = "",
-    rerun: bool = True,
-    backend_stage: str = "",
-    changed: tuple[str, ...] | None = None,
-    tree: str = "",
-    info: dict[str, str] | None = None,
-):
-    """Run `cmd` through the gate shell, rerun once with `gate_rerun` (ADR-0013 Decision 3).
-
-    Returns (ok, why, gate_kind, flaky); flaky is (first run's output tail, its test ids) when
-    only the rerun passed, else None. `rerun=False` runs no `gate_rerun`. `report` is called
-    after each run and never changes the return value (a failing `report` is logged and
-    ignored). With `check`, the first run executes `command` (default `cmd`) after the check;
-    `cmd` is the composed text for reports.
-
-    A stage whose backends are not exactly `["shell"]` runs through `run_stage` instead
-    (ADR-0079); `info` then gets `backend` (who ended the stage or passed flaky) and `extra`.
-    `info["output"]` is the last 2500 characters of the output of the last run, on every path.
-    """
-    setup = C.repos[db].get("gate_setup", "")
-    timeout = C.general.get("timeout_s", confkeys.default("general.timeout_s"))
-    bstage = backend_stage or ("attempt" if stage == "attempt" else "base")
-    if _stage_backends(db, bstage) != ["shell"]:
-        request = gate_request(
-            db,
-            path,
-            bstage,
-            cmd if command is None else command,
-            check=check,
-            changed=changed,
-            tree=tree,
-            files=files,
-        )
-        done = run_stage(db, bstage, request, report, ticket=ticket, rerun=rerun, shown=cmd)
-        if info is not None:
-            info["backend"] = done.backend
-            info["extra"] = done.extra
-        ok, why, kind = _stage_verdict(done, cmd, request.selector, timeout, ticket, bstage, db)
-        if info is not None:
-            info["output"] = done.result.output[-2500:]
-        flaky = None
-        if ok and done.flaky is not None:
-            if info is not None:
-                info["backend"] = done.flaky[0]
-            flaky = (done.flaky[1], list(done.flaky[2]))
-        return ok, why, kind, flaky
-
-    def once(command, rerun, more, check="", shown=None, first_ids=()):
-        t0, m0 = journal.now(), time.monotonic()
-        env = None
-        if files is not None:
-            env = dict(files.env)
-            if rerun:
-                env.pop("ORCH_GATE_REPORT", None)
-        rc, out, setup_failed, check_failed = _gate_once(
-            db,
-            path,
-            setup,
-            command,
-            timeout,
-            env=env,
-            check=check,
-            stage="rerun" if rerun else stage,
-            ticket=ticket,
-        )
-        if info is not None:
-            info["output"] = out[-2500:]
-        t0, m0 = _take_started((t0, m0))  # the wait for admission is not run time
-        end, seconds = journal.now(), time.monotonic() - m0
-        peak_rss_mb, cpu_s, phases = _take_readings()
-        gate_workers, nice, cpus = _take_profile()
-        idle_max_s, hung = _take_hang()
-        hangs.append(hung)
-        kind = None
-        if rc is None:
-            outcome = "timeout"
-        elif rc == 0:
-            outcome = "passed"
-        else:
-            kind = classify_gate(rc, out, shell=C.gate_shell[0], setup_failed=setup_failed)
-            outcome = "env" if setup_failed or kind == "env" else "failed"
-        if report is not None:
-            try:
-                report(
-                    GateRun(
-                        rerun,
-                        command if shown is None else shown,
-                        t0,
-                        end,
-                        seconds,
-                        outcome,
-                        more and outcome == "failed" and not check_failed,
-                        peak_rss_mb,
-                        cpu_s,
-                        gate_workers,
-                        nice,
-                        cpus,
-                        phases=phases,
-                        hang=_hang_dict(hung) if outcome == "timeout" else None,
-                        idle_max_s=idle_max_s,
-                        flaky_tests=tuple(first_ids) if rerun else (),
-                    )
-                )
-            except Exception as e:  # noqa: BLE001 - a report must not change the gate result
-                log(f"gate: report failed: {type(e).__name__}")
-        return rc, out, setup_failed, kind, check_failed
-
-    hangs: list[tuple[int, int] | None] = []
-
-    rerun_cmd = C.repos[db].get("gate_rerun", "")
-    has_rerun = rerun and isinstance(rerun_cmd, str) and bool(rerun_cmd)
-    rc, out, setup_failed, gate_kind, check_failed = once(
-        cmd if command is None else command, False, has_rerun, check, cmd
-    )
-    if rc is None:
-        if hangs and hangs[-1] is not None:
-            return False, _hang_why(cmd, hangs[-1], db, stage, ticket, out), "code", None
-        why = f"Acceptance gate timed out ({cmd}) after {timeout} s; last output:\n{out[-2500:]}"
-        return False, why, "code", None
-    if rc == 0:
-        return True, "", "code", None
-    if check_failed and gate_kind == "code":
-        why = f"Attempt check failed ({check}). Reproduce with: {check}.\n{out[-2500:]}"
-        return False, why, "code", None
-    broken = gate_policy.collection_failure(out)
-    if not broken and files is not None and files.report and gate_kind == "code":
-        broken = report_collection_failure(files.report)
-    if setup_failed or gate_kind != "code" or not has_rerun or broken:
-        if setup_failed:
-            return False, f"gate setup failed (exit {rc})\n{out[-2500:]}", gate_kind, None
-        return False, _failed(cmd, out, out[-2500:], broken), gate_kind, None
-    first = _failed(cmd, out, out[-1200:])
-    rc2, out2, setup_failed2, kind2, _ = once(
-        rerun_cmd, True, False, first_ids=gate_policy.gate_test_ids(out)
-    )
-    if rc2 is None:
-        if hangs[-1] is not None:
-            return (
-                False,
-                f"{first}\n{_hang_why(rerun_cmd, hangs[-1], db, 'rerun', ticket, out2)}",
-                "code",
-                None,
-            )
-        return False, f"{first}\nRerun timed out ({rerun_cmd})", "code", None
-    if rc2 == 0:
-        return True, "", "code", (out[-2000:], gate_policy.gate_test_ids(out))
-    if setup_failed2:
-        return False, f"gate setup failed (exit {rc2})\n{out2[-2500:]}", kind2, None
-    if kind2 != "code":
-        return False, _failed(rerun_cmd, out2, out2[-2500:]), kind2, None
-    return False, f"{first}\nRerun failed ({rerun_cmd}):\n{out2[-1200:]}", "code", None
-
-
-def _stage_verdict(
-    done: StageResult,
-    cmd: str,
-    selector: str,
-    timeout: int,
-    ticket: str,
-    stage: str,
-    db: str = "",
-) -> tuple[bool, str, str]:
-    """(ok, finding, gate_kind) of a backend stage (ADR-0079 Decision 9)."""
-    res, name = done.result, done.backend
-    out = res.output[-2500:]
-    if res.status == "pass":
-        return True, "", "code"
-    if res.status == "timeout":
-        hung = getattr(_gate_hung_seen, "value", None)
-        _gate_hung_seen.value = None
-        if hung is not None:
-            work = {"attempt": "attempt", "release": "release"}.get(stage, "merge")
-            return False, _hang_why(cmd, hung, db, work, ticket, out), "code"
-        return (
-            False,
-            f"Acceptance gate timed out ({cmd}) after {timeout} s; last output:\n{out}",
-            "code",
-        )
-    if res.status == "fail":
-        if name == "shell":
-            return False, _failed(cmd, res.output, out), "code"
-        return False, finding(name, selector, res, ticket=ticket, stage=stage, tail=out), "code"
-    return False, f"gate backend {name} gave {res.status}\n{out}", "env"
-
-
-def gate_tree(path: str) -> str | None:
-    """`git add -A` + `git write-tree` in path on a temporary index; None when either fails.
-
-    The worktree's real index stays unchanged (ADR-0013 Decision 2); the temporary index lives
-    in a per-run directory under `run_root()`, outside the worktree (ADR-0042).
-    """
-    with run_temp(run_root(), "index") as run_dir:
-        return _gate_tree(path, None if run_dir is None else str(run_dir))
-
-
-def _gate_tree(path: str, where: str | None) -> str | None:
-    tmp = ""
-    try:
-        r = sh(["git", "rev-parse", "--git-path", "index"], cwd=path, check=False)
-        idx = r.stdout.strip()
-        if r.returncode or not idx:
-            return None
-        fd, tmp = tempfile.mkstemp(prefix="orch-gate-index-", dir=where)
-        os.close(fd)
-        src = os.path.join(path, idx)
-        if os.path.exists(src):
-            shutil.copyfile(src, tmp)
-        else:
-            os.unlink(tmp)  # no index yet: git creates the file itself
-        env = {"GIT_INDEX_FILE": tmp}
-        if sh(["git", "add", "-A"], cwd=path, check=False, extra_env=env).returncode:
-            return None
-        r = sh(["git", "write-tree"], cwd=path, check=False, extra_env=env)
-        tree = r.stdout.strip()
-        return tree if not r.returncode and tree else None
-    except (OSError, subprocess.SubprocessError):
-        return None
-    finally:
-        if tmp:
-            try:
-                Path(tmp).unlink(missing_ok=True)
-            except OSError as e:
-                log(f"gate index copy not removed: {e}")
-
-
 def _head(path: str | Path, rev: str = "HEAD") -> str:
     """`git rev-parse <rev>` in path; "" on any failure."""
     return vcs("").resolve(rev, at=Path(path)) or ""
@@ -1836,13 +1129,13 @@ def gate_plan(
     )
 
     def changed() -> tuple[str, ...] | None:
-        return () if changed_base == "" else changed_paths(str(path), changed_base)
+        return () if changed_base == "" else gate_adapter.changed_paths(str(path), changed_base)
 
     return gate_policy.plan(inputs, changed)
 
 
 def _journal_run(
-    run: GateRun,
+    run: gate_adapter.GateRun,
     *,
     db: str,
     ticket: str,
@@ -1902,10 +1195,10 @@ def run_gate(
     selected, check, cmd, rule_stage = plan.selected, plan.check, plan.cmd, plan.stage
     paths, by_rules, rule_names, rule_note = plan.paths, plan.by_rules, plan.names, plan.note
     track = st is not None and not merge
-    plain = _stage_backends(db, rule_stage) == ["shell"]
+    plain = gate_adapter.stage_backends(db, rule_stage) == ["shell"]
     remote = any(
         issubclass(cls, RemoteBackend)
-        for cls in (hooks.GATE_BACKENDS.get(n) for n in _stage_backends(db, rule_stage))
+        for cls in (hooks.GATE_BACKENDS.get(n) for n in gate_adapter.stage_backends(db, rule_stage))
         if cls is not None
     )
 
@@ -1925,7 +1218,7 @@ def run_gate(
 
     gate_report: list[str] = []
 
-    def report(run: GateRun) -> None:
+    def report(run: gate_adapter.GateRun) -> None:
         tests = None
         if merge and not run.rerun and gate_report:
             try:
@@ -1955,9 +1248,9 @@ def run_gate(
     def stage_changed() -> tuple[str, ...] | None:
         if not merge or plain:
             return None
-        if paths is not _NOT_COMPUTED:
+        if paths is not gate_policy.NOT_COMPUTED:
             return paths
-        return () if changed_base == "" else changed_paths(path, changed_base)
+        return () if changed_base == "" else gate_adapter.changed_paths(path, changed_base)
 
     def noted() -> str:
         name = info.get("backend", "shell")
@@ -1965,14 +1258,19 @@ def run_gate(
 
     def execute():
         try:
-            files = gate_files(
-                path, scope, changed=merge, changed_base=changed_base, report=merge, paths=paths
+            files = gate_adapter.gate_files(
+                path,
+                scope,
+                changed=merge,
+                changed_base=changed_base,
+                report=merge,
+                **({} if paths is gate_policy.NOT_COMPUTED else {"paths": paths}),
             )
         except OSError as e:
             return [False, f"gate data files not created: {e}", "env", None]
         gate_report[:] = [files.report] if files.report else []
         try:
-            return _execute_gate(
+            return gate_adapter.execute(
                 db,
                 cmd,
                 path,
@@ -1989,7 +1287,7 @@ def run_gate(
                 info=info,
             )
         finally:
-            remove_gate_files(files)
+            gate_adapter.remove_gate_files(files)
 
     if rule_note:
         log(f"{tid}: {rule_note}")
@@ -2000,7 +1298,7 @@ def run_gate(
         if flaky is not None:
             _record_flaky(db, i, noted(), *flaky)
         return result
-    tree = gate_tree(path)
+    tree = gate_adapter.gate_tree(path)
     head_tree = _head(path, "HEAD^{tree}") if merge and tree else ""
     if merge and tree != head_tree:
         tree = None
@@ -2008,7 +1306,7 @@ def run_gate(
     fp: str | None = gate_policy.fingerprint(C.gate_shell, setup, cmd, scope)
     extra = ""
     if not plain:
-        probe = gate_request(
+        probe = gate_adapter.gate_request(
             db,
             path,
             rule_stage,
@@ -2070,7 +1368,7 @@ def run_gate(
     if flaky is not None:
         tail1, ids = flaky
         _record_flaky(db, i, noted(), tail1, ids, st)
-    elif result[0] and tree and fp is not None and (merge or gate_tree(path) == tree):
+    elif result[0] and tree and fp is not None and (merge or gate_adapter.gate_tree(path) == tree):
         st["gate_ok"] = {
             "tree": tree,
             "fingerprint": fp,
@@ -2086,7 +1384,7 @@ def run_gate(
 class Replay(NamedTuple):
     """One `run_stage` call of `replay_gate`: the runs it reported and what it decided."""
 
-    runs: list[GateRun]
+    runs: list[gate_adapter.GateRun]
     done: StageResult
 
 
@@ -2117,26 +1415,35 @@ def replay_gate(
     if not plan.cmd:
         return None
     path = str(path)
-    files = gate_files(
-        path, plan.scope, changed=merge, changed_base=base, report=merge, paths=plan.paths
+    files = gate_adapter.gate_files(
+        path,
+        plan.scope,
+        changed=merge,
+        changed_base=base,
+        report=merge,
+        **({} if plan.paths is gate_policy.NOT_COMPUTED else {"paths": plan.paths}),
     )
     out: list[Replay] = []
     try:
         changed = None
         if merge:
-            changed = plan.paths if plan.paths is not _NOT_COMPUTED else changed_paths(path, base)
-        request = gate_request(
+            changed = (
+                plan.paths
+                if plan.paths is not gate_policy.NOT_COMPUTED
+                else gate_adapter.changed_paths(path, base)
+            )
+        request = gate_adapter.gate_request(
             db,
             path,
             plan.stage,
             plan.selected,
             check=plan.check,
             changed=changed,
-            tree=gate_tree(path) or "",
+            tree=gate_adapter.gate_tree(path) or "",
             files=files,
         )
         for names in backends:
-            runs: list[GateRun] = []
+            runs: list[gate_adapter.GateRun] = []
             done = run_stage(
                 db,
                 plan.stage,
@@ -2150,7 +1457,7 @@ def replay_gate(
             )
             out.append(Replay(runs, done))
     finally:
-        remove_gate_files(files)
+        gate_adapter.remove_gate_files(files)
     return out
 
 
@@ -3156,14 +2463,14 @@ def target_red(db: str, i: dict, s: dict, path: str) -> bool:
     if any(path_in_scope(f, declared) for f in failing):
         return False
     rp = repo_path(db)
-    root = run_root()
+    root = gate_adapter.run_root()
     root.mkdir(parents=True, exist_ok=True)
     top = Path(tempfile.mkdtemp(prefix="orch-target-red-", dir=root))
     wt = top / "wt"
     try:
         git("worktree", "add", "--quiet", "--detach", str(wt), tip, cwd=rp)
         timeout = C.general.get("timeout_s", confkeys.default("general.timeout_s"))
-        run = run_command(db, wt, cmd, timeout, ticket=tid)
+        run = gate_adapter.run_command(db, wt, cmd, timeout, ticket=tid)
     except Exception as e:  # noqa: BLE001 - a failing check falls back to the normal attempt
         log(f"{tid}: target-red check failed: {type(e).__name__}")
         return False
@@ -3684,19 +2991,21 @@ def release_worktree(
 def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, str, str]:
     """The full gate of the release (`test_command`), run like any gate with stage "release".
 
-    It runs through `_execute_gate`: the flaky rerun (`gate_rerun`), the env classification and
-    the journaling of reruns are those of `run_gate`. Returns (ok, why, output tail); `why` is
-    empty when the gate passed.
+    It runs through `gate_adapter.execute`: the flaky rerun (`gate_rerun`), the env
+    classification and the journaling of reruns are those of `run_gate`. Returns (ok, why,
+    output tail); `why` is empty when the gate passed.
     """
     cmd = test_cmd({}, db, merge=True)
     if not cmd:
         return False, f"release needs [repos.{db}] test_command", ""
     try:
-        files = gate_files(str(path), "full", changed=True, changed_base="", report=True)
+        files = gate_adapter.gate_files(
+            str(path), "full", changed=True, changed_base="", report=True
+        )
     except OSError as e:
         return False, f"release gate data files not created: {e}", ""
 
-    def report(run: GateRun) -> None:
+    def report(run: gate_adapter.GateRun) -> None:
         tests = None
         if not run.rerun:
             try:
@@ -3709,7 +3018,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
 
     info: dict[str, str] = {}
     try:
-        ok, why, _kind, flaky = _execute_gate(
+        ok, why, _kind, flaky = gate_adapter.execute(
             db,
             cmd,
             str(path),
@@ -3722,7 +3031,7 @@ def release_gate(db: str, path: Path, ticket: str = "release") -> tuple[bool, st
             info=info,
         )
     finally:
-        remove_gate_files(files)
+        gate_adapter.remove_gate_files(files)
     if flaky is not None:
         name = info.get("backend", "shell")
         noted = cmd if name == "shell" else f"{cmd} [backend {name}]"

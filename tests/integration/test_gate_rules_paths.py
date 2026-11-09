@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, kinds
+from beads_orch import gitops, kinds, util
+from beads_orch.adapters import gate as gate_adapter
 from beads_orch.agents import Part
 from beads_orch.gitops import C
 
@@ -89,7 +90,7 @@ def attempt(e, base="refs/heads/develop"):
 
 
 def spy_sh(e):
-    """Record every gitops.sh call; return the list of (argv, extra_env)."""
+    """Record every `sh` call of the gate; return the list of (argv, extra_env)."""
     calls: list = []
     real = gitops.sh
 
@@ -97,7 +98,8 @@ def spy_sh(e):
         calls.append((list(cmd), dict(k.get("extra_env") or {})))
         return real(cmd, *a, **k)
 
-    e.mp.setattr(gitops, "sh", spy)
+    for mod in (gitops, gate_adapter, util):  # the diff, the tree reading and the gate shell
+        e.mp.setattr(mod, "sh", spy)
     return calls
 
 
@@ -147,17 +149,21 @@ def test_req31_f_hostile_paths_never_reach_the_gate(env, name):
 def test_changed_paths_parsing(env):
     ticket(env, "t2", ["a\nb", "c.md", "docs/-x"], checkout=True)
     repo = str(env.repo)
-    assert gitops.changed_paths(repo, "refs/heads/develop") == ("a\nb", "c.md", "docs/-x")
-    assert gitops.changed_paths(repo, "refs/heads/missing") is None
-    assert gitops.changed_paths(repo, None) is None
-    assert gitops.changed_paths(str(env.tmp), "refs/heads/develop") is None  # not a repo
+    assert gate_adapter.changed_paths(repo, "refs/heads/develop") == ("a\nb", "c.md", "docs/-x")
+    assert gate_adapter.changed_paths(repo, "refs/heads/missing") is None
+    assert gate_adapter.changed_paths(repo, None) is None
+    assert gate_adapter.changed_paths(str(env.tmp), "refs/heads/develop") is None  # not a repo
     g(env.repo, "checkout", "-q", "develop")
-    assert gitops.changed_paths(repo, "refs/heads/develop") == ()
+    assert gate_adapter.changed_paths(repo, "refs/heads/develop") == ()
     # an empty record and a trailing NUL are dropped
-    env.mp.setattr(gitops, "sh", lambda *a, **k: SimpleNamespace(returncode=0, stdout="a\0\0b\0"))
-    assert gitops.changed_paths(repo, "refs/heads/develop") == ("a", "b")
-    env.mp.setattr(gitops, "sh", lambda *a, **k: SimpleNamespace(returncode=128, stdout="a\0"))
-    assert gitops.changed_paths(repo, "refs/heads/develop") is None
+    env.mp.setattr(
+        gate_adapter, "sh", lambda *a, **k: SimpleNamespace(returncode=0, stdout="a\0\0b\0")
+    )
+    assert gate_adapter.changed_paths(repo, "refs/heads/develop") == ("a", "b")
+    env.mp.setattr(
+        gate_adapter, "sh", lambda *a, **k: SimpleNamespace(returncode=128, stdout="a\0")
+    )
+    assert gate_adapter.changed_paths(repo, "refs/heads/develop") is None
 
 
 def test_missing_ref_log_reason_differs_from_no_paths(env):
@@ -195,7 +201,7 @@ def test_req31_f_attempt_diff_uses_full_ref(env):
             seen["status"] = g(repo, "status", "--porcelain")
         return real(cmd, *a, **k)
 
-    mp.setattr(gitops, "sh", spy)
+    mp.setattr(gate_adapter, "sh", spy)
     from contextlib import nullcontext
 
     stubs = {
