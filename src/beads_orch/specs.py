@@ -49,7 +49,6 @@ from .config import (
     repo_path,
     root_of,
 )
-from .config import key as state_key
 from .core.units import (
     ArchiveRecord,
     BugBatchRecord,
@@ -897,9 +896,7 @@ def _retire_archived(s: dict, ref: Ref) -> None:
         return
     new_key = f"{ref.path}#archived-{old.epic or old.change_ticket or 'old'}"
     crepo.put(replace(old, ref=UnitRef(UnitKind.CHANGE, ref.repo, new_key), version=1))
-    section = s.get("specs")
-    if isinstance(section, dict):
-        section.pop(state_key(ref.repo, ref.path), None)
+    crepo.discard(ref.repo, ref.path)
     log(f"{ref.key}: the record of the archived change is kept as {new_key}")
 
 
