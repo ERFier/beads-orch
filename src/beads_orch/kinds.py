@@ -2486,6 +2486,8 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
                 ok = _live_created(db, tid, created, True, epic, before)
             _write_test_commands(db, tid, res, ok)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
+        if not ref:
+            _open_plan_changes(db, i, s, created, w)
     else:
         remove_worktree(db, tid, st.get("branch"))
         st["replans"] = st.get("replans", 0) + 1
@@ -2502,6 +2504,25 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
         _replan_depends_on(db, i, st, res)
         w.call(_gitops.open_replan_change, db, i, s)
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
+
+
+def _open_plan_changes(db, i, s, created, w) -> None:
+    """A plan that is not an OpenSpec change and files several tickets below one epic (or below
+    itself) builds them on one mini change, merged into the base once (ADR-0105)."""
+    tid = i["id"]
+    heads: list[dict] = [i]
+    for cid in created:
+        if cid == tid:
+            continue
+        try:
+            row = issue(db, cid)
+        except Exception as e:  # noqa: BLE001
+            log(f"{tid}: created {cid} not readable: {e}")
+            continue
+        if row.get("issue_type") == "epic":
+            heads.append(row)
+    for head in heads:
+        w.call(_gitops.open_replan_change, db, head, s)
 
 
 def _change_epic(db, tid):
