@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-04 · Candidate `beads-orch-9tio` · Spec `openspec/changes/flaky-debt` · Builds on [ADR-0022](0022-run-journal-and-usage.md) (run journal), [ADR-0049](0049-gate-profile-journal.md) (gate lines), [ADR-0079](0079-gate-backends.md) (gate backends and the rerun), [ADR-0086](0086-layered-config.md) (key catalogue and classes) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
+> **Note (2026-11-09):** The flaky-debt check is now a detector of the debt framework ([ADR-0166](0166-debt-framework.md)).
+
 ## Context
 
 orch reruns a failed code stage of a gate once (`gate_rerun`). When the rerun passes, the gate is *flaky*: orch logs `gate flaky`, sends `gate-flaky`, appends a history entry and a note to the per-repo sink ticket `Flaky tests in the <db> gate`. Nothing turns a test that keeps flaking into dispatched work (proposal "Why").
