@@ -191,6 +191,13 @@ a failed attempt and is never rerun. If the check cannot run (exit 127), the fai
 classified as `env`. Merge, release and rerun gates do not run this check. Once this key is
 set, drop the same checks from `attempt_test_command`. Older orch versions ignore the key.
 
+**`fix_command`** (string, default `""`). Runs in the ticket's worktree after `gate_setup`
+through the gate shell, after a `done` or defect result and before orch's commit, so its
+changes (formatting, generated files) are part of the commit the attempt gate tests. A failure
+is logged as `<ticket>: fix command failed (<cause>)` and never fails the run. It is not a
+gate: it is not reused and not journaled as one. It uses `[general] timeout_s`. See
+[The fix command](guide/how/fix-command.md) and ADR-0160.
+
 **`attempt_test_command`** (string, default `""`). The attempt gate runs the ticket's
 `TEST:` line, else `attempt_test_command`, else `test_command`. The merge gate never uses
 it: it runs `test_command` (the `TEST:` line only when `test_command` is empty), or
