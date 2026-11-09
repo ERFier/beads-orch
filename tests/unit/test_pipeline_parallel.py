@@ -1205,31 +1205,3 @@ def test_req578_pipeline_check_never_names_propose_early(monkeypatch, ranked):
     found = pipeline._pipeline_check(C)
     assert not any("propose_early" in m or "ADR-0118" in m for m in found)
     assert any("no rank role" in m for m in found) is (not ranked)
-
-
-def test_new_change_reusing_an_archived_name_is_in_flight_with_a_fresh_record(env, monkeypatch):
-    from beads_orch import specs
-
-    monkeypatch.setattr(specs, "log", env.logs.append)
-    key = "sys:openspec/changes/y"
-    old = {
-        "done": True,
-        "epic": "wi027",
-        "archive_ticket": "wi027.15",
-        "tickets": {"wi027.3": ["1.1"]},
-    }
-    s = {"specs": {key: old}}
-    specs._retire_archived(s, specs.Ref("sys", "openspec/changes/y"))
-    assert key not in s["specs"] and list(s["specs"]) == []  # no ghost record under another key
-    s["specs"][key] = {"done": False, "epic": "y-new"}  # the new proposal's fresh record
-    kept = pipeline._prune_in_flight(s, "sys", rec_of(done_entry()), read_tickets=False)
-    assert [i.key for i in kept.in_flight] == [key]
-    assert not any("no longer in flight" in line for line in env.logs)
-    assert not s["specs"][key].get("tickets")  # the plan check sees only the new tasks
-    begun = []
-    monkeypatch.setattr(pipeline, "_begin", lambda rec, db, k, i, now: begun.append(k) or rec)
-    e = done_entry()
-    e.update(seen=[], queue=[])
-    s["specs"][key]["done"] = False
-    pipeline._start_condition(s, "sys", rec_of(e), NOW)
-    assert begun == []

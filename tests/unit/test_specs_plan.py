@@ -4,8 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, cli, kinds, specs
+from beads_orch import beads, cli, kinds, pipeline, specs
 from beads_orch.config import C
+from beads_orch.core.units import PipelineRunRecord
+from beads_orch.store.runs import runs, stored
 
 
 def fake_git(tree=(), listing=()):
@@ -302,3 +304,31 @@ def test_new_change_reusing_an_archived_name_starts_a_fresh_record(env):
     assert not fresh.get("done") and fresh["epic"] == "x-c" and not fresh.get("tickets")
     assert env[0][0].startswith("Change x") and env[1][0].startswith("Plan: x")
     assert list(s["specs"]) == ["r:openspec/changes/x"]  # the old record is dropped, no ghost
+
+
+def test_new_change_reusing_an_archived_name_is_in_flight_and_planned_against_new_tasks(
+    env, monkeypatch
+):
+    logs: list[str] = []
+    monkeypatch.setattr(pipeline, "log", logs.append)
+    key = "r:openspec/changes/x"
+    old = {
+        "done": True,
+        "epic": "wi027",
+        "commit": "abcdef0123456789",
+        "archive_ticket": "wi027.15",
+        "tickets": {"wi027.3": ["1.1"], "wi027.4": ["2.1"]},
+    }
+    s = {"specs": {key: old}}
+    specs.plan_change(s, "r", "openspec/changes/x")  # the real code writes the fresh record
+    entry = stored(PipelineRunRecord(db="r"))
+    entry["in_flight"] = [
+        {"name": "x", "key": key, "change_ticket": "x-c", "plan": "t-1", "run": "b" * 12}
+    ]
+    rec = runs({"pipeline": {"r": entry}, **s}).run("pipeline", "r")
+    kept = pipeline._prune_in_flight(s, "r", rec, read_tickets=False)
+    assert [i.key for i in kept.in_flight] == [key]
+    assert not any("no longer in flight" in line for line in logs)
+    ref = specs.Ref("r", "openspec/changes/x")
+    gap = specs.coverage(ref, "r", {}, s, {}, view=("openspec", {"1.1": "a", "3.1": "b"}))
+    assert gap.missing == ["1.1", "3.1"]  # the old record's tickets cover nothing
