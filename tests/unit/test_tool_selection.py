@@ -472,6 +472,7 @@ def test_req529_review_core_includes_the_merge_resolution(_windows, monkeypatch)
     monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
     monkeypatch.setattr(kinds, "worktree", lambda *a, **k: ("/wt", "br"))
     monkeypatch.setattr(kinds, "ensure_base", lambda *a, **k: ("ok", []))
+    monkeypatch.setattr(kinds, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "_reset_checkout", lambda p: None)
     monkeypatch.setattr(kinds, "claimed", _boom)
     s = {"reviews": {"db:r1": "t1"}}
