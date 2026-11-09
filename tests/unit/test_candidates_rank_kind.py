@@ -102,10 +102,33 @@ def test_req145_a_creates_when_none_open(monkeypatch):
     assert c["open"] == {"db": "sys", "id": "sys-9", "since": stamp, "trigger": "requested"}
 
 
-def test_merged_candidates_come_from_done_changes_only(monkeypatch):
+def _pending_run(**over):
+    run = {
+        "state": "running",
+        "change": "sys:a",
+        "name": "a",
+        "steps": ["merge", "close-candidates", "plan"],
+        "index": 1,
+    }
+    return {"sys": {**run, **over}}
+
+
+@pytest.mark.parametrize(
+    ("pipeline", "left_out"),
+    [
+        (_pending_run(), True),  # close-candidates still to run: the window after the merge
+        (_pending_run(index=2), False),  # it ran and kept the candidate open (partly covered)
+        (_pending_run(state="done"), False),
+        ({}, False),
+    ],
+)
+def test_merged_candidates_leave_out_only_before_close_candidates(monkeypatch, pipeline, left_out):
     monkeypatch.setattr(kinds, "change_candidate_ids", lambda s, db, k: [f"{k[-1]}-1"])
-    s = {"specs": {"sys:a": {"done": True}, "sys:b": {"done": False}, "bad": {"done": True}}}
-    assert kinds._merged_candidates(s) == {("sys", "a-1")}
+    s = {
+        "specs": {"sys:a": {"done": True}, "sys:b": {"done": False}, "bad": {"done": True}},
+        "pipeline": pipeline,
+    }
+    assert kinds._merged_candidates(s) == ({("sys", "a-1")} if left_out else set())
 
 
 @pytest.mark.req("REQ-626")

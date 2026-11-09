@@ -334,6 +334,11 @@ class GitMergeEffects:
         key = spec.after.change_key
         archive = getattr(gitops._record_at(self.s, key), "archive", None) if key else None
         if key and archive is not None and archive.ticket == self.tid:
+            if archive.node == "merge":  # an archive that ran outside the engine has no step
+                try:
+                    changeflow.fire(self.s, archive.ref, "merged")
+                except Exception as e:  # noqa: BLE001 - the merge is done; never stop the loop
+                    gitops.log(f"{self.tid}: archive flow not moved: {type(e).__name__}: {e}")
             unit = UnitRef(UnitKind.CHANGE, self.db, _change_name(key))
             return (ChangeArchived(unit, 0, utc_z(), target=spec.target, commit=commit),)
         return ()
