@@ -11,15 +11,21 @@ import re
 import shlex
 import stat
 import subprocess
+from contextvars import ContextVar
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 from . import confkeys, openspec
+from .app import changeflow
 from .beads import claimed, set_status
 from .config import C
+from .core.units import UnitRef
 from .gitops import commit_all, merge_or_hold, repo_path, ticket_worktree, wt_path
 from .hooks import kind
 from .kinds import needs_human
 from .specs import spec_ref
+from .store.changes import changes
 from .store.tickets import tickets as ticket_repo
 from .util import atomic_write, git, log, sh
 
@@ -160,7 +166,102 @@ def _tracked_markdown(path: Path) -> list[str]:
     return [f for f in out.split("\0") if f and not f.startswith("openspec/")]
 
 
-def _drop_sent_back(db, tid, s) -> bool:
+def _unit(db: str, tid: str, s: dict) -> UnitRef | None:
+    """The archive unit of the change whose record names `tid` as its archive ticket."""
+    for rec in changes(s).changes(db):
+        archive = getattr(rec, "archive", None)
+        if archive is not None and archive.ticket == tid:
+            return archive.ref
+    return None
+
+
+#: What the effects of the archive edges act on, set by `_go` for the one edge it fires.
+_CTX: ContextVar[SimpleNamespace] = ContextVar("archive_ctx")
+
+#: The node an outcome leaves; an archive record elsewhere runs the step without the engine.
+_FROM = {
+    "cannot-run": "start",
+    "dispatched": "start",
+    "archived": "run",
+    "archive-failed": "run",
+    "sent-back": "merge",
+}
+
+
+def _go(s: dict, unit: UnitRef | None, outcome: str, direct, **ctx) -> bool:
+    """Fire `outcome` for the archive unit (False when the engine refused); without a unit, or
+    away from the node the outcome leaves, run `direct` (the effect's body) alone."""
+    x = SimpleNamespace(s=s, **ctx)
+    if unit is not None:
+        _, rec = changeflow._read(s, unit)
+        if (rec.node or "start") == _FROM[outcome]:
+            token = _CTX.set(x)
+            try:
+                return changeflow.fire(s, unit, outcome) is not None
+            finally:
+                _CTX.reset(token)
+    if direct is not None:
+        direct(x)
+    return True
+
+
+def _mark(s: dict, ref: UnitRef, node: str) -> None:
+    """Store the archive node now, before the merge queue can see the ticket."""
+    record, unit = changeflow._read(s, ref)
+    changes(s).put(record.evolve(archive=replace(unit, node=node)))
+
+
+def _hold_cannot_run(x) -> None:
+    needs_human(x.db, x.tid, x.reason)
+
+
+def _hold_failed(x) -> None:
+    git("reset", "--hard", cwd=x.path, check=False)
+    git("clean", "-fd", cwd=x.path, check=False)
+    set_status(x.db, x.tid, "open")
+    needs_human(x.db, x.tid, f"archiving {x.name} failed:\n{x.out}")
+
+
+def _archive_done(x) -> None:
+    changed = rewrite_links(x.path, x.name, _tracked_markdown(x.path))
+    if changed:
+        log(f"{x.tid}: pointed links to {x.name} at the archive in {', '.join(changed)}")
+    body = (
+        f"Merge the delta specs of the OpenSpec change {x.name} into the living specs "
+        f"({', '.join(x.caps) or 'no capabilities'}) and move the change to the archive.\n\n"
+        f"Ticket: {x.tid}"
+    )
+    commit_all(x.path, f"Archive OpenSpec change {x.name}", body)
+    log(f"{x.tid}: archived {x.name}")
+
+
+def _archive_done_direct(x) -> None:
+    _archive_done(x)
+    merge_or_hold(x.db, x.i, x.s)
+
+
+@changeflow.effect("archive", "start>needs-human:cannot run")
+def _fx_cannot_run(s, ref, transition) -> None:
+    if (x := _CTX.get(None)) is not None:
+        _hold_cannot_run(x)
+
+
+@changeflow.effect("archive", "run>needs-human:failed")
+def _fx_failed(s, ref, transition) -> None:
+    if (x := _CTX.get(None)) is not None:
+        _hold_failed(x)
+
+
+@changeflow.effect("archive", "run>merge:archived")
+def _fx_archived(s, ref, transition) -> None:
+    if (x := _CTX.get(None)) is None:
+        return
+    _archive_done(x)  # an OSError of the link rewrite propagates: the node stays `run`
+    _mark(s, ref, transition.after)
+    merge_or_hold(x.db, x.i, s)
+
+
+def _drop_sent_back(db, tid, s, unit: UnitRef | None = None) -> bool:
     """Forget the branch and worktree of a sent-back archive ticket; False if that failed.
 
     The archive is deterministic, so the retry archives again from the base branch tip, which
@@ -197,6 +298,7 @@ def _drop_sent_back(db, tid, s) -> bool:
         return False
     repo.put(rec.evolve(sent_back=None))
     log(f"{tid}: sent back, archiving again from the base branch")
+    _go(s, unit, "sent-back", None)
     return True
 
 
@@ -204,13 +306,19 @@ def _drop_sent_back(db, tid, s) -> bool:
 def process_archive(db, i, role, rc, s):
     tid = i["id"]
     ref = spec_ref(i, db)
+    unit = _unit(db, tid, s)
+    if unit is not None and changeflow._read(s, unit)[1].node == "needs-human":
+        changeflow.fire(s, unit, "selected")  # a human unblocked the ticket
     if not ref or ref.repo != db:
-        return needs_human(db, tid, "archive ticket without a Spec: line for this repo")
+        reason = "archive ticket without a Spec: line for this repo"
+        _go(s, unit, "cannot-run", _hold_cannot_run, db=db, tid=tid, reason=reason)
+        return
     try:
         name = openspec.change_name(ref.path)
     except ValueError as e:
-        return needs_human(db, tid, str(e))
-    if not _drop_sent_back(db, tid, s):
+        _go(s, unit, "cannot-run", _hold_cannot_run, db=db, tid=tid, reason=str(e))
+        return
+    if not _drop_sent_back(db, tid, s, unit):
         return
     got = ticket_worktree(db, i, s)
     if got is None:
@@ -222,6 +330,8 @@ def process_archive(db, i, role, rc, s):
     if not (folder / openspec.MARKER).exists():
         set_status(db, tid, "open")
         return needs_human(db, tid, f"{ref.path} is not on {branch}; was it archived already?")
+    if not _go(s, unit, "dispatched", None):
+        return
     caps = openspec.capabilities(folder)
     cfg = C.repos[db]
 
@@ -242,26 +352,12 @@ def process_archive(db, i, role, rc, s):
         # The CLI left its lock behind; committing it would block every later archive.
         ok, out = False, f"the archive left {LOCK} behind; refusing to commit it.\n{out}"
     if ok:
-        try:
-            changed = rewrite_links(path, name, _tracked_markdown(path))
-        except OSError as e:
-            ok, out = False, f"could not rewrite the links to {name}: {e!r}"
-        else:
-            if changed:
-                log(f"{tid}: pointed links to {name} at the archive in {', '.join(changed)}")
-    if ok:
         ok, out = _run(shlex.split(cfg.get("openspec_validate", DEFAULT_VALIDATE)), path)
-    if not ok:
-        git("reset", "--hard", cwd=path, check=False)
-        git("clean", "-fd", cwd=path, check=False)
-        set_status(db, tid, "open")
-        return needs_human(db, tid, f"archiving {name} failed:\n{out}")
-
-    body = (
-        f"Merge the delta specs of the OpenSpec change {name} into the living specs "
-        f"({', '.join(caps) or 'no capabilities'}) and move the change to the archive.\n\n"
-        f"Ticket: {tid}"
-    )
-    commit_all(path, f"Archive OpenSpec change {name}", body)
-    log(f"{tid}: archived {name}")
-    merge_or_hold(db, i, s)
+    ctx = dict(db=db, tid=tid, i=i, path=path, name=name, caps=caps)
+    if ok:
+        try:
+            _go(s, unit, "archived", _archive_done_direct, **ctx)
+            return
+        except OSError as e:
+            out = f"could not rewrite the links to {name}: {e!r}"
+    _go(s, unit, "archive-failed", _hold_failed, out=out, **ctx)

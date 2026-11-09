@@ -845,7 +845,7 @@ def test_req523_sync_specs_leaves_an_open_replan_record_open(monkeypatch):
     monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid != "x-7")
     monkeypatch.setattr(specs, "log", lambda m: None)
     boom = AssertionError("a replan record is no folder")
-    for name in ("_finish_or_merge", "ensure_ticket", "_late_children"):
+    for name in ("_finish", "ensure_ticket", "_late_children"):
         monkeypatch.setattr(specs, name, lambda *a, **k: (_ for _ in ()).throw(boom))
     rec = {"format": "replan", "epic": "x-7", "integration": True, "tickets": {"x-7.1": []}}
     s = {"specs": {"db:replan/x-7": rec}, "index": {}, "tickets": {}}

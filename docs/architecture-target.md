@@ -96,5 +96,5 @@ In the target architecture:
 | B3 (done) | `beads-orch-un4i` merge-service-rest | release merges, merge-back, resolutions, one generic recovery ([ADR-0140](adr/0140-merge-service-rest.md)) |
 | E2 (done) | `beads-orch-elp4` read-model-graph | `orch graph` from the read model ([ADR-0143](adr/0143-read-model-graph.md)) |
 | F2 (done) | `beads-orch-r28a` flow-engine-tickets | the engine drives Ticket and Review ([ADR-0144](adr/0144-flow-engine-tickets.md)) |
-| F3 | `beads-orch-j1ot` flow-engine-changes | the engine drives the change-level units |
+| F3 (done) | `beads-orch-j1ot` flow-engine-changes | the engine drives the change-level units ([ADR-0161](adr/0161-flow-engine-changes.md)) |
 | A3 (done) | `beads-orch-ajoz` flag-propagation | priority, expedite and release flag carried from parent to units ([ADR-0145](adr/0145-flag-propagation.md)) |

@@ -51,6 +51,7 @@ from beads_orch.core.units import (
     UnitRecord,
     UnitRef,
     WorkPackageRecord,
+    derive_change_node,
 )
 
 from . import frozen_pipeline as frozen
@@ -402,7 +403,7 @@ def _res(ticket=None, paths=("a.py",)):
 def test_req609_state_from_stored_fields(make, fields, state):
     rec = make(**fields)
     assert rec.state == state
-    assert rec.to_unit().state == str(ChangeState(state))
+    assert rec.to_unit().state == derive_change_node(rec)
 
 
 def test_req609_conflict_over_merge_pending_has_open_resolution():
@@ -519,7 +520,7 @@ def test_change_record_to_unit_and_key():
     rec = _change(resolution=_res("t-1")).archive_filed("t-2")
     unit = rec.to_unit()
     assert unit.ref == rec.ref
-    assert (unit.version, unit.state) == (2, "conflict")
+    assert (unit.version, unit.state) == (2, "archive")
     assert unit.data["archive"].ticket == "t-2"
     assert unit.data["resolution"].state is ResolutionState.RESOLVING
     assert rec.key == "db:openspec/changes/x"

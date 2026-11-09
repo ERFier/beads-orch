@@ -980,7 +980,7 @@ KNOWN_SITES: KnownSites = {
     ("kinds", "_process_meta_run"): (("change:",), "the label comes from specs.change_label"),
     ("pipeline", "_create_proposal"): (("change:",), "the change ticket's `change:<batch>`"),
     ("specs", "label_change"): (("change:",), "the caller passes a `change:<name>` label"),
-    ("specs", "sync_specs"): (("change:",), "the archive ticket gets the change label"),
+    ("specs", "_fx_file_archive"): (("change:",), "the archive ticket gets the change label"),
     ("specs", "_change_ticket"): (("change:",), "the change ticket gets `change:<name>`"),
     ("state", "add_pending_decision"): (("change:",), "the decision ticket joins the change"),
 }
