@@ -43,9 +43,9 @@ from . import (  # noqa: F401 - register the built-in kinds
 )
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
+from .app import archreview, propagation, ticketflow
 from .app import events as app_events
 from .app import merge as app_merge
-from .app import propagation, ticketflow
 from .app.admission import count_wip, drain_entry, drain_progress, manager
 from .app.admission import facts as admission_facts
 from .beads import (
@@ -53,6 +53,7 @@ from .beads import (
     bd_close,
     bd_create,
     ensure_ticket,
+    find_keyed,
     has_label,
     is_epic,
     issue,
@@ -1474,6 +1475,7 @@ def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
 
     last = next((x for x in reversed(w) if isinstance(x.get("tests"), dict)), None)
     previous = _unchanged_debt_ticket(db, entry) if after is not None else None
+    existed = find_keyed(db, f"gate-debt:{db}", False) is not None or earlier() is not None
     tid = ensure_ticket(
         db,
         f"gate-debt:{db}",
@@ -1488,6 +1490,8 @@ def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
         legacy=earlier,
     )
     s.setdefault("gate_debt", {})[db] = {"ticket": tid, "filed": journal.iso(journal.now())}
+    if not existed:
+        archreview.request_review(db, "gate-debt")
     log(
         f"{db}: filed {tid} (median gate {round(m)} s > target {target} s, "
         f"{journal.profile_text(journal.gate_profile(w[-1]))})"
