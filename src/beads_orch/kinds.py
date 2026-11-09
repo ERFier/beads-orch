@@ -2485,6 +2485,7 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
                     epic = ""
                 ok = _live_created(db, tid, created, True, epic, before)
             _write_test_commands(db, tid, res, ok)
+        w.call(_depend_on_in_flight, db, tid, created, s)
         bd_close(db, tid, f"Planned: {', '.join(created)}")
     else:
         remove_worktree(db, tid, st.get("branch"))
@@ -2764,6 +2765,65 @@ def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
         st["history"].append(f"Replan: waits for {', '.join(acc)}")
         log(f"{tid}: waits for {', '.join(acc)} (depends_on)")
     return acc
+
+
+def _paths_overlap(a: set[str], b: set[str]) -> bool:
+    """True when a path of `a` equals a path of `b` or lies below it (or the reverse)."""
+    for x in a:
+        for y in b:
+            xs, ys = x.rstrip("/"), y.rstrip("/")
+            if xs == ys or xs.startswith(ys + "/") or ys.startswith(xs + "/"):
+                return True
+    return False
+
+
+def _change_paths(db: str, rec) -> set[str]:
+    """The paths the open tickets of an in-flight change declare in their `Files:` sections."""
+    found: set[str] = set()
+    for member in rec.tickets:
+        try:
+            other = issue(db, member)
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            continue
+        if other.get("status") == "closed":
+            continue
+        found |= _scope_paths(_scope_sections(other.get("description") or "")[0])
+    return found
+
+
+def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None:
+    """Make a planned ticket wait for the epic of an in-flight change that touches its files.
+
+    The files are the paths of the ticket's `Files:` section; the change's are those of its open
+    member tickets. Each added dependency is logged; a ticket of the change itself is skipped."""
+    changes = [r for r in change_repo(s).changes(db) if r.integration and r.epic]
+    changes = [r for r in changes if not r.done and not r.blocked]
+    if not changes:
+        return
+    cache: dict[str, set[str]] = {}
+    for x in created:
+        try:
+            i = issue(db, x)
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            continue
+        if i.get("id") != x or i.get("status") == "closed" or i.get("issue_type") == "epic":
+            continue
+        mine = _scope_paths(_scope_sections(i.get("description") or "")[0])
+        if not mine:
+            continue
+        own = _gitops.change_of(db, x, s, held=True)
+        for rec in changes:
+            epic = rec.epic
+            if not isinstance(epic, str) or (own is not None and own.epic == epic):
+                continue
+            if x.startswith(epic + ".") or x in rec.tickets:
+                continue
+            if epic not in cache:
+                cache[epic] = _change_paths(db, rec)
+            if not _paths_overlap(mine, cache[epic]):
+                continue
+            if _apply_depends_on(db, x, [epic], scope_ok=lambda _x, _o: ""):
+                log(f"{x}: waits for in-flight change {epic} (it touches the same files)")
 
 
 def _answer_depends_on(q: dict, res: dict, s) -> None:
