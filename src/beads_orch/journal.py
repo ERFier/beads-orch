@@ -27,6 +27,7 @@ _MAX_LINE = 2**20
 _TYPES = (
     "agent",
     "gate",
+    "debt",
     "pipeline",
     "release-pipeline",
     "gate_discarded",
@@ -628,6 +629,36 @@ def append_pipeline(
             "start": iso(start),
             "end": iso(end),
             "duration_s": None if duration_s is None else round(duration_s, 1),
+        }
+    )
+
+
+def append_debt(
+    *,
+    repo: str,
+    detector: str,
+    group: str,
+    ticket: str,
+    outcome: str,
+    measured: float | None,
+    target: float | None,
+    start: datetime,
+) -> bool:
+    """Append one debt line per filing (ADR-0166, REQ-720); False when the journal is off."""
+    if not enabled():
+        return False
+    return append(
+        {
+            "type": "debt",
+            "stage": "debt",
+            "repo": _cut(repo, _NAME),
+            "detector": _cut(detector, _NAME),
+            "group": _cut(group, _NAME),
+            "ticket": _cut(ticket, _NAME),
+            "outcome": outcome if outcome in ("filed", "reused") else "filed",
+            "measured": measured,
+            "target": target,
+            "start": iso(start),
         }
     )
 
