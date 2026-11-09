@@ -3911,6 +3911,23 @@ A same-priority unit waiting long behind a stream of higher-priority units is th
 
 **REQs touched** REQ-571..REQ-575 (class `spec`, change-slots), REQ-576 (dispatch-order); REQ-109, REQ-549, REQ-367, REQ-159, REQ-554, REQ-370 and "Stage counts and ages" MODIFIED, names and numbers kept; no new `security` REQ. **Outcome** no new risk, no new DFD id or STRIDE row, no rating of an existing risk changes, no human question. The requirement ↔ test mapping (status **planned**) is the paragraph after the Requirement index in `security-requirements.md`.
 
+## Foreign-ancestor assessment (beads-orch-r3u6v)
+
+Security review `beads-orch-e3ky7.9.5.2` (of `beads-orch-e3ky7.9.5`) reports: a work agent forges `MERGE_HEAD`, or resets its branch, onto another ticket's unapproved branch and reverts that branch's content; orch's own commit then records the foreign commits as ancestors. Rated by the reviewer **L2 × I3** (Tampering).
+
+**Change** none to the code; a threat in the existing base-sync flow (P29 post-run, F121 → F122) and the merge (D22 → P33). `gitops.commit_all` commits whenever `MERGE_HEAD` exists and never checks which commit it names (checked 2026-11-09), and no review or merge step looks at the branch's ancestry, only at its tree (`<base>...<branch>`, `merge-base --is-ancestor <base> <head>` for containment).
+
+**Crossings touched** agent-controlled merge state and branch ref (D8, the worktree's `MERGE_HEAD` and `HEAD` in the shared `.git`, F121) → orch's commit (F122, P29) → the merged history of the base (D22 → P33 → D18). No new trust-boundary crossing and no new class of untrusted input: the ancestry of a ticket branch is part of the branch content D22 that the zone table already calls untrusted, reviewed and gated. The DFD gets a crossing note, no new id.
+
+**Threats rated**
+
+- (a) **Approved work of another unit silently lost (T, D22 → D18).** The agent's merge carries ticket B's commits with their content reverted. The approval diff is a tree diff, so it shows only the agent's own change, and `merge_into` builds the merge from the head's tree. Afterwards B's commits are ancestors of the base: B's `ensure_base` merges the base into B without bringing B's content back, and B's merge leaves the base without it. **L2 × I3** (a deliberate crafted move, which review does not catch, because no diff shows it; work silently lost, the "serious" example of the rating table), outside the band: new **R-213**, `Mitigate`. The cheapest treatment that reaches the band is a check on refs only, at the steps that already exist: before a review and before `merge_into`, refuse a head that shares a commit outside the target with another open unit's branch (REQ-106 (j)), and before `commit_all` refuse a `MERGE_HEAD` that is not on the merge base (REQ-106 (k)). With both, the attack ends in `needs-human` (minor: human time), so the residual is **L2 × I2**.
+- (b) **Variants.** `git merge <B>` by the agent itself, `git reset --hard <B>` plus a revert commit, or an ancestor commit of B instead of its tip: the same threat, covered by (j), which looks at the shared commits, not at `MERGE_HEAD`. (k) only closes the path where orch's own commit records the agent's choice.
+- (c) **False positives.** A defect-fix child is told that the tests are on its tester's branch and may merge it; that branch belongs to an ancestor ticket and is exempt. Change members start from their integration branch, which is exempt as their target. A closed unit's branch is not checked. A residual remains: a hostile defect-fix child can hide a revert of its parent's commits (**L1 × I2**, in the band, folded into the residual of R-213).
+- **Not applicable:** S (no identity is claimed; the commits are real objects of the shared store), R (every commit is in git history and the merge commit names both parents), I (no data leaves its zone; the agent can already read every branch in the shared `.git`), E (no new privilege: a merge still needs review, the full merge gate and the approval rules, REQ-106). D is (a)'s loss of B's work, rated as integrity.
+
+**REQs touched** REQ-106 (j), (k) added (security class, release-blocking, planned). **Outcome** one new risk **R-213** (L2 × I3, `Mitigate`), one `new_mitigations` entry, no new DFD id or STRIDE row, no human question, no change to `SECURITY.md` (no accepted risk).
+
 ## Main threats and current controls
 
 | Threat | Control | Residual risk |
