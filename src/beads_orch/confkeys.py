@@ -428,7 +428,7 @@ KEYS: tuple[Key, ...] = (
         "repos.*.gate_debt_role",
         "policy",
         default="test",
-        help="Role assigned gate-debt work.",
+        help="Ignored since the debt framework (ADR-0166).",
         since="0.19.0",
     ),
     Key(

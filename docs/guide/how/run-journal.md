@@ -12,6 +12,7 @@ After every agent run and every gate, while the loop runs. A failed write is log
 ## What you see
 
 - A subscriber of the event bus writes the pipeline and release-pipeline lines for each run step result; the line types are unchanged.
+- One line with stage `debt` per debt filing, with `repo`, `detector`, `group`, `ticket`, `outcome` (`filed` or `reused`), `measured`, `target` and `start`; `orch metrics --debt` counts them. See [Debt](debt.md).
 - `orch logs` shows recent runs and their output.
 - `orch metrics` sums the journal per change, ticket, role, tool and day, including usage and cost where the tool reports them.
 - A `flow-drift` line for each refused transition of the flow engine; `orch flow drift` groups them, see [Flow engine](flow-engine.md).
