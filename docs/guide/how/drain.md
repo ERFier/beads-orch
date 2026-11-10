@@ -7,7 +7,7 @@ Features: `drain`
 
 ## When it acts
 
-From `orch drain` until `orch undrain`, also across a restart. While the drain is set, orch starts no ticket outside a change that already holds a change slot (an expedite mark does not change that), begins no pipeline run, creates no proposal, plans no change, requests no ranking and applies no bug batch. A pending `orch pipeline start` stays queued, and the `plan` step waits with `waiting: drain`. Tickets of a planned change, a bug batch that holds a slot and mini changes still start. `orch unpause` does not end a drain, and a drained orch does not exit.
+From `orch drain` until `orch undrain`, also across a restart. While the drain is set, orch starts no ticket outside a change that already holds a change slot (an expedite mark does not change that), begins no pipeline run, creates no proposal, plans no change, requests no ranking and applies no bug batch. A pending `orch pipeline start` stays queued, and the `plan` step waits with `waiting: drain`. Tickets of a planned change, a bug batch that holds a slot and mini changes still start, including the replanned ticket that finishes its mini change. `orch unpause` does not end a drain, and a drained orch does not exit.
 
 ## What you see
 

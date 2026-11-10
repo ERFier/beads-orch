@@ -146,6 +146,16 @@ def test_req673_release_first():
     assert not is_release_gate(need(gate=True, work="merge"))
 
 
+def test_expedited_gate_goes_before_other_gates_after_release():
+    a = need(gate=True, work="attempt")
+    b = need(gate=True, work="attempt")
+    fast = need(gate=True, work="attempt", expedited=True)
+    release = need(gate=True, work="release")
+    assert M.order([a, b, fast]) == [2, 0, 1]
+    assert M.order([a, fast, release, b]) == [2, 1, 0, 3]
+    assert M.order([need(expedited=True), fast]) == [1, 0]  # an agent run is not reordered
+
+
 def test_req674_hold_reasons():
     holding = [
         "max_gates 2 reached",
