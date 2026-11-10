@@ -725,7 +725,8 @@ def test_finished_bugs_record_merges_once_without_an_archive_ticket(monkeypatch)
 
     monkeypatch.setattr(specs, "bd_create", no_create)
     monkeypatch.setattr(specs, "all_issues", lambda repo: [])
-    monkeypatch.setattr(specs.C, "general", {}, raising=False)  # the default security role
+    # no change security review (REQ-131 (e)): the record goes straight to its change merge
+    monkeypatch.setattr(specs.C, "general", {"security_review_role": ""}, raising=False)
     rec, s, calls = _finishing(
         monkeypatch,
         {

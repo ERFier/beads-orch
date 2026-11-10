@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import dataclasses
 import subprocess
 from pathlib import Path
 
@@ -92,7 +93,7 @@ def _created(e):
     ("sensitive", "general", "node"),
     [
         ({"epic.1"}, {}, "security-review"),
-        (set(), {}, "archive"),
+        (set(), {}, "security-review"),
         ({"epic.1"}, {"security_review_role": ""}, "archive"),
     ],
     ids=["labelled", "unlabelled", "role-empty"],
@@ -112,6 +113,18 @@ def test_req704_due_change_goes_to_the_review(review, monkeypatch, sensitive, ge
     else:
         assert _moves(e.published) == ["tickets>archive"]
         assert _created(e) == [] and unit.archive.ticket
+
+
+@pytest.mark.req("REQ-131")
+def test_req131_e_due_reads_no_label(review, monkeypatch):
+    def boom(*a, **k):
+        raise AssertionError("a label source was read")
+
+    for name in ("all_issues", "issue", "labels"):
+        monkeypatch.setattr(specs, name, boom)
+    unit = _unit(review)
+    assert specs._security_due(REPO, unit) is True
+    assert specs._security_due(REPO, dataclasses.replace(unit, integration_branch="")) is False
 
 
 @pytest.mark.req("REQ-706")
@@ -741,6 +754,17 @@ def _scene705(monkeypatch, *, tickets, branch="feature/x", member_labels=("secur
 def test_req705_change_review_due(monkeypatch, tid, branch, tickets, due):
     s = _scene705(monkeypatch, tickets=tickets, branch=branch)
     assert kinds._change_review_due(REPO, tid, s) is due
+
+
+@pytest.mark.req("REQ-705")
+def test_req705_unlabelled_member_is_due_and_no_label_is_read(monkeypatch):
+    s = _scene705(monkeypatch, tickets=("m.1",), member_labels=())
+
+    def boom(*a, **k):
+        raise AssertionError("a label source was read")
+
+    monkeypatch.setattr(kinds, "issue", boom)
+    assert kinds._change_review_due(REPO, "m.1", s) is True
 
 
 @pytest.mark.req("REQ-705")

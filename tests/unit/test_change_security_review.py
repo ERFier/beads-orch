@@ -11,18 +11,20 @@ from beads_orch.services import changesecurity as cs
 
 
 @pytest.mark.parametrize(
-    ("kind", "branch", "role", "labels", "want"),
+    ("kind", "branch", "role", "want"),
     [
-        (UnitKind.CHANGE, True, "security", [[], ["security-sensitive"]], True),
-        (UnitKind.CHANGE, True, "security", [[], ["x"]], False),
-        (UnitKind.CHANGE, True, "", [["security-sensitive"]], False),
-        (UnitKind.MINI_CHANGE, True, "security", [["security-sensitive"]], False),
-        (UnitKind.BUG_BATCH, True, "security", [["security-sensitive"]], True),
-        (UnitKind.BUG_BATCH, False, "security", [["security-sensitive"]], False),
+        (UnitKind.CHANGE, True, "security-review", True),
+        (UnitKind.BUG_BATCH, True, "x", True),
+        (UnitKind.MINI_CHANGE, True, "x", False),
+        (UnitKind.CHANGE, False, "x", False),
+        (UnitKind.CHANGE, True, "", False),
+        (UnitKind.CHANGE, True, "  ", False),
+        (UnitKind.CHANGE, True, None, False),
+        (UnitKind.CHANGE, True, 5, False),
     ],
 )
-def test_req704_due(kind, branch, role, labels, want):
-    assert cs.due(kind, branch, role, labels) is want
+def test_req704_due(kind, branch, role, want):
+    assert cs.due(kind, branch, role) is want  # type: ignore[arg-type]
 
 
 def test_req706_ids_listed():

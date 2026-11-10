@@ -739,10 +739,7 @@ def _security_due(repo: str, unit: ChangeUnit) -> bool:
     epic = unit.epic
     if not epic or not _branch(unit) or not isinstance(unit, (ChangeRecord, BugBatchRecord)):
         return False
-    rows = {str(i.get("id")): i for i in all_issues(repo)}
-    ids = {epic, *(t for t in unit.tickets), *(r for r in rows if r.startswith(epic + "."))}
-    members = [labels(rows[t] if t in rows else issue(repo, t)) for t in sorted(ids)]
-    return changesecurity.due(unit.ref.kind, _branch(unit), _security_role(), members)
+    return changesecurity.due(unit.ref.kind, bool(_branch(unit)), _security_role())
 
 
 def _folder_texts(repo: str, path: str) -> list[str]:

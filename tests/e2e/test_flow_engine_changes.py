@@ -23,6 +23,14 @@ from tests.e2e.test_flow_engine import _drift_lines, _sequences
 def test_req688_openspec_change_end_to_end(workspace):
     ws = workspace()
     _configure(ws)
+    toml = ws.sys / "orch.toml"  # the change security review is not the subject here
+    toml.write_text(
+        toml.read_text(encoding="utf-8").replace(
+            'security_review_role = "security-review"', 'security_review_role = ""'
+        ),
+        encoding="utf-8",
+    )
+    _git(ws, "commit", "-qam", "No security review", repo="sys")
     _plan(ws)
     develop = _git(ws, "rev-parse", "develop")
     epic = _drive_to_epic(ws)
