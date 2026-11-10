@@ -41,10 +41,10 @@ from . import (  # noqa: F401 - register the built-in kinds
 )
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
+from .app import archreview, propagation, ticketflow
 from .app import debt as app_debt
 from .app import events as app_events
 from .app import merge as app_merge
-from .app import propagation, ticketflow
 from .app.admission import count_wip, drain_entry, drain_progress, manager, waiting_gates
 from .app.admission import facts as admission_facts
 from .beads import (
@@ -2123,6 +2123,7 @@ def run(once=False, max_tickets=None):
                     pool.write_refusal(C.data / "merge-refusal.json", merge_waiting)
                     app_debt.run_pass(s)
                     flakydebt.check(s)
+                    archreview.file_reviews(s)
                     save_state(s)
                     if not restarts:
                         offer(

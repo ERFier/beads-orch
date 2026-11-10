@@ -72,7 +72,11 @@ def test_healthy_workspace(workspace, tmp_path):
     base = toml.read_text(encoding="utf-8").replace(
         "[repos.csaf-toolkit]\n", '[repos.csaf-toolkit]\nfix_command = "true"\n', 1
     )
-    toml.write_text(base + HEALTHY_TOML, encoding="utf-8")
+    # architecture-review is opt-in; doctor reports it as not set up without a trigger.
+    toml.write_text(
+        base + HEALTHY_TOML + "\n[repos.csaf-toolkit.architecture_review]\nevery = 5\n",
+        encoding="utf-8",
+    )
     code, out, _ = run(
         ws,
         "doctor",

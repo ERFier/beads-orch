@@ -28,6 +28,7 @@ from ..notify import ticket_text as notify_text
 from ..services import debt as service
 from ..services.debt import Detector, Finding
 from ..util import log, parse_time, utc_z
+from . import archreview
 
 #: The group of a finding about the whole repo (gate debt).
 REPO_GROUP = "-"
@@ -208,6 +209,7 @@ def file_findings(s: dict, db: str, detector: Detector, findings: list[Finding])
         if created:
             extra = "".join(f"; {one_line(n, 200)}" for n in finding.notes)
             log(f"{db}: filed {tid} ({detector.name}: {one_line(finding.title, 120)}{extra})")
+            archreview.request_review(db, detector.name)
             if detector.notify:
                 notify_event(
                     detector.notify,
