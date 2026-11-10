@@ -11,7 +11,8 @@ from argparse import Namespace
 
 import pytest
 
-from beads_orch import cli, journal, loop
+from beads_orch import cli, journal
+from beads_orch.app import debt as app_debt
 from beads_orch.app import gate as gates
 from beads_orch.config import C
 
@@ -77,7 +78,7 @@ def fence_lines(text):
 
 
 def debt(lines):
-    return loop.gate_debt_text("r", 100, 10, len(lines), None, window_lines=lines)
+    return app_debt.gate_debt_text("r", 100, 10, len(lines), None, window_lines=lines)
 
 
 def test_req536_hostile_names_keep_table_and_csv_structure(metrics, tmp_path):
@@ -193,7 +194,7 @@ def test_req537_hostile_names_never_start_a_test_line_and_fence_stays_closed():
     text = debt(lines)
     assert all(not ln.strip().upper().startswith("TEST:") for ln in text.splitlines())
     assert fence_lines(text) == ["```json", "```"]
-    assert text.startswith(loop.DEBT_HEADING) and text.endswith("\n```")
+    assert text.startswith("## Debt: gate-debt") and text.endswith("\n```")
     data = block(text)
     assert set(HOSTILE) <= set(data["phases"])  # data, byte for byte, inside the JSON block
     assert gates.gate_command({"id": "x", "description": text}) is None

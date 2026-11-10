@@ -39,6 +39,7 @@ _TYPED = {
     "had_defect": None,
     "flaky_gates": None,
     "decision": None,
+    "structural_debt": None,
     "approval": None,
     "approval_summary": None,
     "human_approval": None,
@@ -65,6 +66,7 @@ _EXPECTED_KINDS = {
     "had_defect": "bool?",
     "flaky_gates": "int?",
     "decision": "map?",
+    "structural_debt": "any",
     "approval": "map?",
     "approval_summary": "map?",
     "human_approval": "str?",
@@ -78,6 +80,7 @@ _WRONG = {
     "strs?": ["x", [1], {"a": 1}, 7],
     "int?": ["3", [1], True, {}],
     "bool?": [1, "yes", [True]],
+    "any": [],  # the caller checks the entries (archreview.findings)
 }
 
 

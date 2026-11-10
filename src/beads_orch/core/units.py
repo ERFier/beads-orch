@@ -156,6 +156,7 @@ class _RunRecord:
     had_defect: bool | None = None
     flaky_gates: int | None = None
     decision: Mapping[str, object] | None = None
+    structural_debt: Sequence[Mapping[str, object]] | None = None
     approval: Mapping[str, object] | None = None
     approval_summary: Mapping[str, object] | None = None
     human_approval: str | None = None

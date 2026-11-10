@@ -4,6 +4,10 @@ Status: Accepted · Date: 2026-10-20 · Amended by ADR-0049 (Decision 4: the deb
 
 > **Note (2026-11-09):** These rules stand unchanged; their code now lives in `services/gate.py`, `adapters/gate.py` and `app/gate.py` ([ADR-0163](0163-gitops-gate-split.md)).
 
+> **Note (2026-11-09):** Amended by [ADR-0166](0166-debt-framework.md): the gate-debt check is now a detector of the debt framework; its output is a P1 `openspec-candidate` instead of a `role:` ticket, and `gate_debt_role` is accepted and ignored (`orch doctor` warns).
+
+*Amendment 2026-11-09:* when the gate-debt check creates a new ticket (not when it reuses an open one), it also calls `app.archreview.request_review(db, reason)`; see [ADR-0164](0164-architecture-review.md).
+
 ## Context
 
 The merge gate has grown back to 9–10 minutes and every ticket merge pays for it (`openspec/changes/gate-scope/proposal.md`, "Why"):

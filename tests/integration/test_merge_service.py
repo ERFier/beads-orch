@@ -216,14 +216,6 @@ def test_req641_failed_close_retried(change_env, published, monkeypatch):  # noq
     e = change_env
     monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
     _folder(e)
-    budgets = []
-
-    def budget(db, tid, rec, s):  # the real check measures once per record
-        if getattr(gitops._current(s, rec), "test_budget", None) is None:
-            budgets.append(tid)
-            gitops._put(s, rec, test_budget={})
-
-    monkeypatch.setattr(gitops, "_test_budget", budget)
     e.close_error = subprocess.CalledProcessError(1, "bd")
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
     assert e.rec["change_merge"] == "merged" and "done" not in e.rec
@@ -234,7 +226,6 @@ def test_req641_failed_close_retried(change_env, published, monkeypatch):  # noq
     assert [str(x.unit) for x in published if x.NAME == "UnitMerged"] == ["change:db:x"]
     assert e.rec["done"] is True
     assert gitops.git("branch", "--list", "feature/x", cwd=e.repo).stdout.strip() == ""
-    assert budgets == ["epic"]
 
 
 def test_req656_merged_change_left_alone_while_its_step_waits(

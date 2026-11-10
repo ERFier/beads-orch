@@ -97,11 +97,13 @@ def test_scoped_change_journals_scopes_files_one_debt_ticket_and_lists_tests(wor
     assert len(debts) == 1
     debt = debts[0]
     assert debt["title"] == f"Reduce gate time of {REPO}"
-    assert "role:test" in debt["labels"]
+    assert "openspec-candidate" in debt["labels"] and not any(
+        lb.startswith("role:") for lb in debt["labels"]
+    )
     assert not any(
         ln.lower().startswith("test:") for ln in (debt.get("description") or "").splitlines()
     )
-    assert _state(ws)["gate_debt"][REPO]["ticket"] == debt["id"]
+    assert _state(ws)["debt"]["gate-debt"][REPO]["-"]["ticket"] == debt["id"]
 
     # more passes never file a second debt ticket
     ws.orch("run", "--once")

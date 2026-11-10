@@ -52,7 +52,7 @@ After each merge pass, for each repo with `flaky_debt_threshold`, orch SHALL cou
 - **THEN** it counts for no test
 
 ### Requirement: orch files one ticket per flaky test
-When a test's count reaches `flaky_debt_threshold` and no open ticket of that test exists, orch SHALL create `Fix flaky test <test>` with priority 1, type `bug` and labels `flaky-debt` and `role:<flaky_debt_role>`, record its id and time in `flaky_debt`, and log it. With an open ticket it SHALL create none and set the recorded time to the check's time. A check SHALL file at most three tickets per repo, highest count first. (REQ-558)
+When a test's count reaches `flaky_debt_threshold` and no open ticket of that test exists, orch SHALL create `Fix flaky test <test>` with priority 1, type `bug` and labels `flaky-debt` and `role:<flaky_debt_role>`, record its id and time in `debt` under `flaky-debt`, the repo and the test, and log it. With an open ticket it SHALL create none and set the recorded time to the check's time. A check SHALL file at most three tickets per repo, highest count first. (REQ-558)
 
 #### Scenario: Threshold reached
 - **WHEN** a repo has `flaky_debt_threshold = 3` and `tests/a.py::t[gitlab]` passed only on its rerun in three gates within the window
@@ -94,12 +94,12 @@ The ticket's description SHALL be a fixed orch text starting with `## Flaky test
 - **THEN** the gate uses the repo's `attempt_test_command` or `test_command`, never a test id
 
 ### Requirement: The flaky-debt check never stops the loop
-The flaky-debt check SHALL catch and log every error, including a failing `bd`, an unreadable journal and a malformed `flaky_debt` state entry, and the loop SHALL continue. A malformed entry SHALL count as absent. With the journal off the check SHALL do nothing. (REQ-560)
+The flaky-debt check SHALL catch and log every error, including a failing `bd`, an unreadable journal and a malformed `flaky-debt` entry in `debt`, and the loop SHALL continue. A malformed entry SHALL count as absent. With the journal off the check SHALL do nothing. (REQ-560)
 
 #### Scenario: bd fails
 - **WHEN** creating a flaky-test ticket fails
-- **THEN** orch logs the failure, records no `flaky_debt` entry for that test, and the next tick runs normally
+- **THEN** orch logs the failure, records no `debt` entry for that test, and the next tick runs normally
 
 #### Scenario: Malformed state
-- **WHEN** `flaky_debt` holds a string where an object with `ticket` and `filed` belongs
+- **WHEN** the `debt` entry of a flaky test holds a string where an object with `ticket` and `filed` belongs
 - **THEN** orch logs that the entry is ignored and counts as if no time were recorded

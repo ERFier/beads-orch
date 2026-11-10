@@ -295,17 +295,16 @@ Four optional per-repo keys and three gate variables make the merge gate cheaper
 test_command             = "ruff check . && pytest"
 integration_branches     = true
 integration_test_command = "ruff check . && pytest -m 'not e2e'"   # ticket merges into an integration branch
-gate_target_s            = 300      # file a gate-debt ticket when the median full merge gate exceeds 300 s
+gate_target_s            = 300      # file a gate-debt candidate when the median full merge gate exceeds 300 s
 gate_target_window       = 10       # number of full merge gates in that median
-gate_debt_role           = "test"   # role of the gate-debt ticket
 ```
 
 | Key | Type, default | Meaning |
 |---|---|---|
 | `integration_test_command` | string, default `test_command` | the gate of a ticket merge into a change's integration branch; missing or empty means `test_command` |
-| `gate_target_s` | integer ≥ 1, unset = off | turns the gate-debt check on for this repo |
+| `gate_target_s` | integer ≥ 1, unset = off | turns the gate-debt detector on for this repo; its finding is a P1 candidate with a target, diagnosis and scope (ADR-0166) |
 | `gate_target_window` | integer ≥ 1, default `10` | how many full merge gates the median covers |
-| `gate_debt_role` | role name, default `test` | the role of the debt ticket; must be a role of kind `work` in `[roles]` when `gate_target_s` is set (not checked otherwise) |
+| `gate_debt_role` | role name, optional | ignored since ADR-0166: the gate-debt candidate has no role. The key is still accepted, and `orch doctor` warns when a repo sets it |
 
 A wrong type or value stops every `orch` command with exit 2 and a message naming the repo and the key, for example `orch.toml: [repos.my-app] gate_target_s must be an integer >= 1, got 0`; on reload the previous configuration is kept. `orch doctor --gate` probes `integration_test_command` like the other gate commands.
 
@@ -422,7 +421,7 @@ path = "junit.xml"
 
 The copying recipes keep the exit status of the test run in `s`, so a failing test fails the gate and a missing report never does. Surefire and Gradle write one file per test class and orch reads at most 16 files (see the limits in [Gate variables and files](#gate-variables-and-files)); a project with more test classes gets a partial report and the problem `read 16 of <m> files (<k> skipped: count)` in the log. Merge the files into one before the copy if you need all of them.
 
-**What needs the report.** `orch metrics --tests`, the test budget's `est_s`, `added_tests` and `added_e2e` ([The test budget](#the-test-budget-adr-0029)) and the summary in the gate-debt ticket read the report. `orch doctor` warns when a test budget gets none. Without a report the gate works as before: its result is the exit status alone.
+**What needs the report.** `orch metrics --tests`, the test budget's `est_s`, `added_tests` and `added_e2e` ([The test budget](#the-test-budget-adr-0029)) and the summary in the gate-debt candidate read the report. `orch doctor` warns when a test budget gets none. Without a report the gate works as before: its result is the exit status alone.
 
 **Failing tests in findings.** The ids of failing tests in a finding come from pytest summary lines (`FAILED path::name`) only. For every other runner a finding carries the tail of the gate output.
 
@@ -500,23 +499,23 @@ A merge or release gate whose report held at least one test case also gets the f
 
 Without a gate line with `tests` in the window, the first three tables are replaced by `No gate in the window reported tests.`; the exit code is 0. With `--csv DIR`, `--tests` writes `metrics-tests.csv`, `metrics-files.csv`, `metrics-groups.csv` and `metrics-trend.csv` for the tables that have rows. Test names are printed on one line and cut, and CSV cells starting with `=`, `+`, `-` or `@` get a leading `'`.
 
-### The gate-debt ticket
+### The gate-debt candidate
 
-With `gate_target_s` set and the journal on, the loop checks each such repo after every merge pass. It files a ticket when all of these hold:
+With `gate_target_s` set and the journal on, the debt pass checks each such repo after every merge pass (the detector `gate-debt`, see [Add a debt detector](#add-a-debt-detector-built-in-adr-0166)). It files a candidate when all of these hold:
 
-1. the repo has at least `gate_target_window` passed full merge gates (stage `merge`, scope `full`, not reused) newer than the last debt ticket orch filed for it;
+1. the repo has at least `gate_target_window` passed full merge gates (stage `merge`, scope `full`, not reused) newer than the last debt filing for it (`debt["gate-debt"][<repo>]`);
 2. the median duration of the last `gate_target_window` of them exceeds `gate_target_s`;
-3. no open issue of the repo has the label `gate-debt`, whoever created it.
+3. no open issue of the repo has the key `gate-debt:<repo>` or, for a ticket made before keys, the label `gate-debt` (whoever created it).
 
-The ticket is `Reduce gate time of <repo>` (P2, task) with the labels `gate-debt` and `role:<gate_debt_role>`. Its description starts with the line `## Gate debt` (`loop.DEBT_HEADING`); a description that starts with that line puts the bundled tester prompt into its gate-debt mode (a heading further down does not). It states the median and target. It asks to merge duplicate-behaviour tests, demote or remove tests while keeping every spec scenario and requirement id covered at least once, to change tests only and to run the changed test files and the unit tier, not the full merge gate: orch measures the gate after the merge (`orch metrics --tests`), and the review judges the change by the coverage it keeps and the per-file durations, not by a measured gate time. It asks to report which tests were merged, demoted or removed, for each the test that still covers its requirement id or scenario, and the estimated saving per file. When the previous debt ticket orch filed was closed without a change (close reason `no change: already on <base>`), one line names that ticket. It ends with the newest `tests` summary of the window as an indented JSON block, labelled as data, not instructions; without one it says that a gate command can write JUnit XML into `$ORCH_GATE_REPORT`. The description has no `TEST:` line (a test name stays inside an escaped JSON string), so the ticket's gate is the repo's `attempt_test_command` or `test_command`. orch logs `<repo>: filed <tid> (median gate <m> s > target <t> s)` and records the ticket and time in the state section `gate_debt`, so the same gates never file a second ticket: after the ticket is closed, a new one needs `gate_target_window` new full merge gates first. Integration, attempt, rerun, release and reused gates never count.
+The candidate is `Reduce gate time of <repo>` (P1, task) with the labels `openspec-candidate` and `gate-debt`, and no `role:` label: orch never dispatches it, and ranking, proposal and planning size it (ADR-0166 Decision 3). Its description starts with the line `## Debt: gate-debt` and states the target and the measured median. It names the diagnosis to make first: the utilisation of the gates (CPU time per worker-second they had) and whether gates ran alone, so a scheduling or configuration cause is found before a test count. Its scope allows tier demotion across files, merging, demoting or removing tests while every spec scenario and requirement id stays covered at least once, and gate configuration changes. It asks for no full-gate run, because orch measures the gate after the merge (`orch metrics --tests`). It ends with the newest `tests` summary of the window and the phase medians as an indented JSON block, labelled as data, not instructions; without one it says that a gate command can write JUnit XML into `$ORCH_GATE_REPORT`. The description has no `TEST:` line (a test name stays inside an escaped JSON string), so the candidate has no gate command. orch logs `<repo>: filed <tid> (gate-debt: …)` and writes the ticket and time to `debt["gate-debt"][<repo>]["-"]`, so the same gates never file a second candidate: after the candidate is closed, a new one needs `gate_target_window` new full merge gates first. Integration, attempt, rerun, release and reused gates never count.
 
-A failure (a failing `bd`, an unreadable journal, a malformed state entry) is logged as `<repo>: gate debt check failed: …` and retried on the next pass; it never stops the loop and never skips another repo.
+A repo that still sets `gate_debt_role` gets the same candidate; the key is ignored and `orch doctor` warns (`gate_debt_role is ignored since the debt framework`). An open legacy gate-debt ticket, made with `role:<gate_debt_role>` before ADR-0166, is reused (its key is `gate-debt:<repo>` when it has one, otherwise its label), so no candidate is filed while it is open. The tester's and reviewer's `## Gate debt` modes stay for such a ticket, and a custom prompt for that mode should key on the same first line.
 
-The reviewer prompt judges a change that removes, merges or moves tests by whether every spec scenario and requirement id is still covered, not by the number of tests; for a ticket whose description starts with the line `## Gate debt` it never asks for a measured gate time, and it treats a `test_req<n>_` id or spec scenario left without a test after a removal, merge or rename as a blocking finding. A custom `gate_debt_role` with its own prompt should key on the same first line.
+A failure (a failing `bd`, an unreadable journal, a malformed state entry) is logged as `<repo>: gate-debt check failed: …` and retried on the next pass; it never stops the loop and never skips another repo.
 
 **Doctor.** The repo check `gate-target` warns when `gate_target_s` is set while `[general] journal = false` (the check then has no data) and otherwise reports `gate target <t> s over <w> gates` or `no gate target`. It never fails.
 
-**Accepted limits.** An agent with `bd` access can keep the debt ticket from being filed by creating any open issue labelled `gate-debt`, or close the real one (R-135 in [security/risk-register.md](security/risk-register.md), accepted): the check is advice, not a guard. The JUnit summary in the ticket is agent-influenced text that the role's agent reads.
+**Accepted limits.** An agent with `bd` access can keep the candidate from being filed by creating any open issue labelled `gate-debt`, or close the real one (R-135 in [security/risk-register.md](security/risk-register.md), accepted): the check is advice, not a guard. The JUnit summary in the candidate is agent-influenced text that the ranking and proposal agents read.
 
 ### The test budget (ADR-0029)
 
@@ -554,6 +553,10 @@ Nothing to migrate: without the new keys every gate runs the same command as bef
 4. **Rollback:** remove the keys. Older versions ignore unknown repo keys and the `test_budget` record field; an open `test-debt` candidate stays an ordinary candidate.
 5. **This repo:** its workflow follow-up sets `test_budget_s = 30` and `test_budget_e2e = 5` in `[repos.beads-orch]`.
 6. The change is not BREAKING for `orch.toml` or result files: it adds optional repo keys, one record field, one label, one metrics table and one doctor check, with no result-file field.
+
+### Debt checks and the architecture review (ADR-0164)
+
+A debt detector files its ticket once and then waits for the next signal, so the architecture review (spec `openspec/changes/architecture-review`) counts the signal, not the ticket. The one filing path of the debt framework (`app/debt.file_findings`, ADR-0166 Decision 8) calls `app.archreview.request_review(db, reason)` right after it creates a new ticket, with the detector's name as the reason, and never when it reuses an open one. The call records the request `debt:<reason>` in the repo's `architecture_review` entry of `state.json`; it does nothing when the review is off for the repo, it never raises, and a failure is logged and never stops the check. The built-in detectors use the reasons `gate-debt` (gate-debt ticket), `test-debt` (test-debt candidate, the test budget) and `flaky-debt` (flaky-debt ticket). A new detector follows the same rule and picks its own reason, a short kebab-case slug.
 
 ## Gate rules (`[[repos.<db>.gate_rules]]`, ADR-0061)
 
@@ -1519,6 +1522,16 @@ A reused gate line has neither field (absent, not `null`). A line without them, 
 ### Migration
 
 Nothing to migrate: no `orch.toml` key, state field, result-file field, event or kind is added by ADR-0045. A machine opts in by creating the file. ADR-0046 adds the profile keys `max_parallel`, `max_gates`, `memory_reserve_mb` and `cpu_target`, the state field `runs` and the file `<data>/pool.json`; ADR-0072 adds the `gate_cpu_target` profile key. Without these settings orch runs one job at a time as before. A repo that wants fewer gate workers in a window changes its gate commands to read `ORCH_GATE_WORKERS`, as above. Not BREAKING for `orch.toml` or result files.
+
+## Add a debt detector (built-in, ADR-0166)
+
+A debt detector measures one kind of debt from orch's own data and files it through the one debt path. Plugins cannot add one: the registry is internal, because a detector files tickets and plugin code may not (ADR-0166 Decision 1). Read [Debt detectors](architecture.md#debt-detectors-adr-0166) first; the three built-in detectors are the examples.
+
+1. **The detect function.** In `src/beads_orch/app/debt.py`, write `_detect_<name>(inputs)` that returns a list of `services.debt.Finding`s. A `pass` detector takes `Inputs` (the repo `db`, the journal `lines`, the configuration `cfg`, the entries of its own state `state`, and `now`); a `change-merge` detector takes `ChangeInputs`, which also holds the merged change's epic, name, record and state document. It reads only orch-written data and never raises on a bad entry: a malformed entry is logged and skipped, and an error that escapes is logged once for the repo and detector (REQ-719). For each finding fill `group` (the repo's group is `REPO_GROUP`, `-`; otherwise the part that dedupes, such as a test group or a change epic), `key` (the orch-key, one logical operation, for example `flaky-debt:<db>:<key_part(group)>`), `title`, `measured` and `target` (numbers, or `None`), `rank` (the sort order when the cap holds some back), and either `role` and `priority` (a `ticket` output) or the candidate `text`.
+2. **The candidate text.** For a `candidate` output, build the text with `service.candidate_text(detector, target_line, diagnosis, scope, intro, data)`. It raises when a fixed part has a line that starts with `TEST:`, or when the detector, target or intro is more than one line, so a journal value cannot become a gate command. Put every value from the journal into `data`, never into the fixed parts.
+3. **Register it.** Create a module-level `Detector(name, trigger, output, cap, applies, detect, notify)` and add `register_detector(<NAME>)` to `_register_builtins()`. `name` is the label, the state section key (`debt[<name>]`) and the journal `detector`, so pick a short kebab-case slug that no label of [Label reference](reference/labels.md) uses. `trigger` is `pass` (run by `run_pass` after the merge pass) or `change-merge` (run by the subscriber `debt` after a change merge into the base). `output` is `candidate` for an aggregate target (labels `openspec-candidate` and the name, priority 1 or a higher propagated priority, no role) or `ticket` for one fix that reaches its target (labels the name and `role:<role>`, type `bug`). `cap` is the number of new tickets per check and repo; the rest of the findings are held back and found again on a later pass. `applies(cfg, db)` says whether the repo has the detector's key. Set `notify` only with an event of [Notifications](#notifications) that the detector's users want.
+4. **Tests.** Test the detect function in `tests/unit` with the journal lines and state as plain dicts, the way `tests/unit/test_debt_service.py` and `tests/unit/test_flaky_debt.py` do. Test the registration, the cap, the state and the journal line in `tests/integration/test_debt_framework.py`, which drives `run_pass` with the fake `bd` and a journal file. `tests/unit/test_debt_boundary.py` keeps the one filing path: it fails when another module passes a debt label to a filing call (`test_req712_one_filing_path`), and its `test_req712_registered_detectors` lists the built-in set, so add the new detector there. A new label needs its row in [Label reference](reference/labels.md); the test `test_req308_labels_match_code` checks it against `app/debt.py`.
+5. **Document it.** Add the detector to the table of [Debt detectors](architecture.md#debt-detectors-adr-0166) and to the feature page `docs/guide/how/debt.md`, and name its trigger, output and cap there.
 
 ## Notifications
 

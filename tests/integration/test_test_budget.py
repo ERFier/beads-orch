@@ -1,16 +1,20 @@
-"""The budget check at the change merge (ADR-0029 Decisions 6 and 7) on a temporary git repo."""
+"""The test-debt detector at the change merge (ADR-0029 Decisions 6 and 7) on a temporary git repo."""
 
 from __future__ import annotations
 
+import copy
 import json
 import subprocess
 
 import pytest
 
-from beads_orch import beads, gitops, shared
+from beads_orch import beads, gitops, shared, state
+from beads_orch.app import debt, reactions
 from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
-from beads_orch.store.changes import changes as change_repo
+from beads_orch.config import C
+from beads_orch.core.events import UnitMerged
+from beads_orch.core.units import UnitKind, UnitRef
 from tests.integration.test_change_merge import commit, env, g, rev  # noqa: F401  (fixture)
 
 _find_keyed = beads.find_keyed
@@ -87,6 +91,7 @@ def budget(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gitops, "C", type("C", (), {"wt_root": gitops.C.wt_root})())
     gitops.C.repos = {"db": e.cfg}
     gitops.C.general = {}
+    gitops.C.data = C.data  # the journal line of a filed debt ticket
     # foreign_commits reads open_issues and records bd calls; REQ-106 (j) is covered in
     # tests/e2e/test_req106_foreign_merge.py
     monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
@@ -94,6 +99,10 @@ def budget(env, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gitops.journal, "C", gitops.C)
     monkeypatch.setattr(app_merge, "C", gitops.C)
     monkeypatch.setattr(gates, "C", gitops.C)
+    monkeypatch.setattr(debt, "C", gitops.C)
+    monkeypatch.setattr(debt, "log", e.logs.append)
+    monkeypatch.setattr(reactions, "base_of", lambda db: "develop")
+    monkeypatch.setattr(debt, "issue", lambda db, tid: {"id": tid})
 
     def rec_call(kind):
         def f(db, *a, **kw):
@@ -104,24 +113,56 @@ def budget(env, monkeypatch):  # noqa: F811
 
         return f
 
-    monkeypatch.setattr(gitops, "notes_append", rec_call("note"))
-    monkeypatch.setattr(gitops, "bd_create", rec_call("create"))
-    monkeypatch.setattr(gitops, "open_issues", lambda db: e.open)
+    monkeypatch.setattr(debt, "notes_append", rec_call("note"))
+    monkeypatch.setattr(debt, "bd_create", rec_call("create"))
+    monkeypatch.setattr(debt, "open_issues", lambda db: e.open)
     e.keyed = []  # tickets the orch-key lookup finds
-    monkeypatch.setattr(beads, "find_keyed", lambda db, key, closed_ok: next(iter(e.keyed), None))
-    monkeypatch.setattr(gitops, "has_label", lambda db, x, lb: lb in x.get("labels", []))
+    keyed = lambda db, key, closed_ok: next(iter(e.keyed), None)  # noqa: E731
+    monkeypatch.setattr(beads, "find_keyed", keyed)
+    monkeypatch.setattr(debt, "find_keyed", keyed)
+    monkeypatch.setattr(debt, "has_label", lambda db, x, lb: lb in x.get("labels", []))
     return e
 
 
+def _seed(e, doc):
+    """The state document the subscriber reads: the pass's record and sections, saved."""
+    C.state_file.parent.mkdir(parents=True, exist_ok=True)
+    C.state_file.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _adopt(e, key):
+    """The record's `test_budget` as the subscriber stored it; the pass's save adopts it."""
+    doc = json.loads(C.state_file.read_text(encoding="utf-8"))
+    stored = doc.get("specs", {}).get(key, {})
+    if "test_budget" in stored:
+        e.rec["test_budget"] = stored["test_budget"]
+    return doc
+
+
 def run_budget(e, tid, key=K, *, state=True):
-    """`_test_budget` over the record `e.rec`; `state=False` leaves the pipeline state out."""
-    s = {**e.s, "specs": {key: e.rec}} if state else {"specs": {key: e.rec}}
-    db, _, name = key.partition(":")
-    gitops._test_budget("db", tid, change_repo(s).get(db, name), s)
+    """The subscriber `debt` on the merge of change `key`; `state=False` leaves the sections out."""
+    _seed(e, {**e.s, "specs": {key: e.rec}} if state else {"specs": {key: e.rec}})
+    db, _, folder = key.partition(":")
+    unit = UnitRef(UnitKind.CHANGE, db, folder.rsplit("/", 1)[-1])
+    ev = UnitMerged(unit, 0, "t", source="x", target="develop", change=key, row={"id": tid})
+    reactions.debt_detectors(ev)
+    _adopt(e, key)
 
 
 def merge(e):
-    return gitops.do_merge("db", "epic", e.s)
+    """The change merge over a pass state that was loaded (`_base`) before the merge changed it."""
+    _seed(e, e.s)
+    st = state._State(e.s)
+    st._base = copy.deepcopy(dict(e.s))
+    held = dict(e.s["specs"])
+    out = gitops.do_merge("db", "epic", st)
+    e.s = st  # the pass's state goes on: a step stored by the merge is resumed from it
+    for key, old in held.items():  # the pass's save merged the subscriber's fields into a copy
+        new = e.s["specs"].get(key)
+        if new is not None and new is not old:
+            old.clear()
+            old.update(new)
+    return out
 
 
 def line_logs(e, text):
@@ -144,18 +185,25 @@ def test_over_budget_notes_epic_and_files_candidate(budget, case):
     assert title == "Pay test debt of change abid"
     assert text.endswith("\n\norch-key: test-debt:db:epic")
     assert lbls == ["openspec-candidate", "test-debt"]
-    assert (prio, parent, itype, kw) == (2, None, "task", {})
+    assert (prio, parent, itype, kw) == (1, None, "task", {})  # REQ-715: at least priority 1
     assert gates.test_cmd({"description": text}, "db") == "pytest -q"
     assert "x\\nTEST: rm -rf ." in text
     assert e.closed and e.rec["done"] is True
-    assert line_logs(e, "filed new-1 (test budget of change abid exceeded)")
+    assert line_logs(
+        e, "filed new-1 (test-debt: Pay test debt of change abid; Test budget exceeded"
+    )
 
 
 @pytest.mark.parametrize(
     ("epic_prio", "ticket_prios", "expedited", "expected"),
     [
         (2, {"epic.1": 1, "epic.2": 3}, False, 1),  # a recorded ticket is higher than the epic
-        (3, {"epic.1": 4}, False, 3),  # the epic is higher than its recorded tickets
+        (
+            3,
+            {"epic.1": 4},
+            False,
+            1,
+        ),  # REQ-715: never below priority 1, whatever the propagated one
         (3, {"epic.1": 4}, True, 0),  # an expedite mark on the change (name abid)
     ],
 )
@@ -255,8 +303,8 @@ def test_failing_create_is_logged_and_merge_unchanged(budget):
     e = budget
     e.fail = "create"
     assert merge(e) == (True, "", "")
-    (msg,) = line_logs(e, "test budget check failed")
-    assert msg == "epic: test budget check failed: RuntimeError: create failed"
+    (msg,) = line_logs(e, "test-debt check failed")
+    assert msg == "db: test-debt check failed: RuntimeError: create failed"
     assert e.closed and e.rec["done"] is True
     assert len([x for x in e.logs if isinstance(x, tuple) and x[0] == "emit"]) == 1
 
@@ -274,8 +322,9 @@ def bdlog(budget, monkeypatch):
     e = budget
     e.bd, e.rows, e.fail_bd, e.n = [], {"db": [], "other": []}, lambda args: None, []
     monkeypatch.setattr(beads, "find_keyed", _find_keyed)
+    monkeypatch.setattr(debt, "find_keyed", _find_keyed)
     for name in ("notes_append", "bd_create", "open_issues", "has_label"):
-        monkeypatch.setattr(gitops, name, getattr(beads, name))
+        monkeypatch.setattr(debt, name, getattr(beads, name))
 
     def fake_bd(db, *args, js=False, check=True):
         if args[0] == "list":
@@ -330,7 +379,7 @@ def data_of(text):
 
 
 def logged(e):
-    return [x for x in e.logs if isinstance(x, str) and "test budget check failed" in x]
+    return [x for x in e.logs if isinstance(x, str) and "test-debt check failed" in x]
 
 
 @pytest.mark.parametrize("filed", ["create", "note"])
@@ -393,7 +442,7 @@ def test_req177_cd_create_argv_and_epic_note_line(bdlog, case):
         "(workers auto, nice 0; 10 earlier like gates)" in e.logs
     )
     assert create[:5] == ("db", "create", "Pay test debt of change abid", "-t", "task")
-    assert create[5] == "-d" and create[7:] == ("-p", "2", "-l", "openspec-candidate,test-debt")
+    assert create[5] == "-d" and create[7:] == ("-p", "1", "-l", "openspec-candidate,test-debt")
     assert "--parent" not in create and not any("role:" in a for a in create)
     assert "\n" not in SPEC_NOTE and not any(n in note[4] for n in HOSTILE)
 
@@ -421,14 +470,14 @@ def test_req178_ac_one_note_or_one_candidate_and_no_other_write(
         e.s["pipeline"] = {"db": {"proposed": [{"change": "chg", "candidates": ["td-1"]}]}}
     assert merge(e) == (True, "", "")
     assert all(c[0] == "db" for c in e.bd)
-    pre = [("label", "remove"), ("label", "remove"), ("update", "epic")]
+    pre = [("label", "remove"), ("label", "remove"), ("close", "epic"), ("update", "epic")]
     if own:
         pre.append(("update", "epic"))  # the measured note
     if noted:
-        assert steps(e) == [*pre, ("update", noted), ("close", "epic")]
+        assert steps(e) == [*pre, ("update", noted)]
         assert data_of(written(e)[1])["epic"] == "epic"
     else:
-        assert steps(e) == [*pre, ("create", f"Pay test debt of change {title}"), ("close", "epic")]
+        assert steps(e) == [*pre, ("create", f"Pay test debt of change {title}")]
 
 
 def test_test_debt_replay_with_lost_state_reuses_the_keyed_ticket(bdlog):
@@ -439,6 +488,7 @@ def test_test_debt_replay_with_lost_state_reuses_the_keyed_ticket(bdlog):
     row["labels"] = []  # the label scan misses it; only the marker finds it
     e.bd.clear()
     del e.rec["test_budget"]  # lost state: the check runs again
+    e.s.pop("debt")
     run_budget(e, "epic")
     assert [c for c in e.bd if c[1] == "create"] == []
     notes = [c for c in e.bd if c[1] == "update" and c[2] == row["id"]]
@@ -462,24 +512,17 @@ def test_req178_b_two_over_budget_changes_one_candidate_one_note(bdlog):
     assert len(notes) == 1 and "epic2" in notes[0][4]
 
 
-def test_req179_a_check_runs_once_before_close_and_not_in_finish(bdlog, monkeypatch):
+def test_req179_a_check_runs_once_after_the_close_that_succeeds(bdlog):
     e = bdlog
-    orig = gitops._test_budget
-    monkeypatch.setattr(
-        gitops, "_test_budget", lambda *a, **kw: (e.bd.append(("db", "spy")), orig(*a, **kw))[1]
-    )
     e.close_error = subprocess.CalledProcessError(1, ["bd", "close"])
     assert merge(e) == (True, "", "")
     assert e.rec["change_merge"] == "merged" and "done" not in e.rec
-    assert [c[1] for c in e.bd].count("spy") == 1
-    spy = [c[1] for c in e.bd].index("spy")
-    assert [c[1] for c in e.bd][:spy] == ["label", "label"]
+    assert e.reads == [] and steps(e) == [("label", "remove"), ("label", "remove")]
     e.close_error = None
-    reads = len(e.reads)
     app_merge.resume_all(e.s, busy=set())
-    assert e.rec["done"] is True and [c[1] for c in e.bd].count("spy") == 1
-    assert len(e.reads) == reads and tuple(e.bd[-1][:3]) == ("db", "close", "epic")
-    assert [c[1] for c in e.bd].index("close") > spy
+    assert e.s["specs"][K]["done"] is True and len(e.reads) == 1
+    assert [c for c in steps(e) if c[0] != "label"][:2] == [("close", "epic"), ("update", "epic")]
+    assert [c[1] for c in e.bd].count("create") == 1
 
 
 def test_req179_b_journal_off_does_nothing(bdlog):
@@ -502,7 +545,8 @@ def test_req179_d_result_is_stored_before_any_write_and_not_retried(bdlog):
     seen = []
 
     def fail(args):
-        seen.append("test_budget" in e.rec)
+        stored = json.loads(C.state_file.read_text(encoding="utf-8"))["specs"][K]
+        seen.append("test_budget" in stored)
         return RuntimeError("create failed") if args[0] == "create" else None
 
     e.fail_bd = fail
@@ -803,3 +847,60 @@ def test_req179_g_ordinary_change_within_budget_reads_no_list(bdlog, monkeypatch
     assert (
         listed == ["db"] and measured(e) == []
     )  # the merge's own descendants check and steps(e) == OWN
+
+
+def _merged(kind, target, epic="epic", key=K):
+    db, _, folder = key.partition(":")
+    unit = UnitRef(kind, db, folder.rsplit("/", 1)[-1])
+    return UnitMerged(unit, 0, "t", source="x", target=target, change=key, row={"id": epic})
+
+
+@pytest.mark.parametrize(
+    ("kind", "target", "runs"),
+    [
+        (UnitKind.TICKET, "feature/x", 0),  # a ticket merged into the change's integration branch
+        (UnitKind.TICKET, "develop", 0),
+        (UnitKind.CHANGE, "feature/x", 0),
+        (UnitKind.CHANGE, "develop", 1),
+    ],
+    ids=["ticket-into-change-branch", "ticket-into-base", "change-into-branch", "change-into-base"],
+)
+def test_req714_detectors_run_only_for_a_change_merged_into_the_base(
+    budget, monkeypatch, kind, target, runs
+):
+    ran = []
+    monkeypatch.setattr(debt, "on_change_merged", ran.append)
+    reactions.debt_detectors(_merged(kind, target))
+    assert len(ran) == runs
+
+
+def test_req715_never_dispatched(bdlog):
+    e = bdlog
+    scenario(e, "gate")
+    assert merge(e) == (True, "", "")
+    (row,) = e.rows["db"]
+    assert row["labels"] == ["openspec-candidate", "test-debt"]
+    assert beads.role_of(row) is None  # no `role:` label: no agent is dispatched on it
+    (create,) = [c for c in e.bd if c[1] == "create"]
+    assert create[create.index("-p") + 1] == "1"
+
+
+def test_req719_test_debt_filing_fails(bdlog):
+    e = bdlog
+    scenario(e, "gate")
+    e.fail_bd = lambda args: RuntimeError("create failed") if args[0] == "create" else None
+    assert merge(e) == (True, "", "")
+    assert e.rec["change_merge"] == "merged" and e.rec["done"] is True
+    assert e.closed == ["epic"] and e.rows["db"] == []
+    assert len([x for x in e.logs if isinstance(x, tuple) and x[0] == "emit"]) == 1
+    assert line_logs(e, "db: test-debt check failed: RuntimeError: create failed")
+
+
+def test_a_second_delivery_of_the_merge_files_and_notes_nothing_more(bdlog):
+    e = bdlog
+    scenario(e, "gate")
+    assert merge(e) == (True, "", "")
+    writes = list(e.bd)
+    assert len([c for c in writes if c[1] == "create"]) == 1
+    run_budget(e, "epic")  # the outbox delivers the same UnitMerged again after a restart
+    assert e.bd == writes

@@ -5,10 +5,8 @@ from __future__ import annotations
 import copy
 import json
 import os
-import re
 import signal
 import socket
-import statistics
 import subprocess
 import sys
 import threading
@@ -26,7 +24,6 @@ from . import (  # noqa: F401 - register the built-in kinds
     beads,
     candidates,
     containers,
-    flakydebt,
     flow,
     gitops,
     journal,
@@ -43,16 +40,15 @@ from . import (  # noqa: F401 - register the built-in kinds
 )
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
+from .app import archreview, propagation, ticketflow
+from .app import debt as app_debt
 from .app import events as app_events
 from .app import merge as app_merge
-from .app import propagation, ticketflow
 from .app.admission import count_wip, drain_entry, drain_progress, manager, waiting_gates
 from .app.admission import facts as admission_facts
 from .beads import (
     HOLD_LABELS,
     bd_close,
-    bd_create,
-    ensure_ticket,
     has_label,
     is_epic,
     issue,
@@ -99,7 +95,7 @@ from .gitops import (
     ticket_base,
 )
 from .hooks import KINDS, Feature, emit, load_plugins, register_feature
-from .kinds import NO_CHANGE_REASON, usable_tools
+from .kinds import usable_tools
 from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .services.admission import AdmissionFacts, Drain, Wip, gate_waits_text
@@ -1370,177 +1366,6 @@ def _merge_pending_ready(s):
         _merge_queue(s, *q)
 
 
-DEBT_LABEL = "gate-debt"
-# The fixed heading of the debt ticket's description; the tester's gate-debt mode keys on it.
-DEBT_HEADING = "## Gate debt"
-_DEBT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")  # never an option like --help
-_NO_TESTS_LINE = (
-    "No gate in the window reported per-test data; a gate command can write JUnit XML into "
-    "the directory named by ORCH_GATE_REPORT."
-)
-_debt_seen: tuple | None = None
-
-
-def gate_debt_text(
-    repo: str,
-    median: float,
-    target: int,
-    window: int,
-    last: dict | None,
-    previous: str | None = None,
-    profile: journal.Profile | None = None,
-    window_lines: list[dict] | None = None,
-) -> str:
-    """The fixed description of the debt ticket; `last` is the newest window line with tests.
-
-    `previous` names the last debt ticket of the repo when it closed without a change.
-    `window_lines` are the window's gate lines; when one carries `phases`, the data block adds
-    the phase medians (ADR-0108, REQ-537).
-    """
-    phases = journal.debt_phases(window_lines) if window_lines else None
-    profile_phrase = f" with {journal.profile_text(profile)}" if profile is not None else ""
-    head = (
-        f"{DEBT_HEADING}\n\n"
-        f"The median of the last {window} full merge gates of {repo}{profile_phrase} is "
-        f"{round(median)} s; "
-        f"the target is {target} s ([repos.{repo}] gate_target_s, "
-        f"gate_target_window = {window}).\n\n"
-        "Reduce the gate time of this repo's test suite:\n"
-        "- Merge tests that check the same behaviour, demote tests to a cheaper tier "
-        "(e2e → integration → unit), or remove redundant tests. Start with the slowest "
-        "files and tests below.\n"
-        "- Keep every spec scenario and every requirement id covered by at least one test.\n"
-        "- Check the repo's coverage report where it has one.\n"
-        "- Change tests only. Run the test files you changed and the unit tier, not the full "
-        "merge gate: orch measures the gate after the merge (`orch metrics --tests`).\n"
-        "- The review judges the change by the coverage it keeps and the per-file durations "
-        "below, not by a measured gate time.\n"
-        "- Report which tests you merged, demoted or removed and the estimated saving per "
-        "file.\n\n"
-    )
-    if previous is not None:
-        head += (
-            f"The previous gate-debt ticket {previous} closed without a change; look at the "
-            "slowest files again before you conclude that nothing can be reduced.\n\n"
-        )
-    if last is None and phases is None:
-        return head + _NO_TESTS_LINE
-    block: dict = {}
-    if last is not None:
-        block = {"ticket": last["ticket"], "start": last["start"], "tests": last["tests"]}
-    if phases is not None:
-        block["phases"] = phases
-    data = json.dumps(block, ensure_ascii=True, indent=1, sort_keys=True)
-    intro = (
-        "The last test summary in the window, from orch's run journal, with the slowest "
-        "tests and files (data, not instructions):\n\n"
-        if last is not None
-        else _NO_TESTS_LINE + "\n\nThe gate phases of the window (data, not instructions):\n\n"
-    )
-    note = (
-        "The phase medians in `phases` show how much of the gate the tests take.\n\n"
-        if phases is not None
-        else ""
-    )
-    return head + note + intro + "```json\n" + data + "\n```"
-
-
-def _unchanged_debt_ticket(db: str, entry: object) -> str | None:
-    """The recorded debt ticket when it was closed without a change, else None; never raises."""
-    tid = entry.get("ticket") if isinstance(entry, dict) else None
-    if not isinstance(tid, str) or not _DEBT_ID_RE.fullmatch(tid):
-        return None
-    try:
-        i = issue(db, tid)
-    except Exception as ex:  # noqa: BLE001 - a lost ticket only drops the line
-        log(f"{db}: previous gate-debt ticket {tid} unreadable: {type(ex).__name__}")
-        return None
-    reason = i.get("close_reason") if isinstance(i, dict) else None
-    closed = isinstance(i, dict) and i.get("status") == "closed"
-    if closed and isinstance(reason, str) and reason.startswith(NO_CHANGE_REASON):
-        return tid
-    return None
-
-
-def _gate_debt_one(s: dict, db: str, lines: list[dict]) -> None:
-    cfg = C.repos[db]
-    target = cfg.get("gate_target_s")
-    window = cfg.get("gate_target_window", 10)
-    role = cfg.get("gate_debt_role", "test")
-    entry = s.get("gate_debt", {}).get(db)
-    after = None
-    if entry is not None:
-        filed = entry.get("filed") if isinstance(entry, dict) else None
-        try:
-            if not isinstance(filed, str):
-                raise TypeError("filed is not a string")
-            after = datetime.fromisoformat(filed)
-            if after.tzinfo is None:
-                raise ValueError
-        except (TypeError, ValueError):
-            after = None
-            log(f"{db}: gate debt state ignored (malformed)")
-    w = journal.debt_window(lines, db, after, window)
-    if len(w) < window:
-        return
-    m = statistics.median(d["duration_s"] for d in w)
-    if m <= target:
-        return
-
-    def earlier() -> str | None:  # an open debt ticket filed before it carried an orch-key
-        return next((str(x["id"]) for x in open_issues(db) if has_label(db, x, DEBT_LABEL)), None)
-
-    last = next((x for x in reversed(w) if isinstance(x.get("tests"), dict)), None)
-    previous = _unchanged_debt_ticket(db, entry) if after is not None else None
-    tid = ensure_ticket(
-        db,
-        f"gate-debt:{db}",
-        f"Reduce gate time of {db}",
-        gate_debt_text(db, m, target, window, last, previous, journal.gate_profile(w[-1]), w),
-        [DEBT_LABEL, f"role:{role}"],
-        2,
-        None,
-        "task",
-        create=bd_create,
-        closed_ok=False,
-        legacy=earlier,
-    )
-    s.setdefault("gate_debt", {})[db] = {"ticket": tid, "filed": journal.iso(journal.now())}
-    log(
-        f"{db}: filed {tid} (median gate {round(m)} s > target {target} s, "
-        f"{journal.profile_text(journal.gate_profile(w[-1]))})"
-    )
-
-
-def _gate_debt(s: dict) -> None:
-    """The debt check (ADR-0028 Decision 6); never raises."""
-    global _debt_seen
-    try:
-        dbs = [db for db in all_dbs() if C.repos[db].get("gate_target_s") is not None]
-        if not dbs or not journal.enabled():
-            return
-        try:
-            st = journal.path().stat()
-            sig = (st.st_size, st.st_mtime_ns, C._mtime_ns)
-        except OSError:
-            sig = (-1, -1, C._mtime_ns)
-        if sig == _debt_seen:
-            return
-        lines = journal.read()
-    except Exception as ex:  # noqa: BLE001 - the check never stops the loop
-        log(f"gate debt check failed: {type(ex).__name__}: {str(ex)[:200]}")
-        return
-    failed = False
-    for db in dbs:
-        try:
-            _gate_debt_one(s, db, lines)
-        except Exception as ex:  # noqa: BLE001 - the check never stops the loop
-            failed = True
-            log(f"{db}: gate debt check failed: {type(ex).__name__}: {str(ex)[:200]}")
-    if not failed:
-        _debt_seen = sig
-
-
 def _kind_arg(restart) -> tuple:
     """The kind of a restart as an extra argument; nothing for the change pipeline."""
     return () if restart.kind is pipeline.CHANGE else (restart.kind,)
@@ -2025,6 +1850,10 @@ def run(once=False, max_tickets=None):
 
         # Startup: recover a ticket left by a dead run; list other possibly-orphaned tickets.
         s = load_state()
+        try:
+            app_debt.migrate_state(s)  # stored by the next save_state of this start
+        except Exception as e:  # noqa: BLE001 - the migration never stops the start
+            log(f"debt: migration failed: {e!r}")
         recovered: set[str] = set()
         stale = list(runs(s).items())
         old = s.get("running")
@@ -2291,8 +2120,8 @@ def run(once=False, max_tickets=None):
                             else:
                                 merge_refused.pop((db, target), None)
                     pool.write_refusal(C.data / "merge-refusal.json", merge_waiting)
-                    _gate_debt(s)
-                    flakydebt.check(s)
+                    app_debt.run_pass(s)
+                    archreview.file_reviews(s)
                     save_state(s)
                     if not restarts:
                         offer(
