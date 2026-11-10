@@ -1891,7 +1891,7 @@ def cmd_metrics(a):
     if a.tests:
         _metrics_tests(a, lines, change, history)
         return
-    if a.debt:
+    if getattr(a, "debt", False):
         _metrics_debt(a, lines)
         return
     tables = [
