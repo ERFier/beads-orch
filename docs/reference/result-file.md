@@ -38,6 +38,22 @@ A security review may report threats as strings or objects:
 
 A non-system, non-pre-existing threat from a review of a ticket in an integration change whose merge has not started is filed below that change's epic and merged with the change. It holds the change merge until the threat ticket is closed. Other threat tickets are filed at the top level on the base branch.
 
+## `structural_debt`
+
+An architecture review (the ticket label `architecture-review`, ADR-0164) may report structural debt as a list of objects:
+
+```json
+{"status": "done", "summary": "…",
+ "structural_debt": [{"title": "…", "details": "…", "files": ["src/beads_orch/kinds.py"]}]}
+```
+
+- The field is optional; an empty list means no finding.
+- At most 5 entries are read. `title`: required, printable text of 1 to 120 characters that does not start with `-`.
+- `details`: optional text of at most 2000 characters.
+- `files`: optional list of at most 10 repo paths; a path must be printable, must not be absolute and must not contain `..`.
+
+An entry that breaks a limit is dropped and its index is logged; the other entries still count. orch stores the valid entries on the review ticket. Candidates are filed only when the review merges: each valid entry becomes a ticket labelled `structural-debt` (see [Label reference](labels.md)), and a finding whose ticket exists already is not filed again. A review that is closed without a merge files nothing. See [ADR-0164](../adr/0164-architecture-review.md), Decision 7.
+
 ## `test_commands`
 
 A `plan` or `replan` result may carry the gate commands of the tickets it created (ADR-0082):

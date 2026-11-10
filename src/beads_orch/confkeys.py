@@ -138,7 +138,10 @@ KEYS: tuple[Key, ...] = (
         "general.security_review_role",
         "policy",
         default="security-review",
-        help="Security reviewer.",
+        help=(
+            "Names the reviewer of the change security review in repos with integration "
+            "branches, and still the per-ticket reviewer elsewhere. An empty value turns both off."
+        ),
         since="0.1.0",
     ),
     Key(
@@ -428,7 +431,7 @@ KEYS: tuple[Key, ...] = (
         "repos.*.gate_debt_role",
         "policy",
         default="test",
-        help="Role assigned gate-debt work.",
+        help="Ignored since the debt framework (ADR-0166).",
         since="0.19.0",
     ),
     Key(
@@ -443,6 +446,40 @@ KEYS: tuple[Key, ...] = (
         default=7,
         help="Days (1 to 90) of gate-rerun passes the flaky-debt check counts.",
         since="0.51.0",
+    ),
+    Key(
+        "repos.*.architecture_review.every",
+        "policy",
+        help="Review the architecture after this many merged units (integer >= 1); unset: off.",
+        since="0.62.0",
+    ),
+    Key(
+        "repos.*.architecture_review.on",
+        "policy",
+        default=[],
+        help='Events that start an architecture review: "release", "debt".',
+        since="0.62.0",
+    ),
+    Key(
+        "repos.*.architecture_review.role",
+        "policy",
+        default="arch",
+        help="Role of kind work that does the architecture review.",
+        since="0.62.0",
+    ),
+    Key(
+        "repos.*.architecture_review.target",
+        "policy",
+        default="docs/architecture-target.md",
+        help="Repo-relative path of the target architecture document.",
+        since="0.62.0",
+    ),
+    Key(
+        "repos.*.architecture_review.approval",
+        "policy",
+        default="human",
+        help='Who approves the review result: "human" or "repo".',
+        since="0.62.0",
     ),
     Key(
         "repos.*.flaky_debt_role",

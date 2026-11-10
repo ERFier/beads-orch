@@ -140,6 +140,9 @@ UNRELATED: dict[str, dict[str, str]] = {
     "status_word": {
         "journal": "the status field of a parsed agent result line (ADR-0022), not a gate verdict",
     },
+    "plan": {
+        "services.debt": "the debt cap/dedupe plan (ADR-0166 Decision 1, REQ-717), not a gate plan",
+    },
     "gate_profile": {
         "journal": "reads the host and worker profile of a journal line (ADR-0064), not the "
         "thread-local readings of a stage",

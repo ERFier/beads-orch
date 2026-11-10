@@ -88,6 +88,7 @@ if c == "create":
     d["i"][i] = {"id": i, "title": a[1], "description": opt("-d", ""), "priority": int(opt("-p", 2)),
                  "issue_type": opt("-t", "task"), "status": "open", "assignee": "",
                  "labels": [l for l in opt("-l", "").split(",") if l], "deps": []}
+    if parent: d["i"][i]["parent"] = parent
     if "--metadata" in a:
         try: meta = json.loads(opt("--metadata", ""), parse_constant=bad_constant)
         except ValueError: fail("create: --metadata is not valid JSON")

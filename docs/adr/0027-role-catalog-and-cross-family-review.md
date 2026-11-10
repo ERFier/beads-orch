@@ -202,6 +202,8 @@ def review_avoid_family(s: dict, db: str, rc: dict, impl_tid: str) -> str | None
 
 **Security review.** The role that runs the review ticket decides: a `security-sensitive` ticket's review runs under `security_review_role`, so cross-family applies when that role sets `cross_family = true`. It is not inherited from the work role's `review_role`.
 
+Amended by [ADR-0165](0165-change-security-review.md) (2026-11-09): the swap no longer applies to the tickets of a Change or BugBatch with an integration branch and a `security-sensitive` ticket; that change gets one change security review under `security_review_role` instead.
+
 **Inputs.** The choice reads only `orch.toml` (roles, tools, families, providers), the paused set and the `session.tool` values orch itself wrote from the tool it chose. Ticket text, review text, notes and agent output never select a tool.
 
 ### 6. Recording the reviewer (design Decision 6)

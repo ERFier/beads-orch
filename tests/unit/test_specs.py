@@ -724,6 +724,9 @@ def test_finished_bugs_record_merges_once_without_an_archive_ticket(monkeypatch)
         raise AssertionError("created an archive ticket")
 
     monkeypatch.setattr(specs, "bd_create", no_create)
+    monkeypatch.setattr(specs, "all_issues", lambda repo: [])
+    # no change security review (REQ-131 (e)): the record goes straight to its change merge
+    monkeypatch.setattr(specs.C, "general", {"security_review_role": ""}, raising=False)
     rec, s, calls = _finishing(
         monkeypatch,
         {

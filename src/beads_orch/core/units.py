@@ -156,6 +156,7 @@ class _RunRecord:
     had_defect: bool | None = None
     flaky_gates: int | None = None
     decision: Mapping[str, object] | None = None
+    structural_debt: Sequence[Mapping[str, object]] | None = None
     approval: Mapping[str, object] | None = None
     approval_summary: Mapping[str, object] | None = None
     human_approval: str | None = None
@@ -455,6 +456,10 @@ class _MergeRecord(_ChangeLevelRecord):
     change_merge: str | None = None
     archive: ArchiveRecord | None = None
     test_budget: object = None
+    security_review: object = None
+
+    def security_review_set(self, value: Mapping[str, object] | None) -> Self:
+        return self.evolve(security_review=None if value is None else dict(value))
 
     def _merge(self) -> str | None:
         return self.change_merge

@@ -230,6 +230,41 @@ elif "**repo architect**" in first and "refining" in first:
         res({"status": "done", "created": [i["id"], t["id"]], "test_commands": {t["id"]: "true"}})
     else:
         res({"status": "done", "created": []})
+elif "**architecture reviewer**" in first:
+    # FAKE_ARCH: target (default) | both (target and src/app.py) | commit (src/app.py, committed by the agent) | forge (agent-made MERGE_HEAD) | symlink (target is a symlink) | defect (src/app.py, status defect) | none
+    target = re.search(r"The target document is `([^`]+)`", p).group(1)
+    mode = (re.search(r"FAKE_ARCH:\s*(target|both|none|commit|forge|symlink|defect)\b", p) or [None, "target"])[1]
+    g = ["git", "-c", "user.name=a", "-c", "user.email=a@a"]
+    if mode in ("target", "both"):
+        w(target, f"# Target {tid}\n")
+    if mode in ("both", "defect"):
+        w("src/app.py", "x = 1\n")
+    if mode == "commit":
+        w("src/app.py", "x = 1\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(g + ["commit", "-qm", "x"], check=True)
+    if mode == "forge":
+        side = subprocess.run(["git", "rev-parse", "--abbrev-ref", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        subprocess.run(g + ["checkout", "-qb", "side"], check=True)
+        w("src/app.py", "y = 1\n")
+        subprocess.run(["git", "add", "-A"], check=True)
+        subprocess.run(g + ["commit", "-qm", "side"], check=True)
+        subprocess.run(g + ["checkout", "-q", side], check=True)
+        subprocess.run(g + ["merge", "--no-ff", "--no-commit", "-q", "side"], check=True)
+        w("src/app.py", "evil = 1\n")
+    if mode == "symlink":
+        os.makedirs(os.path.dirname(target) or ".", exist_ok=True)
+        if os.path.lexists(target):
+            os.remove(target)
+        os.symlink("/etc/hostname", target)
+    if mode == "defect":
+        res({"status": "defect", "summary": "bug", "defects": ["x"]})
+        sys.exit(0)
+    debt = re.search(r"FAKE_ARCH_DEBT:\s*(\[.*\])\s*$", p, re.MULTILINE)
+    out = {"status": "done", "summary": "architecture reviewed"}
+    if debt:
+        out["structural_debt"] = json.loads(debt.group(1))
+    res(out)
 elif "**implementer**" in first:
     ask = re.search(r"FAKE_ASK:\s*(human|opus)\b", p)
     same = re.search(r"FAKE_ASK_SAME:\s*(human|opus)\b", p)
@@ -293,6 +328,17 @@ elif "**tester**" in first:
         w("tests_new.py", "def test(): pass\n"); res({"status": "defect", "summary": "bug", "defects": ["delete.py:1 — expected 403"]})
     else:
         w("tests_new.py", "# more\n"); change(); res({"status": "done", "summary": "security cases"})
+elif "**change security reviewer**" in first:
+    try:
+        reject = int(os.environ.get("FAKE_CHANGE_SECURITY_REJECT", "0"))
+    except ValueError:
+        reject = 0
+    rnd = re.search(r"\(round (\d+)\)", title)
+    if rnd and int(rnd.group(1)) <= reject:
+        res({"status": "changes_requested",
+             "findings": [{"file": "src/x.py:1", "issue": "[High] fake finding", "fix": "fake fix"}]})
+    else:
+        res({"status": "approved", "findings": []})
 elif "**security reviewer**" in first:
     res({"status": "approved", "findings": [], "new_threats": [{"threat": "DF-x: deletion event to pipeline, I", "system": True}]})
 elif "**code reviewer**" in first:

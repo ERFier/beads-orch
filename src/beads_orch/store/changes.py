@@ -46,6 +46,7 @@ _MERGE: dict[str, str] = {
     "archive_node": "str?",
     "waiting_for": "strs?",
     "test_budget": "map?",
+    "security_review": "map?",
 }
 #: Record class -> known field -> kind of its stored value (see `_fields.valid`).
 _KINDS: dict[type, dict[str, str]] = {
@@ -60,7 +61,9 @@ _KINDS: dict[type, dict[str, str]] = {
     MiniChangeRecord: {**_COMMON, "branch_prefix": "str?"},
 }
 #: The nodes a stored `node` may hold; any other value reads as missing and is derived.
-CHANGE_NODES = frozenset({"plan", "replan", "tickets", "change-merge", "archive", "done"})
+CHANGE_NODES = frozenset(
+    {"plan", "replan", "tickets", "change-merge", "security-review", "archive", "done"}
+)
 ARCHIVE_NODES = frozenset({"start", "run", "merge", "needs-human", "archived", "closed"})
 #: `rows(db, tid)` gives a ticket's Beads labels and status, or None when it has no row.
 RowOf = Callable[[str, str], "tuple[Collection[str], str] | None"]
@@ -164,6 +167,7 @@ def _values(cls: type, db: str, key: str, raw: object) -> dict[str, Any]:
         tasks=f["tasks"],
         change_merge=f["change_merge"],
         test_budget=f["test_budget"],
+        security_review=f["security_review"],
         archive=(
             ArchiveRecord(
                 UnitRef(UnitKind.ARCHIVE, db, key), f["archive_ticket"], waiting, arc_node
@@ -212,6 +216,7 @@ def _flatten(cls: type, v: Mapping[str, Any]) -> dict[str, Any]:
         archive_node=_opt(arc.node) if arc is not None else _ABSENT,
         waiting_for=list(arc.waiting_for) if arc is not None and arc.waiting_for else _ABSENT,
         test_budget=_opt(v["test_budget"]),
+        security_review=_opt(v["security_review"]),
     )
     if cls is ChangeRecord:
         out.update(

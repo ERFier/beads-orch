@@ -105,7 +105,6 @@ def mc(monkeypatch, tmp_path, discards):
     monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "bd_close", lambda *a: None)
-    monkeypatch.setattr(gitops, "_test_budget", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "sync_integration", lambda *a: ("merged", ""))
     monkeypatch.setattr(gitops, "_change_worktree", lambda db, name: tmp_path / "worktree")
     monkeypatch.setattr(

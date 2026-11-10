@@ -6,6 +6,27 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.64.0] - 2026-11-10
+
+### Added
+
+- orch can file a periodic, human-approved architecture review of a repo that proposes updates to the target document and files structural-debt candidates; configure it with `[repos.<db>.architecture_review]`.
+- orch keeps one registry of debt detectors (gate debt, flaky debt and test debt) that files every debt ticket through one path, with a cap per check and a line in the run journal per filing; `orch metrics --debt` shows the filed and reused debt per repo and detector.
+
+### Changed
+
+- Changes with an integration branch and a security-sensitive ticket get one security review of the whole change before their archive and change merge; their tickets get their normal review.
+- Gate debt now files a P1 `openspec-candidate` with the label `gate-debt`, a target, a diagnosis and a scope, instead of a `role:` ticket at priority 2; `gate_debt_role` is ignored and `orch doctor` warns when a repo sets it; test-debt candidates get priority 1 unless the propagated priority is higher.
+
+### Fixed
+
+- The gate of an expedited ticket or change now goes before other waiting gates (after a release gate) instead of waiting behind every earlier-started gate; the log says "gate of <id> goes first (expedited)".
+
+### Security
+
+- Security: Every change with an integration branch now gets the change security review, so removing the security-sensitive label can no longer skip it.
+
+
 ## [0.63.1] - 2026-11-10
 
 ### Fixed

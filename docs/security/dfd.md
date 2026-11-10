@@ -680,6 +680,7 @@ Trust-boundary crossings that matter:
 - **F138 → F141 (reviewed folder name → a git argument and a path).** Checked before any git call that names it (REQ-104).
 - **F146/F147 (git conflict paths → state, labels and the notification channel).** Text only (REQ-105; R-55 class).
 - **F148 (state → dispatch and merge decisions).** The hold must cover every member path (REQ-105).
+- **D2 → P36 (a keyed Beads row → the change record's security review; ADR-0165, beads-orch-gu8ff.19).** `specs.sync_specs` files the change security review and its fix-planning ticket with `ensure_ticket`, whose orch-keys (`security-review:<db>:<key>:<round>`, `security-fixes:<db>:<key>:<round>`) are predictable; a row found by the key is agent-writable D2 data, so its status, parent, title and labels are checked before the record stores it (R-214, REQ-248 (f)). No new id: the flow is P36's existing read of D2.
 
 Data classes: ref names, folder names, commit ids and conflict paths are TLP:CLEAR. The trees that are merged and gated are project code (TLP:AMBER at most), as for every merge today. The notification carries paths only.
 
