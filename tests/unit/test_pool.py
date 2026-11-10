@@ -511,6 +511,26 @@ def test_req673_release_passes_earlier_merge_gate(harness):
     assert merge.wait(5)
 
 
+def test_expedited_gate_is_admitted_before_earlier_waiting_gates(harness):
+    h = harness(max_gates=1)
+    with h.adm.admit(_need(), "A: attempt gate"):
+        first, _ = h.start(_need(), "app-1: attempt gate")
+        h.waiting()
+        second, _ = h.start(_need(), "app-2: attempt gate")
+        h.waiting(2)
+        fast, fast_release = h.start(
+            pool.Need("attempt", "app", "", True, 1500, 3, expedited=True), "app-3: attempt gate"
+        )
+        h.waiting(3)
+        assert [r["label"] for r in pool.read_waiting(h.path)][0] == "app-3: attempt gate"
+    assert fast.wait(5)
+    assert not first.is_set() and not second.is_set()
+    assert "gate of app-3 goes first (expedited)" in h.logs
+    fast_release.set()
+    assert first.wait(5)
+    assert pool.pool_need("attempt", "app", "", gate=True, expedited=True).expedited is True
+
+
 def test_req673_two_release_gates(harness):
     h = harness(max_gates=1)
     with h.adm.admit(_need(), "A: attempt gate"):

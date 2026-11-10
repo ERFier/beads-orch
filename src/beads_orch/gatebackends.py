@@ -265,6 +265,19 @@ class LocalRun(NamedTuple):
     word: str  # the status word of a failed run, "" when none
 
 
+def _expedited(db: str, ticket: str) -> bool:
+    """True when an `orch expedite` mark of `db` covers `ticket` (itself or its tree)."""
+    if not ticket:
+        return False
+    try:
+        from .app.admission import gate_marked
+        from .state import load_state
+
+        return gate_marked(load_state(), db, ticket)
+    except Exception:  # noqa: BLE001 - a state read never fails a gate
+        return False
+
+
 def run_local(
     backend: LocalBackend,
     request: Request,
@@ -317,7 +330,9 @@ def run_local(
             argv = check_argv(argv)
         admitted = (
             pool.admit(
-                pool.pool_need(stage, db, "", gate=True, ticket=ticket),
+                pool.pool_need(
+                    stage, db, "", gate=True, ticket=ticket, expedited=_expedited(db, ticket)
+                ),
                 label=f"{ticket or db}: {stage} gate",
             )
             if stage
