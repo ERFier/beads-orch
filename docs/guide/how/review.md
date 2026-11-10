@@ -3,7 +3,7 @@ Features: `review`
 
 ## What it does
 
-After a worker finishes and the gate passes, orch starts a reviewer agent on the change when the work role configures a `review_role` (a security-review role can take its place where one applies). Without one, the change goes on to merge. In a repo with integration branches, a change with a `security-sensitive` ticket gets one change security review before its archive and change merge, instead of a security review per ticket (see [Threat modelling](threat-modelling.md)). The reviewer returns approve or changes-requested findings; orch turns findings into follow-up work for the worker.
+After a worker finishes and the gate passes, orch starts a reviewer agent on the change when the work role configures a `review_role` (a security-review role can take its place where one applies). Without one, the change goes on to merge. In a repo with integration branches, every change gets one change security review before its archive and change merge, whatever its labels (an empty `general.security_review_role` turns it off), instead of a security review per ticket (see [Threat modelling](threat-modelling.md)). The reviewer returns approve or changes-requested findings; orch turns findings into follow-up work for the worker.
 
 ## When it acts
 
