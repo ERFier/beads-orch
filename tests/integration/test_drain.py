@@ -120,6 +120,26 @@ def test_req647_queue_lists_a_held_ticket_with_drain(workspace):
     assert doc["repos"][0]["next"] == []
 
 
+def test_req646_the_epic_of_an_open_mini_change_is_admitted(workspace):
+    """A replanned ticket finishes its in-flight mini change; the drain admits it, while a ticket
+    outside any record stays held (beads-orch-r1ajk)."""
+    ws = workspace()
+    epic, other = _ticket(ws), _ticket(ws)
+    rec = {
+        "format": "replan",
+        "epic": epic,
+        "integration": True,
+        "integration_branch": f"fix/replan-{epic}",
+        "tickets": {f"{epic}.1": []},
+    }
+    _seed(ws, specs={f"{REPO}:replan/{epic}": rec})
+    ws.orch("drain")
+    doc = json.loads(ws.orch("queue", "--repo", REPO, "--all", "--json"))
+    reasons = {w["id"]: w["reason"] for w in doc["repos"][0]["waiting"]}
+    assert reasons.get(epic) != "drain"
+    assert reasons.get(other) == "drain"
+
+
 def test_req647_reason_is_clean_and_cut_to_200(workspace):
     ws = workspace()
     ws.orch("drain", "--reason", "a\x1b[31mb\u200bc\n" + "z" * 300)

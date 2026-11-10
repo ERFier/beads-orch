@@ -93,6 +93,7 @@ from .gitops import (
     merge_keys,
     paths_text,
     rebound_tip,
+    replan_record_of,
     route_merge_failure,
     target_red_held,
     ticket_base,
@@ -580,7 +581,9 @@ def dispatchable(
                     str(i["id"]),
                     providers=provs,
                     stage=flow.stage(cand, s or {}, opened()) if fx.drain is not None else 0,
-                    holds_slot=waiting_rec is not None and not has_slot,
+                    # the epic of an open mini change finishes it; it is no new work
+                    holds_slot=(waiting_rec is not None and not has_slot)
+                    or (s is not None and replan_record_of(db, i["id"], s) is not None),
                     waiting_record=has_slot,
                 ),
                 fx,
