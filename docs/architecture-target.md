@@ -40,15 +40,17 @@ Each module belongs to one layer. A module in one of the packages below belongs 
 | `core` | `beads_orch.core` | `core` |
 | `ports` | `beads_orch.ports` | `core`, `ports` |
 | `services` | `beads_orch.services` | `core`, `ports`, `services` |
-| `store` | `beads_orch.store` | `core`, `ports`, `store`, `legacy` |
-| `adapters` | `beads_orch.adapters` | `core`, `ports`, `adapters`, `legacy` |
-| `app` | `beads_orch.app` | `core`, `ports`, `services`, `store`, `adapters`, `app`, `legacy` |
-| `legacy` | every other module | `core`, `ports`, `services`, `store`, `adapters`, `app`, `legacy` |
+| `platform` | `beads_orch.platform` | `core`, `ports`, `platform` |
+| `store` | `beads_orch.store` | `core`, `ports`, `platform`, `store`, `legacy` |
+| `adapters` | `beads_orch.adapters` | `core`, `ports`, `platform`, `adapters`, `legacy` |
+| `app` | `beads_orch.app` | `core`, `ports`, `services`, `platform`, `store`, `adapters`, `app`, `legacy` |
+| `legacy` | every other module | `core`, `ports`, `services`, `platform`, `store`, `adapters`, `app`, `legacy` |
 
 The rules in words:
 
 - `core`, `ports` and `services` import only the standard library and the layers listed for them. They start no process and touch no file, `bd` or git themselves.
 - Services reach the outside world only through ports passed to them. A service never imports an adapter, a store or a legacy module.
+- `platform` holds shared infrastructure that the outer layers use: process and file helpers, logging, configuration loading and the key catalog, secrets, the schedule, the run journal and progress, the plugin registry, and the agent environment (ADR-0168 Decision 2). It may import only `core`, `ports` and itself; `core`, `ports` and `services` may not import it, so values from it reach services as arguments or through ports.
 - `store` and `adapters` may wrap legacy modules (for example `state.py`, `beads.py`, `gitops.py`). This is how the new code reuses today's code during the migration.
 - `app` is the composition root. It builds services with their adapters and stores. Only legacy modules (`loop`, `cli`) import it.
 - Legacy modules may import anything, so today's code keeps working while it is moved. When a module moves into a layer, the check starts enforcing that layer's rules for it.
@@ -104,3 +106,9 @@ In the target architecture:
 ## Phase 2
 
 Phase 1 built the layers beside the old code; the legacy layer kept its size. [ADR-0168](adr/0168-legacy-dissolution.md) empties it: a `platform` layer for shared infrastructure, a target for every legacy module, moves by codemod in bottom-up steps, old import paths that vanish in the step that moves them, and a legacy ratchet in the gate.
+
+How a step moves a module:
+
+1. `python scripts/move_module.py config platform.config` moves the file with `git mv` and rewrites imports, string patch targets and doc references in `src/`, `tests/`, `scripts/` and `docs/`. `--dry-run` lists the files it would change. It prints a warning for each import it cannot rewrite safely; check those by hand.
+2. `ruff check --fix . && ruff format .`, then fix the tests that still patch a name where it is no longer looked up.
+3. `python tests/unit/test_legacy_ratchet.py --write` lowers the record in `tests/unit/legacy_ratchet.txt`. The gate fails while a legacy module is missing from the record, longer than recorded, or shorter than recorded.
