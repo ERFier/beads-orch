@@ -176,7 +176,7 @@ def serial_loop(monkeypatch, tmp_path):
         monkeypatch.setattr(loop, name, lambda *a, **k: None)
     monkeypatch.setattr(loop, "_merge_queues", lambda s: queues.pop(0) if queues else [])
     monkeypatch.setattr(loop, "_merge_queue", lambda s, db, t, r: calls.append(f"merge {db}:{t}"))
-    monkeypatch.setattr(loop, "_gate_debt", lambda s: calls.append("gate-debt"))
+    monkeypatch.setattr(loop.app_debt, "run_pass", lambda s: calls.append("gate-debt"))
     monkeypatch.setattr(loop, "_summarize_waiting", lambda *a, **k: calls.append("summary"))
     monkeypatch.setattr(loop.specs, "sync_specs", lambda s: None)
     monkeypatch.setattr(

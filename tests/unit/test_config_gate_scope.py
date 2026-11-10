@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from beads_orch import doctor
 from beads_orch.config import (
     Config,
     ConfigError,
@@ -82,6 +83,14 @@ def test_req176_a_gate_debt_role_invalid(tmp_path, repo, roles, got):
         repo="gate_target_s = 300\n" + repo,
         roles=roles,
     )
+
+
+@pytest.mark.parametrize(("repo", "warned"), [("gate_debt_role = 'test'\n", True), ("", False)])
+def test_gate_debt_role_set_loads_and_doctor_warns_it_is_ignored(tmp_path, repo, warned):
+    cfg = load(tmp_path, repo="gate_target_s = 300\n" + repo)
+    ctx = doctor.Context(cfg=cfg, config_error=None, repos=("sys",), tools=(), item="sys")
+    messages = [r.message for r in doctor._gate_target(ctx)]
+    assert ("gate_debt_role is ignored since the debt framework" in messages) is warned
 
 
 @pytest.mark.req("REQ-176")

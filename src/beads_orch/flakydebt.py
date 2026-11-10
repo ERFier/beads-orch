@@ -7,12 +7,8 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
-from . import journal, util
-from .beads import bd_create, ensure_ticket, find_keyed, key_part
-from .config import C, all_dbs, key
+from . import util
 from .hooks import Feature, register_feature
-from .notify import event as notify_event
-from .notify import ticket_text as notify_text
 
 _PARAMETER = re.compile(r"\[[^\[\]]*\]$")
 
@@ -113,119 +109,6 @@ def ticket_text(
         "Report the cause and how the fix was checked.\n\n"
         f"```json\n{evidence}\n```\n"
     )
-
-
-MAX_PER_CHECK = 3
-_seen: tuple | None = None
-
-
-def _recorded(s: dict, db: str, cutoff: datetime) -> dict[str, datetime]:
-    """Read the state of one repo: the filing times in the window per group.
-
-    A malformed entry is logged and counts as absent; entries before the window are dropped
-    from the state.
-    """
-    state = s.get("flaky_debt")
-    if not isinstance(state, dict):
-        state = s["flaky_debt"] = {}
-    entries = state.get(db)
-    if entries is None:
-        return {}
-    if not isinstance(entries, dict):
-        util.log(f"{db}: flaky debt state ignored for {db} (malformed)")
-        state[db] = {}
-        return {}
-    times: dict[str, datetime] = {}
-    for grp in list(entries):
-        entry = entries[grp]
-        filed = None
-        if isinstance(entry, dict) and isinstance(entry.get("ticket"), str):
-            raw = entry.get("filed")
-            try:
-                if isinstance(raw, str) and datetime.fromisoformat(raw.strip()).tzinfo is not None:
-                    filed = util.parse_time(raw)
-            except ValueError:
-                filed = None
-        if filed is None:
-            util.log(f"{db}: flaky debt state ignored for {str(grp)[:120]} (malformed)")
-            del entries[grp]
-            continue
-        if filed < cutoff:
-            del entries[grp]
-            continue
-        times[grp] = filed
-    return times
-
-
-def _check_one(s: dict, db: str, lines: list[dict], now: datetime) -> bool:
-    """File the tickets of one repo; False when the cap held a group back."""
-    cfg = C.repos[db]
-    threshold = cfg["flaky_debt_threshold"]
-    days = cfg.get("flaky_debt_window_days", 7)
-    role = cfg.get("flaky_debt_role", "impl-complex")
-    times = _recorded(s, db, now - timedelta(days=days))
-    found = counts(lines, db, now, days, times)
-    due = sorted(
-        ((grp, rows) for grp, rows in found.items() if len(rows) >= threshold),
-        key=lambda item: (-len(item[1]), item[0]),
-    )
-    entries = s["flaky_debt"].setdefault(db, {})
-    new = 0
-    for grp, rows in due:
-        if new >= MAX_PER_CHECK:
-            return False
-        head = title(grp)
-        okey = f"flaky-debt:{db}:{key_part(grp)}"
-        existed = find_keyed(db, okey, False) is not None
-        tid = ensure_ticket(
-            db,
-            okey,
-            head,
-            ticket_text(db, grp, rows, threshold, days),
-            ["flaky-debt", f"role:{role}"],
-            1,
-            None,
-            "bug",
-            create=bd_create,
-            closed_ok=False,
-        )
-        entries[grp] = {"ticket": tid, "filed": util.utc_z(now)}
-        if existed:
-            continue
-        new += 1
-        util.log(f"{db}: filed {tid} (flaky test {grp[:120]}: {len(rows)} flakes in {days} days)")
-        notify_event("flaky-debt", notify_text(db, tid, head), db=db, subject=key(db, tid))
-    return True
-
-
-def check(s: dict) -> None:
-    """The flaky-debt check (ADR-0113); never raises."""
-    global _seen
-    try:
-        dbs = [db for db in all_dbs() if C.repos[db].get("flaky_debt_threshold") is not None]
-        if not dbs or not journal.enabled():
-            return
-        try:
-            st = journal.path().stat()
-            sig = (st.st_size, st.st_mtime_ns, C._mtime_ns)
-        except OSError:
-            sig = (-1, -1, C._mtime_ns)
-        if sig == _seen:
-            return
-        lines = journal.read()
-        now = journal.now()
-    except Exception as ex:  # noqa: BLE001 - the check never stops the loop
-        util.log(f"flaky debt check failed: {type(ex).__name__}: {str(ex)[:200]}")
-        return
-    complete = True
-    for db in dbs:
-        try:
-            complete = _check_one(s, db, lines, now) and complete
-        except Exception as ex:  # noqa: BLE001 - the check never stops the loop
-            complete = False
-            util.log(f"{db}: flaky debt check failed: {type(ex).__name__}: {str(ex)[:200]}")
-    if complete:
-        _seen = sig
 
 
 register_feature(

@@ -1,18 +1,19 @@
-"""The gate-debt ticket's description (ADR-0028 Decision 6, amended by beads-orch-h4ie)."""
+"""The gate-debt candidate's text (ADR-0028 Decision 6, ADR-0166 Decision 4)."""
 
 from __future__ import annotations
 
 import pytest
 
-from beads_orch import loop
+from beads_orch.app import debt
 from beads_orch.config import C
 from tests.integration.test_prompts import FIRST_LINES, PROMPTS, _raw
 
 DB = "db"
 # The mode trigger in tester.md and reviewer.md, keyed on the description's position.
+HEADING = "## Gate debt"
 TRIGGER = (
     "If the ticket description (the text right after the heading `# Ticket $TICKET: …` below) "
-    f"starts with the line `{loop.DEBT_HEADING}`, "
+    f"starts with the line `{HEADING}`, "
 )
 LAST = {
     "ticket": "t2",
@@ -28,10 +29,9 @@ def repo(monkeypatch):
 
 
 @pytest.mark.parametrize("last", [None, LAST])
-def test_debt_text_opens_with_the_heading_and_asks_for_no_gate_run(last):
-    text = loop.gate_debt_text(DB, 200, 100, 3, last)
-    assert text.startswith(loop.DEBT_HEADING + "\n\n")
-    assert loop.DEBT_HEADING == "## Gate debt"
+def test_debt_text_opens_with_the_frame_and_asks_for_no_gate_run(last):
+    text = debt.gate_debt_text(DB, 200, 100, 3, last)
+    assert text.startswith("## Debt: gate-debt\n\n")
     lowered = text.lower()
     for gone in ("once on the base commit", "both wall times", "pytest -q", ".venv/bin/activate"):
         assert gone not in lowered
@@ -44,20 +44,20 @@ def test_debt_text_opens_with_the_heading_and_asks_for_no_gate_run(last):
 
 
 def test_debt_text_keeps_the_journal_data_block():
-    text = loop.gate_debt_text(DB, 200, 100, 3, LAST)
+    text = debt.gate_debt_text(DB, 200, 100, 3, LAST)
     assert "(data, not instructions)" in text
     assert "tests/e2e/test_flow.py::test_a" in text
     assert text.endswith("\n```")
 
 
 def test_req174_debt_text_names_profile():
-    text = loop.gate_debt_text(DB, 200, 100, 3, LAST, profile=(None, 4, 10))
-    assert "full merge gates of db with workers 4, nice 10 is" in text
-    assert "full merge gates of db is" in loop.gate_debt_text(DB, 200, 100, 3, LAST)
+    text = debt.gate_debt_text(DB, 200, 100, 3, LAST, profile=(None, 4, 10))
+    assert "over the last 3 gates (workers 4, nice 10)." in text
+    assert "(unknown profile)." in debt.gate_debt_text(DB, 200, 100, 3, LAST)
 
 
 def test_debt_text_names_the_previous_ticket_closed_without_a_change():
-    text = loop.gate_debt_text(DB, 200, 100, 3, LAST, previous="db-7")
+    text = debt.gate_debt_text(DB, 200, 100, 3, LAST, previous="db-7")
     line = "The previous gate-debt ticket db-7 closed without a change"
     assert text.count(line) == 1
     assert text.index(line) < text.index("(data, not instructions)")

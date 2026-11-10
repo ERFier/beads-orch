@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import flakydebt
+from beads_orch.app import debt
 from beads_orch.app import gate as gates
 
 NOW = datetime(2026, 11, 5, 12, tzinfo=UTC)
@@ -198,7 +199,20 @@ class FakeBd:
             raise RuntimeError("bd down")
         return self.open.get(key)
 
-    def ensure(self, db, key, ttl, desc, lbls, prio, parent, itype, create=None, closed_ok=True):
+    def ensure(
+        self,
+        db,
+        key,
+        ttl,
+        desc,
+        lbls,
+        prio,
+        parent,
+        itype,
+        create=None,
+        closed_ok=True,
+        legacy=None,
+    ):
         if self.fail:
             raise RuntimeError("bd down")
         self.calls.append(
@@ -214,19 +228,21 @@ def env(monkeypatch, tmp_path):
     e = type("Env", (), {})()
     e.bd, e.lines, e.logs, e.notes, e.now = FakeBd(), [], [], [], NOW
     e.repo = {"flaky_debt_threshold": 3, "flaky_debt_role": "impl-complex"}
-    monkeypatch.setattr(flakydebt.C, "repos", {"app": e.repo}, raising=False)
-    monkeypatch.setattr(flakydebt.C, "_mtime_ns", 0, raising=False)
-    monkeypatch.setattr(flakydebt, "all_dbs", lambda: ["app"])
-    monkeypatch.setattr(flakydebt, "ensure_ticket", e.bd.ensure)
-    monkeypatch.setattr(flakydebt, "find_keyed", e.bd.find)
-    monkeypatch.setattr(flakydebt, "bd_create", e.bd.make)
-    monkeypatch.setattr(flakydebt, "notify_event", lambda *a, **k: e.notes.append((a, k)))
-    monkeypatch.setattr(flakydebt.journal, "enabled", lambda: True)
-    monkeypatch.setattr(flakydebt.journal, "read", lambda: list(e.lines))
-    monkeypatch.setattr(flakydebt.journal, "path", lambda: tmp_path / "journal.jsonl")
-    monkeypatch.setattr(flakydebt.journal, "now", lambda: e.now)
-    monkeypatch.setattr(flakydebt.util, "log", e.logs.append)
-    monkeypatch.setattr(flakydebt, "_seen", None)
+    monkeypatch.setattr(debt.C, "repos", {"app": e.repo}, raising=False)
+    monkeypatch.setattr(debt.C, "_mtime_ns", 0, raising=False)
+    monkeypatch.setattr(debt, "all_dbs", lambda: ["app"])
+    monkeypatch.setattr(debt, "ensure_ticket", e.bd.ensure)
+    monkeypatch.setattr(debt, "find_keyed", e.bd.find)
+    monkeypatch.setattr(debt, "bd_create", e.bd.make)
+    monkeypatch.setattr(debt, "notify_event", lambda *a, **k: e.notes.append((a, k)))
+    monkeypatch.setattr(debt.archreview, "request_review", lambda *a, **k: None)
+    monkeypatch.setattr(debt.journal, "enabled", lambda: True)
+    monkeypatch.setattr(debt.journal, "read", lambda: list(e.lines))
+    monkeypatch.setattr(debt.journal, "path", lambda: tmp_path / "journal.jsonl")
+    monkeypatch.setattr(debt.journal, "now", lambda: e.now)
+    monkeypatch.setattr(debt.journal, "append_debt", lambda **k: None)
+    monkeypatch.setattr(debt, "log", e.logs.append)
+    monkeypatch.setattr(debt, "_seen", {})
     return e
 
 
@@ -239,37 +255,43 @@ def flakes(env, test=GITLAB, n=3, hours=1):
 def test_req558_threshold_reached(env):
     flakes(env)
     s: dict = {}
-    flakydebt.check(s)
+    debt.run_pass(s)
     (call,) = env.bd.calls
     assert call["title"] == f"Fix flaky test {GROUP}"
     assert call["prio"] == 1 and call["type"] == "bug"
     assert call["labels"] == ["flaky-debt", "role:impl-complex"]
-    assert s["flaky_debt"]["app"][GROUP] == {"ticket": "app-11", "filed": "2026-11-05T12:00:00Z"}
+    assert s["debt"]["flaky-debt"]["app"][GROUP] == {
+        "ticket": "app-11",
+        "filed": "2026-11-05T12:00:00Z",
+    }
     assert any("app-11" in x and GROUP in x and "3 flakes in 7 days" in x for x in env.logs)
 
 
 def test_req558_below_threshold(env):
     flakes(env, n=2)
-    flakydebt.check({})
+    debt.run_pass({})
     assert not env.bd.calls
 
 
 def rerun(s):
-    flakydebt._seen = None  # the fake journal file never changes, so force the next check
-    flakydebt.check(s)
+    debt._seen.clear()  # the fake journal file never changes, so force the next check
+    debt.run_pass(s)
 
 
 def test_req558_one_ticket_per_test_at_a_time(env):
     flakes(env)
     s: dict = {}
-    flakydebt.check(s)
-    s["flaky_debt"]["app"][GROUP]["filed"] = "2026-11-05T00:00:00Z"
+    debt.run_pass(s)
+    s["debt"]["flaky-debt"]["app"][GROUP]["filed"] = "2026-11-05T00:00:00Z"
     env.lines[:] = [
         flake(GITLAB, start=(NOW - timedelta(minutes=m)).isoformat()) for m in (3, 2, 1)
     ]
     rerun(s)
     assert len(env.bd.calls) == 2 and len(env.notes) == 1
-    assert s["flaky_debt"]["app"][GROUP] == {"ticket": "app-11", "filed": "2026-11-05T12:00:00Z"}
+    assert s["debt"]["flaky-debt"]["app"][GROUP] == {
+        "ticket": "app-11",
+        "filed": "2026-11-05T12:00:00Z",
+    }
     # after the close, flakes before `filed` no longer count: three new ones are needed
     env.bd.open.clear()
     rerun(s)
@@ -283,13 +305,17 @@ def test_req558_one_ticket_per_test_at_a_time(env):
     assert len(env.notes) == 1
     env.lines[:] = later
     rerun(s)
-    assert len(env.notes) == 2 and s["flaky_debt"]["app"][GROUP]["ticket"] == "app-12"
+    assert len(env.notes) == 2 and s["debt"]["flaky-debt"]["app"][GROUP]["ticket"] == "app-12"
 
 
 def test_req558_no_refiling_from_old_data(env):
     flakes(env, n=2, hours=1)
-    s = {"flaky_debt": {"app": {GROUP: {"ticket": "app-11", "filed": "2026-11-05T09:00:00Z"}}}}
-    flakydebt.check(s)
+    s = {
+        "debt": {
+            "flaky-debt": {"app": {GROUP: {"ticket": "app-11", "filed": "2026-11-05T09:00:00Z"}}}
+        }
+    }
+    debt.run_pass(s)
     assert not env.bd.calls and not env.notes
 
 
@@ -297,22 +323,22 @@ def test_req558_at_most_three_per_check(env):
     for k, n in enumerate((7, 6, 5, 4, 3)):
         flakes(env, test=f"tests/g{k}.py::t", n=n)
     s: dict = {}
-    flakydebt.check(s)
+    debt.run_pass(s)
     assert [c["title"] for c in env.bd.calls] == [
         f"Fix flaky test tests/g{k}.py::t" for k in range(3)
     ]
     rerun(s)  # the cap held two back: the signature was not recorded
     assert len(env.notes) == 5
-    assert set(s["flaky_debt"]["app"]) == {f"tests/g{k}.py::t" for k in range(5)}
+    assert set(s["debt"]["flaky-debt"]["app"]) == {f"tests/g{k}.py::t" for k in range(5)}
     n = len(env.bd.calls)
-    flakydebt.check(s)  # now the signature holds
+    debt.run_pass(s)  # now the signature holds
     assert len(env.bd.calls) == n
 
 
 def test_req558_check_off(env):
     del env.repo["flaky_debt_threshold"]
     flakes(env, n=20)
-    flakydebt.check({})
+    debt.run_pass({})
     assert not env.bd.calls and not env.notes
 
 
@@ -320,22 +346,22 @@ def test_req560_bd_fails(env):
     flakes(env)
     s: dict = {}
     env.bd.fail = True
-    flakydebt.check(s)
-    assert not s.get("flaky_debt", {}).get("app")
-    assert any("app: flaky debt check failed: RuntimeError: bd down" in x for x in env.logs)
-    assert flakydebt._seen is None
+    debt.run_pass(s)
+    assert not s.get("debt", {}).get("flaky-debt", {}).get("app")
+    assert any("app: flaky-debt check failed: RuntimeError: bd down" in x for x in env.logs)
+    assert "flaky-debt" not in debt._seen
     env.bd.fail = False
-    flakydebt.check(s)
-    assert s["flaky_debt"]["app"][GROUP]["ticket"] == "app-11"
+    debt.run_pass(s)
+    assert s["debt"]["flaky-debt"]["app"][GROUP]["ticket"] == "app-11"
 
 
 @pytest.mark.parametrize("entry", ["app-11", {"ticket": 5, "filed": "x"}, {"ticket": "a"}])
 def test_req560_malformed_state(env, entry):
     flakes(env)
-    s = {"flaky_debt": {"app": {GROUP: entry}}}
-    flakydebt.check(s)
-    assert any(f"flaky debt state ignored for {GROUP} (malformed)" in x for x in env.logs)
-    assert len(env.bd.calls) == 1 and s["flaky_debt"]["app"][GROUP]["ticket"] == "app-11"
+    s = {"debt": {"flaky-debt": {"app": {GROUP: entry}}}}
+    debt.run_pass(s)
+    assert any(f"ignored malformed entry of flaky-debt app {GROUP}" in x for x in env.logs)
+    assert len(env.bd.calls) == 1 and s["debt"]["flaky-debt"]["app"][GROUP]["ticket"] == "app-11"
 
 
 def test_req560_journal_unreadable_and_off(env, monkeypatch):
@@ -344,17 +370,17 @@ def test_req560_journal_unreadable_and_off(env, monkeypatch):
     def boom():
         raise OSError("unreadable")
 
-    monkeypatch.setattr(flakydebt.journal, "read", boom)
-    flakydebt.check({})
-    assert any("flaky debt check failed: OSError" in x for x in env.logs)
-    monkeypatch.setattr(flakydebt.journal, "enabled", lambda: False)
-    flakydebt.check({})
+    monkeypatch.setattr(debt.journal, "read", boom)
+    debt.run_pass({})
+    assert any("flaky-debt check failed: OSError" in x for x in env.logs)
+    monkeypatch.setattr(debt.journal, "enabled", lambda: False)
+    debt.run_pass({})
     assert not env.bd.calls and not env.notes
 
 
 def test_req562_ticket_filed(env):
     flakes(env)
-    flakydebt.check({})
+    debt.run_pass({})
     ((args, kw),) = env.notes
     assert args[0] == "flaky-debt"
     assert args[1] == f"app-11 Fix flaky test {GROUP} (app)"
@@ -364,20 +390,20 @@ def test_req562_ticket_filed(env):
 def test_req562_open_ticket_more_flakes(env):
     flakes(env)
     s: dict = {}
-    flakydebt.check(s)
-    s["flaky_debt"]["app"][GROUP]["filed"] = "2026-11-05T00:00:00Z"
+    debt.run_pass(s)
+    s["debt"]["flaky-debt"]["app"][GROUP]["filed"] = "2026-11-05T00:00:00Z"
     env.lines[:] = [
         flake(GITLAB, start=(NOW - timedelta(minutes=m)).isoformat()) for m in (3, 2, 1)
     ]
     rerun(s)
     assert len(env.bd.calls) == 2 and len(env.notes) == 1
-    assert s["flaky_debt"]["app"][GROUP]["filed"] == "2026-11-05T12:00:00Z"
+    assert s["debt"]["flaky-debt"]["app"][GROUP]["filed"] == "2026-11-05T12:00:00Z"
 
 
 def test_req558_pruned_or_lost_state_is_not_a_new_ticket(env):
     flakes(env)
     s: dict = {}
-    flakydebt.check(s)
+    debt.run_pass(s)
     assert len(env.notes) == 1
     # the entry falls out of the window while the ticket stays open
     env.now = NOW + timedelta(days=10)
@@ -385,13 +411,13 @@ def test_req558_pruned_or_lost_state_is_not_a_new_ticket(env):
         flake(GITLAB, start=(env.now - timedelta(minutes=m)).isoformat()) for m in (3, 2, 1)
     ]
     rerun(s)
-    assert len(env.notes) == 1 and s["flaky_debt"]["app"][GROUP]["ticket"] == "app-11"
+    assert len(env.notes) == 1 and s["debt"]["flaky-debt"]["app"][GROUP]["ticket"] == "app-11"
     # state lost after a crash: the open ticket is found again, nothing is filed or notified
     s.clear()
     rerun(s)
-    assert len(env.notes) == 1 and s["flaky_debt"]["app"][GROUP]["ticket"] == "app-11"
+    assert len(env.notes) == 1 and s["debt"]["flaky-debt"]["app"][GROUP]["ticket"] == "app-11"
     assert sum("filed app-11" in x for x in env.logs) == 1
-    assert flakydebt._seen is not None
+    assert "flaky-debt" in debt._seen
 
 
 HOSTILE = [
@@ -431,8 +457,8 @@ def test_req559_hostile_ids_stay_data(hostile):
 
 def test_req558_forged_groups_are_capped_per_repo(env, monkeypatch):
     env.repo["flaky_debt_threshold"] = 3
-    flakydebt.C.repos["other"] = {"flaky_debt_threshold": 3}
-    monkeypatch.setattr(flakydebt, "all_dbs", lambda: ["app", "other"])
+    debt.C.repos["other"] = {"flaky_debt_threshold": 3}
+    monkeypatch.setattr(debt, "all_dbs", lambda: ["app", "other"])
     for k in reversed(range(50)):  # forged ids, inserted in reverse order
         flakes(env, test=f"tests/forged{k:02}.py::t", n=3)
     flakes(env, test="tests/zz.py::top", n=4)
@@ -441,7 +467,7 @@ def test_req558_forged_groups_are_capped_per_repo(env, monkeypatch):
             flake(f"tests/o{k}.py::t", repo="other", start=(NOW - timedelta(minutes=i)).isoformat())
             for i in range(1, 4)
         )
-    flakydebt.check({})
+    debt.run_pass({})
     by_db: dict[str, list[str]] = {}
     for call in env.bd.calls:
         by_db.setdefault(call["db"], []).append(call["title"])
@@ -471,26 +497,20 @@ def test_req557_unqualified_lines_are_never_counted(env, bad):
     env.lines.extend(
         flake(GITLAB, start=(NOW - timedelta(minutes=i + 1)).isoformat(), **bad) for i in range(50)
     )
-    flakydebt.check({})
+    debt.run_pass({})
     assert not env.bd.calls and not env.notes
-
-
-_UNLOGGED = pytest.mark.xfail(
-    strict=True,
-    reason="finding: flakydebt._recorded resets a non-dict flaky_debt state without logging (REQ-560)",
-)
 
 
 @pytest.mark.parametrize(
     ("state", "logged"),
     [
-        pytest.param([], True, marks=_UNLOGGED),
-        pytest.param(["app"], True, marks=_UNLOGGED),
-        pytest.param("x", True, marks=_UNLOGGED),
+        ([], True),
+        (["app"], True),
+        ("x", True),
         ({"app": "app-11"}, True),
         ({"app": ["app-11"]}, True),
         ({"app": {GROUP: {"ticket": "app-11"}}}, True),
-        ({"app": {GROUP: {"ticket": "app-11", "filed": "2026-11-04T12:00:00"}}}, True),
+        ({"app": {GROUP: {"ticket": "app-11", "filed": "2026-11-04T12:00:00"}}}, False),
         ({"app": {GROUP: {"ticket": "app-11", "filed": "yesterday"}}}, True),
         ({"app": {GROUP: {"ticket": "app-11", "filed": None}}}, True),
         ({"app": {GROUP: ["app-11", "2026-11-05T09:00:00Z"]}}, True),
@@ -499,20 +519,34 @@ _UNLOGGED = pytest.mark.xfail(
 )
 def test_req560_state_shapes_are_survived(env, state, logged):
     flakes(env)
-    s = {"flaky_debt": state}
-    flakydebt.check(s)
+    s = {"debt": {"flaky-debt": state}}
+    debt.run_pass(s)
     assert len(env.bd.calls) == 1
-    assert s["flaky_debt"]["app"][GROUP] == {"ticket": "app-11", "filed": "2026-11-05T12:00:00Z"}
+    assert s["debt"]["flaky-debt"]["app"][GROUP] == {
+        "ticket": "app-11",
+        "filed": "2026-11-05T12:00:00Z",
+    }
     assert any("malformed" in x for x in env.logs) == logged
 
 
-def test_req560_old_entries_are_dropped(env):
+def test_req560_old_entries_do_not_block_a_new_ticket(env):
     old = {"ticket": "app-1", "filed": "2026-10-01T00:00:00Z"}
-    new = {"ticket": "app-2", "filed": "2026-11-04T00:00:00Z"}
-    env.lines.append(flake(GITLAB))  # something to look at
-    s = {"flaky_debt": {"app": {"tests/old.py::t": old, "tests/new.py::t": new}}}
-    flakydebt.check(s)
-    assert s["flaky_debt"]["app"] == {"tests/new.py::t": new}
+    s = {"debt": {"flaky-debt": {"app": {GROUP: old}}}}
+    flakes(env)
+    debt.run_pass(s)  # the entry is before the window: the flakes count again
+    assert len(env.bd.calls) == 1
+    assert s["debt"]["flaky-debt"]["app"][GROUP]["ticket"] == "app-11"
+
+
+def test_req716_flaky_test(env):
+    flakes(env)
+    debt.run_pass({})
+    (call,) = env.bd.calls
+    assert call["title"] == f"Fix flaky test {GROUP}"
+    assert call["labels"] == ["flaky-debt", "role:impl-complex"]
+    assert "openspec-candidate" not in call["labels"]
+    assert call["prio"] == 1 and call["type"] == "bug"
+    assert [d.name for d in debt.detectors("pass") if d.output == "ticket"] == ["flaky-debt"]
 
 
 @pytest.mark.parametrize("failing", ["ensure", "notify", "read"])
@@ -524,28 +558,28 @@ def test_req560_failures_never_stop_the_loop(env, monkeypatch, failing):
         raise RuntimeError("boom")
 
     real = {
-        "ensure": flakydebt.ensure_ticket,
-        "notify": flakydebt.notify_event,
-        "read": flakydebt.journal.read,
+        "ensure": debt.ensure_ticket,
+        "notify": debt.notify_event,
+        "read": debt.journal.read,
     }[failing]
     target, name = {
-        "ensure": (flakydebt, "ensure_ticket"),
-        "notify": (flakydebt, "notify_event"),
-        "read": (flakydebt.journal, "read"),
+        "ensure": (debt, "ensure_ticket"),
+        "notify": (debt, "notify_event"),
+        "read": (debt.journal, "read"),
     }[failing]
     monkeypatch.setattr(target, name, boom)
-    flakydebt.check(s)  # no exception
-    assert any("flaky debt check failed: RuntimeError: boom" in x for x in env.logs)
-    assert flakydebt._seen is None
+    debt.run_pass(s)  # no exception
+    assert any("flaky-debt check failed: RuntimeError: boom" in x for x in env.logs)
+    assert "flaky-debt" not in debt._seen
     monkeypatch.setattr(target, name, real)
-    flakydebt.check(s)
-    assert s["flaky_debt"]["app"][GROUP]["ticket"] == "app-11"
+    debt.run_pass(s)
+    assert s["debt"]["flaky-debt"]["app"][GROUP]["ticket"] == "app-11"
     assert len(env.bd.open) == 1
 
 
 def test_req560_one_failing_repo_does_not_stop_the_next(env, monkeypatch):
-    flakydebt.C.repos["other"] = {"flaky_debt_threshold": 3}
-    monkeypatch.setattr(flakydebt, "all_dbs", lambda: ["other", "app"])
+    debt.C.repos["other"] = {"flaky_debt_threshold": 3}
+    monkeypatch.setattr(debt, "all_dbs", lambda: ["other", "app"])
     flakes(env)
     real = env.bd.ensure
 
@@ -554,16 +588,16 @@ def test_req560_one_failing_repo_does_not_stop_the_next(env, monkeypatch):
             raise RuntimeError("other down")
         return real(db, *a, **k)
 
-    monkeypatch.setattr(flakydebt, "ensure_ticket", only_app)
+    monkeypatch.setattr(debt, "ensure_ticket", only_app)
     env.lines.extend(
         flake(GITLAB, repo="other", start=(NOW - timedelta(minutes=i + 1)).isoformat())
         for i in range(3)
     )
     s: dict = {}
-    flakydebt.check(s)
-    assert any("other: flaky debt check failed" in x for x in env.logs)
-    assert s["flaky_debt"]["app"][GROUP]["ticket"] == "app-11"
-    assert flakydebt._seen is None
+    debt.run_pass(s)
+    assert any("other: flaky-debt check failed" in x for x in env.logs)
+    assert s["debt"]["flaky-debt"]["app"][GROUP]["ticket"] == "app-11"
+    assert "flaky-debt" not in debt._seen
 
 
 def test_req558_unchanged_journal_is_not_read_twice(env, monkeypatch, tmp_path):
@@ -575,16 +609,16 @@ def test_req558_unchanged_journal_is_not_read_twice(env, monkeypatch, tmp_path):
         reads.append(1)
         return list(env.lines)
 
-    monkeypatch.setattr(flakydebt.journal, "read", read)
+    monkeypatch.setattr(debt.journal, "read", read)
     s: dict = {}
-    flakydebt.check(s)
-    flakydebt.check(s)
+    debt.run_pass(s)
+    debt.run_pass(s)
     assert len(reads) == 1
-    monkeypatch.setattr(flakydebt.C, "_mtime_ns", 5, raising=False)  # the config changed
-    flakydebt.check(s)
+    monkeypatch.setattr(debt.C, "_mtime_ns", 5, raising=False)  # the config changed
+    debt.run_pass(s)
     assert len(reads) == 2
     (tmp_path / "journal.jsonl").write_text("{}\n{}\n")  # the journal grew
-    flakydebt.check(s)
+    debt.run_pass(s)
     assert len(reads) == 3
 
 

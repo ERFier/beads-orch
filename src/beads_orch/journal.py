@@ -27,6 +27,7 @@ _MAX_LINE = 2**20
 _TYPES = (
     "agent",
     "gate",
+    "debt",
     "pipeline",
     "release-pipeline",
     "gate_discarded",
@@ -632,6 +633,36 @@ def append_pipeline(
     )
 
 
+def append_debt(
+    *,
+    repo: str,
+    detector: str,
+    group: str,
+    ticket: str,
+    outcome: str,
+    measured: float | None,
+    target: float | None,
+    start: datetime,
+) -> bool:
+    """Append one debt line per filing (ADR-0166, REQ-720); False when the journal is off."""
+    if not enabled():
+        return False
+    return append(
+        {
+            "type": "debt",
+            "stage": "debt",
+            "repo": _cut(repo, _NAME),
+            "detector": _cut(detector, _NAME),
+            "group": _cut(group, _NAME),
+            "ticket": _cut(ticket, _NAME),
+            "outcome": outcome if outcome in ("filed", "reused") else "filed",
+            "measured": measured,
+            "target": target,
+            "start": iso(start),
+        }
+    )
+
+
 def append_bd_gc(
     *,
     repo: str,
@@ -1214,6 +1245,28 @@ def debt_phases(window_lines: list[dict]) -> dict[str, dict] | None:
             "median_s": None if median is None else round(median, 1),
         }
     return out
+
+
+def debt_rows(lines: list[dict]) -> list[dict]:
+    """One row per (repo, detector) of the `debt` lines (ADR-0166 Decision 7, REQ-720), sorted
+    by repo then detector: the filed and reused counts, and measured, target and ticket of the
+    newest line in file order. Malformed lines are skipped."""
+    acc: dict[tuple[str, str], dict[str, Any]] = {}
+    for ln in lines:
+        if ln.get("type") != "debt":
+            continue
+        repo, det, outcome = ln.get("repo"), ln.get("detector"), ln.get("outcome")
+        if not isinstance(repo, str) or not isinstance(det, str):
+            continue
+        if outcome not in ("filed", "reused"):
+            continue
+        row = acc.setdefault((repo, det), {"repo": repo, "detector": det, "filed": 0, "reused": 0})
+        row[outcome] += 1
+        ticket = ln.get("ticket")
+        row["measured"] = _measured(ln.get("measured"), 3)
+        row["target"] = _measured(ln.get("target"), 3)
+        row["ticket"] = ticket if isinstance(ticket, str) else None
+    return [acc[k] for k in sorted(acc)]
 
 
 def host_filter(lines: list[dict], host: str) -> list[dict]:

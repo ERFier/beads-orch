@@ -36,6 +36,9 @@ HEADINGS = {
 FIRST_LINES = {
     "answerer.md": "You answer a question an agent asked while working (level: $LEVEL, "
     "database `$REPO`). The question and the ticket it blocks are below.",
+    "architecture-review.md": "You are the **architecture reviewer** of `$REPO` for ticket "
+    "$TICKET. You work in your own worktree of this repo on branch `$BRANCH`. You review the "
+    "whole repo against its target architecture and write nothing but the target document.",
     "architect.md": "You are the **repo architect** of `$REPO` for ticket $TICKET. You work in "
     "your own worktree of this repo on branch `$BRANCH`. Your output is decisions and "
     "specifications that later become small tickets — not production code.",

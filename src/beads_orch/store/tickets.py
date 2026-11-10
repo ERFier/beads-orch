@@ -58,6 +58,7 @@ _KINDS: dict[str, str] = {
     "had_defect": "bool?",
     "flaky_gates": "int?",
     "decision": "map?",
+    "structural_debt": "any",
     "approval": "map?",
     "approval_summary": "map?",
     "human_approval": "str?",

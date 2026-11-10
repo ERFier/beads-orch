@@ -9,7 +9,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import flakydebt, journal
+from beads_orch.app import debt
 from beads_orch.app import gate as gates
+from beads_orch.beads import key_part
 from beads_orch.config import C
 
 DB = "csaf-toolkit"
@@ -27,8 +29,8 @@ def env(workspace, monkeypatch, tmp_path):
     C.repos[DB]["attempt_test_command"] = "pytest -q -x"
     bdlog = tmp_path / "bd.log"
     monkeypatch.setenv("FAKE_BD_LOG", str(bdlog))
-    monkeypatch.setattr(flakydebt.util, "log", lambda *a, **k: None)
-    monkeypatch.setattr(flakydebt, "_seen", None)
+    monkeypatch.setattr(debt, "log", lambda *a, **k: None)
+    monkeypatch.setattr(debt, "_seen", {})
     ws.bdlog = bdlog
     return ws
 
@@ -65,20 +67,20 @@ def creates(ws):
 def test_req558_files_one_ticket_through_fake_bd(env):
     journal_flakes()
     s: dict = {}
-    flakydebt.check(s)
+    debt.run_pass(s)
     (t,) = flaky_tickets(env)
     assert t["title"] == f"Fix flaky test {GROUP}"
     assert t["priority"] == 1 and t["issue_type"] == "bug"
     assert set(t["labels"]) == {"flaky-debt", "role:impl-complex"}
-    assert s["flaky_debt"][DB][GROUP]["ticket"] == t["id"]
-    flakydebt._seen = None
-    flakydebt.check(s)
+    assert s["debt"]["flaky-debt"][DB][GROUP]["ticket"] == t["id"]
+    debt._seen.clear()
+    debt.run_pass(s)
     assert len(creates(env)) == 1
 
 
 def test_req559_attempt_gate_of_the_ticket(env):
     journal_flakes()
-    flakydebt.check({})
+    debt.run_pass({})
     (t,) = flaky_tickets(env)
     cmd = gates.test_cmd(t, DB)
     assert cmd in (C.repos[DB]["attempt_test_command"], C.repos[DB]["test_command"])
@@ -124,7 +126,7 @@ def forged_flakes(test_id, n=3):
 def test_req559_hostile_id_reaches_bd_only_inside_title_and_description(env, hostile):
     forged_flakes(hostile)
     grp = flakydebt.group(hostile)
-    flakydebt.check({})
+    debt.run_pass({})
     (t,) = flaky_tickets(env)
     (argv,) = creates(env)
     assert argv[0] == "create" and argv[1] == "Fix flaky test " + grp[:120]
@@ -137,13 +139,13 @@ def test_req559_hostile_id_reaches_bd_only_inside_title_and_description(env, hos
     assert desc.count("\n```json\n") == 1
     body, last = desc.rsplit("\n\n", 1)
     assert json.loads(body.split("```json\n")[1].rsplit("\n```", 1)[0])["group"] == grp
-    assert last == f"orch-key: flaky-debt:{DB}:{flakydebt.key_part(grp)}"
+    assert last == f"orch-key: flaky-debt:{DB}:{key_part(grp)}"
     assert gates.gate_command(t) is None
 
 
 def test_req559_orch_key_holds_a_digest_not_the_id(env):
     forged_flakes("tests/secret.py::t$(id)")
-    flakydebt.check({})
+    debt.run_pass({})
     (t,) = flaky_tickets(env)
     last = t["description"].splitlines()[-1]
     assert re.fullmatch(rf"orch-key: flaky-debt:{re.escape(DB)}:[0-9a-f]{{16}}", last)
@@ -200,7 +202,7 @@ def test_req561_default_unchanged(env, tmp_path, monkeypatch):
     # many flaky reruns in the journal, check runs: nothing is filed, nothing is stored
     journal_flakes(5)
     state: dict = {}
-    flakydebt.check(state)
+    debt.run_pass(state)
     assert flaky_tickets(env) == []
     assert not [c for c in creates(env) if c[1].startswith("Fix flaky test")]
-    assert "flaky_debt" not in state
+    assert "debt" not in state
