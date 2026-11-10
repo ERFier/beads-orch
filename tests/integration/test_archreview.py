@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import flakydebt, loop, state
+from beads_orch import loop, state
 from beads_orch.app import archreview, reactions
 from beads_orch.app import debt as app_debt
 from beads_orch.app import events as app_events
@@ -138,7 +138,7 @@ def test_req697_new_test_debt_ticket_requests_a_review(budget, monkeypatch):  # 
 def test_req697_new_flaky_debt_ticket_requests_a_review(flaky_env):
     turn_on(on=["debt"])
     flaky.journal_flakes()
-    flakydebt.check({})
+    app_debt.run_pass({})
     assert section()[DB]["requests"] == ["debt:flaky-debt"]
 
 

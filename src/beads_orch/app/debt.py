@@ -18,8 +18,16 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from .. import hooks, journal
-from ..beads import bd_create, ensure_ticket, find_keyed, has_label, issue, open_issues
+from .. import flakydebt, hooks, journal
+from ..beads import (
+    bd_create,
+    ensure_ticket,
+    find_keyed,
+    has_label,
+    issue,
+    key_part,
+    open_issues,
+)
 from ..config import C, all_dbs, key
 from ..flow import one_line
 from ..kinds import NO_CHANGE_REASON
@@ -167,6 +175,20 @@ def _labels_type_priority(d: Detector, f: Finding) -> tuple[list[str], str, int]
     return [d.name, f"role:{f.role}"], "bug", 2 if f.priority is None else f.priority
 
 
+def _writable_groups(s: dict, name: str, db: str) -> dict:
+    """The group map of one detector and repo; a malformed level is logged and replaced."""
+    node = s
+    for level in ("debt", name, db):
+        child = node.get(level)
+        if child is None:
+            child = node[level] = {}
+        elif not isinstance(child, dict):
+            log(f"debt: ignored malformed state {one_line(level, 120)} of {name} {db}")
+            child = node[level] = {}
+        node = child
+    return node
+
+
 def file_findings(s: dict, db: str, detector: Detector, findings: list[Finding]) -> list[Finding]:
     """File the findings of one detector and repo: the one `ensure_ticket` path (REQ-712).
 
@@ -218,7 +240,7 @@ def file_findings(s: dict, db: str, detector: Detector, findings: list[Finding])
                     subject=key(db, tid),
                 )
     now = journal.now()
-    groups = s.setdefault("debt", {}).setdefault(detector.name, {}).setdefault(db, {})
+    groups = _writable_groups(s, detector.name, db)
     for finding, tid, outcome in done:
         groups[finding.group] = {"ticket": tid, "filed": utc_z(now)}
         journal.append_debt(
@@ -428,9 +450,59 @@ GATE_DEBT = Detector(
 )
 
 
+def _flaky_debt_applies(cfg: Any, db: str) -> bool:
+    return cfg.repos[db].get("flaky_debt_threshold") is not None
+
+
+def _detect_flaky_debt(inputs: Inputs) -> list[Finding]:
+    """Groups of tests with at least `flaky_debt_threshold` flaky reruns in the window (REQ-558).
+
+    A group with an open ticket is reported too, so its recorded time moves to this check.
+    """
+    cfg = inputs.cfg.repos[inputs.db]
+    threshold = cfg["flaky_debt_threshold"]
+    days = cfg.get("flaky_debt_window_days", 7)
+    role = cfg.get("flaky_debt_role", "impl-complex")
+    recorded = {g: parse_time(e["filed"]) for g, e in inputs.state.items()}
+    found = flakydebt.counts(
+        inputs.lines, inputs.db, inputs.now, days, {g: t for g, t in recorded.items() if t}
+    )
+    due = sorted(
+        ((grp, rows) for grp, rows in found.items() if len(rows) >= threshold),
+        key=lambda item: (-len(item[1]), item[0]),
+    )
+    return [
+        Finding(
+            group=grp,
+            key=f"flaky-debt:{inputs.db}:{key_part(grp)}",
+            title=flakydebt.title(grp),
+            measured=float(len(rows)),
+            target=float(threshold),
+            rank=float(len(rows)),
+            text=flakydebt.ticket_text(inputs.db, grp, rows, threshold, days),
+            role=role,
+            priority=1,
+            notes=(f"flaky test {one_line(grp, 120)}: {len(rows)} flakes in {days} days",),
+        )
+        for grp, rows in due
+    ]
+
+
+FLAKY_DEBT = Detector(
+    name="flaky-debt",
+    trigger="pass",
+    output="ticket",
+    cap=3,
+    notify="flaky-debt",
+    applies=_flaky_debt_applies,
+    detect=_detect_flaky_debt,
+)
+
+
 def _register_builtins() -> None:
     """Register the built-in detectors; `_reset_registry` callers put them back with it."""
     register_detector(GATE_DEBT)
+    register_detector(FLAKY_DEBT)
 
 
 _register_builtins()
