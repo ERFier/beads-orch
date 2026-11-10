@@ -36,10 +36,11 @@ def _imports(nodes, package: str, base: str = "") -> dict[str, str]:
 def call_graph(root: Path, package: str) -> dict[str, set[str]]:
     """Resolve module-level functions and package imports using the ADR-0030 rules."""
     modules = {path.stem: ast.parse(path.read_text(encoding="utf-8")) for path in root.glob("*.py")}
-    modules.update(  # the composition root: app/gate.py is module "app.gate"
+    modules.update(  # app/gate.py is module "app.gate", platform/config.py "platform.config"
         {
-            f"app.{path.stem}": ast.parse(path.read_text(encoding="utf-8"))
-            for path in root.glob("app/*.py")
+            f"{sub}.{path.stem}": ast.parse(path.read_text(encoding="utf-8"))
+            for sub in ("app", "platform")
+            for path in root.glob(f"{sub}/*.py")
         }
     )
     functions = {
@@ -51,7 +52,7 @@ def call_graph(root: Path, package: str) -> dict[str, set[str]]:
     graph = {name: set() for name in functions}
     for name, (module, function) in functions.items():
         body = [node for statement in function.body for node in ast.walk(statement)]
-        base = "app" if module.startswith("app.") else ""
+        base = module.split(".")[0] if module.startswith(("app.", "platform.")) else ""
         aliases = _imports(modules[module].body, package, base)
         aliases.update(_imports(body, package, base))
 

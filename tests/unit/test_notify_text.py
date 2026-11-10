@@ -230,7 +230,7 @@ def test_req343_needs_human_leaves_out_title_when_read_fails(sent, monkeypatch):
 @pytest.mark.req("REQ-342")
 def test_req342_no_untyped_callers():
     offenders = []
-    for path in sorted(SRC.glob("*.py")):
+    for path in sorted(SRC.rglob("*.py")):
         if path.name == "notify.py":
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

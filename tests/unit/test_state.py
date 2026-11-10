@@ -1479,9 +1479,10 @@ def test_every_orch_created_ticket_goes_through_a_key():
 
     src = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
     unkeyed: list[str] = []
-    for path in sorted(src.glob("*.py")):
+    for path in sorted(src.rglob("*.py")):
         if path.name != "beads.py":
-            unkeyed += _unkeyed_creations(path.read_text(encoding="utf-8"), path.name)
+            name = path.relative_to(src).as_posix()
+            unkeyed += _unkeyed_creations(path.read_text(encoding="utf-8"), name)
     assert unkeyed == []
 
     # a callback handed to ensure_ticket is no exception: its direct bd_create is rejected

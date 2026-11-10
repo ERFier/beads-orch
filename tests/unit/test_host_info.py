@@ -349,10 +349,11 @@ def test_req337_hj5_only_journal_writes_and_estimates_read_the_host():
 
     src = Path(schedule.__file__).parent.parent
     users: dict[str, set[str]] = {}
-    for file in sorted([*src.glob("*.py"), *src.glob("app/*.py")]):
+    for file in sorted([*src.glob("*.py"), *src.glob("app/*.py"), *src.glob("platform/*.py")]):
         if file.name == "schedule.py":
             continue
-        name = f"{file.parent.name}/{file.name}" if file.parent.name == "app" else file.name
+        sub = file.parent.name in ("app", "platform")
+        name = f"{file.parent.name}/{file.name}" if sub else file.name
         tree = ast.parse(file.read_text(encoding="utf-8"))
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):

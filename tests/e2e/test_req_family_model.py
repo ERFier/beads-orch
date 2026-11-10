@@ -193,7 +193,12 @@ def test_req89_b_generic_tool_without_family_has_no_session_and_no_label(
 # ---------------------------------------------------------------- REQ-89 (c)
 
 NAMES = {"family", "model", "family_of", "tool_family", "tool_model"}
-ALLOWED = {"config.py", "strategies.py", "agents.py", "cli.py", "journal.py"}
+ALLOWED = {"platform/config.py", "strategies.py", "agents.py", "cli.py", "platform/journal.py"}
+
+
+def _modules():
+    """The legacy and platform modules (ADR-0168), as paths relative to SRC."""
+    return sorted([*SRC.glob("*.py"), *(SRC / "platform").glob("*.py")])
 
 
 def _exempt_lines(path, tree):
@@ -232,14 +237,16 @@ def _refs(path):
 
 def test_req89_c_the_names_are_referenced_only_in_the_four_modules():
     offenders = {
-        p.name: _refs(p) for p in sorted(SRC.glob("*.py")) if p.name not in ALLOWED and _refs(p)
+        p.relative_to(SRC).as_posix(): _refs(p)
+        for p in _modules()
+        if p.relative_to(SRC).as_posix() not in ALLOWED and _refs(p)
     }
     assert offenders == {}
 
 
 def test_req89_c_the_ast_walk_sees_the_allowed_modules():
     """Guards the walk itself: it must find the names where they are known to live."""
-    for name in ("config.py", "strategies.py", "agents.py", "cli.py"):
+    for name in ("platform/config.py", "strategies.py", "agents.py", "cli.py"):
         assert _refs(SRC / name), name
 
 

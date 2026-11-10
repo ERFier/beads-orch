@@ -18,7 +18,7 @@ from ..beads import flaky_note, issue
 from ..gatebackends import RemoteBackend, StageResult, run_stage, stage_fingerprints
 from ..notify import event as notify_event
 from ..notify import ticket_text
-from ..platform import hooks, journal, layers
+from ..platform import hooks, journal
 from ..platform.config import GATE_STAGES, C, base_of, key
 from ..platform.hooks import emit
 from ..platform.util import log
@@ -649,6 +649,9 @@ class TicketGate:
 def rule_components(cfg: Any, repo: str | None, paths: list[str]) -> list[dict]:
     """For `orch config show`, per gate stage: the gate rules the paths match and the command a
     change touching only them runs (the existing rule selection)."""
+    # lazily: layers imports schedule, which agentcli must not load (REQ-255)
+    from ..platform import layers
+
     if repo is None or not paths:
         return []
     merged: layers.Merged = cfg.layers.merged

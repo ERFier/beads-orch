@@ -143,7 +143,7 @@ def rewrite_python(
     for start, end, text in sorted(edits, reverse=True):
         original = "".join(lines[start - 1 : end])
         notes = _comments(original)
-        if notes:  # keep `# noqa`, `# type: ignore` and other notes on every rewritten line
+        if notes:  # keep noqa, type-ignore and other notes on every rewritten line
             text = "".join(f"{x}  {notes}\n" for x in text.rstrip("\n").split("\n"))
         if _code(text) == _code(original):
             continue
