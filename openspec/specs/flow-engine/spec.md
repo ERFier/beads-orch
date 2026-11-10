@@ -209,7 +209,7 @@ Each Change, BugBatch and MiniChange record SHALL store a node of the change lev
 - **THEN** the outbox gets one `UnitTransitioned` for `change:<db>:<key>` with `before` `tickets`, `after` `archive` and the saved version, and no notification, journal line or follow-up is made for it
 
 ### Requirement: The engine makes every change-level transition
-`specs.sync_specs`, `plan_change`, the mini change finish and the merge epilogue SHALL report a fixed outcome and let the engine pick the change-level edge from the stored node. Its effect (finish, archive filing, change merge start, branch removal) SHALL run before the save. No other code SHALL finish, file the archive of, start the change merge of, or reopen a change-level record. Stays and holds SHALL keep the node. (REQ-688)
+`specs.sync_specs`, `plan_change`, the mini change finish and the merge epilogue SHALL report a fixed outcome and let the engine pick the change-level edge from the stored node. Its effect (finish, security review filing, archive filing, change merge start, branch removal) SHALL run before the save. No other code SHALL finish, file the security review or archive of, start the change merge of, or reopen a change-level record. Stays and holds SHALL keep the node. (REQ-688)
 
 #### Scenario: Tickets done without archive or integration
 - **WHEN** every ticket of a Spec Kit change without an integration branch is closed
@@ -242,6 +242,10 @@ Each Change, BugBatch and MiniChange record SHALL store a node of the change lev
 #### Scenario: Every edge has an effect
 - **WHEN** the unit test compares the change-level effect table with the engine-run edges of the change and archive levels
 - **THEN** both have the same keys and every registered function resolves
+
+#### Scenario: Security review filed by its edge
+- **WHEN** every ticket of change `x` with an integration branch is closed and `general.security_review_role` is not empty
+- **THEN** `sync_specs` reports `tickets-done` with the flag `security-review` (read from the change record, not from any Beads label), the change moves `tickets → security-review`, and the effect of that edge files the review ticket before the save
 
 ### Requirement: Archive units run the archive level
 An archive unit `archive:<db>:<change key>` SHALL move through the level `archive` (start, run, merge, needs-human, archived, closed). `process_archive` SHALL report `dispatched`, `archived`, `archive-failed` or `cannot-run`. The edge `run → merge` SHALL rewrite the links into the change, commit and hand the ticket to the merge. The change SHALL get `archived` at its next pass once the archive ticket is closed. (REQ-689)

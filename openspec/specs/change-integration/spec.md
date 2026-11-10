@@ -58,10 +58,10 @@ Before it creates a ticket worktree of a change and before it merges a ticket in
 - **THEN** orch logs `B: feature/x is merging; base merge left to its merges`, B's worktree is created from `feature/x` as it is, and A merges into `feature/x` without a second merge gate
 
 ### Requirement: A finished change is merged once
-When every ticket of a change, including its archive ticket, is merged into the integration branch and nothing below the epic is open, orch SHALL make the epic the merge unit:
-- the epic gets `ready-to-merge` for the integration branch into the base branch;
-- orch runs the full merge gate on the integration branch after the base check;
-- orch follows the repo's `require_approval` setting: with `true`, `orch run` merges it after `orch approve <epic>`; with `false`, it merges automatically; with `"policy"`, the approval rules and the risk score of the whole change decide, as for a ticket merge.
+When every ticket of a change, its archive ticket included, is merged into the integration branch, its due change security review (REQ-704) approved, and nothing below the epic is open, orch SHALL make the epic the merge unit:
+- the epic gets `ready-to-merge` into the base branch;
+- orch runs the full merge gate on it after the base check;
+- `require_approval` applies: `true` waits for `orch approve <epic>`, `false` merges, `"policy"` uses the rules and the change's risk score.
 
 #### Scenario: One approval per change
 - **WHEN** all tickets of change `x` are merged into `feature/x` in a repo with `require_approval = true`
@@ -74,6 +74,10 @@ When every ticket of a change, including its archive ticket, is merged into the 
 #### Scenario: Change decided by the policy
 - **WHEN** change `x` in a repo with `require_approval = "policy"` has no matching rule and a score below the threshold
 - **THEN** it merges into the base branch without waiting, and the log names its score
+
+#### Scenario: Change merge waits for the security review
+- **WHEN** every ticket of change `x` is merged into `feature/x` and its change security review is open
+- **THEN** the epic of `x` has no `ready-to-merge` and no archive ticket is filed
 
 ### Requirement: The integration branch is removed after the change merge
 After the change merge into the base branch, orch SHALL delete the integration branch, close the epic and mark the change done.
@@ -113,7 +117,7 @@ The merge pass SHALL NOT merge a ready-to-merge ticket that has an open blocking
 - **THEN** no merge gate runs for it and the wait is logged once
 
 ### Requirement: A new threat from a change's security review is filed in the change
-When a security review of a ticket that belongs to an integration change returns a `new_threats` entry that goes to the review's database, orch SHALL create its "Update threat model" ticket below the change's epic with the epic's `change:` label, `role:security-arch` and `branch:docs`, without inheriting the epic's other labels. An entry with `"pre_existing": true`, a change whose merge has started, or a reviewed ticket outside any change SHALL keep today's top-level ticket.
+When a security review of an integration change's ticket, or its change security review (REQ-706), returns a `new_threats` entry for the review's database, orch SHALL create its "Update threat model" ticket below the change's epic with the epic's `change:` label, `role:security-arch` and `branch:docs`, without inheriting the epic's other labels. An entry with `"pre_existing": true`, a change whose merge has started, or a reviewed ticket outside any change SHALL keep today's top-level ticket.
 
 #### Scenario: Threat from a change's review
 - **WHEN** the security review of a ticket of change `x` returns a new threat without `pre_existing`
@@ -139,6 +143,10 @@ When a security review of a ticket that belongs to an integration change returns
 #### Scenario: Change merge waits for the threat ticket
 - **WHEN** every other ticket of change `x` is merged into `feature/x` and its threat ticket is open
 - **THEN** the epic of `x` does not get `ready-to-merge` until the threat ticket is closed
+
+#### Scenario: Threat from the change security review
+- **WHEN** the change security review of change `x` returns a new threat without `pre_existing`
+- **THEN** the "Update threat model" ticket's parent is the epic of `x` and it has the labels `change:x`, `role:security-arch` and `branch:docs`
 
 ### Requirement: An applied bug batch runs as a change
 Applying `bugs:<name>` SHALL need `integration_branches` for its repo, else log and apply nothing. orch SHALL keep each member that is open, unheld, role-labelled, parentless, not in a plan record and not started, skip the batch below 2, reuse or create the epic `Bug batch <name>`, move the members below it, and record a plan record of format `bugs`. Its members SHALL use the branch `<fix prefix>/bugs-<name>` (REQ-505).
