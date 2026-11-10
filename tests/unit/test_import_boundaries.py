@@ -3,7 +3,8 @@
 Every module of `src/beads_orch` belongs to a layer: a module in one of the packages of
 `LAYERS` belongs to that package's layer, every other module to `legacy`. A module may import
 only the layers its layer allows. `legacy` may import anything, so today's modules keep working
-while the candidates of the rework move code into the new packages (strangler).
+while the candidates of the rework move code into the new packages (strangler). `platform` holds
+shared infrastructure (ADR-0168 Decision 2).
 """
 
 from __future__ import annotations
@@ -24,10 +25,15 @@ LAYERS: dict[str, frozenset[str]] = {
     "core": frozenset({"core"}),
     "ports": frozenset({"core", "ports"}),
     "services": frozenset({"core", "ports", "services"}),
-    "store": frozenset({"core", "ports", "store", "legacy"}),
-    "adapters": frozenset({"core", "ports", "adapters", "legacy"}),
-    "app": frozenset({"core", "ports", "services", "store", "adapters", "app", "legacy"}),
-    "legacy": frozenset({"core", "ports", "services", "store", "adapters", "app", "legacy"}),
+    "platform": frozenset({"core", "ports", "platform"}),
+    "store": frozenset({"core", "ports", "platform", "store", "legacy"}),
+    "adapters": frozenset({"core", "ports", "platform", "adapters", "legacy"}),
+    "app": frozenset(
+        {"core", "ports", "services", "platform", "store", "adapters", "app", "legacy"}
+    ),
+    "legacy": frozenset(
+        {"core", "ports", "services", "platform", "store", "adapters", "app", "legacy"}
+    ),
 }
 #: Layers that import nothing outside the standard library and beads_orch.
 STDLIB_ONLY = frozenset({"core", "ports", "services"})
@@ -108,6 +114,13 @@ def test_every_new_package_exists():
         ("beads_orch.services.merge", False, "def f():\n    from .. import loop\n", ["imports"]),
         ("beads_orch.services.merge", False, "import keyring\n", ["non-stdlib"]),
         ("beads_orch.store.units", False, "from .. import state\n", []),
+        ("beads_orch.store.units", False, "from ..platform import config\n", []),
+        ("beads_orch.platform.config", False, "from ..core import units\n", []),
+        ("beads_orch.platform.config", False, "from .. import gitops\n", ["platform imports"]),
+        ("beads_orch.platform.config", False, "from ..store import units\n", ["imports"]),
+        ("beads_orch.platform.config", False, "import keyring\n", []),
+        ("beads_orch.services.merge", False, "from ..platform import util\n", ["imports"]),
+        ("beads_orch.core.units", False, "from ..platform import util\n", ["core imports"]),
         ("beads_orch.adapters.beads", False, "from ..services import merge\n", ["imports"]),
         ("beads_orch.app", True, "from . import wiring\n", []),
         ("beads_orch.loop", False, "from .app import build\nimport keyring\n", []),
