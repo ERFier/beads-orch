@@ -1,1 +1,0 @@
-orch can file a periodic, human-approved architecture review of a repo that proposes updates to the target document and files structural-debt candidates; configure it with `[repos.<db>.architecture_review]`.

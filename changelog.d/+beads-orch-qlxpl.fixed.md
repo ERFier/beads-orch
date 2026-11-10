@@ -1,1 +1,0 @@
-The gate of an expedited ticket or change now goes before other waiting gates (after a release gate) instead of waiting behind every earlier-started gate; the log says "gate of <id> goes first (expedited)".

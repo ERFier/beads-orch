@@ -1,1 +1,0 @@
-Gate debt now files a P1 `openspec-candidate` with the label `gate-debt`, a target, a diagnosis and a scope, instead of a `role:` ticket at priority 2; `gate_debt_role` is ignored and `orch doctor` warns when a repo sets it; test-debt candidates get priority 1 unless the propagated priority is higher.
