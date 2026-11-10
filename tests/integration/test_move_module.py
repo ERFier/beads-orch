@@ -23,9 +23,12 @@ def _load():
 FILES = {
     "src/beads_orch/__init__.py": "",
     "src/beads_orch/util.py": "def log(x):\n    return x\n",
-    "src/beads_orch/config.py": "from . import util\nfrom .util import log\n\nC = log(1)\n",
+    "src/beads_orch/config.py": (
+        "import os  # type: ignore[x]\nfrom . import util\nfrom .util import log\n\nC = log(1)\n"
+    ),
     "src/beads_orch/loop.py": (
-        "from . import config, util\nfrom .config import C\nimport beads_orch.config\n\n"
+        "from . import (  # noqa: F401 - keep\n    config,\n    util,\n)\nfrom .config import C\n"
+        "import beads_orch.config\n\n"
         "def f():\n    return beads_orch.config.C + C + config.C\n"
     ),
     "src/beads_orch/app/__init__.py": "",
@@ -61,9 +64,12 @@ def test_move_rewrites_imports_patch_targets_and_docs(tree):
     changed, warns = _load().move(tree, "config", "platform.config")
     assert not (tree / "src/beads_orch/config.py").exists()
     moved = _read(tree, "src/beads_orch/platform/config.py")
-    assert "from .. import util\n" in moved and "from ..util import log\n" in moved
+    assert moved.startswith(
+        "import os  # type: ignore[x]\nfrom .. import util\nfrom ..util import log\n"
+    )
     loop = _read(tree, "src/beads_orch/loop.py")
-    assert "from . import util\nfrom .platform import config\n" in loop
+    assert "from . import util  # noqa: F401 - keep\n" in loop
+    assert "from .platform import config  # noqa: F401 - keep\n" in loop
     assert "from .platform.config import C\n" in loop
     assert "import beads_orch.platform.config\n" in loop
     assert "beads_orch.platform.config.C" in loop
