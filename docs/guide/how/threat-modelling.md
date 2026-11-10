@@ -3,7 +3,7 @@ Features: `threat-modelling`
 
 ## What it does
 
-In a repo with integration branches, a change with a `security-sensitive` ticket gets one change security review before its archive and change merge. The security reviewer checks the whole change diff against the threat model, and the change's tickets get only their normal review. Findings become planned fix tickets inside the change. The rounds are bounded by `general.max_review_rounds`; after the last round with changes requested, a human decides (`needs-human` on the epic).
+In a repo with integration branches, a change with a `security-sensitive` ticket gets one change security review before its archive and change merge. The security reviewer checks the whole change diff against the threat model, and the change's tickets get only their normal review. Findings become planned fix tickets inside the change. The rounds are bounded by `general.max_review_rounds`; after the last round with changes requested, a human decides (`needs-human` on the epic). orch also holds the epic when a ticket carrying the review's or the planning ticket's orch-key was not filed by orch (close that ticket, then remove `needs-human`), or when the review ticket was closed without a result (reopen it, then remove `needs-human`).
 
 Elsewhere, a `security-sensitive` ticket is reviewed by the security reviewer only when its work role is configured for review (`roles.*.review_role` is set). In that case orch uses the security review role instead of the normal review role, and the security reviewer checks the change against the threat model. A security-sensitive ticket whose role has no review role goes straight to merge or approval.
 
