@@ -6,6 +6,15 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.63.1] - 2026-11-10
+
+### Fixed
+
+- A change merge now waits, with a reason, while the change folder is still on the integration branch and no archive ticket exists, so a change is no longer merged unarchived.
+- A drain no longer holds the replanned ticket that finishes an in-flight mini change, so the drain can complete.
+- A unit that merges `develop` into a change's integration branch is no longer held with "foreign commits from <branch>" just because another open branch merged the same `develop` commits.
+
+
 ## [0.63.0] - 2026-11-09
 
 ### Changed

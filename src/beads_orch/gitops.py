@@ -930,7 +930,7 @@ def _head(path: str | Path, rev: str = "HEAD") -> str:
     return vcs("").resolve(rev, at=Path(path)) or ""
 
 
-MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children", "proposal", "foreign"})
+MERGE_HOLD_KINDS = frozenset({"env", "checkout", "children", "proposal", "foreign", "archive"})
 MERGE_WAIT_KINDS = frozenset({"moved", "change", "approval-moved"})
 
 
@@ -1165,7 +1165,8 @@ def foreign_commits(
     db: str, tid: str, s: dict, head: str, target: str, *, own: Iterable[str] = ()
 ) -> str | None:
     """REQ-106 (j): the refusal text when `head` carries unmerged commits of another open unit's
-    branch, else None. Uses only refs and orch's records; a failing git answer refuses."""
+    branch, else None. A commit already in `target` or in the repo's base branch is merged, not
+    foreign. Uses only refs and orch's records; a failing git answer refuses."""
     cwd = repo_path(db)
     tickets = list(ticket_repo(s).tickets())
     parts = tid.split(".")
@@ -1205,13 +1206,18 @@ def foreign_commits(
         if not all(re.fullmatch(r"(?:[0-9a-f]{40}|[0-9a-f]{64})", x) for x in bases):
             return failed
         for base in bases:
-            a = git(
-                "merge-base", "--is-ancestor", base, f"refs/heads/{target}", cwd=cwd, check=False
-            )
-            if a.returncode == 1:
+            # A shared commit already in the target, or in the repo's base branch (reviewed and
+            # merged there: two units that both merged a newer base share it), is not foreign.
+            for into in dict.fromkeys((target, base_of(db))):
+                a = git(
+                    "merge-base", "--is-ancestor", base, f"refs/heads/{into}", cwd=cwd, check=False
+                )
+                if a.returncode == 0:
+                    break
+                if a.returncode != 1:
+                    return failed
+            else:
                 return f"foreign commits from {approval.clean(b)}"
-            if a.returncode != 0:
-                return failed
     return None
 
 

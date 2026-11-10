@@ -54,6 +54,7 @@ class World:
         self.paths = {DB: root / "repo"}
         monkeypatch.setattr(gitops, "C", SimpleNamespace(repos=self.paths, root=root))
         monkeypatch.setattr(gitops, "repo_path", lambda db: self.paths[db])
+        monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
         monkeypatch.setattr(gitops, "ticket_repo", lambda s: SimpleNamespace(tickets=self._t))
         monkeypatch.setattr(gitops, "change_repo", lambda s: SimpleNamespace(changes=self._c))
         monkeypatch.setattr(
@@ -108,6 +109,25 @@ def test_req106_j_ancestor_commit_of_foreign_tip_is_refused(world):
 
 def test_req106_j_merge_base_already_in_target_is_clean(world):
     assert world.check("A", "feature/a") is None  # base of both is develop
+
+
+def test_req106_j_shared_base_branch_commit_is_not_foreign(world):
+    """Two units that both merged a newer develop share it; it is not foreign (beads-orch-unnz1)."""
+    repo = world.repo
+    _g(repo, "checkout", "-q", "-b", "change/x", "develop")
+    _commit(repo, "x.txt", "x\n")
+    _g(repo, "checkout", "-q", "develop")
+    _commit(repo, "d.txt", "d\n")  # develop moves on, change/x does not have it yet
+    _branch(repo, "feature/x.9", "change/x")
+    _merge(repo, "feature/x.9", "develop")  # the merge-develop unit of change/x
+    _merge(repo, "feature/b", "develop")  # another open unit merged the same develop
+    world.tickets.clear()
+    world.open[DB].clear()
+    world.ticket("X.9", "feature/x.9")
+    world.ticket("B", "feature/b")
+    assert world.check("X.9", "feature/x.9", target="change/x") is None
+    _merge(repo, "feature/x.9", "feature/b")  # B's own commits are still foreign
+    assert world.check("X.9", "feature/x.9", target="change/x") == "foreign commits from feature/b"
 
 
 def test_req106_j_closed_unit_is_not_considered(world):
