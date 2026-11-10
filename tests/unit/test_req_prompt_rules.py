@@ -70,8 +70,8 @@ def test_req25_a_every_prompt_is_recorded():
     assert {p.name for p in PROMPTS} == set(FIRST_LINES)
 
 
-def test_req25_a_the_writers_are_the_expected_nineteen():
-    assert len(_writers()) == 19
+def test_req25_a_the_writers_are_the_expected_twenty():
+    assert len(_writers()) == 20
     assert SNAPSHOT_ROOT <= {p.name for p in _writers()}
 
 
