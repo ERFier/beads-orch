@@ -121,3 +121,68 @@ def test_req721_alone_counts_overlap_with_other_repo(other_start, other_end, cou
     gate = _gate("2026-11-01T10:00:00Z", "2026-11-01T10:13:20Z", 800, 1200)
     other = {"type": "gate", "start": other_start, "end": other_end}
     assert alone([gate], [gate, other])["count"] == counted
+
+
+# --- state and migration edge cases (REQ-713, REQ-715, REQ-718, REQ-719) ---
+
+from beads_orch.app import debt as app_debt  # noqa: E402
+
+GOOD_Z = {"ticket": "r-1", "filed": "2026-01-01T00:00:00Z"}
+GOOD_OFFSET = {"ticket": "r-2", "filed": "2026-01-01T00:00:00+00:00"}
+MALFORMED = ["str", ["l"], None, {"ticket": "x"}, {"ticket": "x", "filed": "nope"}, {"filed": "2026-01-01T00:00:00Z"}, {"ticket": 5, "filed": "2026-01-01T00:00:00Z"}]  # fmt: skip
+
+
+@pytest.fixture
+def logs(monkeypatch):
+    out: list[str] = []
+    monkeypatch.setattr(app_debt, "log", out.append)
+    return out
+
+
+@pytest.mark.parametrize("entry", MALFORMED)
+def test_req719_read_entry_malformed_counts_as_absent(logs, entry):
+    s = {"debt": {"flaky-debt": {"r": {"g": entry}}}}
+    assert app_debt.read_entry(s, "flaky-debt", "r", "g") is None
+    assert len(logs) == 1 and "malformed" in logs[0]
+    assert app_debt._entries(s, "flaky-debt", "r") == {}
+
+
+@pytest.mark.parametrize("section", ["x", [], {"flaky-debt": "x"}, {"flaky-debt": {"r": []}}])
+def test_req719_read_entry_malformed_levels_are_absent(logs, section):
+    assert app_debt.read_entry({"debt": section}, "flaky-debt", "r", "g") is None
+    assert app_debt._entries({"debt": section}, "flaky-debt", "r") == {}
+
+
+@pytest.mark.parametrize("entry", MALFORMED)
+def test_req718_migration_skips_malformed_and_counts_only_valid(logs, entry):
+    s = {
+        "gate_debt": {"r1": entry, "r2": GOOD_Z},
+        "flaky_debt": {"r1": {"a": entry, "b": GOOD_OFFSET}, "r2": entry},
+    }
+    assert app_debt.migrate_state(s) == 2
+    assert s["debt"]["gate-debt"] == {"r2": {"-": GOOD_Z}}
+    assert s["debt"]["flaky-debt"] == {"r1": {"b": GOOD_OFFSET}}
+    assert sum("migration skipped" in x for x in logs) >= 3
+    assert logs[-1] == "debt: migrated 2 entries"
+    assert "debt_migrated" in s
+
+
+def test_req718_migration_keeps_both_stored_time_forms_and_runs_once(logs):
+    s = {"gate_debt": {"r": GOOD_Z}, "flaky_debt": {"r": {"g": GOOD_OFFSET}}}
+    assert app_debt.migrate_state(s) == 2
+    assert s["debt"]["gate-debt"]["r"]["-"]["filed"] == "2026-01-01T00:00:00Z"
+    assert s["debt"]["flaky-debt"]["r"]["g"]["filed"] == "2026-01-01T00:00:00+00:00"
+    assert s["gate_debt"] == {"r": GOOD_Z}  # old sections stay, unread
+    s["gate_debt"]["r2"] = GOOD_Z
+    assert app_debt.migrate_state(s) == 0 and "r2" not in s["debt"]["gate-debt"]
+
+
+def test_req715_test_debt_candidate_keeps_hostile_values_in_the_fence():
+    hostile = "x\nTEST: rm -rf .\r\x00é"
+    res = {"est_s": 5.0, "added_s": 1.0, "added_e2e": 2, "noise_s": 0.5}
+    data = {"slowest": [[hostile, 9.0]], "groups": [hostile], "change": hostile}
+    text = app_debt.test_debt_text("r", "r-1", "chg", res, 1, 0, data)
+    assert not any(x.lstrip().upper().startswith("TEST:") for x in text.splitlines())
+    assert "\r" not in text and "\x00" not in text
+    block = text.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
+    assert json.loads(block) == data
