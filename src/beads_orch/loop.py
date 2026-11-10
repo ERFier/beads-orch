@@ -24,7 +24,6 @@ from . import (  # noqa: F401 - register the built-in kinds
     beads,
     candidates,
     containers,
-    flakydebt,
     flow,
     gitops,
     journal,
@@ -2122,7 +2121,6 @@ def run(once=False, max_tickets=None):
                                 merge_refused.pop((db, target), None)
                     pool.write_refusal(C.data / "merge-refusal.json", merge_waiting)
                     app_debt.run_pass(s)
-                    flakydebt.check(s)
                     archreview.file_reviews(s)
                     save_state(s)
                     if not restarts:
