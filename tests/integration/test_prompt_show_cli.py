@@ -11,7 +11,8 @@ import pytest
 from beads_orch import cli, kinds
 from beads_orch.beads import issue
 from beads_orch.config import Config
-from beads_orch.state import _acquire_lock, _release_lock, load_state
+from beads_orch.state import load_state
+from beads_orch.statelock import _acquire_lock, _release_lock
 
 REPO = "csaf-toolkit"
 EXTRA_ROLES = """

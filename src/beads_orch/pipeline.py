@@ -60,6 +60,7 @@ from .config import (
     repo_path,
 )
 from .core.admission import StartRequest
+from .core.text import one_line
 from .core.units import (
     RELEASE_COMMIT_FIELDS,
     CloseCheck,
@@ -76,7 +77,7 @@ from .core.units import (
     UnitKind,
     UnitRef,
 )
-from .flow import check_change_name, one_line, valid_mark
+from .flow import check_change_name, valid_mark
 from .gitops import (
     _ID_OK,
     CANDIDATES_LINE_RE,  # noqa: F401 - re-exported

@@ -387,6 +387,7 @@ def test_req571_slots_imports():
         "rel:beads",
         "rel:config",
         "rel:core.admission",
+        "rel:core.text",
         "rel:core.units",
         "rel:flow",
         "rel:services.admission",

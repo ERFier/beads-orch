@@ -21,8 +21,8 @@ from .. import flowdef, journal
 from ..config import C
 from ..core.events import UnitTransitioned
 from ..core.flow import DriftKind, FlowEdge, FlowMachine, FlowState, Refusal, Transition
+from ..core.text import one_line
 from ..core.units import UnitKind, UnitRef
-from ..flow import one_line
 from ..hooks import Feature, register_feature
 from ..services.flowengine import FLAGS, FlowEngine
 from ..util import log, utc_z

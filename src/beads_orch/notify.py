@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from . import secrets
 from .approval import clean
 from .config import NOTIFY_EVENTS, NOTIFY_PRIORITIES, C, Config
-from .flow import one_line
+from .core.text import one_line
 from .hooks import CHANNELS, HOOKS, Feature, channel, emit, has_key, register_feature
 from .util import log
 

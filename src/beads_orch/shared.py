@@ -346,7 +346,7 @@ def adopt(s: dict, db: str, row: dict) -> None:
         if rec.branch is None and _branch_ok(db, tid, name):
             changes["branch"] = name
         else:
-            from .flow import one_line
+            from .core.text import one_line
 
             log(f"state: {tid} branch {one_line(name, 80)!r} in Beads ignored")
     if fresh:
@@ -374,7 +374,7 @@ def review_of(row: dict) -> str | None:
     head, dot, tail = rid.rpartition(".") if isinstance(rid, str) else ("", "", "")
     if dot and tail.isdigit() and head == value:
         return value
-    from .flow import one_line
+    from .core.text import one_line
 
     log(f"{rid}: review_of {one_line(value, 80)} is not its parent; ignored")
     return None

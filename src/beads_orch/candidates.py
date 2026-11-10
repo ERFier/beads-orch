@@ -37,6 +37,7 @@ from .beads import (
 )
 from .config import C, Config, all_dbs, integration_branches, root_of
 from .core.admission import StartRequest
+from .core.text import one_line
 from .core.units import (
     BugBatchRecord,
     RankingRecord,
@@ -46,7 +47,7 @@ from .core.units import (
     UnitKind,
     UnitRef,
 )
-from .flow import one_line, valid_mark
+from .flow import valid_mark
 from .ports.units import ChangeUnit
 from .services.admission import AdmissionFacts
 from .state import save_state

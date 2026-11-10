@@ -407,7 +407,7 @@ def _check_review_requests(repos: dict, *, providers: bool = True) -> None:
     """Validate `[repos.<db>.review_requests]` (ADR-0090); the token form is checked by secrets."""
     from urllib.parse import urlsplit
 
-    from . import hooks, reviewreq  # noqa: F401  (reviewreq registers the built-in providers)
+    from . import hooks
 
     for db, repo in repos.items():
         table = repo.get("review_requests") if isinstance(repo, dict) else None
@@ -426,10 +426,10 @@ def _check_review_requests(repos: dict, *, providers: bool = True) -> None:
             if key in table and not isinstance(table[key], str):
                 raise ConfigError(f"{where} {key} must be a string, got {table[key]!r:.60}")
         name = table["provider"]
-        if providers and name not in hooks.REVIEW_PROVIDERS:
+        known = hooks.REVIEW_PROVIDERS.keys() | hooks.BUILTIN_REVIEW_PROVIDERS
+        if providers and name not in known:
             raise ConfigError(
-                f"{where} provider {name[:40]!r} is not registered; "
-                f"registered: {sorted(hooks.REVIEW_PROVIDERS)}"
+                f"{where} provider {name[:40]!r} is not registered; registered: {sorted(known)}"
             )
         project = table["project"]
         if (

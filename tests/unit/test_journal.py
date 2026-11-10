@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import gatebackends, journal, pool, state
+from beads_orch import gatebackends, journal, pool, state, statelock
 from beads_orch.config import C
 
 
@@ -133,10 +133,10 @@ def test_read_oserror(jd):
 
 def test_state_lock_creates_and_removes(jd):
     lock = jd / "state.lock"
-    with state.state_lock():
+    with statelock.state_lock():
         assert lock.exists()
     assert not lock.exists()
-    with contextlib.suppress(RuntimeError), state.state_lock():
+    with contextlib.suppress(RuntimeError), statelock.state_lock():
         raise RuntimeError
     assert not lock.exists()
 

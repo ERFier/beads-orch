@@ -14,7 +14,8 @@ from datetime import datetime
 from pathlib import Path
 from statistics import median
 
-from . import flow, journal, pool, util
+from . import journal, pool, util
+from .core.text import one_line
 from .util import log
 
 HEARTBEAT_S = 300
@@ -64,8 +65,8 @@ def phase(
     try:
         started = time.monotonic()
         entry = Phase(
-            flow.one_line(subject),
-            flow.one_line(what),
+            one_line(subject),
+            one_line(what),
             0,
             datetime.now().astimezone(),
             started,

@@ -89,8 +89,9 @@ from .config import (
     tool_model,
     tool_strategy,
 )
+from .core.text import one_line
 from .core.units import RankingRecord, RankOpen, RunRequest
-from .flow import check_change_name, one_line
+from .flow import check_change_name
 from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
     approval_branch,
@@ -3442,6 +3443,7 @@ def cmd_config(a):
 def cmd_config_show(a):
     """Print the effective keys with their provenance; writes nothing, takes no lock (ADR-0086)."""
     from . import layers
+    from .app import gate as app_gate
 
     # log lines from records() go to stderr with --json
     picked = _config_select(a)
@@ -3450,7 +3452,7 @@ def cmd_config_show(a):
     sel, note = picked
     with contextlib.redirect_stdout(sys.stderr) if a.json else contextlib.nullcontext():
         recs = layers.records(C, sel)
-        comps = layers.components(C, sel.repo, sel.paths)
+        comps = app_gate.rule_components(C, sel.repo, sel.paths)
         scopes = layers.scope_lines(C)
     if note:
         print(f"config show: {note}", file=sys.stderr)

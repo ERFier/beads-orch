@@ -330,7 +330,7 @@ def slot_wait_of(v: object) -> dict | None:
 
 def _values(kind: RunKind, db: str, raw: dict) -> dict[str, Any]:
     """The constructor fields of the record of `kind` read from a stored entry of this schema."""
-    from ..flow import one_line
+    from ..core.text import one_line
 
     entry_key = f"{_SECTION[kind]}:{db}"
     # `version` is the release version here, `v` the schema and `record_version` the version.
@@ -449,7 +449,7 @@ def _ignored(kind: RunKind, db: str, raw: Mapping[str, object]) -> bool:
     """True for an entry of another schema; logs it once per process."""
     if "v" not in raw or raw["v"] == 1:
         return False
-    from ..flow import one_line
+    from ..core.text import one_line
 
     tag = (_PREFIX[kind], db, repr(raw["v"]))
     if tag not in _WARNED_VERSION:
@@ -810,7 +810,7 @@ def migrate_unreleased(doc: dict) -> tuple[dict, int | None]:
     Runs not yet past `follow-up` get a request at their commit. A malformed record or run is
     skipped and logged.
     """
-    from ..flow import one_line
+    from ..core.text import one_line
 
     if "follow_ups_migrated" in doc:
         return doc, None

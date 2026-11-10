@@ -75,8 +75,8 @@ from .config import (
     role_tools,
 )
 from .core.admission import StartRequest
+from .core.text import one_line
 from .core.units import PendingReview, UnitKind
-from .flow import one_line
 from .gitops import (
     change_epic,
     change_of,

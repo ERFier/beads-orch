@@ -338,17 +338,17 @@ def test_emit_from_two_threads_never_interleaves_a_hook(monkeypatch: pytest.Monk
 def test_req270_claim_does_not_nest_the_state_lock(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from beads_orch import state
+    from beads_orch import statelock
 
     _question_env(tmp_path, monkeypatch)
-    real = state._acquire_lock
+    real = statelock._acquire_lock
 
     def acquire(lock_path):  # a nested take fails at once instead of after 10 s
         if Path(lock_path).exists():
             raise TimeoutError(f"nested take of {lock_path}")
         return real(lock_path)
 
-    monkeypatch.setattr(state, "_acquire_lock", acquire)
+    monkeypatch.setattr(statelock, "_acquire_lock", acquire)
     q = {"id": "q1", "db": "r", "blocks": "t-1", "question": "Why?", "answer": None}
     _save_question(q)
     repo = FileQuestions()

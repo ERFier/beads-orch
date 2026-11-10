@@ -18,7 +18,8 @@ from typing import TypeGuard
 
 from beads_orch.approval import clean
 from beads_orch.candidates import NAME_RE
-from beads_orch.flow import check_change_name, one_line
+from beads_orch.core.text import one_line
+from beads_orch.flow import check_change_name
 from beads_orch.gitops import _ID_OK
 from beads_orch.journal import iso
 from beads_orch.store.runs import in_flight_of, slot_wait_of

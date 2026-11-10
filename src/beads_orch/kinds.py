@@ -78,6 +78,7 @@ from .config import (
     root_of,
     tool_tier,
 )
+from .core.text import one_line
 from .core.units import (
     BugBatchRecord,
     ChangeRecord,
@@ -88,7 +89,6 @@ from .core.units import (
     TicketRecord,
     WorkPackageRecord,
 )
-from .flow import one_line
 from .gitops import (
     RESULT_NAME,
     KeepError,

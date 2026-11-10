@@ -32,10 +32,11 @@ from .util import log
 
 if TYPE_CHECKING:
     from .core.events import Event
-    from .strategies import Strategy
 
 KINDS: dict[str, Callable] = {}
-STRATEGIES: dict[str, Strategy] = {}
+#: name -> instance of a `strategies.Strategy` subclass; typed at the use sites (platform may
+#: not import the adapter that defines the class, ADR-0168 Decision 2).
+STRATEGIES: dict[str, Any] = {}
 HOOKS: dict[str, list[Callable]] = {}
 STEP_KINDS: dict[str, Callable] = {}
 BUILTIN_STEP_KINDS = frozenset(

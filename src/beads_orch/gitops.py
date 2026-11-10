@@ -57,6 +57,7 @@ from .config import (
     repo_path,
     root_of,
 )
+from .core.text import one_line
 from .core.units import MiniChangeRecord, ResolutionRecord, TicketRecord, UnitKind, UnitRef
 from .gatebackends import (
     _ID_OK,
@@ -271,7 +272,7 @@ def paths_text(paths: list[str]) -> str:
     Paths are untrusted (raw names from a tree an agent wrote): each goes through `one_line`."""
     if not paths:
         return "(no paths reported)"
-    text = ", ".join(flow.one_line(p, 200) for p in paths[:20])
+    text = ", ".join(one_line(p, 200) for p in paths[:20])
     if len(paths) > 20:
         text += f" (+{len(paths) - 20} more)"
     return text
@@ -620,7 +621,7 @@ def _hand_written(db: str, e: dict, rec: ChangeUnit) -> list[str]:
         if r.returncode == 0:
             ids, dropped = parse_candidates_line(r.stdout or "")
             if dropped:
-                shown = flow.one_line(approval.clean(", ".join(dropped)), 200)
+                shown = one_line(approval.clean(", ".join(dropped)), 200)
                 log(f"pipeline {db}: close-candidates: dropped from the Candidates line: {shown}")
             return ids
     return []
@@ -974,7 +975,7 @@ def id_scan(db: str, prefix: str) -> dict[str, set[IdNumber]]:
         if result.returncode != 0 and not (args[0] == "grep" and result.returncode == 1):
             raise RuntimeError(
                 f"ids: cannot read the branches of {db}: "
-                f"{flow.one_line(approval.clean(result.stderr), 200)}"
+                f"{one_line(approval.clean(result.stderr), 200)}"
             )
         return result.stdout if result.returncode == 0 else ""
 
@@ -2332,7 +2333,7 @@ def _base_moved_since(db: str, ticket: dict, base: str) -> bool:
     counts as unmoved: the episode then goes to the human instead of getting a second ticket.
     """
     m = re.search(
-        rf"^Merging {re.escape(flow.one_line(base, 200))} \(([0-9a-f]{{40,64}})\) into ",
+        rf"^Merging {re.escape(one_line(base, 200))} \(([0-9a-f]{{40,64}})\) into ",
         str(ticket.get("description") or ""),
         re.MULTILINE,
     )
@@ -2380,7 +2381,7 @@ def _end_episode(db: str, rec: ChangeUnit, s: dict, contained: bool) -> None:
                     repo.unlink_review(db, rid)
                 bd_close(db, ct, reason)
             except Exception as e:  # noqa: BLE001
-                log(f"{k}: resolution ticket {ct} not closed: {flow.one_line(str(e), 200)}")
+                log(f"{k}: resolution ticket {ct} not closed: {one_line(str(e), 200)}")
                 return
             known = ticket_repo(s).get(db, ct)
             remove_worktree(db, ct, (known.branch if known is not None else None) or branch_name(i))
@@ -2415,7 +2416,7 @@ def _priority_or_none(db: str, tid: str) -> object:
     try:
         return issue(db, tid).get("priority")
     except Exception as e:  # noqa: BLE001 - a priority lookup never blocks the change
-        log(f"{db}:{tid}: priority unreadable: {type(e).__name__}: {flow.one_line(str(e), 200)}")
+        log(f"{db}:{tid}: priority unreadable: {type(e).__name__}: {one_line(str(e), 200)}")
         return None
 
 
@@ -2441,7 +2442,7 @@ def _create_resolution(
     The description is orch's text only: paths are cleaned and stay inline (ADR-0038)."""
     k = rec.key
     rp = repo_path(db)
-    shown = paths_text([flow.one_line(p, 200) for p in paths])
+    shown = paths_text([one_line(p, 200) for p in paths])
     try:
         heads = [
             git("rev-parse", f"refs/heads/{ref}", cwd=rp).stdout.strip() for ref in (base, name)
@@ -2468,8 +2469,8 @@ def _create_resolution(
             marks_state,
         )
         desc = (
-            f"Merging {flow.one_line(base, 200)} ({heads[0]}) into "
-            f"{flow.one_line(name, 200)} ({heads[1]}) conflicts in: {shown}."
+            f"Merging {one_line(base, 200)} ({heads[0]}) into "
+            f"{one_line(name, 200)} ({heads[1]}) conflicts in: {shown}."
         )
         tid = ensure_ticket(
             db,
@@ -2485,7 +2486,7 @@ def _create_resolution(
             inherit_labels=False,  # an epic's ready-to-merge would send the branch to the queue
         )
     except Exception as e:  # noqa: BLE001
-        log(f"{k}: resolution ticket not created: {type(e).__name__}: {flow.one_line(str(e), 200)}")
+        log(f"{k}: resolution ticket not created: {type(e).__name__}: {one_line(str(e), 200)}")
         return False
     flags.publish_created("gitops", db, tid, carry_policy.RESOLUTION, rec.epic)
     _apply(s, rec, lambda r: r.resolving(tid))

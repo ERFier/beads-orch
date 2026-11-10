@@ -1951,7 +1951,7 @@ Three properties matter:
 
 - **`runs` is a per-entry section of `save_state`** (PD8): `runs` is in `state._DICT_SECTIONS`. Tests: `tests/unit/test_state.py::test_req264_runs_entries_of_two_state_copies_are_both_kept` and `::test_req264_tickets_entries_of_two_state_copies_are_both_kept_and_runs_end_empty`.
 - **Every reader run uses its slot, not `C.snap`** (PD4): the answerer, the ranker, the planner kinds and the system roles run in their leased slot with its result path, and `_run_once` deletes only its own result file. Tests: `tests/integration/test_gitops.py::test_req269_two_readers_at_once`, `::test_req269_plan_reads_its_own_slot`, `tests/integration/test_snapshot_slots.py::test_req269_answer_and_rank_at_once_use_their_own_slot` and `::test_req269_run_once_deletes_only_its_own_result`.
-- **The Jobs block cleans every printed field** (PD9): `cli._job_lines` prints every value from `runs`, an old `running` marker and `pool.json` through `flow.one_line`. Test: `tests/integration/test_req_status_text.py::test_req274_no_raw_control_characters`.
+- **The Jobs block cleans every printed field** (PD9): `cli._job_lines` prints every value from `runs`, an old `running` marker and `pool.json` through `core.text.one_line`. Test: `tests/integration/test_req_status_text.py::test_req274_no_raw_control_characters`.
 
 ## Id-allocation assessment (ADR-0051)
 

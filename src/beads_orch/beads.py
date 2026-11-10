@@ -16,8 +16,8 @@ from datetime import date
 from pathlib import Path
 
 from .config import all_dbs, repo_path
+from .core.text import one_line
 from .feature_registry import Feature, register_feature
-from .flow import one_line
 from .shared import instance_id, known_instance_id
 from .util import log, sh
 

@@ -3,7 +3,7 @@
 `FileQuestions` is the only code that reads or writes the files. It keeps no cache and reads
 `C.qdir` at call time. Writes go through `util.atomic_write` under the state lock; the store
 never calls `save_state`. Module-level imports stay at `core`, `ports`, `config` and `util`;
-`state.state_lock` is imported inside the writing function.
+`statelock.state_lock` is imported inside the writing function.
 """
 
 from __future__ import annotations
@@ -149,7 +149,7 @@ class FileQuestions:
         return None
 
     def put(self, record: QuestionRecord) -> QuestionRecord:
-        from ..state import state_lock
+        from ..statelock import state_lock
 
         with state_lock():
             held = _disk_version(_file(record.db, record.id))
@@ -166,7 +166,7 @@ class FileQuestions:
         qid: str,
         change: Callable[[QuestionRecord | None], QuestionRecord | None],
     ) -> QuestionRecord | None:
-        from ..state import state_lock
+        from ..statelock import state_lock
 
         path = _file(db, qid)
         with state_lock():

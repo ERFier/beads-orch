@@ -30,6 +30,7 @@ from ..beads import (
 )
 from ..beads import issue as bd_issue
 from ..config import C, ConfigError, all_dbs, base_of, integration_branches, level_of, root_of
+from ..core.text import one_line
 from ..core.units import UnitKind, UnitRef
 from ..gitops import _ID_OK, approval_tip, change_epic, integration_branch, ticket_base
 from ..services import flowview
@@ -462,7 +463,7 @@ def build(
 
 
 def _reason(exc: Exception) -> str:
-    return flow.one_line(str(exc) or type(exc).__name__, 200)
+    return one_line(str(exc) or type(exc).__name__, 200)
 
 
 def _ok(value: object) -> bool:
@@ -498,7 +499,7 @@ def _row_facts(
         dtype = dep.get("dependency_type") if isinstance(dep, dict) else None
         if not _ok(target) or not isinstance(dtype, str) or dtype == "parent-child":
             continue
-        cut = flow.one_line(dtype, 40)
+        cut = one_line(dtype, 40)
         if cut:
             deps.append((str(target), cut))
     parent = x.get("parent")

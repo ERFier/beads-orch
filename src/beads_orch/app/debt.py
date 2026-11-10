@@ -33,7 +33,7 @@ from ..beads import (
 )
 from ..config import C, all_dbs, key
 from ..core.events import Event
-from ..flow import one_line
+from ..core.text import one_line
 from ..kinds import NO_CHANGE_REASON
 from ..notify import event as notify_event
 from ..notify import ticket_text as notify_text

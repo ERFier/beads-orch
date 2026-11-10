@@ -609,7 +609,7 @@ def read_approval(db: str, i: dict, s: dict) -> bool:
 
 def _read_approval(db: str, i: dict, s: dict, rec: dict, table: dict, approvers: set) -> bool:
     from . import gitops
-    from .flow import one_line
+    from .core.text import one_line
     from .notify import event, ticket_text
 
     tid = i["id"]

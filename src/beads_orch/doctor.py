@@ -62,6 +62,7 @@ from .hooks import (
     has_key,
     register_feature,
 )
+from .strategies import Strategy
 from .util import child_env, direct_url_editable, git, own_group, program_path, sh, temp_usage
 
 STATUSES = ("ok", "warn", "fail")
@@ -1071,7 +1072,7 @@ def _tool(ctx: Context) -> list[Result]:
                 f"install {prog} or add its directory to PATH",
             )
         ]
-    s = STRATEGIES[tool_strategy(_item(ctx), _cfg(ctx))]
+    s: Strategy = STRATEGIES[tool_strategy(_item(ctx), _cfg(ctx))]
     stem = re.split(r"[/\\]", prog)[-1].lower()
     for ext in (".exe", ".cmd", ".bat"):
         if stem.endswith(ext):
@@ -1756,7 +1757,7 @@ def _live_word(s, stdout: str, stderr: str) -> str:
 
 def _live(ctx: Context) -> list[Result]:
     tool = _item(ctx)
-    s = STRATEGIES[tool_strategy(tool, ctx.cfg)]
+    s: Strategy = STRATEGIES[tool_strategy(tool, ctx.cfg)]
     cmd = list(_cfg(ctx).tools[tool].get("cmd") or [])
     argv = s.command(cmd, LIVE_PROMPT, session=str(uuid.uuid4()), resume=False)
     with tempfile.TemporaryDirectory(prefix="orch-doctor-live-", ignore_cleanup_errors=True) as tmp:

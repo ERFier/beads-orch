@@ -65,8 +65,8 @@ from .config import (
     tool_strategy,
     tool_tier,
 )
+from .core.text import one_line
 from .failures import classify_agent
-from .flow import one_line
 from .gitops import (
     RESULT_NAME,
     files_paths,
@@ -75,6 +75,7 @@ from .gitops import (
 from .pool import pool_need
 from .state import decisions_text, memories_text
 from .store.questions import questions as question_repo
+from .strategies import Strategy
 from .util import TERM_ENV, direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
 GIT_CHECK_TIMEOUT_S = 30
@@ -1044,7 +1045,7 @@ def _run_agent(
     `s` is the state dict whose ticket entry records the seen policy labels.
     """
     t = C.tools[tool]
-    strategy = hooks.STRATEGIES[tool_strategy(tool)]
+    strategy: Strategy = hooks.STRATEGIES[tool_strategy(tool)]
     session = str(uuid.uuid4())
     try:
         cmd = strategy.command(t["cmd"], prompt, session, False)

@@ -18,6 +18,7 @@ from .. import flow, hooks
 from ..beads import has_label, issue, open_issues
 from ..config import C, all_dbs, key
 from ..core.admission import StartRequest
+from ..core.text import one_line
 from ..core.units import (
     BugBatchRecord,
     MiniChangeRecord,
@@ -26,7 +27,7 @@ from ..core.units import (
     RunState,
     UnitKind,
 )
-from ..flow import check_change_name, one_line, valid_mark
+from ..flow import check_change_name, valid_mark
 from ..services.admission import (
     AdmissionFacts,
     AdmissionManager,
@@ -143,7 +144,7 @@ def drain_progress(
     try:
         rows = open_by_db if open_by_db is not None else _open_rows()
     except Exception as e:  # noqa: BLE001 - a bd failure never ends a drain
-        log(f"drain: open tickets unreadable: {type(e).__name__}: {flow.one_line(str(e), 200)}")
+        log(f"drain: open tickets unreadable: {type(e).__name__}: {one_line(str(e), 200)}")
         return 1
     left = started_left(s, facts, rows)
     done = left == 0 and jobs_running == 0
@@ -619,7 +620,7 @@ def facts(
         except Exception as e:  # noqa: BLE001 - a failing read refuses new work this pass
             if db not in _LOGGED_FAILS:
                 _LOGGED_FAILS.add(db)
-                why = flow.one_line(str(e), 200)
+                why = one_line(str(e), 200)
                 log(f"{db}: admission facts unreadable: {type(e).__name__}: {why}")
             per_repo[db] = RepoSlots(lim, ("?",) * lim)  # full: nothing new, started work goes on
     from .. import schedule  # lazy: agentcli imports gitops and must not load it (REQ-255)

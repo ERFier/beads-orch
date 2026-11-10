@@ -6,7 +6,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 
-from .flow import one_line
+from .core.text import one_line
 from .journal import duration_text
 
 

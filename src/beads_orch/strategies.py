@@ -526,7 +526,7 @@ def provider_of(tool: str) -> str:
     p = config.tool_provider(tool)
     if p:
         return p
-    s = hooks.STRATEGIES.get(config.tool_strategy(tool))
+    s: Strategy | None = hooks.STRATEGIES.get(config.tool_strategy(tool))
     return s.default_provider if s and s.default_provider else tool
 
 
@@ -535,7 +535,7 @@ def family_of(tool: str) -> str | None:
     f = config.tool_family(tool)
     if f:
         return f
-    s = hooks.STRATEGIES.get(config.tool_strategy(tool))
+    s: Strategy | None = hooks.STRATEGIES.get(config.tool_strategy(tool))
     return s.default_family if s else None
 
 
@@ -549,7 +549,7 @@ def effective_family(tool: str, cfg: config.Config | None = None) -> str:
     f = config.tool_family(tool, cfg)
     if f:
         return f
-    s = hooks.STRATEGIES.get(config.tool_strategy(tool, cfg))
+    s: Strategy | None = hooks.STRATEGIES.get(config.tool_strategy(tool, cfg))
     if s and s.default_family:
         return s.default_family
     p = config.tool_provider(tool, cfg)

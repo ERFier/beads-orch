@@ -213,15 +213,6 @@ def check_change_name(name: str) -> str:
     return name
 
 
-def one_line(text: object, n: int = 80) -> str:
-    """Return the first line of untrusted text, made printable and cut to n characters."""
-    if text is None:
-        return ""
-    lines = str(text).splitlines()
-    first = lines[0] if lines else ""
-    return "".join(ch if ch.isprintable() else "?" for ch in first)[:n]
-
-
 def age_text(ts: str | None, now: datetime) -> str:
     """Format now - ts as <m>m, <h>h<mm>m or <d>d<h>h; ? when ts is missing or unparseable."""
     if not ts or not isinstance(ts, str):

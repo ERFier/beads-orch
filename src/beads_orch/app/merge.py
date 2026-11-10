@@ -25,8 +25,8 @@ from ..core.merge import (
     MergeSpec,
     MergeStep,
 )
+from ..core.text import one_line
 from ..core.units import BugBatchRecord, ChangeRecord, TicketRecord, UnitKind, UnitRef
-from ..flow import one_line
 from ..ports.merge import MergeSteps
 from ..ports.tracker import Issue
 from ..ports.units import ChangeUnit, TicketRepository
