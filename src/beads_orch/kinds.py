@@ -1824,7 +1824,8 @@ def _handle_change_review(db, i, s, rid, key, res, tool) -> None:
 def _change_review_due(db: str, tid: str, s: dict) -> bool:
     """True when `tid` belongs to a change whose change security review is due (REQ-705).
 
-    Membership comes only from orch's change store (record tickets), never from labels. The
+    Membership comes only from orch's change store (record tickets); no label is read
+    (REQ-131 (e)): every Change or BugBatch with an integration branch and a role is due. The
     epic of the change keeps the per-ticket swap. Any failure reads as "not due"."""
     try:
         for rec in change_repo(s).changes(db):
@@ -1841,11 +1842,9 @@ def _change_review_due(db: str, tid: str, s: dict) -> bool:
             role = C.general.get(
                 "security_review_role", confkeys.default("general.security_review_role")
             )
-            members = [labels(issue(db, t)) for t in sorted({*rec.tickets, rec.epic})]
             if changesecurity.due(
-                rec.ref.kind, bool(rec.integration_branch), role if isinstance(role, str) else "",
-                members,
-            ):  # fmt: skip
+                rec.ref.kind, bool(rec.integration_branch), role if isinstance(role, str) else ""
+            ):
                 return True
     except Exception as e:  # noqa: BLE001 - an unreadable store keeps the per-ticket swap
         log(f"{tid}: change records not read: {one_line(e, 200)}")

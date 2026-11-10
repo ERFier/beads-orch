@@ -12,7 +12,6 @@ from collections.abc import Collection, Iterable, Mapping, Sequence
 
 from ..core.units import UnitKind
 
-LABEL = "security-sensitive"
 MAX_TICKETS = 200
 MAX_IDS = 200
 MAX_FINDINGS = 30
@@ -25,18 +24,13 @@ _ID_RE = re.compile(r"\b(SREQ|REQ)-([0-9]{1,9})\b", re.ASCII)
 _FINDING_KEYS = ("file", "issue", "fix")
 
 
-def due(
-    kind: UnitKind,
-    has_branch: bool,
-    role: str,
-    labels_of_members: Iterable[Collection[str]],
-) -> bool:
-    """True when a change or bug batch with an integration branch has a sensitive member."""
+def due(kind: UnitKind, has_branch: bool, role: str) -> bool:
+    """True for a change or bug batch with an integration branch and a security review role.
+
+    No Beads label decides it (ADR-0165 Decision 1, REQ-131 (e))."""
     if kind not in (UnitKind.CHANGE, UnitKind.BUG_BATCH) or not has_branch:
         return False
-    if not isinstance(role, str) or not role.strip():
-        return False
-    return any(not isinstance(labels, str) and LABEL in labels for labels in labels_of_members)
+    return isinstance(role, str) and bool(role.strip())
 
 
 def ids(texts: Iterable[str]) -> list[str]:
