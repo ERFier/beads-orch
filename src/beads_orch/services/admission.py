@@ -290,12 +290,18 @@ class AdmissionManager:
     def order(self, waiting: Sequence[ResourceNeed]) -> list[int]:
         """Positions of the waiting starts in the order they are served (REQ-673).
 
-        Waiting release gates come first, each in the order it began to wait; every other start
-        keeps its order behind them.
+        Waiting release gates come first, then the gates of expedited units (rank 1), then every
+        other start (rank 2); each rank keeps the order in which the starts began to wait. An
+        agent start is never reordered by `expedited`.
         """
-        return sorted(
-            range(len(waiting)), key=lambda i: (0 if is_release_gate(waiting[i]) else 1, i)
-        )
+
+        def rank(i: int) -> int:
+            need = waiting[i]
+            if is_release_gate(need):
+                return 0
+            return 1 if need.gate and need.expedited else 2
+
+        return sorted(range(len(waiting)), key=lambda i: (rank(i), i))
 
     def resource(
         self,
