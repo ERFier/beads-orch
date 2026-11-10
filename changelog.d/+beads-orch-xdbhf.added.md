@@ -1,1 +1,0 @@
-orch keeps one registry of debt detectors (gate debt, flaky debt and test debt) that files every debt ticket through one path, with a cap per check and a line in the run journal per filing; `orch metrics --debt` shows the filed and reused debt per repo and detector.
