@@ -11,22 +11,29 @@ from __future__ import annotations
 
 import copy
 import math
+import re
+import statistics
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from .. import hooks, journal
-from ..beads import bd_create, ensure_ticket, find_keyed
+from ..beads import bd_create, ensure_ticket, find_keyed, has_label, issue, open_issues
 from ..config import C, all_dbs, key
 from ..flow import one_line
+from ..kinds import NO_CHANGE_REASON
 from ..notify import event as notify_event
 from ..notify import ticket_text as notify_text
 from ..services import debt as service
 from ..services.debt import Detector, Finding
 from ..util import log, parse_time, utc_z
+from . import archreview
 
 #: The group of a finding about the whole repo (gate debt).
 REPO_GROUP = "-"
+#: Detectors whose repo-group ticket may be an open one made before it carried an orch-key.
+_LEGACY_UNKEYED = frozenset({"gate-debt"})
 
 _registry: dict[str, Detector] = {}
 #: Per detector: the journal and config signature of its last complete run.
@@ -139,6 +146,11 @@ def migrate_state(s: dict) -> int:
     return n
 
 
+def _open_unkeyed_gate_debt(db: str) -> str | None:
+    """An open gate-debt ticket filed before it carried an orch-key, else None."""
+    return next((str(x["id"]) for x in open_issues(db) if has_label(db, x, "gate-debt")), None)
+
+
 def _number(value: float | None) -> float | None:
     return float(value) if value is not None and math.isfinite(value) else None
 
@@ -162,7 +174,19 @@ def file_findings(s: dict, db: str, detector: Detector, findings: list[Finding])
     is open are reused (REQ-717). State and journal lines are written only after every
     ticket exists, so a failing `bd` call leaves no entry. Returns the held-back findings.
     """
-    open_keys = {f.key for f in findings if find_keyed(db, f.key, False) is not None}
+
+    def legacy_of(f: Finding) -> Callable[[], str | None] | None:
+        if detector.name in _LEGACY_UNKEYED and f.group == REPO_GROUP:
+            return lambda: _open_unkeyed_gate_debt(db)
+        return None
+
+    def is_open(f: Finding) -> bool:
+        if find_keyed(db, f.key, False) is not None:
+            return True
+        legacy = legacy_of(f)
+        return legacy is not None and legacy() is not None
+
+    open_keys = {f.key for f in findings if is_open(f)}
     create, reuse, held_back = service.plan(findings, open_keys, detector.cap)
     done: list[tuple[Finding, str, str]] = []
     for finding in [*create, *reuse]:
@@ -178,11 +202,14 @@ def file_findings(s: dict, db: str, detector: Detector, findings: list[Finding])
             itype,
             create=bd_create,
             closed_ok=False,
+            legacy=legacy_of(finding),
         )
         created = finding.key not in open_keys
         done.append((finding, tid, "filed" if created else "reused"))
         if created:
-            log(f"{db}: filed {tid} ({detector.name}: {one_line(finding.title, 120)})")
+            extra = "".join(f"; {one_line(n, 200)}" for n in finding.notes)
+            log(f"{db}: filed {tid} ({detector.name}: {one_line(finding.title, 120)}{extra})")
+            archreview.request_review(db, detector.name)
             if detector.notify:
                 notify_event(
                     detector.notify,
@@ -225,11 +252,11 @@ def run_pass(s: dict) -> None:
         due = [d for d in due if _seen.get(d.name) != sig]
         if not due:
             return
-        lines = journal.read()
         dbs = list(all_dbs())
     except Exception as ex:  # noqa: BLE001 - the check never stops the loop
         log(f"debt check failed: {type(ex).__name__}: {one_line(ex, 200)}")
         return
+    lines: list[dict] | None = None  # read once, and only when a detector applies to a repo
     completed: list[str] = []
     for d in due:
         complete = True
@@ -237,6 +264,8 @@ def run_pass(s: dict) -> None:
             try:
                 if not d.applies(C, db):
                     continue
+                if lines is None:
+                    lines = journal.read()
                 inputs = Inputs(db, lines, C, _entries(s, d.name, db), journal.now())
                 if file_findings(s, db, d, d.detect(inputs)):
                     complete = False
@@ -250,6 +279,161 @@ def run_pass(s: dict) -> None:
     for name in completed:
         _seen[name] = sig
 
+
+_DEBT_ID_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,199}")  # never an option like --help
+_NO_TESTS_LINE = (
+    "No gate in the window reported per-test data; a gate command can write JUnit XML into "
+    "the directory named by ORCH_GATE_REPORT."
+)
+_GATE_SCOPE = (
+    "Merge tests that check the same behaviour, demote tests to a cheaper tier "
+    "(e2e → integration → unit), or remove redundant tests, while every spec scenario and "
+    "every requirement id stays covered by at least one test. You may also change the gate "
+    "configuration. Run the test files you changed and the unit tier, not the full merge "
+    "gate: orch measures the gate after the merge (`orch metrics --tests`). The review judges "
+    "the change by the coverage it keeps, not by a measured gate time. Report which tests you "
+    "merged, demoted or removed and the estimated saving per file."
+)
+
+
+def _gate_diagnosis(last: dict | None, phases: dict | None, previous: str | None) -> str:
+    lines = [
+        "Check the `utilisation` and `alone` values of the data below first: a low "
+        "utilisation or gates that overlapped other gates point to the configuration, not "
+        "to the tests.",
+        "Then look for causes in the configuration: the worker count, scheduling, and the "
+        "gate selection.",
+        "Then read the phase medians in `phases` (where present): they show how much of the "
+        "gate the tests take.",
+        "Only then reduce the test count, starting with the slowest files and tests.",
+    ]
+    if last is None:
+        lines.append(_NO_TESTS_LINE)
+    if previous is not None:
+        lines.append(
+            f"The previous gate-debt ticket {previous} closed without a change; look at the "
+            "data again before you conclude that nothing can be reduced."
+        )
+    return "\n".join(lines)
+
+
+def gate_debt_text(
+    repo: str,
+    median: float,
+    target: int,
+    window: int,
+    last: dict | None,
+    previous: str | None = None,
+    profile: journal.Profile | None = None,
+    window_lines: list[dict] | None = None,
+    all_gates: list[dict] | None = None,
+) -> str:
+    """The candidate text of gate debt; `last` is the newest window line with tests.
+
+    `previous` names the last debt ticket of the repo when it closed without a change.
+    `window_lines` are the window's gate lines (phase medians, REQ-537, utilisation and
+    alone); `all_gates` are every gate line of the journal, for `alone`.
+    """
+    window_lines = window_lines or []
+    phases = journal.debt_phases(window_lines) if window_lines else None
+    block: dict = {}
+    if last is not None:
+        block = {"ticket": last["ticket"], "start": last["start"], "tests": last["tests"]}
+    if phases is not None:
+        block["phases"] = phases
+    if profile is not None:
+        block["profile"] = journal.profile_text(profile)
+    block["utilisation"] = service.utilisation(window_lines)
+    block["alone"] = service.alone(window_lines, all_gates or [])
+    target_line = (
+        f"median full merge gate <= {target} s (repos.{repo}.gate_target_s); measured "
+        f"{round(median)} s over the last {window} gates "
+        f"({journal.profile_text(profile) if profile is not None else 'unknown profile'})."
+    )
+    intro = (
+        "The last test summary, the phase medians, the utilisation and the gates that ran "
+        "alone in the window, from orch's run journal"
+        if last is not None
+        else "The phase medians, the utilisation and the gates that ran alone in the window, "
+        "from orch's run journal"
+    )
+    return service.candidate_text(
+        "gate-debt", target_line, _gate_diagnosis(last, phases, previous), _GATE_SCOPE, intro, block
+    )
+
+
+def _unchanged_debt_ticket(db: str, entry: object) -> str | None:
+    """The recorded debt ticket when it was closed without a change, else None; never raises."""
+    tid = entry.get("ticket") if isinstance(entry, dict) else None
+    if not isinstance(tid, str) or not _DEBT_ID_RE.fullmatch(tid):
+        return None
+    try:
+        i = issue(db, tid)
+    except Exception as ex:  # noqa: BLE001 - a lost ticket only drops the line
+        log(f"{db}: previous gate-debt ticket {tid} unreadable: {type(ex).__name__}")
+        return None
+    reason = i.get("close_reason") if isinstance(i, dict) else None
+    closed = isinstance(i, dict) and i.get("status") == "closed"
+    if closed and isinstance(reason, str) and reason.startswith(NO_CHANGE_REASON):
+        return tid
+    return None
+
+
+def _gate_debt_applies(cfg: Any, db: str) -> bool:
+    return cfg.repos[db].get("gate_target_s") is not None
+
+
+def _detect_gate_debt(inputs: Inputs) -> list[Finding]:
+    """The gate-debt measurement: the window's median against `gate_target_s` (REQ-713)."""
+    cfg = inputs.cfg.repos[inputs.db]
+    target = cfg["gate_target_s"]
+    size = cfg.get("gate_target_window", 10)
+    entry = inputs.state.get(REPO_GROUP)
+    after = parse_time(entry["filed"]) if entry is not None else None
+    window = journal.debt_window(inputs.lines, inputs.db, after, size)
+    if len(window) < size:
+        return []
+    median = statistics.median(d["duration_s"] for d in window)
+    if median <= target:
+        return []
+    last = next((x for x in reversed(window) if isinstance(x.get("tests"), dict)), None)
+    previous = _unchanged_debt_ticket(inputs.db, entry) if entry is not None else None
+    profile = journal.gate_profile(window[-1])
+    gates = [x for x in inputs.lines if x.get("type") == "gate"]
+    text = gate_debt_text(inputs.db, median, target, size, last, previous, profile, window, gates)
+    return [
+        Finding(
+            group=REPO_GROUP,
+            key=f"gate-debt:{inputs.db}",
+            title=f"Reduce gate time of {inputs.db}",
+            measured=float(median),
+            target=float(target),
+            rank=median / target,
+            text=text,
+            notes=(
+                f"median gate {round(median)} s > target {target} s, "
+                f"{journal.profile_text(profile)}",
+            ),
+        )
+    ]
+
+
+GATE_DEBT = Detector(
+    name="gate-debt",
+    trigger="pass",
+    output="candidate",
+    cap=1,
+    applies=_gate_debt_applies,
+    detect=_detect_gate_debt,
+)
+
+
+def _register_builtins() -> None:
+    """Register the built-in detectors; `_reset_registry` callers put them back with it."""
+    register_detector(GATE_DEBT)
+
+
+_register_builtins()
 
 hooks.register_feature(
     hooks.Feature(

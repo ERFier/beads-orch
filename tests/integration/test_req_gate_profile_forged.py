@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import gitops, journal, loop, schedule
+from beads_orch.app import debt
 from beads_orch.app import gate as gates
 from beads_orch.config import C
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -130,7 +131,7 @@ def _write_journal(lines):
 @pytest.mark.parametrize(("field", "value"), FIELDS, ids=IDS)
 def test_req283_debt_forged_newest_gate_gives_empty_window(debt_env, field, value):  # noqa: F811
     _write_journal([*[_debt_line(i) for i in range(3)], _debt_line(3, **{field: value})])
-    loop._gate_debt({})
+    debt.run_pass({})
     assert not calls(debt_env, "create") and not debt_tickets(debt_env)
     assert not any("filed" in x for x in debt_env.logs)
 
@@ -139,13 +140,13 @@ def test_req283_debt_forged_newest_gate_gives_empty_window(debt_env, field, valu
 def test_req283_debt_forged_line_is_not_counted(debt_env, field, value):  # noqa: F811
     # two like gates and a forged one between them: the window of 3 stays short
     _write_journal([_debt_line(0), _debt_line(1, **{field: value}), _debt_line(2)])
-    loop._gate_debt({})
+    debt.run_pass({})
     assert not calls(debt_env, "create")
     # a third like gate fills the window; the ticket names the profile, never the forged value
     _write_journal([_debt_line(3, **{field: value}), _debt_line(4)])
-    loop._gate_debt({})
+    debt.run_pass({})
     (ticket,) = debt_tickets(debt_env)
-    assert "with workers auto, nice 0 is" in ticket["description"]
+    assert "(workers auto, nice 0)." in ticket["description"]
     assert "\u001b" not in ticket["description"]
     assert "unknown" not in ticket["description"]
     assert any("workers auto, nice 0)" in x for x in debt_env.logs)
@@ -222,10 +223,10 @@ HOSTILE = [
 @pytest.mark.parametrize("forged", HOSTILE, ids=[repr(f) for f in HOSTILE])
 def test_req335_debt_forged_host_or_cpus_matches_no_profile(debt_env, forged):  # noqa: F811
     _write_journal([*[_debt_line(i) for i in range(3)], _debt_line(3, **forged)])
-    loop._gate_debt({})
+    debt.run_pass({})
     assert not calls(debt_env, "create") and not debt_tickets(debt_env)
     _write_journal([_debt_line(4, host="b", cpus=6)])
-    loop._gate_debt({})
+    debt.run_pass({})
     assert not calls(debt_env, "create")
     assert "\u001b" not in "".join(debt_env.logs)
 

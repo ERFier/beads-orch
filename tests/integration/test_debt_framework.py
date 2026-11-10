@@ -30,6 +30,7 @@ def env(workspace, monkeypatch, tmp_path):
     ws.logs = logs
     yield ws
     debt._reset_registry()
+    debt._register_builtins()
 
 
 def finding(n, **kw):

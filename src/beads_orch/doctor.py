@@ -1501,14 +1501,26 @@ def _gate_target(ctx: Context) -> list[Result]:
     target = repo.get("gate_target_s")
     if target is None:
         return [Result("ok", "no gate target")]
+    warns: list[Result] = []
     if not _cfg(ctx).general.get("journal", True):
-        return [
+        warns.append(
             Result(
                 "warn",
                 "gate_target_s is set but [general] journal = false; the gate target has no data",
                 f"set [general] journal = true or remove gate_target_s from [repos.{ctx.item}]",
             )
-        ]
+        )
+    if "gate_debt_role" in repo:
+        warns.append(
+            Result(
+                "warn",
+                "gate_debt_role is ignored since the debt framework",
+                f"remove gate_debt_role from [repos.{ctx.item}]; gate debt is filed as an "
+                "openspec candidate without a role",
+            )
+        )
+    if warns:
+        return warns
     window = repo.get("gate_target_window") or 10
     return [Result("ok", f"gate target {target} s over {window} gates")]
 
