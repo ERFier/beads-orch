@@ -4,6 +4,8 @@ Status: Accepted · Date: 2026-11-04 · Candidate `beads-orch-9tio` · Spec `ope
 
 > **Note (2026-11-09):** The flaky-debt check is now a detector of the debt framework ([ADR-0166](0166-debt-framework.md)).
 
+*Amendment 2026-11-09:* when the flaky-debt check creates a new ticket (not when it reuses an open one), it also calls `app.archreview.request_review(db, reason)`; see [ADR-0164](0164-architecture-review.md).
+
 ## Context
 
 orch reruns a failed code stage of a gate once (`gate_rerun`). When the rerun passes, the gate is *flaky*: orch logs `gate flaky`, sends `gate-flaky`, appends a history entry and a note to the per-repo sink ticket `Flaky tests in the <db> gate`. Nothing turns a test that keeps flaking into dispatched work (proposal "Why").

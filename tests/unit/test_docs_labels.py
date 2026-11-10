@@ -1058,6 +1058,9 @@ def test_req308_labels_match_code() -> None:
     # the question labels are set by the question service, one folder below the scanned modules
     source = (CODE / "services" / "questions.py").read_text(encoding="utf-8")
     scan_text(source, "questions", KNOWN_SITES, scan)
+    # the architecture-review labels are set by the app-layer review module, one folder below
+    source = (CODE / "app" / "archreview.py").read_text(encoding="utf-8")
+    scan_text(source, "archreview", KNOWN_SITES, scan)
     for module, names in NOT_BEADS_LABELS.items():
         for name in names:
             assert scan.labels.pop(name, "").startswith(module + ":"), name

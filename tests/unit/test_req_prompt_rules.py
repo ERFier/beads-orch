@@ -25,6 +25,7 @@ RULES = {
 # Recorded with `git show <commit before the prompts ticket>:src/beads_orch/prompts/<name>`.
 FIRST_LINES = {
     "answerer.md": "You answer a question an agent asked while working (level: $LEVEL, database `$REPO`). The question and the ticket it blocks are below.",
+    "architecture-review.md": "You are the **architecture reviewer** of `$REPO` for ticket $TICKET. You work in your own worktree of this repo on branch `$BRANCH`. You review the whole repo against its target architecture and write nothing but the target document.",
     "architect.md": "You are the **repo architect** of `$REPO` for ticket $TICKET. You work in your own worktree of this repo on branch `$BRANCH`. Your output is decisions and specifications that later become small tickets — not production code.",
     "constitution.md": "# $REPO Constitution",
     "openspec-input.md": "",
@@ -68,8 +69,8 @@ def test_req25_a_every_prompt_is_recorded():
     assert {p.name for p in PROMPTS} == set(FIRST_LINES)
 
 
-def test_req25_a_the_writers_are_the_expected_eighteen():
-    assert len(_writers()) == 18
+def test_req25_a_the_writers_are_the_expected_nineteen():
+    assert len(_writers()) == 19
     assert SNAPSHOT_ROOT <= {p.name for p in _writers()}
 
 

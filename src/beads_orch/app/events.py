@@ -40,6 +40,11 @@ def _get() -> EventBus:
             registry.register(
                 "flag-propagation", propagation.on_event, ("UnitCreated", "ChangePlanned")
             )
+            registry.register(
+                "architecture-review",
+                reactions.architecture_review,
+                ("UnitMerged", "UnitTransitioned"),
+            )
             _outbox = StateOutbox(log=log)
             _bus = EventBus(_outbox, registry, log, utc_z)
         return _bus

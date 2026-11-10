@@ -4,6 +4,8 @@ Status: Accepted · Date: 2026-10-20 · Amended by ADR-0034 (Decisions 5–7 and
 
 > **Note (2026-11-09):** The test-debt check is now a detector of the debt framework ([ADR-0166](0166-debt-framework.md)).
 
+*Amendment 2026-11-09:* when the test-debt check creates a new ticket (not when it reuses an open one), it also calls `app.archreview.request_review(db, reason)`; see [ADR-0164](0164-architecture-review.md).
+
 ## Context
 
 The merge gate is back at 9–10 minutes, and the suite grows with every ticket (`openspec/changes/test-budget/proposal.md`, "Why", candidate `beads-orch-7cdf`):

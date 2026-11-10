@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
 from . import journal, util
+from .app import archreview
 from .beads import bd_create, ensure_ticket, find_keyed, key_part
 from .config import C, all_dbs, key
 from .hooks import Feature, register_feature
@@ -193,6 +194,7 @@ def _check_one(s: dict, db: str, lines: list[dict], now: datetime) -> bool:
         if existed:
             continue
         new += 1
+        archreview.request_review(db, "flaky-debt")
         util.log(f"{db}: filed {tid} (flaky test {grp[:120]}: {len(rows)} flakes in {days} days)")
         notify_event("flaky-debt", notify_text(db, tid, head), db=db, subject=key(db, tid))
     return True
