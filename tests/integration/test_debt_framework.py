@@ -235,3 +235,71 @@ def test_req718_malformed_old_entry_skipped(env):
     s = {"gate_debt": {"app": "x"}, "flaky_debt": {"app": {"a": {"ticket": "f"}}}}
     assert debt.migrate_state(s) == 0
     assert s["debt_migrated"] and len(env.logs) == 3
+
+
+def _metrics_debt(ws, *args):
+    import subprocess
+    import sys
+
+    r = subprocess.run(
+        [sys.executable, "-m", "beads_orch", "metrics", "--debt", *args],
+        cwd=ws.sys,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return r.returncode, r.stdout + r.stderr
+
+
+def _journal_lines(ws, entries):
+    d = ws.sys / ".orchestra"
+    d.mkdir(exist_ok=True)
+    text = "".join(json.dumps(e) + "\n" for e in entries)
+    (d / "runs.jsonl").write_text(text, encoding="utf-8")
+
+
+def _debt_line(outcome, ticket, measured, target, start):
+    return {
+        "v": 1, "type": "debt", "stage": "debt", "repo": "app", "detector": "gate-debt",
+        "group": "-", "ticket": ticket, "outcome": outcome, "measured": measured,
+        "target": target, "start": start,
+    }  # fmt: skip
+
+
+def test_req720_metrics_after_two_filings(env, tmp_path):
+    _journal_lines(
+        env,
+        [
+            _debt_line("filed", "app-1", 3.0, 1.0, "2026-11-09T10:00:00+00:00"),
+            _debt_line("reused", "app-2", 2.0, 1.5, "2026-11-09T11:00:00+00:00"),
+        ],
+    )
+    rc, out = _metrics_debt(env)
+    assert rc == 0
+    assert out.split("\n")[0].split() == [
+        "repo", "detector", "filed", "reused", "measured", "target", "ticket"
+    ]  # fmt: skip
+    assert out.split("\n")[1].split() == ["app", "gate-debt", "1", "1", "2.0", "1.5", "app-2"]
+    d = tmp_path / "csv"
+    rc, out = _metrics_debt(env, "--csv", str(d))
+    assert rc == 0 and sorted(p.name for p in d.iterdir()) == ["metrics-debt.csv"]
+    import csv
+
+    with open(d / "metrics-debt.csv", encoding="utf-8", newline="") as f:
+        rows = list(csv.reader(f))
+    assert rows[1] == ["app", "gate-debt", "1", "1", "2.0", "1.5", "app-2"]
+
+
+def test_req720_no_debt_lines_is_an_empty_table(env):
+    _journal_lines(env, [{"v": 1, "type": "gate", "repo": "app", "ticket": "app-1"}])
+    rc, out = _metrics_debt(env)
+    assert rc == 0
+    assert out.strip().split() == [
+        "repo",
+        "detector",
+        "filed",
+        "reused",
+        "measured",
+        "target",
+        "ticket",
+    ]
