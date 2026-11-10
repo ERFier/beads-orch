@@ -21,7 +21,7 @@ from ..notify import safe, ticket_text
 from ..specs import repo_format
 from ..store.runs import runs
 from ..util import log, parse_time, utc_z
-from . import archreview
+from . import archreview, debt
 
 
 def _write(db: str, source: str, after: str | None) -> None:
@@ -280,3 +280,13 @@ def architecture_review(event: Event) -> None:
                 archreview.record(unit.db, request="release")
     except Exception as ex:  # noqa: BLE001 - a subscriber never stops the loop
         log(f"architecture-review: {type(ex).__name__}")
+
+
+def debt_detectors(event: Event) -> None:
+    """Event-bus subscriber `debt`: the `change-merge` debt detectors (REQ-714, REQ-719)."""
+    if (
+        event.NAME == "UnitMerged"
+        and event.unit.kind is UnitKind.CHANGE
+        and getattr(event, "target", "") == base_of(event.unit.db)
+    ):
+        debt.on_change_merged(event)

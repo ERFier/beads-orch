@@ -10,15 +10,17 @@ detector while its data is unchanged (REQ-714); `file_findings` is the one funct
 from __future__ import annotations
 
 import copy
+import json
 import math
 import re
 import statistics
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import PurePosixPath
 from typing import Any
 
-from .. import flakydebt, hooks, journal
+from .. import flakydebt, gitops, hooks, journal, state
 from ..beads import (
     bd_create,
     ensure_ticket,
@@ -26,17 +28,22 @@ from ..beads import (
     has_label,
     issue,
     key_part,
+    notes_append,
     open_issues,
 )
 from ..config import C, all_dbs, key
+from ..core.events import Event
 from ..flow import one_line
 from ..kinds import NO_CHANGE_REASON
 from ..notify import event as notify_event
 from ..notify import ticket_text as notify_text
 from ..services import debt as service
+from ..services import propagation as carry_policy
 from ..services.debt import Detector, Finding
+from ..store.changes import changes as change_repo
 from ..util import log, parse_time, utc_z
 from . import archreview
+from . import propagation as flags
 
 #: The group of a finding about the whole repo (gate debt).
 REPO_GROUP = "-"
@@ -57,6 +64,27 @@ class Inputs:
     cfg: Any
     state: dict[str, dict]
     now: datetime
+
+
+@dataclass(frozen=True)
+class ChangeInputs(Inputs):
+    """What a `change-merge` detector reads: the merged change, its record and the state document.
+
+    `lines` stay empty: a change-merge detector reads the journal itself, after its own checks.
+    A detector reports through `notes` (epic notes not tied to a finding), `record` (fields to
+    store on the change record), `reuse_notes` (a note for the open ticket of a finding key that
+    is reused) and `legacy` (the open ticket of a finding key made before it carried an orch-key).
+    """
+
+    epic: str = ""
+    name: str = ""
+    change: str = ""
+    rec: Any = None
+    doc: dict = field(default_factory=dict)
+    notes: list[str] = field(default_factory=list)
+    record: dict[str, Any] = field(default_factory=dict)
+    reuse_notes: dict[str, str] = field(default_factory=dict)
+    legacy: dict[str, Callable[[], str | None]] = field(default_factory=dict)
 
 
 def register_detector(d: Detector) -> None:
@@ -189,18 +217,28 @@ def _writable_groups(s: dict, name: str, db: str) -> dict:
     return node
 
 
-def file_findings(s: dict, db: str, detector: Detector, findings: list[Finding]) -> list[Finding]:
+def file_findings(
+    s: dict,
+    db: str,
+    detector: Detector,
+    findings: list[Finding],
+    *,
+    legacy: Mapping[str, Callable[[], str | None]] | None = None,
+    outcomes: list[tuple[Finding, str, str]] | None = None,
+) -> list[Finding]:
     """File the findings of one detector and repo: the one `ensure_ticket` path (REQ-712).
 
     At most `detector.cap` new tickets are created, highest rank first; findings whose key
     is open are reused (REQ-717). State and journal lines are written only after every
     ticket exists, so a failing `bd` call leaves no entry. Returns the held-back findings.
+    `legacy` names, per finding key, the lookup of an open ticket made before the key existed;
+    `outcomes` receives (finding, ticket, "filed" | "reused") for every ticket.
     """
 
     def legacy_of(f: Finding) -> Callable[[], str | None] | None:
         if detector.name in _LEGACY_UNKEYED and f.group == REPO_GROUP:
             return lambda: _open_unkeyed_gate_debt(db)
-        return None
+        return legacy.get(f.key) if legacy else None
 
     def is_open(f: Finding) -> bool:
         if find_keyed(db, f.key, False) is not None:
@@ -241,6 +279,8 @@ def file_findings(s: dict, db: str, detector: Detector, findings: list[Finding])
                 )
     now = journal.now()
     groups = _writable_groups(s, detector.name, db)
+    if outcomes is not None:
+        outcomes.extend(done)
     for finding, tid, outcome in done:
         groups[finding.group] = {"ticket": tid, "filed": utc_z(now)}
         journal.append_debt(
@@ -499,10 +539,312 @@ FLAKY_DEBT = Detector(
 )
 
 
+_TEST_DEBT = "test-debt"
+_BUDGET_SCOPE = (
+    "Merge, parametrize, demote (e2e → integration → unit) or remove the tests the change "
+    "added beyond one test per behaviour.\n"
+    "Keep every spec scenario and every requirement id covered by at least one test.\n"
+    "Do not run the full merge gate to measure the change: orch measures it at its change "
+    "merge and notes the result on the change's epic (`Test debt measured`); "
+    "`orch metrics --tests` shows it afterwards."
+)
+
+
+def _measured_group(epic: str) -> str:
+    """The `debt` group that marks a change as measured: the pass's save of the change record
+    can replace the `test_budget` the subscriber wrote there, this entry stays."""
+    return f"measured:{epic}"
+
+
+def _fmt_budget(v: object, spec: str = "") -> str:
+    return "-" if v is None else format(v, spec)
+
+
+def test_debt_text(
+    db: str,
+    tid: str,
+    name: str,
+    res: dict,
+    budget_s: int | None,
+    budget_e2e: int | None,
+    data: dict,
+) -> str:
+    """The description of a new test-debt candidate (ADR-0029 Decision 7, ADR-0166 Decision 4)."""
+    est_s = _fmt_budget(res["est_s"], "+.1f")
+    added_s = _fmt_budget(res["added_s"], "+.1f")
+    added_e2e = _fmt_budget(res["added_e2e"], "+d")
+    noise_s = _fmt_budget(res["noise_s"], ".1f")
+    target_line = (
+        f"estimated gate time added by change {name} <= {_fmt_budget(budget_s)} s "
+        f"(repos.{db}.test_budget_s) and added e2e tests <= {_fmt_budget(budget_e2e)} "
+        f"(repos.{db}.test_budget_e2e); measured {est_s} s and {added_e2e} e2e tests."
+    )
+    diagnosis = (
+        f"Change {name} (epic {tid}) exceeded the test budget of {db} at its change merge: "
+        f"{est_s} s estimated gate time (budget {_fmt_budget(budget_s)}, "
+        f"[repos.{db}] test_budget_s), "
+        f"{added_e2e} e2e tests (budget {_fmt_budget(budget_e2e)}, "
+        f"[repos.{db}] test_budget_e2e); wall {added_s} s, noise {noise_s} s"
+        f"{journal.budget_suffix(res)}.\n\n"
+        "This candidate asks for a change that pays this test debt:"
+    )
+    scope = "\n".join(f"- {line}" for line in _BUDGET_SCOPE.splitlines())
+    return service.candidate_text(
+        _TEST_DEBT,
+        target_line,
+        diagnosis,
+        scope,
+        "The budget result and the change gate's test summary, from orch's run journal",
+        data,
+    )
+
+
+def _measured_text(
+    pair: tuple[dict, dict],
+    earlier: list[dict],
+    res: dict,
+    est_s: str,
+    added_s: str,
+    noise_s: str,
+) -> str:
+    """The `Test debt measured` note (ADR-0034 Decision 4): numbers and checked ids only."""
+    gate, ref = pair
+    wall_ref = next(
+        (
+            x
+            for x in earlier
+            if res.get("wall_ref_ticket") is not None
+            and x.get("ticket") == res.get("wall_ref_ticket")
+            and x.get("start") == res.get("wall_ref_start")
+        ),
+        None,
+    )
+
+    def count(line: dict) -> str:
+        tests = line.get("tests")
+        n = tests.get("count") if isinstance(tests, dict) else None
+        return f"{n:d}" if isinstance(n, int) and not isinstance(n, bool) else "-"
+
+    def ident(line: dict) -> str:
+        v = line.get("ticket")
+        return v if isinstance(v, str) and gitops._ID_OK.fullmatch(v) else "?"
+
+    def groups(line: dict) -> list:
+        tests = line.get("tests")
+        g = tests.get("groups") if isinstance(tests, dict) else None
+        return g[:30] if isinstance(g, list) else []
+
+    block = json.dumps(
+        {"after": groups(gate), "before": groups(ref), "result": res},
+        ensure_ascii=True,
+        indent=1,
+        sort_keys=True,
+    )
+    before = "-" if wall_ref is None else f"{wall_ref['duration_s']:.1f} s ({ident(wall_ref)})"
+    return (
+        f"Test debt measured: gate {before} -> "
+        f"{gate['duration_s']:.1f} s ({ident(gate)}), wall {added_s} s, noise {noise_s} s"
+        f"{journal.budget_suffix(res)}; "
+        f"tests {count(ref)} -> {count(gate)}; estimated {est_s} s\n\n"
+        f"```json\n{block}\n```"
+    )
+
+
+def _detect_test_debt(inputs: Inputs) -> list[Finding]:
+    """The budget of a merged change (ADR-0029 Decision 6): measured once, filed when over."""
+    if not isinstance(inputs, ChangeInputs):
+        raise TypeError("test-debt runs on a change merge")
+    db, tid, rec = inputs.db, inputs.epic, inputs.rec
+    if (
+        getattr(rec, "test_budget", None) is not None
+        or read_entry(inputs.doc, _TEST_DEBT, db, _measured_group(tid)) is not None
+    ):
+        return []  # measured with an earlier delivery of this merge
+    repo = inputs.cfg.repos[db]
+    group = repo.get("test_budget_e2e_group", "tests/e2e")
+    lines = journal.read()
+    pair = journal.budget_gates(lines, db, {tid})
+    earlier = (journal._budget_pick(lines, db, {tid}) or ({}, []))[1]
+    res = journal.test_budget(lines, db, {tid}, group)
+    inputs.record["test_budget"] = res if res is not None else {}
+    if res is None:
+        return []
+    est_s = _fmt_budget(res["est_s"], "+.1f")
+    added_s = _fmt_budget(res["added_s"], "+.1f")
+    added_e2e = _fmt_budget(res["added_e2e"], "+d")
+    noise_s = _fmt_budget(res["noise_s"], ".1f")
+    log(
+        f"{tid}: test budget {est_s} s estimated gate time, {added_e2e} e2e tests; "
+        f"wall {added_s} s, noise {noise_s} s{journal.budget_suffix(res)}"
+    )
+    budget_s = repo.get("test_budget_s")
+    budget_e2e = repo.get("test_budget_e2e")
+    over = (budget_s is not None and res["est_s"] is not None and res["est_s"] > budget_s) or (
+        budget_e2e is not None and res["added_e2e"] is not None and res["added_e2e"] > budget_e2e
+    )
+    own: set[str] = set()
+    try:
+        own = set(gitops.change_candidate_ids(inputs.doc, db, inputs.change))
+    except Exception as e:  # noqa: BLE001 - the lookup never changes the merge
+        log(
+            f"{tid}: test budget: candidate ids unreadable, none skipped: "
+            f"{type(e).__name__}: {one_line(str(e), 200)}"
+        )
+    if own:
+        try:
+            paid = [
+                x["id"]
+                for x in open_issues(db)
+                if x.get("id") in own and has_label(db, x, _TEST_DEBT)
+            ]
+            if paid and pair is not None:
+                inputs.notes.append(_measured_text(pair, earlier, res, est_s, added_s, noise_s))
+                log(f"{tid}: test debt measured for {', '.join(paid)}")
+        except Exception as e:  # noqa: BLE001 - the note never changes the merge
+            log(f"{db}: test-debt check failed: {type(e).__name__}: {one_line(str(e), 200)}")
+    if not over:
+        return []
+    note = (
+        f"Test budget exceeded: {est_s} s estimated gate time "
+        f"(budget {_fmt_budget(budget_s)}), "
+        f"{added_e2e} e2e tests (budget {_fmt_budget(budget_e2e)}); "
+        f"wall {added_s} s, noise {noise_s} s{journal.budget_suffix(res)}"
+    )
+    tests = pair[0].get("tests") if pair else None
+    tests = tests if isinstance(tests, dict) else {}
+    groups = tests.get("groups")
+    slowest = tests.get("slowest")
+    name = inputs.name
+    data = {
+        "change": name,
+        "epic": tid,
+        "repo": db,
+        "budget": {
+            "test_budget_s": budget_s,
+            "test_budget_e2e": budget_e2e,
+            "test_budget_e2e_group": group,
+        },
+        "result": res,
+        "groups": groups[:30] if isinstance(groups, list) else [],
+        "slowest": slowest[:20] if isinstance(slowest, list) else [],
+    }
+    fkey = f"{_TEST_DEBT}:{db}:{tid}"
+
+    def stale() -> str | None:  # an open debt ticket filed before it carried an orch-key
+        return next(
+            (
+                str(x["id"])
+                for x in open_issues(db)
+                if has_label(db, x, _TEST_DEBT) and x.get("id") not in own
+            ),
+            None,
+        )
+
+    inputs.legacy[fkey] = stale
+    block = json.dumps(data, ensure_ascii=True, indent=1, sort_keys=True)
+    inputs.reuse_notes[fkey] = (
+        f"Change {name} (epic {tid}) also exceeded the test budget: {note}\n\n```json\n{block}\n```"
+    )
+    parent = flags.merge_parent(db, rec, name, inputs.doc, tolerant=True, reader=issue)
+    priority = flags.first_priority(carry_policy.TEST_DEBT, parent, (), inputs.doc)
+    return [
+        Finding(
+            group=tid,
+            key=fkey,
+            title=f"Pay test debt of change {name}",
+            measured=res["est_s"] if isinstance(res["est_s"], int | float) else None,
+            target=float(budget_s) if budget_s is not None else None,
+            rank=1.0,
+            text=test_debt_text(db, tid, name, res, budget_s, budget_e2e, data),
+            priority=priority,
+            notes=(note,),
+        )
+    ]
+
+
+TEST_DEBT = Detector(
+    name=_TEST_DEBT,
+    trigger="change-merge",
+    output="candidate",
+    cap=1,
+    applies=lambda cfg, db: True,
+    detect=_detect_test_debt,
+)
+
+
+def _store(db: str, change: str, fields: dict[str, Any], debt: dict, name: str) -> None:
+    """Write the change record fields and the debt entries of one detector into state.json."""
+
+    def apply(doc: dict) -> dict:
+        _, _, folder = change.partition(":")
+        rec = change_repo(doc).get(db, folder) if fields and folder else None
+        if rec is not None:
+            change_repo(doc).put(rec.evolve(**fields))
+        if debt:
+            _writable_groups(doc, name, db).update(copy.deepcopy(debt))
+        return doc
+
+    state._rewrite_state(apply, "debt")
+
+
+def on_change_merged(event: Event) -> None:
+    """Run every `change-merge` detector for a change merged into its base (REQ-714).
+
+    The detector's record fields, epic notes and tickets are written here, in one call; every
+    error is logged and never changes the merge, the epic's close or the `merged` event (REQ-719).
+    """
+    db = event.unit.db
+    try:
+        found = detectors("change-merge")
+        epic = event.row.get("id")
+        change = getattr(event, "change", "")
+        if not found or not journal.enabled() or not isinstance(epic, str) or not epic:
+            return
+        doc = state._read_state_doc("debt")
+        folder = change.partition(":")[2] if isinstance(change, str) else ""
+        rec = change_repo(doc).get(db, folder) if folder else None
+        if rec is None:
+            return
+    except Exception as ex:  # noqa: BLE001 - the check never stops the loop
+        log(f"{db}: test-debt check failed: {type(ex).__name__}: {one_line(str(ex), 200)}")
+        return
+    name = re.sub(r"[^A-Za-z0-9._-]", "", PurePosixPath(rec.ref.key).name)[:60] or epic
+    for d in found:
+        try:
+            if not d.applies(C, db):
+                continue
+            inputs = ChangeInputs(
+                db, [], C, {}, journal.now(), epic, name, change, rec, doc, [], {}, {}, {}
+            )
+            findings = d.detect(inputs)
+            if inputs.record:
+                mark = {_measured_group(epic): {"ticket": "-", "filed": utc_z()}}
+                _store(db, change, inputs.record, mark, d.name)
+            for text in [*inputs.notes, *(n for f in findings for n in f.notes)]:
+                try:
+                    notes_append(db, epic, text)
+                except Exception as ex:  # noqa: BLE001 - a note never changes the merge
+                    why = f"{type(ex).__name__}: {one_line(str(ex), 200)}"
+                    log(f"{db}: {d.name} check failed: {why}")
+            outcomes: list[tuple[Finding, str, str]] = []
+            scratch: dict = {}
+            file_findings(scratch, db, d, findings, legacy=inputs.legacy, outcomes=outcomes)
+            _store(db, change, {}, scratch.get("debt", {}).get(d.name, {}).get(db, {}), d.name)
+            for finding, tid, outcome in outcomes:
+                if outcome == "filed":
+                    flags.publish_created("debt", db, tid, carry_policy.TEST_DEBT, epic)
+                elif finding.key in inputs.reuse_notes:
+                    notes_append(db, tid, inputs.reuse_notes[finding.key])
+                    log(f"{db}: noted test budget of change {name} on {tid}")
+        except Exception as ex:  # noqa: BLE001 - one detector never stops the loop
+            log(f"{db}: {d.name} check failed: {type(ex).__name__}: {one_line(str(ex), 200)}")
+
+
 def _register_builtins() -> None:
     """Register the built-in detectors; `_reset_registry` callers put them back with it."""
     register_detector(GATE_DEBT)
     register_detector(FLAKY_DEBT)
+    register_detector(TEST_DEBT)
 
 
 _register_builtins()
