@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-04 · Candidate `beads-orch-9tio` · Spec `openspec/changes/flaky-debt` · Builds on [ADR-0022](0022-run-journal-and-usage.md) (run journal), [ADR-0049](0049-gate-profile-journal.md) (gate lines), [ADR-0079](0079-gate-backends.md) (gate backends and the rerun), [ADR-0086](0086-layered-config.md) (key catalogue and classes) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
+> **Note (2026-11-09):** The flaky-debt check is now a detector of the debt framework ([ADR-0166](0166-debt-framework.md)).
+
 *Amendment 2026-11-09:* when the flaky-debt check creates a new ticket (not when it reuses an open one), it also calls `app.archreview.request_review(db, reason)`; see [ADR-0164](0164-architecture-review.md).
 
 ## Context

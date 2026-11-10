@@ -8,10 +8,10 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import candidates, gitops, pipeline, specs
+from beads_orch.app import debt, propagation
 from beads_orch.app import events as app_events
-from beads_orch.app import propagation
 from beads_orch.config import C
-from beads_orch.core.events import ChangePlanned, UnitCreated
+from beads_orch.core.events import ChangePlanned, UnitCreated, UnitMerged
 from beads_orch.core.units import ChangeRecord, RankingRecord, UnitKind, UnitRef
 from beads_orch.store.changes import changes as change_repo
 from tests.unit.entry_ctx import EntryContext
@@ -333,22 +333,28 @@ def test_req667_bug_batch_epic(ws, seen, monkeypatch):
 
 def test_req667_test_debt_ticket(ws, seen, monkeypatch):
     epic = _ticket(ws, 2)
-    s: dict = {}
-    rec = change_repo(s).put(
-        ChangeRecord(
-            UnitRef(UnitKind.CHANGE, "app", "openspec/changes/x"), format="openspec", epic=epic
-        )
+    rec = ChangeRecord(
+        UnitRef(UnitKind.CHANGE, "app", "openspec/changes/x"), format="openspec", epic=epic
     )
+    s: dict = {}
+    change_repo(s).put(rec)
+    _seed(ws, specs=s["specs"])
     res = {"est_s": 99.0, "added_s": 1.0, "added_e2e": 0, "noise_s": 0.1}
     monkeypatch.setitem(C.repos["app"], "test_budget_s", 1)
-    monkeypatch.setattr(gitops.journal, "enabled", lambda: True)
-    monkeypatch.setattr(gitops.journal, "read", lambda: [])
-    monkeypatch.setattr(gitops.journal, "budget_gates", lambda *a: ({}, []))
-    monkeypatch.setattr(gitops.journal, "_budget_pick", lambda *a: None)
-    monkeypatch.setattr(gitops.journal, "test_budget", lambda *a: res)
-    monkeypatch.setattr(gitops.journal, "budget_suffix", lambda r: "")
-    monkeypatch.setattr(gitops, "test_debt_text", lambda *a: "debt")
-    gitops._test_budget("app", epic, rec, s)
+    monkeypatch.setattr(debt.journal, "enabled", lambda: True)
+    monkeypatch.setattr(debt.journal, "read", lambda: [])
+    monkeypatch.setattr(debt.journal, "budget_gates", lambda *a: ({}, []))
+    monkeypatch.setattr(debt.journal, "_budget_pick", lambda *a: None)
+    monkeypatch.setattr(debt.journal, "test_budget", lambda *a: res)
+    monkeypatch.setattr(debt.journal, "budget_suffix", lambda r: "")
+    monkeypatch.setattr(debt, "test_debt_text", lambda *a: "debt")
+    unit = UnitRef(UnitKind.CHANGE, "app", "x")
+    debt.on_change_merged(
+        UnitMerged(
+            unit, 0, "t", source="a", target="develop", change="app:openspec/changes/x",
+            row={"id": epic},
+        )
+    )  # fmt: skip
     (created,) = _named(seen, "UnitCreated")
     assert created.data["role"] == "test-debt" and created.parent.key == epic
 

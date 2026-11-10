@@ -83,6 +83,7 @@ BUILTIN_FEATURE_MODULES: tuple[str, ...] = (
     "beads_orch.agents",
     "beads_orch.pipeline",
     "beads_orch.app.propagation",
+    "beads_orch.app.debt",
     "beads_orch.reviewreq",
     "beads_orch.approval",
     "beads_orch.layers",

@@ -8,7 +8,8 @@ from argparse import Namespace
 
 import pytest
 
-from beads_orch import cli, journal, loop
+from beads_orch import cli, journal
+from beads_orch.app import debt as app_debt
 from beads_orch.app import gate as gates
 from beads_orch.config import C
 
@@ -98,7 +99,7 @@ def block(text):
 
 
 def test_req537_window_with_phases():
-    text = loop.gate_debt_text("r", 410, 100, 3, LAST, window_lines=window())
+    text = app_debt.gate_debt_text("r", 410, 100, 3, LAST, window_lines=window())
     phases = block(text)["phases"]
     assert set(phases) == {"mypy", "pytest", "(unmarked)"}
     assert phases["mypy"] == {"gates": 3, "median_s": 51}
@@ -109,15 +110,15 @@ def test_req537_window_with_phases():
 
 
 def test_req537_window_without_phases():
-    plain = loop.gate_debt_text("r", 410, 100, 3, LAST)
-    assert loop.gate_debt_text("r", 410, 100, 3, LAST, window_lines=window(False)) == plain
-    assert "phases" not in plain
+    plain = app_debt.gate_debt_text("r", 410, 100, 3, LAST)
+    assert app_debt.gate_debt_text("r", 410, 100, 3, LAST, window_lines=window(False)) == plain
+    assert "phases" not in block(plain)  # the diagnosis names the key; the data has none
     assert journal.debt_phases(window(False)) is None
 
 
 def test_req537_test_prefix_name():
     lines = [gate(100, [("TEST:rm -rf x", 40)])]
-    text = loop.gate_debt_text("r", 100, 10, 1, LAST, window_lines=lines)
+    text = app_debt.gate_debt_text("r", 100, 10, 1, LAST, window_lines=lines)
     assert "TEST:rm -rf x" in block(text)["phases"]
     assert all(not ln.strip().upper().startswith("TEST:") for ln in text.splitlines())
     assert gates.gate_command({"id": "x", "description": text}) is None

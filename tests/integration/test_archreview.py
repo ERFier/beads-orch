@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import flakydebt, loop, state
+from beads_orch import loop, state
 from beads_orch.app import archreview, reactions
+from beads_orch.app import debt as app_debt
 from beads_orch.app import events as app_events
 from beads_orch.config import C
 from beads_orch.core.events import UnitMerged, UnitTransitioned
@@ -33,7 +34,7 @@ def gd(workspace, monkeypatch, tmp_path):
     logs: list[str] = []
     monkeypatch.setattr(loop, "log", logs.append)
     monkeypatch.setattr(archreview, "log", logs.append)
-    monkeypatch.setattr(loop, "_debt_seen", None)
+    monkeypatch.setattr(app_debt, "_seen", {})
     ws.logs = logs
     return ws
 
@@ -72,7 +73,7 @@ def test_req696_off_without_table(gd):  # noqa: F811
     reactions.architecture_review(change_merged())
     reactions.architecture_review(released())
     fill()
-    loop._gate_debt({})
+    app_debt.run_pass({})
     assert gd.issues(DB)  # the debt ticket was filed
     assert section() == {}
 
@@ -106,7 +107,7 @@ def test_req697_new_gate_debt_ticket_requests_a_review(gd):  # noqa: F811
     turn_on(on=["debt"])
     reactions.architecture_review(change_merged())
     fill()
-    loop._gate_debt({})
+    app_debt.run_pass({})
     entry = section()[DB]
     assert entry["changes"] == 1 and entry["requests"] == ["debt:gate-debt"]
     archreview.request_review(DB, "gate-debt")  # no duplicate
@@ -137,7 +138,7 @@ def test_req697_new_test_debt_ticket_requests_a_review(budget, monkeypatch):  # 
 def test_req697_new_flaky_debt_ticket_requests_a_review(flaky_env):
     turn_on(on=["debt"])
     flaky.journal_flakes()
-    flakydebt.check({})
+    app_debt.run_pass({})
     assert section()[DB]["requests"] == ["debt:flaky-debt"]
 
 
