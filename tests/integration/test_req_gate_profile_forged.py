@@ -84,8 +84,10 @@ def test_req283_budget_forged_gate_has_unknown_profile(bdlog, field, value):  # 
     notes += [t for t in written(e) if "exceeded the test budget" in t]
     assert notes
     for text in notes:
-        assert text.split("\n")[0].endswith("(unknown; 0 earlier like gates).") or text.endswith(
-            "(unknown; 0 earlier like gates)"
+        # the candidate's text opens with the debt frame; its diagnosis line ends like the note
+        assert any(
+            ln.endswith(("(unknown; 0 earlier like gates).", "(unknown; 0 earlier like gates)"))
+            for ln in text.split("\n")
         )
     _no_raw_value(_texts(e), value)
     _no_test_line(e)

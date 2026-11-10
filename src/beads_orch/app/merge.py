@@ -341,18 +341,13 @@ class GitMergeEffects:
     def before_close(self, spec: MergeSpec) -> None:
         s, db = self.s, self.db
         _fire_merged(db, self.tid, s, spec)  # before the service records the version it publishes
-        held: ChangeUnit | None = None
         if spec.kind in _CHANGE_KINDS:
             key = spec.after.change_key
             held = gitops._record_at(s, key)
-            if held is not None and getattr(held, "change_merge", None) == "merged":
-                held = None  # a retried close: the budget was measured with the merge
-            elif held is not None:
-                held = gitops._apply(s, held, lambda r: r.merged())
+            if held is not None and getattr(held, "change_merge", None) != "merged":
+                gitops._apply(s, held, lambda r: r.merged())
             decisions.promote_change(s, db, _change_name(key))
         self._register_decision(spec)
-        if spec.kind in _CHANGE_KINDS and held is not None:
-            gitops._test_budget(db, self.tid, held, s)
 
     def _register_decision(self, spec: MergeSpec) -> None:
         rec = gitops.ticket_repo(self.s).ticket(self.db, self.tid)

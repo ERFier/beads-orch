@@ -45,6 +45,7 @@ def _get() -> EventBus:
                 reactions.architecture_review,
                 ("UnitMerged", "UnitTransitioned"),
             )
+            registry.register("debt", reactions.debt_detectors, ("UnitMerged",))
             _outbox = StateOutbox(log=log)
             _bus = EventBus(_outbox, registry, log, utc_z)
         return _bus
