@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.hooks import step_kind_key
+from beads_orch.platform.hooks import step_kind_key
 
 
 @pytest.mark.parametrize(

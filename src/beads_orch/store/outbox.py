@@ -13,8 +13,8 @@ from datetime import UTC, datetime, timedelta
 from .. import state
 from ..core.events import event_from_record
 from ..core.units import UnitRef
+from ..platform.util import parse_time
 from ..ports.outbox import Entry
-from ..util import parse_time
 
 #: How long a fully delivered (or bad) entry is kept after its event time.
 KEEP = timedelta(days=7)

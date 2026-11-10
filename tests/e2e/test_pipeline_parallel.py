@@ -10,8 +10,8 @@ from datetime import timedelta
 
 import pytest
 
-from beads_orch import journal
-from beads_orch.util import parse_time, utc_z
+from beads_orch.platform import journal
+from beads_orch.platform.util import parse_time, utc_z
 from tests.e2e.test_flow_change_integration import _configure
 from tests.e2e.test_pipeline_propose import ROLES, _candidate, _edit, _rank, _state
 

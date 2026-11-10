@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import hooks
 from beads_orch.app import archreview
-from beads_orch.config import Config, ConfigError, architecture_review
+from beads_orch.platform import hooks
+from beads_orch.platform.config import Config, ConfigError, architecture_review
 
 TEXT = """[workspace]
 system_repo = "app"

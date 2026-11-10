@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import beads, kinds
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
 HOLD = ["needs-human", "ready-to-merge", "awaiting-repo", "awaiting-review"]

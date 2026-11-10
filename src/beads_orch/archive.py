@@ -16,18 +16,19 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import confkeys, openspec
+from . import openspec
 from .app import changeflow
 from .beads import claimed, set_status
-from .config import C
 from .core.units import UnitRef
 from .gitops import commit_all, merge_or_hold, repo_path, ticket_worktree, wt_path
-from .hooks import kind
 from .kinds import needs_human
+from .platform import confkeys
+from .platform.config import C
+from .platform.hooks import kind
+from .platform.util import atomic_write, git, log, sh
 from .specs import spec_ref
 from .store.changes import changes
 from .store.tickets import tickets as ticket_repo
-from .util import atomic_write, git, log, sh
 
 DEFAULT_ARCHIVE = "openspec archive {name} --yes"
 DEFAULT_VALIDATE = "openspec validate --all"

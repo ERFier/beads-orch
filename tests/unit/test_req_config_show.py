@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch.app.gate import rule_components as components
-from beads_orch.layers import (
+from beads_orch.platform.layers import (
     Layer,
     Loaded,
     Selection,

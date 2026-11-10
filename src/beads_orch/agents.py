@@ -19,18 +19,7 @@ from typing import NamedTuple
 
 import beads_orch
 
-from . import (
-    agent_env,
-    approval,
-    confkeys,
-    containers,
-    hooks,
-    journal,
-    pool,
-    progress,
-    strategies,
-    util,
-)
+from . import approval, containers, pool, progress, strategies
 from .adapters.beads import tracker
 from .adapters.gate import run_root
 from .app import gate as gates
@@ -52,7 +41,15 @@ from .beads import (
     set_status,
     unset_metadata,
 )
-from .config import (
+from .core.text import one_line
+from .failures import classify_agent
+from .gitops import (
+    RESULT_NAME,
+    files_paths,
+    id_order,
+)
+from .platform import agent_env, confkeys, hooks, journal, util
+from .platform.config import (
     C,
     base_of,
     catalog_roles,
@@ -65,18 +62,20 @@ from .config import (
     tool_strategy,
     tool_tier,
 )
-from .core.text import one_line
-from .failures import classify_agent
-from .gitops import (
-    RESULT_NAME,
-    files_paths,
-    id_order,
+from .platform.util import (
+    TERM_ENV,
+    direct_url_editable,
+    git,
+    log,
+    program_path,
+    run_temp,
+    sh,
+    temp_env,
 )
 from .pool import pool_need
 from .state import decisions_text, memories_text
 from .store.questions import questions as question_repo
 from .strategies import Strategy
-from .util import TERM_ENV, direct_url_editable, git, log, program_path, run_temp, sh, temp_env
 
 GIT_CHECK_TIMEOUT_S = 30
 
@@ -725,7 +724,7 @@ def _run_once(db, tid, tool, cwd, cmd, senv, snapshot, keep_role_labels, suffix,
     start = journal.now()
     m0 = time.monotonic()
     try:
-        from . import schedule  # lazy: agentcli must not import it (REQ-255)
+        from .platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
         with pool.admit(
             pool_need(kind, db, tool, gate=False),
@@ -918,7 +917,7 @@ def _journal_run(
             rc = None
         r = C.roles.get(role) if role else None
         try:
-            from . import schedule  # lazy: agentcli must not import it (REQ-255)
+            from .platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
             host = schedule.host_info().host
         except Exception:  # noqa: BLE001 - a host reading never fails a run

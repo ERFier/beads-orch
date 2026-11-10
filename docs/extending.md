@@ -849,7 +849,8 @@ A failed push or request stores a fixed reason, logs one line, sends one notific
 A plugin registers a class with `hooks.review_provider`, under the rules of `gate_backend`: the name matches `[a-z][a-z0-9-]{0,39}`, `github` and `gitlab` are reserved, and a second plugin registration replaces the first with a log line.
 
 ```python
-from beads_orch import hooks, reviewreq
+from beads_orch import reviewreq
+from beads_orch.platform import hooks
 
 
 @hooks.review_provider("gitea")
@@ -1297,7 +1298,7 @@ orch pipeline skip STEP [--repo DB]
 A plugin adds a step kind in the module or file listed under `[plugins]`, the same way as a kind:
 
 ```python
-from beads_orch.hooks import step_kind
+from beads_orch.platform.hooks import step_kind
 from beads_orch.pipeline import Outcome
 
 
@@ -1618,7 +1619,7 @@ enabled = false
 
 A secret key is an `orch.toml` key that takes either a literal string or a reference table such as `{ secret = "ntfy-url" }` or `{ secret = "ntfy-token", env = "NTFY_TOKEN" }`. The value comes from the environment first, then from the system keyring (service `[secrets] keyring_service`, default `beads-orch`; the optional extra `beads-orch[keyring]`). Today the keys are `[notify] ntfy_url` and `[notify] ntfy_token`.
 
-A later change adds a key by appending `(section, key)` to `SECRET_KEYS` in `secrets.py`. The load check, `orch secret list` and `check`, the doctor check and the child-environment drop then cover it. Read the value at use, never at load:
+A later change adds a key by appending `(section, key)` to `SECRET_KEYS` in `platform/secrets.py`. The load check, `orch secret list` and `check`, the doctor check and the child-environment drop then cover it. Read the value at use, never at load:
 
 ```python
 secrets.resolve(C.raw[section].get(key), (section, key), C.keyring_service)
@@ -2046,7 +2047,7 @@ A kind is a processor for every role with `kind = "<name>"`:
 
 ```python
 from beads_orch.beads import bd_close
-from beads_orch.hooks import kind
+from beads_orch.platform.hooks import kind
 
 
 @kind("echo")
@@ -2063,7 +2064,7 @@ A processor must leave the ticket in a state where it is not picked up again for
 A strategy is the CLI-specific part of an agent run. Register a `Strategy` subclass under the name that tools use in `agent = "<name>"`:
 
 ```python
-from beads_orch.hooks import strategy
+from beads_orch.platform.hooks import strategy
 from beads_orch.strategies import Strategy
 
 
@@ -2158,7 +2159,7 @@ doctor.register(doctor.Check("remote-access", "repo", remote_access, doc="remote
 ### Hooks
 
 ```python
-from beads_orch.hooks import on
+from beads_orch.platform.hooks import on
 
 
 @on("merged")
@@ -2198,8 +2199,8 @@ Hooks run in the dispatcher process with the operator's rights. An exception in 
 A channel delivers one notification. Register it with `hooks.channel`, then name it in `[notify] channels` or in the `channels` of an event:
 
 ```python
-from beads_orch import hooks, secrets
-from beads_orch.config import C
+from beads_orch.platform import hooks, secrets
+from beads_orch.platform.config import C
 
 
 @hooks.channel("chat")
@@ -2309,7 +2310,7 @@ A backend is plugin code with the trust of `[plugins]`: it runs with the dispatc
 import sys
 
 from beads_orch.gatebackends import LocalBackend
-from beads_orch.hooks import gate_backend
+from beads_orch.platform.hooks import gate_backend
 
 
 @gate_backend("fake-local")
@@ -2338,7 +2339,7 @@ A plugin can register a feature for an opt-in `orch.toml` setting that leaves a 
 Use one of three patterns: rely on the default `configured` check, which considers the feature set up when any declared key exists; provide `applies` when the feature is relevant only to some configurations; or provide `configured` and `check` when setup or consistency needs custom logic. `check` runs only after the feature is applicable and configured.
 
 ```python
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 hooks.register_feature(

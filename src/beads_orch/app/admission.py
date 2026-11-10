@@ -14,9 +14,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from .. import flow, hooks
+from .. import flow
 from ..beads import has_label, issue, open_issues
-from ..config import C, all_dbs, key
 from ..core.admission import StartRequest
 from ..core.text import one_line
 from ..core.units import (
@@ -28,6 +27,9 @@ from ..core.units import (
     UnitKind,
 )
 from ..flow import check_change_name, valid_mark
+from ..platform import hooks
+from ..platform.config import C, all_dbs, key
+from ..platform.util import bug_batch_of, change_name_of, log, parse_time, replan_of, utc_z
 from ..services.admission import (
     AdmissionFacts,
     AdmissionManager,
@@ -43,7 +45,6 @@ from ..state import clean_reason, dispatch_pause, pause_entries, runs
 from ..store.changes import changes as change_repo
 from ..store.runs import _ID_OK
 from ..store.runs import runs as run_repo
-from ..util import bug_batch_of, change_name_of, log, parse_time, replan_of, utc_z
 
 _MALFORMED: set[str] = set()
 _LOGGED_FAILS: set[str] = set()
@@ -623,7 +624,7 @@ def facts(
                 why = one_line(str(e), 200)
                 log(f"{db}: admission facts unreadable: {type(e).__name__}: {why}")
             per_repo[db] = RepoSlots(lim, ("?",) * lim)  # full: nothing new, started work goes on
-    from .. import schedule  # lazy: agentcli imports gitops and must not load it (REQ-255)
+    from ..platform import schedule  # lazy: agentcli imports gitops and must not load it (REQ-255)
 
     return AdmissionFacts(
         paused=_pause_of(s, now),

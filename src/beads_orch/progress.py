@@ -14,9 +14,10 @@ from datetime import datetime
 from pathlib import Path
 from statistics import median
 
-from . import journal, pool, util
+from . import pool
 from .core.text import one_line
-from .util import log
+from .platform import journal, util
+from .platform.util import log
 
 HEARTBEAT_S = 300
 

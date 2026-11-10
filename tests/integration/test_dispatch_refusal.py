@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from beads_orch import cli, loop, pipeline
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
 

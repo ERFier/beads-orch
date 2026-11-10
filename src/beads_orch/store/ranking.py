@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from typing import Any, TypeGuard
 
 from ..core.units import RankingRecord, RankOpen, ShownRanking, StaleRecord
-from ..util import log
+from ..platform.util import log
 from ._fields import malformed, read_fields, thaw
 
 ENTRY_KEY = "candidates"

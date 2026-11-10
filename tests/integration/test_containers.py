@@ -8,7 +8,7 @@ import os
 import pytest
 
 from beads_orch import containers
-from beads_orch.config import Config
+from beads_orch.platform.config import Config
 from tests.fakes.engine_bin import engine_bin
 from tests.fakes.engine_bin import engine_env as write_engine_env
 from tests.unit.test_config import write

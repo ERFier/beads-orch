@@ -7,11 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, kinds, util
+from beads_orch import gitops, kinds
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.agents import Part
 from beads_orch.app import gate as gates
 from beads_orch.gitops import C
+from beads_orch.platform import util
 
 
 def g(repo, *args):

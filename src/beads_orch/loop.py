@@ -26,17 +26,13 @@ from . import (  # noqa: F401 - register the built-in kinds
     containers,
     flow,
     gitops,
-    journal,
     kinds,
     pipeline,
     pool,
     progress,
     reviewreq,
-    schedule,
-    secrets,
     shared,
     specs,
-    util,
 )
 from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
@@ -62,18 +58,6 @@ from .beads import (
     role_of,
     set_status,
 )
-from .config import (
-    AGENT_ANSWERERS,
-    C,
-    ConfigError,
-    all_dbs,
-    base_of,
-    derived_tools,
-    key,
-    level_of,
-    repo_path,
-    role_tools,
-)
 from .core.admission import StartRequest
 from .core.text import one_line
 from .core.units import PendingReview, UnitKind
@@ -94,10 +78,29 @@ from .gitops import (
     target_red_held,
     ticket_base,
 )
-from .hooks import KINDS, Feature, emit, load_plugins, register_feature
 from .kinds import usable_tools
 from .notify import event as notify_event
 from .notify import safe, ticket_text
+from .platform import (
+    journal,  # noqa: F401 - register the built-in kinds
+    schedule,  # noqa: F401 - register the built-in kinds
+    secrets,  # noqa: F401 - register the built-in kinds
+    util,  # noqa: F401 - register the built-in kinds
+)
+from .platform.config import (
+    AGENT_ANSWERERS,
+    C,
+    ConfigError,
+    all_dbs,
+    base_of,
+    derived_tools,
+    key,
+    level_of,
+    repo_path,
+    role_tools,
+)
+from .platform.hooks import KINDS, Feature, emit, load_plugins, register_feature
+from .platform.util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
 from .services.admission import AdmissionFacts, Drain, Wip, gate_waits_text
 from .shared import INSTANCE_RE, adopt, instance_id, migrate
 from .state import (
@@ -120,7 +123,6 @@ from .store.ranking import ranking as ranking_repo
 from .store.tickets import tickets as ticket_repo
 from .store.work_packages import StateWorkPackages
 from .strategies import provider_of
-from .util import abort_registered, clear_abort, log, sweep_run_temps, utc_z
 
 # Windows: lock a byte far beyond the JSON content so the payload at offset 0 is readable.
 _LOCK_OFFSET = 1 << 20

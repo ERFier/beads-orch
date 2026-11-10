@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import util
-from beads_orch.layers import LayerError, effective, load_layers
+from beads_orch.platform import util
+from beads_orch.platform.layers import LayerError, effective, load_layers
 
 MINIMAL = '[workspace]\nsystem_repo = "sys"\n'
 TEAM_FILE = '[roles.review]\ndescription = "x"\n'
@@ -112,7 +112,7 @@ def test_req446_no_fetch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Non
         calls.append(args)
         return real(*args, **kw)
 
-    monkeypatch.setattr("beads_orch.layers.git", spy)
+    monkeypatch.setattr("beads_orch.platform.layers.git", spy)
     missing = "ab" * 20
     with pytest.raises(LayerError, match=missing):
         _load(tmp_path, f'[team]\npath = "../org"\nrev = "{missing}"\n')
@@ -138,7 +138,7 @@ def _git_spy(monkeypatch: pytest.MonkeyPatch) -> list[tuple]:
         calls.append(args)
         return real(*args, **kw)
 
-    monkeypatch.setattr("beads_orch.layers.git", spy)
+    monkeypatch.setattr("beads_orch.platform.layers.git", spy)
     return calls
 
 

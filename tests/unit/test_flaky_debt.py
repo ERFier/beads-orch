@@ -641,7 +641,7 @@ EXPECTED_GROUPS = {
 
 
 def test_req562_catalogue_groups():
-    from beads_orch.config import NOTIFY_EVENTS
+    from beads_orch.platform.config import NOTIFY_EVENTS
 
     assert {name: group for name, (group, _) in NOTIFY_EVENTS.items()} == EXPECTED_GROUPS
     assert NOTIFY_EVENTS["flaky-debt"] == ("info", "Flaky test ticket")

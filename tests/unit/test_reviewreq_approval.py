@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, hooks, notify
+from beads_orch import gitops, notify
 from beads_orch import reviewreq as rr
+from beads_orch.platform import hooks
 from beads_orch.state import approval_of
 from beads_orch.store.tickets import tickets as ticket_repo
 

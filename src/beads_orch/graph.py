@@ -13,9 +13,9 @@ from typing import NamedTuple
 
 from . import flowdef
 from .app.readmodel import build
-from .config import C
 from .core.text import one_line
-from .hooks import Feature, register_feature
+from .platform.config import C
+from .platform.hooks import Feature, register_feature
 from .services.flowview import Scope
 from .services.readmodel import Need
 

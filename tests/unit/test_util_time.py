@@ -4,8 +4,8 @@ from datetime import UTC, datetime, timedelta, timezone
 
 import pytest
 
-from beads_orch import journal
-from beads_orch.util import parse_time, utc_z
+from beads_orch.platform import journal
+from beads_orch.platform.util import parse_time, utc_z
 
 T = datetime(2026, 11, 1, 10, 0, 0, tzinfo=UTC)
 

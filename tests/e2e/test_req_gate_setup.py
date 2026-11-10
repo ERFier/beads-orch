@@ -15,10 +15,11 @@ import time
 
 import pytest
 
-from beads_orch import gitops, util
+from beads_orch import gitops
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters.gate import gate_script
 from beads_orch.app import gate as gates
+from beads_orch.platform import util
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 MARKER = "zz-status-marker-zz"

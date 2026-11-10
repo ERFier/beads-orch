@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 
 @pytest.mark.req("REQ-161")
@@ -54,7 +54,7 @@ def test_req161_d_run_on_bad_role_key_exits_2_without_bd_calls(workspace, tmp_pa
 def test_req161_e_repo_orch_toml_and_init_templates_load(tmp_path, monkeypatch):
     from pathlib import Path
 
-    from beads_orch.config import Config
+    from beads_orch.platform.config import Config
     from tests.integration.test_init import _template_texts
 
     Config().load(Path(__file__).resolve().parents[2] / "orch.toml")

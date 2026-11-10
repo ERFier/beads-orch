@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 from string import Template
 
-from .config import C
+from .platform.config import C
 
 MARKER = "spec.md"
 TASK = re.compile(r"^\s*-\s*\[[ xX]\]\s*(?P<id>T\d{3,})\b\s*(?P<text>.*)$", re.MULTILINE)

@@ -13,13 +13,13 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
 
-from . import util
 from .beads import bd_create, ensure_ticket, issue, label_value
-from .config import C, is_system_level, key, repo_path, root_of
 from .core.text import one_line
-from .hooks import Feature, register_feature
-from .statelock import state_lock
-from .util import log
+from .platform import util
+from .platform.config import C, is_system_level, key, repo_path, root_of
+from .platform.hooks import Feature, register_feature
+from .platform.statelock import state_lock
+from .platform.util import log
 
 # ------------------------------------------------------------------ state
 

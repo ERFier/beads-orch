@@ -10,12 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, gitops, hooks, pipeline, pool
-from beads_orch import config as config_module
+from beads_orch import beads, gitops, pipeline, pool
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events, reactions
 from beads_orch.app import gate as gates
+from beads_orch.platform import config as config_module
+from beads_orch.platform import hooks
 from beads_orch.ports.vcs import MergeOutcome
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -1288,7 +1289,8 @@ def test_req299_failing_activity_writer_and_estimate_leave_the_release_done(
     env, monkeypatch, tmp_path
 ):
     """Threat-model RV4: a raising writer, estimate and heartbeat never change the outcome."""
-    from beads_orch import journal, progress
+    from beads_orch import progress
+    from beads_orch.platform import journal
 
     lines = one_log(env, monkeypatch)
     monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)

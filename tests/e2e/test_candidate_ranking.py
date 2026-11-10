@@ -421,7 +421,7 @@ def _level_run(workspace, monkeypatch, tmp_path, autonomy):
         plugin = ws.sys / "plugins" / "propose.py"
         plugin.parent.mkdir()
         plugin.write_text(
-            "from beads_orch import hooks\n"
+            "from beads_orch.platform import hooks\n"
             '@hooks.step_kind("propose", builtin=True)\n'
             "def propose(ctx):\n"
             '    raise AssertionError("ranking must not run a proposal")\n'

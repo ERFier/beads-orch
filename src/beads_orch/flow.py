@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import NamedTuple
 
-from .config import key, root_of
+from .platform.config import key, root_of
 from .ports.units import ChangeRepository
 from .store.changes import changes as change_repo
 from .store.runs import runs as run_repo

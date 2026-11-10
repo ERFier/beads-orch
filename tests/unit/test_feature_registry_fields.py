@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 @pytest.fixture(autouse=True)

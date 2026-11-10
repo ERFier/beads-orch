@@ -15,8 +15,8 @@ from collections.abc import Callable, Collection, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from ..core.units import UnitKind
 from .config import C
-from .core.units import UnitKind
 from .feature_registry import (  # noqa: F401
     _FEATURE_MODULES,
     FEATURE_COMMAND_RE,
@@ -31,7 +31,7 @@ from .feature_registry import (  # noqa: F401
 from .util import log
 
 if TYPE_CHECKING:
-    from .core.events import Event
+    from ..core.events import Event
 
 KINDS: dict[str, Callable] = {}
 #: name -> instance of a `strategies.Strategy` subclass; typed at the use sites (platform may
@@ -87,24 +87,24 @@ BUILTIN_FEATURE_MODULES: tuple[str, ...] = (
     "beads_orch.app.debt",
     "beads_orch.reviewreq",
     "beads_orch.approval",
-    "beads_orch.layers",
+    "beads_orch.platform.layers",
     "beads_orch.gatebackends",
     "beads_orch.gitops",
     "beads_orch.pool",
-    "beads_orch.schedule",
+    "beads_orch.platform.schedule",
     "beads_orch.loop",
     "beads_orch.flakydebt",
     "beads_orch.decisions",
     "beads_orch.state",
-    "beads_orch.journal",
+    "beads_orch.platform.journal",
     "beads_orch.graph",
     "beads_orch.app.ticketflow",
     "beads_orch.doctor",
     "beads_orch.beads",
     "beads_orch.app.admission",
     "beads_orch.app.archreview",
-    "beads_orch.secrets",
-    "beads_orch.hooks",
+    "beads_orch.platform.secrets",
+    "beads_orch.platform.hooks",
 )
 EVENTS = {
     "merged",

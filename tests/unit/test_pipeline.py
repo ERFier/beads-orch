@@ -7,10 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, hooks, pipeline
+from beads_orch import cli, pipeline
 from beads_orch.app import events
-from beads_orch.config import C
 from beads_orch.core.units import ProposalRecord, RunRequest, RunState
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from beads_orch.store.runs import runs, stored
 
 STEPS = ["close-candidates", "release", "propose", "approve-proposal", "plan"]

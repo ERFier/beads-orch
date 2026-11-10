@@ -12,10 +12,11 @@ import subprocess
 
 import pytest
 
-from beads_orch import cli, journal, kinds, loop
+from beads_orch import cli, kinds, loop
 from beads_orch.agents import run_agent as real_run_agent
 from beads_orch.app import ticketflow
-from beads_orch.config import C
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
 from beads_orch.state import load_state, save_state
 from beads_orch.store.tickets import tickets
 from tests.integration import test_ticketflow_sites as _sites

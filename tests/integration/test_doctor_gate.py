@@ -12,8 +12,8 @@ import pytest
 
 from beads_orch import doctor
 from beads_orch.adapters import gate as gate_adapter
-from beads_orch.config import C
 from beads_orch.doctor import make_context
+from beads_orch.platform.config import C
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts")
 

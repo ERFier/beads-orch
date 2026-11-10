@@ -709,7 +709,7 @@ def test_req245_a_outside_tree_makes_no_bd_call(monkeypatch):
 
 def test_bug_batch_branch_names(monkeypatch):
     from beads_orch import gitops
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "general", {}, raising=False)
     assert gitops.integration_branch("db:bug-batch/gate-bugs") == "fix/bugs-gate-bugs"
@@ -835,7 +835,7 @@ def test_req505_malformed_bug_batch_record_does_not_stop_the_branch_lookup(
     monkeypatch, bad, with_epic
 ):
     from beads_orch import gitops
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")

@@ -6,7 +6,8 @@ from dataclasses import replace
 
 import pytest
 
-from beads_orch import gitops, hooks, kinds, reviewreq  # noqa: F401  (imported before the registry fixture runs)
+from beads_orch import gitops, kinds, reviewreq  # noqa: F401  (imported before the registry fixture runs)
+from beads_orch.platform import hooks  # noqa: F401  (imported before the registry fixture runs)
 
 
 @pytest.fixture(autouse=True)

@@ -15,7 +15,7 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any, NamedTuple, TypeGuard
 
-from . import approval, confkeys, decisions, flow, journal, pool
+from . import approval, decisions, flow, pool
 from .adapters import gate as gate_adapter
 from .adapters.git import vcs
 from .app import changeflow, ticketflow
@@ -44,7 +44,15 @@ from .beads import (
     set_role,
     set_status,
 )
-from .config import (
+from .core.text import one_line
+from .core.units import MiniChangeRecord, ResolutionRecord, TicketRecord, UnitKind, UnitRef
+from .gatebackends import (
+    _ID_OK,
+)
+from .notify import event as notify_event
+from .notify import safe, ticket_text
+from .platform import confkeys, journal
+from .platform.config import (
     BRANCH_RE,
     C,
     Config,
@@ -57,14 +65,8 @@ from .config import (
     repo_path,
     root_of,
 )
-from .core.text import one_line
-from .core.units import MiniChangeRecord, ResolutionRecord, TicketRecord, UnitKind, UnitRef
-from .gatebackends import (
-    _ID_OK,
-)
-from .hooks import Feature, emit, register_feature
-from .notify import event as notify_event
-from .notify import safe, ticket_text
+from .platform.hooks import Feature, emit, register_feature
+from .platform.util import bug_batch_of, git, log, replan_of, sh, utc_z
 from .ports.units import ChangeUnit
 from .services import gate as gate_policy
 from .services.admission import change_merge_priority  # noqa: F401 - re-export (tests, ADR-0117)
@@ -79,14 +81,6 @@ from .store.merges import steps as merge_steps
 from .store.questions import questions as question_repo
 from .store.runs import runs as run_repo
 from .store.tickets import tickets as ticket_repo
-from .util import (
-    bug_batch_of,
-    git,
-    log,
-    replan_of,
-    sh,
-    utc_z,
-)
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
 
@@ -422,7 +416,7 @@ def snapshot_lease(dbs) -> Iterator[Path]:
 
 
 def _max_slots() -> int:
-    from . import schedule  # lazy: agentcli must not import it (REQ-255)
+    from .platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
     return schedule.current().max_parallel
 

@@ -9,9 +9,10 @@ import subprocess
 
 import pytest
 
-from beads_orch import approval, util
+from beads_orch import approval
 from beads_orch.approval import FileStat, InputsError, Unit
-from beads_orch.config import C, key
+from beads_orch.platform import util
+from beads_orch.platform.config import C, key
 
 DB = "csaf-toolkit"
 FIXED_OPTIONS = {"--verify", "--numstat", "-z", "--no-renames", "--no-ext-diff", "--no-textconv"}

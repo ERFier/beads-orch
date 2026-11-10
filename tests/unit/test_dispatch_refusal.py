@@ -180,8 +180,8 @@ def test_dispatch_pool_waiting_job_is_recorded_by_id_when_it_claims_at_once():
 def _stub_status(monkeypatch, tmp_path):
     from pathlib import Path
 
-    from beads_orch import schedule
-    from beads_orch.config import C
+    from beads_orch.platform import schedule
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
     monkeypatch.setattr(C, "tools", {}, raising=False)
@@ -223,7 +223,7 @@ def test_dispatch_status_command_prints_the_refusal(monkeypatch, tmp_path, capsy
 
 
 def test_dispatch_queue_all_command_prints_the_refusal(monkeypatch, tmp_path, capsys):
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     _stub_status(monkeypatch, tmp_path)
     monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)

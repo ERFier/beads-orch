@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
 
-from .. import flakydebt, gitops, hooks, journal, state
+from .. import flakydebt, gitops, state
 from ..beads import (
     bd_create,
     ensure_ticket,
@@ -31,17 +31,18 @@ from ..beads import (
     notes_append,
     open_issues,
 )
-from ..config import C, all_dbs, key
 from ..core.events import Event
 from ..core.text import one_line
 from ..kinds import NO_CHANGE_REASON
 from ..notify import event as notify_event
 from ..notify import ticket_text as notify_text
+from ..platform import hooks, journal
+from ..platform.config import C, all_dbs, key
+from ..platform.util import log, parse_time, utc_z
 from ..services import debt as service
 from ..services import propagation as carry_policy
 from ..services.debt import Detector, Finding
 from ..store.changes import changes as change_repo
-from ..util import log, parse_time, utc_z
 from . import archreview
 from . import propagation as flags
 

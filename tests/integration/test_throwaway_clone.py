@@ -12,9 +12,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import config as config_module
-from beads_orch import gitops, util
+from beads_orch import gitops
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.platform import config as config_module
+from beads_orch.platform import util
 
 pytestmark = pytest.mark.req("REQ-151")
 

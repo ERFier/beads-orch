@@ -7,8 +7,9 @@ import types
 
 import pytest
 
-from beads_orch import cli, config, doctor
-from beads_orch.config import Config
+from beads_orch import cli, doctor
+from beads_orch.platform import config
+from beads_orch.platform.config import Config
 
 
 def load(tmp_path, notify=""):

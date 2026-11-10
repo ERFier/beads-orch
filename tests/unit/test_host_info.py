@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import journal, schedule
-from beads_orch.config import C
-from beads_orch.schedule import Active, ScheduleError, active, describe, host_info, load
+from beads_orch.platform import journal, schedule
+from beads_orch.platform.config import C
+from beads_orch.platform.schedule import Active, ScheduleError, active, describe, host_info, load
 
 MACHINE_ID = "0123456789abcdef0123456789abcdef"
 UPPER_ID = "ABCDEF0123456789ABCDEF0123456789"
@@ -347,7 +347,7 @@ def test_req334_hj4_unreadable_sources_give_null_never_raise(host_env, monkeypat
 def test_req337_hj5_only_journal_writes_and_estimates_read_the_host():
     import ast
 
-    src = Path(schedule.__file__).parent
+    src = Path(schedule.__file__).parent.parent
     users: dict[str, set[str]] = {}
     for file in sorted([*src.glob("*.py"), *src.glob("app/*.py")]):
         if file.name == "schedule.py":

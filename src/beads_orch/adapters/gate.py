@@ -22,11 +22,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .. import confkeys, journal
-from ..config import C
 from ..failures import classify_gate
 from ..gatebackends import Request, ShellBackend, StageResult, finding, run_local, run_stage
-from ..util import log, make_run_temp, remove_run_temp, run_temp, sh
+from ..platform import confkeys, journal
+from ..platform.config import C
+from ..platform.util import log, make_run_temp, remove_run_temp, run_temp, sh
 
 
 def head(path: str | Path, rev: str = "HEAD") -> str:
@@ -475,7 +475,7 @@ def gate_request(
     """The `Request` of one gate stage for the backends (ADR-0079); shared by every gate path."""
     act = None
     if resources:
-        from .. import schedule  # lazy: agentcli must not import it (REQ-255)
+        from ..platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
         act = schedule.current()
         cpus = safe(schedule.usable_cpus)

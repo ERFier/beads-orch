@@ -9,9 +9,9 @@ import pytest
 from beads_orch import pipeline
 from beads_orch.app import admission as slots
 from beads_orch.app import events, reactions
-from beads_orch.config import C
 from beads_orch.core.events import UnitClosed
 from beads_orch.core.units import PipelineRunRecord
+from beads_orch.platform.config import C
 from beads_orch.store.runs import runs, stored
 
 from .entry_ctx import EntryContext

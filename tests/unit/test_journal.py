@@ -9,8 +9,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import gatebackends, journal, pool, state, statelock
-from beads_orch.config import C
+from beads_orch import gatebackends, pool, state
+from beads_orch.platform import journal, statelock
+from beads_orch.platform.config import C
 
 
 @pytest.fixture

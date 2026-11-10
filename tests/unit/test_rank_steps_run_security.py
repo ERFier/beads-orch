@@ -11,7 +11,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import candidates, hooks, journal, kinds
+from beads_orch import candidates, kinds
+from beads_orch.platform import hooks, journal
 from tests.unit.test_candidates_input import bug, row, world  # noqa: F401 - the fixture
 from tests.unit.test_rank_steps_run import OK
 from tests.unit.test_rank_steps_run import run as run  # noqa: F401 - the fixture

@@ -398,8 +398,8 @@ class _FakeLocal:
 
 
 def _gate_policy(tmp_path, monkeypatch, body):
-    from beads_orch import hooks
-    from beads_orch.config import Config
+    from beads_orch.platform import hooks
+    from beads_orch.platform.config import Config
 
     (tmp_path / "sys").mkdir(exist_ok=True)
     path = tmp_path / "orch.toml"
@@ -409,7 +409,7 @@ def _gate_policy(tmp_path, monkeypatch, body):
         encoding="utf-8",
     )
     cfg = Config().load(path)
-    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr("beads_orch.platform.config.C", cfg)
     monkeypatch.setattr(approval, "C", cfg)
     monkeypatch.setitem(hooks.GATE_BACKENDS, "fake-local", _FakeLocal)
     return approval.policy("sys")

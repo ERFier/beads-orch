@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 from beads_orch import gitops
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 
 def _load(ws):

@@ -10,8 +10,8 @@ import pytest
 
 from beads_orch import beads, kinds, specs
 from beads_orch.agents import Part
-from beads_orch.config import C
 from beads_orch.core.units import QuestionRecord
+from beads_orch.platform.config import C
 from beads_orch.services.questions import QuestionRouter
 
 DB = "csaf-toolkit"

@@ -2,12 +2,12 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import hooks as hooks_module
 from beads_orch import notify as notify_module
-from beads_orch import schedule
-from beads_orch.config import C
 from beads_orch.notify import Notification
-from beads_orch.schedule import Active, Profile
+from beads_orch.platform import hooks as hooks_module
+from beads_orch.platform import schedule
+from beads_orch.platform.config import C
+from beads_orch.platform.schedule import Active, Profile
 
 
 class Rig:

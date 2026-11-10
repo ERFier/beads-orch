@@ -7,7 +7,7 @@ heavier than the routing it proves; REQ-57 and REQ-60 drive `orch` end to end wi
 from __future__ import annotations
 
 from beads_orch import kinds
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.e2e.test_req_single_repo_followups import THREATS, _threat_tickets
 
 

@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import agents, beads, config
-from beads_orch.config import Config
+from beads_orch import agents, beads
+from beads_orch.platform import config
+from beads_orch.platform.config import Config
 
 
 @pytest.mark.parametrize(

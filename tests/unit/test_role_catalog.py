@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch.config import (
+from beads_orch.platform.config import (
     DEFAULT_DESCRIPTIONS,
     _check_role_keys,
     catalog_roles,
@@ -112,8 +112,9 @@ def test_catalog_roles_rules():
 
 import pytest  # noqa: E402
 
-from beads_orch import agents, config  # noqa: E402
-from beads_orch.config import Config  # noqa: E402
+from beads_orch import agents  # noqa: E402
+from beads_orch.platform import config  # noqa: E402
+from beads_orch.platform.config import Config  # noqa: E402
 
 CATALOG_TOML = """
 [workspace]
@@ -451,7 +452,8 @@ def test_req162_d_real_lookup_with_nul_in_cmd_never_leaves_render(cfg, monkeypat
 
 @pytest.mark.req("REQ-162")
 def test_req162_d_doctor_resolve_program_is_program_path():
-    from beads_orch import doctor, util
+    from beads_orch import doctor
+    from beads_orch.platform import util
 
     assert doctor.resolve_program("python3") == util.program_path("python3")
     assert doctor.resolve_program("no-such-program-xyz") is None

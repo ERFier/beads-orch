@@ -22,7 +22,7 @@ from pathlib import Path, PurePosixPath
 from string import Template
 from typing import NamedTuple, cast
 
-from . import confkeys, gitops, openspec, pool, speckit
+from . import gitops, openspec, pool, speckit
 from . import state as state_mod
 from .app import changeflow
 from .beads import (
@@ -42,15 +42,6 @@ from .beads import (
     open_issues,
     role_of,
 )
-from .config import (
-    C,
-    base_of,
-    integration_branches,
-    is_system_level,
-    level_of,
-    repo_path,
-    root_of,
-)
 from .core.flow import Transition
 from .core.units import (
     ArchiveRecord,
@@ -60,10 +51,20 @@ from .core.units import (
     UnitKind,
     UnitRef,
 )
+from .platform import confkeys
+from .platform.config import (
+    C,
+    base_of,
+    integration_branches,
+    is_system_level,
+    level_of,
+    repo_path,
+    root_of,
+)
+from .platform.util import bug_batch_of, git, log, replan_of
 from .ports.units import ChangeUnit
 from .services import changesecurity
 from .store.changes import changes as change_repo
-from .util import bug_batch_of, git, log, replan_of
 
 SPEC_LINE = re.compile(r"^Spec:\s*(?:(?P<repo>[\w.-]+):)?(?P<path>[^\s:]+)\s*$", re.MULTILINE)
 TASKS_LINE = re.compile(r"^Spec tasks:\s*(?P<ids>.+)$", re.MULTILINE)
@@ -568,7 +569,7 @@ def _publish_finished(repo, k, why, row):
     """Publish `UnitClosed` (outcome `finished`) of a change closed without a change merge."""
     from .app import events as app_events  # inside: app.events imports hooks and the stores
     from .core.events import UnitClosed
-    from .util import utc_z
+    from .platform.util import utc_z
 
     name = PurePosixPath(k.split(":", 1)[1]).name
     try:

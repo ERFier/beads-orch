@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, reviewreq, secrets
+from beads_orch import gitops, reviewreq
+from beads_orch.platform import secrets
 
 SECRET = "tok-SECRET-0123456789"  # noqa: S105 -- a fake token the wrapper must never see
 

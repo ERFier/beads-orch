@@ -10,7 +10,7 @@ import pytest
 from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 DB = "app"
 SHA = "a" * 40

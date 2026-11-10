@@ -19,11 +19,12 @@ from http.client import HTTPException
 from typing import Any, ClassVar
 from urllib.parse import quote, urljoin, urlsplit
 
-from . import approval, hooks, secrets
-from .config import C, Config
+from . import approval
+from .platform import hooks, secrets
+from .platform.config import C, Config
+from .platform.util import log, utc_z
 from .state import OID_RE, approval_of, key
 from .store.tickets import tickets
-from .util import log, utc_z
 
 MAX_BYTES = 1024 * 1024
 TIMEOUT = 30

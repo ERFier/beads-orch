@@ -13,17 +13,17 @@ from pathlib import Path
 from statistics import mean
 from typing import TYPE_CHECKING, Any
 
-from . import hooks, journal, util
 from .core.admission import Readings as CoreReadings
 from .core.admission import ResourceLimits, ResourceNeed
+from .platform import hooks, journal, util
 
 if TYPE_CHECKING:
-    from . import schedule
+    from .platform import schedule
     from .services.admission import AdmissionManager
 
 
 def _current_limits() -> schedule.Active:
-    from . import schedule  # lazy: agentcli must not import it (REQ-255)
+    from .platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
     return schedule.current()
 
@@ -796,8 +796,10 @@ def gate_waits() -> list[tuple[str, str]]:
 
 def gate_waits_with_targets(s: dict) -> list[tuple[str, str, str]]:
     """`(db, ticket, target)` of the waiting gates; an unreadable target is the base."""
-    from .config import base_of  # lazy, as `pool_need`: the pool stays free of the repo layers
     from .gitops import ticket_base
+    from .platform.config import (
+        base_of,  # lazy, as `pool_need`: the pool stays free of the repo layers
+    )
 
     out: list[tuple[str, str, str]] = []
     for db, tid in gate_waits():
@@ -908,7 +910,7 @@ def pool_need(
         _estimates = Estimates()
     profile = None
     if gate:
-        from . import schedule  # lazy: agentcli must not import it (REQ-255)
+        from .platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
         act = schedule.current()
         profile = (

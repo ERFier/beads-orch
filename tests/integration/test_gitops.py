@@ -13,7 +13,7 @@ from beads_orch import gitops, pool
 from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import result_path
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.ports.vcs import MoveOutcome
 from beads_orch.store import tickets as tickets_store
 from beads_orch.store.changes import changes as change_repo

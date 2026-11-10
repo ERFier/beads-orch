@@ -72,7 +72,7 @@ def test_req366_init_sets_no_decisions_file(tmp_path, monkeypatch, workspace_mod
     import types
 
     from beads_orch.cli import cmd_init
-    from beads_orch.config import Config
+    from beads_orch.platform.config import Config
 
     monkeypatch.chdir(tmp_path)
     cmd_init(types.SimpleNamespace(workspace=workspace_mode, force=False))

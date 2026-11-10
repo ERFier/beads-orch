@@ -7,10 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, schedule
+from beads_orch import cli
 from beads_orch import loop as loop_mod
 from beads_orch.app import readmodel
-from beads_orch.config import C
+from beads_orch.platform import schedule
+from beads_orch.platform.config import C
 from beads_orch.services.readmodel import Facts, Need, RepoFacts, TicketFacts, project
 
 

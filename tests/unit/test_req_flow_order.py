@@ -139,7 +139,7 @@ def serial_loop(monkeypatch, tmp_path):
 
     from beads_orch import loop
     from beads_orch import preflight as pf
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     calls: list[str] = []
     st: dict = {"tickets": {}}
@@ -217,7 +217,7 @@ def test_req263_serial_pass_offers_jobs_in_the_serial_loops_order(serial_loop):
 def order_loop(monkeypatch):
     """`loop.dispatch_order` over two repos with stand-ins for config, bd and the memos."""
     from beads_orch import loop
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "roles", {"r": {"level": "repo", "kind": "work"}}, raising=False)
     monkeypatch.setattr(C, "general", {"wip_limit": 1}, raising=False)

@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 ROOT = Path(__file__).resolve().parents[2]
 NEW = {

@@ -12,10 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, gitops, hooks, pipeline
-from beads_orch import config as config_module
+from beads_orch import beads, gitops, pipeline
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import events, reactions
+from beads_orch.platform import config as config_module
+from beads_orch.platform import hooks
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}

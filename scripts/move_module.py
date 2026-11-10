@@ -8,7 +8,7 @@ Rewrites, in src/, tests/, scripts/, docs/ and pyproject.toml:
 - the moved module's own relative imports (its package depth changes),
 - strings and dotted names `beads_orch.config.` / `beads_orch.config"` (mock.patch targets, docs),
 - module names in pyproject.toml (the mypy overrides).
-This script itself is never rewritten.
+This script itself and the ADRs under docs/adr/ (records of their time) are never rewritten.
 Module-object monkeypatches (`monkeypatch.setattr(config, ...)`) need no change when the basename
 stays. Prints every file it changed and every line it could not rewrite safely.
 """
@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PKG = "beads_orch"
 SCAN = ("src", "tests", "scripts", "docs")
 ROOT_FILES = ("pyproject.toml",)  # mypy overrides name modules
+KEEP_AS_WRITTEN = ("docs/adr/",)
 TEXT = frozenset({".md", ".toml", ".yaml", ".yml", ".txt", ".cfg"})
 
 
@@ -202,7 +203,10 @@ def move(
     roots = [p for p in (root / f for f in ROOT_FILES) if p.is_file()]
     me = Path(__file__).resolve()
     for path in roots + [p for top in SCAN for p in sorted((root / top).rglob("*"))]:
+        rel = path.relative_to(root).as_posix()
         if not path.is_file() or "__pycache__" in path.parts or path.resolve() == me:
+            continue
+        if rel.startswith(KEEP_AS_WRITTEN):  # ADRs record history; their paths stay
             continue
         before = path.read_text(encoding="utf-8") if path.suffix in TEXT | {".py"} else None
         if before is None:

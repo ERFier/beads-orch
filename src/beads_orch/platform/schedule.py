@@ -16,8 +16,8 @@ from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from ..core.text import one_line
 from . import config, hooks
-from .core.text import one_line
 from .util import log
 
 KINDS = ("tickets", "merges", "pipeline")

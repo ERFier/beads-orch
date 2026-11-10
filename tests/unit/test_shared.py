@@ -10,8 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import config, shared, util
-from beads_orch.config import C
+from beads_orch import shared
+from beads_orch.platform import config, util
+from beads_orch.platform.config import C
 
 PATTERN = re.compile(r"^orch-[0-9a-f]{12}$")
 

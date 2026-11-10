@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.e2e.test_req_single_repo_config import multi_text, rewrite, single_text
 
 # ---- REQ-56: reload is all-or-nothing on the freshly parsed table ------------------------------

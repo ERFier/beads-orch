@@ -6,8 +6,9 @@ import dataclasses
 
 import pytest
 
-from beads_orch import doctor, hooks, preflight
-from beads_orch.config import C
+from beads_orch import doctor, preflight
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 
 PLUGIN = """
 from pathlib import Path

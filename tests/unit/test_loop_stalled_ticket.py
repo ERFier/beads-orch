@@ -7,9 +7,10 @@ import threading
 
 import pytest
 
-from beads_orch import loop, schedule
+from beads_orch import loop
 from beads_orch import preflight as pf
-from beads_orch.config import C
+from beads_orch.platform import schedule
+from beads_orch.platform.config import C
 
 LIMIT = 25  # a regression dispatches forever; fail after this many runs instead of hanging
 

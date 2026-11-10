@@ -17,7 +17,8 @@ import json
 import os
 import subprocess
 
-from beads_orch import hooks, pipeline
+from beads_orch import pipeline
+from beads_orch.platform import hooks
 
 _log = os.environ["RESTART_LOG"]
 

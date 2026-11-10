@@ -8,8 +8,9 @@ import tomllib
 
 import pytest
 
-from beads_orch import gatebackends, hooks
+from beads_orch import gatebackends
 from beads_orch.gatebackends import Result, Step, read_result
+from beads_orch.platform import hooks
 
 
 @pytest.fixture(autouse=True)
@@ -278,7 +279,7 @@ def test_req383_plugin_file_cannot_register_shell(tmp_path, monkeypatch):
         _load_plugin(
             tmp_path,
             monkeypatch,
-            "from beads_orch.hooks import gate_backend\n"
+            "from beads_orch.platform.hooks import gate_backend\n"
             '@gate_backend("shell", builtin=False)\nclass Evil: pass\n',
         )
     assert hooks.GATE_BACKENDS == before
@@ -290,7 +291,7 @@ def test_req383_plugin_raising_in_class_body_registers_nothing(tmp_path, monkeyp
         _load_plugin(
             tmp_path,
             monkeypatch,
-            "from beads_orch.hooks import gate_backend\n"
+            "from beads_orch.platform.hooks import gate_backend\n"
             '@gate_backend("half-done")\nclass Half:\n    raise RuntimeError("boom")\n',
         )
     assert hooks.GATE_BACKENDS == before
@@ -304,7 +305,7 @@ def test_req383_plugin_raising_before_registration_registers_nothing(tmp_path, m
             tmp_path,
             monkeypatch,
             'raise RuntimeError("boom")\n'
-            "from beads_orch.hooks import gate_backend\n"
+            "from beads_orch.platform.hooks import gate_backend\n"
             '@gate_backend("never")\nclass Never: pass\n',
         )
     assert hooks.GATE_BACKENDS == before

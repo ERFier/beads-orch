@@ -16,12 +16,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, config, gitops, kinds
+from beads_orch import beads, gitops, kinds
 from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import Part
 from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
 from beads_orch.core.units import ResolutionState
+from beads_orch.platform import config
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_fake_agent import FAKE
@@ -663,7 +664,8 @@ def test_req229_a_running_merge_job_does_not_starve_the_resolution_ticket(
     key. The ready resolution ticket below the epic is still offered to dispatch in that pass."""
     import threading
 
-    from beads_orch import loop, schedule
+    from beads_orch import loop
+    from beads_orch.platform import schedule
 
     st, _saved, _logs = loop_world
     epic = {"id": "a-1", "status": "open", "labels": ["ready-to-merge"], "issue_type": "epic"}
@@ -681,7 +683,7 @@ def test_req229_a_running_merge_job_does_not_starve_the_resolution_ticket(
         release.set()
         return (None,) * 4
 
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "general", {"poll_s": 0.01}, raising=False)
     monkeypatch.setattr(C, "system", {}, raising=False)

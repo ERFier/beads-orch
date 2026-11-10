@@ -11,7 +11,7 @@ from importlib import resources
 import pytest
 
 from beads_orch.cli import cmd_init, detect_base_branch
-from beads_orch.config import Config
+from beads_orch.platform.config import Config
 
 DENYLIST = ("csaf", "kunbus", "apt-inventory", "package_finder", "keycloak")
 
@@ -309,7 +309,8 @@ def _spec_context_outputs(tmp_path, monkeypatch) -> dict[str, str]:
     import contextlib
     import io
 
-    from beads_orch import cli, config, openspec, speckit
+    from beads_orch import cli, openspec, speckit
+    from beads_orch.platform import config
 
     d = tmp_path / "ctx"
     d.mkdir()
@@ -457,7 +458,8 @@ def test_templates_codex_comment_names_version_and_trust_model(tmp_path, monkeyp
 
 @pytest.mark.parametrize("workspace", [True, False])
 def test_init_codex_tool_resolves_to_codex_strategy(tmp_path, monkeypatch, workspace):
-    from beads_orch import config, strategies
+    from beads_orch import strategies
+    from beads_orch.platform import config
 
     if not workspace:
         _make_single_repo(tmp_path)

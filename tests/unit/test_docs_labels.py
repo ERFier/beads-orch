@@ -1063,6 +1063,9 @@ def test_req307_label_reference() -> None:
 
 def test_req308_labels_match_code() -> None:
     scan = scan_dir(CODE, KNOWN_SITES)
+    # the platform modules (ADR-0168) are scanned under their own names, one folder below
+    for file in sorted((CODE / "platform").glob("*.py")):
+        scan_text(file.read_text(encoding="utf-8"), file.stem, KNOWN_SITES, scan)
     # the question labels are set by the question service, one folder below the scanned modules
     source = (CODE / "services" / "questions.py").read_text(encoding="utf-8")
     scan_text(source, "questions", KNOWN_SITES, scan)

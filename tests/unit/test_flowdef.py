@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
-from beads_orch import hooks
-from beads_orch.config import Config
 from beads_orch.flowdef import DEFINITION, build, drift
+from beads_orch.platform import hooks
+from beads_orch.platform.config import Config
 
 
 def config(tmp_path, steps=None, general="", extra=""):

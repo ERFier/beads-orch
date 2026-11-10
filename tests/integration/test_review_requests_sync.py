@@ -11,9 +11,10 @@ import re
 
 import pytest
 
-from beads_orch import gitops, hooks, loop, notify
+from beads_orch import gitops, loop, notify
 from beads_orch.beads import label_add
-from beads_orch.config import C
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from beads_orch.reviewreq import Provider, quote_lines
 from beads_orch.state import save_state
 from beads_orch.store.tickets import tickets as ticket_repo

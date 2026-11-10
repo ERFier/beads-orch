@@ -174,7 +174,7 @@ def test_missing_metadata_flags(create, update, want):
 
 def test_req453_config_layer_lines(tmp_path, monkeypatch):
     from beads_orch import doctor
-    from beads_orch.config import Config
+    from beads_orch.platform.config import Config
 
     monkeypatch.setenv("ORCH_USER_CONFIG", str(tmp_path / "user.toml"))
     monkeypatch.setenv("ORCH_MACHINE_CONFIG", str(tmp_path / "machine.toml"))

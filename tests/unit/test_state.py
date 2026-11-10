@@ -12,7 +12,7 @@ import pytest
 
 from beads_orch import state as state_mod
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.state import load_state, save_state
 
 from .entry_ctx import EntryContext
@@ -1214,7 +1214,8 @@ def test_conflict_resolution_replay_reuses_an_open_ticket_only(replay, monkeypat
 def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, monkeypatch):
     from contextlib import contextmanager
 
-    from beads_orch import beads, config, kinds
+    from beads_orch import beads, kinds
+    from beads_orch.platform import config
 
     @contextmanager
     def lease(rc, db):
@@ -1369,8 +1370,8 @@ def keyed(store, monkeypatch):
 def test_replayed_mirror_and_threat_requests_reuse_their_ticket(keyed, monkeypatch, tmp_path):
     from beads_orch import kinds
     from beads_orch.app import questions as app_questions
-    from beads_orch.config import C
     from beads_orch.core.units import QuestionRecord
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "system", "sys", raising=False)
     monkeypatch.setattr(C, "roles", {}, raising=False)
@@ -1517,7 +1518,7 @@ def test_two_concurrent_saves_both_merge_steps_remain(st):
 
 def test_pre_existing_threat_is_filed_below_one_epic_found_by_the_review(keyed, monkeypatch):
     from beads_orch import kinds
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "system", "sys", raising=False)
     monkeypatch.setattr(C, "roles", {}, raising=False)

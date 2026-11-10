@@ -7,13 +7,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch.config import C
 from beads_orch.core.events import UnitCreated
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform.config import C
+from beads_orch.platform.util import utc_z
 from beads_orch.ports.outbox import Entry
 from beads_orch.state import load_state, save_state
 from beads_orch.store.outbox import StateOutbox
-from beads_orch.util import utc_z
 
 
 @pytest.fixture

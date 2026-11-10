@@ -21,9 +21,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import hooks, secrets
-from .config import C, Config
-from .util import git, log, sh
+from .platform import hooks, secrets
+from .platform.config import C, Config
+from .platform.util import git, log, sh
 
 ENGINE_TIMEOUT = 120
 COMPOSE_TIMEOUT = 600

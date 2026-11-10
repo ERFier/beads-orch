@@ -8,11 +8,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import flakydebt, journal
+from beads_orch import flakydebt
 from beads_orch.app import debt
 from beads_orch.app import gate as gates
 from beads_orch.beads import key_part
-from beads_orch.config import C
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
 GROUP = "tests/a.py::t"

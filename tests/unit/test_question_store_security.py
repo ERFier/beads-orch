@@ -16,10 +16,11 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import kinds, loop, state, util
+from beads_orch import kinds, loop, state
 from beads_orch.app.questions import LegacyQuestionEffects
-from beads_orch.config import C
 from beads_orch.core.units import StaleRecord
+from beads_orch.platform import util
+from beads_orch.platform.config import C
 from beads_orch.services.questions import QuestionRouter, QuestionSettings
 from beads_orch.store import _fields, questions
 from beads_orch.store.questions import FileQuestions

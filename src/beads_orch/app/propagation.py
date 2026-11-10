@@ -11,7 +11,7 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable, Iterable
 
-from .. import hooks, state
+from .. import state
 from ..beads import (
     RELEASE_AFTER_KEY,
     issue,
@@ -20,13 +20,14 @@ from ..beads import (
     set_metadata,
     set_priority,
 )
-from ..config import all_dbs, key
 from ..core.events import Event
 from ..core.units import MiniChangeRecord, UnitKind, UnitRef
+from ..platform import hooks
+from ..platform.config import all_dbs, key
+from ..platform.util import change_name_of, log, utc_z
 from ..ports.units import ChangeUnit
 from ..services import propagation as policy
 from ..store.changes import changes as change_repo
-from ..util import change_name_of, log, utc_z
 
 SECTION = "carries"
 _MERGE_ROLES = (policy.ARCHIVE, policy.TEST_DEBT, policy.RESOLUTION)

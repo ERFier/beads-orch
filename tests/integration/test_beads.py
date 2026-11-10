@@ -13,7 +13,7 @@ import pytest
 
 from beads_orch import beads
 from beads_orch.beads import bd_create, flaky_note
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.conftest import install_blocked_close_refuser
 
 DB = "csaf-toolkit"

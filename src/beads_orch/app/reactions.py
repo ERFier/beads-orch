@@ -10,17 +10,17 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from .. import journal as journal_log
 from .. import state
-from ..config import C, base_of, key
 from ..core.events import Event
 from ..core.units import ReleaseTrigger, UnitKind
 from ..flow import check_change_name
 from ..notify import event as notify_event
 from ..notify import safe, ticket_text
+from ..platform import journal as journal_log
+from ..platform.config import C, base_of, key
+from ..platform.util import log, parse_time, utc_z
 from ..specs import repo_format
 from ..store.runs import runs
-from ..util import log, parse_time, utc_z
 from . import archreview, debt
 
 

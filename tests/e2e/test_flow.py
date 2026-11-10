@@ -2611,7 +2611,7 @@ def test_sibling_id_with_the_same_digits_does_not_hold_a_ticket():
 
 def test_epic_with_open_child_is_not_held(workspace, monkeypatch):
     from beads_orch import loop
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     ws = workspace()
     C.__init__()
@@ -2635,7 +2635,7 @@ def test_epic_with_open_child_is_not_held(workspace, monkeypatch):
 
 def _next_ticket_in_process(ws, monkeypatch):
     from beads_orch import loop
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     C.__init__()
     C.load(ws.sys / "orch.toml")
@@ -2908,7 +2908,7 @@ def test_gate_failing_twice_reports_both_tails(workspace):
 
 
 RAISING_FLAKY_PLUGIN = """
-from beads_orch.hooks import on
+from beads_orch.platform.hooks import on
 
 @on("gate_flaky")
 def boom(db, ticket, command, output):
@@ -3057,7 +3057,7 @@ DUMP_HOOK = (
 )
 
 LEAKY_PLUGIN = """
-from beads_orch import hooks
+from beads_orch.platform import hooks
 from beads_orch.strategies import Strategy
 
 
@@ -3254,7 +3254,7 @@ def test_unfinished_plan_run_proceeds_after_the_rerun(workspace, tmp_path):
 
 
 SPY_PLUGIN = """
-from beads_orch import hooks
+from beads_orch.platform import hooks
 from beads_orch.strategies import Strategy
 
 
@@ -3309,7 +3309,7 @@ def test_failing_resume_command_skips_the_rerun(workspace, tmp_path):
 
 PAUSE_PLUGIN = """
 import json
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 @hooks.on("provider_paused")
@@ -3751,7 +3751,7 @@ def test_pause_detail_is_sanitised_in_log_state_and_hook(workspace, tmp_path):
 
 RESUME_PLUGIN = """
 import json
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 @hooks.on("provider_resumed")
@@ -3904,7 +3904,7 @@ def test_unpause_replaces_non_dict_paused_section(workspace):
 
 
 def test_unpause_between_two_saves_of_a_running_loop_is_kept(workspace, monkeypatch):
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
     from beads_orch.state import load_state, save_state
 
     ws = workspace()

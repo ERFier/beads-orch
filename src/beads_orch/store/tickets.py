@@ -11,7 +11,6 @@ from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import replace
 from typing import Any
 
-from ..config import key
 from ..core.units import (
     PendingReview,
     ReviewRecord,
@@ -20,6 +19,7 @@ from ..core.units import (
     UnitKind,
     UnitRef,
 )
+from ..platform.config import key
 from ._fields import _LOGGED as _LOGGED  # one log-once set shared by the stores
 from ._fields import META as _META
 from ._fields import read_fields

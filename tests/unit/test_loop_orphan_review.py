@@ -121,7 +121,8 @@ def test_a_raising_create_child_keeps_the_pending_review(monkeypatch):
     request stays for startup recovery to adopt or clear."""
     from contextlib import nullcontext
 
-    from beads_orch import config, kinds
+    from beads_orch import kinds
+    from beads_orch.platform import config
 
     saved = []
     ok = {"status": "done", "summary": "s"}

@@ -10,8 +10,8 @@ from importlib import resources
 import pytest
 
 from beads_orch.cli import detect_gate, toml_str
-from beads_orch.config import Config
 from beads_orch.doctor import Context, _check_secrets
+from beads_orch.platform.config import Config
 from tests.integration.test_init import _run_init, _scan_for_denylist
 
 
@@ -536,7 +536,8 @@ def test_templates_notify_lines_load_uncommented(tmp_path, monkeypatch, workspac
 def test_req480_agent_programs(tmp_path, monkeypatch):
     import subprocess
 
-    from beads_orch import cli, util
+    from beads_orch import cli
+    from beads_orch.platform import util
 
     def no_process(*a, **k):
         raise AssertionError("process started")

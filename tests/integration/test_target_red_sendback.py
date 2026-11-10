@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import config as config_module
 from beads_orch import gitops
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.platform import config as config_module
 from tests.e2e.test_flow import _state_ticket
 
 ITEM = {"id": "t-1", "description": "Files: own.txt"}

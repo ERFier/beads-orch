@@ -48,7 +48,8 @@ def test_trailing_backslash_setup(tmp_path):
 
 import tempfile  # noqa: E402
 
-from beads_orch import gitops, util  # noqa: E402
+from beads_orch import gitops  # noqa: E402
+from beads_orch.platform import util  # noqa: E402
 
 
 def test_run_gate_setup_composes_and_passes(monkeypatch, tmp_path):
@@ -107,7 +108,7 @@ def test_run_gate_uses_configured_gate_shell(monkeypatch, tmp_path):
 
 # ---- gate reuse (ADR-0013 Decisions 2 and 6)
 
-from beads_orch.config import C  # noqa: E402
+from beads_orch.platform.config import C  # noqa: E402
 
 
 @pytest.fixture
@@ -315,7 +316,7 @@ def _gate_calls(monkeypatch):
 
 # --- gate log lines and journal lines (ADR-0022 Decision 5) ---
 
-from beads_orch import journal  # noqa: E402
+from beads_orch.platform import journal  # noqa: E402
 
 
 @pytest.fixture
@@ -527,7 +528,8 @@ def test_req265_second_gate_waits_for_the_first(monkeypatch, tmp_path):
     import threading
     import time
 
-    from beads_orch import pool, schedule
+    from beads_orch import pool
+    from beads_orch.platform import schedule
 
     _gate_env(monkeypatch, "")
     monkeypatch.setattr(pool.journal, "path", lambda: tmp_path / "journal.jsonl")
@@ -574,7 +576,8 @@ def test_req267_waiting_gate_duration_excludes_the_wait(monkeypatch, tmp_path):
     import threading
     import time
 
-    from beads_orch import pool, schedule
+    from beads_orch import pool
+    from beads_orch.platform import schedule
 
     _gate_env(monkeypatch, "")
     monkeypatch.setattr(pool.journal, "path", lambda: tmp_path / "journal.jsonl")
@@ -619,7 +622,8 @@ def test_req267_waiting_gate_duration_excludes_the_wait(monkeypatch, tmp_path):
 
 
 def _install_pool(monkeypatch, tmp_path, max_gates=1):
-    from beads_orch import pool, schedule
+    from beads_orch import pool
+    from beads_orch.platform import schedule
 
     _gate_env(monkeypatch, "")
     monkeypatch.setattr(pool.journal, "path", lambda: tmp_path / "journal.jsonl")

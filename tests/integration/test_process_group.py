@@ -9,8 +9,8 @@ import time
 
 import pytest
 
-from beads_orch import util
-from beads_orch.util import sh
+from beads_orch.platform import util
+from beads_orch.platform.util import sh
 
 pytestmark = pytest.mark.serial
 

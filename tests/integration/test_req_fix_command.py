@@ -20,7 +20,7 @@ from beads_orch import gitops, kinds
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.agents import Part
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.integration.test_req_change_integration_sync import world  # noqa: F401
 from tests.integration.test_req_integration_conflicts import (  # noqa: F401
     bd,

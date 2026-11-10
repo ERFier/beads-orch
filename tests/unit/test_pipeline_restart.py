@@ -10,10 +10,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, hooks, loop, pipeline
+from beads_orch import beads, loop, pipeline
 from beads_orch.app import admission as slots
 from beads_orch.app import events, reactions
-from beads_orch.config import C
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from tests.unit.test_loop_stalled_ticket import world  # noqa: F401 - the scheduler fixture
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)

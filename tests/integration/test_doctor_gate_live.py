@@ -9,12 +9,13 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import doctor, hooks
+from beads_orch import doctor
 from beads_orch.adapters import gate as gate_adapter
-from beads_orch.config import C
 from beads_orch.doctor import make_context
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
+from beads_orch.platform.util import git
 from beads_orch.strategies import Failure, Strategy
-from beads_orch.util import git
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts")
 
@@ -424,7 +425,7 @@ def test_req122_c_timed_out_run_leaves_no_child(app, monkeypatch, tmp_path):
 
 
 def test_req122_a_one_prompt_per_tool_even_when_roles_share_it(app, monkeypatch, tmp_path):
-    from beads_orch.config import role_tools
+    from beads_orch.platform.config import role_tools
 
     refs = [t for rc in C.roles.values() for t in role_tools(rc)]
     ctx = make_context(C)

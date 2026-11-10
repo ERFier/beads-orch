@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import hooks, reviewreq
-from beads_orch.config import Config, ConfigError
+from beads_orch import reviewreq
+from beads_orch.platform import hooks
+from beads_orch.platform.config import Config, ConfigError
 
 BASE = (
     '[workspace]\nsystem_repo = "sys"\n[repos.sys]\npath = "sys"\nlevel = "system"\n'
@@ -141,7 +142,7 @@ def test_req460_unregistered_provider_with_plugins_stops_startup(tmp_path, monke
 
 
 def test_token_subkeys_are_secret_class_and_api_url_policy():
-    from beads_orch import confkeys
+    from beads_orch.platform import confkeys
 
     assert confkeys.lookup("repos.app.review_requests.token.secret").cls == "secret"
     assert confkeys.lookup("repos.app.review_requests.token.env").cls == "secret"

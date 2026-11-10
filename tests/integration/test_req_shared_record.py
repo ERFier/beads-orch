@@ -7,7 +7,7 @@ import json
 import pytest
 
 from beads_orch import beads, shared, state
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets
 
 DB = "csaf-toolkit"

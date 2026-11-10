@@ -15,7 +15,7 @@ import sys
 import pytest
 
 from beads_orch import gitops
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow_change_integration import REPO, _state

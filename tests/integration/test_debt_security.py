@@ -11,9 +11,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import journal
 from beads_orch.app import debt
-from beads_orch.config import C
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
 from beads_orch.services.debt import Detector, Finding
 
 A = "csaf-toolkit"

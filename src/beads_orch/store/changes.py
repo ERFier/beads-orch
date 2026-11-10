@@ -11,7 +11,6 @@ from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import fields, replace
 from typing import Any
 
-from ..config import key as state_key
 from ..core.units import (
     ArchiveRecord,
     BugBatchRecord,
@@ -24,6 +23,7 @@ from ..core.units import (
     derive_archive_node,
     derive_change_node,
 )
+from ..platform.config import key as state_key
 from ..ports.units import ChangeUnit
 from ._fields import META, malformed, read_fields, thaw, valid
 

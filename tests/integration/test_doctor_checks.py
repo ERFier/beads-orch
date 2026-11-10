@@ -11,10 +11,11 @@ import stat
 
 import pytest
 
-from beads_orch import doctor, schedule
-from beads_orch.config import C
+from beads_orch import doctor
 from beads_orch.doctor import make_context
-from beads_orch.util import git
+from beads_orch.platform import schedule
+from beads_orch.platform.config import C
+from beads_orch.platform.util import git
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts")
 
@@ -763,7 +764,7 @@ def test_req427_tcp_without_tls_dir_runs_no_engine(tmp_path, engine_env):
 
 
 def test_req427_secret_endpoint_with_user_is_not_printed(tmp_path, engine_env, monkeypatch):
-    from beads_orch import secrets
+    from beads_orch.platform import secrets
 
     monkeypatch.setenv(secrets.env_name("eng"), "ssh://alice@secret-host")
     table = 'engine = "podman"\nendpoint = { secret = "eng" }'
@@ -793,7 +794,7 @@ def layer_workspace(workspace, tmp_path, monkeypatch):
 def _layer_doctor(ws):
     import sys
 
-    from beads_orch.util import sh
+    from beads_orch.platform.util import sh
 
     return sh(
         [sys.executable, "-m", "beads_orch", "doctor", "--only", "config-layers"],

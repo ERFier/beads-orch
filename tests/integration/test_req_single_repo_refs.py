@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from beads_orch import gitops
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.e2e.test_req_single_repo_refs import _load
 
 

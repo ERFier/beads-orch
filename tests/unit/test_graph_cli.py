@@ -7,8 +7,9 @@ import sys
 
 import pytest
 
-from beads_orch import beads, cli, flowdef, util
-from beads_orch.config import Config
+from beads_orch import beads, cli, flowdef
+from beads_orch.platform import util
+from beads_orch.platform.config import Config
 
 TOML = """
 [workspace]

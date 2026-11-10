@@ -12,10 +12,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import gitops, journal, loop, schedule
+from beads_orch import gitops, loop
 from beads_orch.app import debt
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform import journal, schedule
+from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gate_debt import DB, calls, debt_tickets
 from tests.integration.test_gate_debt import env as debt_env  # noqa: F401  (fixture)

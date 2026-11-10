@@ -23,7 +23,7 @@ UNTYPED_BASELINE: frozenset[str] = frozenset(
         "beads_orch.cli",
         "beads_orch.doctor",
         "beads_orch.gitops",
-        "beads_orch.hooks",
+        "beads_orch.platform.hooks",
         "beads_orch.kinds",
         "beads_orch.loop",
         "beads_orch.openspec",
@@ -32,7 +32,7 @@ UNTYPED_BASELINE: frozenset[str] = frozenset(
         "beads_orch.speckit",
         "beads_orch.specs",
         "beads_orch.state",
-        "beads_orch.util",
+        "beads_orch.platform.util",
     }
 )
 

@@ -6,8 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, config, openspec, speckit
-from beads_orch.config import Config
+from beads_orch import cli, openspec, speckit
+from beads_orch.platform import config
+from beads_orch.platform.config import Config
 
 
 def load(monkeypatch, tmp_path, repo_extra="", prompts=None):

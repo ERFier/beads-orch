@@ -10,9 +10,9 @@ import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 
-from . import util
-from .config import C
-from .util import log, utc_z
+from .platform import util
+from .platform.config import C
+from .platform.util import log, utc_z
 
 INSTANCE_RE = re.compile(r"^orch-[0-9a-f]{12}$")
 SHARED_FIELDS = (
@@ -211,7 +211,7 @@ def migrate(s: dict) -> None:
     succeeded, so a failed write is retried at the next start. `state.json` keeps its records.
     """
     from . import beads
-    from .config import all_dbs
+    from .platform.config import all_dbs
 
     if not isinstance(s.get("tickets"), dict):
         return
@@ -307,8 +307,8 @@ def _branch_ok(db: str, tid: str, name: str) -> bool:
     last = name.rpartition("/")[2]
     if name.startswith("-") or not (last == tid or last.startswith(tid + "-")):
         return False
-    from .config import repo_path
-    from .util import git
+    from .platform.config import repo_path
+    from .platform.util import git
 
     try:
         done = git("check-ref-format", "--branch", name, cwd=repo_path(db), check=False)

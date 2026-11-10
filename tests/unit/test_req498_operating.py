@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 PAGES = {
     "state-in-beads": "docs/guide/how/state-in-beads.md",

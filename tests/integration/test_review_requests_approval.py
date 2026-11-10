@@ -32,7 +32,7 @@ def review(h, login, commit, state="APPROVED"):
 
 
 def start(rr, host, approvers=APPROVERS):
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     tid, tip = rr.unit()
     C.repos[DB]["review_requests"]["approvers"] = list(approvers)
@@ -156,7 +156,7 @@ def test_req465_gitlab_reapproval_counts(rr, gitlab):
 
 def test_req465_gitlab_failed_baseline_read(rr, gitlab):
     tid, tip = rr.unit()
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     C.repos[DB]["review_requests"]["approvers"] = list(APPROVERS)
     loop._sync_review_requests(rr.s)  # opens the request and pushes the tip

@@ -13,20 +13,20 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .. import hooks, journal, layers
 from ..adapters import gate as gate_adapter
 from ..beads import flaky_note, issue
-from ..config import GATE_STAGES, C, base_of, key
 from ..gatebackends import RemoteBackend, StageResult, run_stage, stage_fingerprints
-from ..hooks import emit
 from ..notify import event as notify_event
 from ..notify import ticket_text
+from ..platform import hooks, journal, layers
+from ..platform.config import GATE_STAGES, C, base_of, key
+from ..platform.hooks import emit
+from ..platform.util import log
 from ..ports.gate_runner import GateOutcome, GateRequest
 from ..services import gate as gate_policy
 from ..services.gate import GatePlan
 from ..store.tickets import _thaw
 from ..store.tickets import tickets as ticket_repo
-from ..util import log
 
 
 def _test_line_entry(i: dict) -> str | None:
@@ -180,7 +180,7 @@ def journal_gate(*, cpus: int | None = None, **fields: Any) -> None:
     Adds `host`, `cpu_model` and `mem_mb` of `schedule.host_info()` (ADR-0064).
     """
     try:
-        from .. import schedule  # lazy: agentcli must not import it (REQ-255)
+        from ..platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
         info = gate_adapter.safe(schedule.host_info)
         journal.append_gate(
@@ -432,7 +432,7 @@ def run_gate(
             "with the same tree and command"
         )
         at = journal.now()
-        from .. import schedule  # lazy: agentcli must not import it (REQ-255)
+        from ..platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
         reused = schedule.current()
         journal_gate(

@@ -9,7 +9,7 @@ import uuid
 
 import pytest
 
-from beads_orch import journal
+from beads_orch.platform import journal
 from tests.e2e.test_flow import _state_ticket
 
 DB = "csaf-toolkit"
@@ -33,7 +33,7 @@ AGENT_KEYS = {
 BAD_PLUGIN = """
 from pathlib import Path
 
-from beads_orch import hooks
+from beads_orch.platform import hooks
 from beads_orch.strategies import Strategy
 
 MODE_FILE = Path(@MODE_FILE@)
@@ -63,7 +63,7 @@ class Bad(Strategy):
 JOURNAL_BOOM = """
 import os
 
-from beads_orch import journal
+from beads_orch.platform import journal
 
 
 def _boom(entry):
@@ -164,7 +164,7 @@ def test_req111_c_no_prompt_output_result_or_environment_value_is_journaled(
 
 
 def test_req532_work_run_line_carries_the_prompt_size(workspace, tmp_path, monkeypatch):
-    from beads_orch import config
+    from beads_orch.platform import config
 
     ws = workspace()
     pmark, env_mark = f"PROMPT-MARK-{uuid.uuid4()}", "ENV-MARK"

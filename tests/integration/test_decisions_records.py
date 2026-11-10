@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import beads, decisions
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
 

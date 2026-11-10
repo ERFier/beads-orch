@@ -10,7 +10,7 @@ import sys
 import tomllib
 from pathlib import Path
 
-from beads_orch.config import Config
+from beads_orch.platform.config import Config
 from tests.integration.test_init import _run_init
 
 ROOT = Path(__file__).resolve().parents[2]

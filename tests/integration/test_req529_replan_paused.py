@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from beads_orch import budget, gitops, kinds
 from beads_orch.adapters import git as agit
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 TOOLS = {"ta": {"cmd": ["x"], "provider": "pa", "context_tokens": 128000}}
 

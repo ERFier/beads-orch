@@ -7,7 +7,7 @@ import re
 import xml.etree.ElementTree as ET
 
 from .core.text import one_line
-from .journal import duration_text
+from .platform.journal import duration_text
 
 
 def _identifier(value: object) -> str:

@@ -8,7 +8,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 def _page_title(page: str) -> str:
@@ -126,7 +126,7 @@ def config_markdown(
 
     The "Scopes" column comes from the key catalog (ADR-0086); `-` marks an undeclared key.
     """
-    from beads_orch import confkeys
+    from beads_orch.platform import confkeys
 
     if features is None:
         features = hooks.builtin_features()

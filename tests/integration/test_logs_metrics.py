@@ -707,7 +707,7 @@ HOSTNAME = "alices-laptop.example"
 @pytest.fixture
 def host_sources(tmp_path, monkeypatch):
     """A machine-id file and a host name that must never appear in any output."""
-    from beads_orch import schedule
+    from beads_orch.platform import schedule
 
     schedule.reset()
     (tmp_path / "machine-id").write_text(RAW_ID + "\n", encoding="utf-8")
@@ -728,8 +728,8 @@ def test_req334_hj1_no_raw_host_value_in_journal_status_doctor_or_csv(
     from datetime import UTC
 
     from beads_orch import agents, cli, doctor
-    from beads_orch.config import C
     from beads_orch.doctor import make_context
+    from beads_orch.platform.config import C
 
     if source == "hostname":
         monkeypatch.setattr(host_sources, "MACHINE_ID_FILES", (tmp_path / "absent",))

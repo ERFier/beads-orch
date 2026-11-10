@@ -51,7 +51,7 @@ strategies.now_utc = lambda: FIXED
 """
 
 RAISING_RESUMED = """
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 @hooks.on("provider_resumed")

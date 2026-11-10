@@ -84,7 +84,7 @@ def _rendered(message, **kw):
 # ------------------------------------------------------------------ REQ-65 (d)
 
 SPY = """
-from beads_orch import hooks
+from beads_orch.platform import hooks
 from beads_orch.strategies import ClaudeCode
 
 

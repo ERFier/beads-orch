@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import kinds
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.integration.test_change_security_review import (
     REPO,
     _head,

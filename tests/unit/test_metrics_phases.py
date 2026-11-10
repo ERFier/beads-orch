@@ -8,10 +8,11 @@ from argparse import Namespace
 
 import pytest
 
-from beads_orch import cli, journal
+from beads_orch import cli
 from beads_orch.app import debt as app_debt
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
 
 
 def gate(dur, phases=None, start="2026-10-17T12:00:00+00:00", **kw):

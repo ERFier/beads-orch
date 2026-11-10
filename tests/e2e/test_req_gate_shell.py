@@ -14,10 +14,11 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops, util
+from beads_orch import gitops
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import gate as gates
-from beads_orch.config import Config
+from beads_orch.platform import util
+from beads_orch.platform.config import Config
 
 SRC = str(Path(__file__).resolve().parents[2] / "src")
 OLD = 'require_approval = true\ntest_command = "true"'

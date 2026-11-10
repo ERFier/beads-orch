@@ -11,13 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, gitops, kinds, loop, pipeline, schedule
+from beads_orch import cli, gitops, kinds, loop, pipeline
 from beads_orch import notify as notify_module
 from beads_orch.app import gate as gates
-from beads_orch.config import C
 from beads_orch.core.units import PipelineRunRecord
 from beads_orch.notify import Notification
-from beads_orch.schedule import Active
+from beads_orch.platform import schedule
+from beads_orch.platform.config import C
+from beads_orch.platform.schedule import Active
 from beads_orch.store.questions import question_from
 
 from .ranking_view import record

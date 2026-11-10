@@ -11,9 +11,9 @@ import pytest
 from beads_orch import gitops
 from beads_orch.app import admission
 from beads_orch.app import admission as adm
-from beads_orch.config import C
 from beads_orch.core.admission import StartRequest
 from beads_orch.core.units import BugBatchRecord, ChangeState, UnitKind, UnitRef
+from beads_orch.platform.config import C
 from beads_orch.services.admission import change_merge_priority
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.runs import runs
@@ -385,7 +385,8 @@ def test_req571_slots_imports():
     own = {m for m in mods if m.startswith("rel:")}
     assert own <= {
         "rel:beads",
-        "rel:config",
+        "rel:platform",  # `from ..platform import schedule`
+        "rel:platform.config",
         "rel:core.admission",
         "rel:core.text",
         "rel:core.units",
@@ -394,8 +395,8 @@ def test_req571_slots_imports():
         "rel:state",
         "rel:store.changes",
         "rel:store.runs",
-        "rel:util",
-        "rel:None",  # `from .. import flow, schedule`
+        "rel:platform.util",
+        "rel:None",  # `from .. import flow`
     }
     assert mods - own <= {"__future__", "collections", "dataclasses", "datetime"}
 

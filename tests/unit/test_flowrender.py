@@ -239,8 +239,8 @@ def test_req405_unknown_format(doc):
 
 @pytest.mark.parametrize("fmt", ["text", "mermaid", "dot", "bpmn", "json"])
 def test_req405_pipeline_command_and_human_steps_render(tmp_path, fmt):
-    from beads_orch.config import Config
     from beads_orch.flowdef import build, validate
+    from beads_orch.platform.config import Config
 
     (tmp_path / "orch.toml").write_text(
         "[workspace]\nsystem_repo = 'sys'\n[repos.sys]\npath = 'sys'\nbase_branch = 'develop'\n"

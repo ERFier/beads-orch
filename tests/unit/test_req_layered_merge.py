@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.layers import Layer, LayerError, check_layer, effective, merge
+from beads_orch.platform.layers import Layer, LayerError, check_layer, effective, merge
 
 
 def lay(scope: str, source: str, data: dict, lines: dict | None = None, repo: str | None = None):

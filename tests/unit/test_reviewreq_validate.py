@@ -129,7 +129,7 @@ def test_req462_origin_rejects(url):
 
 @pytest.mark.parametrize("path", ["//evil.example/x", "https://evil.example/x", "x"])
 def test_req462_path_cannot_change_the_target(path, monkeypatch):
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
     from tests.fakes.review_host import ReviewHost
 
     monkeypatch.setenv("ORCH_SECRET_REVIEW_TOKEN", "t")

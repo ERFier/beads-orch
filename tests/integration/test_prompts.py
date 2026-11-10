@@ -9,7 +9,7 @@ import pytest
 
 import beads_orch
 from beads_orch.agents import render
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 PROMPTS = sorted((Path(beads_orch.__file__).parent / "prompts").glob("*.md"))
 RULES = [

@@ -14,7 +14,6 @@ from typing import Any
 
 from .. import decisions, gitops, pool
 from ..adapters.beads import BeadsTracker
-from ..config import C
 from ..core.events import ChangeArchived, Event
 from ..core.merge import (
     AfterEffects,
@@ -27,6 +26,8 @@ from ..core.merge import (
 )
 from ..core.text import one_line
 from ..core.units import BugBatchRecord, ChangeRecord, TicketRecord, UnitKind, UnitRef
+from ..platform.config import C
+from ..platform.util import utc_z
 from ..ports.merge import MergeSteps
 from ..ports.tracker import Issue
 from ..ports.units import ChangeUnit, TicketRepository
@@ -37,7 +38,6 @@ from ..store.changes import changes as change_repo
 from ..store.merges import steps as merge_steps
 from ..store.runs import set_release_commit
 from ..store.tickets import tickets
-from ..util import utc_z
 from . import changeflow, ticketflow
 from . import events as app_events
 from . import gate as gates

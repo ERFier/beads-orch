@@ -35,8 +35,8 @@ from ..core.units import (
     SlotWait,
     StaleRecord,
 )
+from ..platform.util import clean_text, log, parse_time, utc_z
 from ..ports.units import RunKind, RunRecord
-from ..util import clean_text, log, parse_time, utc_z
 from ._fields import malformed, read_fields, thaw
 
 MESSAGE_MAX = 300
@@ -375,7 +375,7 @@ def _values(kind: RunKind, db: str, raw: dict) -> dict[str, Any]:
     if bad:
         run_state = RunState.HELD
         if hold is None or not hold.reason.startswith("state entry malformed"):
-            from ..journal import iso
+            from ..platform.journal import iso
 
             hold = RunHold(
                 hold.ticket if hold else None,

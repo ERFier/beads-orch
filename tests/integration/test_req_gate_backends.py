@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import hooks, util
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform import hooks, util
+from beads_orch.platform.config import C
 from beads_orch.services import gate as gate_policy
 
 PLUGIN = Path(__file__).parents[1] / "fakes" / "gate_backends" / "fake_backends.py"
@@ -322,7 +322,7 @@ def test_req396_backend_line(repo, cfg, fake, monkeypatch):
 
 @pytest.mark.req("REQ-396")
 def test_req396_shell_only_line(repo, cfg, fake, monkeypatch, tmp_path):
-    from beads_orch import journal
+    from beads_orch.platform import journal
 
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
     assert _merge(repo)[0] is True

@@ -9,8 +9,8 @@ import sys
 
 import pytest
 
-from beads_orch.config import C
 from beads_orch.loop import _acquire_lock
+from beads_orch.platform.config import C
 from tests.conftest import git, run_with_deadline
 
 RULES = """
@@ -272,7 +272,7 @@ def test_req450_ticket_id_is_the_only_argument_to_bd_show(workspace, tmp_path, m
 
 HOOK_PLUGIN = """
 from pathlib import Path
-from beads_orch.hooks import EVENTS, on
+from beads_orch.platform.hooks import EVENTS, on
 
 LOG = Path(__file__).with_name("events.log")
 

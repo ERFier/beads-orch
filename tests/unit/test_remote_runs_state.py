@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import state
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 REMOTE = "fake-remote"
 

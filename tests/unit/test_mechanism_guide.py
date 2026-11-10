@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import cli, confkeys, hooks
+from beads_orch import cli
+from beads_orch.platform import confkeys, hooks
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE_DIR = ROOT / "docs" / "guide" / "how"

@@ -9,7 +9,7 @@ import pytest
 from beads_orch import state as S
 from beads_orch.adapters.beads import BeadsTracker
 from beads_orch.app.questions import LegacyQuestionEffects
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.services.questions import QuestionRouter, QuestionSettings
 from beads_orch.store.questions import FileQuestions
 from tests.integration.test_req_question_triage import DB, ask, make_env, qfile, qid_of, sent

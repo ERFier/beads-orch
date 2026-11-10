@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import containers
-from beads_orch.config import Config, ConfigError
+from beads_orch.platform.config import Config, ConfigError
 from tests.unit.test_config import write
 
 
@@ -64,8 +64,8 @@ def test_req421_no_table_means_no_settings(tmp_path):
 
 
 def test_req421_endpoint_env_is_scrubbed_and_listed(tmp_path, monkeypatch):
-    from beads_orch import secrets
-    from beads_orch.util import child_env
+    from beads_orch.platform import secrets
+    from beads_orch.platform.util import child_env
 
     cfg = load(tmp_path, 'engine = "podman"\nendpoint = { secret = "eng", env = "MY_ENGINE_URL" }')
     monkeypatch.setattr(secrets, "_provider", lambda: cfg.raw)

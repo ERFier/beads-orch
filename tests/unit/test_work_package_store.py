@@ -7,8 +7,8 @@ import copy
 import pytest
 
 from beads_orch import kinds, loop
-from beads_orch.config import C
 from beads_orch.core.units import StaleRecord, WorkPackageRecord
+from beads_orch.platform.config import C
 from beads_orch.store import _fields
 from beads_orch.store.work_packages import StateWorkPackages
 

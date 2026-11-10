@@ -8,7 +8,7 @@ import pytest
 
 from beads_orch import candidates as cand
 from beads_orch import gitops
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.state import load_state, save_state
 from beads_orch.store.ranking import ranking as ranking_repo
 

@@ -6,7 +6,7 @@ from importlib import resources
 
 import pytest
 
-from beads_orch.config import Config
+from beads_orch.platform.config import Config
 from tests.conftest import CONFIG, roles_toml
 
 

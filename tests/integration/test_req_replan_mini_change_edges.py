@@ -17,8 +17,8 @@ import pytest
 from beads_orch import gitops, specs
 from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
-from beads_orch.config import C
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.merges import steps as merge_steps
 

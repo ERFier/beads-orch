@@ -6,7 +6,7 @@ import pytest
 
 from beads_orch import cli
 from beads_orch.beads import RELEASE_AFTER_KEY
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 STEPS = ["human:approve", "release"]
 RUN = {"v": 1, "run": "3f2a9c0d1e4b", "steps": STEPS, "index": 0, "state": "waiting"}

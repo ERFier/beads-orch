@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import secrets
+from beads_orch.platform import secrets
 
 REF = {"secret": "ntfy-url"}
 SERVICE = secrets.DEFAULT_SERVICE
@@ -239,7 +239,7 @@ def test_req200_dependency_contract():
                     parent = parents[parent]
                 assert isinstance(parent, ast.FunctionDef) and parent.name == "_keyring", path
                 imports.append(path.relative_to(ROOT).as_posix())
-    assert imports == ["src/beads_orch/secrets.py"]
+    assert imports == ["src/beads_orch/platform/secrets.py"]
 
 
 def test_req199_d_value_of_another_entry_never_in_text(fake_keyring, monkeypatch):
@@ -272,8 +272,8 @@ def test_req200_d_keyring_untouched_at_import_load_and_drop(tmp_path, monkeypatc
     for name in [m for m in sys.modules if m == "beads_orch" or m.startswith("beads_orch.")]:
         monkeypatch.delitem(sys.modules, name)
     importlib.import_module("beads_orch")
-    config = importlib.import_module("beads_orch.config")
-    fresh = importlib.import_module("beads_orch.secrets")
+    config = importlib.import_module("beads_orch.platform.config")
+    fresh = importlib.import_module("beads_orch.platform.secrets")
 
     path = tmp_path / "orch.toml"
     path.write_text(
@@ -373,7 +373,7 @@ ENV_ERROR = "[notify] ntfy_token: env must match [A-Z_][A-Z0-9_]{0,127} and must
 )
 def test_req197_load_texts(data, message, tmp_path, fake_keyring, monkeypatch):
     if message is None:
-        from beads_orch.config import Config
+        from beads_orch.platform.config import Config
 
         def unexpected_read(*args, **kwargs):
             pytest.fail("event settings must not read a secret")
@@ -512,7 +512,7 @@ def test_review_request_token_is_a_reference(monkeypatch):
 
 
 def test_unresolved_reports_dotted_repo_names(monkeypatch):
-    from beads_orch import secrets as sec
+    from beads_orch.platform import secrets as sec
 
     def refuse(ref, key, service):
         raise sec.SecretError("nope", places="env")

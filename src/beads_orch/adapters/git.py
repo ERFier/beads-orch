@@ -10,9 +10,9 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
-from ..config import C, _bad_chars, repo_path
+from ..platform.config import C, _bad_chars, repo_path
+from ..platform.util import git, log, sh
 from ..ports.vcs import AutoMerge, MergeOutcome, MoveOutcome, SyncOutcome, VcsError
-from ..util import git, log, sh
 
 
 def ref_dir(db: str) -> Path:

@@ -13,8 +13,8 @@ import pytest
 
 from beads_orch import agents, gitops, kinds, pool, specs
 from beads_orch.agents import Part, result_path
-from beads_orch.config import C
 from beads_orch.core.units import QuestionRecord
+from beads_orch.platform.config import C
 
 JOIN = 15
 
