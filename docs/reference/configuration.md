@@ -108,6 +108,22 @@ An older orch ignores `[team]`, `repo_config` and `[layer]` in `orch.toml`, does
 `user.toml` or the repo file, and ignores machine keys other than schedule, profiles and host.
 Settings moved there are then lost until the operator copies them back into `orch.toml`.
 
+## Per-repo tables
+
+### `[repos.<db>.architecture_review]`
+
+The periodic architecture review of one repo ([ADR-0164](../adr/0164-architecture-review.md); guide:
+[Architecture review](../guide/how/architecture-review.md)). It is off unless `every` or `on` is set.
+A wrong value fails the config load and names the repo and the key.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `every` | unset | Integer of 1 or more: review after this many merged units. Unset: no count trigger. |
+| `on` | `[]` | List of `"release"` and `"debt"`: events that start a review. |
+| `role` | `"arch"` | Role that does the review; it must be of kind `work` when the review is on. |
+| `target` | `"docs/architecture-target.md"` | Repo-relative path of the target document; no `..` segment. |
+| `approval` | `"human"` | `"human"` or `"repo"`: who approves the review result. |
+
 ## Template keys
 
 ```{include} generated/configuration.md
