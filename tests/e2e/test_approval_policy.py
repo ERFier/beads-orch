@@ -27,7 +27,7 @@ def record(text, title):
 """
 
 
-def _ws(workspace, tmp_path, approval='"policy"', table="", integration=False):
+def _ws(workspace, tmp_path, approval='"policy"', table="", integration=False, review=True):
     ws = workspace(plugin_files=["plugins/n.py"])
     (ws.sys / "plugins").mkdir()
     notes = tmp_path / "notes.jsonl"
@@ -37,6 +37,8 @@ def _ws(workspace, tmp_path, approval='"policy"', table="", integration=False):
     toml = ws.sys / "orch.toml"
     text = toml.read_text(encoding="utf-8")
     text = text.replace("require_approval = true\n", f"require_approval = {approval}\n", 1)
+    if not review:  # no change security review: the change goes on to its change merge
+        text = text.replace('security_review_role = "security-review"', 'security_review_role = ""')
     toml.write_text(text + table, encoding="utf-8")
     _git(ws, "add", ".", repo="sys")
     _git(ws, "commit", "-qm", "Policy", repo="sys")
@@ -101,7 +103,7 @@ def test_policy_security_sensitive_ticket_waits_notifies_once_and_approve_merges
 
 
 def test_policy_change_with_a_sensitive_ticket_waits_for_approve_of_the_epic(workspace, tmp_path):
-    ws, notes = _ws(workspace, tmp_path, integration=True)
+    ws, notes = _ws(workspace, tmp_path, integration=True, review=False)
     _plan(ws)
     ws.orch("run", "--max", "1")  # the planner creates the member tickets
     members = [x["id"] for x in ws.issues(REPO).values() if x["title"].startswith("Implement")]

@@ -3,7 +3,7 @@ Features: `integration-branches`, `gate-scope`
 
 ## What it does
 
-With integration branches, the tickets of one change are merged into one change branch, and only that branch is merged into the base branch after approval. orch merges outside your checkout, so your working tree is untouched.
+With integration branches, the tickets of one change are merged into one change branch, and only that branch is merged into the base branch after approval. orch merges outside your checkout, so your working tree is untouched. Every change gets one change security review of its whole diff before its archive and change merge, whatever its labels (an empty `general.security_review_role` turns it off) (see [Threat modelling](threat-modelling.md)).
 
 ## When it acts
 

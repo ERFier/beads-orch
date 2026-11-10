@@ -42,6 +42,8 @@ FIRST_LINES = {
     "architect.md": "You are the **repo architect** of `$REPO` for ticket $TICKET. You work in "
     "your own worktree of this repo on branch `$BRANCH`. Your output is decisions and "
     "specifications that later become small tickets — not production code.",
+    "change-security-review.md": "You are the **change security reviewer** for change $CHANGE in repo `$REPO`. "
+    "Your working directory is the worktree with the whole change, branch `$BRANCH`. You change NOTHING. Review `git diff $BASE...$BRANCH` against the change folder, the sections of `$SECURITY_DIR/` that name the change or its ids, and the ids listed in the ticket. The ticket title is `Security review of change <name> (round <n>)`; the round number tells you which review this is, and every round is a full review.",
     "constitution.md": "# $REPO Constitution",
     "openspec-input.md": "",
     "planner.md": "You are the **repo architect** of `$REPO`, refining work into tickets for "

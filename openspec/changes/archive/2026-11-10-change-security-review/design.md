@@ -12,21 +12,22 @@ What orch has today:
 
 ## Goals / Non-Goals
 
-Goals: one security review per change with an integration branch and a security-sensitive ticket, before the change merge, on the whole change diff, with findings fixed inside the change and a bounded number of rounds.
+Goals: one security review per change with an integration branch, before the change merge, on the whole change diff, with findings fixed inside the change and a bounded number of rounds.
 
 Non-goals: review levels per operator, a change review without integration branches or for mini changes, re-reviews after base syncs, cross-family selection against the change's runs (see the proposal's "Out of scope").
 
 ## Decisions
 
-### Decision 1: The review is due for a Change or BugBatch with an integration branch and a security-sensitive ticket
-A change gets the review when all of these hold:
+### Decision 1: The review is due for every Change or BugBatch with an integration branch
+A change gets the review when both of these hold:
 - its record is a Change or BugBatch with an integration branch;
-- `general.security_review_role` is not empty;
-- its epic, or a ticket in its record or below its epic, carries `security-sensitive` (open or closed, read when the tickets are done).
+- `general.security_review_role` is not empty.
 
-A change without such a ticket merges as today. The label keeps its meaning for the planner ("this work needs a security review"), but now asks for it once per change.
+No Beads label decides whether the review is due. The due rule reads no label of the epic, of the record's tickets or of the epic's children (REQ-131 (e)).
 
-*Rejected:* a review for every change. Docs-only and tooling changes would pay an Opus run for nothing, and the label already marks where security matters. *Rejected:* a review for mini changes. The replanned ticket's own review already sees the whole mini change (`$BASE...HEAD` of a branch that started from the mini change's integration branch), so the per-ticket swap covers it.
+Why no label: any agent with `bd` can remove `security-sensitive` from the epic and every member before the last ticket closes, and since Decision 2 gives members their normal `review_role`, the change would then merge with no security review (R-212, `beads-orch-gu8ff.17`). The human chose option C on `beads-orch-gu8ff.18`: review every change with an integration branch. A rule that reads no label cannot be skipped by removing one, so no latch is needed. Outside such a change (standalone tickets, mini changes, repos without integration branches) `security-sensitive` keeps the per-ticket swap of ADR-0027.
+
+*Rejected:* a label-based due rule. One agent with `bd` removes the label and skips the review (R-212). *Rejected:* a label-based due rule with a latch (option A of `beads-orch-gu8ff.18`). A label never set, or removed before orch's first read, still skips the review. *Rejected:* a review for mini changes. The replanned ticket's own review already sees the whole mini change (`$BASE...HEAD` of a branch that started from the mini change's integration branch), so the per-ticket swap covers it.
 
 ### Decision 2: The per-ticket swap stops only where the change review replaces it
 For a ticket of a change for which Decision 1 holds, apart from the epic, `process_work` uses the role's `review_role` whatever the ticket's labels. The `process_review` fallback check expects the same role. All other tickets keep the swap: standalone tickets, tickets of mini changes, and every ticket in a repo without integration branches. orch decides by the ticket's change membership, which comes from orch's change record, not from a label an agent can add.
@@ -94,7 +95,7 @@ A record without `security_review` reads as "no review yet". Records already at 
 ## Risks / Trade-offs
 
 - **A late review finds more at once.** Findings that a per-ticket review caught early now come at the change's end, which can mean a larger fix round. The planner splits it, and the bound holds it for a human after two rounds.
-- **Changes without the label lose the security review.** Before, they had none either (the swap needed the label); this is unchanged.
+- **Every change with an integration branch pays one review.** Docs-only and tooling changes also get an Opus run, which they did not get before. Accepted: it closes R-212; the follow-up measures the cost. A workspace that wants no security review sets `general.security_review_role = ""`.
 - **One Opus run sees a large diff.** The prompt gives ids and paths, not content, and the agent reads selectively; the follow-up measures the runs.
 - **A mid-upgrade change** at `tickets` whose tickets already had per-ticket security reviews gets one more change review. Accepted: it happens once per in-flight change.
 

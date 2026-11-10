@@ -399,3 +399,37 @@ def test_req687_entry_nodes(monkeypatch):
     assert gitops.open_replan_change("r", parent, s) == "r:replan/p-1"
     assert s["specs"]["r:replan/p-1"]["node"] == "tickets"
     assert not [e for e in published if e.NAME == "UnitTransitioned"]
+
+
+def test_req711_record_without_security_review(st):
+    s = {"specs": {f"db:{CHANGE}": {"format": "openspec", "node": "tickets", "version": 1}}}
+    rec = changes(s).get(DB, CHANGE)
+    assert rec.security_review is None
+    assert rec.node == "tickets"
+
+
+_SECURITY_REVIEW = {"round": 2, "ticket": "x-9", "plan": None, "status": "open", "rejected": 1}
+
+
+@pytest.mark.parametrize(
+    ("cls", "kind", "key"),
+    [(ChangeRecord, UnitKind.CHANGE, CHANGE), (BugBatchRecord, UnitKind.BUG_BATCH, "bug-batch/b")],
+)
+def test_req711_security_review_round_trip(st, cls, kind, key):
+    s = {"specs": {}}
+    record = cls(
+        ref=UnitRef(kind, DB, key),
+        version=1,
+        node="security-review",
+        security_review=_SECURITY_REVIEW,
+    )
+    changes(s).put(record)
+    assert changes(s).get(DB, key) == record
+
+
+def test_req711_mini_change_writes_no_security_review(st):
+    assert "security_review" not in {f.name for f in dataclasses.fields(MiniChangeRecord)}
+    s = {"specs": {"db:replan/t": {"format": "replan", "tickets": {}, "version": 1}}}
+    repo = changes(s)
+    repo.put(repo.get(DB, "replan/t").evolve(epic="e"))
+    assert "security_review" not in s["specs"]["db:replan/t"]

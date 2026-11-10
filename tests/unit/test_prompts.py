@@ -193,7 +193,7 @@ def test_no_prompt_keeps_the_snapshot_cd_workaround():
 
 def test_every_result_writing_role_is_covered():
     writers = {p.name for p in PROMPTS if "$ORCH result" in _raw(p)}
-    assert len(writers) == 19
+    assert len(writers) == 20
     assert SNAPSHOT_ROOT <= writers
 
 
@@ -888,3 +888,51 @@ def test_planner_repo_overview_shows_setup_and_gate_separately(tmp_path: Path):
     setup = '. .venv/bin/activate && export PYTHONPATH="$PWD/src"'
     text = _render_in_process(tmp_path, "planner.md", gate_setup=setup)
     assert f"setup `{setup}`, gate `true`" in text
+
+
+@pytest.mark.req("REQ-707")
+def test_req707_rendered_prompt(tmp_path):
+    ws_rendered = _render_in_process(tmp_path, "change-security-review.md")
+    prompt = next(p for p in PROMPTS if p.name == "change-security-review.md")
+    first = _raw(prompt).splitlines()[0]
+    assert first.startswith("You are the **change security reviewer** for change $CHANGE in repo")
+    # $CHANGE renders as the change folder
+    ws = tmp_path / "sys2"
+    ws.mkdir()
+    (ws / "orch.toml").write_text(
+        CONFIG.replace("{plugin_files}", "[]") + roles_toml(), encoding="utf-8"
+    )
+    C.__init__()
+    C.load(ws / "orch.toml")
+    rendered = render(
+        {"prompt": "change-security-review.md"},
+        "csaf-toolkit",
+        TICKET="x-1",
+        RESULT_PATH=RESULT_PATH,
+        CHANGE="my-change",
+    )
+    assert "for change my-change in repo" in rendered
+    assert "$CHANGE" not in rendered
+    assert "git diff $BASE...$BRANCH" not in rendered and "git diff " in rendered
+    assert "...gu8ff" not in rendered
+    for text in (
+        "the sections of `",
+        "the ids listed in the ticket",
+        "every requirement the threat model assigns to the change",
+        "Security review of change <name> (round <n>)",
+        "agent output, agent input and project data, reviewed contributions, and the network",
+        "operator's privileges or higher is **out of scope**",
+        "likelihood ≤ 2 and impact ≤ 2",
+        "only if it is in scope and rated above the band, and write the rating into the text",
+        "name it in `notes` as accepted",
+        "a concurrency or correctness bug in the change",
+        "Every finding names the file and the flow",
+    ):
+        assert text in rendered
+    assert ws_rendered.count("$ORCH") == 0
+
+    def example(name: str) -> str:
+        raw = _raw(next(p for p in PROMPTS if p.name == name))
+        return raw.split("$ORCH result <<'EOF'\n", 1)[1].split("\nEOF", 1)[0]
+
+    assert example("change-security-review.md") == example("security-review.md")

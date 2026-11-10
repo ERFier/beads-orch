@@ -138,7 +138,10 @@ KEYS: tuple[Key, ...] = (
         "general.security_review_role",
         "policy",
         default="security-review",
-        help="Security reviewer.",
+        help=(
+            "Names the reviewer of the change security review in repos with integration "
+            "branches, and still the per-ticket reviewer elsewhere. An empty value turns both off."
+        ),
         since="0.1.0",
     ),
     Key(

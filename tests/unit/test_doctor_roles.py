@@ -351,3 +351,22 @@ def test_req458_cross_family_tier_not_reachable():
         Context(cfg=_tier_cfg(roles, tools), config_error=None, repos=(), tools=())
     )
     assert not [r for r in out if "impl-codex" in r.message]
+
+
+@pytest.mark.req("REQ-705")
+def test_req705_doctor_names_the_change_security_review():
+    tools = {
+        "codex": {"cmd": ["codex"], "tier": "frontier", "family": "gpt"},
+        "claude-haiku": {"cmd": ["claude"], "tier": "small", "family": "claude"},
+    }
+    roles = {
+        "impl-codex": {"kind": "work", "tools": ["codex"], "review_role": "review"},
+        "review": {"kind": "review", "cross_family": True, "tier": "frontier"},
+        "security-review": {"kind": "review", "cross_family": True, "tier": "frontier"},
+    }
+    out = doctor._role_catalog(
+        Context(cfg=_tier_cfg(roles, tools), config_error=None, repos=(), tools=())
+    )
+    by_role = {r.message.split()[2]: r.message for r in out if "impl-codex" in r.message}
+    assert "change security review" in by_role["security-review"]
+    assert "change security review" not in by_role["review"]

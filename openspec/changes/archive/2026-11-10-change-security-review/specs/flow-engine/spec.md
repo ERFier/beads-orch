@@ -36,5 +36,5 @@
 - **THEN** both have the same keys and every registered function resolves
 
 #### Scenario: Security review filed by its edge
-- **WHEN** every ticket of change `x` with an integration branch and a security-sensitive ticket is closed
-- **THEN** `sync_specs` reports `tickets-done` with the flag `security-review`, the change moves `tickets → security-review`, and the effect of that edge files the review ticket before the save
+- **WHEN** every ticket of change `x` with an integration branch is closed and `general.security_review_role` is not empty
+- **THEN** `sync_specs` reports `tickets-done` with the flag `security-review` (read from the change record, not from any Beads label), the change moves `tickets → security-review`, and the effect of that edge files the review ticket before the save
