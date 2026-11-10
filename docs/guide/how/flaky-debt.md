@@ -3,7 +3,7 @@ Features: `flaky-debt`
 
 ## What it does
 
-When a test keeps passing only on its gate rerun ([Flaky tests](flaky-tests.md)), orch files one ticket to fix it, so a flake does not stay a note nobody works. The check is off until you set a threshold.
+When a test keeps passing only on its gate rerun ([Flaky tests](flaky-tests.md)), orch files one ticket to fix it, so a flake does not stay a note nobody works. The check is off until you set a threshold. It is a detector of the [debt framework](debt.md).
 
 ## When it acts
 

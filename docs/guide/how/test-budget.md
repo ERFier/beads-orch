@@ -3,7 +3,7 @@ Features: `test-budget`
 
 ## What it does
 
-orch measures how much time and how many end-to-end tests a change adds, and notes it when the change goes over a budget you set. The merge is never changed or blocked by it.
+orch measures how much time and how many end-to-end tests a change adds, and notes it when the change goes over a budget you set. The merge is never changed or blocked by it. The check is a detector of the [debt framework](debt.md); the note and the candidate appear after the change merge.
 
 ## When it acts
 
