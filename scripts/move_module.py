@@ -61,7 +61,9 @@ def rewrite_python(
     """Return new source and warnings. `old`/`new` are absolute dotted names (beads_orch.x)."""
     src = path.read_text(encoding="utf-8")
     tree = ast.parse(src)
-    lines = src.splitlines(keepends=True)
+    # Split on "\n" only: ast counts lines that way, str.splitlines also breaks at \f, \u2028 ...
+    lines = src.split("\n")
+    lines = [x + "\n" for x in lines[:-1]] + ([lines[-1]] if lines[-1] else [])
     pkg_now = package_of(src_root, path) if src_root in path.parents else []
     # The moved file sits at its new place; its relative imports were written for the old place.
     pkg_then = (

@@ -32,6 +32,7 @@ FILES = {
     "src/beads_orch/app/run.py": "from .. import config\nfrom ..config import C as K\n",
     "src/beads_orch/platform/__init__.py": "",
     "tests/test_x.py": (
+        'S = "a\u2029b\x0cc"\n'
         "from beads_orch import config\n\n"
         "def test(monkeypatch, mocker=None):\n"
         '    monkeypatch.setattr("beads_orch.config.C", 2)\n'
@@ -69,7 +70,7 @@ def test_move_rewrites_imports_patch_targets_and_docs(tree):
     run = _read(tree, "src/beads_orch/app/run.py")
     assert run == "from ..platform import config\nfrom ..platform.config import C as K\n"
     test = _read(tree, "tests/test_x.py")
-    assert "from beads_orch.platform import config\n" in test
+    assert test.startswith('S = "a\u2029b\x0cc"\nfrom beads_orch.platform import config\n')
     assert '"beads_orch.platform.config.C"' in test and "setattr(config, 'C', 3)" in test
     assert _read(tree, "docs/a.md") == (
         "See `beads_orch.platform.config` and beads_orch.configs.\n"
