@@ -106,6 +106,15 @@ BASELINE = [
     (
         "warn",
         "config-coverage",
+        "architecture-review (since 0.62.0) is not set up: a periodic architecture review of "
+        "a repo against its target document",
+        "add repos.*.architecture_review.every or repos.*.architecture_review.on; "
+        "see docs/guide/how/architecture-review.md",
+        "docs/guide/how/architecture-review.md",
+    ),
+    (
+        "warn",
+        "config-coverage",
         "review-requests (since 0.47.0) is not set up: review requests on a git host "
         "for units waiting for approval",
         "add repos.*.review_requests; see docs/extending.md",

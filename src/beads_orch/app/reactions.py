@@ -21,6 +21,7 @@ from ..notify import safe, ticket_text
 from ..specs import repo_format
 from ..store.runs import runs
 from ..util import log, parse_time, utc_z
+from . import archreview
 
 
 def _write(db: str, source: str, after: str | None) -> None:
@@ -260,3 +261,22 @@ def follow_up(event: Event) -> None:
     except ValueError:
         return  # not a change name: nothing to file, nothing to log
     _request(db, event.unit.key, commit)
+
+
+def architecture_review(event: Event) -> None:
+    """Event-bus subscriber `architecture-review`: count change merges and releases (REQ-697)."""
+    try:
+        unit = event.unit
+        if event.NAME == "UnitMerged":
+            if unit.kind is UnitKind.CHANGE and getattr(event, "target", "") == base_of(unit.db):
+                archreview.record(unit.db, change=True)
+            elif unit.kind is UnitKind.TICKET:
+                archreview.file_candidates(unit.db, unit.key)
+        elif event.NAME == "UnitTransitioned":
+            if getattr(event, "after", "") == "released" and unit.kind in (
+                UnitKind.PIPELINE_RUN,
+                UnitKind.RELEASE_RUN,
+            ):
+                archreview.record(unit.db, request="release")
+    except Exception as ex:  # noqa: BLE001 - a subscriber never stops the loop
+        log(f"architecture-review: {type(ex).__name__}")
