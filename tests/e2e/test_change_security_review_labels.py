@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import tomllib
+
 import pytest
 
 from tests.e2e.test_flow_change_integration import (
@@ -25,10 +27,17 @@ def _setup(ws, approval="false", role=True, integration=True):
     _configure(ws, integration=integration, approval=False)
     toml = ws.sys / "orch.toml"
     text = toml.read_text(encoding="utf-8")
-    text = text.replace("require_approval = false\n", f"require_approval = {approval}\n", 1)
+    # the csaf-toolkit repo's block (the first require_approval line belongs to [repos.sys])
+    tail = ("integration_branches = true\n" if integration else "") + "test_command"
+    assert text.count("require_approval = false\n" + tail) == 1
+    text = text.replace(
+        "require_approval = false\n" + tail, f"require_approval = {approval}\n" + tail
+    )
     if not role:
         text = text.replace('security_review_role = "security-review"', 'security_review_role = ""')
     toml.write_text(text, encoding="utf-8")
+    repo_table = tomllib.loads(text)["repos"][REPO]
+    assert repo_table["require_approval"] == (False if approval == "false" else "policy")
     _git(ws, "add", ".", repo="sys")
     _git(ws, "commit", "-qm", "Approval mode", "--allow-empty", repo="sys")
 
@@ -53,13 +62,20 @@ def _epic(ws):
     return _state(ws)["specs"].get(KEY, {}).get("epic") or ""
 
 
+WAITED = []  # per pass: (node, change_merge, a review is open)
+
+
 def _drive(ws, each=None, rounds=150):
     """Passes of one ticket each until the change is done; approve a waiting epic.
-    `each` runs before every pass."""
+    `each` runs before every pass; WAITED records what the change did while a review was open."""
+    WAITED.clear()
     for _ in range(rounds):
         if each:
             each()
         ws.orch("run", "--once", "--max", "1")
+        rec = _state(ws)["specs"][KEY]
+        open_review = any(x["status"] != "closed" for x in _titled(ws, REVIEW).values())
+        WAITED.append((rec.get("node"), rec.get("change_merge"), open_review))
         ws.approve_all(merge=True)
         if _state(ws)["specs"][KEY].get("done"):
             return
@@ -67,6 +83,9 @@ def _drive(ws, each=None, rounds=150):
 
 
 def _assert_reviewed(ws, rounds=1):
+    # the change sat at security-review, its merge not done, before the reviews closed
+    held = [w for w in WAITED if w[0] == "security-review"]
+    assert held and all(w[1] != "merged" for w in held), WAITED
     assert _state(ws)["specs"][KEY]["change_merge"] == "merged"
     reviews = _titled(ws, REVIEW)
     assert len(reviews) == rounds
@@ -179,26 +198,49 @@ def test_req131_e_label_without_branch_not_due(workspace, approval):
 
 @pytest.mark.req("REQ-131")
 @MODES
-def test_req131_e_label_on_a_mini_change_not_due(workspace, approval):
+def test_req131_e_label_on_a_mini_change_not_due(workspace, monkeypatch, approval):
+    """A labelled replanned bug (a MiniChange with an integration branch) keeps the per-ticket
+    swap and gets no change security review."""
+    monkeypatch.setenv("ORCH_TEST_FAKE_BD", "python")
+    monkeypatch.setenv("FAKE_REPLAN_SPLIT", "1")
     ws = workspace()
     _setup(ws, approval)
-    ws.orch("run", "--once")  # writes the state file
-    epic = ws.bd(REPO, "create", "Mini change gate-fix", "-t", "bug", "-l", LABEL)["id"]
-    st = _state(ws)
-    st["specs"][f"{REPO}:replan/{epic}"] = {
-        "format": "replan",
-        "tickets": {},
-        "tasks": {},
-        "epic": epic,
-        "integration": True,
-    }
-    import json
-
-    (ws.sys / ".orchestra" / "state.json").write_text(json.dumps(st), encoding="utf-8")
-    for _ in range(4):
+    # the replanner's wrapper labels both sub-tickets before orch reads the result
+    toml = ws.sys / "orch.toml"
+    text = toml.read_text(encoding="utf-8")
+    wrapped = text.replace(
+        'exec agent -p \\"$1\\"',
+        'case \\"$1\\" in *\\"failed repeatedly\\"*) agent -p \\"$1\\"; r=$?; '
+        f'for n in 1 2; do bd label add \\"$ORCH_TICKET.$n\\" {LABEL}; done; exit $r;; esac; '
+        'exec agent -p \\"$1\\"',
+    )
+    assert wrapped != text
+    toml.write_text(wrapped, encoding="utf-8")
+    _git(ws, "add", ".", repo="sys")
+    _git(ws, "commit", "-qm", "label wrapper", repo="sys")
+    bug = ws.bd(REPO, "create", "Broken thing", "-t", "bug", "-l", "role:impl-simple")["id"]
+    ws.bd(REPO, "update", bug, "-d", f"TEST: test -f fake-change-{bug}.1.txt")
+    key = f"{REPO}:replan/{bug}"
+    nodes = set()
+    for _ in range(40):
         ws.orch("run", "--once")
+        ws.approve_all(merge=True)
+        rec = _state(ws)["specs"].get(key, {})
+        nodes.add(rec.get("node"))
+        if rec.get("done"):
+            break
+    rec = _state(ws)["specs"][key]
+    assert rec["done"] is True and rec["integration_branch"] == f"fix/replan-{bug}"
+    assert "security-review" not in nodes and rec.get("security_review") is None
     assert _titled(ws, REVIEW) == {}
-    assert _state(ws)["specs"][f"{REPO}:replan/{epic}"].get("security_review") is None
+    issues = ws.issues(REPO)
+    subs = sorted(i for i, x in issues.items() if x["title"].startswith("Sub "))
+    assert len(subs) == 2
+    for s in subs:
+        assert LABEL in issues[s]["labels"]
+        review = issues[f"{s}.1"]  # the per-ticket review is the security review (REQ-705)
+        assert review["title"] == f"Review {issues[s]['title']}"
+        assert "role:security-review" in review["labels"]
 
 
 @pytest.mark.req("REQ-131")
