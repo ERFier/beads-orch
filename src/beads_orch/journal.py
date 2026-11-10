@@ -1247,6 +1247,28 @@ def debt_phases(window_lines: list[dict]) -> dict[str, dict] | None:
     return out
 
 
+def debt_rows(lines: list[dict]) -> list[dict]:
+    """One row per (repo, detector) of the `debt` lines (ADR-0166 Decision 7, REQ-720), sorted
+    by repo then detector: the filed and reused counts, and measured, target and ticket of the
+    newest line in file order. Malformed lines are skipped."""
+    acc: dict[tuple[str, str], dict[str, Any]] = {}
+    for ln in lines:
+        if ln.get("type") != "debt":
+            continue
+        repo, det, outcome = ln.get("repo"), ln.get("detector"), ln.get("outcome")
+        if not isinstance(repo, str) or not isinstance(det, str):
+            continue
+        if outcome not in ("filed", "reused"):
+            continue
+        row = acc.setdefault((repo, det), {"repo": repo, "detector": det, "filed": 0, "reused": 0})
+        row[outcome] += 1
+        ticket = ln.get("ticket")
+        row["measured"] = _measured(ln.get("measured"), 3)
+        row["target"] = _measured(ln.get("target"), 3)
+        row["ticket"] = ticket if isinstance(ticket, str) else None
+    return [acc[k] for k in sorted(acc)]
+
+
 def host_filter(lines: list[dict], host: str) -> list[dict]:
     """The lines whose valid `host` is `host`; `unknown` keeps those without a valid host."""
     if host == UNKNOWN_HOST:

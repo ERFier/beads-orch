@@ -1797,6 +1797,46 @@ def _metrics_tests(a, lines, change, history=None) -> None:
         raise SystemExit(1) from None
 
 
+_DEBT_HEAD = ["repo", "detector", "filed", "reused", "measured", "target", "ticket"]
+
+
+def _metrics_debt(a, lines) -> None:
+    rows = journal.debt_rows(lines)
+    num = lambda v: "-" if v is None else str(v)  # noqa: E731
+    print(
+        "\n".join(
+            _grid(
+                _DEBT_HEAD,
+                [
+                    [
+                        r["repo"],
+                        r["detector"],
+                        str(r["filed"]),
+                        str(r["reused"]),
+                        num(r["measured"]),
+                        num(r["target"]),
+                        num(r["ticket"]),
+                    ]
+                    for r in rows
+                ],
+            )
+        )
+    )
+    if a.csv is None:
+        return
+    try:
+        a.csv.mkdir(parents=True, exist_ok=True)
+        _write_csv(
+            a.csv,
+            "debt",
+            _DEBT_HEAD,
+            [[r[c] for c in _DEBT_HEAD] for r in rows],
+        )
+    except OSError as e:
+        print(f"Cannot write {one_line(str(a.csv), 4096)}: {one_line(str(e), 200)}")
+        raise SystemExit(1) from None
+
+
 def cmd_metrics(a):
     host = getattr(a, "host", None)
     if host is not None and (
@@ -1850,6 +1890,9 @@ def cmd_metrics(a):
 
     if a.tests:
         _metrics_tests(a, lines, change, history)
+        return
+    if getattr(a, "debt", False):
+        _metrics_debt(a, lines)
         return
     tables = [
         ("change", journal.summarize(lines, change, gates=True)),
@@ -3711,10 +3754,16 @@ def build_parser():
         metavar="DIR",
         help="also write the tables as CSV files into DIR",
     )
-    x.add_argument(
+    g = x.add_mutually_exclusive_group()
+    g.add_argument(
         "--tests",
         action="store_true",
         help="print the slowest tests, files and groups and the full-gate trend instead",
+    )
+    g.add_argument(
+        "--debt",
+        action="store_true",
+        help="print the debt per repo and detector (filed, reused, last measured and target)",
     )
     x.set_defaults(f=cmd_metrics)
     x = sub.add_parser(
