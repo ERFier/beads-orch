@@ -483,6 +483,7 @@ class _Start:
     reason: str = ""
     parked: bool = False
     slot_wait: bool = False
+    first_logged: bool = False
 
 
 class Admission:
@@ -556,7 +557,18 @@ class Admission:
                     # release gates first, each in its waiting order (REQ-673); the list keeps
                     # that order for the next check and for pool.json
                     order = adm.order([s.need for s in self._waiting])
-                    self._waiting[:] = [self._waiting[i] for i in order]
+                    before = list(self._waiting)
+                    self._waiting[:] = [before[i] for i in order]
+                    for pos, s in enumerate(self._waiting):
+                        if (
+                            s.need.gate
+                            and s.need.expedited
+                            and not is_release_gate(s.need)
+                            and not s.first_logged
+                            and before.index(s) > pos
+                        ):  # it passed an earlier-waiting start
+                            s.first_logged = True
+                            util.log(f"gate of {s.label.split(':')[0]} goes first (expedited)")
 
                     needs = [replace(s.need, tool_limit=s.tool_limit) for s in self._waiting]
                     reasons = [adm.resource(n, running, caps, readings, swap) for n in needs]
@@ -876,12 +888,21 @@ def _safe(fn: Callable[[], object]) -> Any:
         return None
 
 
-def pool_need(work: str, db: str, tool: str, *, gate: bool, ticket: str = "") -> Need:
+def pool_need(
+    work: str, db: str, tool: str, *, gate: bool, ticket: str = "", expedited: bool = False
+) -> Need:
     """The admission need of one start, with memory and cores from the journal's history."""
     global _estimates
     if _admission is None:  # outside `orch run` nothing waits, so nothing is estimated
         return Need(
-            work=work, repo=db, tool=tool, gate=gate, mem_mb=None, cores=None, ticket=ticket
+            work=work,
+            repo=db,
+            tool=tool,
+            gate=gate,
+            mem_mb=None,
+            cores=None,
+            ticket=ticket,
+            expedited=expedited,
         )
     if _estimates is None or _estimates.path != journal.path():
         _estimates = Estimates()
@@ -904,5 +925,6 @@ def pool_need(work: str, db: str, tool: str, *, gate: bool, ticket: str = "") ->
         mem_mb=mem,
         cores=cores,
         source=source,
+        expedited=expedited,
         ticket=ticket,
     )

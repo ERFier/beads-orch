@@ -6,6 +6,7 @@ Features: `parallel-dispatch`, `schedule-profiles`
 `orch run` starts several jobs at once: agents, gates and merges. A pool limits how many run together and lets a start wait until the host has room. Schedule profiles change those limits by time of day.
 
 A waiting release gate goes first. While it waits for `max_gates` or the gate CPU share, no other gate (attempt, rerun, merge, pipeline command) starts; running gates and agent runs are not stopped.
+After it, the gate of an expedited ticket or change (`orch expedite`, including its tree) goes before other waiting gates; the CPU and `max_gates` checks stay. The log says `gate of <id> goes first (expedited)`.
 
 ## When it acts
 
