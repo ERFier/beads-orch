@@ -46,7 +46,7 @@ from .agents import InstallChanged, write_agent_wrapper
 from .app import archreview, propagation, ticketflow
 from .app import events as app_events
 from .app import merge as app_merge
-from .app.admission import count_wip, drain_entry, drain_progress, manager
+from .app.admission import count_wip, drain_entry, drain_progress, manager, waiting_gates
 from .app.admission import facts as admission_facts
 from .beads import (
     HOLD_LABELS,
@@ -102,7 +102,7 @@ from .hooks import KINDS, Feature, emit, load_plugins, register_feature
 from .kinds import NO_CHANGE_REASON, usable_tools
 from .notify import event as notify_event
 from .notify import safe, ticket_text
-from .services.admission import AdmissionFacts, Drain, Wip
+from .services.admission import AdmissionFacts, Drain, Wip, gate_waits_text
 from .shared import INSTANCE_RE, adopt, instance_id, migrate
 from .state import (
     _rewrite_state,
@@ -739,13 +739,15 @@ def _note_room(facts: AdmissionFacts, started: frozenset[str], room: int) -> Non
         _WIP = None
         return
     wip = facts.wip()
-    counted_keys = set(wip.review) | set(wip.queued) | set(wip.running_new)
+    gated = {k for k, _t in wip.gated}
+    counted_keys = set(wip.review) | set(wip.queued) | set(wip.running_new) | gated
     extra = started - counted_keys - set(wip.merging)
     memo = (
         tuple(wip.review),
         tuple(wip.queued),
         tuple(wip.merging),
         tuple(wip.running_new),
+        tuple(wip.gated),
         started,
     )
     if memo != _WIP:
@@ -754,8 +756,17 @@ def _note_room(facts: AdmissionFacts, started: frozenset[str], room: int) -> Non
         log(
             f"new work waits: {len(wip.review)} in review, "
             f"{len(wip.queued)} queued for merge{aside}, "
-            f"{len(wip.running_new) + len(extra)} new running, wip_limit {facts.wip_limit}"
+            f"{len(wip.running_new) + len(extra)} new running"
+            f"{gate_waits_text(wip.gated)}, wip_limit {facts.wip_limit}"
         )
+
+
+def _held_stage(
+    c: flow.Candidate, s: dict | None, open_rows: list[dict], facts: AdmissionFacts
+) -> bool:
+    """Whether the WIP room applies to the candidate: stage 4, or stage 3 while gate waits count."""
+    n = flow.stage(c, s or {}, open_rows)
+    return n == 4 or (n == 3 and len(facts.wip().gated) > 0)
 
 
 def order_ready(
@@ -788,12 +799,14 @@ def order_ready(
         or is_epic(cands[0].issue)
         or facts.wip_limit == 0
         or flow.expedite_rank(cands[0], marks, s or {}) < len(marks)
-        or flow.stage(cands[0], s or {}, open_rows) != 4
+        or not _held_stage(cands[0], s, open_rows, facts)
         or free() > 0
     ):
         return [cands[0]]
     if cands:
-        return list(flow.order(cands, s or {}, open_rows, marks, free))
+        return list(
+            flow.order(cands, s or {}, open_rows, marks, free, lambda: len(facts.wip().gated))
+        )
     return []
 
 
@@ -825,7 +838,9 @@ def dispatch_order(
 
         def wip() -> Wip:
             if not counted:
-                counted.append(count_wip(dict(open_rows), runs(load_state())))
+                counted.append(
+                    count_wip(dict(open_rows), runs(load_state()), waiting_gates(load_state()))
+                )
             return counted[0]
 
         facts = replace(facts, wip=wip)

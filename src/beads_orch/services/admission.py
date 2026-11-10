@@ -65,12 +65,17 @@ class Drain:
 
 @dataclass(frozen=True)
 class Wip:
-    """The tickets that count against `wip_limit`, by key; `merging` ones do not count."""
+    """The tickets that count against `wip_limit`, by key; `merging` ones do not count.
+
+    `gated` are the tickets waiting for gate capacity behind the first of their target's queue,
+    as `(key, target)`; they count as well (beads-orch-7jlh8).
+    """
 
     review: Sequence[str] = ()
     queued: Sequence[str] = ()
     running_new: Sequence[str] = ()
     merging: Sequence[str] = ()
+    gated: Sequence[tuple[str, str]] = ()
 
 
 @dataclass(frozen=True)
@@ -97,6 +102,17 @@ class RepoSlots:
     held: tuple[str, ...] = ()
     waiting: tuple[SlotUnit, ...] = ()
     units: tuple[SlotUnit, ...] = ()
+
+
+def gate_waits_text(gated: Sequence[tuple[str, str]]) -> str:
+    """`, N gate waits behind the first (target: n, ...)` for the WIP line, "" when none."""
+    if not gated:
+        return ""
+    per: dict[str, int] = {}
+    for _k, target in gated:
+        per[target] = per.get(target, 0) + 1
+    shown = ", ".join(f"{t}: {n}" for t, n in sorted(per.items()))
+    return f", {len(gated)} gate waits behind the first ({shown})"
 
 
 def _no_wip() -> Wip:
@@ -244,9 +260,10 @@ class AdmissionManager:
         if limit == 0:
             return UNLIMITED
         wip = facts.wip()
-        counted = set(wip.review) | set(wip.queued) | set(wip.running_new)
+        gated = {k for k, _t in wip.gated}
+        counted = set(wip.review) | set(wip.queued) | set(wip.running_new) | gated
         extra = started - counted - set(wip.merging)
-        used = len(wip.review) + len(wip.queued) + len(wip.running_new) + len(extra)
+        used = len(wip.review) + len(wip.queued) + len(wip.running_new) + len(gated) + len(extra)
         return max(0, limit - used)
 
     def grant(self, facts: AdmissionFacts) -> list[UnitRef]:

@@ -6,6 +6,28 @@ All notable changes to beads-orch. The format follows [Keep a Changelog](https:/
 
 <!-- towncrier release notes start -->
 
+## [0.63.0] - 2026-11-09
+
+### Changed
+
+- The default `validate_command` of the change pipeline is now `openspec validate {change} --type change --strict`, so a change whose name equals an existing spec folder validates. Workspaces with their own `validate_command` are not affected.
+
+### Fixed
+
+- A new change that reuses the folder name of an archived change now starts a fresh change record instead of inheriting the old one, so it counts as in flight, is planned as a new plan and is checked against its own tasks only.
+- A plan that is not an OpenSpec change and files several tickets below one epic (such as a security mitigation plan) now builds them on one integration branch and merges into the base once, instead of merging each ticket into the base on its own.
+- A planned ticket now also waits for an in-flight change that already rewrote its files on the change's integration branch, even when the change's own tickets for them are closed.
+- A pre-existing threat found by a security review now gets one epic with the threat-model ticket, the planning ticket and the planned tickets below it, linked `discovered-from` the review, so `orch status` and `orch graph` show the whole chain.
+- A ticket a plan creates now waits for the epic of an in-flight change whose open tickets declare the same files in their `Files:` section; orch adds the dependency itself and logs it.
+- Gates that wait for capacity behind the first gate of their target branch now count against `wip_limit`, and while the limit is reached no further agent run of an already started change starts either, so agents stop outrunning merges. `orch status` and the `new work waits` log line show the counted gate waits per target.
+
+### Security
+
+- Security: orch starts no review of a branch that carries another open ticket's unmerged commits and asks a human instead.
+- orch no longer commits a work run whose pending merge names a commit outside the base branch; the attempt fails instead.
+- orch refuses to merge a branch that carries another open ticket's unmerged commits and asks a human instead.
+
+
 ## [0.62.0] - 2026-11-09
 
 ### Changed

@@ -1,1 +1,0 @@
-A plan that is not an OpenSpec change and files several tickets below one epic (such as a security mitigation plan) now builds them on one integration branch and merges into the base once, instead of merging each ticket into the base on its own.

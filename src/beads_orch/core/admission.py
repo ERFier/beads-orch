@@ -95,6 +95,7 @@ class ResourceNeed:
     source: str = ""
     tool_limit: int | None = None
     rss_mb: float | None = None
+    ticket: str = ""  # the ticket a gate start belongs to ("" when unknown)
 
 
 @dataclass(frozen=True)

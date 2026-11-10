@@ -317,7 +317,8 @@ def run_local(
             argv = check_argv(argv)
         admitted = (
             pool.admit(
-                pool.pool_need(stage, db, "", gate=True), label=f"{ticket or db}: {stage} gate"
+                pool.pool_need(stage, db, "", gate=True, ticket=ticket),
+                label=f"{ticket or db}: {stage} gate",
             )
             if stage
             else nullcontext()
