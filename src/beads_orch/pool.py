@@ -890,6 +890,19 @@ def _safe(fn: Callable[[], object]) -> Any:
         return None
 
 
+def gate_expedited(db: str, ticket: str) -> bool:
+    """True when an `orch expedite` mark of `db` covers `ticket` (itself or its tree)."""
+    if not ticket:
+        return False
+    try:
+        from .app.admission import gate_marked
+        from .state import load_state
+
+        return gate_marked(load_state(), db, ticket)
+    except Exception:  # noqa: BLE001 - a state read never fails a gate
+        return False
+
+
 def pool_need(
     work: str, db: str, tool: str, *, gate: bool, ticket: str = "", expedited: bool = False
 ) -> Need:

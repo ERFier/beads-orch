@@ -17,7 +17,6 @@ from typing import Any, NamedTuple
 
 from .platform import hooks
 from .platform.util import log
-from .services import gate as gate_policy
 
 _ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
 _STEP_NAME = re.compile(r"[A-Za-z0-9_.:/ -]{1,80}")
@@ -248,7 +247,7 @@ class ShellBackend(LocalBackend):
         return {
             "status": kind,
             "steps": [_step(name, state)],
-            "failed_tests": gate_policy.gate_test_ids(output),
+            "failed_tests": gate_adapter._gate_test_ids(output),
             "output": output,
         }
 
@@ -263,19 +262,6 @@ class LocalRun(NamedTuple):
     setup_failed: bool
     check_failed: bool
     word: str  # the status word of a failed run, "" when none
-
-
-def _expedited(db: str, ticket: str) -> bool:
-    """True when an `orch expedite` mark of `db` covers `ticket` (itself or its tree)."""
-    if not ticket:
-        return False
-    try:
-        from .app.admission import gate_marked
-        from .state import load_state
-
-        return gate_marked(load_state(), db, ticket)
-    except Exception:  # noqa: BLE001 - a state read never fails a gate
-        return False
 
 
 def run_local(
@@ -333,7 +319,12 @@ def run_local(
         admitted = (
             pool.admit(
                 pool.pool_need(
-                    stage, db, "", gate=True, ticket=ticket, expedited=_expedited(db, ticket)
+                    stage,
+                    db,
+                    "",
+                    gate=True,
+                    ticket=ticket,
+                    expedited=pool.gate_expedited(db, ticket),
                 ),
                 label=f"{ticket or db}: {stage} gate",
             )
@@ -437,7 +428,7 @@ def result_collection_failure(result: Result) -> str:
     "". Such a failure is no test failure; a rerun cannot show it again (ny9l)."""
     from .adapters import gate as gate_adapter
 
-    return gate_policy.collection_failure(result.output) or gate_adapter.files_collection_failure(
+    return gate_adapter._collection_failure(result.output) or gate_adapter.files_collection_failure(
         result.junit
     )
 
