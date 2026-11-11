@@ -65,7 +65,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(loop, "_merge_queues", lambda s: [])
     for name in ("_summarize_waiting", "_rank_triggers", "_log_dispatch_hold"):
         monkeypatch.setattr(loop, name, lambda *a, **k: None)
-    monkeypatch.setattr(loop.specs, "sync_specs", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.specs.sync_specs", lambda s: None)
     monkeypatch.setattr(loop, "read_ready", ready)
     monkeypatch.setattr(loop, "notify_human_tasks", lambda *a: None)
     monkeypatch.setattr(loop, "issue", lambda db, tid: dict(rows[tid]))

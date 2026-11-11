@@ -44,7 +44,9 @@ def cfg(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(agents, "decisions_text", lambda db, ticket=None: "a decision")
     monkeypatch.setattr(agents, "memories_text", lambda db: "")
-    monkeypatch.setattr(specs, "prompt_section", lambda ref, s, db, root=None: "## Spec input\nX\n")
+    monkeypatch.setattr(
+        "beads_orch.app.specs.prompt_section", lambda ref, s, db, root=None: "## Spec input\nX\n"
+    )
     return c
 
 
@@ -234,7 +236,7 @@ def run(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(kinds, "_change_epic", lambda *a: "")
     monkeypatch.setattr(kinds, "_issue_snapshot", lambda *a: set())
     monkeypatch.setattr(kinds, "all_issues", lambda db: [])
-    monkeypatch.setattr(adapters_specs, "spec_ref", lambda i, db: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)
     monkeypatch.setattr(kinds, "issue", lambda db, tid: {"id": tid, "title": "T", **h.ticket})
     monkeypatch.setattr(kinds.shared, "adopt", lambda *a: None)
     monkeypatch.setattr(kinds, "worktree", lambda *a, **k: (tmp_path, "feature/x"))

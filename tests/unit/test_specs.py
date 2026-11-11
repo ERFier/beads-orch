@@ -18,8 +18,8 @@ from beads_orch.adapters.specs import (
 from beads_orch.app import merge as app_merge
 from beads_orch.app import propagation as flag_worker
 from beads_orch.app import specs
-from beads_orch.app import specs as app_specs
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
+from beads_orch.platform.config import C as config_C
 from beads_orch.services import propagation as carry_policy
 from beads_orch.store.changes import changes as change_repo
 from tests.linearity import assert_linear
@@ -91,12 +91,14 @@ def test_recorded_tasks():
 
 def test_ticket_tasks(monkeypatch):
     desc = {"description": "Spec tasks: none (architect-added; defines)"}
-    monkeypatch.setattr(specs, "issue", lambda db, tid: desc)
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda db, tid: desc)
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", lambda db, tid: desc)
     assert adapters_specs.ticket_tasks("db", "x.1", {"1.1"}) == []
     desc = {"description": "Spec tasks: 1.1, junk 1.2"}
     assert adapters_specs.ticket_tasks("db", "x.1", {"1.1"}) == ["1.1"]
     assert adapters_specs.ticket_tasks("db", "x.1", {"1.1"}) == ["1.1"]
-    monkeypatch.setattr(specs, "issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", lambda db, tid: {})
     assert adapters_specs.ticket_tasks("db", "x.1", {"1.1"}) == []
 
 
@@ -114,8 +116,10 @@ def _stub(monkeypatch, issues):
             raise i
         return i
 
-    monkeypatch.setattr(specs, "issue", fake_issue)
-    monkeypatch.setattr(specs, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.specs.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.specs.log", logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", logs.append)
     return logs, calls
 
 
@@ -185,9 +189,11 @@ TASKS = {"1.1": "A", "2.1": "B"}
 @pytest.fixture
 def folder(monkeypatch):
     ref = adapters_specs.Ref("db", "openspec/changes/x")
-    monkeypatch.setattr(adapters_specs, "tasks_of", lambda _f: TASKS)
-    monkeypatch.setattr(adapters_specs, "snapshot_dir", lambda _r: None)
-    monkeypatch.setattr(specs, "record", lambda _s, _r: None)
+    monkeypatch.setattr("beads_orch.app.specs.tasks_of", lambda _f: TASKS)
+    monkeypatch.setattr("beads_orch.adapters.specs.tasks_of", lambda _f: TASKS)
+    monkeypatch.setattr("beads_orch.app.specs.snapshot_dir", lambda _r: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.snapshot_dir", lambda _r: None)
+    monkeypatch.setattr("beads_orch.app.specs.record", lambda _s, _r: None)
     return ref
 
 
@@ -306,19 +312,19 @@ def test_req328_long_adversarial_reason_is_linear(folder):
 
 def test_unchanged_delta_with_recorded_ticket_has_no_gap(folder, monkeypatch):
     rec = _rec(tasks=TASKS, tickets={"x.1": ["1.1", "2.1"]}, commit="c")
-    monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
+    monkeypatch.setattr("beads_orch.app.specs.record", lambda _s, _r: rec)
     assert not specs.coverage(folder, "db", {}, {}, {})
 
 
 def test_changed_task_needs_a_new_ticket_in_a_delta(folder, monkeypatch):
     rec = _rec(tasks={"1.1": "A", "2.1": "old"}, tickets={"x.1": ["1.1", "2.1"]}, commit="c")
-    monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
+    monkeypatch.setattr("beads_orch.app.specs.record", lambda _s, _r: rec)
     assert specs.coverage(folder, "db", {}, {}, {}).missing == ["2.1"]
 
 
 def test_removed_task_needs_withdrawal(folder, monkeypatch):
     rec = _rec(tasks={**TASKS, "3.1": "C"}, commit="c")
-    monkeypatch.setattr(specs, "record", lambda _s, _r: rec)
+    monkeypatch.setattr("beads_orch.app.specs.record", lambda _s, _r: rec)
     assert specs.coverage(folder, "db", {}, {}, {}).missing == ["3.1"]
     assert not specs.coverage(folder, "db", {"spec_tasks_withdrawn": ["3.1"]}, {}, {})
 
@@ -347,10 +353,12 @@ def test_title_of_uses_folder_name(monkeypatch, fmt, path, text, expected):
     class Out:
         stdout = text
 
-    monkeypatch.setattr(adapters_specs, "format_on_base", lambda ref: fmt)
-    monkeypatch.setattr(specs, "base_of", lambda repo: "develop")
-    monkeypatch.setattr(specs, "repo_path", lambda repo: ".")
-    monkeypatch.setattr(specs, "git", lambda *a, **k: Out())
+    monkeypatch.setattr("beads_orch.app.specs.format_on_base", lambda ref: fmt)
+    monkeypatch.setattr("beads_orch.adapters.specs.format_on_base", lambda ref: fmt)
+    monkeypatch.setattr("beads_orch.app.specs.base_of", lambda repo: "develop")
+    monkeypatch.setattr("beads_orch.adapters.specs.base_of", lambda repo: "develop")
+    monkeypatch.setattr("beads_orch.adapters.specs.repo_path", lambda repo: ".")
+    monkeypatch.setattr("beads_orch.adapters.specs.git", lambda *a, **k: Out())
     assert adapters_specs.title_of(adapters_specs.Ref("r", path)) == expected
 
 
@@ -386,9 +394,10 @@ def test_label_change_labels_and_links_epics_and_logs_failures(monkeypatch):
             raise RuntimeError("nope")
         deps.append((db, blocked, blocker, dep_type))
 
-    monkeypatch.setattr(specs, "label_add", label_add)
-    monkeypatch.setattr(specs, "dep_add", dep_add)
-    monkeypatch.setattr(specs, "log", logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.label_add", label_add)
+    monkeypatch.setattr("beads_orch.adapters.specs.dep_add", dep_add)
+    monkeypatch.setattr("beads_orch.app.specs.log", logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", logs.append)
     issues = {
         "p": {"id": "p", "issue_type": "task"},
         "e": {"id": "e", "issue_type": "epic"},
@@ -409,11 +418,15 @@ def test_label_change_labels_and_links_epics_and_logs_failures(monkeypatch):
 
 
 def _plan(monkeypatch, s, *, key_on):
-    monkeypatch.setattr(adapters_specs, "snapshot_dir", lambda ref: None)
-    monkeypatch.setattr(adapters_specs, "format_of_folder", lambda d: "openspec")
-    monkeypatch.setattr(adapters_specs, "tasks_of", lambda d: {})
-    monkeypatch.setattr(adapters_specs, "base_commit", lambda repo: "c0ffee")
-    monkeypatch.setattr(specs, "integration_branches", lambda db: key_on)
+    monkeypatch.setattr("beads_orch.app.specs.snapshot_dir", lambda ref: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.snapshot_dir", lambda ref: None)
+    monkeypatch.setattr("beads_orch.app.specs.format_of_folder", lambda d: "openspec")
+    monkeypatch.setattr("beads_orch.adapters.specs.format_of_folder", lambda d: "openspec")
+    monkeypatch.setattr("beads_orch.app.specs.tasks_of", lambda d: {})
+    monkeypatch.setattr("beads_orch.adapters.specs.tasks_of", lambda d: {})
+    monkeypatch.setattr("beads_orch.app.specs.base_commit", lambda repo: "c0ffee")
+    monkeypatch.setattr("beads_orch.adapters.specs.base_commit", lambda repo: "c0ffee")
+    monkeypatch.setattr("beads_orch.app.specs.integration_branches", lambda db: key_on)
     ref = adapters_specs.Ref("db", "openspec/changes/x")
     specs.record_plan(s, ref, "db", "p", {})
     return s["specs"][ref.key]
@@ -475,12 +488,16 @@ def test_record_plan_finished_record_marked_when_key_on(monkeypatch):
 def _finishing(monkeypatch, rec):
     """sync_specs on one folder whose tickets, epic and archive ticket are all closed."""
     calls = []
-    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: tid != "e")
-    monkeypatch.setattr(adapters_specs, "_late_children", lambda repo, r, cache: [])
-    monkeypatch.setattr(specs, "issue", lambda repo, tid: {"id": tid})
-    monkeypatch.setattr(specs, "base_of", lambda repo: "develop")
-    monkeypatch.setattr(specs, "bd_close", lambda *a: calls.append(("close", a)))
-    monkeypatch.setattr(specs, "log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: tid != "e")
+    monkeypatch.setattr("beads_orch.app.specs._late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr("beads_orch.adapters.specs._late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda repo, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", lambda repo, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.specs.base_of", lambda repo: "develop")
+    monkeypatch.setattr("beads_orch.adapters.specs.base_of", lambda repo: "develop")
+    monkeypatch.setattr("beads_orch.app.specs.bd_close", lambda *a: calls.append(("close", a)))
+    monkeypatch.setattr("beads_orch.app.specs.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", lambda m: None)
     monkeypatch.setattr(
         specs.gitops, "merge_or_hold", lambda repo, i, s: calls.append(("merge", i["id"]))
     )
@@ -511,10 +528,21 @@ def test_unrecorded_closed_archive_child_is_adopted_and_no_ticket_is_created(mon
     def no_create(*a, **k):
         raise AssertionError("created a second archive ticket")
 
-    monkeypatch.setattr(specs, "bd_create", no_create)
+    monkeypatch.setattr("beads_orch.app.specs.bd_create", no_create)
     monkeypatch.setattr(
-        specs,
-        "all_issues",
+        "beads_orch.app.specs.all_issues",
+        lambda repo: [
+            {"id": "e.1", "title": "Other", "labels": ["role:worker"], "status": "closed"},
+            {
+                "id": "e.14",
+                "title": "Archive OpenSpec change x",
+                "labels": ["role:spec-archive"],
+                "status": "closed",
+            },
+        ],
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.all_issues",
         lambda repo: [
             {"id": "e.1", "title": "Other", "labels": ["role:worker"], "status": "closed"},
             {
@@ -531,7 +559,7 @@ def test_unrecorded_closed_archive_child_is_adopted_and_no_ticket_is_created(mon
 
 
 def test_open_plan_naming_an_open_ticket_still_blocks(monkeypatch):
-    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: False)
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: False)
     s = {"specs": {"db:p": {"tickets": ["t"], "open_plan": "p3"}}}
     specs.sync_specs(s)
     assert s["specs"]["db:p"]["open_plan"] == "p3"
@@ -584,8 +612,9 @@ def _group_env(monkeypatch, result):
             raise result
         return result
 
-    monkeypatch.setattr(specs.C, "repos", {"r": {}, "q": {}}, raising=False)
-    monkeypatch.setattr(specs, "all_issues", fake_all_issues)
+    monkeypatch.setattr(config_C, "repos", {"r": {}, "q": {}}, raising=False)
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", fake_all_issues)
+    monkeypatch.setattr("beads_orch.adapters.specs.all_issues", fake_all_issues)
     return calls
 
 
@@ -672,8 +701,9 @@ def test_change_group_failed_repo_is_not_retried_and_other_repo_still_groups(mon
             raise RuntimeError("bd down")
         return [{"id": "q-1", "parent": "q-e"}]
 
-    monkeypatch.setattr(specs.C, "repos", {"r": {}, "q": {}}, raising=False)
-    monkeypatch.setattr(specs, "all_issues", fake_all_issues)
+    monkeypatch.setattr(config_C, "repos", {"r": {}, "q": {}}, raising=False)
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", fake_all_issues)
+    monkeypatch.setattr("beads_orch.adapters.specs.all_issues", fake_all_issues)
     cache: dict = {}
     assert adapters_specs.change_group("r", "r-1", cache, {}) == "r-1"
     assert adapters_specs.change_group("q", "q-1", cache, {}) == "q-e"
@@ -705,7 +735,8 @@ def test_req245_a_outside_tree_makes_no_bd_call(monkeypatch):
         raise AssertionError(f"bd called: {a}")
 
     monkeypatch.setattr(beads, "bd", fail)
-    monkeypatch.setattr(specs, "issue", fail)
+    monkeypatch.setattr("beads_orch.app.specs.issue", fail)
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", fail)
     acc = dict.fromkeys(["x-c", "x-c.1", "x-e"], {})
     assert adapters_specs.outside_tree(acc, "x-c") == ["x-e"]
 
@@ -726,10 +757,11 @@ def test_finished_bugs_record_merges_once_without_an_archive_ticket(monkeypatch)
     def no_create(*a, **k):
         raise AssertionError("created an archive ticket")
 
-    monkeypatch.setattr(specs, "bd_create", no_create)
-    monkeypatch.setattr(specs, "all_issues", lambda repo: [])
+    monkeypatch.setattr("beads_orch.app.specs.bd_create", no_create)
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", lambda repo: [])
+    monkeypatch.setattr("beads_orch.adapters.specs.all_issues", lambda repo: [])
     # no change security review (REQ-131 (e)): the record goes straight to its change merge
-    monkeypatch.setattr(specs.C, "general", {"security_review_role": ""}, raising=False)
+    monkeypatch.setattr(config_C, "general", {"security_review_role": ""}, raising=False)
     rec, s, calls = _finishing(
         monkeypatch,
         {
@@ -748,9 +780,11 @@ def test_bug_batch_never_opens_a_folder(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("opened a folder")
 
-    monkeypatch.setattr(adapters_specs, "tasks_of", boom)
-    monkeypatch.setattr(adapters_specs, "format_of_folder", boom)
-    monkeypatch.setattr(specs, "git", boom)
+    monkeypatch.setattr("beads_orch.app.specs.tasks_of", boom)
+    monkeypatch.setattr("beads_orch.adapters.specs.tasks_of", boom)
+    monkeypatch.setattr("beads_orch.app.specs.format_of_folder", boom)
+    monkeypatch.setattr("beads_orch.adapters.specs.format_of_folder", boom)
+    monkeypatch.setattr("beads_orch.adapters.specs.git", boom)
     ref = adapters_specs.Ref("db", "bug-batch/x")
     s = {"specs": {}}
     assert adapters_specs.format_on_base(ref) is None
@@ -778,11 +812,11 @@ def test_req506_held_member_keeps_the_bug_batch_from_merging(monkeypatch):
     from beads_orch import gitops
 
     merged = []
-    monkeypatch.setattr(
-        app_specs, "_closed", lambda repo, tid: tid == "a"
-    )  # b is held (needs-human)
-    monkeypatch.setattr(adapters_specs, "_late_children", lambda *a: [])
-    monkeypatch.setattr(specs, "log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: tid == "a")
+    monkeypatch.setattr("beads_orch.app.specs._late_children", lambda *a: [])
+    monkeypatch.setattr("beads_orch.adapters.specs._late_children", lambda *a: [])
+    monkeypatch.setattr("beads_orch.app.specs.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", lambda m: None)
     monkeypatch.setattr(
         specs.gitops, "merge_or_hold", lambda repo, i, s: merged.append(i["id"]), raising=True
     )
@@ -799,10 +833,11 @@ def test_req506_held_member_keeps_the_bug_batch_from_merging(monkeypatch):
 
 def test_req506_late_child_below_the_bug_batch_epic_waits_and_is_logged(monkeypatch):
     logs, merged = [], []
-    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: True)
-    monkeypatch.setattr(specs, "open_issues", lambda repo: [{"id": "e.9"}])
-    monkeypatch.setattr(specs, "open_descendants", lambda epic, rows: ["e.9"])
-    monkeypatch.setattr(specs, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: True)
+    monkeypatch.setattr("beads_orch.adapters.specs.open_issues", lambda repo: [{"id": "e.9"}])
+    monkeypatch.setattr("beads_orch.adapters.specs.open_descendants", lambda epic, rows: ["e.9"])
+    monkeypatch.setattr("beads_orch.app.specs.log", logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", logs.append)
     monkeypatch.setattr(specs.gitops, "merge_or_hold", lambda *a: merged.append(a))
     rec = _bugs_rec()
     s = {"specs": {"db:bug-batch/x": rec}, "tickets": {}}
@@ -826,9 +861,11 @@ def _malformed(bad, with_epic):
 @pytest.mark.parametrize("bad", _BAD_TICKETS, ids=repr)
 @pytest.mark.parametrize("with_epic", [True, False])
 def test_req505_malformed_bug_batch_record_does_not_stop_sync_specs(monkeypatch, bad, with_epic):
-    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: False)
-    monkeypatch.setattr(adapters_specs, "_late_children", lambda *a: [])
-    monkeypatch.setattr(specs, "log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: False)
+    monkeypatch.setattr("beads_orch.app.specs._late_children", lambda *a: [])
+    monkeypatch.setattr("beads_orch.adapters.specs._late_children", lambda *a: [])
+    monkeypatch.setattr("beads_orch.app.specs.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", lambda m: None)
     rec, s = _malformed(bad, with_epic)
     specs.sync_specs(s)
     assert "done" not in rec and "change_merge" not in rec
@@ -850,8 +887,9 @@ def test_req505_malformed_bug_batch_record_does_not_stop_the_branch_lookup(
 
 
 def test_req523_sync_specs_leaves_an_open_replan_record_open(monkeypatch):
-    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: tid != "x-7")
-    monkeypatch.setattr(specs, "log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: tid != "x-7")
+    monkeypatch.setattr("beads_orch.app.specs.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", lambda m: None)
     boom = AssertionError("a replan record is no folder")
     for name in ("_finish", "ensure_ticket", "_late_children"):
         monkeypatch.setattr(specs, name, lambda *a, **k: (_ for _ in ()).throw(boom))
@@ -915,19 +953,28 @@ def _archive_setup(monkeypatch, *, archive=None, prios=None):
     prios = prios or {"e": 2, "e.1": 1, "e.2": 3}
     created = []
     open_ids = {"e", archive} - {None}
-    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: tid not in open_ids)
-    monkeypatch.setattr(adapters_specs, "_late_children", lambda repo, r, cache: [])
-    monkeypatch.setattr(specs, "all_issues", lambda repo: [])
-    monkeypatch.setattr(specs, "level_of", lambda repo: "repo")
-    monkeypatch.setattr(specs, "issue", lambda repo, tid: {"id": tid, "priority": prios[tid]})
-    monkeypatch.setattr(specs, "base_of", lambda repo: "develop")
-    monkeypatch.setattr(adapters_specs, "change_label", lambda ref: None)
-    monkeypatch.setattr(specs, "log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: tid not in open_ids)
+    monkeypatch.setattr("beads_orch.app.specs._late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr("beads_orch.adapters.specs._late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", lambda repo: [])
+    monkeypatch.setattr("beads_orch.adapters.specs.all_issues", lambda repo: [])
+    monkeypatch.setattr("beads_orch.app.specs.level_of", lambda repo: "repo")
+    monkeypatch.setattr(
+        "beads_orch.app.specs.issue", lambda repo, tid: {"id": tid, "priority": prios[tid]}
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.issue", lambda repo, tid: {"id": tid, "priority": prios[tid]}
+    )
+    monkeypatch.setattr("beads_orch.app.specs.base_of", lambda repo: "develop")
+    monkeypatch.setattr("beads_orch.adapters.specs.base_of", lambda repo: "develop")
+    monkeypatch.setattr("beads_orch.app.specs.change_label", lambda ref: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.change_label", lambda ref: None)
+    monkeypatch.setattr("beads_orch.app.specs.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", lambda m: None)
     monkeypatch.setattr(flag_worker, "issue", lambda repo, tid: {"id": tid, "priority": prios[tid]})
     monkeypatch.setattr(flag_worker, "publish_created", lambda *a, **k: None)
     monkeypatch.setattr(
-        specs,
-        "ensure_ticket",
+        "beads_orch.app.specs.ensure_ticket",
         lambda db, key, title, desc, lbls, prio, *a, **k: created.append(prio) or "e.9",
     )
     rec = {"tickets": {"e.1": [], "e.2": []}, "epic": "e", "format": "openspec"}

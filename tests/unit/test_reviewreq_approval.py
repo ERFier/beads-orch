@@ -30,7 +30,8 @@ def setup(monkeypatch):
     monkeypatch.setitem(hooks.REVIEW_PROVIDERS, "fake", Fake)
     monkeypatch.setitem(hooks.REVIEW_PROVIDERS, "late", Late)
     table: dict = {"provider": "fake", "project": "o/r", "api_url": "", "approvers": []}
-    monkeypatch.setattr(reviewreq, "settings", lambda db, cfg=None: table)
+    monkeypatch.setattr("beads_orch.app.reviewreq.settings", lambda db, cfg=None: table)
+    monkeypatch.setattr("beads_orch.adapters.reviewreq.settings", lambda db, cfg=None: table)
     monkeypatch.setattr(gitops, "approval_tip", lambda *a: TIP)
     notes: list = []
     monkeypatch.setattr(notify, "event", lambda *a, **k: notes.append(a))

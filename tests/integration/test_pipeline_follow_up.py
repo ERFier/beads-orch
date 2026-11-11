@@ -74,7 +74,7 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setattr(mod, "repo_path", lambda db: repo)
     import beads_orch.app.specs as specs
 
-    monkeypatch.setattr(specs, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.specs.repo_path", lambda db: repo)
     for mod in (gitops, pipeline, specs):
         monkeypatch.setattr(mod, "base_of", lambda db: "develop")
     monkeypatch.setattr(pipeline, "log", out.logs.append)

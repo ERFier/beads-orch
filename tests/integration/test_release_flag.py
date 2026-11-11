@@ -221,13 +221,19 @@ def test_req671_release_after_the_change_merge(env, monkeypatch):
 @pytest.mark.req("REQ-515")
 def test_req515_change_ticket(env, monkeypatch):
     env.meta.update(FLAG)
-    monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "metadata": env.meta})
-    monkeypatch.setattr(specs, "log", env.logs.append)
+    monkeypatch.setattr(
+        "beads_orch.app.specs.issue", lambda db, tid: {"id": tid, "metadata": env.meta}
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.issue", lambda db, tid: {"id": tid, "metadata": env.meta}
+    )
+    monkeypatch.setattr("beads_orch.app.specs.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", env.logs.append)
 
     def close(db, tid, why):
         env.events.append(("close", tid, "app:app-9" in triggers(env)))
 
-    monkeypatch.setattr(specs, "bd_close", close)
+    monkeypatch.setattr("beads_orch.app.specs.bd_close", close)
     rec = {"epic": "app-9"}
     env.s["specs"][CHANGE_KEY] = rec
     specs._finish(env.s, "app", CHANGE_KEY, "done")
@@ -437,9 +443,17 @@ def test_req599_every_merge_kind_writes_one_trigger(env, kind):
 @pytest.mark.req("REQ-599")
 def test_req599_change_closed_without_a_change_merge(env, monkeypatch):
     env.meta.update(FLAG)
-    monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "metadata": env.meta})
-    monkeypatch.setattr(specs, "log", env.logs.append)
-    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: env.events.append(("close", tid)))
+    monkeypatch.setattr(
+        "beads_orch.app.specs.issue", lambda db, tid: {"id": tid, "metadata": env.meta}
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.issue", lambda db, tid: {"id": tid, "metadata": env.meta}
+    )
+    monkeypatch.setattr("beads_orch.app.specs.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", env.logs.append)
+    monkeypatch.setattr(
+        "beads_orch.app.specs.bd_close", lambda db, tid, why: env.events.append(("close", tid))
+    )
     rec = {"epic": "app-9"}
     env.s["specs"][CHANGE_KEY] = rec
     specs._finish(env.s, "app", CHANGE_KEY, "done")

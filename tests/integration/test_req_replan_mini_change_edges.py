@@ -18,7 +18,6 @@ from beads_orch import gitops
 from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
 from beads_orch.app import specs
-from beads_orch.app import specs as app_specs
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
@@ -317,7 +316,7 @@ def test_req523_closed_by_hand_keeps_merged_work_and_replay_logs_nothing(env):
 def test_req521_malformed_replan_record_never_stops_the_pass(env, monkeypatch, tickets, prefix):
     rec = replan_rec(prefix=prefix, tickets=tickets)
     s = fresh_state(specs={KEY: rec})
-    monkeypatch.setattr(app_specs, "_closed", lambda repo, t: False)
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, t: False)
     monkeypatch.setattr(specs.pool, "slot0_leased", lambda: False)
     specs.sync_specs(s)
     gitops.change_of(DB, "x-7", s, held=True)

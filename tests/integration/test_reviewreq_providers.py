@@ -134,7 +134,7 @@ def test_req462_token_stays_out_of_the_log(host, capsys):
 
 def test_unresolved_token_makes_no_request(host, monkeypatch):
     monkeypatch.delenv("ORCH_SECRET_REVIEW_TOKEN")
-    monkeypatch.setattr(rr.secrets, "_keyring", lambda: None)
+    monkeypatch.setattr(reviewreq.secrets, "_keyring", lambda: None)
     with pytest.raises(reviewreq.ReviewError) as e:
         host.provider.find(host.ctx, "feature/x")
     assert e.value.reason == reviewreq.TOKEN_UNRESOLVED

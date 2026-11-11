@@ -12,6 +12,7 @@ from beads_orch.candidates import build_bug_input, build_final_input, is_candida
 from beads_orch.core import candidates as core_candidates
 from beads_orch.core.candidates import CandidatesError, RankInput, input_text
 from beads_orch.platform.config import C
+from beads_orch.platform.config import C as config_C
 from beads_orch.store.runs import runs
 
 NOW = datetime(2026, 10, 19, 9, 0, 0, tzinfo=UTC)
@@ -63,7 +64,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(candidates, "issue", issue)
     monkeypatch.setattr(candidates.journal, "path", lambda: jp)
     monkeypatch.setattr(candidates.journal, "read", lambda: w.lines or [])
-    monkeypatch.setattr(candidates.specs, "change_group", lambda repo, tid, cache, s: tid)
+    monkeypatch.setattr("beads_orch.adapters.specs.change_group", lambda repo, tid, cache, s: tid)
     return w, jp
 
 
@@ -168,10 +169,12 @@ def test_req235_ranking_input_reuses_rows(world, monkeypatch):
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x", "y"])
     monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
     monkeypatch.setattr(candidates, "all_issues", all_issues)
-    monkeypatch.setattr(candidates.specs, "change_group", real_change_group)
-    monkeypatch.setattr(candidates.specs, "all_issues", unexpected)
-    monkeypatch.setattr(candidates.specs, "issue", unexpected)
-    monkeypatch.setattr(candidates.specs.C, "repos", {"x": {}, "y": {}}, raising=False)
+    monkeypatch.setattr("beads_orch.adapters.specs.change_group", real_change_group)
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", unexpected)
+    monkeypatch.setattr("beads_orch.adapters.specs.all_issues", unexpected)
+    monkeypatch.setattr("beads_orch.app.specs.issue", unexpected)
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", unexpected)
+    monkeypatch.setattr(config_C, "repos", {"x": {}, "y": {}}, raising=False)
     w.lines = [
         {"type": "agent", "repo": repo, "ticket": tid, "duration_s": 1}
         for repo, tid in (
@@ -501,7 +504,7 @@ def test_req137_b_metrics_survive_non_dict_issue(world, monkeypatch):
     monkeypatch.setattr(candidates, "all_issues", lambda db: [])
     monkeypatch.setattr(candidates.journal, "path", lambda: jp)
     monkeypatch.setattr(candidates.journal, "read", lambda: w.lines)
-    monkeypatch.setattr(candidates.specs, "change_group", lambda *a: [].get("x"))
+    monkeypatch.setattr("beads_orch.adapters.specs.change_group", lambda *a: [].get("x"))
     inp = build(None, {"specs": {"x:openspec/changes/c": {"epic": "e"}}})
     assert inp.doc["changes"][0]["state"] == "in progress"
     assert "runs" not in inp.doc["changes"][0]
@@ -651,9 +654,10 @@ def test_req235_empty_repo_is_listed_once_and_not_via_specs(world, monkeypatch):
         pytest.fail("change grouping made an extra Beads call")
 
     monkeypatch.setattr(candidates, "all_issues", all_issues)
-    monkeypatch.setattr(candidates.specs, "change_group", real_change_group)
-    monkeypatch.setattr(candidates.specs, "all_issues", unexpected)
-    monkeypatch.setattr(candidates.specs.C, "repos", {"x": {}}, raising=False)
+    monkeypatch.setattr("beads_orch.adapters.specs.change_group", real_change_group)
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", unexpected)
+    monkeypatch.setattr("beads_orch.adapters.specs.all_issues", unexpected)
+    monkeypatch.setattr(config_C, "repos", {"x": {}}, raising=False)
     w.lines = [{"type": "agent", "repo": "x", "ticket": "x-2", "duration_s": 1}]
     state = {"specs": {"x:openspec/changes/a": {"epic": "x-9"}}}
     build(w, state)

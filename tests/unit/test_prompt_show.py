@@ -172,7 +172,6 @@ NOTES_BYTES = 230510
 @pytest.fixture
 def big(ws, monkeypatch):
     """app-24 with 230510 bytes of notes and a tool with a real window, offline."""
-    from beads_orch.adapters import specs as adapters_specs
 
     ws.tools["claude-haiku"] = {"cmd": ["x"], "context_tokens": 128000}
     ws.roles["worker"]["tool"] = "claude-haiku"
@@ -183,7 +182,7 @@ def big(ws, monkeypatch):
     monkeypatch.setattr(cli, "issue", lambda db, tid: ticket)
     monkeypatch.setattr(kinds, "issue", lambda db, tid: ticket, raising=False)
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
-    monkeypatch.setattr(adapters_specs, "spec_ref", lambda i, db: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)
     monkeypatch.setattr(
         agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
     )

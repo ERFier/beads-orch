@@ -37,11 +37,14 @@ class Created(list):
 @pytest.fixture
 def env(monkeypatch):
     created = Created()
-    monkeypatch.setattr(specs, "git", fake_git(tree={"openspec/changes/x/proposal.md"}))
-    monkeypatch.setattr(specs, "base_of", lambda db: "develop")
-    monkeypatch.setattr(specs, "repo_path", lambda db: "/nowhere")
-    monkeypatch.setattr(specs, "integration_branches", lambda db: False)
-    monkeypatch.setattr(specs, "is_system_level", lambda db: False)
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.git", fake_git(tree={"openspec/changes/x/proposal.md"})
+    )
+    monkeypatch.setattr("beads_orch.app.specs.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.specs.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.specs.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.specs.integration_branches", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.specs.is_system_level", lambda db: False)
 
     def fake_bd(db, *args, js=False):
         assert args[0] == "create"
@@ -58,7 +61,8 @@ def env(monkeypatch):
     calls: list = []
     created.calls = calls
     created.existing = []
-    monkeypatch.setattr(specs, "all_issues", lambda db: created.existing)
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", lambda db: created.existing)
+    monkeypatch.setattr("beads_orch.adapters.specs.all_issues", lambda db: created.existing)
     monkeypatch.setattr(beads, "bd", fake_bd)
     monkeypatch.setattr(beads, "all_issues", lambda db: [])
     monkeypatch.setattr(beads, "open_issues", lambda db: [])
@@ -76,8 +80,8 @@ def test_plan_change_creates_ticket_and_sets_open_plan(env):
 
 
 def test_plan_change_system_and_integration_flags(env, monkeypatch):
-    monkeypatch.setattr(specs, "is_system_level", lambda db: True)
-    monkeypatch.setattr(specs, "integration_branches", lambda db: True)
+    monkeypatch.setattr("beads_orch.app.specs.is_system_level", lambda db: True)
+    monkeypatch.setattr("beads_orch.app.specs.integration_branches", lambda db: True)
     s: dict = {}
     specs.plan_change(s, "r", "openspec/changes/x")
     assert s["specs"]["r:openspec/changes/x"]["integration"] is True
@@ -104,17 +108,21 @@ def test_req244_plan_change_open_plan_refused(env):
 
 def test_req244_plan_change_unchanged_and_replan(env, monkeypatch):
     s = {"specs": {"r:openspec/changes/x": {"commit": "abcdef0123456789", "epic": "e-1"}}}
-    monkeypatch.setattr(adapters_specs, "changed_since", lambda ref, r: " \n")
+    monkeypatch.setattr("beads_orch.app.specs.changed_since", lambda ref, r: " \n")
+    monkeypatch.setattr("beads_orch.adapters.specs.changed_since", lambda ref, r: " \n")
     with pytest.raises(adapters_specs.PlanError, match="has not changed since it was planned"):
         specs.plan_change(s, "r", "openspec/changes/x")
     assert env.calls == [] and "change_ticket" not in s["specs"]["r:openspec/changes/x"]
-    monkeypatch.setattr(adapters_specs, "changed_since", lambda ref, r: "diff")
-    monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "open"})
+    monkeypatch.setattr("beads_orch.app.specs.changed_since", lambda ref, r: "diff")
+    monkeypatch.setattr("beads_orch.adapters.specs.changed_since", lambda ref, r: "diff")
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda db, i: {"status": "open"})
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", lambda db, i: {"status": "open"})
     assert specs.plan_change(s, "r", "openspec/changes/x") == "t-1"
     title, _, lbls, parent = env[0]
     assert title.startswith("Replan:") and "spec-delta" in lbls and parent == "e-1"
     s["specs"]["r:openspec/changes/x"].pop("open_plan")
-    monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "closed"})
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda db, i: {"status": "closed"})
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", lambda db, i: {"status": "closed"})
     specs.plan_change(s, "r", "openspec/changes/x")
     assert env[1][0].startswith("Change x") and env[2][3] == "x-c"
 
@@ -165,7 +173,8 @@ def test_req244_plan_by_hand_creates_change_ticket(env):
 
 
 def test_req244_pipeline_plan_uses_open_given_ticket(env, monkeypatch):
-    monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "open"})
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda db, i: {"status": "open"})
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", lambda db, i: {"status": "open"})
     s: dict = {}
     specs.plan_change(s, "r", "openspec/changes/x", change_ticket="x-given")
     assert [c[1] for c in env.calls] == ["Plan: x"] and env[0][3] == "x-given"
@@ -173,14 +182,16 @@ def test_req244_pipeline_plan_uses_open_given_ticket(env, monkeypatch):
 
 
 def test_req244_closed_given_ticket_is_replaced(env, monkeypatch):
-    monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "closed"})
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda db, i: {"status": "closed"})
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", lambda db, i: {"status": "closed"})
     specs.plan_change({}, "r", "openspec/changes/x", change_ticket="x-given")
     assert env[0][0] == "Change x" and env[1][3] == "x-c"
 
 
 def test_req244_unchanged_folder_creates_nothing(env, monkeypatch):
     s = {"specs": {KEY: {"commit": "abcdef0123456789", "epic": "x-c", "change_ticket": "x-c"}}}
-    monkeypatch.setattr(adapters_specs, "changed_since", lambda ref, r: "")
+    monkeypatch.setattr("beads_orch.app.specs.changed_since", lambda ref, r: "")
+    monkeypatch.setattr("beads_orch.adapters.specs.changed_since", lambda ref, r: "")
     with pytest.raises(adapters_specs.PlanError):
         specs.plan_change(s, "r", "openspec/changes/x", change_ticket="x-other")
     assert env.calls == []
@@ -191,7 +202,8 @@ def test_req244_hostile_given_ticket_never_reaches_bd(env, monkeypatch, given):
     def no_show(db, i):
         raise AssertionError(f"bd show {i!r}")
 
-    monkeypatch.setattr(specs, "issue", no_show)
+    monkeypatch.setattr("beads_orch.app.specs.issue", no_show)
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", no_show)
     s: dict = {}
     specs.plan_change(s, "r", "openspec/changes/x", change_ticket=given)
     assert [c[1] for c in env.calls] == ["Change x", "Plan: x"]
@@ -201,8 +213,10 @@ def test_req244_hostile_given_ticket_never_reaches_bd(env, monkeypatch, given):
 
 def test_req250_record_from_earlier_version(env, monkeypatch):
     s = {"specs": {KEY: {"commit": "abcdef0123456789", "epic": "x-e"}}}
-    monkeypatch.setattr(adapters_specs, "changed_since", lambda ref, r: "diff")
-    monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "open"})
+    monkeypatch.setattr("beads_orch.app.specs.changed_since", lambda ref, r: "diff")
+    monkeypatch.setattr("beads_orch.adapters.specs.changed_since", lambda ref, r: "diff")
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda db, i: {"status": "open"})
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", lambda db, i: {"status": "open"})
     specs.plan_change(s, "r", "openspec/changes/x")
     assert [c[1] for c in env.calls] == ["Replan: x"] and env[0][3] == "x-e"
     assert "change_ticket" not in s["specs"][KEY]
@@ -211,8 +225,10 @@ def test_req250_record_from_earlier_version(env, monkeypatch):
 
 def test_req250_legacy_record_adopts_an_existing_open_replan_child(env, monkeypatch):
     s = {"specs": {KEY: {"commit": "abcdef0123456789", "epic": "x-e"}}}
-    monkeypatch.setattr(adapters_specs, "changed_since", lambda ref, r: "diff")
-    monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "open"})
+    monkeypatch.setattr("beads_orch.app.specs.changed_since", lambda ref, r: "diff")
+    monkeypatch.setattr("beads_orch.adapters.specs.changed_since", lambda ref, r: "diff")
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda db, i: {"status": "open"})
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", lambda db, i: {"status": "open"})
     env.existing = [
         {"id": "x-e.1", "title": "Replan: x", "status": "open", "labels": ["role:plan"]}
     ]
@@ -226,7 +242,7 @@ def test_req250_legacy_record_adopts_an_existing_open_replan_child(env, monkeypa
     [(("openspec",), "openspec"), ((".specify",), "speckit"), ((), None)],
 )
 def test_repo_format(env, monkeypatch, listing, expected):
-    monkeypatch.setattr(specs, "git", fake_git(listing=listing))
+    monkeypatch.setattr("beads_orch.adapters.specs.git", fake_git(listing=listing))
     assert adapters_specs.repo_format("r") == expected
 
 
@@ -241,7 +257,7 @@ def test_req244_d_free_text_plan_creates_no_change_ticket(monkeypatch, capsys):
         raise AssertionError("plan_change called")
 
     monkeypatch.setattr(cli, "bd_create", bd_create)
-    monkeypatch.setattr(specs, "plan_change", no_plan_change)
+    monkeypatch.setattr("beads_orch.app.specs.plan_change", no_plan_change)
     monkeypatch.setattr(cli.C, "repos", {"r": {}}, raising=False)
     monkeypatch.setattr(cli.C, "system", "r", raising=False)
     monkeypatch.setattr(cli, "is_system_level", lambda db: False)

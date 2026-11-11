@@ -1324,7 +1324,8 @@ def test_req269_plan_reads_its_own_slot(snap_repo, monkeypatch):
     gap = specs.coverage(ref, "repo", {}, {}, acc, view)
     assert gap.bad == [] and gap.missing == []
     s: dict = {}
-    monkeypatch.setattr(specs, "integration_branches", lambda db: False)
-    monkeypatch.setattr(adapters_specs, "base_commit", lambda repo: "c0ffee")
+    monkeypatch.setattr("beads_orch.app.specs.integration_branches", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.specs.base_commit", lambda repo: "c0ffee")
+    monkeypatch.setattr("beads_orch.adapters.specs.base_commit", lambda repo: "c0ffee")
     specs.record_plan(s, ref, "repo", "p", {}, view)
     assert set(s["specs"][ref.key]["tasks"]) == {"2.1"}

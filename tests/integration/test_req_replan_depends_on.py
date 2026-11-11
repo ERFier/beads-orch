@@ -34,7 +34,8 @@ def env(workspace, monkeypatch, tmp_path):
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     logs: list[str] = []
     monkeypatch.setattr(kinds, "log", logs.append)
-    monkeypatch.setattr(specs, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.specs.log", logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", logs.append)
     ws.bdlog, ws.logs = log, logs
     return ws
 

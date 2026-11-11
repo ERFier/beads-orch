@@ -253,7 +253,7 @@ def test_req464_summary_saved_meanwhile_survives(rr, host, monkeypatch):
         save_state(other)
         return out
 
-    monkeypatch.setattr(reviewreq, "sync_unit", racing)
+    monkeypatch.setattr("beads_orch.app.reviewreq.sync_unit", racing)
     assert loop._sync_review_requests(rr.s) is True
     saved = load_state()["tickets"][f"{DB}:{tid}"]
     assert saved["approval_summary"]["text"] == "late"

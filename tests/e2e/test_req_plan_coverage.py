@@ -13,7 +13,6 @@ import re
 import pytest
 
 from beads_orch.adapters import specs as adapters_specs
-from beads_orch.app import specs
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
 from tests.e2e.test_openspec import CHANGE, TASKS, add_change, git, plan_state
 from tests.linearity import assert_linear
@@ -353,10 +352,20 @@ def test_req37_c_prose_counts_no_task_and_raises_nothing(monkeypatch):
     empty = ChangeRecord(UnitRef(UnitKind.CHANGE, "db", "openspec/changes/x"))
     assert adapters_specs.recorded_tasks(empty, known) == {}
     monkeypatch.setattr(
-        specs, "issue", lambda db, tid: {"description": "Spec tasks: see above (follow-up)"}
+        "beads_orch.app.specs.issue",
+        lambda db, tid: {"description": "Spec tasks: see above (follow-up)"},
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.issue",
+        lambda db, tid: {"description": "Spec tasks: see above (follow-up)"},
     )
     assert adapters_specs.ticket_tasks("db", "x-1", known) == []
-    monkeypatch.setattr(specs, "issue", lambda db, tid: {"description": "no line here"})
+    monkeypatch.setattr(
+        "beads_orch.app.specs.issue", lambda db, tid: {"description": "no line here"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.issue", lambda db, tid: {"description": "no line here"}
+    )
     assert adapters_specs.ticket_tasks("db", "x-1", known) == []
 
 

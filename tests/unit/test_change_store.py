@@ -353,12 +353,16 @@ def test_req687_entry_nodes(monkeypatch):
     published: list = []
     monkeypatch.setattr(app_events, "publish", lambda *evs: published.extend(evs))
     # plan_change
-    monkeypatch.setattr(specs, "git", lambda *a, **k: SimpleNamespace(returncode=0, stdout="x"))
-    monkeypatch.setattr(specs, "base_of", lambda db: "develop")
-    monkeypatch.setattr(specs, "repo_path", lambda db: "/nowhere")
-    monkeypatch.setattr(specs, "integration_branches", lambda db: False)
-    monkeypatch.setattr(specs, "is_system_level", lambda db: False)
-    monkeypatch.setattr(specs, "all_issues", lambda db: [])
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.git", lambda *a, **k: SimpleNamespace(returncode=0, stdout="x")
+    )
+    monkeypatch.setattr("beads_orch.app.specs.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.specs.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.specs.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.specs.integration_branches", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.specs.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.adapters.specs.all_issues", lambda db: [])
     monkeypatch.setattr(
         beads,
         "bd",

@@ -199,7 +199,7 @@ def test_req466_401_gives_the_fixed_reason(host, capsys):
 
 
 def test_req466_timeout_gives_the_fixed_reason(host, monkeypatch, capsys):
-    monkeypatch.setattr(reviewreq, "TIMEOUT", 2.0)
+    monkeypatch.setattr("beads_orch.adapters.reviewreq.TIMEOUT", 2.0)
     host.fail("timeout", delay=10.0)
     with pytest.raises(reviewreq.ReviewError) as e:
         host.provider.find(host.ctx, "feature/x")
@@ -223,7 +223,7 @@ def test_req466_fake_host_shields_the_worker_from_a_leaked_default_sigpipe():
 
 @pytest.mark.parametrize("failure", [401, 403, 500, "timeout"])
 def test_req462_token_is_in_no_log_message_or_repr(host, monkeypatch, capsys, failure):
-    monkeypatch.setattr(reviewreq, "TIMEOUT", 2.0)
+    monkeypatch.setattr("beads_orch.adapters.reviewreq.TIMEOUT", 2.0)
     host.fail(failure, delay=10.0)
     with pytest.raises(reviewreq.ReviewError) as e:
         host.provider.find(host.ctx, "feature/x")
@@ -248,7 +248,7 @@ def test_req462_token_is_in_no_log_message_or_repr(host, monkeypatch, capsys, fa
 
 def test_req462_unresolved_token_leaks_nothing(host, monkeypatch, capsys):
     monkeypatch.delenv("ORCH_SECRET_REVIEW_TOKEN")
-    monkeypatch.setattr(rr.secrets, "_keyring", lambda: None)
+    monkeypatch.setattr(reviewreq.secrets, "_keyring", lambda: None)
     with pytest.raises(reviewreq.ReviewError) as e:
         host.provider.open(host.ctx, "feature/x", "develop", "T", "B")
     assert str(e.value) == reviewreq.TOKEN_UNRESOLVED

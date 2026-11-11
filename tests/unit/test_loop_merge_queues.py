@@ -44,7 +44,7 @@ def test_merge_queue_orders_expedited_trees_first(monkeypatch):
     monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
     monkeypatch.setattr(loop, "open_issues", lambda db: rows)
     monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "main")
-    monkeypatch.setattr(loop.specs, "spec_ref", lambda i, db: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)
     marks = [
         {"db": "a", "kind": "ticket", "id": "t-4", "since": "x"},
         {"db": "a", "kind": "ticket", "id": "t-2", "since": "x"},
@@ -81,7 +81,7 @@ def world(monkeypatch, tmp_path):
         monkeypatch.setattr(loop, name, lambda *a, **k: None)
     for name in ("_summarize_waiting", "_rank_triggers", "_log_dispatch_hold"):
         monkeypatch.setattr(loop, name, lambda *a, **k: None)
-    monkeypatch.setattr(loop.specs, "sync_specs", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.specs.sync_specs", lambda s: None)
     monkeypatch.setattr(loop, "read_ready", lambda: {})
     monkeypatch.setattr(loop, "notify_human_tasks", lambda *a: None)
     monkeypatch.setattr(loop, "pick_ticket", lambda *a, **k: (None,) * 4)
@@ -203,7 +203,7 @@ def _merge_pass(monkeypatch, rows, s):
     monkeypatch.setattr(loop, "has_label", lambda db, x, lab: lab in x["labels"])
     monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "main")
     monkeypatch.setattr(loop, "base_of", lambda db: "main")
-    monkeypatch.setattr(loop.specs, "spec_ref", lambda i, db: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)
     monkeypatch.setattr(loop, "log", lambda m: None)
     monkeypatch.setattr(loop, "save_state", lambda s: None)
     monkeypatch.setattr(loop, "held_change", lambda db, tid, s: None)
