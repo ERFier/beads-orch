@@ -7,18 +7,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import candidates
-from beads_orch.candidates import (
-    SUMMARY_MAX,
-    SUMMARY_MIN,
-    RankInput,
-    clear_details,
-    input_text,
-    summary,
-    summary_cap,
-    trim_final,
-    write_details,
-)
+from beads_orch.candidates import clear_details, summary, trim_final, write_details
+from beads_orch.core import candidates as core_candidates
+from beads_orch.core.candidates import SUMMARY_MAX, SUMMARY_MIN, RankInput, input_text, summary_cap
 
 NOW = datetime(2026, 10, 19, 9, 0, 0, tzinfo=UTC)
 
@@ -192,8 +183,8 @@ def test_req543_trim_final_never_drops_expedited_or_pinned():
         assert json.dumps(inp.doc[k]) == want
     # previous is cut to its batch names in order once the context goes (ADR-0109 trim order)
     assert inp.doc["previous"] == {"batches": [{"name": "p"}]}
-    assert len(inp.doc["closed_recently"]) <= candidates.CLOSED_MAX
-    assert len(inp.doc["changes"]) <= candidates.CHANGES_MAX
+    assert len(inp.doc["closed_recently"]) <= core_candidates.CLOSED_MAX
+    assert len(inp.doc["changes"]) <= core_candidates.CHANGES_MAX
 
 
 def test_req543_titles_stay_whole_at_the_rounding_boundary():

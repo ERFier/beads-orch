@@ -287,14 +287,14 @@ def rewrite_names(
     }
     edits: list[tuple[int, int, str]] = []
     warns: list[str] = []
-    aliases: dict[str, ast.stmt] = {}  # a name bound to module old -> the import binding it
+    aliases: dict[str, list[ast.stmt]] = {}  # a name bound to module old -> imports binding it
     for node in ast.walk(tree):
         if isinstance(node, ast.ImportFrom):
             absmod = resolve(pkg, node.level, node.module) if node.level else (node.module or "")
             if absmod == old_parent:
                 for a in node.names:
                     if a.name == old_base:
-                        aliases[a.asname or a.name] = node
+                        aliases.setdefault(a.asname or a.name, []).append(node)
             if absmod != old or not any(a.name in names for a in node.names):
                 continue
             keep = [a for a in node.names if a.name not in names]
@@ -315,7 +315,7 @@ def rewrite_names(
         elif isinstance(node, ast.Import):
             for a in node.names:
                 if a.name == old and a.asname:
-                    aliases[a.asname] = node
+                    aliases.setdefault(a.asname, []).append(node)
     if aliases:
         alias_new = (
             new_base if new_base not in bound else f"{new_parent.rsplit('.', 1)[-1]}_{new_base}"
@@ -345,8 +345,7 @@ def rewrite_names(
             a0 = _off(lines, starts, ref.lineno, ref.col_offset)
             b0 = _off(lines, starts, ref.end_lineno or ref.lineno, ref.end_col_offset or 0)
             edits.append((a0, b0, alias_new))
-        for name in used:
-            node = aliases[name]
+        for node in [n for name in used for n in aliases[name]]:
             m = re.match(r"\s*", lines[node.lineno - 1])
             indent = m.group(0) if m else ""
             level = node.level if isinstance(node, ast.ImportFrom) else 0
@@ -405,8 +404,12 @@ def split(
     for node in _top_imports(tree):
         if isinstance(node, ast.ImportFrom) and node.level:
             absmod = resolve(pkg_old, node.level, node.module)
+            if absmod == new:  # the target's own names need no import there
+                continue
             lv, mod = relative(pkg_new, absmod)
             imports.append(fmt_from(lv, mod, ", ".join(_alias(a) for a in node.names)))
+        elif isinstance(node, ast.ImportFrom) and node.module == new:
+            continue
         else:
             imports.append(ast.unparse(node))
     head = "".join(x + "\n" for x in imports)
@@ -415,6 +418,8 @@ def split(
         ctree = ast.parse(cur)
         clines = _split_lines(cur)
         last = max((n.end_lineno or 0) for n in _top_imports(ctree)) if _top_imports(ctree) else 0
+        have = {ast.unparse(n) for n in _top_imports(ctree)}
+        head = "".join(x + "\n" for x in imports if x not in have)
         out = "".join(clines[:last]) + head + "".join(clines[last:]).rstrip("\n") + "\n\n\n" + body
     else:
         out = f'"""{doc or "Moved from " + old_rel}"""\n\n' + head + "\n\n" + body

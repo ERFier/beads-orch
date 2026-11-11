@@ -8,8 +8,10 @@ import pytest
 
 from beads_orch import candidates as cand
 from beads_orch import gitops
+from beads_orch.core import candidates
 from beads_orch.platform.config import C
 from beads_orch.state import load_state, save_state
+from beads_orch.store import ranking
 from beads_orch.store.ranking import ranking as ranking_repo
 
 from .ranking_view import record, view
@@ -18,7 +20,7 @@ from .ranking_view import record, view
 @pytest.fixture(autouse=True)
 def dbs(monkeypatch):
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x", "y"])
-    cand._warned_versions.clear()
+    ranking._warned_versions.clear()
 
 
 def test_req146_a_defaults():
@@ -120,10 +122,10 @@ def test_done_seen_distinguishes_none_empty_sorted():
 
 
 def test_id_ok_and_pattern():
-    assert cand.id_ok("x-1") and cand.id_ok("x-1.2")
+    assert candidates.id_ok("x-1") and candidates.id_ok("x-1.2")
     for bad in ("-h", "a b", "", "a" * 201, 5):
-        assert not cand.id_ok(bad)
-    assert cand.ID_RE.pattern == gitops._ID_OK.pattern
+        assert not candidates.id_ok(bad)
+    assert candidates.ID_RE.pattern == gitops._ID_OK.pattern
 
 
 def test_open_where_drops_ambiguous_ids():
@@ -136,8 +138,8 @@ def test_open_where_drops_ambiguous_ids():
         {"id": "x-3", "db": 3},
         "junk",
     ]
-    assert cand.open_where(cand.RankInput({"candidates": rows})) == {"x-2": "x"}
-    assert cand.open_where(cand.RankInput({})) == {}
+    assert cand.open_where(candidates.RankInput({"candidates": rows})) == {"x-2": "x"}
+    assert cand.open_where(candidates.RankInput({})) == {}
 
 
 def test_iso():
@@ -218,13 +220,13 @@ def _rank(*names):
 def test_diff_lines_word_for_word():
     prev = [{"name": n} for n in ("a", "b", "c", "d")]
     new = [{"name": n} for n in ("c", "b", "e", "a")]
-    assert cand.diff(prev, new) == [
+    assert candidates.diff(prev, new) == [
         "candidates: batch c moved up 3 → 1",
         "candidates: batch e new at 3",
         "candidates: batch a moved down 1 → 4",
         "candidates: batch d gone (was 4)",
     ]
-    assert cand.diff(prev, prev) == ["candidates: no batch moved"]
+    assert candidates.diff(prev, prev) == ["candidates: no batch moved"]
 
 
 def test_store_first_and_second(monkeypatch):
@@ -549,7 +551,7 @@ def test_req552_asked_drops_non_strings_and_bad_ids_keeping_order():
 def test_req552_asked_of_1000_ids_keeps_the_last_200():
     ids = [f"c-{n}" for n in range(1000)]
     got = view({"candidates": {"asked": ids}})["asked"]
-    assert got == ids[-200:] and len(got) == cand.ASKED_MAX == 200
+    assert got == ids[-200:] and len(got) == candidates.ASKED_MAX == 200
     mixed = [x for i in ids for x in (i, 7, "bad id")]
     got = view({"candidates": {"asked": mixed}})["asked"]
-    assert got == ids[-200:] and all(cand.id_ok(x) for x in got)
+    assert got == ids[-200:] and all(candidates.id_ok(x) for x in got)

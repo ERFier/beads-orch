@@ -7,8 +7,8 @@ import re
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 
-from .platform import util
-from .platform.hooks import Feature, register_feature
+from ..platform import util
+from ..platform.hooks import Feature, register_feature
 
 _PARAMETER = re.compile(r"\[[^\[\]]*\]$")
 

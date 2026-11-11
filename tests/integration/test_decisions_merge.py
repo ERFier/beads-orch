@@ -6,6 +6,7 @@ import pytest
 
 from beads_orch import decisions, gitops
 from beads_orch.app import gate as gates
+from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -202,4 +203,4 @@ def test_req357_record_of_architect_ticket(workspace):
     assert row["issue_type"] == "decision" and not row.get("parent")
     assert sorted(row["labels"]) == ["area:import", "change:x", "decision"]
     assert "\n\nSource: ticket app-7, ADR ADR-0012\n\norch-key: decision:" in row["description"]
-    assert rec.decision["sha"] == decisions.digest(row["title"], row["description"])
+    assert rec.decision["sha"] == core_decisions.digest(row["title"], row["description"])

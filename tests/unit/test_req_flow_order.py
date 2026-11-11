@@ -7,8 +7,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from beads_orch import flow
-from beads_orch.flow import Candidate, expedite_rank, order, prune, stage
+from beads_orch.app import dispatch as app_dispatch
+from beads_orch.app.dispatch import expedite_rank, order, prune, stage
+from beads_orch.core.dispatch import Candidate
 from beads_orch.store.changes import changes as change_repo
 
 NO_HOLD = Mock(return_value=99)
@@ -129,7 +130,7 @@ def test_req108_d_expedite_does_not_skip_a_hold_for_other_rows():
     rows = [cand("t1", 0), cand("t2", 1)]
     result = order(rows, {}, [], marks, Mock(return_value=0))
     assert [c.issue["id"] for c in result] == ["t2"]
-    assert flow.expedite_rank(rows[1], marks, {}) == 0
+    assert app_dispatch.expedite_rank(rows[1], marks, {}) == 0
 
 
 @pytest.fixture

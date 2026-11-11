@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from beads_orch import decisions
+from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
 from beads_orch.state import decisions_text, load_state, save_state
 
@@ -226,9 +227,9 @@ def test_req363_prompt_part_bounded(ws):
         desc = text + "\n\nSource: x"
         rid = f"r-{i}"
         rows[rid] = {"id": rid, "issue_type": "decision", "title": title, "description": desc}
-        ents[rid] = _entry(sha=decisions.digest(title, desc), date="2026-10-30")
+        ents[rid] = _entry(sha=core_decisions.digest(title, desc), date="2026-10-30")
     lines = decisions.select(ents, rows, areas=set(), change=None, db=DB)
-    assert sum(len(x) + 1 for x in lines) <= decisions.DECISIONS_MAX + 120
+    assert sum(len(x) + 1 for x in lines) <= core_decisions.DECISIONS_MAX + 120
     assert "left out" in lines[-1]
     assert all("\x1b" not in x for x in lines)
     # the 400-character cut of a text with control characters keeps no control character

@@ -17,7 +17,7 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Final
 
-from .. import flowdef
+from ..core import flowdef as core_flowdef
 from ..core.events import UnitTransitioned
 from ..core.flow import DriftKind, FlowEdge, FlowMachine, FlowState, Refusal, Transition
 from ..core.text import one_line
@@ -42,7 +42,7 @@ class _NoEffect:
 NONE: Final = _NoEffect()
 
 MAX_SIGNATURES = 20
-_LEVELS = {"ticket": flowdef.TICKET, "review": flowdef.REVIEW}
+_LEVELS = {"ticket": core_flowdef.TICKET, "review": core_flowdef.REVIEW}
 #: The unit kinds `orch flow drift` reports; any other prefix is a ticket (a bare Beads id).
 _UNIT_KINDS = ("ticket", "review", "change", "bug-batch", "mini-change", "archive")
 _COUNTERS = (
@@ -114,7 +114,7 @@ def _bounds() -> dict[str, int]:
     """The bound values: the configured keys, and for `escalations` the number of roles."""
     out: dict[str, int] = {}
     general = getattr(C, "general", None) or {}
-    for b in flowdef.BOUNDS:
+    for b in core_flowdef.BOUNDS:
         if b.key is not None:
             out[b.id] = int(general.get(b.key.removeprefix("general."), b.default))
         elif b.id == "escalations":
@@ -134,7 +134,7 @@ def _engine(level: str) -> FlowEngine:
         engine = _engines.get(key)
         if engine is None:
             edges = tuple(
-                FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.engine_edges(level)
+                FlowEdge(e.frm, e.to, e.label, e.bound) for e in core_flowdef.engine_edges(level)
             )
             engine = _engines[key] = FlowEngine(FlowMachine(level, edges, bounds))
         return engine

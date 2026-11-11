@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gatephases
+from beads_orch.adapters import gatephases
 from beads_orch.platform import config, util
 
 TICK = 100.0  # SC_CLK_TCK assumed by the fake stat lines

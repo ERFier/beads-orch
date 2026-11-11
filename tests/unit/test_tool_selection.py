@@ -493,9 +493,9 @@ def _all_paused_work(monkeypatch, parts):
 
 
 def test_req529_all_paused_and_none_fits_needs_human(_windows, monkeypatch, capsys):
-    from beads_orch import budget
+    from beads_orch.core import budget as core_budget
 
-    monkeypatch.setattr(budget, "core_tokens", lambda parts, tid: CORE)
+    monkeypatch.setattr(core_budget, "core_tokens", lambda parts, tid: CORE)
     s, rc = _all_paused_work(monkeypatch, lambda *a, **k: [])
     before = dict(s["paused"])
     kinds.process_work("db", {"id": "t1"}, "impl-x", rc, s)

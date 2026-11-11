@@ -186,19 +186,19 @@ def test_effect_on_unknown_or_taken_edge_raises(monkeypatch):
 def test_req663_every_edge_has_an_effect():
     import importlib
 
-    from beads_orch import flowdef
+    from beads_orch.core import flowdef as core_flowdef
 
     importlib.import_module("beads_orch.kinds")  # effects register when their module is imported
     importlib.import_module("beads_orch.gitops")
     ids = {
         f"{e.frm}>{e.to}:{e.label}"
-        for level in (flowdef.TICKET, flowdef.REVIEW)
+        for level in (core_flowdef.TICKET, core_flowdef.REVIEW)
         for e in level.edges
     }
     assert set(ticketflow.EFFECTS) == ids
     for edge_id, fn in ticketflow.EFFECTS.items():
         assert fn is ticketflow.NONE or callable(fn), edge_id
-    for level in (flowdef.TICKET, flowdef.REVIEW):
+    for level in (core_flowdef.TICKET, core_flowdef.REVIEW):
         for node in level.nodes:
             if node.code is not None:
                 module, _, name = node.code.rpartition(".")

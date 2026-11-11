@@ -20,7 +20,7 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
-from . import approval, budget, candidates, decisions, shared, specs
+from . import approval, candidates, decisions, shared, specs
 from . import gitops as _gitops
 from . import strategies as _strategies
 from .agents import (
@@ -33,8 +33,8 @@ from .agents import (
     ticket_context,  # noqa: F401  (kept: tests and plugins patch it here)
     ticket_context_parts,
 )
+from .app import budget, ticketflow
 from .app import gate as gates
-from .app import ticketflow
 from .beads import (
     HOLD_LABELS,
     ORCH_KEY_PREFIX,
@@ -63,6 +63,9 @@ from .beads import (
     set_status,
     write_gate_command,
 )
+from .core import approval as core_approval
+from .core import budget as core_budget
+from .core import candidates as core_candidates
 from .core.text import one_line
 from .core.units import (
     BugBatchRecord,
@@ -721,14 +724,14 @@ def _fit(db, tid, tool, parts):
     """The unfitted parts without a tool, else their budget.Fitted for that tool."""
     if tool is None:
         return parts
-    return budget.fit(parts, budget.budget_of(tool), budget.caps_of(db), tid)
+    return core_budget.fit(parts, budget.budget_of(tool), budget.caps_of(db), tid)
 
 
 def _prompt_info(tool, prompt, fitted) -> dict[str, Any]:
     """The `prompt` object of the journal line of a fitted run (REQ-532)."""
     return {
         "bytes": len(prompt.encode("utf-8")),
-        "tokens": budget.estimate(prompt),
+        "tokens": core_budget.estimate(prompt),
         "budget": budget.budget_of(tool),
         "context_tokens": _config.context_tokens(tool),
         "cut": sorted({c.kind for c in fitted.cuts}),
@@ -763,7 +766,7 @@ def _core_of(db, tid, build, refuse=None) -> int | None:
     (as `orch prompts show`). When they cannot be built the ticket gets needs-human (no
     attempt, no claim) and None is returned: no tool is chosen on an unknown size."""
     try:
-        return budget.core_tokens(build(), tid)
+        return core_budget.core_tokens(build(), tid)
     except Exception as e:  # noqa: BLE001 - reported, never a way past the budget
         log(f"{tid}: core size not estimated: {type(e).__name__}: {e}")
         _refuse(db, tid, f"prompt size could not be estimated: {type(e).__name__}", refuse)
@@ -778,7 +781,7 @@ def _choose_for(s, db, tid, role, rc, build, refuse=None, **kw) -> str | None:
     fitting tools that are all paused, or an estimate that fails, wait."""
     if pick_tool(s, db, tid, rc, **kw) is None:
         try:
-            core: int | None = budget.core_tokens(build(), tid)
+            core: int | None = core_budget.core_tokens(build(), tid)
         except Exception:  # noqa: BLE001 - an unknown size here just waits
             core = None
         return _select_tool(s, db, tid, role, rc, core_tokens=core, refuse=refuse, **kw)
@@ -2455,9 +2458,9 @@ class _RankEnd(Exception):
 def _rank_prompt(db, tid, rc, snap, step, inp, trim, fields) -> str:
     """The rendered prompt of one rank step, its input trimmed to what the template leaves."""
     name = {"bugs": "ranker-bugs.md", "shortlist": "ranker-shortlist.md"}.get(step, "ranker.md")
-    limit = candidates.RANK_STEP_MAX
+    limit = core_candidates.RANK_STEP_MAX
     template = len(render(rc, db, snap=snap, RANK_INPUT="", **fields).encode("utf-8"))
-    if limit - template < candidates.RANK_INPUT_MIN:  # a huge custom template: no agent starts
+    if limit - template < core_candidates.RANK_INPUT_MIN:  # a huge custom template: no agent starts
         _rank_fail(
             db,
             tid,
@@ -2466,7 +2469,7 @@ def _rank_prompt(db, tid, rc, snap, step, inp, trim, fields) -> str:
         )
         raise _RankEnd
     trim(inp, limit, template)
-    prompt = render(rc, db, snap=snap, RANK_INPUT=candidates.input_text(inp), **fields)
+    prompt = render(rc, db, snap=snap, RANK_INPUT=core_candidates.input_text(inp), **fields)
     size = len(prompt.encode("utf-8"))
     if size > limit:
         _rank_fail(
@@ -2545,7 +2548,7 @@ def _process_rank(db, i, role, rc, s, w):
         bug_inp = candidates.build_bug_input(
             s, [(str(d["db"]), str(d["id"])) for d in pre.details], rows=rows, covered=covered
         )
-    except candidates.CandidatesError as e:
+    except core_candidates.CandidatesError as e:
         return _rank_fail(db, tid, f"rank input unavailable: {e}")
     spent_lines = candidates.drop_pins(s, pre.spent)
     for line in spent_lines:
@@ -2562,7 +2565,7 @@ def _process_rank(db, i, role, rc, s, w):
                 "TICKET": tid,
                 "DB": db,
                 "RESULT_PATH": str(result_path(snap)),
-                "RANK_DETAILS": str(root / candidates.RANK_DIR),
+                "RANK_DETAILS": str(root / core_candidates.RANK_DIR),
             }
 
             def step_run(step, prompt, details):
@@ -2575,7 +2578,7 @@ def _process_rank(db, i, role, rc, s, w):
                 prompt = _rank_prompt(
                     db, tid, rc_bugs, snap, "bugs", bug_inp, candidates.trim_bugs, fields
                 )
-                digest = candidates.bug_step_digest(candidates.input_text(bug_inp))
+                digest = core_candidates.bug_step_digest(core_candidates.input_text(bug_inp))
                 bug_part, msgs = candidates.stored_bug_step(s, digest, bug_inp)
                 if bug_part is not None:
                     log("candidates: bug step unchanged, reused")
@@ -2592,7 +2595,7 @@ def _process_rank(db, i, role, rc, s, w):
                     if bug_part is not None:
                         candidates.keep_bug_step(s, digest, tid, now, bug_part)
                         save_state(s)
-            if pre.doc.get("candidates") and candidates.needs_shortlist(pre):
+            if pre.doc.get("candidates") and core_candidates.needs_shortlist(pre):
                 short_inp = candidates.build_shortlist_input(pre)
                 rc_short = {**rc, "prompt": "ranker-shortlist.md"}
                 prompt = _rank_prompt(
@@ -2602,7 +2605,7 @@ def _process_rank(db, i, role, rc, s, w):
                     snap,
                     "shortlist",
                     short_inp,
-                    candidates.trim_shortlist,
+                    core_candidates.trim_shortlist,
                     fields,
                 )
                 ok, res, meta = step_run("shortlist", prompt, [])
@@ -2613,7 +2616,7 @@ def _process_rank(db, i, role, rc, s, w):
                 for m in msgs:
                     log(f"{tid}: ranking {m}")
                 if short_part is None:
-                    short_part, msgs = candidates.fallback_shortlist(short_inp)
+                    short_part, msgs = core_candidates.fallback_shortlist(short_inp)
                     for m in msgs:
                         log(f"{tid}: ranking {m}")
             if pre.doc.get("candidates"):
@@ -2638,7 +2641,7 @@ def _process_rank(db, i, role, rc, s, w):
                         res,
                         final_inp,
                         reserved=(
-                            frozenset({candidates.SHORTLIST_REST})
+                            frozenset({core_candidates.SHORTLIST_REST})
                             if short_part is not None
                             else frozenset()
                         ),
@@ -2655,7 +2658,7 @@ def _process_rank(db, i, role, rc, s, w):
     if ranking is None:
         st["history"].append("Rank failed: no valid batch")
         return _rank_fail(db, tid, final_error or "rank failed: no valid batch")
-    for line in candidates.store(s, db, tid, ranking, now, candidates.bug_origins(bug_inp)):
+    for line in candidates.store(s, db, tid, ranking, now, core_candidates.bug_origins(bug_inp)):
         log(line)
     save_state(s)
     if C.candidates["autonomy"] >= 2:
@@ -3575,7 +3578,7 @@ def _summary_inputs(db: str, unit: approval.Unit, tip: str, entry: dict | None) 
     """The placeholder values of the summary prompt (ADR-0024 Decision 4, "New placeholders")."""
     rp = repo_path(db)
     mb = git("merge-base", f"refs/heads/{base_of(db)}", tip, cwd=rp).stdout.strip()
-    if not approval._OBJECT_ID.match(mb):
+    if not core_approval._OBJECT_ID.match(mb):
         raise ValueError("merge-base failed")
     stat = git("diff", "--stat=200", "--stat-count=200", mb, tip, cwd=rp).stdout
     diff = git("diff", "--no-color", mb, tip, cwd=rp).stdout
@@ -3638,7 +3641,7 @@ def summarize(db: str, tid: str, s: dict) -> None:
         rc = C.roles["summary"]
         tool = pick_tool(s, db, tid, rc)
         if tool is None:
-            sm.update(status="skipped", reason=approval.SUMMARY_NO_TOOL, at=now())
+            sm.update(status="skipped", reason=core_approval.SUMMARY_NO_TOOL, at=now())
         else:
             _run_summary(db, tid, s, rc, tool, sm)
     except InstallChanged:
@@ -3690,7 +3693,11 @@ def _run_summary(db, tid, s, rc, tool, sm) -> None:
     if not text.strip():
         return _summary_fail(sm, "empty summary")
     text = approval.clean(text)
-    text = _cut(text, approval.SUMMARY_MAX, f"\n[cut by orch at {approval.SUMMARY_MAX} characters]")
+    text = _cut(
+        text,
+        core_approval.SUMMARY_MAX,
+        f"\n[cut by orch at {core_approval.SUMMARY_MAX} characters]",
+    )
     sm.update(status="done", text=text, reason=None, tool=meta.get("tool") or tool)
     try:
         comment_add(

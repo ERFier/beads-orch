@@ -7,14 +7,9 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import candidates, pipeline
-from beads_orch.candidates import (
-    CandidatesError,
-    RankInput,
-    build_bug_input,
-    build_final_input,
-    input_text,
-    is_candidate,
-)
+from beads_orch.candidates import build_bug_input, build_final_input, is_candidate
+from beads_orch.core import candidates as core_candidates
+from beads_orch.core.candidates import CandidatesError, RankInput, input_text
 from beads_orch.platform.config import C
 from beads_orch.specs import change_group as real_change_group
 from beads_orch.store.runs import runs
@@ -97,9 +92,9 @@ def test_req137_b_limits_and_omitted(world):
     w.rows = [row(1)]
     w.details["x-1"] = {"title": "t" * 500, "description": "d" * 5000, "notes": "n" * 1201}
     c = build(w).doc["candidates"][0]
-    assert len(c["goal"]) <= candidates.SUMMARY_MAX and c["goal"].endswith(" [cut by orch]")
+    assert len(c["goal"]) <= core_candidates.SUMMARY_MAX and c["goal"].endswith(" [cut by orch]")
     assert c["text_chars"] == 5000 + 1201 and "description" not in c and "notes" not in c
-    assert len(c["title"]) <= candidates.SUMMARY_TITLE_MAX + len(" [cut by orch]")
+    assert len(c["title"]) <= core_candidates.SUMMARY_TITLE_MAX + len(" [cut by orch]")
     w.rows = [row(i) for i in range(1, 151)]
     w.details = {}
     doc = build(w).doc
@@ -427,7 +422,7 @@ def test_req293_hostile_pins_stay_out_of_the_ranking_input(world, monkeypatch):
     s = {"candidates": {"v": 1, "pins": ["-h", "x-1;rm", "x 2", "x-3"]}}
     inp = build(w, s)
     assert inp.spent == (("x-3", "closed"),) and inp.doc["pinned"] == []
-    assert not [t for t in shown if not candidates.id_ok(t)]
+    assert not [t for t in shown if not core_candidates.id_ok(t)]
     assert not any(bad in input_text(inp) for bad in ("-h", "rm", "x 2"))
 
 
@@ -475,11 +470,11 @@ def test_req137_b_cap_holds_for_a_large_backlog(world):
     for r in w.rows:
         w.details[r["id"]] = {"title": "T" * 200, "description": "d" * 5000, "notes": "n" * 5000}
     inp = build(w)
-    candidates.trim_final(inp, candidates.RANK_STEP_MAX, 0)
+    candidates.trim_final(inp, core_candidates.RANK_STEP_MAX, 0)
     text = input_text(inp)
-    assert len(text.encode()) <= candidates.RANK_STEP_MAX
+    assert len(text.encode()) <= core_candidates.RANK_STEP_MAX
     assert inp.doc["candidates"]
-    assert len(inp.doc["omitted"]) <= candidates.OMITTED_MAX
+    assert len(inp.doc["omitted"]) <= core_candidates.OMITTED_MAX
     assert json.loads(text) == inp.doc
 
 
@@ -554,7 +549,7 @@ def test_req137_b_summary_goal_is_cut_with_note(world):
     w.rows = [row(1)]
     w.details["x-1"] = {"title": "t", "description": "d" * 5000, "notes": "n" * 5000}
     c = build(w).doc["candidates"][0]
-    assert len(c["goal"]) <= candidates.SUMMARY_MAX and c["goal"].endswith(" [cut by orch]")
+    assert len(c["goal"]) <= core_candidates.SUMMARY_MAX and c["goal"].endswith(" [cut by orch]")
     assert c["text_chars"] == 10_000
 
 
@@ -568,15 +563,15 @@ def test_req137_b_150_candidates_give_100_with_details_and_50_omitted(world):
 
 def test_req137_b_a_300_kb_document_fits_the_step_cap(world):
     w, _ = world
-    assert candidates.RANK_STEP_MAX == 51_200
+    assert core_candidates.RANK_STEP_MAX == 51_200
     w.rows = [row(i) for i in range(1, 101)]
     w.details = {
         f"x-{i}": {"title": "t" * 200, "description": "é" * 1200, "notes": "n" * 1200}
         for i in range(1, 101)
     }
     inp = build(w)
-    candidates.trim_final(inp, candidates.RANK_STEP_MAX, 0)
-    assert len(input_text(inp).encode()) <= candidates.RANK_STEP_MAX
+    candidates.trim_final(inp, core_candidates.RANK_STEP_MAX, 0)
+    assert len(input_text(inp).encode()) <= core_candidates.RANK_STEP_MAX
     assert len(inp.doc["candidates"]) + len(inp.doc["omitted"]) == 100
 
 
@@ -680,7 +675,8 @@ def test_req499_bug_with_a_role(world):
             "labels": [],
             "origin": "human",
             "text_chars": 2013,
-            "summary": description[: 300 - len(candidates.CUT_NOTE)] + candidates.CUT_NOTE,
+            "summary": description[: 300 - len(core_candidates.CUT_NOTE)]
+            + core_candidates.CUT_NOTE,
             "files": ["src/a.py"],
             "affects": [],
         }
@@ -786,7 +782,7 @@ def test_req500_input_too_large(world):
 def test_req499_files_rule_matches_gitops(description):
     from beads_orch import gitops
 
-    assert candidates._files_of(description) == gitops.files_paths(description)
+    assert core_candidates._files_of(description) == gitops.files_paths(description)
 
 
 @pytest.mark.parametrize(
@@ -907,9 +903,9 @@ def test_rank_prompt_over_the_cap_is_trimmed_below_the_argv_limit(world):
     }
     inp = build(w)
     template = "T" * 5000
-    candidates.trim_final(inp, candidates.RANK_STEP_MAX, len(template))
+    candidates.trim_final(inp, core_candidates.RANK_STEP_MAX, len(template))
     prompt = template + input_text(inp)
-    assert len(prompt.encode("utf-8")) <= candidates.RANK_STEP_MAX < 131_072
+    assert len(prompt.encode("utf-8")) <= core_candidates.RANK_STEP_MAX < 131_072
     assert inp.doc["omitted"] and inp.doc["candidates"]
     assert json.loads(input_text(inp)) == inp.doc
 
@@ -959,11 +955,11 @@ def test_rank_still_starts_when_trimming_applied(world, monkeypatch, tmp_path):
     prompts, fails = _rank_run(world, monkeypatch, tmp_path, 5000)
     assert not fails
     (prompt,) = prompts  # 100 candidates: the shortlist step comes first (ADR-0120)
-    assert len(prompt.encode("utf-8")) <= candidates.RANK_STEP_MAX < 131_072
+    assert len(prompt.encode("utf-8")) <= core_candidates.RANK_STEP_MAX < 131_072
     assert prompt.count('"blocked_by"') == 100 and '"omitted"' not in prompt
 
 
-@pytest.mark.parametrize("template_size", [candidates.RANK_STEP_MAX + 10, 48_000])
+@pytest.mark.parametrize("template_size", [core_candidates.RANK_STEP_MAX + 10, 48_000])
 def test_rank_with_oversized_template_fails_without_starting_the_agent(
     world, monkeypatch, tmp_path, template_size
 ):

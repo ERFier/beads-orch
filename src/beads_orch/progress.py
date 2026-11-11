@@ -15,6 +15,7 @@ from pathlib import Path
 from statistics import median
 
 from . import pool
+from .core import text as core_text
 from .core.text import one_line
 from .platform import journal, util
 from .platform.util import log
@@ -80,7 +81,7 @@ def phase(
             stack.append(entry)
         _write_activity()
         if announce:
-            suffix = f" (usually {journal.duration_text(expect)})" if expect is not None else ""
+            suffix = f" (usually {core_text.duration_text(expect)})" if expect is not None else ""
             log(f"{entry.subject}: {entry.what} started{suffix}")
     except Exception as exc:  # noqa: BLE001 - progress is never a job failure
         _warn("phase failed", exc)
@@ -113,13 +114,13 @@ def beat(now: float | None = None) -> None:
                 entry.last_line = now
         for entry in due:
             usual = (
-                f"usually {journal.duration_text(entry.expect)}"
+                f"usually {core_text.duration_text(entry.expect)}"
                 if entry.expect is not None
                 else "no estimate"
             )
             log(
                 f"{entry.subject}: {entry.what} still running after "
-                f"{journal.duration_text(now - entry.started)} "
+                f"{core_text.duration_text(now - entry.started)} "
                 f"(since {entry.since:%H:%M:%S}, {usual})"
             )
     except Exception as exc:  # noqa: BLE001 - scheduler must keep running

@@ -11,7 +11,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import candidates, kinds
+from beads_orch import kinds
+from beads_orch.core import candidates as core_candidates
 from beads_orch.platform import hooks, journal
 from tests.unit.test_candidates_input import bug, row, world  # noqa: F401 - the fixture
 from tests.unit.test_rank_steps_run import OK
@@ -217,7 +218,7 @@ def test_req542_every_prompt_stays_within_the_byte_budget_with_multibyte_text(ru
     run.go()
     assert run.steps == ["bugs", "shortlist", "final"]
     for c in run.calls:
-        assert len(c.prompt.encode("utf-8")) <= candidates.RANK_STEP_MAX
+        assert len(c.prompt.encode("utf-8")) <= core_candidates.RANK_STEP_MAX
 
 
 @pytest.mark.parametrize("name", sorted(hooks.STRATEGIES))

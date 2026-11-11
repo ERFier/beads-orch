@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import candidates, kinds
+from beads_orch.core import candidates as core_candidates
 from tests.unit.test_candidates_input import bug, row, world  # noqa: F401 - the fixture
 
 OK = {"kind": "ok", "tool": "tool"}
@@ -154,7 +155,7 @@ def test_req541_bug_step_without_valid_entry_still_runs_the_final_step(run):
     assert stored["bug_batches"] == [] and stored["triage"] == [] and stored["overlaps"] == []
 
 
-@pytest.mark.parametrize("size", [candidates.RANK_STEP_MAX + 10, 48_000])
+@pytest.mark.parametrize("size", [core_candidates.RANK_STEP_MAX + 10, 48_000])
 def test_req542_oversized_custom_template_starts_no_agent(run, size):
     _rows(run, row(1))
     run.template = size
@@ -290,14 +291,14 @@ def test_shortlist_step_gives_the_final_step_full_summaries_of_a_few(run):
     assert len(short_rows) == n and next(r for r in short_rows if r["id"] == "x-7")["blocked"]
     final = _input_of(run.calls[1])
     shown = final["candidates"]
-    assert len(shown) <= candidates.SHORTLIST_MAX
+    assert len(shown) <= core_candidates.SHORTLIST_MAX
     assert [c["id"] for c in shown][:5] == pins + ["x-5", "x-6"]
     assert all(c["title"] == f"Full title of candidate {c['id'][2:]}" for c in shown)
     omitted = {o["id"] for o in final["omitted"]}
     assert "x-7" not in omitted and "x-8" in omitted and "x-5" not in omitted
     assert any("dropped shortlist entry #2 x-404: not an open candidate" in m for m in run.logs)
     assert any("dropped shortlist entry #3 x-7: blocked" in m for m in run.logs)
-    assert all(len(c.prompt.encode()) <= candidates.RANK_STEP_MAX for c in run.calls)
+    assert all(len(c.prompt.encode()) <= core_candidates.RANK_STEP_MAX for c in run.calls)
     stored = s["candidates"]["batches"]
     assert [b["name"] for b in stored] == ["a", "shortlist-rest"]
     assert stored[1]["candidates"] == pins + ["x-6"]
@@ -308,14 +309,14 @@ def test_shortlist_step_failure_falls_back_to_priority_order(run):
     run.results["shortlist"] = (False, None, {"kind": "agent", "tool": "tool"})
     run.go()
     assert run.steps == ["shortlist", "final"]
-    assert len(_input_of(run.calls[1])["candidates"]) == candidates.SHORTLIST_MAX
+    assert len(_input_of(run.calls[1])["candidates"]) == core_candidates.SHORTLIST_MAX
     assert any("shortlist step failed: agent" in m for m in run.logs)
     assert any("priority order used" in m for m in run.logs)
 
 
 def test_shortlist_step_sees_candidates_beyond_the_final_detail_cap(run):
     """Candidate 101 and later get shortlist rows; a blocked one there never reaches `omitted`."""
-    n = candidates.CANDIDATES_MAX + 5
+    n = core_candidates.CANDIDATES_MAX + 5
     _rows(run, *[row(i, priority=1) for i in range(1, n + 1)])
     run.w.details = {f"x-{i}": {"title": f"Title {i}"} for i in range(1, n + 1)}
     late, blocked = f"x-{n}", f"x-{n - 1}"

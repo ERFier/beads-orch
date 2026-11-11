@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.failures import classify_agent, classify_gate
+from beads_orch.core.failures import classify_agent, classify_gate
 
 
 @pytest.mark.parametrize(

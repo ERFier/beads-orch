@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from beads_orch import candidates as cand
+from beads_orch.core import candidates
 from beads_orch.store.ranking import ranking as ranking_repo
 
 from .ranking_view import record
@@ -139,7 +140,7 @@ def validate(res, inp):
 
 
 def _validated(**top):
-    from beads_orch.candidates import RankInput
+    from beads_orch.core.candidates import RankInput
 
     inp = RankInput({"candidates": [{"id": "x-1", "db": "x"}], "omitted": []})
     res = {"status": "done", "batches": [_b("a", "x-1")], **top}
@@ -173,7 +174,7 @@ def test_req144_b_result_naming_new_pins_does_not_add_any(monkeypatch):
 
 
 def test_req147_c_dropped_batch_name_with_escape_is_cleaned_and_cut_in_the_log_text():
-    from beads_orch.candidates import RankInput
+    from beads_orch.core.candidates import RankInput
 
     inp = RankInput({"candidates": [{"id": "x-1", "db": "x"}], "omitted": []})
     name = "\x1b[31m" + "N" * 300
@@ -263,15 +264,15 @@ def test_req502_accept_after_new_ranking_is_refused_as_changed():
     e["shown"] = {"ticket": "x-1", "at": "t", "keys": ["batch:a", "tr:0"]}
     assert cand.accept_keys(record(e), 2, ["all"]) == (["batch:a", "tr:0"], None)
     e["at"] = "t2"  # a new ranking replaced the shown one
-    assert cand.accept_keys(record(e), 2, ["all"]) == ([], cand.CHANGED_MSG)
+    assert cand.accept_keys(record(e), 2, ["all"]) == ([], candidates.CHANGED_MSG)
     e["at"], e["ticket"] = "t", "x-2"
-    assert cand.accept_keys(record(e), 2, ["1"]) == ([], cand.CHANGED_MSG)
+    assert cand.accept_keys(record(e), 2, ["1"]) == ([], candidates.CHANGED_MSG)
 
 
 def test_req502_shown_key_missing_from_ranking_is_refused_as_changed():
     e = _bug_e({"x-8": "agent"}, triage=[_tr("x-8")])
     e["shown"] = {"ticket": "x-1", "at": "t", "keys": ["batch:a", "tr:1", "bugs:gone"]}
-    assert cand.accept_keys(record(e), 2, ["all"]) == ([], cand.CHANGED_MSG)
+    assert cand.accept_keys(record(e), 2, ["all"]) == ([], candidates.CHANGED_MSG)
 
 
 def test_req502_mixed_origin_batch_not_auto_but_accept_all_applies_it():

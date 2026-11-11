@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, candidates, kinds
-from beads_orch.candidates import RankInput
+from beads_orch.core.candidates import RankInput
 from beads_orch.core.units import RankingState
 from beads_orch.store.ranking import ranking as ranking_repo
 from tests.unit.test_prompts import _render_in_process

@@ -11,9 +11,9 @@ from __future__ import annotations
 from collections.abc import Mapping
 
 from .. import state
+from ..core.dispatch import check_change_name
 from ..core.events import Event
 from ..core.units import ReleaseTrigger, UnitKind
-from ..flow import check_change_name
 from ..notify import event as notify_event
 from ..notify import safe, ticket_text
 from ..platform import journal as journal_log

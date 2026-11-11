@@ -48,8 +48,11 @@ from .beads import (
     title_set,
     write_gate_command,
 )
-from .candidates import CUT_NOTE, NAME_RE, TEXT_MAX, TITLE_MAX, is_candidate
+from .candidates import is_candidate
+from .core import candidates as core_candidates
 from .core.admission import StartRequest
+from .core.candidates import CUT_NOTE, NAME_RE, TEXT_MAX, TITLE_MAX
+from .core.dispatch import check_change_name, valid_mark
 from .core.text import one_line
 from .core.units import (
     RELEASE_COMMIT_FIELDS,
@@ -67,7 +70,6 @@ from .core.units import (
     UnitKind,
     UnitRef,
 )
-from .flow import check_change_name, valid_mark
 from .gitops import (
     _ID_OK,
     CANDIDATES_LINE_RE,  # noqa: F401 - re-exported
@@ -3402,15 +3404,15 @@ def _plan_bugs(ctx: StepContext, folder: str, batch: str) -> None:
         for bid in ids:
             try:
                 if change_ticket is None:
-                    raise candidates._Skip("no change ticket")
-                if bug_db.get(bid) != db or not candidates.id_ok(bid) or rec is None:
-                    raise candidates._Skip("not a bug of this repo or no plan record")
+                    raise core_candidates._Skip("no change ticket")
+                if bug_db.get(bid) != db or not core_candidates.id_ok(bid) or rec is None:
+                    raise core_candidates._Skip("not a bug of this repo or no plan record")
                 row = candidates._live_bug(ctx.s, db, bid)
                 if not any(x.startswith("role:") for x in labels(row)):
-                    raise candidates._Skip(f"{bid} has no role label")
+                    raise core_candidates._Skip(f"{bid} has no role label")
                 set_parent(db, bid, change_ticket)
                 rec = repo.put(rec.evolve(tickets={**rec.tickets, bid: ()}))
-            except candidates._Skip as ex:
+            except core_candidates._Skip as ex:
                 log(
                     f"pipeline {db}: plan: {bid} keeps the direct path: "
                     f"{one_line(clean(str(ex)), 120)}"

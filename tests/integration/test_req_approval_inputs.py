@@ -10,7 +10,9 @@ import subprocess
 import pytest
 
 from beads_orch import approval
-from beads_orch.approval import FileStat, InputsError, Unit
+from beads_orch.approval import Unit
+from beads_orch.core import approval as core_approval
+from beads_orch.core.approval import FileStat, InputsError
 from beads_orch.platform import util
 from beads_orch.platform.config import C, key
 
@@ -186,7 +188,7 @@ def test_req128_a_the_fixed_options_are_passed(env, git_calls):
 
 
 def test_req128_b_numstat_records_with_tabs_newlines_and_binary_files():
-    got = approval._numstat("3\t1\ta\tb.py\x001\t0\tx\ny.md\x00-\t-\tlogo.png\x00")
+    got = core_approval._numstat("3\t1\ta\tb.py\x001\t0\tx\ny.md\x00-\t-\tlogo.png\x00")
     assert got == (
         FileStat("a\tb.py", 4, False),
         FileStat("logo.png", 0, True),
@@ -197,7 +199,7 @@ def test_req128_b_numstat_records_with_tabs_newlines_and_binary_files():
 @pytest.mark.parametrize("text", ["x\t1\tf\0", "1\t2\0", "1\t2\tf", "-\t1\tf\0", "1\t2\t\0"])
 def test_req128_b_malformed_numstat_is_an_inputs_error(text):
     with pytest.raises(InputsError, match="^git diff output not understood$"):
-        approval._numstat(text)
+        core_approval._numstat(text)
 
 
 def test_req128_b_real_diff_with_odd_names_and_binary(env):

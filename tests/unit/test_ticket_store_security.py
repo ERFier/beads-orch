@@ -309,15 +309,15 @@ def test_req589_merge_with_malformed_disk_version_counts_it_as_one(st):
 
 @pytest.mark.parametrize("bad", [-1, True, "3", 10**9], ids=repr)
 def test_req681_tampered_conflict_counter_fails_closed(bad):
-    from beads_orch import flowdef
+    from beads_orch.core import flowdef as core_flowdef
     from beads_orch.core.flow import FlowEdge, FlowMachine, FlowState, Transition
     from beads_orch.services.flowengine import FlowEngine
 
     s = {"tickets": {"db:t": {"conflict_sendbacks": bad, "version": 1}}}
     read = tickets(s).get(DB, "t").conflict_sendbacks  # never raises
     assert read == (bad if isinstance(bad, int) and not isinstance(bad, bool) else 0)
-    bounds = {b.id: b.default for b in flowdef.BOUNDS}
-    edges = tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.TICKET.edges)
+    bounds = {b.id: b.default for b in core_flowdef.BOUNDS}
+    edges = tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in core_flowdef.TICKET.edges)
     engine = FlowEngine(FlowMachine("ticket", edges, {**bounds, "escalations": 2}))
     limit = bounds["conflict-sendbacks"]
     counters = {"conflict_sendbacks": read}

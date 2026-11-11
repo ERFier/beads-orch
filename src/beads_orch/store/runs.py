@@ -225,7 +225,7 @@ def _proposed_of(v: object) -> tuple[ProposalRecord, ...]:
 
 
 def _parked_of(v: object) -> tuple[ParkedProposal, ...]:
-    from ..candidates import NAME_RE
+    from ..core.candidates import NAME_RE
 
     out = []
     for x in v if isinstance(v, list) else []:
@@ -243,7 +243,7 @@ def _parked_of(v: object) -> tuple[ParkedProposal, ...]:
 
 
 def _unreleased_of(v: object, db: str) -> tuple[dict[str, str], ...]:
-    from ..flow import check_change_name
+    from ..core.dispatch import check_change_name
 
     out = []
     for x in v if isinstance(v, list) else []:
@@ -290,7 +290,7 @@ def _list_field(entry_key: str, name: str, raw: Mapping[str, object]) -> object:
 
 def in_flight_of(v: object, db: str) -> list[dict]:
     """The valid `in_flight` entries of a pipeline state entry (the last IN_FLIGHT_MAX)."""
-    from ..flow import check_change_name
+    from ..core.dispatch import check_change_name
 
     out = []
     for x in v if isinstance(v, list) else []:
@@ -745,7 +745,7 @@ def runs(s: dict) -> StateRuns:
 
 def _migrated_record(db: str, x: object) -> tuple[str, dict] | None:
     """The `follow_ups` record of one old `unreleased` record, or None when it is malformed."""
-    from ..flow import check_change_name
+    from ..core.dispatch import check_change_name
 
     if not isinstance(x, dict):
         return None
@@ -775,7 +775,7 @@ def _migrated_record(db: str, x: object) -> tuple[str, dict] | None:
 
 def _migrated_request(db: str, e: object) -> tuple[str, dict] | None:
     """The request of a change run that has not passed its `follow-up` step, or None."""
-    from ..flow import check_change_name
+    from ..core.dispatch import check_change_name
 
     if not isinstance(e, dict):
         return None

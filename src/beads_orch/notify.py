@@ -32,7 +32,7 @@ def safe(text: object, limit: int = TITLE_LIMIT) -> str:
 
 def cut_text(text: str) -> str:
     """Cut the whole notification text at TEXT_LIMIT characters with CUT_NOTE."""
-    from .candidates import CUT_NOTE  # candidates reaches this module through gitops
+    from .core.candidates import CUT_NOTE  # candidates reaches this module through gitops
 
     return text if len(text) <= TEXT_LIMIT else text[: TEXT_LIMIT - len(CUT_NOTE)] + CUT_NOTE
 

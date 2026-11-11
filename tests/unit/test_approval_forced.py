@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import approval, flow, gitops, loop
-from beads_orch.flow import Candidate
+from beads_orch import approval, gitops, loop
+from beads_orch.app import dispatch as app_dispatch
+from beads_orch.core.dispatch import Candidate
 
 pytestmark = pytest.mark.req("REQ-156")
 
@@ -96,19 +97,19 @@ def cand(tid):
 
 
 def test_stage_of_active_proposal():
-    assert flow.stage(cand("t-1"), state(), []) == 3
-    assert flow.stage(cand("t-1")._replace(kind="review"), state(), []) == 1
+    assert app_dispatch.stage(cand("t-1"), state(), []) == 3
+    assert app_dispatch.stage(cand("t-1")._replace(kind="review"), state(), []) == 1
 
 
 @pytest.mark.parametrize("bad", ["--all", "", "a b", 5, None])
 def test_stage_ignores_malformed_proposal_id(bad):
-    assert flow.stage(cand("--all"), state(ticket=bad), []) == 4
+    assert app_dispatch.stage(cand("--all"), state(ticket=bad), []) == 4
 
 
 def test_stage_ignores_done_run_and_other_shapes():
-    assert flow.stage(cand("t-1"), state(run="done"), []) == 4
+    assert app_dispatch.stage(cand("t-1"), state(run="done"), []) == 4
     for pipe in ({}, {DB: []}, {DB: {"proposal": "x"}}, []):
-        assert flow.stage(cand("t-1"), {"pipeline": pipe}, []) == 4
+        assert app_dispatch.stage(cand("t-1"), {"pipeline": pipe}, []) == 4
 
 
 def test_planted_ticket_by_title_is_not_the_proposal():
@@ -120,4 +121,4 @@ def test_planted_ticket_by_title_is_not_the_proposal():
         0,
         None,
     )
-    assert flow.stage(c, state(), []) == 4
+    assert app_dispatch.stage(c, state(), []) == 4

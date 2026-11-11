@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import gatebackends, pool, state
+from beads_orch.core import text as core_text
 from beads_orch.platform import journal, statelock
 from beads_orch.platform.config import C
 
@@ -505,7 +506,7 @@ def test_clean_usage_models_and_cost():
     [(None, "-"), (59.4, "59s"), (724.3, "12m04s"), (3600, "1h00m"), (7265, "2h01m")],
 )
 def test_duration_text(sec, want):
-    assert journal.duration_text(sec) == want
+    assert core_text.duration_text(sec) == want
 
 
 def _ag(change="x", start="2026-01-01T00:00:00+00:00", **kw):

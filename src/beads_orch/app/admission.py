@@ -14,9 +14,10 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from .. import flow
 from ..beads import has_label, issue, open_issues
+from ..core import dispatch
 from ..core.admission import StartRequest
+from ..core.dispatch import check_change_name, valid_mark
 from ..core.text import one_line
 from ..core.units import (
     BugBatchRecord,
@@ -26,7 +27,6 @@ from ..core.units import (
     RunState,
     UnitKind,
 )
-from ..flow import check_change_name, valid_mark
 from ..platform import hooks
 from ..platform.config import C, all_dbs, key
 from ..platform.util import bug_batch_of, change_name_of, log, parse_time, replan_of, utc_z
@@ -45,6 +45,7 @@ from ..state import clean_reason, dispatch_pause, pause_entries, runs
 from ..store.changes import changes as change_repo
 from ..store.runs import _ID_OK
 from ..store.runs import runs as run_repo
+from . import dispatch as app_dispatch
 
 _MALFORMED: set[str] = set()
 _LOGGED_FAILS: set[str] = set()
@@ -119,8 +120,8 @@ def started_left(s: dict, facts: AdmissionFacts, rows: Mapping[str, list[dict]])
             if has_label(db, x, "awaiting-review") or has_label(db, x, "ready-to-merge"):
                 left += 1
                 continue
-            cand = flow.Candidate(db, x, "", "work", 0, None)
-            if flow.stage(cand, s, db_rows) < 4:
+            cand = dispatch.Candidate(db, x, "", "work", 0, None)
+            if app_dispatch.stage(cand, s, db_rows) < 4:
                 left += 1
     return left
 
@@ -344,7 +345,10 @@ def gate_marked(s: dict, db: str, ticket: str) -> bool:
     if not ticket:
         return False
     marks = s.get("expedited") if isinstance(s, dict) else None
-    if any(flow.mark_covers(m, s, db, ticket) for m in (marks if isinstance(marks, list) else [])):
+    if any(
+        app_dispatch.mark_covers(m, s, db, ticket)
+        for m in (marks if isinstance(marks, list) else [])
+    ):
         return True
     for k, rec in _records(s, db, read_tickets=False):
         ids = _record_ids(rec)

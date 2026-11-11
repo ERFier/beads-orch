@@ -12,31 +12,33 @@ import pytest
 
 from beads_orch import approval
 from beads_orch import approval as ap
-from beads_orch.approval import FACTORS, Decision, FileStat, Inputs, Policy, decide
+from beads_orch.approval import Inputs, Policy, decide
+from beads_orch.core import approval as core_approval
+from beads_orch.core.approval import FACTORS, Decision, FileStat
 
 
 def test_in_dir():
-    assert ap._in_dir("docs/adr/0001.md", "docs/adr/")
-    assert not ap._in_dir("docs/adrx/a.md", "docs/adr")
-    assert ap._in_dir("docs/adr", "./docs/adr")
-    assert not ap._in_dir("docs/adr/a.md", "")
-    assert not ap._in_dir("a.md", "./")
+    assert core_approval._in_dir("docs/adr/0001.md", "docs/adr/")
+    assert not core_approval._in_dir("docs/adrx/a.md", "docs/adr")
+    assert core_approval._in_dir("docs/adr", "./docs/adr")
+    assert not core_approval._in_dir("docs/adr/a.md", "")
+    assert not core_approval._in_dir("a.md", "./")
 
 
 def test_is_manifest():
-    assert ap._is_manifest("a/b/requirements-dev.txt")
-    assert ap._is_manifest("go.mod")
-    assert not ap._is_manifest("pyproject.toml.bak")
+    assert core_approval._is_manifest("a/b/requirements-dev.txt")
+    assert core_approval._is_manifest("go.mod")
+    assert not core_approval._is_manifest("pyproject.toml.bak")
 
 
 def test_is_test_and_code():
-    assert ap._is_test("tests/unit/x.py")
-    assert ap._is_test("src/foo_test.go")
-    assert ap._is_test("conftest.py")
-    assert not ap._is_test("src/foo.py")
-    assert not ap._is_code("tests/x.py")
-    assert ap._is_code("src/A.PY")
-    assert not ap._is_code("README.md")
+    assert core_approval._is_test("tests/unit/x.py")
+    assert core_approval._is_test("src/foo_test.go")
+    assert core_approval._is_test("conftest.py")
+    assert not core_approval._is_test("src/foo.py")
+    assert not core_approval._is_code("tests/x.py")
+    assert core_approval._is_code("src/A.PY")
+    assert not core_approval._is_code("README.md")
 
 
 def test_req132_c_clean():
@@ -172,7 +174,7 @@ def test_seen_only_name_not_configured_gives_no_rule():
 
 
 def test_rules_and_factors_are_unchanged():
-    assert approval.RULES == OLD_RULES
+    assert core_approval.RULES == OLD_RULES
     assert FACTORS == OLD_FACTORS
 
 

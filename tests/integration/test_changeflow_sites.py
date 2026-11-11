@@ -11,9 +11,10 @@ import itertools
 
 import pytest
 
-from beads_orch import flowdef, gitops, specs
+from beads_orch import gitops, specs
 from beads_orch.app import changeflow, ticketflow
 from beads_orch.app import propagation as flag_worker
+from beads_orch.core import flowdef as core_flowdef
 from beads_orch.core.flow import FlowState, Transition
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
 from beads_orch.platform.config import C
@@ -154,7 +155,9 @@ def _taking_flags(edge, rule):
     raise AssertionError(f"no flags take {edge.frm}>{edge.to}:{edge.label}")
 
 
-@pytest.mark.parametrize("edge", flowdef.engine_edges("change"), ids=lambda e: f"{e.frm}>{e.to}")
+@pytest.mark.parametrize(
+    "edge", core_flowdef.engine_edges("change"), ids=lambda e: f"{e.frm}>{e.to}"
+)
 def test_req688_every_change_edge_is_taken_once(edge, monkeypatch, tmp_path):
     from beads_orch import state
     from beads_orch.app import events

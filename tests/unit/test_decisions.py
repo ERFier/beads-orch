@@ -7,6 +7,7 @@ import json
 import pytest
 
 from beads_orch import decisions
+from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
 from beads_orch.state import load_state
 
@@ -94,18 +95,24 @@ def _row(text="t", typ="decision"):
 @pytest.mark.parametrize(
     ("entry", "row", "want"),
     [
-        (good(sha=decisions.digest("t", "d")), _row(), "ok"),
-        (good(sha=decisions.digest("t", "d")), _row("other"), "changed"),
+        (good(sha=core_decisions.digest("t", "d")), _row(), "ok"),
+        (good(sha=core_decisions.digest("t", "d")), _row("other"), "changed"),
         (good(), None, "missing"),
-        (good(sha=decisions.digest("t", "d"), superseded_by="x-9"), _row(), "superseded by x-9"),
         (
-            good(sha=decisions.digest("t", "d"), retired={"date": "2026-10-30", "reason": "x"}),
+            good(sha=core_decisions.digest("t", "d"), superseded_by="x-9"),
+            _row(),
+            "superseded by x-9",
+        ),
+        (
+            good(
+                sha=core_decisions.digest("t", "d"), retired={"date": "2026-10-30", "reason": "x"}
+            ),
             _row(),
             "retired",
         ),
         (
             good(
-                sha=decisions.digest("t", "d"),
+                sha=core_decisions.digest("t", "d"),
                 superseded_by="x-9",
                 retired={"date": "2026-10-30", "reason": "x"},
             ),
@@ -113,7 +120,7 @@ def _row(text="t", typ="decision"):
             "superseded by x-9",
         ),
         (good(retired={"date": "2026-10-30", "reason": "x"}), None, "missing"),
-        (good(sha=decisions.digest("t", "d")), _row(typ="task"), "changed"),
+        (good(sha=core_decisions.digest("t", "d")), _row(typ="task"), "changed"),
     ],
 )
 def test_req358_state_of(entry, row, want, capsys):
@@ -208,7 +215,7 @@ def _rows(ids, **desc):
 
 def _entry(rows, rid, **kw):
     r = rows[rid]
-    return good(sha=decisions.digest(r["title"], r["description"]), **kw)
+    return good(sha=core_decisions.digest(r["title"], r["description"]), **kw)
 
 
 @pytest.mark.parametrize("case", ["no-adr", "area", "bound", "control"])
@@ -235,12 +242,12 @@ def test_req363_select(case):
         assert len(long.strip()[:400]) == 400
     elif case == "area":
         rows["c"]["description"] = "Text c\n\nSource: x"
-        ents["c"]["sha"] = decisions.digest("c", rows["c"]["description"])
+        ents["c"]["sha"] = core_decisions.digest("c", rows["c"]["description"])
         lines = decisions.select({k: ents[k] for k in "cd"}, rows, **kw)
         assert lines == ["- 2026-10-03 [ADR-0001] Text c (c)"]
     elif case == "control":
         rows["a"]["description"] = ("word\x1b[31m " * 120) + "\n\nSource: x"
-        ents["a"]["sha"] = decisions.digest("a", rows["a"]["description"])
+        ents["a"]["sha"] = core_decisions.digest("a", rows["a"]["description"])
         (line,) = decisions.select({"a": ents["a"]}, rows, **kw)
         body = line.split(" ", 2)[2].rsplit(" (a)", 1)[0]
         assert 0 < len(body) <= 400 and "\x1b" not in body
@@ -280,7 +287,7 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
 
         monkeypatch.setattr(decisions, "git", git)
         assert decisions.entries(tmp_path) == [
-            decisions.Entry(
+            core_decisions.Entry(
                 "ADR-0015", "2026-10-20", "ADR-0015", f"Strategies see {tmp_path / '0015-first.md'}"
             )
         ]
@@ -296,13 +303,13 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
         entry = (
             decisions.entries(path)[0]
             if case == "invalid-date"
-            else decisions.Entry("ADR-1000000", "2026-10-30", "ADR-1000000", "Valid text")
+            else core_decisions.Entry("ADR-1000000", "2026-10-30", "ADR-1000000", "Valid text")
         )
         assert entry.date == "2026-10-30"
         calls = []
         monkeypatch.setattr(decisions, "create", lambda *a, **kw: calls.append(a))
         if case == "invalid-date":
-            entry = decisions.Entry(entry.key, "2026-02-30", entry.adr, entry.text)
+            entry = core_decisions.Entry(entry.key, "2026-02-30", entry.adr, entry.text)
         assert decisions.import_entries({}, "db", [entry], [], False, str(path)) == 2
         assert entry.key in capsys.readouterr().err
         assert not calls
@@ -315,11 +322,11 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
     got = decisions.entries(path)
     key = "log:" + hashlib.sha256(text.encode()).hexdigest()[:12]
     assert got == [
-        decisions.Entry("ADR-0014", "2026-10-12", "ADR-0014", "Single-repo mode"),
-        decisions.Entry(
+        core_decisions.Entry("ADR-0014", "2026-10-12", "ADR-0014", "Single-repo mode"),
+        core_decisions.Entry(
             "log:" + hashlib.sha256(b"Dated").hexdigest()[:12], "2026-10-20", None, "Dated"
         ),
-        decisions.Entry(key, "2026-10-30", None, text.replace("\x1b", "?")),
+        core_decisions.Entry(key, "2026-10-30", None, text.replace("\x1b", "?")),
     ]
     if case == "dash":
         assert decisions.import_entries({}, "db", got[-1:], [], False, str(path)) == 2

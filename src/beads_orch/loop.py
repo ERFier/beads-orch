@@ -24,7 +24,6 @@ from . import (  # noqa: F401 - register the built-in kinds
     beads,
     candidates,
     containers,
-    flow,
     gitops,
     kinds,
     pipeline,
@@ -38,6 +37,7 @@ from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
 from .app import archreview, propagation, ticketflow
 from .app import debt as app_debt
+from .app import dispatch as app_dispatch  # noqa: F401 - register the built-in kinds
 from .app import events as app_events
 from .app import merge as app_merge
 from .app.admission import count_wip, drain_entry, drain_progress, manager, waiting_gates
@@ -58,6 +58,8 @@ from .beads import (
     role_of,
     set_status,
 )
+from .core import approval as core_approval
+from .core import dispatch
 from .core.admission import StartRequest
 from .core.text import one_line
 from .core.units import PendingReview, UnitKind
@@ -521,7 +523,7 @@ def dispatchable(
     quiet: bool = False,
     skipped: list[tuple[str, str, str]] | None = None,
     facts: AdmissionFacts | None = None,
-) -> list[flow.Candidate]:
+) -> list[dispatch.Candidate]:
     """Return every row of *db* that passes the dispatch filters, as candidates.
 
     With *quiet* nothing is logged and the log-once memos stay untouched. A *skipped* list
@@ -529,7 +531,7 @@ def dispatchable(
     admission manager decides drain, provider pause and change slot (ADR-0138) on *facts*, which
     default to the facts of *s* with the provider pauses of *paused* and *paused_until*.
     """
-    cands: list[flow.Candidate] = []
+    cands: list[dispatch.Candidate] = []
     fx = facts
     for index, r in enumerate(rows):
         i = _full(db, r)
@@ -571,14 +573,18 @@ def dispatchable(
                 and getattr(waiting_rec, "slot_waiting_since", None) is not None
             )
             ref = specs.spec_ref(i, db)
-            cand = flow.Candidate(db, i, role, rc.get("kind", ""), index, ref.key if ref else None)
+            cand = dispatch.Candidate(
+                db, i, role, rc.get("kind", ""), index, ref.key if ref else None
+            )
             refusal = manager().decide(
                 StartRequest(
                     UnitKind.TICKET,
                     db,
                     str(i["id"]),
                     providers=provs,
-                    stage=flow.stage(cand, s or {}, opened()) if fx.drain is not None else 0,
+                    stage=app_dispatch.stage(cand, s or {}, opened())
+                    if fx.drain is not None
+                    else 0,
                     # the epic of an open mini change finishes it; it is no new work
                     holds_slot=(waiting_rec is not None and not has_slot)
                     or (s is not None and replan_record_of(db, i["id"], s) is not None),
@@ -651,21 +657,21 @@ def _prune_expedited(s: dict, open_by_db: dict[str, list[dict]]) -> None:
         return
     if isinstance(marks, list):
         for m in marks:
-            if flow._valid_mark(m) and m["kind"] == "ticket" and m["db"] not in open_by_db:
+            if dispatch._valid_mark(m) and m["kind"] == "ticket" and m["db"] not in open_by_db:
                 open_by_db[m["db"]] = open_issues(m["db"]) if m["db"] in C.repos else []
 
     def folder_exists(db: str, name: str) -> bool:
         try:
-            flow.check_change_name(name)
+            dispatch.check_change_name(name)
         except ValueError:
             return False
         return db in C.repos and (repo_path(db) / "openspec" / "changes" / name).is_dir()
 
-    kept, removed = flow.prune(marks, open_by_db, change_repo(s), folder_exists)
+    kept, removed = app_dispatch.prune(marks, open_by_db, change_repo(s), folder_exists)
     if not removed:
         return
     for m in removed:
-        if flow._valid_mark(m):
+        if dispatch._valid_mark(m):
             log(f"expedite: {m['id']} finished, mark removed")
         else:
             log("expedite: dropped invalid mark")
@@ -762,16 +768,16 @@ def _note_room(facts: AdmissionFacts, started: frozenset[str], room: int) -> Non
 
 
 def _held_stage(
-    c: flow.Candidate, s: dict | None, open_rows: list[dict], facts: AdmissionFacts
+    c: dispatch.Candidate, s: dict | None, open_rows: list[dict], facts: AdmissionFacts
 ) -> bool:
     """Whether the WIP room applies to the candidate: stage 4, or stage 3 while gate waits count."""
-    n = flow.stage(c, s or {}, open_rows)
+    n = app_dispatch.stage(c, s or {}, open_rows)
     return n == 4 or (n == 3 and len(facts.wip().gated) > 0)
 
 
 def order_ready(
     db: str,
-    cands: list[flow.Candidate],
+    cands: list[dispatch.Candidate],
     s: dict | None,
     open_rows: list[dict],
     marks: list[dict],
@@ -779,7 +785,7 @@ def order_ready(
     started: frozenset[str] = frozenset(),
     *,
     quiet: bool = True,
-) -> list[flow.Candidate]:
+) -> list[dispatch.Candidate]:
     """Order the dispatchable candidates of one repo; the WIP room comes from the manager.
 
     Unless *quiet*, the first look at the room logs the `new work waits` line.
@@ -795,17 +801,19 @@ def order_ready(
 
     # nothing to order: the lone row only asks for a free place when it is unexpedited stage 4
     if len(cands) == 1 and (
-        not flow.held_kind(cands[0])
+        not dispatch.held_kind(cands[0])
         or is_epic(cands[0].issue)
         or facts.wip_limit == 0
-        or flow.expedite_rank(cands[0], marks, s or {}) < len(marks)
+        or app_dispatch.expedite_rank(cands[0], marks, s or {}) < len(marks)
         or not _held_stage(cands[0], s, open_rows, facts)
         or free() > 0
     ):
         return [cands[0]]
     if cands:
         return list(
-            flow.order(cands, s or {}, open_rows, marks, free, lambda: len(facts.wip().gated))
+            app_dispatch.order(
+                cands, s or {}, open_rows, marks, free, lambda: len(facts.wip().gated)
+            )
         )
     return []
 
@@ -820,7 +828,7 @@ def dispatch_order(
     quiet: bool = False,
     skipped: list[tuple[str, str, str]] | None = None,
     started: frozenset[str] = frozenset(),
-) -> Iterator[tuple[str, flow.Candidate]]:
+) -> Iterator[tuple[str, dispatch.Candidate]]:
     """Yield `(db, candidate)` in dispatch order, reading one repo's tickets at a time.
 
     With *quiet* nothing is logged and `_WIP` and the other log-once memos stay untouched.
@@ -897,7 +905,9 @@ def pick_ticket(
     for db, c in dispatch_order(
         paused, paused_until, s, ready_by_db, open_by_db=open_by_db, started=started
     ):
-        new = flow.held_kind(c) and flow.stage(c, s or {}, open_by_db.get(db) or []) == 4
+        new = (
+            dispatch.held_kind(c) and app_dispatch.stage(c, s or {}, open_by_db.get(db) or []) == 4
+        )
         return db, c.issue, c.role, new
     return None, None, None, None
 
@@ -1066,7 +1076,7 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
     for rec in list(repo.tickets()):
         if stop():
             return
-        sm = approval._plain(rec.approval_summary)
+        sm = core_approval._plain(rec.approval_summary)
         if not isinstance(sm, dict) or not approval.summary_retry_due(sm):
             continue
         db, tid = rec.ref.db, rec.ref.key
@@ -1085,7 +1095,7 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
         if waiting:
             if (
                 sm.get("status") == "skipped"
-                and sm.get("reason") == approval.SUMMARY_NO_TOOL
+                and sm.get("reason") == core_approval.SUMMARY_NO_TOOL
                 and not kinds.summary_tool_free(s, db, tid)
             ):
                 continue  # still paused: nothing changed, so no write, log or notification
@@ -1103,7 +1113,7 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
                 repo.put(
                     cur.evolve(
                         approval_summary={
-                            **approval._plain(cur.approval_summary or {}),
+                            **core_approval._plain(cur.approval_summary or {}),
                             "status": "skipped",
                             "reason": "no longer waiting",
                             "at": utc_z(),
@@ -1291,8 +1301,8 @@ def _expedite_first(s, db: str, rows: list[dict]) -> list[dict]:
 
     def rank(x: dict) -> int:
         ref = specs.spec_ref(x, db)
-        return flow.expedite_rank(
-            flow.Candidate(db, x, "", "", 0, ref.key if ref else None), marks, s
+        return app_dispatch.expedite_rank(
+            dispatch.Candidate(db, x, "", "", 0, ref.key if ref else None), marks, s
         )
 
     return sorted(rows, key=rank)
@@ -2235,8 +2245,8 @@ def run(once=False, max_tickets=None):
                             break
                         started = True
                         if new:
-                            started_new.add(flow.key(db, i["id"]))
-                            new_jobs[job.id] = flow.key(db, i["id"])
+                            started_new.add(key(db, i["id"]))
+                            new_jobs[job.id] = key(db, i["id"])
                         done += 1
                         if schedule.current().max_parallel == 1:
                             break  # one job per pass, as before

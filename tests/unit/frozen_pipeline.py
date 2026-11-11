@@ -17,9 +17,9 @@ from types import SimpleNamespace
 from typing import TypeGuard
 
 from beads_orch.approval import clean
-from beads_orch.candidates import NAME_RE
+from beads_orch.core.candidates import NAME_RE
+from beads_orch.core.dispatch import check_change_name
 from beads_orch.core.text import one_line
-from beads_orch.flow import check_change_name
 from beads_orch.gitops import _ID_OK
 from beads_orch.platform.journal import iso
 from beads_orch.platform.util import change_name_of, log

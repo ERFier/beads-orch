@@ -1095,7 +1095,8 @@ def test_run_ref_and_to_unit():
 
 
 def test_run_record_caps_equal_the_readers_caps():
-    from beads_orch import candidates, pipeline
+    from beads_orch import pipeline
+    from beads_orch.core import candidates as core_candidates
     from beads_orch.core import units
     from beads_orch.store import runs as slots
 
@@ -1104,7 +1105,10 @@ def test_run_record_caps_equal_the_readers_caps():
         pipeline.PARKED_MAX,
         pipeline.PENDING_MAX,
     )
-    assert (units.IN_FLIGHT_MAX, units.ASKED_MAX) == (slots.IN_FLIGHT_MAX, candidates.ASKED_MAX)
+    assert (units.IN_FLIGHT_MAX, units.ASKED_MAX) == (
+        slots.IN_FLIGHT_MAX,
+        core_candidates.ASKED_MAX,
+    )
 
 
 def test_flow_types_are_frozen_with_stable_drift_kinds():

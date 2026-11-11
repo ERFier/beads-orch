@@ -12,7 +12,6 @@ import re
 import subprocess
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from datetime import date as _date
 from pathlib import Path
 from typing import Any
@@ -21,34 +20,24 @@ from . import beads
 from .adapters.beads import tracker
 from .approval import clean
 from .beads import change_value_ok
+from .core.decisions import (
+    _DATE_RE,
+    DECISIONS_MAX,
+    Entry,
+    _day_ok,
+    _id_ok,
+    _list_of,
+    _title,
+    digest,
+)
 from .core.units import TicketRecord
 from .platform.hooks import Feature, register_feature
 from .platform.util import git, log
 
 AREA_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 ADR_RE = re.compile(r"ADR-[0-9]{4,6}")
-_ID_RE = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
 _SHA_RE = re.compile(r"[0-9a-f]{64}")
-_DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
-_TITLE_MAX = 80
 _warned: set[tuple[str, str]] = set()
-
-
-def _id_ok(x: object) -> bool:
-    return isinstance(x, str) and _ID_RE.fullmatch(x) is not None and not x.startswith("-")
-
-
-def digest(title: str, description: str) -> str:
-    return hashlib.sha256((title + "\n" + description).encode()).hexdigest()
-
-
-def _title(text: str) -> str:
-    if len(text) <= _TITLE_MAX:
-        return text
-    cut = text[:_TITLE_MAX]
-    if text[_TITLE_MAX] != " " and " " in cut:
-        cut = cut[: cut.rindex(" ")]
-    return cut.rstrip()
 
 
 def create(
@@ -88,16 +77,6 @@ def create(
 def _change_ok(v: str) -> bool:
     """A label value that is a plain folder name: no path separators, not `.` or `..`."""
     return change_value_ok(v) and "/" not in v and "\\" not in v and v not in (".", "..")
-
-
-def _day_ok(x: object) -> bool:
-    if not (isinstance(x, str) and _DATE_RE.fullmatch(x)):
-        return False
-    try:
-        _date.fromisoformat(x)
-    except ValueError:
-        return False
-    return True
 
 
 def entry_ok(rid: object, raw: object) -> dict | None:
@@ -230,10 +209,8 @@ def state_of(db: str, rid: str, entry: dict, row: dict | None) -> str:
     return "ok"
 
 
-DECISIONS_MAX = 6000
 _LINE_TEXT_MAX = 400
 _TEXT_MAX = 600
-_LIST_MAX = 5
 
 
 def _line(rid: str, entry: dict, row: dict) -> str:
@@ -292,20 +269,6 @@ def _text_of(raw: object) -> str:
     if text.startswith("-"):
         raise ValueError("decision: text must not start with -")
     return text
-
-
-def _list_of(raw: object, name: str) -> list[str]:
-    if raw is None:
-        return []
-    if not isinstance(raw, list):
-        raise ValueError(f"decision: {name} must be a list")
-    if len(raw) > _LIST_MAX:
-        raise ValueError(f"decision: {name} has more than {_LIST_MAX} entries")
-    if not all(isinstance(x, str) for x in raw):
-        raise ValueError(f"decision: {name} must hold strings")
-    if len(set(raw)) != len(raw):
-        raise ValueError(f"decision: {name} has duplicates")
-    return list(raw)
 
 
 def check(res: dict, db: str, s: dict) -> dict | None:
@@ -444,14 +407,6 @@ def drop_change(s: dict, db: str, name: str) -> None:
             e["superseded_by"] = None
     if gone:
         log(f"decisions {db}: change {name} dropped, removed {', '.join(gone)}")
-
-
-@dataclass(frozen=True)
-class Entry:
-    key: str
-    date: str
-    adr: str | None
-    text: str
 
 
 def entries(path: Path) -> list[Entry]:

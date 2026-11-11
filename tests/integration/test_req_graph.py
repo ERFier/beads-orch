@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from beads_orch import flowdef
+from beads_orch.core import flowdef as core_flowdef
 from tests.integration.test_req_approval_head import DB, _change, env  # noqa: F401
 from tests.integration.test_req_merge_mechanics import g
 
@@ -23,7 +23,7 @@ def test_req430_graph_json_with_fake_bd(workspace):
                     "-p", "4")["id"]  # fmt: skip
     ws.bd(REPO, "dep", "add", finding, child, "--type", "discovered-from")
     doc = json.loads(ws.orch("graph", "--change", "demo", "--format", "json"))
-    assert flowdef.validate(doc) == []
+    assert core_flowdef.validate(doc) == []
     kinds = {i["id"]: i["kind"] for i in doc["instances"]}
     assert kinds[f"{REPO}:{change}"] == "change"
     assert kinds[f"{REPO}:{child}"] == "ticket"

@@ -34,9 +34,6 @@ from . import (  # noqa: F401 -- importing it registers the container-engine fea
     containers,
     decisions,
     doctor,
-    flow,
-    flowdef,
-    flowrender,
     kinds,
     openspec,
     pipeline,
@@ -48,6 +45,8 @@ from . import (  # noqa: F401 -- importing it registers the container-engine fea
 )
 from .adapters.beads import tracker
 from .app import admission as _admission
+from .app import dispatch as app_dispatch  # noqa: F401 -- importing it registers the container-engine feature
+from .app import flowdef  # noqa: F401 -- importing it registers the container-engine feature
 from .app import gate as gates
 from .app import readmodel as _read_model
 from .beads import (
@@ -70,9 +69,16 @@ from .beads import (
     set_metadata,
     unset_metadata,
 )
+from .core import candidates as core_candidates
+from .core import (
+    dispatch,
+    flowrender,  # noqa: F401 -- importing it registers the container-engine feature
+)
+from .core import flowdef as core_flowdef
+from .core import text as core_text
+from .core.dispatch import check_change_name
 from .core.text import one_line
 from .core.units import RankingRecord, RankOpen, RunRequest
-from .flow import check_change_name
 from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
     approval_branch,
@@ -1089,7 +1095,7 @@ def _activity_lines(now: datetime) -> list[str]:
                 continue
             subject, what = one_line(row.get("subject")), one_line(row.get("what"))
             local_since = since.astimezone()
-            elapsed = journal.duration_text((now.astimezone() - local_since).total_seconds())
+            elapsed = core_text.duration_text((now.astimezone() - local_since).total_seconds())
             line = (
                 f"{' ' * (2 + 2 * depth)}{subject}: {what} since "
                 f"{one_line(local_since.strftime('%H:%M'))} ({one_line(elapsed)})"
@@ -1105,7 +1111,7 @@ def _activity_lines(now: datetime) -> list[str]:
                         (since + timedelta(seconds=expect)).astimezone().strftime("%H:%M")
                     )
                     line += (
-                        f", usually {one_line(journal.duration_text(expect))}, "
+                        f", usually {one_line(core_text.duration_text(expect))}, "
                         f"expected end {one_line(expected_end)}"
                     )
                 except (OverflowError, TypeError, ValueError):
@@ -1333,7 +1339,7 @@ def _journal_row(e: dict, n: int | None) -> tuple[str, str, str, str, str]:
             " (rerun)" if e.get("rerun") is True else ""
         )
         outcome = s("status") or s("class") or "-"
-    cells = (str(n) if n else "-", start, what, journal.duration_text(dur), outcome)
+    cells = (str(n) if n else "-", start, what, core_text.duration_text(dur), outcome)
     return tuple(one_line(c, 200) for c in cells)  # type: ignore[return-value]
 
 
@@ -1418,8 +1424,8 @@ def cmd_queue(a):
         for tid in repo.order:
             t = by_id[tid]
             ref = specs.spec_ref(rows[tid], db) if tid in rows else None
-            cand = flow.Candidate(db, {"id": tid}, t.role, "", 0, ref.key if ref else None)
-            rank = flow.expedite_rank(cand, marks, s)
+            cand = dispatch.Candidate(db, {"id": tid}, t.role, "", 0, ref.key if ref else None)
+            rank = app_dispatch.expedite_rank(cand, marks, s)
             nexts.append(
                 {
                     "id": tid,
@@ -1588,8 +1594,8 @@ def _metrics_cells(r: dict) -> list[str]:
     return [
         one_line(r["name"], 200),
         str(r["runs"]),
-        journal.duration_text(r["agent_s"]),
-        journal.duration_text(r["gate_s"]),
+        core_text.duration_text(r["agent_s"]),
+        core_text.duration_text(r["gate_s"]),
         str(r["input"]),
         str(r["cached_input"]),
         str(r["cache_write"]),
@@ -1653,8 +1659,8 @@ def _scope_table(rows: list[dict]) -> list[str]:
                 r["profile"],
                 str(r["gates"]),
                 str(r["reused"]),
-                journal.duration_text(r["gate_s"]),
-                journal.duration_text(r["median_s"]),
+                core_text.duration_text(r["gate_s"]),
+                core_text.duration_text(r["median_s"]),
             ]
             for r in rows
         ],
@@ -1671,8 +1677,8 @@ def _phase_table(rows: list[dict]) -> list[str]:
                 r["scope"],
                 r["repo"],
                 str(r["gates"]),
-                journal.duration_text(r["median_s"]),
-                journal.duration_text(r["total_s"]),
+                core_text.duration_text(r["median_s"]),
+                core_text.duration_text(r["total_s"]),
             ]
             for r in rows
         ],
@@ -1739,7 +1745,7 @@ def _metrics_tests(a, lines, change, history=None) -> None:
         out += _grid(
             ["change", "gates", "median", "first"],
             [
-                [r["change"], str(r["gates"]), journal.duration_text(r["median_s"]), r["first"]]
+                [r["change"], str(r["gates"]), core_text.duration_text(r["median_s"]), r["first"]]
                 for r in t["trend"]
             ],
         )
@@ -1927,8 +1933,8 @@ def cmd_metrics(a):
     agent_s = sum(r["agent_s"] for r in tables[0][1])
     costs = [r["cost_usd"] for r in tables[0][1] if r["cost_usd"] is not None]
     out.append(
-        f"Total: {m} runs, agent {journal.duration_text(agent_s)}, "
-        f"gate {journal.duration_text(gate_s)}, cost ${sum(costs):.2f} "
+        f"Total: {m} runs, agent {core_text.duration_text(agent_s)}, "
+        f"gate {core_text.duration_text(gate_s)}, cost ${sum(costs):.2f} "
         f"({n}/{m} runs with usage)"
     )
     print("\n".join(out))
@@ -2279,7 +2285,7 @@ def _candidates_show(a) -> int:
     else:
         print("\n".join(candidates.render_table(e, rs, **kw)))
     if e.ticket is not None:
-        candidates.put_ranking(s, e.shown_set(candidates.shown_binding(e, rs)))
+        candidates.put_ranking(s, e.shown_set(core_candidates.shown_binding(e, rs)))
         save_state(s)
     elif lines:
         save_state(s)
@@ -2308,7 +2314,7 @@ def _candidates_rank() -> int:
 
 def _open_candidate(x: str) -> bool:
     """True when x is an open candidate in any repo (read from Beads, never from the ranking)."""
-    if not candidates.id_ok(x):
+    if not core_candidates.id_ok(x):
         return False
     for db in all_dbs():
         try:
@@ -2699,7 +2705,7 @@ def _pipeline_write(a) -> int:
     s = load_state()
     if a.action == "start":
         names = {b["name"] for b in thaw(ranking_repo(s).ranking().batches)}
-        if not (candidates.NAME_RE.fullmatch(a.batch) and a.batch in names):
+        if not (core_candidates.NAME_RE.fullmatch(a.batch) and a.batch in names):
             print(
                 f"orch pipeline start: no batch {_pl_text(a.batch, 80)} in the current ranking",
                 file=sys.stderr,
@@ -3106,7 +3112,7 @@ def _show_select_ticket(a, s) -> tuple[str, str, dict] | int:
 
 def _show_sizes(parts, cuts) -> list[dict]:
     """Per part: bytes, estimated tokens and the cut (None, or the original bytes and lines)."""
-    from . import budget
+    from .core import budget as core_budget
 
     by_kind = {c.kind: c for c in cuts}
     out = []
@@ -3115,7 +3121,7 @@ def _show_sizes(parts, cuts) -> list[dict]:
         out.append(
             {
                 "bytes": len(p.text.encode("utf-8")),
-                "tokens": budget.estimate(p.text),
+                "tokens": core_budget.estimate(p.text),
                 "cut": None if c is None else {"bytes": c.orig_bytes, "lines": c.lines_left_out},
             }
         )
@@ -3203,7 +3209,7 @@ def cmd_flow_show(a):
         print(f"flow show: unknown repo {one_line(repo, 64)!r}", file=sys.stderr)
         return 2
     doc = flowdef.build(C, repo, [a.level] if a.level else None)
-    problems = flowdef.validate(doc)
+    problems = core_flowdef.validate(doc)
     if problems:
         for p in problems:
             print(f"flow show: {p}", file=sys.stderr)
@@ -3228,7 +3234,7 @@ def cmd_graph(a):
         return 2
     for line in failed:
         print(line, file=sys.stderr)
-    problems = flowdef.validate(doc)
+    problems = core_flowdef.validate(doc)
     for p in problems:
         print(f"graph: {p}", file=sys.stderr)
     if problems:
@@ -3315,7 +3321,7 @@ def cmd_prompts_show(a):
     sizes = _show_sizes(parts, fitted.cuts if fitted and not fitted.over else [])
     info = None
     if fitted is not None and tool is not None:
-        from . import budget as _budget
+        from .app import budget as _budget
         from .platform.config import context_tokens, prompt_share_pct
 
         info = {
@@ -4777,7 +4783,7 @@ def _complete_candidates(parsed_args) -> dict[str, str]:
     )
 
 
-def _candidate_row_label(r: candidates.Row) -> str:
+def _candidate_row_label(r: core_candidates.Row) -> str:
     """The short action of a ranking row, as `orch candidates` names it."""
     item = r.item
     if r.key.startswith("batch:"):

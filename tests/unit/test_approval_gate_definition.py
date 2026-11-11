@@ -5,7 +5,9 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import approval, doctor
-from beads_orch.approval import FileStat, Inputs, Policy, decide
+from beads_orch.approval import Inputs, Policy, decide
+from beads_orch.core import approval as core_approval
+from beads_orch.core.approval import FileStat
 from beads_orch.doctor import Context
 from beads_orch.platform import hooks
 from beads_orch.platform.config import Config
@@ -61,7 +63,7 @@ def test_req397_deleted_and_renamed_definition_files_match():
 
 @pytest.mark.req("REQ-397")
 def test_req397_numstat_deleted_definition_is_parsed_and_matches():
-    stats = approval._numstat("0\t5\tMakefile\0")
+    stats = core_approval._numstat("0\t5\tMakefile\0")
     d = decide(
         Inputs("t", "m", frozenset(), stats, 0, 0, False), pol(gate_definitions=("Makefile",))
     )

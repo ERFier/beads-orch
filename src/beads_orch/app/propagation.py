@@ -34,7 +34,7 @@ _MERGE_ROLES = (policy.ARCHIVE, policy.TEST_DEBT, policy.RESOLUTION)
 
 
 def _id_ok(x: object) -> bool:
-    from ..candidates import id_ok  # inside: candidates imports app
+    from ..core.candidates import id_ok  # inside: candidates imports app
 
     return bool(id_ok(x))
 
