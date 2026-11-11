@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import beads_orch
 from beads_orch.platform.config import (
     DEFAULT_DESCRIPTIONS,
     _check_role_keys,
@@ -466,7 +467,7 @@ def test_req162_e_other_prompts_make_no_lookup(cfg, monkeypatch, tmp_path):
     agents.render({"prompt": "reviewer.md"}, "r", TICKET="r-1")
     assert calls == []
     cfg.roles["plain"]["description"] = "x"
-    bundled = Path(agents.__file__).parent / "prompts" / "reviewer.md"
+    bundled = Path(beads_orch.__file__).parent / "prompts" / "reviewer.md"
     assert "$ROLES" not in bundled.read_text(encoding="utf-8")
 
 

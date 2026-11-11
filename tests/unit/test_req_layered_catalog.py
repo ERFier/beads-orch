@@ -9,10 +9,11 @@ import string
 import tomllib
 from pathlib import Path
 
+import beads_orch
 from beads_orch import archive
 from beads_orch.platform import config, confkeys, hooks, schedule, secrets
 
-PACKAGE = Path(config.__file__).parent.parent
+PACKAGE = Path(beads_orch.__file__).parent
 
 
 def _template_paths():

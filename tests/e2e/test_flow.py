@@ -2730,7 +2730,10 @@ def test_replan_labels_only_accepted_descendants(monkeypatch):
     monkeypatch.setattr(kinds, "issue", fake_issue)
     monkeypatch.setattr(kinds, "log", logs.append)
     monkeypatch.setattr(specs_mod, "log", logs.append)
-    monkeypatch.setattr(specs_mod, "label_add", lambda db, tid, lb: added.append((tid, lb)))
+    monkeypatch.setattr("beads_orch.adapters.specs.log", logs.append)
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.label_add", lambda db, tid, lb: added.append((tid, lb))
+    )
     kinds._label_replan(
         "db", "t", {"created": ["--help", "t.1", "t.2", "t.3", "t.4", "o.1", "t.1"]}
     )

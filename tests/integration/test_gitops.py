@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import beads_orch
 from beads_orch import gitops, pool
 from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import result_path
@@ -1061,7 +1062,7 @@ def test_req211_commit_subject_carries_no_verdict(repo, monkeypatch, state, reas
 
 
 def test_req211_b_no_review_verdict_in_the_sources():
-    package = Path(gitops.__file__).parent
+    package = Path(beads_orch.__file__).parent
     assert all(
         "Address review findings" not in path.read_text(encoding="utf-8")
         for pattern in ("**/*.py", "**/*.md")

@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
+import beads_orch
 from beads_orch.adapters import specs as adapters_specs
-from beads_orch.app import specs
 from tests.e2e.test_openspec import TASKS, add_change, archives, change_tickets, git
 
 DB = "csaf-toolkit"
 NAME = "add-json-export"
 LABEL = f"change:{NAME}"
-PROMPTS = Path(specs.__file__).parent / "prompts"
+PROMPTS = Path(beads_orch.__file__).parent / "prompts"
 
 
 def _calls(log):

@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+import beads_orch
 from beads_orch import gitops
 
 TIP = "a" * 40
@@ -119,7 +120,7 @@ def test_req463_exact_push_argument_list(calls):
 
 
 def test_req463_push_only_in_push_review_branch():
-    src = Path(gitops.__file__).parent
+    src = Path(beads_orch.__file__).parent
     # "push" as a git argument: right after "git" (or a git option list), not a dict key
     pattern = re.compile(r"""["']git["']\s*,\s*["']push["']""")
     hits = []

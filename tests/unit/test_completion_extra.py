@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pytest
 
+import beads_orch
 from beads_orch import cli
 
 
@@ -44,7 +45,7 @@ def test_req377_tab_without_the_extra_runs_nothing(no_extra, monkeypatch, capsys
 
 
 def test_req377_only_cli_imports_argcomplete():
-    src = Path(cli.__file__).parent
+    src = Path(beads_orch.__file__).parent
     for path in src.rglob("*.py"):
         tree = ast.parse(path.read_text("utf-8"))
         for node in ast.walk(tree):
