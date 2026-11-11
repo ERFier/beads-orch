@@ -5,7 +5,7 @@ agents.py 1323
 approval.py 507
 archive.py 364
 beads.py 988
-candidates.py 2578
+candidates.py 2579
 cli.py 5050
 containers.py 781
 decisions.py 640
@@ -15,7 +15,7 @@ gitops.py 2806
 graph.py 77
 kinds.py 3814
 loop.py 2340
-notify.py 266
+notify.py 265
 openspec.py 152
 pipeline.py 3589
 pool.py 932

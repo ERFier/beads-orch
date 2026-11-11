@@ -46,6 +46,7 @@ def world(monkeypatch, tmp_path):
     w = World()
     jp = tmp_path / "journal.jsonl"
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     monkeypatch.setattr(candidates, "all_issues", lambda db: w.rows)
     monkeypatch.setattr(candidates, "issue", lambda db, tid: w.details.get(tid, {"title": "d"}))
     monkeypatch.setattr(candidates.journal, "path", lambda: jp)

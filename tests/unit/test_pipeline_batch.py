@@ -40,6 +40,7 @@ def env(monkeypatch):
     out = SimpleNamespace(issues={}, calls=[], logs=[])
     monkeypatch.setattr(C, "candidates", {"autonomy": 3}, raising=False)
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys", "app"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys", "app"])
     monkeypatch.setattr(pipeline, "_batch_skips", set())
     monkeypatch.setattr(pipeline, "log", out.logs.append)
 
@@ -365,6 +366,7 @@ def bugs_env(monkeypatch):
     monkeypatch.setattr(pipeline, "_record_in_flight", lambda *a: None)
     monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"])
 
     def run():
         e = entry(

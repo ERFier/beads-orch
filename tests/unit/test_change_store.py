@@ -373,6 +373,7 @@ def test_req687_entry_nodes(monkeypatch):
     ranking = RankingRecord(bug_where=dict.fromkeys(rows, "r"))
     monkeypatch.setattr(candidates, "integration_branches", lambda db: ["develop"])
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["r"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["r"])
     monkeypatch.setattr(candidates, "all_issues", lambda db: [])
     monkeypatch.setattr(candidates, "_create_bug_batch_epic", lambda db, name, prio: "e-1")
     monkeypatch.setattr(candidates, "_live_bug_member", lambda s_, db, bid, rec: rows[bid])

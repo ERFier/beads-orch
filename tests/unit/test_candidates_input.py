@@ -58,6 +58,7 @@ def world(monkeypatch, tmp_path):
 
     jp = tmp_path / "journal.jsonl"
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     monkeypatch.setattr(candidates, "all_issues", all_issues)
     monkeypatch.setattr(candidates, "issue", issue)
     monkeypatch.setattr(candidates.journal, "path", lambda: jp)
@@ -165,6 +166,7 @@ def test_req235_ranking_input_reuses_rows(world, monkeypatch):
         pytest.fail("change grouping made an extra Beads call")
 
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
     monkeypatch.setattr(candidates, "all_issues", all_issues)
     monkeypatch.setattr(candidates.specs, "change_group", real_change_group)
     monkeypatch.setattr(candidates.specs, "all_issues", unexpected)
@@ -354,6 +356,7 @@ def test_req137_a_details_sorting_and_links(world):
 def test_req137_a_fixed_data_and_keys(world, monkeypatch):
     w, _ = world
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
     s = {
         "expedited": [
             {"db": "x", "kind": "ticket", "id": "x-1", "since": "t"},
@@ -443,6 +446,7 @@ def test_req293_ranking_input_is_idempotent_and_keeps_pin_order(world):
 def test_req293_pin_open_in_another_repo_is_kept_by_the_ranking_input(world, monkeypatch):
     w, _ = world
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
     per_db = {"x": [row(1, status="closed")], "y": [row(1)]}
     monkeypatch.setattr(candidates, "all_issues", lambda db: per_db[db])
     inp = build(w, {"candidates": {"v": 1, "pins": ["x-1"]}})
@@ -493,6 +497,7 @@ def test_req137_b_metrics_survive_non_dict_issue(world, monkeypatch):
     w.lines = [{"repo": "x", "ticket": "t1", "agent_s": 1}]
     monkeypatch.undo()
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     monkeypatch.setattr(candidates, "all_issues", lambda db: [])
     monkeypatch.setattr(candidates.journal, "path", lambda: jp)
     monkeypatch.setattr(candidates.journal, "read", lambda: w.lines)
@@ -979,6 +984,7 @@ def test_final_input_leaves_out_candidates_a_merged_change_covers(world):
 def test_trimmed_summaries_keep_each_candidates_full_database(world, monkeypatch):
     w, _ = world
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["beads-orch"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["beads-orch"])
     ids = [f"beads-orch-{i:03d}-" + "k" * 140 for i in range(1, 82)]
     w.rows = [
         {"id": tid, "title": "T" * 200, "status": "open", "labels": ["openspec-candidate"]}

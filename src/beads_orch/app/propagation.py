@@ -20,6 +20,7 @@ from ..beads import (
     set_metadata,
     set_priority,
 )
+from ..core.candidates import id_ok
 from ..core.events import Event
 from ..core.units import MiniChangeRecord, UnitKind, UnitRef
 from ..platform import hooks
@@ -34,8 +35,6 @@ _MERGE_ROLES = (policy.ARCHIVE, policy.TEST_DEBT, policy.RESOLUTION)
 
 
 def _id_ok(x: object) -> bool:
-    from ..core.candidates import id_ok  # inside: candidates imports app
-
     return bool(id_ok(x))
 
 

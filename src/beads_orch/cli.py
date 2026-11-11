@@ -45,8 +45,8 @@ from . import (  # noqa: F401 -- importing it registers the container-engine fea
 )
 from .adapters.beads import tracker
 from .app import admission as _admission
-from .app import dispatch as app_dispatch  # noqa: F401 -- importing it registers the container-engine feature
-from .app import flowdef  # noqa: F401 -- importing it registers the container-engine feature
+from .app import dispatch as app_dispatch
+from .app import flowdef
 from .app import gate as gates
 from .app import readmodel as _read_model
 from .beads import (

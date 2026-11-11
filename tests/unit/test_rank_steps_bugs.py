@@ -174,6 +174,7 @@ def test_bug_index_detail_names_follow_the_written_detail_files(monkeypatch, tmp
         for i in range(3)
     ]
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     monkeypatch.setattr(candidates, "_rows_of", lambda dbs: rows)
 
     def detail(db, r):
@@ -231,6 +232,7 @@ def test_req500_eighty_bugs_leave_the_final_input_without_bug_rows(monkeypatch):
     rows = _rows(80)
     assert len(build_bug_input({}, rows=rows).doc["bugs"]) == 80
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     monkeypatch.setattr(candidates, "_rows_of", lambda dbs: rows)
     monkeypatch.setattr(
         candidates,

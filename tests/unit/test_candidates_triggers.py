@@ -43,6 +43,7 @@ def test_req145_c_a_failing_request_is_logged_and_the_state_is_still_saved(monke
 
     monkeypatch.setattr(candidates, "request", request)
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys"], raising=False)
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"], raising=False)
     loop._rank_triggers({}, NOW)
     assert logs == ["candidates: trigger failed: OSError"]
     assert saved == [1]
@@ -119,6 +120,7 @@ def unranked(monkeypatch, logs):
     monkeypatch.setattr(C, "roles", {"rank": {"kind": "rank"}}, raising=False)
     monkeypatch.setattr(C, "repos", {"sys": {}}, raising=False)
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(loop, "all_dbs", lambda: ["sys"])
     rows = {"c-1": _cand_row("c-1"), "c-2": _cand_row("c-2"), "t-1": {"id": "t-1", "labels": []}}
     reads: list[str] = []

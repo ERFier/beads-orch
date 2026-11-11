@@ -390,13 +390,14 @@ def test_req571_slots_imports():
         "rel:core.admission",
         "rel:core.text",
         "rel:core.units",
-        "rel:flow",
+        "rel:core",  # `from ..core import dispatch`
+        "rel:core.dispatch",
         "rel:services.admission",
         "rel:state",
         "rel:store.changes",
         "rel:store.runs",
         "rel:platform.util",
-        "rel:None",  # `from .. import flow`
+        "rel:None",  # `from . import dispatch as app_dispatch`
     }
     assert mods - own <= {"__future__", "collections", "dataclasses", "datetime"}
 

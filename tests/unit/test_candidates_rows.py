@@ -119,6 +119,7 @@ def test_store_persists_converted_pins_and_logs_dropped_names(monkeypatch):
     from datetime import UTC, datetime
 
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     s = {"candidates": {"batches": [_b("doctor", "x-1")], "pinned": ["doctor", "gone"]}}
     ranking = cand.Ranking([_b("other", "x-2")], [], {"x-2": "x"})
     lines = cand.store(s, "x", "x-9", ranking, datetime(2026, 1, 1, tzinfo=UTC))
@@ -153,6 +154,7 @@ def test_req144_b_result_pinned_empty_leaves_pinned_and_expedited_unchanged(monk
     from datetime import UTC, datetime
 
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     ranking, msgs = _validated(pinned=[], expedited=[{"db": "x", "kind": "ticket", "id": "x-1"}])
     assert "ignored unknown field pinned" in msgs
     assert "ignored unknown field expedited" in msgs
@@ -167,6 +169,7 @@ def test_req144_b_result_naming_new_pins_does_not_add_any(monkeypatch):
     from datetime import UTC, datetime
 
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     ranking, _ = _validated(pinned=["a"])
     s: dict = {}
     cand.store(s, "x", "x-9", ranking, datetime(2026, 1, 1, tzinfo=UTC))

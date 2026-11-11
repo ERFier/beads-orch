@@ -20,6 +20,7 @@ from .ranking_view import record, view
 @pytest.fixture(autouse=True)
 def dbs(monkeypatch):
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
     ranking._warned_versions.clear()
 
 
@@ -32,7 +33,7 @@ def test_req146_a_defaults():
 
 def test_req146_a_version_logged_once(monkeypatch):
     msgs = []
-    monkeypatch.setattr(cand, "log", msgs.append)
+    monkeypatch.setattr(ranking, "log", msgs.append)
     s = {"candidates": {"v": 2, "pins": ["x-1"]}}
     assert view(s)["pinned"] == []
     view(s)
@@ -200,6 +201,7 @@ def test_req146_a_version_true_and_unloaded_config(monkeypatch):
         raise AttributeError("system")
 
     monkeypatch.setattr(cand, "all_dbs", boom)
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", boom)
     assert view({"candidates": {"db": "x", "where": {"x-1": "x"}}})["where"] == {}
 
 
@@ -233,6 +235,7 @@ def test_store_first_and_second(monkeypatch):
     from datetime import UTC, datetime
 
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     s: dict = {}
     t1 = datetime(2026, 1, 1, tzinfo=UTC)
     lines = cand.store(s, "x", "x-1", _rank("a", "b"), t1)
@@ -278,6 +281,7 @@ def test_req144_c_missing_pin_is_logged(monkeypatch):
     from datetime import UTC, datetime
 
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     s = {"candidates": {"pins": ["x-7", "x-1"]}}
     lines = cand.store(s, "x", "x-9", _rank("a"), datetime(2026, 1, 1, tzinfo=UTC))
     assert lines[-1] == "candidates: pinned candidate x-7 is not in ranking x-9"
@@ -320,7 +324,7 @@ def test_req146_a_non_dict_state_and_entry_keeps_valid_pinned():
 
 def test_req146_a_unknown_version_logged_once_per_process(monkeypatch):
     msgs = []
-    monkeypatch.setattr(cand, "log", msgs.append)
+    monkeypatch.setattr(ranking, "log", msgs.append)
     for _ in range(3):
         assert view({"candidates": {"v": 2}})["batches"] == []
     assert msgs == ["state: candidates entry of version 2 ignored"]
@@ -472,6 +476,7 @@ def test_store_and_entry_round_trip_of_bug_fields(monkeypatch):
     from datetime import UTC, datetime
 
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     s: dict = {}
     r = cand.Ranking(
         [_b("a")],
@@ -500,6 +505,7 @@ def test_store_keeps_only_known_databases_in_the_bug_repo_map(monkeypatch):
     from datetime import UTC, datetime
 
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     s: dict = {}
     r = cand.Ranking([_b("a")], [], {"x-1": "x"}, bug_where={"x-7": "x", "x-8": "zz"})
     lines = cand.store(

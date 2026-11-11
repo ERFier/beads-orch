@@ -419,7 +419,7 @@ def _proposal_problem(monkeypatch, folder, files, ids=("a1",), odd=None):
     monkeypatch.setattr(gitops, "git", g)
     monkeypatch.setattr(gitops, "ref_dir", lambda db: "/nowhere")
     monkeypatch.setattr(
-        gitops.flow,
+        gitops.app_dispatch,
         "active_proposal",
         lambda s, db: {"ticket": "t1", "candidates": list(ids), "folder": folder},
     )

@@ -53,6 +53,7 @@ SRC = Path(pipeline.__file__).parent
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
     store_ranking._warned_versions.clear()
     _LOGGED.clear()
     runs_mod._WARNED_VERSION.clear()

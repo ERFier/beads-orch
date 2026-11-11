@@ -179,6 +179,7 @@ def fake_beads(monkeypatch):
         "labels": ["openspec-candidate", "batch:old", "docs", "security-sensitive"],
     }
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["db"])
     monkeypatch.setattr(candidates, "issue", lambda db, i: dict(row))
     monkeypatch.setattr(candidates, "label_rm", lambda *a: rec.append(("rm", *a)))
     monkeypatch.setattr(candidates, "label_add", lambda *a: rec.append(("add", *a)))
@@ -204,6 +205,7 @@ def test_req141_d_id_ok_accepts_usable_ids(good):
 def test_req141_d_live_recheck_skips_an_unusable_id_without_reading_it(monkeypatch, bad):
     seen: list = []
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["db"])
     monkeypatch.setattr(candidates, "issue", lambda db, i: seen.append(i) or {})
     with pytest.raises(core_candidates._Skip):
         candidates._live({bad: "db"}, [bad])

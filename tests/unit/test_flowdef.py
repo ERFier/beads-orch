@@ -310,4 +310,11 @@ def test_req399_only_the_shadow_reads_the_definition():
             if any(n.split(".")[-1] == "flowdef" for n in names):
                 importers.add(module)
     # app/changeflow joins app/ticketflow once it exists (spec task 4.1); it may not be there yet.
-    assert importers - {"app.changeflow"} == {"cli", "graph", "app.readmodel", "app.ticketflow"}
+    # app/flowdef builds the document from core/flowdef (ADR-0168: the definition is pure).
+    assert importers - {"app.changeflow"} == {
+        "cli",
+        "graph",
+        "app.flowdef",
+        "app.readmodel",
+        "app.ticketflow",
+    }

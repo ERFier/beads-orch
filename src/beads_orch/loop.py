@@ -37,7 +37,7 @@ from .adapters.beads import tracker
 from .agents import InstallChanged, write_agent_wrapper
 from .app import archreview, propagation, ticketflow
 from .app import debt as app_debt
-from .app import dispatch as app_dispatch  # noqa: F401 - register the built-in kinds
+from .app import dispatch as app_dispatch
 from .app import events as app_events
 from .app import merge as app_merge
 from .app.admission import count_wip, drain_entry, drain_progress, manager, waiting_gates

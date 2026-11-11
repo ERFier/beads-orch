@@ -10,6 +10,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from .approval import clean
+from .core.candidates import CUT_NOTE
 from .core.text import one_line
 from .platform import secrets
 from .platform.config import NOTIFY_EVENTS, NOTIFY_PRIORITIES, C, Config
@@ -32,8 +33,6 @@ def safe(text: object, limit: int = TITLE_LIMIT) -> str:
 
 def cut_text(text: str) -> str:
     """Cut the whole notification text at TEXT_LIMIT characters with CUT_NOTE."""
-    from .core.candidates import CUT_NOTE  # candidates reaches this module through gitops
-
     return text if len(text) <= TEXT_LIMIT else text[: TEXT_LIMIT - len(CUT_NOTE)] + CUT_NOTE
 
 
