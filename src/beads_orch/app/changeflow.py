@@ -18,7 +18,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import replace
 from typing import Any, Final
 
-from .. import flowdef
+from ..core import flowdef as core_flowdef
 from ..core.flow import FlowState, Refusal, Transition
 from ..core.units import ArchiveRecord, UnitKind, UnitRef
 from ..services.flowengine import FLAGS
@@ -36,7 +36,7 @@ _LEVELS: Final = ("change", "archive")
 EFFECTS: dict[tuple[str, str], Effect | _NoEffect] = {
     (level, f"{e.frm}>{e.to}:{e.label}"): NONE
     for level in _LEVELS
-    for e in flowdef.engine_edges(level)
+    for e in core_flowdef.engine_edges(level)
 }
 
 

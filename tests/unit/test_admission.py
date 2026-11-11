@@ -330,18 +330,19 @@ def test_gate_waits_text_names_the_targets():
 
 
 def test_stage_3_ticket_is_held_while_gate_waits_count_and_admitted_after(monkeypatch):
-    from beads_orch import flow
+    from beads_orch.app import dispatch as app_dispatch
+    from beads_orch.core import dispatch
 
-    monkeypatch.setattr(flow, "stage", lambda c, s, rows: 3 if c.issue["id"] == "s3" else 4)
-    s3 = flow.Candidate("app", {"id": "s3"}, "r", "k", 0, None)
-    s4 = flow.Candidate("app", {"id": "s4"}, "r", "k", 1, None)
+    monkeypatch.setattr(app_dispatch, "stage", lambda c, s, rows: 3 if c.issue["id"] == "s3" else 4)
+    s3 = dispatch.Candidate("app", {"id": "s3"}, "r", "k", 0, None)
+    s4 = dispatch.Candidate("app", {"id": "s4"}, "r", "k", 1, None)
     ids = lambda got: [c.issue["id"] for c in got]  # noqa: E731
     # no counted gate wait: the room limits stage 4 only
-    assert ids(flow.order([s3, s4], {}, [], [], lambda: 0, lambda: 0)) == ["s3"]
+    assert ids(app_dispatch.order([s3, s4], {}, [], [], lambda: 0, lambda: 0)) == ["s3"]
     # counted gate waits and no room: stage 3 is held as well
-    assert ids(flow.order([s3, s4], {}, [], [], lambda: 0, lambda: 2)) == []
+    assert ids(app_dispatch.order([s3, s4], {}, [], [], lambda: 0, lambda: 2)) == []
     # the first gate started, the count dropped: the stage-3 ticket is admitted
-    assert ids(flow.order([s3, s4], {}, [], [], lambda: 1, lambda: 1)) == ["s3"]
+    assert ids(app_dispatch.order([s3, s4], {}, [], [], lambda: 1, lambda: 1)) == ["s3"]
     # an expedited ticket keeps its exemption
     mark = [{"db": "app", "kind": "ticket", "id": "s3", "since": "t"}]
-    assert ids(flow.order([s3], {}, [], mark, lambda: 0, lambda: 2)) == ["s3"]
+    assert ids(app_dispatch.order([s3], {}, [], mark, lambda: 0, lambda: 2)) == ["s3"]

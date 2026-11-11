@@ -11,6 +11,7 @@ from beads_orch import candidates as cand
 from beads_orch.core.units import RankingRecord, RankOpen, ShownRanking, StaleRecord
 from beads_orch.platform.config import C
 from beads_orch.state import load_state, save_state
+from beads_orch.store import ranking as store_ranking
 from beads_orch.store._fields import _LOGGED, thaw
 from beads_orch.store.ranking import _flat, ranking
 
@@ -18,7 +19,8 @@ from beads_orch.store.ranking import _flat, ranking
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x", "y"])
-    cand._warned_versions.clear()
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
+    store_ranking._warned_versions.clear()
     _LOGGED.clear()
 
 

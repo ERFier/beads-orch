@@ -6,9 +6,12 @@ import copy
 
 import pytest
 
-from beads_orch import flow, loop
+from beads_orch import loop
 from beads_orch.app import admission
+from beads_orch.app import dispatch as app_dispatch
+from beads_orch.core import dispatch
 from beads_orch.platform.config import C
+from beads_orch.platform.config import key as config_key
 from beads_orch.services.admission import AdmissionFacts
 from beads_orch.state import is_new
 from beads_orch.state import runs as state_runs
@@ -63,7 +66,7 @@ def world(monkeypatch):
 
     def dispatchable(db, rows, *a, **k):
         return [
-            flow.Candidate(db, {"id": r["id"]}, "r", w.kinds[r["id"]], n, None)
+            dispatch.Candidate(db, {"id": r["id"]}, "r", w.kinds[r["id"]], n, None)
             for n, r in enumerate(rows)
         ]
 
@@ -103,7 +106,7 @@ def test_req109_burst_after_a_merge_starts_one_per_pass(world):
         if not got:
             break
         picked.append(got[0])
-        started.add(flow.key(DB, got[0]))
+        started.add(config_key(DB, got[0]))
         assert len(picked) < 5
     assert len(picked) == 1
     # the next pass: the started ticket runs with new set, so nothing else starts
@@ -187,8 +190,8 @@ def job(monkeypatch):
 def test_req548_job_marks_only_stage_four_starts(job, kind, rework, expect_new):
     seen, st = job
     s = {"tickets": {f"{DB}:t1": {"sendbacks": 1}}} if rework else {}
-    cand = flow.Candidate(DB, {"id": "t1"}, "r", kind, 0, None)
-    new = flow.stage(cand, s, []) == 4
+    cand = dispatch.Candidate(DB, {"id": "t1"}, "r", kind, 0, None)
+    new = app_dispatch.stage(cand, s, []) == 4
     loop._run_ticket_job(DB, {"id": "t1"}, "r", "j1", new=new)
     assert ("new" in seen[0]) is expect_new
     assert (seen[0].get("new") is True) is expect_new

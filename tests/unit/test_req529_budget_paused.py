@@ -13,7 +13,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import budget, kinds
+from beads_orch import kinds
+from beads_orch.core import budget as core_budget
 from beads_orch.core.units import QuestionRecord
 from beads_orch.platform.config import C
 
@@ -44,7 +45,7 @@ def probe(monkeypatch):
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(C, "snap", "/snap", raising=False)
     monkeypatch.setattr(kinds, "provider_of", lambda name: TOOLS[name]["provider"])
-    monkeypatch.setattr(budget, "core_tokens", lambda parts, tid: CORE)
+    monkeypatch.setattr(core_budget, "core_tokens", lambda parts, tid: CORE)
     monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: calls.append(("nh", tid, why)))
     monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: calls.append(("status", tid, st)))
     for name in ("claimed", "run_agent", "ticket_worktree", "ensure_base", "bd_close", "label_rm"):

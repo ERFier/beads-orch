@@ -10,11 +10,11 @@ import re
 import stat
 import zoneinfo
 from collections.abc import Iterator
-from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from .core.failures import Failure
 from .platform import config, hooks, util
 from .platform.config import ConfigError
 
@@ -210,13 +210,6 @@ def parse_reset(when: str, now: datetime) -> datetime | None:
         return min(res, now + MAX_PAUSE)
     except Exception:  # noqa: BLE001 - never raise (REQ-68)
         return None
-
-
-@dataclass(frozen=True)
-class Failure:
-    cls: str  # "quota" | "network"
-    detail: str  # matched line, sanitised and capped (Decision 2)
-    until: datetime | None = None  # quota: parsed reset time (aware, UTC), else None
 
 
 class Strategy:

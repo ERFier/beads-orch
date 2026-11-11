@@ -5,9 +5,10 @@ from __future__ import annotations
 import os
 from datetime import datetime
 
-from beads_orch import flow, loop
+from beads_orch import loop
 from beads_orch.app.admission import count_wip
 from beads_orch.platform.config import C
+from beads_orch.platform.config import key as config_key
 from beads_orch.state import add_run, load_state, runs, save_state
 
 DB = "csaf-toolkit"
@@ -127,7 +128,7 @@ def test_req642_same_starts_as_before_outside_a_drain(workspace, monkeypatch, ca
     ws.bd(DB, "label", "remove", ids[0], "awaiting-review")
     started = loop.next_ticket()[1]
     assert started is not None  # one place is free: one new ticket starts
-    key = flow.key(DB, started["id"])
+    key = config_key(DB, started["id"])
     assert loop.next_ticket(held=False)[1] is not None
     _db, nxt, _role, new = loop.pick_ticket(started=frozenset({key}))
     assert nxt is None and new is None  # the started ticket takes the last place

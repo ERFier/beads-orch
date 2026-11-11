@@ -11,7 +11,7 @@ import contextlib
 import sys
 from typing import NamedTuple
 
-from . import flowdef
+from .app import flowdef
 from .app.readmodel import build
 from .core.text import one_line
 from .platform.config import C

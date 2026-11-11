@@ -166,6 +166,7 @@ def test_slot_wait_is_logged_once_over_three_ticks(env, monkeypatch):
     s = {"pipeline": {"sys": e}, "specs": LIVE}
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
     monkeypatch.setattr(pipeline.candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"])
     from datetime import UTC, datetime
 
     now = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -503,6 +504,7 @@ def _ranking(*batches):
 def _park_ctx(monkeypatch, *, ranking, marks, own=("p", ["p-1"]), change="sys:p", early=False):
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
     monkeypatch.setattr(pipeline.candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
     monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
     monkeypatch.setattr(
@@ -889,6 +891,7 @@ def test_req555_early_run_for_a_parked_proposal(early_env, monkeypatch):
     # the early run resumes the parked proposal at propose and plans it
     monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
     monkeypatch.setattr(pipeline.candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"])
     created = []
     monkeypatch.setattr(pipeline, "_create_proposal", lambda *a, **k: created.append(a))
     c = EntryContext("sys", "propose", "", 1, e, {}, {}, s, None)  # type: ignore[arg-type]

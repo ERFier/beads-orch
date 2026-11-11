@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gatephases
+from beads_orch.adapters import gatephases
 from beads_orch.app import gate as gates
 from beads_orch.platform import util
 

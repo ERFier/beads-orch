@@ -18,6 +18,7 @@ STAMP = "2026-10-19T12:00:00Z"
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
     monkeypatch.setattr(cand, "all_dbs", lambda: ["sys", "x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys", "x"])
     monkeypatch.setattr(C, "system", "sys", raising=False)
     monkeypatch.setattr(C, "candidates", {"role": "rank"}, raising=False)
     monkeypatch.setattr(cand, "log", lambda m: logs.append(m))

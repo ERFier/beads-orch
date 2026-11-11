@@ -351,7 +351,7 @@ def test_req663_refusal_before_the_claim_is_cannot_run(workspace, monkeypatch, s
     def broken(*a, **k):
         raise ValueError("no size")
 
-    monkeypatch.setattr(kinds.budget, "core_tokens", broken)
+    monkeypatch.setattr(kinds.core_budget, "core_tokens", broken)
     loop.run(once=True)
     assert _moves(seen, tid) == ["start>dispatch", "dispatch>needs-human"]
     assert _record(tid).node == "needs-human"

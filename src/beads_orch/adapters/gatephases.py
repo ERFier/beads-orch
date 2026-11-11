@@ -9,7 +9,7 @@ import time
 from collections.abc import Callable, Iterable
 from datetime import datetime
 
-from .platform import journal, util
+from ..platform import journal, util
 
 MAX_BYTES = 64 * 1024
 MAX_PHASES = 50

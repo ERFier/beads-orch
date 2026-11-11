@@ -8,7 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import flow, gitops
+from beads_orch import gitops
+from beads_orch.app import dispatch as app_dispatch
 
 FOLDER = "openspec/changes/c1"
 FULL = "Coverage: a1 full\n"
@@ -74,7 +75,7 @@ def repo(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "repo_path", lambda db: r)
     monkeypatch.setattr(gitops, "ref_dir", lambda db: r)
     monkeypatch.setattr(
-        flow,
+        app_dispatch,
         "active_proposal",
         lambda s, db: {"ticket": "t1", "candidates": ["a1"], "folder": FOLDER},
     )

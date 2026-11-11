@@ -214,13 +214,13 @@ def test_expedited_candidate_carries_over_to_the_change_ticket(workspace):
     marks = [(m["kind"], m["id"]) for m in _state(ws)["expedited"]]
     assert marks == [("ticket", ct), ("ticket", a), ("ticket", p1)]
     tid, _ = _proposal(ws)
-    from beads_orch import flow
+    from beads_orch.app import dispatch as app_dispatch
 
     s = _state(ws)
     ranks = {}
     for i in (tid, p1):
         c = type("C", (), {"db": REPO, "issue": {"id": i}, "spec_key": None})()
-        ranks[i] = flow.expedite_rank(c, s["expedited"], s)
+        ranks[i] = app_dispatch.expedite_rank(c, s["expedited"], s)
     assert ranks[tid] < ranks[p1]
 
 
@@ -384,12 +384,12 @@ def test_without_approve_proposal_propose_waits_for_the_merge_itself(workspace):
 
 
 def test_the_proposal_runs_before_new_work_under_the_wip_limit(workspace):
-    from beads_orch import flow
+    from beads_orch.app import dispatch as app_dispatch
 
     s = {"pipeline": {REPO: {"state": "running", "proposal": {"ticket": "p-1"}}}}
-    assert flow.active_proposal(s, REPO)["ticket"] == "p-1"
+    assert app_dispatch.active_proposal(s, REPO)["ticket"] == "p-1"
     s["pipeline"][REPO]["proposal"] = {"ticket": "--all"}
-    assert flow.active_proposal(s, REPO) is None
+    assert app_dispatch.active_proposal(s, REPO) is None
 
 
 def test_an_existing_folder_holds_the_run_and_creates_no_ticket(workspace):

@@ -6,8 +6,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from beads_orch.core.failures import Failure
 from beads_orch.platform import hooks
-from beads_orch.strategies import ClaudeCode, Codex, Failure, Generic, Strategy, parse_reset
+from beads_orch.strategies import ClaudeCode, Codex, Generic, Strategy, parse_reset
 from tests.linearity import assert_linear, assert_not_slower
 
 

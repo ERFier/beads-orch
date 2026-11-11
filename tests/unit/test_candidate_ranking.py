@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import candidates
+from beads_orch.core import candidates as core_candidates
 from tests.unit.test_candidates_input import bug, row, world  # noqa: F401 - the fixture
 from tests.unit.test_rank_steps_run import Run, _rows
 
@@ -42,8 +43,8 @@ def test_trim_keeps_each_step_input_within_rank_step_max(run):
     )
     short = candidates.build_shortlist_input(pre)
     limit = 6_000
-    candidates.trim_shortlist(short, limit, 100)
-    assert 100 + len(candidates.input_text(short).encode()) <= limit
+    core_candidates.trim_shortlist(short, limit, 100)
+    assert 100 + len(core_candidates.input_text(short).encode()) <= limit
     ids = [r["id"] for r in short.doc["candidates"]]
     assert all(p in ids for p in PINS) and len(ids) < 86
     part, _ = candidates.validate_shortlist({"status": "done", "shortlist": ["x-5"]}, short)
@@ -51,8 +52,10 @@ def test_trim_keeps_each_step_input_within_rank_step_max(run):
     final = candidates.build_final_input(
         {"candidates": {"v": 1, "pins": PINS}}, _now(), [], {}, shortlist=part, base=pre
     )
-    candidates.trim_final(final, candidates.RANK_STEP_MAX // 4, 100)
-    assert 100 + len(candidates.input_text(final).encode()) <= candidates.RANK_STEP_MAX // 4
+    candidates.trim_final(final, core_candidates.RANK_STEP_MAX // 4, 100)
+    assert (
+        100 + len(core_candidates.input_text(final).encode()) <= core_candidates.RANK_STEP_MAX // 4
+    )
 
 
 def _now():

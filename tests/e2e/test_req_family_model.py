@@ -197,8 +197,8 @@ ALLOWED = {"platform/config.py", "strategies.py", "agents.py", "cli.py", "platfo
 
 
 def _modules():
-    """The legacy and platform modules (ADR-0168), as paths relative to SRC."""
-    return sorted([*SRC.glob("*.py"), *(SRC / "platform").glob("*.py")])
+    """Every module of the package, in any layer folder (ADR-0168)."""
+    return sorted(p for p in SRC.rglob("*.py") if "__pycache__" not in p.parts)
 
 
 def _exempt_lines(path, tree):

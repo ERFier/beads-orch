@@ -16,7 +16,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from .. import approval, beads, flow, flowdef, kinds, pipeline, shared, specs
+from .. import approval, beads, kinds, pipeline, shared, specs
 from ..adapters.beads import tracker
 from ..beads import (
     all_issues,
@@ -29,6 +29,7 @@ from ..beads import (
     role_of,
 )
 from ..beads import issue as bd_issue
+from ..core import dispatch
 from ..core.text import one_line
 from ..core.units import UnitKind, UnitRef
 from ..gitops import _ID_OK, approval_tip, change_epic, integration_branch, ticket_base
@@ -64,6 +65,8 @@ from ..store.questions import questions as question_repo
 from ..store.runs import runs as run_repo
 from ..store.tickets import tickets as ticket_repo
 from ..store.work_packages import StateWorkPackages
+from . import dispatch as app_dispatch
+from . import flowdef
 
 _READ_ERRORS = (ConfigError, OSError, subprocess.SubprocessError)
 _BD_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
@@ -118,19 +121,19 @@ def _stamp(ts: object) -> datetime:
 
 
 def _stages(
-    cands: list[flow.Candidate], s: dict, open_rows: dict[str, list[dict]], now: datetime
+    cands: list[dispatch.Candidate], s: dict, open_rows: dict[str, list[dict]], now: datetime
 ) -> tuple[tuple[str, int, str], ...]:
     out = []
-    for n, name in enumerate(flow.STAGES, 1):
+    for n, name in enumerate(dispatch.STAGES, 1):
         raw = [
             c.issue.get("updated_at")
             for c in cands
-            if flow.stage(c, s, open_rows.get(c.db, [])) == n
+            if app_dispatch.stage(c, s, open_rows.get(c.db, [])) == n
         ]
         oldest = ""
         if raw:
             stamps = [_stamp(x) for x in raw]
-            oldest = flow.age_text(raw[min(range(len(raw)), key=lambda k: stamps[k])], now)
+            oldest = dispatch.age_text(raw[min(range(len(raw)), key=lambda k: stamps[k])], now)
         out.append((name, len(raw), oldest))
     return tuple(out)
 
@@ -282,7 +285,7 @@ def build(
     until = {p: _until_text(e["until"]) for p, e in active.items()}
     raw_marks = s.get("expedited")
     order_marks: list[dict] = raw_marks if isinstance(raw_marks, list) else []
-    marks = [m for m in order_marks if flow.valid_mark(m)]
+    marks = [m for m in order_marks if dispatch.valid_mark(m)]
     admission = admission_facts(s, now, open_by_db=open_by_db)
     limit = admission.wip_limit
     wip = admission.wip()
@@ -300,7 +303,7 @@ def build(
     approvals: dict[tuple[str, str], ApprovalFacts] = {}
     wp_repo = StateWorkPackages(s)
     repos: list[RepoFacts] = []
-    all_cands: list[flow.Candidate] = []
+    all_cands: list[dispatch.Candidate] = []
     for db in dbs:
         if db in failed:
             continue
@@ -310,7 +313,7 @@ def build(
         def opened(rows: list[dict] = rows) -> list[dict]:
             return rows
 
-        cands: list[flow.Candidate] = []
+        cands: list[dispatch.Candidate] = []
         if flow_needed:
             cands = dispatchable(
                 db, ready_by_db.get(db, []), frozenset(active), until, s, opened,
@@ -318,7 +321,7 @@ def build(
             )  # fmt: skip
         all_cands += cands
         ordered = order_ready(db, cands, s, rows, order_marks, admission) if cands else []
-        kept: list[flow.Candidate] = []
+        kept: list[dispatch.Candidate] = []
         for c in ordered:
             tid = str(c.issue["id"])
             parents = sorted(t for d, t in running if d == db and tid.startswith(t + "."))
@@ -378,7 +381,7 @@ def build(
                     labels=lbls,
                     status=str(x.get("status", "open")),
                     role=role,
-                    stage=flow.STAGES[flow.stage(cand, s, rows) - 1] if cand else None,
+                    stage=dispatch.STAGES[app_dispatch.stage(cand, s, rows) - 1] if cand else None,
                     position=cand.index + 1 if cand else None,
                     waits=waits,
                     skip=(skip[0], skip[1]) if skip else None,
@@ -395,7 +398,8 @@ def build(
         held = bool(
             room == 0
             and any(
-                flow.stage(c, s, rows) == 4 and flow.expedite_rank(c, marks, s) == len(marks)
+                app_dispatch.stage(c, s, rows) == 4
+                and app_dispatch.expedite_rank(c, marks, s) == len(marks)
                 for c in cands
             )
         )
@@ -435,8 +439,8 @@ def build(
         n = 0
         for x in open_by_db.get(m["db"], []):
             ref = specs.spec_ref(x, m["db"])
-            c = flow.Candidate(m["db"], x, "", "", 0, ref.key if ref else None)
-            n += flow.in_tree(c, m, s)
+            c = dispatch.Candidate(m["db"], x, "", "", 0, ref.key if ref else None)
+            n += app_dispatch.in_tree(c, m, s)
         counted.append((str(m["id"]), n))
     dp = dispatch_pause(s, now)
     paused = (

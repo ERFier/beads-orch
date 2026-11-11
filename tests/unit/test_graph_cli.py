@@ -7,7 +7,9 @@ import sys
 
 import pytest
 
-from beads_orch import beads, cli, flowdef
+from beads_orch import beads, cli
+from beads_orch.app import flowdef
+from beads_orch.core import flowdef as core_flowdef
 from beads_orch.platform import util
 from beads_orch.platform.config import Config
 
@@ -95,7 +97,7 @@ def test_req401_filled_instance_layer(ws, capsys):
     assert doc["schema"] == "orch-flow" and doc["v"] == 1 and doc["repo"] == "s"
     assert [lv["level"] for lv in doc["levels"]] == [lv["level"] for lv in base["levels"]]
     assert [i["id"] for i in doc["instances"]] == ["app:app-1", "app:app-2", "b:b-1"]
-    assert flowdef.validate(doc) == []
+    assert core_flowdef.validate(doc) == []
 
 
 def test_req437_while_orch_run_runs(ws, capsys, monkeypatch):
@@ -190,7 +192,7 @@ def test_req437_hostile_label_and_close_reason(ws, capsys, fmt):
     assert rc == 0
     assert HOSTILE not in out
     if fmt == "json":
-        assert flowdef.validate(json.loads(out)) == []
+        assert core_flowdef.validate(json.loads(out)) == []
         assert "close_reason" not in out
     if fmt == "bpmn":
         import xml.etree.ElementTree as ET
@@ -212,7 +214,7 @@ def test_req437_malformed_question_file_keeps_stdout_json(ws, capsys):
     (ws.qdir / "q-odd.json").write_text(json.dumps({"id": 5, "db": ["x"], "blocks": {}}))
     rc, out, _ = graph(capsys, ws, "--format", "json")
     assert rc in (0, 1)
-    assert flowdef.validate(json.loads(out)) == []
+    assert core_flowdef.validate(json.loads(out)) == []
 
 
 def test_req437_show_failure_for_one_repo_reports_and_continues(ws, capsys, monkeypatch):
@@ -250,7 +252,7 @@ def test_req437_hostile_text_stays_data_and_is_cut(ws, capsys, fmt):
     assert "A" * 100 not in out and "y" * 100 not in out and "B" * 100 not in out
     if fmt == "json":
         doc = json.loads(out)
-        assert flowdef.validate(doc) == []
+        assert core_flowdef.validate(doc) == []
         by_id = {i["id"]: i for i in doc["instances"]}
         assert len(by_id["app:app-1"]["title"]) <= 80
         assert by_id["app:app-1"]["step"] != "ticket:merged"

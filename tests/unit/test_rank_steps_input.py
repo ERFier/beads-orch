@@ -7,16 +7,19 @@ import pytest
 
 from beads_orch import candidates
 from beads_orch.candidates import (
+    build_final_input,
+    clear_details,
+    summary,
+    trim_final,
+    write_details,
+)
+from beads_orch.core import candidates as core_candidates
+from beads_orch.core.candidates import (
     RANK_STEP_MAX,
     SUMMARY_MAX,
     SUMMARY_MIN,
-    build_final_input,
-    clear_details,
     input_text,
-    summary,
     summary_cap,
-    trim_final,
-    write_details,
 )
 
 NOW = datetime(2026, 10, 19, 9, 0, 0, tzinfo=UTC)
@@ -43,6 +46,7 @@ def world(monkeypatch, tmp_path):
     w = World()
     jp = tmp_path / "journal.jsonl"
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     monkeypatch.setattr(candidates, "all_issues", lambda db: w.rows)
     monkeypatch.setattr(candidates, "issue", lambda db, tid: w.details.get(tid, {"title": "d"}))
     monkeypatch.setattr(candidates.journal, "path", lambda: jp)
@@ -82,7 +86,7 @@ def test_req543_long_candidate_goal_is_cut():
     d = detail(description="word " * 1200, notes="n" * 100)
     sm = summary(d, [], 600, ".orch-rank/c0.json", now=NOW)
     assert size(sm) <= 600
-    assert sm["goal"].endswith(candidates.CUT_NOTE)
+    assert sm["goal"].endswith(core_candidates.CUT_NOTE)
     assert sm["text_chars"] == 6100
     assert sm["detail"] == ".orch-rank/c0.json"
 
@@ -117,7 +121,7 @@ def test_req543_summary_never_exceeds_its_cap(kw, cap):
     assert size(sm) <= cap
     assert sm["id"]  # the id is never blanked, only cut
     if cap == SUMMARY_MAX:  # at the floor the bare skeleton may leave no room for a goal
-        assert sm["goal"].endswith(candidates.CUT_NOTE)
+        assert sm["goal"].endswith(core_candidates.CUT_NOTE)
 
 
 def test_req543_identity_larger_than_cap_is_not_rendered_but_keeps_its_db(world):
@@ -213,7 +217,7 @@ def test_req543_summaries_keep_their_titles_before_the_context_is_cut(world):
     kept = inp.doc["candidates"]
     assert len(kept) == 81 and not inp.doc["omitted"]
     assert {c["id"]: c["title"] for c in kept} == {
-        k: candidates._cut(v, candidates.SUMMARY_TITLE_MAX) for k, v in titles.items()
+        k: candidates._cut(v, core_candidates.SUMMARY_TITLE_MAX) for k, v in titles.items()
     }  # every title in full
     assert len(inp.doc["closed_recently"]) < 30  # the context goes first, the oldest rows first
     assert template + len(input_text(inp).encode()) <= RANK_STEP_MAX
@@ -306,7 +310,7 @@ def test_req544_detail_file_is_escaped_data(world, tmp_path):
     world.details["x-../../1"] = {"title": "t", "description": hostile}
     inp = build_final_input({}, NOW, frozenset(), {})
     sm = inp.doc["candidates"][0]
-    assert size(sm) <= SUMMARY_MAX and sm["goal"].endswith(candidates.CUT_NOTE)
+    assert size(sm) <= SUMMARY_MAX and sm["goal"].endswith(core_candidates.CUT_NOTE)
     write_details(tmp_path, inp.details)
     raw = (tmp_path / ".orch-rank" / "c0.json").read_bytes()
     assert b"`" not in raw and all(b < 0x80 and b not in (0x1B, 0x0D) for b in raw)
@@ -336,7 +340,10 @@ def test_req543_omitted_rows_keep_a_byte_share_and_top_candidates(world, limit, 
     kept = [c["id"] for c in inp.doc["candidates"]]
     assert kept and len(kept) < 100
     assert kept == ranked[: len(kept)]  # the top candidates stay; the lowest-ranked go
-    assert len(candidates._json(inp.doc["omitted"]).encode()) <= limit // candidates.OMITTED_SHARE
+    assert (
+        len(core_candidates._json(inp.doc["omitted"]).encode())
+        <= limit // core_candidates.OMITTED_SHARE
+    )
 
 
 def test_req543_summary_at_floor_keeps_age_zero():

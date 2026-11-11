@@ -5,8 +5,9 @@ from __future__ import annotations
 import subprocess
 from datetime import UTC, datetime, timedelta
 
-from beads_orch import budget, gitops, kinds
+from beads_orch import gitops, kinds
 from beads_orch.adapters import git as agit
+from beads_orch.core import budget as core_budget
 from beads_orch.platform.config import C
 
 TOOLS = {"ta": {"cmd": ["x"], "provider": "pa", "context_tokens": 128000}}
@@ -34,7 +35,7 @@ def test_req529_replan_paused_refusal_keeps_the_ref(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(C, "snap", "/snap", raising=False)
     monkeypatch.setattr(kinds, "provider_of", lambda name: "pa")
-    monkeypatch.setattr(budget, "core_tokens", lambda parts, tid: 15000)
+    monkeypatch.setattr(core_budget, "core_tokens", lambda parts, tid: 15000)
     monkeypatch.setattr(kinds, "meta_prompt_parts", lambda *a, **k: [])
     monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: calls.append(("nh", why)))
     monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: calls.append(("status", st)))

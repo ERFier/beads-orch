@@ -9,10 +9,8 @@ from __future__ import annotations
 
 import functools
 import re
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    from .strategies import Failure
+from dataclasses import dataclass
+from datetime import datetime
 
 
 @functools.lru_cache(maxsize=16)
@@ -87,3 +85,10 @@ def classify_agent(
     if (returncode == 0 and not timed_out) or (timed_out and worktree_changed):
         return "unfinished"
     return "agent"
+
+
+@dataclass(frozen=True)
+class Failure:
+    cls: str  # "quota" | "network"
+    detail: str  # matched line, sanitised and capped (Decision 2)
+    until: datetime | None = None  # quota: parsed reset time (aware, UTC), else None

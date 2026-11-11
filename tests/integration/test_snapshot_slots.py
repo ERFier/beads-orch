@@ -111,7 +111,7 @@ def test_req269_answer_and_rank_at_once_use_their_own_slot(two_slots, monkeypatc
     monkeypatch.setattr(
         kinds.candidates, "build_bug_input", lambda *a, **k: kinds.candidates.RankInput(doc={})
     )
-    monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "")
+    monkeypatch.setattr(kinds.core_candidates, "input_text", lambda inp: "")
     monkeypatch.setattr(
         kinds.candidates,
         "validate_final",

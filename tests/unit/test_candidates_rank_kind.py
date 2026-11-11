@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, candidates, kinds
-from beads_orch.candidates import RankInput
+from beads_orch.core.candidates import RankInput
 from beads_orch.core.units import RankingState
 from beads_orch.store.ranking import ranking as ranking_repo
 from tests.unit.test_prompts import _render_in_process
@@ -78,6 +78,7 @@ def test_req145_a_creates_when_none_open(monkeypatch):
     monkeypatch.setattr(candidates, "bd_create", lambda *a: created.append(a) or "sys-9")
     monkeypatch.setattr(beads, "open_issues", lambda db: [])
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys", "x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys", "x"])
     monkeypatch.setattr(candidates.C, "system", "sys", raising=False)
     monkeypatch.setattr(candidates.C, "candidates", {"role": "rank"}, raising=False)
     now = datetime(2026, 10, 19, 12, 0, 0, tzinfo=UTC)
@@ -148,6 +149,7 @@ def test_req626_ranking_states_through_the_rank_kind(monkeypatch):
     monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "bd_close", lambda db, tid, why: seen.closed.append(tid))
     monkeypatch.setattr(kinds.candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(kinds.candidates, "iso", lambda now: "t1")
     monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
     monkeypatch.setattr(kinds.candidates, "build_final_input", lambda *a, **k: RankInput({}))

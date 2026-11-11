@@ -179,19 +179,19 @@ def test_changeflow_imports_no_effect_module():
 def test_req688_every_edge_has_an_effect():
     import importlib
 
-    from beads_orch import flowdef
+    from beads_orch.core import flowdef as core_flowdef
 
     for module in ("specs", "gitops", "archive", "app.merge"):
         importlib.import_module(f"beads_orch.{module}")  # effects register on import
     ids = {
         (level, f"{e.frm}>{e.to}:{e.label}")
         for level in ("change", "archive")
-        for e in flowdef.engine_edges(level)
+        for e in core_flowdef.engine_edges(level)
     }
     assert set(changeflow.EFFECTS) == ids
     for key, fn in changeflow.EFFECTS.items():
         assert fn is changeflow.NONE or callable(fn), key
-    for node in flowdef.CHANGE.nodes:
+    for node in core_flowdef.CHANGE.nodes:
         if node.code is not None:
             module, _, name = node.code.rpartition(".")
             mod = importlib.import_module(f"beads_orch.{module}")

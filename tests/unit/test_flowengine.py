@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import flowdef
+from beads_orch.core import flowdef as core_flowdef
 from beads_orch.core.flow import (
     DriftKind,
     FlowEdge,
@@ -21,19 +21,19 @@ from beads_orch.services.flowengine import (
     FlowEngine,
 )
 
-DEFAULTS = {b.id: b.default for b in flowdef.BOUNDS}
+DEFAULTS = {b.id: b.default for b in core_flowdef.BOUNDS}
 
 
 def _edges() -> tuple[FlowEdge, ...]:
-    return tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.TICKET.edges)
+    return tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in core_flowdef.TICKET.edges)
 
 
 def _review_edges() -> tuple[FlowEdge, ...]:
-    return tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.REVIEW.edges)
+    return tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in core_flowdef.REVIEW.edges)
 
 
 def _level_machine(level: str, **bounds: int) -> FlowMachine:
-    edges = tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.engine_edges(level))
+    edges = tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in core_flowdef.engine_edges(level))
     return FlowMachine(level, edges, {**DEFAULTS, "escalations": 2, **bounds})
 
 
@@ -103,10 +103,10 @@ def test_req648_rules_match_the_definition():
 
 
 def test_req648_proposal_edges_have_no_rule():
-    ids = {f"{e.frm}>{e.to}:{e.label}" for e in flowdef.engine_edges("change")}
+    ids = {f"{e.frm}>{e.to}:{e.label}" for e in core_flowdef.engine_edges("change")}
     proposal = [
         f"{e.frm}>{e.to}:{e.label}"
-        for e in flowdef.CHANGE.edges
+        for e in core_flowdef.CHANGE.edges
         if e.frm in ("start", "propose", "approve-proposal", "proposal-merge")
     ]
     assert proposal

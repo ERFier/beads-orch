@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import beads, candidates
+from beads_orch.core import candidates as core_candidates
 
 from .ranking_view import record
 
@@ -178,6 +179,7 @@ def fake_beads(monkeypatch):
         "labels": ["openspec-candidate", "batch:old", "docs", "security-sensitive"],
     }
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["db"])
     monkeypatch.setattr(candidates, "issue", lambda db, i: dict(row))
     monkeypatch.setattr(candidates, "label_rm", lambda *a: rec.append(("rm", *a)))
     monkeypatch.setattr(candidates, "label_add", lambda *a: rec.append(("add", *a)))
@@ -191,20 +193,21 @@ def test_req141_a_batch_apply_removes_only_batch_labels_and_adds_a_batch_label(f
 
 @pytest.mark.parametrize("bad", ["-x", "--all", "a b", "x;y", "a\nb", "", "x" * 201, None, 7])
 def test_req141_d_id_ok_rejects_unusable_ids(bad):
-    assert not candidates.id_ok(bad)
+    assert not core_candidates.id_ok(bad)
 
 
 @pytest.mark.parametrize("good", ["sys-41", "csaf-toolkit-001.2", "a:b/c"])
 def test_req141_d_id_ok_accepts_usable_ids(good):
-    assert candidates.id_ok(good)
+    assert core_candidates.id_ok(good)
 
 
 @pytest.mark.parametrize("bad", ["-x", "--all", "-h", "a b", "x;y", "a\nb", "", "x" * 201])
 def test_req141_d_live_recheck_skips_an_unusable_id_without_reading_it(monkeypatch, bad):
     seen: list = []
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["db"])
     monkeypatch.setattr(candidates, "issue", lambda db, i: seen.append(i) or {})
-    with pytest.raises(candidates._Skip):
+    with pytest.raises(core_candidates._Skip):
         candidates._live({bad: "db"}, [bad])
     assert seen == []
 

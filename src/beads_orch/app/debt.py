@@ -20,7 +20,7 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
 
-from .. import flakydebt, gitops, state
+from .. import gitops, state
 from ..beads import (
     bd_create,
     ensure_ticket,
@@ -43,7 +43,7 @@ from ..services import debt as service
 from ..services import propagation as carry_policy
 from ..services.debt import Detector, Finding
 from ..store.changes import changes as change_repo
-from . import archreview
+from . import archreview, flakydebt
 from . import propagation as flags
 
 #: The group of a finding about the whole repo (gate debt).

@@ -41,8 +41,8 @@ from .beads import (
     set_status,
     unset_metadata,
 )
+from .core.failures import classify_agent
 from .core.text import one_line
-from .failures import classify_agent
 from .gitops import (
     RESULT_NAME,
     files_paths,

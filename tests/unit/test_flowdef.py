@@ -5,7 +5,8 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
-from beads_orch.flowdef import DEFINITION, build, drift
+from beads_orch.app.flowdef import build, drift
+from beads_orch.core.flowdef import DEFINITION
 from beads_orch.platform import hooks
 from beads_orch.platform.config import Config
 
@@ -309,4 +310,11 @@ def test_req399_only_the_shadow_reads_the_definition():
             if any(n.split(".")[-1] == "flowdef" for n in names):
                 importers.add(module)
     # app/changeflow joins app/ticketflow once it exists (spec task 4.1); it may not be there yet.
-    assert importers - {"app.changeflow"} == {"cli", "graph", "app.readmodel", "app.ticketflow"}
+    # app/flowdef builds the document from core/flowdef (ADR-0168: the definition is pure).
+    assert importers - {"app.changeflow"} == {
+        "cli",
+        "graph",
+        "app.flowdef",
+        "app.readmodel",
+        "app.ticketflow",
+    }

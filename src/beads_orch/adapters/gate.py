@@ -22,7 +22,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from ..failures import classify_gate
+from ..core import text
+from ..core.failures import classify_gate
 from ..gatebackends import Request, ShellBackend, StageResult, finding, run_local, run_stage
 from ..platform import confkeys, journal
 from ..platform.config import C
@@ -451,7 +452,7 @@ def hang_why(cmd: str, hung: tuple[int, int], db: str, stage: str, ticket: str, 
     from .. import progress  # lazy: progress imports the journal readers
 
     expect = progress.estimate("gate", db, {"stage": stage, "outcome": "passed"})
-    usually = "no estimate" if expect is None else f"usually {journal.duration_text(expect)}"
+    usually = "no estimate" if expect is None else f"usually {text.duration_text(expect)}"
     if hung[0] == 0:  # a real hang has idle_s >= gate_hang_idle_s (>= 60): 0 is the rerun bound
         what = f"rerun still running after {hung[1]} s, past its bound ({usually})"
     else:

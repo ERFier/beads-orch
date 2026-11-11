@@ -8,6 +8,7 @@ import pytest
 
 from beads_orch import candidates
 from beads_orch.candidates import apply, auto_keys
+from beads_orch.core import candidates as core_candidates
 from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.ranking import ranking
@@ -144,8 +145,8 @@ def test_merge_caps_copied_text(env):
     s = state(env, hk=[{"type": "merge", "ids": [d], "target": t}])
     apply(s, ["hk:0"], stale=False, path="accept")
     [text] = appended(env)
-    assert text.startswith("Merged from ") and len(text) <= 60_000 + len(candidates.CUT_NOTE)
-    assert text.endswith(candidates.CUT_NOTE)
+    assert text.startswith("Merged from ") and len(text) <= 60_000 + len(core_candidates.CUT_NOTE)
+    assert text.endswith(core_candidates.CUT_NOTE)
 
 
 def test_req142_d_split_twice_creates_parts_once(env, monkeypatch):

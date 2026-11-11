@@ -110,3 +110,98 @@ def test_dry_run_changes_nothing(tree):
 def test_refused_moves(tree, old, new, why):
     with pytest.raises(SystemExit, match=why):
         _load().move(tree, old, new)
+
+
+SPLIT = {
+    "src/beads_orch/__init__.py": "",
+    "src/beads_orch/core/__init__.py": "",
+    "src/beads_orch/util.py": "def log(x):\n    return x\n",
+    "src/beads_orch/approval.py": (
+        '"""Approval."""\n\nimport re\n\nfrom .util import log\n\n'
+        "# the pattern\nPAT = re.compile('a')\n\n\n"
+        "def pure(x):\n    return bool(PAT.match(x))\n\n\n"
+        "def impure(x):\n    return log(pure(x))\n"
+    ),
+    "src/beads_orch/loop.py": (
+        "from . import approval\nfrom .approval import impure, pure  # noqa: F401\n\n\n"
+        "def f():\n    return approval.pure('a'), approval.impure('b')\n\n\n"
+        "def g():\n    from . import approval as a\n\n    return a.pure('a')\n\n\n"
+        "def h():\n    from . import approval as a\n\n    return a.PAT\n"
+    ),
+    "tests/test_y.py": (
+        "from beads_orch import approval\n\n\n"
+        "def test(monkeypatch):\n"
+        "    monkeypatch.setattr(approval, 'pure', None)\n"
+        '    monkeypatch.setattr("beads_orch.approval.PAT", None)\n'
+        "    monkeypatch.setattr(approval, 'impure', None)\n"
+    ),
+    "docs/b.md": "`beads_orch.approval.pure` and `beads_orch.approval.impure`\n",
+}
+
+
+@pytest.fixture
+def split_tree(tmp_path):
+    for rel, text in SPLIT.items():
+        p = tmp_path / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    for args in (["init", "-q"], ["add", "-A"]):
+        subprocess.run(["git", *args], cwd=tmp_path, check=True)
+    return tmp_path
+
+
+def test_split_moves_names_and_points_each_use_at_the_new_module(split_tree):
+    _load().split(split_tree, "approval", "core.approval", ["PAT", "pure"], doc="Pure part.")
+    core = _read(split_tree, "src/beads_orch/core/approval.py")
+    assert core.startswith('"""Pure part."""\n\nimport re\nfrom ..util import log\n')
+    assert "# the pattern\nPAT = re.compile('a')\n\n\ndef pure(x):" in core
+    old = _read(split_tree, "src/beads_orch/approval.py")
+    assert "def pure" not in old and "PAT =" not in old
+    assert "from .core.approval import PAT, pure\n" in old and "def impure" in old
+    loop = _read(split_tree, "src/beads_orch/loop.py")
+    assert "from .approval import impure  # noqa: F401\n" in loop
+    assert "from .core.approval import pure  # noqa: F401\n" in loop
+    assert "from . import approval\nfrom .core import approval as core_approval\n" in loop
+    assert "core_approval.pure('a'), approval.impure('b')" in loop
+    # every function that binds the alias gets its own import of the new module
+    assert loop.count("    from .core import approval as core_approval\n") == 2
+    assert "return core_approval.pure('a')" in loop and "return core_approval.PAT" in loop
+    test = _read(split_tree, "tests/test_y.py")
+    assert "from beads_orch.core import approval as core_approval\n" in test
+    assert "setattr(core_approval, 'pure', None)" in test
+    assert '"beads_orch.core.approval.PAT"' in test
+    assert "setattr(approval, 'impure', None)" in test
+    assert _read(split_tree, "docs/b.md") == (
+        "`beads_orch.core.approval.pure` and `beads_orch.approval.impure`\n"
+    )
+    out = subprocess.run(
+        [sys.executable, "-c", "from beads_orch import loop; print(loop.f())"],
+        cwd=split_tree,
+        env={"PYTHONPATH": str(split_tree / "src")},
+        capture_output=True,
+        text=True,
+    )
+    assert out.stdout.strip() == "(True, False)", out.stderr
+
+
+def test_split_appends_to_an_existing_module(split_tree):
+    (split_tree / "src/beads_orch/core/approval.py").write_text(
+        '"""Kept."""\n\nimport os\n\nX = os.sep\n', encoding="utf-8"
+    )
+    old = split_tree / "src/beads_orch/approval.py"
+    old.write_text(  # the old module imports the target: the target must not import itself
+        old.read_text(encoding="utf-8").replace(
+            "import re\n", "import re\n\nfrom .core.approval import X\n"
+        ),
+        encoding="utf-8",
+    )
+    _load().split(split_tree, "approval", "core.approval", ["PAT"])
+    core = _read(split_tree, "src/beads_orch/core/approval.py")
+    assert core.startswith('"""Kept."""\n\nimport os\nimport re\n')
+    assert "from .approval import" not in core and "import X" not in core
+    assert core.endswith("X = os.sep\n\n\n# the pattern\nPAT = re.compile('a')\n")
+
+
+def test_split_refuses_names_that_are_not_top_level(split_tree):
+    with pytest.raises(SystemExit, match="not top-level"):
+        _load().split(split_tree, "approval", "core.approval", ["nope"])

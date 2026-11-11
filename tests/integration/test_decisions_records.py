@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import beads, decisions
+from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
@@ -44,7 +45,7 @@ def test_req357_record_fields(ws, monkeypatch):
     assert body == f"{' '.join(text.split())}\n\nSource: ticket x-1, ADR ADR-0074"
     assert marker.startswith("orch-key: decision:")
     assert len(row["title"]) <= 80 and text.startswith(row["title"])
-    assert sha == decisions.digest(row["title"], row["description"])
+    assert sha == core_decisions.digest(row["title"], row["description"])
 
     def boom(*a, **k):
         raise AssertionError("bd called")

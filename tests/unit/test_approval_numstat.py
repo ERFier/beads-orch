@@ -4,7 +4,7 @@ import fnmatch
 
 import pytest
 
-from beads_orch.approval import FileStat, InputsError, _numstat
+from beads_orch.core.approval import FileStat, InputsError, _numstat
 
 
 def test_req128_b_records_with_tab_newline_and_binary():

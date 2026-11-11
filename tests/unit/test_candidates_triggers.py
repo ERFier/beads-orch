@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 import pytest
 
 from beads_orch import beads, candidates, loop
+from beads_orch.core import candidates as core_candidates
 from beads_orch.platform.config import C
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -42,6 +43,7 @@ def test_req145_c_a_failing_request_is_logged_and_the_state_is_still_saved(monke
 
     monkeypatch.setattr(candidates, "request", request)
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys"], raising=False)
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"], raising=False)
     loop._rank_triggers({}, NOW)
     assert logs == ["candidates: trigger failed: OSError"]
     assert saved == [1]
@@ -118,6 +120,7 @@ def unranked(monkeypatch, logs):
     monkeypatch.setattr(C, "roles", {"rank": {"kind": "rank"}}, raising=False)
     monkeypatch.setattr(C, "repos", {"sys": {}}, raising=False)
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(loop, "all_dbs", lambda: ["sys"])
     rows = {"c-1": _cand_row("c-1"), "c-2": _cand_row("c-2"), "t-1": {"id": "t-1", "labels": []}}
     reads: list[str] = []
@@ -334,8 +337,10 @@ def test_req552_the_trigger_is_one_line_and_cut_for_many_ids(unranked, monkeypat
     line = desc.split("Trigger: ", 1)[1].split("\n")[0]
     assert len(line) <= 300
     assert line == "expedited c-1, not in the ranking and 299 more"
-    assert c["asked"] == ids[-candidates.ASKED_MAX :]
-    assert len(c["asked"]) <= candidates.ASKED_MAX and all(candidates.id_ok(x) for x in c["asked"])
+    assert c["asked"] == ids[-core_candidates.ASKED_MAX :]
+    assert len(c["asked"]) <= core_candidates.ASKED_MAX and all(
+        core_candidates.id_ok(x) for x in c["asked"]
+    )
 
 
 def test_req552_request_cuts_a_long_multiline_trigger_with_one_line(unranked):

@@ -15,10 +15,11 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any, NamedTuple, TypeGuard
 
-from . import approval, decisions, flow, pool
+from . import approval, decisions, pool
 from .adapters import gate as gate_adapter
 from .adapters.git import vcs
 from .app import changeflow, ticketflow
+from .app import dispatch as app_dispatch
 from .app import gate as gates
 from .app.admission import count as slot_count
 from .app.admission import limit as slot_limit
@@ -44,6 +45,8 @@ from .beads import (
     set_role,
     set_status,
 )
+from .core import approval as core_approval
+from .core import dispatch
 from .core.text import one_line
 from .core.units import MiniChangeRecord, ResolutionRecord, TicketRecord, UnitKind, UnitRef
 from .gatebackends import (
@@ -53,6 +56,7 @@ from .notify import event as notify_event
 from .notify import safe, ticket_text
 from .platform import confkeys, journal
 from .platform.config import (
+    APPROVAL_DEFAULTS,
     BRANCH_RE,
     C,
     Config,
@@ -812,7 +816,7 @@ def change_proposal_text(db: str, entry: dict) -> str | None:
     if text is not None:
         return text
     try:
-        change = flow.check_change_name(folder.rsplit("/", 1)[-1])
+        change = dispatch.check_change_name(folder.rsplit("/", 1)[-1])
         r = git(
             "ls-tree", "--name-only", commit, "--", "openspec/changes/archive/",
             cwd=repo_path(db), check=False,
@@ -907,7 +911,7 @@ def change_candidate_ids(s: dict, db: str, k: str) -> list[str]:
     """
     proposed = run_repo(s).proposed_candidates(db)
     try:
-        name = flow.check_change_name(k.rsplit("/", 1)[-1])
+        name = dispatch.check_change_name(k.rsplit("/", 1)[-1])
     except ValueError:
         name = None
     return change_candidates(
@@ -1123,7 +1127,7 @@ def _prepare_decision(s: dict, db: str, tid: str, i: dict, dscope: str) -> str |
 
 def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> str | None:
     """REQ-156 (f): why the active pipeline proposal may not merge, or None when it may."""
-    p = flow.active_proposal(s, db)
+    p = app_dispatch.active_proposal(s, db)
     if p is None or p["ticket"] != tid:
         return None
     folder = p.get("folder")
@@ -1218,7 +1222,7 @@ def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
 
     Only a regular tree entry counts as a declaration; a present non-regular
     `proposal.md` or `spec.md` fails closed (ADR-0150)."""
-    p = flow.active_proposal(s, db)
+    p = app_dispatch.active_proposal(s, db)
     if p is None or p["ticket"] != tid:
         return None
     ids, folder = p.get("candidates"), p.get("folder")
@@ -1270,14 +1274,14 @@ def merge_unit(db: str, i: dict, s: dict) -> approval.Unit:
     return approval.Unit(db, tid, "change", _stored_branch(ce), (tid, *sorted(ids)))
 
 
-def _fail_closed(db: str, s: dict, tid: str, reason: str) -> tuple[approval.Decision, bool]:
+def _fail_closed(db: str, s: dict, tid: str, reason: str) -> tuple[core_approval.Decision, bool]:
     """Store and return the "human" decision for an error outside `evaluate` (REQ-129 b)."""
     try:
         cfg = approval.policy(db)
         threshold, fp = cfg.threshold, approval.fingerprint("", cfg)
     except Exception:  # noqa: BLE001
-        threshold, fp = approval.APPROVAL_DEFAULTS["threshold"], {"tip": "", "config": ""}
-    d = approval.Decision(True, None, threshold, (f"inputs-unavailable:{reason}",), (), reason)
+        threshold, fp = APPROVAL_DEFAULTS["threshold"], {"tip": "", "config": ""}
+    d = core_approval.Decision(True, None, threshold, (f"inputs-unavailable:{reason}",), (), reason)
     old = approval.stored(s, db, tid)
     new = not (old and old["human"] is True and old["error"] == reason)
     if new:
@@ -1288,7 +1292,7 @@ def _fail_closed(db: str, s: dict, tid: str, reason: str) -> tuple[approval.Deci
 
 def hold_for_approval(
     db: str, i: dict, s: dict, *, sticky: bool = False
-) -> tuple[bool, approval.Decision | None]:
+) -> tuple[bool, core_approval.Decision | None]:
     """Hold a merge into the base branch for approval, or clear it (ADR-0024 Decision 3).
 
     Precondition: `ticket_base(db, i, s) == base_of(db)`. Returns (held, decision); the decision
@@ -1355,7 +1359,7 @@ def _record_summary(db: str, tid: str, s: dict) -> tuple[str, str | None]:
     old = rec.approval_summary
     if "summary" not in C.roles:
         status, reason = "skipped", "no summary role configured"
-    elif not approval._OBJECT_ID.match(tip):
+    elif not core_approval._OBJECT_ID.match(tip):
         status, reason = "skipped", "no commit to summarize"
     elif isinstance(old, dict) and old.get("status") == "done" and old.get("tip") == tip:
         return "done", None
@@ -1445,7 +1449,7 @@ def summary_worktree(db: str, unit: approval.Unit, tip: str) -> AbstractContextM
     return throwaway_clone(db, "_summary-" + slug(unit.id), tip)
 
 
-def _why(d: approval.Decision) -> str:
+def _why(d: core_approval.Decision) -> str:
     if d.error:
         return f"score unavailable: {approval.clean(d.error)}"
     rules = ", ".join(approval.clean(r) for r in d.rules) or "none"
@@ -2419,7 +2423,7 @@ def change_expedited(marks: object, db: str, name: str | None, epic: str | None)
     if not isinstance(marks, list):
         return False
     for m in marks:
-        if not flow.valid_mark(m) or m["db"] != db:
+        if not dispatch.valid_mark(m) or m["db"] != db:
             continue
         if m["kind"] == "change" and name is not None and m["id"] == name:
             return True

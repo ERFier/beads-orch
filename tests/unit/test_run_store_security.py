@@ -17,13 +17,15 @@ import pytest
 
 from beads_orch import candidates as cand
 from beads_orch import pipeline
+from beads_orch.core import candidates
+from beads_orch.core.dispatch import check_change_name
 from beads_orch.core.units import (
     PARKED_MAX,
     PROPOSED_MAX,
     RankingRecord,
     StaleRecord,
 )
-from beads_orch.flow import check_change_name
+from beads_orch.store import ranking as store_ranking
 from beads_orch.store import runs as runs_mod
 from beads_orch.store._fields import _LOGGED
 from beads_orch.store.ranking import ranking
@@ -51,7 +53,8 @@ SRC = Path(pipeline.__file__).parent
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x", "y"])
-    cand._warned_versions.clear()
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
+    store_ranking._warned_versions.clear()
     _LOGGED.clear()
     runs_mod._WARNED_VERSION.clear()
 
@@ -144,7 +147,7 @@ def test_req625_hostile_change_names_are_refused_and_not_kept_as_work(bad):
     assert [u["name"] for u in rec.unreleased] == ["good"]
     assert rec.in_flight == ()
     # a parked batch name has its own rule, NAME_RE; "archive" is a valid batch name
-    assert (rec.parked_proposals == ()) == (cand.NAME_RE.fullmatch(bad) is None)
+    assert (rec.parked_proposals == ()) == (candidates.NAME_RE.fullmatch(bad) is None)
     assert rec.proposal is not None and rec.proposal.change == bad
     with pytest.raises(ValueError):
         check_change_name(rec.proposal.change)
@@ -179,7 +182,7 @@ def test_req628_repo_outside_configured_databases_is_dropped():
 def test_req628_hostile_candidate_key_fails_key_re_and_hostile_ids_drop():
     bad_keys = ["batch:Bad Name", "batch:a;b", "hk:01", "tr:99999", "--all", "batch:", "x\n"]
     for k in bad_keys:
-        assert cand.KEY_RE.fullmatch(k) is None
+        assert candidates.KEY_RE.fullmatch(k) is None
     s = {
         "candidates": {
             "v": 1,
@@ -295,9 +298,11 @@ def test_req625_oversized_lists_are_cut_at_their_caps():
 
 @pytest.mark.req("REQ-628")
 def test_req628_oversized_asked_is_cut():
-    s = {"candidates": {"v": 1, "asked": [f"x-{i}" for i in range(cand.ASKED_MAX + 100)]}}
+    s = {"candidates": {"v": 1, "asked": [f"x-{i}" for i in range(candidates.ASKED_MAX + 100)]}}
     rec = ranking(s).ranking()
-    assert len(rec.asked) == cand.ASKED_MAX and rec.asked[-1] == f"x-{cand.ASKED_MAX + 99}"
+    assert (
+        len(rec.asked) == candidates.ASKED_MAX and rec.asked[-1] == f"x-{candidates.ASKED_MAX + 99}"
+    )
 
 
 @pytest.mark.req("REQ-629")

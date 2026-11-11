@@ -4,25 +4,17 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from datetime import UTC, datetime
-from typing import NamedTuple
 
-from .platform.config import key, root_of
-from .ports.units import ChangeRepository
-from .store.changes import changes as change_repo
-from .store.runs import runs as run_repo
-from .store.tickets import tickets as ticket_repo
-
-
-class Candidate(NamedTuple):
-    db: str
-    issue: dict  # the full row (loop._full)
-    role: str
-    kind: str  # C.roles[role].get("kind", "")
-    # position in this db's bd ready list
-    index: int  # type: ignore[assignment]
-    spec_key: str | None  # specs.spec_ref(issue, db).key, or None
-
+from ..core.dispatch import (
+    Candidate,
+    held_kind,
+    valid_mark,
+)
+from ..platform.config import key, root_of
+from ..ports.units import ChangeRepository
+from ..store.changes import changes as change_repo
+from ..store.runs import runs as run_repo
+from ..store.tickets import tickets as ticket_repo
 
 _PROPOSAL_ID = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")  # same shape as gitops._ID_OK
 
@@ -36,9 +28,6 @@ def active_proposal(s: dict, db: str) -> dict | None:
     if not isinstance(tid, str) or tid.startswith("-") or not _PROPOSAL_ID.fullmatch(tid):
         return None
     return p
-
-
-STAGES = ("review", "rework", "in flight", "new")  # stage n is STAGES[n - 1]
 
 
 def trees(db: str, tid: str, s: dict) -> set[str]:
@@ -82,18 +71,6 @@ def stage(c: Candidate, s: dict, open_rows: list[dict]) -> int:
     return 4
 
 
-def valid_mark(mark: object) -> bool:
-    """Return whether an expedite mark has the known string fields and kind."""
-    return (
-        isinstance(mark, dict)
-        and all(isinstance(mark.get(field), str) for field in ("db", "kind", "id", "since"))
-        and mark["kind"] in ("ticket", "change")
-    )
-
-
-_valid_mark = valid_mark  # old name (ADR-0025)
-
-
 def mark_covers(mark: dict, s: dict, db: str, tid: str, spec_key: str | None = None) -> bool:
     """Return whether a valid expedite mark of `db` covers ticket `tid` (ADR-0025).
 
@@ -126,14 +103,6 @@ def expedite_rank(c: Candidate, expedited: list[dict], s: dict) -> int:
     if not isinstance(expedited, list):
         expedited = []
     return next((i for i, mark in enumerate(expedited) if in_tree(c, mark, s)), len(expedited))
-
-
-HOLD_EXEMPT_KINDS = ("review", "answer", "rank")
-
-
-def held_kind(c: Candidate) -> bool:
-    """Return True when the WIP limit holds a candidate of this kind (REQ-553)."""
-    return c.kind not in HOLD_EXEMPT_KINDS
 
 
 def order(
@@ -196,38 +165,3 @@ def prune(
             drop = rec.done if rec is not None else not folder_exists(db, mid)
         (removed if drop else kept).append(mark)
     return kept, removed
-
-
-_CHANGE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
-
-
-def check_change_name(name: str) -> str:
-    """Return a valid OpenSpec change name unchanged, else raise ValueError."""
-    if (
-        not isinstance(name, str)
-        or not _CHANGE_NAME.fullmatch(name)
-        or ".." in name
-        or name == "archive"
-    ):
-        raise ValueError(f"invalid change name: {name!r}")
-    return name
-
-
-def age_text(ts: str | None, now: datetime) -> str:
-    """Format now - ts as <m>m, <h>h<mm>m or <d>d<h>h; ? when ts is missing or unparseable."""
-    if not ts or not isinstance(ts, str):
-        return "?"
-    try:
-        then = datetime.fromisoformat(ts.strip())
-    except ValueError:
-        return "?"
-    if then.tzinfo is None:
-        then = then.replace(tzinfo=UTC)
-    minutes = max(0, int((now - then).total_seconds() // 60))
-    if minutes < 60:
-        return f"{minutes}m"
-    hours, mm = divmod(minutes, 60)
-    if hours < 24:
-        return f"{hours}h{mm:02d}m"
-    days, h = divmod(hours, 24)
-    return f"{days}d{h}h"

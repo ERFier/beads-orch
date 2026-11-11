@@ -1023,18 +1023,6 @@ def clean_usage(u: object) -> dict | None:
     return out
 
 
-def duration_text(seconds: float | None) -> str:
-    """Short human duration: `-`, `59s`, `12m04s`, `2h01m`."""
-    if seconds is None:
-        return "-"
-    s = round(seconds)
-    if s < 60:
-        return f"{s}s"
-    if s < 3600:
-        return f"{s // 60}m{s % 60:02d}s"
-    return f"{s // 3600}h{s % 3600 // 60:02d}m"
-
-
 def _num(v: object) -> bool:
     return isinstance(v, int | float) and not isinstance(v, bool)
 

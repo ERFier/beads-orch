@@ -8,8 +8,10 @@ import pytest
 
 from beads_orch import candidates as cand
 from beads_orch import gitops
+from beads_orch.core import candidates
 from beads_orch.platform.config import C
 from beads_orch.state import load_state, save_state
+from beads_orch.store import ranking
 from beads_orch.store.ranking import ranking as ranking_repo
 
 from .ranking_view import record, view
@@ -18,7 +20,8 @@ from .ranking_view import record, view
 @pytest.fixture(autouse=True)
 def dbs(monkeypatch):
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x", "y"])
-    cand._warned_versions.clear()
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
+    ranking._warned_versions.clear()
 
 
 def test_req146_a_defaults():
@@ -30,7 +33,7 @@ def test_req146_a_defaults():
 
 def test_req146_a_version_logged_once(monkeypatch):
     msgs = []
-    monkeypatch.setattr(cand, "log", msgs.append)
+    monkeypatch.setattr(ranking, "log", msgs.append)
     s = {"candidates": {"v": 2, "pins": ["x-1"]}}
     assert view(s)["pinned"] == []
     view(s)
@@ -120,10 +123,10 @@ def test_done_seen_distinguishes_none_empty_sorted():
 
 
 def test_id_ok_and_pattern():
-    assert cand.id_ok("x-1") and cand.id_ok("x-1.2")
+    assert candidates.id_ok("x-1") and candidates.id_ok("x-1.2")
     for bad in ("-h", "a b", "", "a" * 201, 5):
-        assert not cand.id_ok(bad)
-    assert cand.ID_RE.pattern == gitops._ID_OK.pattern
+        assert not candidates.id_ok(bad)
+    assert candidates.ID_RE.pattern == gitops._ID_OK.pattern
 
 
 def test_open_where_drops_ambiguous_ids():
@@ -136,8 +139,8 @@ def test_open_where_drops_ambiguous_ids():
         {"id": "x-3", "db": 3},
         "junk",
     ]
-    assert cand.open_where(cand.RankInput({"candidates": rows})) == {"x-2": "x"}
-    assert cand.open_where(cand.RankInput({})) == {}
+    assert cand.open_where(candidates.RankInput({"candidates": rows})) == {"x-2": "x"}
+    assert cand.open_where(candidates.RankInput({})) == {}
 
 
 def test_iso():
@@ -198,6 +201,7 @@ def test_req146_a_version_true_and_unloaded_config(monkeypatch):
         raise AttributeError("system")
 
     monkeypatch.setattr(cand, "all_dbs", boom)
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", boom)
     assert view({"candidates": {"db": "x", "where": {"x-1": "x"}}})["where"] == {}
 
 
@@ -218,19 +222,20 @@ def _rank(*names):
 def test_diff_lines_word_for_word():
     prev = [{"name": n} for n in ("a", "b", "c", "d")]
     new = [{"name": n} for n in ("c", "b", "e", "a")]
-    assert cand.diff(prev, new) == [
+    assert candidates.diff(prev, new) == [
         "candidates: batch c moved up 3 → 1",
         "candidates: batch e new at 3",
         "candidates: batch a moved down 1 → 4",
         "candidates: batch d gone (was 4)",
     ]
-    assert cand.diff(prev, prev) == ["candidates: no batch moved"]
+    assert candidates.diff(prev, prev) == ["candidates: no batch moved"]
 
 
 def test_store_first_and_second(monkeypatch):
     from datetime import UTC, datetime
 
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     s: dict = {}
     t1 = datetime(2026, 1, 1, tzinfo=UTC)
     lines = cand.store(s, "x", "x-1", _rank("a", "b"), t1)
@@ -276,6 +281,7 @@ def test_req144_c_missing_pin_is_logged(monkeypatch):
     from datetime import UTC, datetime
 
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     s = {"candidates": {"pins": ["x-7", "x-1"]}}
     lines = cand.store(s, "x", "x-9", _rank("a"), datetime(2026, 1, 1, tzinfo=UTC))
     assert lines[-1] == "candidates: pinned candidate x-7 is not in ranking x-9"
@@ -318,7 +324,7 @@ def test_req146_a_non_dict_state_and_entry_keeps_valid_pinned():
 
 def test_req146_a_unknown_version_logged_once_per_process(monkeypatch):
     msgs = []
-    monkeypatch.setattr(cand, "log", msgs.append)
+    monkeypatch.setattr(ranking, "log", msgs.append)
     for _ in range(3):
         assert view({"candidates": {"v": 2}})["batches"] == []
     assert msgs == ["state: candidates entry of version 2 ignored"]
@@ -470,6 +476,7 @@ def test_store_and_entry_round_trip_of_bug_fields(monkeypatch):
     from datetime import UTC, datetime
 
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     s: dict = {}
     r = cand.Ranking(
         [_b("a")],
@@ -498,6 +505,7 @@ def test_store_keeps_only_known_databases_in_the_bug_repo_map(monkeypatch):
     from datetime import UTC, datetime
 
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     s: dict = {}
     r = cand.Ranking([_b("a")], [], {"x-1": "x"}, bug_where={"x-7": "x", "x-8": "zz"})
     lines = cand.store(
@@ -549,7 +557,7 @@ def test_req552_asked_drops_non_strings_and_bad_ids_keeping_order():
 def test_req552_asked_of_1000_ids_keeps_the_last_200():
     ids = [f"c-{n}" for n in range(1000)]
     got = view({"candidates": {"asked": ids}})["asked"]
-    assert got == ids[-200:] and len(got) == cand.ASKED_MAX == 200
+    assert got == ids[-200:] and len(got) == candidates.ASKED_MAX == 200
     mixed = [x for i in ids for x in (i, 7, "bad id")]
     got = view({"candidates": {"asked": mixed}})["asked"]
-    assert got == ids[-200:] and all(cand.id_ok(x) for x in got)
+    assert got == ids[-200:] and all(candidates.id_ok(x) for x in got)

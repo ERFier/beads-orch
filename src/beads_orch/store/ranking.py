@@ -1,8 +1,7 @@
 """The candidate ranking record over the `candidates` section of `state.json` (ADR-0135).
 
 `StateRanking` is a view over one pass's state dict `s` and, with `state.py`, the only code that
-knows how the `candidates` section is laid out. Module-level imports stay at `core`, `ports`,
-`config` and `util`; the shape checks of `candidates` are imported inside the reading function.
+knows how the `candidates` section is laid out. The shape checks live in `core.candidates`.
 """
 
 from __future__ import annotations
@@ -11,11 +10,19 @@ import json
 from collections.abc import Mapping
 from typing import Any, TypeGuard
 
-from ..core.units import RankingRecord, RankOpen, ShownRanking, StaleRecord
+from ..core import candidates
+from ..core.units import (
+    RankingRecord,
+    RankOpen,
+    ShownRanking,
+    StaleRecord,
+)
+from ..platform.config import all_dbs
 from ..platform.util import log
 from ._fields import malformed, read_fields, thaw
 
 ENTRY_KEY = "candidates"
+_warned_versions: set[str] = set()  # schema versions logged once per process
 
 #: Known stored key -> kind of its stored value (see `_fields.valid`); `any` marks a list that
 #: is checked by `_LISTS`. `pinned` is the legacy form of `pins`; it is read, never written.
@@ -137,61 +144,59 @@ def _view(s: object) -> dict[str, Any]:
     """The normalised copy of the entry (ADR-0025 Decision 5); never raises.
 
     An entry of another schema reads as empty and is logged once; a repo outside the configured
-    databases is dropped from `db`, `where` and `bug_where`. The checks live in `candidates`
-    and are imported here, not at module level."""
-    from .. import candidates as c
+    databases is dropped from `db`, `where` and `bug_where`."""
 
     raw = s.get(ENTRY_KEY) if isinstance(s, dict) else None
     if not isinstance(raw, dict):
         raw = {}
     if not _schema_ok(raw):
         key = repr(raw["v"])
-        if key not in c._warned_versions:
-            c._warned_versions.add(key)
-            c.log(f"state: candidates entry of version {raw['v']} ignored")
+        if key not in _warned_versions:
+            _warned_versions.add(key)
+            log(f"state: candidates entry of version {raw['v']} ignored")
         raw = {}
     try:
-        dbs = list(c.all_dbs())
+        dbs = list(all_dbs())
     except AttributeError:  # config not loaded yet: no database is known
         dbs = []
     where, bw, bo = raw.get("where"), raw.get("bug_where"), raw.get("bug_origin")
     applied, seen, asked = raw.get("applied"), raw.get("done_seen"), raw.get("asked")
     return {
         "v": 1,
-        "at": c._str_or_none(raw.get("at")),
+        "at": candidates._str_or_none(raw.get("at")),
         "db": raw.get("db") if raw.get("db") in dbs else None,
-        "ticket": c._id_or_none(raw.get("ticket")),
-        "requested_at": c._str_or_none(raw.get("requested_at")),
-        "batches": c._batches(raw.get("batches")),
-        "housekeeping": c._housekeeping(raw.get("housekeeping")),
-        "bug_batches": c._bug_batches(raw.get("bug_batches")),
-        "triage": c._triage(raw.get("triage")),
-        "overlaps": c._overlaps(raw.get("overlaps")),
+        "ticket": candidates._id_or_none(raw.get("ticket")),
+        "requested_at": candidates._str_or_none(raw.get("requested_at")),
+        "batches": candidates._batches(raw.get("batches")),
+        "housekeeping": candidates._housekeeping(raw.get("housekeeping")),
+        "bug_batches": candidates._bug_batches(raw.get("bug_batches")),
+        "triage": candidates._triage(raw.get("triage")),
+        "overlaps": candidates._overlaps(raw.get("overlaps")),
         "bug_where": {
             k: v
             for k, v in (bw.items() if isinstance(bw, dict) else [])
-            if c.id_ok(k) and isinstance(v, str) and v in dbs
+            if candidates.id_ok(k) and isinstance(v, str) and v in dbs
         },
         "bug_origin": {
             k: v
             for k, v in (bo.items() if isinstance(bo, dict) else [])
-            if c.id_ok(k) and v in ("agent", "human")
+            if candidates.id_ok(k) and v in ("agent", "human")
         },
         "where": {
             k: v
             for k, v in (where.items() if isinstance(where, dict) else [])
-            if c.id_ok(k) and isinstance(v, str) and v in dbs
+            if candidates.id_ok(k) and isinstance(v, str) and v in dbs
         },
-        "previous": c._previous(raw.get("previous")),
-        "asked": [x for x in asked if c.id_ok(x)][-c.ASKED_MAX :]
+        "previous": candidates._previous(raw.get("previous")),
+        "asked": [x for x in asked if candidates.id_ok(x)][-candidates.ASKED_MAX :]
         if isinstance(asked, list)
         else [],
-        "pinned": c._pins(raw),
-        "applied": [x for x in applied if isinstance(x, str) and c.KEY_RE.fullmatch(x)]
+        "pinned": candidates._pins(raw),
+        "applied": [x for x in applied if isinstance(x, str) and candidates.KEY_RE.fullmatch(x)]
         if isinstance(applied, list)
         else [],
-        "shown": c._shown(raw.get("shown")),
-        "open": c._open(raw.get("open"), dbs),
+        "shown": candidates._shown(raw.get("shown")),
+        "open": candidates._open(raw.get("open"), dbs),
         "done_seen": sorted(x for x in seen if isinstance(x, str))
         if isinstance(seen, list)
         else None,
@@ -200,13 +205,11 @@ def _view(s: object) -> dict[str, Any]:
 
 def legacy_pins_dropped(s: object) -> list[str]:
     """The names of a legacy `pinned` list that no stored batch holds (they cannot convert)."""
-    from .. import candidates as c
-
     raw = s.get(ENTRY_KEY) if isinstance(s, dict) else None
     if not isinstance(raw, dict) or not _schema_ok(raw):
         return []
     dropped: list[str] = []
-    c._pins(raw, dropped)
+    candidates._pins(raw, dropped)
     return dropped
 
 

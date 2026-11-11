@@ -390,13 +390,14 @@ def test_req571_slots_imports():
         "rel:core.admission",
         "rel:core.text",
         "rel:core.units",
-        "rel:flow",
+        "rel:core",  # `from ..core import dispatch`
+        "rel:core.dispatch",
         "rel:services.admission",
         "rel:state",
         "rel:store.changes",
         "rel:store.runs",
         "rel:platform.util",
-        "rel:None",  # `from .. import flow`
+        "rel:None",  # `from . import dispatch as app_dispatch`
     }
     assert mods - own <= {"__future__", "collections", "dataclasses", "datetime"}
 
@@ -701,15 +702,17 @@ def test_stage_3_agent_run_is_held_by_counted_gate_waits_through_order_ready(mon
     """Three tickets wait for gate capacity on one target, wip_limit 2: two count (the first is
     free), a ready stage-3 ticket of a started change is held; once the first gate starts the
     count drops and the ticket is admitted. Reviews and expedited tickets keep their exemption."""
-    from beads_orch import flow, loop
+    from beads_orch import loop
+    from beads_orch.app import dispatch as app_dispatch
+    from beads_orch.core import dispatch
 
     monkeypatch.setattr(loop, "log", lambda *_: None)
     s = {"pipeline": {"app": {"proposal": {"ticket": "s3"}}}}  # a started change: stage 3
-    cand = flow.Candidate("app", {"id": "s3"}, "impl", "work", 0, None)
-    other = flow.Candidate("app", {"id": "s3b"}, "impl", "work", 1, None)
-    review = flow.Candidate("app", {"id": "rv"}, "reviewer", "review", 2, None)
+    cand = dispatch.Candidate("app", {"id": "s3"}, "impl", "work", 0, None)
+    other = dispatch.Candidate("app", {"id": "s3b"}, "impl", "work", 1, None)
+    review = dispatch.Candidate("app", {"id": "rv"}, "reviewer", "review", 2, None)
     mark = [{"db": "app", "kind": "ticket", "id": "s3", "since": "t"}]
-    assert flow.stage(cand, s, []) == 3
+    assert app_dispatch.stage(cand, s, []) == 3
 
     def ids(cands, marks=()):
         facts, _ = facts_for[0]

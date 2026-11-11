@@ -6,19 +6,17 @@ import json
 
 import pytest
 
-from beads_orch.candidates import (
+from beads_orch.candidates import build_shortlist_input, combine, validate_shortlist
+from beads_orch.core.candidates import (
     REASON_CLOSED_MAX,
     SHORTLIST_GROUP_IDS_MAX,
     SHORTLIST_GROUPS_MAX,
     SHORTLIST_MAX,
     FinalPart,
     RankInput,
-    build_shortlist_input,
-    combine,
     fallback_shortlist,
     input_text,
     trim_shortlist,
-    validate_shortlist,
 )
 
 

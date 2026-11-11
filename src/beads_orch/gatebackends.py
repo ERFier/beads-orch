@@ -229,7 +229,7 @@ class ShellBackend(LocalBackend):
 
     def parse(self, request: Request, rc: int | None, output: str) -> dict:
         from .adapters import gate as gate_adapter
-        from .failures import classify_gate
+        from .core.failures import classify_gate
         from .platform import config
 
         if rc is None:
@@ -288,8 +288,9 @@ def run_local(
     profile: bool = True,
 ) -> LocalRun:
     """Run one local backend's argv as a gate process (the process part of `stage_run`)."""
-    from . import gatephases, pool, progress
+    from . import pool, progress
     from .adapters import gate as gate_adapter
+    from .adapters import gatephases
     from .platform import config, journal, schedule, util
     from .platform.util import TERM_ENV, temp_env
 

@@ -20,6 +20,7 @@ from typing import Any, ClassVar
 from urllib.parse import quote, urljoin, urlsplit
 
 from . import approval
+from .core import approval as core_approval
 from .platform import hooks, secrets
 from .platform.config import C, Config
 from .platform.util import log, utc_z
@@ -528,7 +529,7 @@ def _fail(db: str, tid: str, title: str, rec: dict, reason: str) -> None:
 def _stored_rr(s: dict, db: str, tid: str) -> Any:
     """The ticket's stored `review_request` as a plain value (a read-only copy), or None."""
     r = tickets(s).get(db, tid)
-    return approval._plain(r.review_request) if r else None
+    return core_approval._plain(r.review_request) if r else None
 
 
 def _put_rr(s: dict, db: str, tid: str, rec: dict) -> None:
@@ -694,7 +695,7 @@ def _sync(db: str, i: dict, s: dict, rec: dict) -> None:
     ctx = make_ctx(db, table.get("project", ""), table.get("api_url", ""))
     title = build_title(tid, str(i.get("title") or ""))
     r = tickets(s).get(db, tid)
-    summary = approval._plain(r.approval_summary) if r else None
+    summary = core_approval._plain(r.approval_summary) if r else None
     body = build_body(name, summary, approval.stored(s, db, tid), tip)
     sha = _sha(body)
     number = rec.get("number")

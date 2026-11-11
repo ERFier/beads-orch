@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from beads_orch import cli, decisions
+from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
 from beads_orch.platform.util import git
 
@@ -118,7 +119,7 @@ def test_req364_import(workspace, monkeypatch, capsys, case):
         assert row["priority"] == 4 and row["labels"] == ["decision"]
         assert entry["scope"] == "base" and entry["areas"] == []
         assert entry["superseded_by"] is None
-        assert entry["sha"] == decisions.digest(row["title"], row["description"])
+        assert entry["sha"] == core_decisions.digest(row["title"], row["description"])
         assert f"from {log}" in row["description"]
     if case == "second":
         result = run(ws, "import", str(log))
@@ -171,7 +172,7 @@ def test_req365_list_accept(workspace, case):
         assert result.returncode == 0, result.stderr
         entry = reg(ws)[ids[0]]
         row = ws.issues(DB)[ids[0]]
-        assert entry["sha"] == decisions.digest(row["title"], row["description"])
+        assert entry["sha"] == core_decisions.digest(row["title"], row["description"])
         assert entry["source"] == "accept" and entry["scope"] == "base"
         assert decisions.select(reg(ws), ws.issues(DB), areas=set(), change=None, db=DB)
     elif case == "retired":

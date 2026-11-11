@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, budget, kinds, specs
+from beads_orch import agents, kinds, specs
+from beads_orch.core import budget as core_budget
 from beads_orch.platform import config, journal
 from beads_orch.platform.config import Config
 
@@ -198,7 +199,7 @@ def test_req113_c_unknown_keys_never_reach_the_line():
 def _fitted(body_lines):
     notes = agents.Part("synthetic", "ticket-notes", "\n\n## Ticket notes\n" + body_lines)
     head = agents.Part("synthetic", "ticket", "# Role\nwork \u754c\n")
-    return budget.fit([head, notes], 12800, config.PROMPT_CAP_DEFAULTS, "app-24")
+    return core_budget.fit([head, notes], 12800, config.PROMPT_CAP_DEFAULTS, "app-24")
 
 
 def test_req532_run_without_cuts_has_an_empty_cut_list(lines, monkeypatch):
@@ -227,7 +228,7 @@ def test_req532_run_with_cut_notes(lines, monkeypatch):
     assert got["context_tokens"] == 128000
     assert got["budget"] == 12800
     assert got["bytes"] == len(prompt.encode("utf-8"))
-    assert got["tokens"] == budget.estimate(prompt)
+    assert got["tokens"] == core_budget.estimate(prompt)
 
 
 def test_req532_line_carries_prompt_only_when_given(cfg, monkeypatch):
@@ -338,7 +339,7 @@ def test_req532_work_run_and_its_continuation_carry_the_prompt(lines, work_run, 
     assert got["bytes"] == len(work_run.sent[0].encode("utf-8"))
     assert got["context_tokens"] == 128000
     assert got["budget"] == 12800
-    assert got["tokens"] == budget.estimate(work_run.sent[0])
+    assert got["tokens"] == core_budget.estimate(work_run.sent[0])
 
 
 def test_req532_rank_run_passes_no_prompt_info(monkeypatch):
