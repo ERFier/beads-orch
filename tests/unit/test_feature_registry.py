@@ -188,9 +188,24 @@ def _restore_registries(saved):
             value[:] = content
 
 
+def _restore_modules(names: list[str], saved: dict) -> None:
+    """Put the saved modules back, in sys.modules and as their parent package's attribute.
+
+    `from .platform import schedule` reads the attribute: a stale one hands later code a fresh
+    copy with empty state (max_parallel 1), and a loop test then waits forever."""
+    for n in names:
+        sys.modules.pop(n, None)
+    sys.modules.update(saved)
+    for n, mod in saved.items():
+        parent, _, leaf = n.rpartition(".")
+        setattr(sys.modules[parent], leaf, mod)
+    for n in saved:
+        parent, _, leaf = n.rpartition(".")
+        assert getattr(sys.modules[parent], leaf) is sys.modules[n], n
+
+
 def test_req338_all_builtin_features(monkeypatch):
     names = [*hooks.BUILTIN_FEATURE_MODULES, "beads_orch.cli"]
-    import beads_orch
 
     saved = {n: sys.modules.pop(n) for n in names if n in sys.modules}
     registries = _snapshot_registries()
@@ -200,11 +215,7 @@ def test_req338_all_builtin_features(monkeypatch):
     try:
         found = {f.name for f in hooks.builtin_features()}
     finally:
-        for n in names:
-            sys.modules.pop(n, None)
-        sys.modules.update(saved)
-        for n, mod in saved.items():
-            setattr(beads_orch, n.rpartition(".")[2], mod)
+        _restore_modules(names, saved)
         _restore_registries(registries)
     assert {"team-config", "repo-config", "review-requests"} <= found
 
@@ -231,18 +242,13 @@ def test_features_of_key(path, expected):
 
 def test_store_collection_not_configured(monkeypatch):
     names = [*hooks.BUILTIN_FEATURE_MODULES, "beads_orch.cli"]
-    import beads_orch
 
     saved = {n: sys.modules.pop(n) for n in names if n in sys.modules}
     registries = _snapshot_registries()
     try:
         [feature] = [f for f in hooks.builtin_features() if f.name == "bd-maintenance"]
     finally:
-        for n in names:
-            sys.modules.pop(n, None)
-        sys.modules.update(saved)
-        for n, mod in saved.items():
-            setattr(beads_orch, n.rpartition(".")[2], mod)
+        _restore_modules(names, saved)
         _restore_registries(registries)
     assert feature.default_on is False
     assert feature.docs.startswith("docs/guide/how/bd-maintenance.md")
