@@ -124,7 +124,9 @@ SPLIT = {
     ),
     "src/beads_orch/loop.py": (
         "from . import approval\nfrom .approval import impure, pure  # noqa: F401\n\n\n"
-        "def f():\n    return approval.pure('a'), approval.impure('b')\n"
+        "def f():\n    return approval.pure('a'), approval.impure('b')\n\n\n"
+        "def g():\n    from . import approval as a\n\n    return a.pure('a')\n\n\n"
+        "def h():\n    from . import approval as a\n\n    return a.PAT\n"
     ),
     "tests/test_y.py": (
         "from beads_orch import approval\n\n\n"
@@ -161,6 +163,9 @@ def test_split_moves_names_and_points_each_use_at_the_new_module(split_tree):
     assert "from .core.approval import pure  # noqa: F401\n" in loop
     assert "from . import approval\nfrom .core import approval as core_approval\n" in loop
     assert "core_approval.pure('a'), approval.impure('b')" in loop
+    # every function that binds the alias gets its own import of the new module
+    assert loop.count("    from .core import approval as core_approval\n") == 2
+    assert "return core_approval.pure('a')" in loop and "return core_approval.PAT" in loop
     test = _read(split_tree, "tests/test_y.py")
     assert "from beads_orch.core import approval as core_approval\n" in test
     assert "setattr(core_approval, 'pure', None)" in test
@@ -183,9 +188,17 @@ def test_split_appends_to_an_existing_module(split_tree):
     (split_tree / "src/beads_orch/core/approval.py").write_text(
         '"""Kept."""\n\nimport os\n\nX = os.sep\n', encoding="utf-8"
     )
+    old = split_tree / "src/beads_orch/approval.py"
+    old.write_text(  # the old module imports the target: the target must not import itself
+        old.read_text(encoding="utf-8").replace(
+            "import re\n", "import re\n\nfrom .core.approval import X\n"
+        ),
+        encoding="utf-8",
+    )
     _load().split(split_tree, "approval", "core.approval", ["PAT"])
     core = _read(split_tree, "src/beads_orch/core/approval.py")
     assert core.startswith('"""Kept."""\n\nimport os\nimport re\n')
+    assert "from .approval import" not in core and "import X" not in core
     assert core.endswith("X = os.sep\n\n\n# the pattern\nPAT = re.compile('a')\n")
 
 
