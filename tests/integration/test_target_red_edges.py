@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import config as config_module
 from beads_orch import gitops, loop
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.platform import config as config_module
 from beads_orch.services import gate as gate_policy
 
 RED = 'echo "FAILED tests/other.py::test_a"; test ! -f bad.txt'
@@ -158,7 +158,7 @@ def test_target_red_must_cover_every_named_test(env):
 def test_dispatchable_skips_a_held_ticket_and_dispatches_it_after_the_target_moves(
     env, monkeypatch
 ):
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "roles", {"r": {"level": "repo", "kind": "work"}}, raising=False)
     monkeypatch.setattr(C, "general", {"wip_limit": 1}, raising=False)

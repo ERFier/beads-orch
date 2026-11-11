@@ -7,10 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import hooks, pipeline
+from beads_orch import pipeline
 from beads_orch.app import events, reactions
-from beads_orch.config import C
 from beads_orch.core.units import PipelineRunRecord, ReleaseRunRecord
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from beads_orch.store.runs import stored
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)

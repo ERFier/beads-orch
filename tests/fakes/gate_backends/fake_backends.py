@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from beads_orch.gatebackends import LocalBackend, RemoteBackend, Request
-from beads_orch.hooks import gate_backend
+from beads_orch.platform.hooks import gate_backend
 
 CALLS: list[tuple] = []
 QUEUE: dict[str, Request] = {}

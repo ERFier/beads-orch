@@ -10,11 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, gitops, hooks, pipeline
+from beads_orch import beads, gitops, pipeline
 from beads_orch.app import events, reactions
 from beads_orch.app import gate as gates
 from beads_orch.core.events import ChangeArchived, UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform import hooks
 from tests.conftest import install_fakes
 
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)

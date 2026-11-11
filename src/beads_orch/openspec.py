@@ -9,7 +9,7 @@ import re
 from pathlib import Path, PurePosixPath
 from string import Template
 
-from .config import C, base_of
+from .platform.config import C, base_of
 
 MARKER = "proposal.md"
 TASK = re.compile(r"^\s*-\s*\[[ xX]\]\s*(?P<id>\d+(?:\.\d+)+)\.?\s+(?P<text>.*)$", re.MULTILINE)

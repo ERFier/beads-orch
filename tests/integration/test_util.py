@@ -10,7 +10,7 @@ import uuid
 
 import pytest
 
-from beads_orch import util
+from beads_orch.platform import util
 from tests.conftest import PROC_DEADLINE
 
 # ---------------------------------------------------------------------------

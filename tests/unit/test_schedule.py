@@ -11,8 +11,8 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from beads_orch import schedule
-from beads_orch.schedule import (
+from beads_orch.platform import schedule
+from beads_orch.platform.schedule import (
     Active,
     Profile,
     ScheduleError,
@@ -500,7 +500,7 @@ def test_req257_window_selection(
 
 
 def test_req257_system_zone_when_timezone_absent(tmp_path, monkeypatch):
-    from beads_orch import schedule
+    from beads_orch.platform import schedule
 
     zone = ZoneInfo("Asia/Tokyo")
 

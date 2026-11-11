@@ -30,7 +30,7 @@ NOT_COMPUTED: tuple[str, ...] = ("<not computed>",)  # sentinel, compared by ide
 
 
 def _one_line(text: object, n: int = 80) -> str:
-    """Same rules as `flow.one_line`; a unit test pins both to one output."""
+    """Same rules as `core.text.one_line`; a unit test pins both to one output."""
     if text is None:
         return ""
     lines = str(text).splitlines()

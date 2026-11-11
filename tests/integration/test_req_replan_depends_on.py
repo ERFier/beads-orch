@@ -13,7 +13,7 @@ import pytest
 from beads_orch import kinds, specs
 from beads_orch.agents import Part
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.e2e.test_flow import _state_ticket
 
 DB = "csaf-toolkit"

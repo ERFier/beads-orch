@@ -15,9 +15,9 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import hooks
+from .platform import hooks
+from .platform.util import log
 from .services import gate as gate_policy
-from .util import log
 
 _ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
 _STEP_NAME = re.compile(r"[A-Za-z0-9_.:/ -]{1,80}")
@@ -215,8 +215,8 @@ class ShellBackend(LocalBackend):
     """Today's gate: the ticket's command in the configured gate shell (ADR-0079 Decision 3)."""
 
     def argv(self, request: Request) -> list[str]:
-        from . import config
         from .adapters import gate as gate_adapter
+        from .platform import config
 
         if not (request.setup or request.check):
             return [*config.C.gate_shell, request.selector]
@@ -228,9 +228,9 @@ class ShellBackend(LocalBackend):
         return [*config.C.gate_shell, script]
 
     def parse(self, request: Request, rc: int | None, output: str) -> dict:
-        from . import config
         from .adapters import gate as gate_adapter
         from .failures import classify_gate
+        from .platform import config
 
         if rc is None:
             return {"status": "timeout", "steps": [_step("command", "timeout")], "output": output}
@@ -288,9 +288,10 @@ def run_local(
     profile: bool = True,
 ) -> LocalRun:
     """Run one local backend's argv as a gate process (the process part of `stage_run`)."""
-    from . import config, gatephases, journal, pool, progress, schedule, util
+    from . import gatephases, pool, progress
     from .adapters import gate as gate_adapter
-    from .util import TERM_ENV, temp_env
+    from .platform import config, journal, schedule, util
+    from .platform.util import TERM_ENV, temp_env
 
     gate_adapter.gate_readings.value = None
     gate_adapter.gate_hang.value = None
@@ -454,7 +455,7 @@ def stage_fingerprints(db: str, stage: str, request: Request) -> list[str] | Non
     A backend that is not registered, or whose `fingerprint` raises, disables reuse; it never
     fails the gate (ADR-0079 Decision 5).
     """
-    from . import config
+    from .platform import config
 
     parts: list[str] = []
     for name in config.C.stage_backends(db, stage):
@@ -488,8 +489,8 @@ def _run_once(
     admit: bool = True,
 ) -> Result:
     """One backend run: process or refusal, the `report` call, never an exception."""
-    from . import journal
     from .adapters import gate as gate_adapter
+    from .platform import journal
 
     t0, m0 = journal.now(), time.monotonic()
     result = _env_result()
@@ -576,7 +577,7 @@ def run_remote(backend: Backend, name: str, request: Request) -> tuple[Result, b
     """
     from . import state
     from .adapters import gate as gate_adapter
-    from .journal import now
+    from .platform.journal import now
 
     submit = getattr(backend, "submit", None)
     poll = getattr(backend, "poll", None)
@@ -709,7 +710,7 @@ def run_stage(
     escapes: it gives `env` (Decision 9). `backends` replaces the stage's configured list and
     `admit=False` runs without an admission slot (both for `orch gate run`).
     """
-    from . import config
+    from .platform import config
 
     shown = request.selector if shown is None else shown
     extras: list[str] = []
@@ -770,8 +771,8 @@ def run_stage(
 
 def _report_refused(report: Any, shown: str, name: str) -> None:
     """The `report` call of a backend that never ran (not registered, constructor raised)."""
-    from . import journal
     from .adapters import gate as gate_adapter
+    from .platform import journal
 
     at = journal.now()
     try:

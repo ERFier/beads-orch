@@ -6,11 +6,12 @@ import pytest
 
 import beads_orch.beads  # noqa: F401  (register features before fixtures snapshot them)
 import beads_orch.kinds  # noqa: F401
-import beads_orch.layers  # noqa: F401
+import beads_orch.platform.layers  # noqa: F401
 import beads_orch.reviewreq  # noqa: F401
-from beads_orch import doctor, hooks
-from beads_orch.config import Config
+from beads_orch import doctor
 from beads_orch.doctor import Context, run
+from beads_orch.platform import hooks
+from beads_orch.platform.config import Config
 
 
 @pytest.fixture
@@ -294,7 +295,7 @@ def test_repo_shaped_config_is_ok(tmp_path, monkeypatch):
 
 
 def test_req519_old_release_config_warns(tmp_path):
-    from beads_orch import config
+    from beads_orch.platform import config
 
     extra = (
         '[repos.app]\npath = "app"\n'
@@ -306,7 +307,7 @@ def test_req519_old_release_config_warns(tmp_path):
 
 
 PLUGIN_REMOTE_CACHE = """
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 hooks.register_feature(
     hooks.Feature("remote-cache", "1.0", ("tools.cache",), docs="docs/cache.md", summary="cache")
@@ -314,7 +315,7 @@ hooks.register_feature(
 """
 
 PLUGIN_DUPLICATE = """
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 hooks.register_feature(
     hooks.Feature("candidate-ranking", "9.9", ("tools.x",), docs="docs/x.md", summary="x")
@@ -322,7 +323,7 @@ hooks.register_feature(
 """
 
 PLUGIN_RAISING = """
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 def boom(cfg):
@@ -341,7 +342,7 @@ hooks.register_feature(
 def plugin_doctor(tmp_path, capsys):
     """Run `orch doctor --only config-coverage` with one plugin file; restore global state."""
     from beads_orch import cli
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     saved = (list(hooks.FEATURES), hooks._loaded, dict(vars(C)))
 
@@ -413,7 +414,7 @@ def test_engine_not_configured(feature_context):
 def test_req339_repo_config_coverage(tmp_path, monkeypatch):
     import subprocess
 
-    from beads_orch import layers
+    from beads_orch.platform import layers
 
     # The workspace root is the parent of the system repo: keep both under tmp_path, so no other
     # test sharing pytest's base directory can touch the repo this one needs.
@@ -462,7 +463,7 @@ REQUEST_REPO = '[repos.app]\npath = "app"\n'
 def _no_git(monkeypatch):
     import subprocess
 
-    from beads_orch import layers
+    from beads_orch.platform import layers
 
     monkeypatch.setattr(layers, "git", lambda *a, **k: subprocess.CompletedProcess(a, 1, "", ""))
 

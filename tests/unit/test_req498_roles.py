@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 PAGES = {
     "retries-and-replans": "docs/guide/how/retries.md",

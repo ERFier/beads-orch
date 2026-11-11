@@ -4,8 +4,9 @@ import subprocess
 
 import pytest
 
-from beads_orch import approval, beads, config
-from beads_orch.config import Config
+from beads_orch import approval, beads
+from beads_orch.platform import config
+from beads_orch.platform.config import Config
 from beads_orch.store.tickets import tickets as ticket_repo
 
 TOML = """

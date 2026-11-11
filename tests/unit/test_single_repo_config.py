@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.config import ConfigError, _check_workspace_structure
+from beads_orch.platform.config import ConfigError, _check_workspace_structure
 
 EXTRA_REPO = '\n[repos.b]\npath = "b"\nlevel = "repo"\n'
 MESSAGE = (

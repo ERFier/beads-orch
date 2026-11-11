@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import agents, cli, gitops
-from beads_orch.config import Config
+from beads_orch.platform.config import Config
 from beads_orch.store.questions import question_from
 from beads_orch.store.tickets import tickets
 

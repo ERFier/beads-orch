@@ -8,8 +8,8 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import kinds
-from beads_orch.config import C
 from beads_orch.kinds import choose_tool, pick_tool, review_avoid_family
+from beads_orch.platform.config import C
 
 TOOLS = {
     "claude-sonnet": {"cmd": ["x"], "provider": "anthropic", "family": "claude"},

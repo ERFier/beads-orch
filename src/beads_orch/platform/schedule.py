@@ -16,7 +16,8 @@ from pathlib import Path
 from typing import cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import config, flow, hooks
+from ..core.text import one_line
+from . import config, hooks
 from .util import log
 
 KINDS = ("tickets", "merges", "pipeline")
@@ -215,7 +216,7 @@ def describe(
     """Format printable schedule status lines for status and doctor."""
 
     def clean(text: str) -> str:
-        return flow.one_line("".join(ch if ch.isprintable() else "?" for ch in text), len(text))
+        return one_line("".join(ch if ch.isprintable() else "?" for ch in text), len(text))
 
     host = _host_line(settings.host_name if settings is not None else None)
     if error is not None:

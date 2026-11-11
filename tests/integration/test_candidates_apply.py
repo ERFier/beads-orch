@@ -8,7 +8,7 @@ import pytest
 
 from beads_orch import candidates
 from beads_orch.candidates import apply, auto_keys
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.ranking import ranking
 from tests.fakes.vcs import merge_into as _vcs_merge_into

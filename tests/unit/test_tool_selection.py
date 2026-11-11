@@ -11,9 +11,9 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import kinds
-from beads_orch.config import C
 from beads_orch.core.units import QuestionRecord
 from beads_orch.kinds import choose_tool, paused_providers, pick_tool
+from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets
 
 TOOLS = {
@@ -248,7 +248,7 @@ TIER_TOOLS = {
 
 @pytest.fixture
 def _tiers(monkeypatch):
-    from beads_orch import util
+    from beads_orch.platform import util
 
     monkeypatch.setattr(C, "tools", TIER_TOOLS, raising=False)
     monkeypatch.setattr(kinds, "provider_of", lambda name: TIER_TOOLS[name]["provider"])
@@ -331,7 +331,7 @@ def test_req456_tier_in_the_start_line(_tiers, monkeypatch):
 def test_req456_a_role_with_no_usable_tool_waits_until_the_program_appears(
     _loop, monkeypatch, capsys
 ):
-    from beads_orch import util
+    from beads_orch.platform import util
 
     loop, role = _loop
     present: set[str] = set()

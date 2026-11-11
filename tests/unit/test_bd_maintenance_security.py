@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 HOSTILE = "--full ;rm -rf / \n--force\n$(reboot)"
 

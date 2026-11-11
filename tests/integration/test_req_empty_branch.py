@@ -17,9 +17,10 @@ from tests.e2e.test_flow_change_integration import BRANCH, REPO, _configure, _gi
 HOOKS = """
 import json
 from pathlib import Path
-from beads_orch.hooks import on
+from beads_orch.platform.hooks import on
 
-from beads_orch import gitops, kinds, util
+from beads_orch import gitops, kinds
+from beads_orch.platform import util
 from beads_orch.adapters import git as agit
 
 OUT = Path(__file__).with_name("seen.jsonl")

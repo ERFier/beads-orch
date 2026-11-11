@@ -8,7 +8,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Protocol, Self, TypeVar
 
-from . import config
+from .platform import config
 
 KEEP: dict[str, str] = {
     "ticket-notes": "end",

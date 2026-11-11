@@ -7,9 +7,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import cli, hooks, loop
+from beads_orch import cli, loop
 from beads_orch import notify as notify_module
-from beads_orch.config import C
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from beads_orch.state import load_state
 
 REPO = "csaf-toolkit"
@@ -26,7 +27,7 @@ def ws(workspace, monkeypatch, tmp_path):
     w = workspace(plugin_files=["plugins/spy.py"])
     (w.sys / "plugins").mkdir()
     (w.sys / "plugins" / "spy.py").write_text(
-        "from beads_orch.hooks import EVENTS, on\n\n"
+        "from beads_orch.platform.hooks import EVENTS, on\n\n"
         "for _e in EVENTS:\n"
         f"    on(_e)(lambda **kw: open({str(tmp_path / 'hook-ran')!r}, 'a').write('x'))\n"
     )

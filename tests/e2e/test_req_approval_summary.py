@@ -272,7 +272,8 @@ PLANT_PLUGIN = """
 import contextlib
 import os
 
-from beads_orch import config, gitops, kinds
+from beads_orch import gitops, kinds
+from beads_orch.platform import config
 
 _worktree = kinds.summary_worktree
 
@@ -305,7 +306,8 @@ import contextlib
 import os
 from pathlib import Path
 
-from beads_orch import config, gitops, kinds
+from beads_orch import gitops, kinds
+from beads_orch.platform import config
 
 _worktree = kinds.summary_worktree
 TARGET = Path({target!r})

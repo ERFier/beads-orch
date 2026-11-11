@@ -7,12 +7,12 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import journal
 from beads_orch.agents import render, ticket_context
 from beads_orch.app import debt
 from beads_orch.app import gate as gates
 from beads_orch.beads import issue
-from beads_orch.config import C
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
@@ -333,7 +333,7 @@ def test_req174_d_raising_journal_read_is_logged(env, monkeypatch):
 
 
 LOOP_PLUGIN = """
-from beads_orch import journal
+from beads_orch.platform import journal
 
 
 def _boom(*a, **k):

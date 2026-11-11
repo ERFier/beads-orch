@@ -9,7 +9,7 @@ import pytest
 
 from beads_orch import approval, beads
 from beads_orch.approval import FileStat, InputsError, Unit
-from beads_orch.config import C, key
+from beads_orch.platform.config import C, key
 
 DB = "csaf-toolkit"
 

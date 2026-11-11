@@ -88,7 +88,7 @@ def _patch_build_readers(monkeypatch, issues, s):
     """`orch status` reads through one `build`: its readers live in app.readmodel."""
     from beads_orch import loop as loop_mod
     from beads_orch import pipeline
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(pipeline, "pipeline_repos", lambda: [])
     monkeypatch.setattr(C, "repos", {DB: {}}, raising=False)
@@ -150,8 +150,8 @@ def _quiet_status(monkeypatch):
     from pathlib import Path
 
     from beads_orch import loop as loop_mod
-    from beads_orch import schedule
-    from beads_orch.config import C
+    from beads_orch.platform import schedule
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(
         cli, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))

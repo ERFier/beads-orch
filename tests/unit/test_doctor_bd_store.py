@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import beads, doctor
-from beads_orch.config import Config
 from beads_orch.doctor import Context, Result
+from beads_orch.platform.config import Config
 
 GIB = 1 << 30
 MIB = 1 << 20

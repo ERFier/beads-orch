@@ -11,7 +11,7 @@ import sys
 import pytest
 
 from beads_orch import containers
-from beads_orch.config import Config
+from beads_orch.platform.config import Config
 from tests.fakes.engine_bin import engine_bin
 from tests.unit.test_agent_wrapper import SRC
 

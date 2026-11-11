@@ -21,8 +21,8 @@ LIMIT_KEYS = frozenset({"wip_limit", "max_changes"})
 LIMIT_KEY_READERS = frozenset(
     {
         "beads_orch/app/admission.py",
-        "beads_orch/config.py",
-        "beads_orch/confkeys.py",
+        "beads_orch/platform/config.py",
+        "beads_orch/platform/confkeys.py",
         "beads_orch/doctor.py",
     }
 )
@@ -124,4 +124,4 @@ def test_req645_second_path_found(path, source, line):
 
 
 def test_req645_owner_module_may_read_the_limit_key():
-    assert findings("beads_orch/config.py", 'x = C.general.get("wip_limit", 2)\n') == []
+    assert findings("beads_orch/platform/config.py", 'x = C.general.get("wip_limit", 2)\n') == []

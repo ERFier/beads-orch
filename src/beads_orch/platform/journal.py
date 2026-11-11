@@ -18,7 +18,7 @@ from typing import Any
 
 from .config import C
 from .hooks import Feature, register_feature
-from .state import state_lock
+from .statelock import state_lock
 from .util import log, parse_time
 
 SCHEMA_VERSION = 1

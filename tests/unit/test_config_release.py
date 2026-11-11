@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import config, pipeline
-from beads_orch.config import Config, ConfigError
+from beads_orch import pipeline
+from beads_orch.platform import config
+from beads_orch.platform.config import Config, ConfigError
 
 PIPE = '[repos.app.pipeline]\nsteps = {steps}\n[repos.app.pipeline.commands]\nx = "true"\n'
 REL = "[repos.app.release]\nsteps = {steps}\n{extra}\n[repos.app.release.commands]\n{cmds}\n"

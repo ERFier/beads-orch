@@ -7,9 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import confkeys, hooks
+from beads_orch.platform import confkeys, hooks
 
-PACKAGE = Path(confkeys.__file__).parent
+PACKAGE = Path(confkeys.__file__).parent.parent
 MODULES = ("agents", "archive", "gitops", "doctor", "pipeline", "kinds")
 LITERAL_FALLBACK = re.compile(
     r"""\.get\(\s*["'](timeout_s|max_sendbacks|security_review_role)["']\s*,\s*["'0-9]"""

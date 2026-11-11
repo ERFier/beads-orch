@@ -9,9 +9,9 @@ from beads_orch import loop, state
 from beads_orch.app import archreview, reactions
 from beads_orch.app import debt as app_debt
 from beads_orch.app import events as app_events
-from beads_orch.config import C
 from beads_orch.core.events import UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform.config import C
 from tests.integration import test_flaky_debt as flaky
 from tests.integration.test_change_merge import env  # noqa: F401  (fixture)
 from tests.integration.test_gate_debt import DB, fill

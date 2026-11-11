@@ -96,7 +96,7 @@ def test_req265_agent_run_outside_orch_run_starts_at_once(tmp_path, monkeypatch)
 def test_req265_tool_limit_second_run_starts_after_first_ended(tmp_path, monkeypatch):
     import threading
 
-    from beads_orch import schedule
+    from beads_orch.platform import schedule
 
     pool = _agent_env(tmp_path, monkeypatch, {"cmd": ["x"], "max_parallel": 1})
     pool.install(pool.Admission(limits=lambda: schedule.Active(max_parallel=2, max_gates=2)))
@@ -134,7 +134,7 @@ def test_req265_tool_limit_applies_per_tool(tmp_path, monkeypatch):
     import threading
     import time
 
-    from beads_orch import schedule
+    from beads_orch.platform import schedule
 
     cfg = {"cmd": ["x"], "max_parallel": 1}
     pool = _agent_env(tmp_path, monkeypatch, cfg)
@@ -178,7 +178,7 @@ def _failing_run(kind, tmp_path, monkeypatch):
 def test_req265_failed_agent_run_releases_its_tool_slot(tmp_path, monkeypatch, kind):
     import threading
 
-    from beads_orch import schedule
+    from beads_orch.platform import schedule
 
     pool = _agent_env(tmp_path, monkeypatch, {"cmd": ["x"], "max_parallel": 1})
     adm = pool.Admission(limits=lambda: schedule.Active(max_parallel=2, max_gates=1))

@@ -16,7 +16,8 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGINT")
 SCRIPT = textwrap.dedent(
     """
     import pathlib, sys, time, types
-    from beads_orch import loop, util
+    from beads_orch import loop
+    from beads_orch.platform import util
     loop.C = types.SimpleNamespace(data=pathlib.Path(sys.argv[1]), raw={})
     loop.log = util.log
 

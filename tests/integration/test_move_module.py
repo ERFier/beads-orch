@@ -23,15 +23,19 @@ def _load():
 FILES = {
     "src/beads_orch/__init__.py": "",
     "src/beads_orch/util.py": "def log(x):\n    return x\n",
-    "src/beads_orch/config.py": "from . import util\nfrom .util import log\n\nC = log(1)\n",
+    "src/beads_orch/config.py": (
+        "import os  # type: ignore[x]\nfrom . import util\nfrom .util import log\n\nC = log(1)\n"
+    ),
     "src/beads_orch/loop.py": (
-        "from . import config, util\nfrom .config import C\nimport beads_orch.config\n\n"
+        "from . import (  # noqa: F401 - keep\n    config,\n    util,\n)\nfrom .config import C\n"
+        "import beads_orch.config\n\n"
         "def f():\n    return beads_orch.config.C + C + config.C\n"
     ),
     "src/beads_orch/app/__init__.py": "",
     "src/beads_orch/app/run.py": "from .. import config\nfrom ..config import C as K\n",
     "src/beads_orch/platform/__init__.py": "",
     "tests/test_x.py": (
+        'S = "a\u2029b\x0cc"\n'
         "from beads_orch import config\n\n"
         "def test(monkeypatch, mocker=None):\n"
         '    monkeypatch.setattr("beads_orch.config.C", 2)\n'
@@ -60,16 +64,19 @@ def test_move_rewrites_imports_patch_targets_and_docs(tree):
     changed, warns = _load().move(tree, "config", "platform.config")
     assert not (tree / "src/beads_orch/config.py").exists()
     moved = _read(tree, "src/beads_orch/platform/config.py")
-    assert "from .. import util\n" in moved and "from ..util import log\n" in moved
+    assert moved.startswith(
+        "import os  # type: ignore[x]\nfrom .. import util\nfrom ..util import log\n"
+    )
     loop = _read(tree, "src/beads_orch/loop.py")
-    assert "from . import util\nfrom .platform import config\n" in loop
+    assert "from . import util  # noqa: F401 - keep\n" in loop
+    assert "from .platform import config  # noqa: F401 - keep\n" in loop
     assert "from .platform.config import C\n" in loop
     assert "import beads_orch.platform.config\n" in loop
     assert "beads_orch.platform.config.C" in loop
     run = _read(tree, "src/beads_orch/app/run.py")
     assert run == "from ..platform import config\nfrom ..platform.config import C as K\n"
     test = _read(tree, "tests/test_x.py")
-    assert "from beads_orch.platform import config\n" in test
+    assert test.startswith('S = "a\u2029b\x0cc"\nfrom beads_orch.platform import config\n')
     assert '"beads_orch.platform.config.C"' in test and "setattr(config, 'C', 3)" in test
     assert _read(tree, "docs/a.md") == (
         "See `beads_orch.platform.config` and beads_orch.configs.\n"

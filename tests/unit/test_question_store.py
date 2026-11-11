@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-from beads_orch import util
-from beads_orch.config import C
 from beads_orch.core.units import QuestionMirror, StaleRecord
+from beads_orch.platform import util
+from beads_orch.platform.config import C
 from beads_orch.store import _fields, questions
 from beads_orch.store.questions import FileQuestions
 

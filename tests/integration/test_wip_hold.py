@@ -7,7 +7,7 @@ from datetime import datetime
 
 from beads_orch import flow, loop
 from beads_orch.app.admission import count_wip
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.state import add_run, load_state, runs, save_state
 
 DB = "csaf-toolkit"

@@ -7,9 +7,9 @@ import json
 import pytest
 
 from beads_orch.app import propagation
-from beads_orch.config import C
 from beads_orch.core.events import ChangePlanned, UnitCreated
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform.config import C
 
 AT = "2026-11-07T10:00:00Z"
 

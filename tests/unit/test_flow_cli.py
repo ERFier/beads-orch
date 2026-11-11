@@ -9,9 +9,10 @@ import sys
 
 import pytest
 
-from beads_orch import beads, cli, util
+from beads_orch import beads, cli
 from beads_orch.cli import _journal_row
-from beads_orch.config import Config
+from beads_orch.platform import util
+from beads_orch.platform.config import Config
 
 TOML = """
 [workspace]

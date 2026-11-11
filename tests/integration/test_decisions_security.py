@@ -9,7 +9,7 @@ import sys
 import pytest
 
 from beads_orch import decisions
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.state import decisions_text, load_state, save_state
 
 DB = "csaf-toolkit"

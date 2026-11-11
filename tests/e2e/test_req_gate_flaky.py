@@ -26,7 +26,7 @@ TITLE = f"Flaky tests in the {DB} gate"
 HOOKS = """
 import json
 from pathlib import Path
-from beads_orch.hooks import on
+from beads_orch.platform.hooks import on
 
 OUT = Path(__file__).with_name("seen.jsonl")
 
@@ -200,7 +200,7 @@ def test_req51_f_no_summary_lines_log_names_not_found_and_empty_tests(workspace,
 
 
 OLD_STYLE_HOOK = """
-from beads_orch.hooks import on
+from beads_orch.platform.hooks import on
 
 @on("gate_flaky")
 def old_style(db, ticket, command, output):

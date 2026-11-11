@@ -6,8 +6,8 @@ import math
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 
-from . import hooks
-from .config import Config
+from .platform import hooks
+from .platform.config import Config
 
 
 @dataclass(frozen=True)

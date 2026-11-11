@@ -8,9 +8,9 @@ from xml.etree import ElementTree as ET  # noqa: S405
 
 import pytest
 
-from beads_orch.config import Config
 from beads_orch.flowdef import build
 from beads_orch.flowrender import layout, render
+from beads_orch.platform.config import Config
 
 BPMN = "{http://www.omg.org/spec/BPMN/20100524/MODEL}"
 BPMNDI = "{http://www.omg.org/spec/BPMN/20100524/DI}"

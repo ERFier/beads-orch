@@ -16,7 +16,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from .. import approval, beads, flow, flowdef, journal, kinds, pipeline, shared, specs
+from .. import approval, beads, flow, flowdef, kinds, pipeline, shared, specs
 from ..adapters.beads import tracker
 from ..beads import (
     all_issues,
@@ -29,9 +29,20 @@ from ..beads import (
     role_of,
 )
 from ..beads import issue as bd_issue
-from ..config import C, ConfigError, all_dbs, base_of, integration_branches, level_of, root_of
+from ..core.text import one_line
 from ..core.units import UnitKind, UnitRef
 from ..gitops import _ID_OK, approval_tip, change_epic, integration_branch, ticket_base
+from ..platform import journal
+from ..platform.config import (
+    C,
+    ConfigError,
+    all_dbs,
+    base_of,
+    integration_branches,
+    level_of,
+    root_of,
+)
+from ..platform.util import change_name_of
 from ..services import flowview
 from ..services.admission import AdmissionFacts, rank_key
 from ..services.readmodel import (
@@ -53,7 +64,6 @@ from ..store.questions import questions as question_repo
 from ..store.runs import runs as run_repo
 from ..store.tickets import tickets as ticket_repo
 from ..store.work_packages import StateWorkPackages
-from ..util import change_name_of
 
 _READ_ERRORS = (ConfigError, OSError, subprocess.SubprocessError)
 _BD_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)
@@ -462,7 +472,7 @@ def build(
 
 
 def _reason(exc: Exception) -> str:
-    return flow.one_line(str(exc) or type(exc).__name__, 200)
+    return one_line(str(exc) or type(exc).__name__, 200)
 
 
 def _ok(value: object) -> bool:
@@ -498,7 +508,7 @@ def _row_facts(
         dtype = dep.get("dependency_type") if isinstance(dep, dict) else None
         if not _ok(target) or not isinstance(dtype, str) or dtype == "parent-child":
             continue
-        cut = flow.one_line(dtype, 40)
+        cut = one_line(dtype, 40)
         if cut:
             deps.append((str(target), cut))
     parent = x.get("parent")

@@ -23,22 +23,13 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import (
-    __version__,
-    agent_env,
-    beads,
-    confkeys,
-    containers,
-    journal,
-    openspec,
-    secrets,
-    skills,
-)
+from . import __version__, beads, containers, openspec, skills
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from . import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .adapters import gate as gate_adapter
 from .adapters.beads import tracker
-from .config import (
+from .platform import agent_env, confkeys, journal, secrets
+from .platform.config import (
     TIERS,
     Config,
     all_dbs,
@@ -53,7 +44,7 @@ from .config import (
     tool_strategy,
     tool_tier,
 )
-from .hooks import (
+from .platform.hooks import (
     BUILTIN_STEP_KINDS,
     REVIEW_PROVIDERS,
     STRATEGIES,
@@ -62,7 +53,16 @@ from .hooks import (
     has_key,
     register_feature,
 )
-from .util import child_env, direct_url_editable, git, own_group, program_path, sh, temp_usage
+from .platform.util import (
+    child_env,
+    direct_url_editable,
+    git,
+    own_group,
+    program_path,
+    sh,
+    temp_usage,
+)
+from .strategies import Strategy
 
 STATUSES = ("ok", "warn", "fail")
 SCOPES = ("host", "repo", "tool")
@@ -1071,7 +1071,7 @@ def _tool(ctx: Context) -> list[Result]:
                 f"install {prog} or add its directory to PATH",
             )
         ]
-    s = STRATEGIES[tool_strategy(_item(ctx), _cfg(ctx))]
+    s: Strategy = STRATEGIES[tool_strategy(_item(ctx), _cfg(ctx))]
     stem = re.split(r"[/\\]", prog)[-1].lower()
     for ext in (".exe", ".cmd", ".bat"):
         if stem.endswith(ext):
@@ -1126,7 +1126,7 @@ def _config_layers(ctx: Context) -> list[Result]:
             if ctx.config_error and "team" in ctx.config_error.lower():
                 return [Result("fail", f"team: {ctx.config_error}", _CONFIG_HINT)]
             return []
-        from .layers import user_path
+        from .platform.layers import user_path
 
         cfg = ctx.cfg
         loaded = cfg.layers
@@ -1261,7 +1261,7 @@ def _temp(ctx: Context) -> list[Result]:
 
 def _machine_settings(ctx: Context) -> list[Result]:
     """The machine-local schedule file, loaded read-only (ADR-0045, ADR-0030)."""
-    from . import schedule  # lazy: agentcli imports doctor via cli (REQ-255)
+    from .platform import schedule  # lazy: agentcli imports doctor via cli (REQ-255)
 
     path = schedule.settings_path()
     try:
@@ -1756,7 +1756,7 @@ def _live_word(s, stdout: str, stderr: str) -> str:
 
 def _live(ctx: Context) -> list[Result]:
     tool = _item(ctx)
-    s = STRATEGIES[tool_strategy(tool, ctx.cfg)]
+    s: Strategy = STRATEGIES[tool_strategy(tool, ctx.cfg)]
     cmd = list(_cfg(ctx).tools[tool].get("cmd") or [])
     argv = s.command(cmd, LIVE_PROMPT, session=str(uuid.uuid4()), resume=False)
     with tempfile.TemporaryDirectory(prefix="orch-doctor-live-", ignore_cleanup_errors=True) as tmp:
@@ -1853,8 +1853,8 @@ def _containers(ctx: Context) -> list[Result]:
 
 def _gate_backends(ctx: Context) -> list[Result]:
     from . import approval
-    from .config import GATE_STAGES
-    from .hooks import GATE_BACKENDS
+    from .platform.config import GATE_STAGES
+    from .platform.hooks import GATE_BACKENDS
 
     cfg, db = _cfg(ctx), _item(ctx)
     repo = cfg.repos[db]

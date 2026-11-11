@@ -11,11 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import config, gitops, kinds, pipeline
+from beads_orch import gitops, kinds, pipeline
 from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import Part
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform import config
+from beads_orch.platform.config import C
 from beads_orch.services import merge as merge_service
 from beads_orch.store.tickets import StateTickets, tickets
 from tests.fakes.vcs import merge_into as _vcs_merge_into

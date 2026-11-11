@@ -14,9 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import config, gitops
+from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import gate as gates
+from beads_orch.platform import config
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets
 from tests.e2e.test_flow_change_integration import (

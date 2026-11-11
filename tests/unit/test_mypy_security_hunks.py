@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, doctor, secrets
+from beads_orch import agents, doctor
+from beads_orch.platform import secrets
 
 
 @pytest.mark.parametrize("partial", [b"out\xff", "out�", None])

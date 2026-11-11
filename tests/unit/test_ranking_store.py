@@ -8,8 +8,8 @@ import json
 import pytest
 
 from beads_orch import candidates as cand
-from beads_orch.config import C
 from beads_orch.core.units import RankingRecord, RankOpen, ShownRanking, StaleRecord
+from beads_orch.platform.config import C
 from beads_orch.state import load_state, save_state
 from beads_orch.store._fields import _LOGGED, thaw
 from beads_orch.store.ranking import _flat, ranking

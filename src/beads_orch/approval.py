@@ -17,10 +17,10 @@ from typing import Any, Literal
 
 from .adapters.beads import tracker
 from .beads import all_issues, labels
-from .config import APPROVAL_DEFAULTS, GATE_STAGES, C, Config, base_of, repo_path
-from .hooks import Feature, register_feature
+from .platform.config import APPROVAL_DEFAULTS, GATE_STAGES, C, Config, base_of, repo_path
+from .platform.hooks import Feature, register_feature
+from .platform.util import clean_text, git, utc_z
 from .store.tickets import tickets
-from .util import clean_text, git, utc_z
 
 Mode = bool | Literal["policy"]
 
@@ -228,7 +228,7 @@ def unguarded_definitions(cfg: Config, db: str) -> tuple[str, ...]:
 
 def gate_definitions(cfg: Config, db: str) -> tuple[str, ...]:
     """Globs of the files that define what the repo's gate backends run (ADR-0079 Decision 8)."""
-    from .hooks import GATE_BACKENDS
+    from .platform.hooks import GATE_BACKENDS
 
     names = {n for stage in (*GATE_STAGES, "release") for n in cfg.stage_backends(db, stage)}
     globs: set[str] = set()

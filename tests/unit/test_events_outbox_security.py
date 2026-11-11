@@ -8,14 +8,14 @@ from threading import Barrier, Thread
 
 import pytest
 
-from beads_orch import hooks
 from beads_orch.app import events as app_events
-from beads_orch.config import C
 from beads_orch.core.events import UnitMerged
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
+from beads_orch.platform.util import utc_z
 from beads_orch.services.events import EventBus, SubscriberRegistry
 from beads_orch.store.outbox import StateOutbox
-from beads_orch.util import utc_z
 
 UNIT = UnitRef(UnitKind.TICKET, "db", "t-1")
 AT = utc_z()

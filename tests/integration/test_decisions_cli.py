@@ -9,8 +9,8 @@ import sys
 import pytest
 
 from beads_orch import cli, decisions
-from beads_orch.config import C
-from beads_orch.util import git
+from beads_orch.platform.config import C
+from beads_orch.platform.util import git
 
 DB = "csaf-toolkit"
 

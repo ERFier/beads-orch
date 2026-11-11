@@ -6,7 +6,7 @@ import pytest
 
 from beads_orch import loop
 from beads_orch.beads import label_add
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_req_approval_head import (
     DB,

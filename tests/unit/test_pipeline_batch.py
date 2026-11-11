@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import candidates, pipeline
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.store.runs import runs, stored
 
 from .entry_ctx import EntryContext

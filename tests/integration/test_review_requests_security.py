@@ -14,9 +14,10 @@ import stat
 
 import pytest
 
-from beads_orch import gitops, hooks, loop, reviewreq
+from beads_orch import gitops, loop, reviewreq
 from beads_orch.beads import label_add
-from beads_orch.config import C
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from beads_orch.reviewreq import Approval, Provider, Request
 from beads_orch.state import approval_of, load_state, save_state
 from beads_orch.store.tickets import tickets as ticket_repo

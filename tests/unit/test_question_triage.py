@@ -7,10 +7,11 @@ import time
 
 import pytest
 
-from beads_orch import beads, util
+from beads_orch import beads
 from beads_orch import state as S
 from beads_orch.app import questions as app_questions
-from beads_orch.config import C
+from beads_orch.platform import util
+from beads_orch.platform.config import C
 from beads_orch.store.questions import FileQuestions, question_from
 
 

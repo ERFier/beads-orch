@@ -9,8 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, config, doctor, preflight, state
+from beads_orch import cli, doctor, preflight, state
 from beads_orch.doctor import Context
+from beads_orch.platform import config
 
 
 def _ctx(roles, repos=None, tools=None):

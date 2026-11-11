@@ -11,9 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import config, shared, util
-from beads_orch.config import C
+from beads_orch import shared
 from beads_orch.core.units import StaleRecord
+from beads_orch.platform import config, util
+from beads_orch.platform.config import C
 from beads_orch.state import load_state, save_state
 from beads_orch.store import tickets as store_mod
 from beads_orch.store.tickets import tickets
@@ -333,7 +334,7 @@ def test_req681_tampered_conflict_counter_fails_closed(bad):
 
 
 def test_req681_shared_record_cannot_lower_local_conflict_counter(monkeypatch):
-    from beads_orch import config
+    from beads_orch.platform import config
 
     monkeypatch.setattr(util, "git", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
     monkeypatch.setattr(config, "repo_path", lambda db: Path("."))

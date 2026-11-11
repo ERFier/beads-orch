@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import approval, doctor, hooks
+from beads_orch import approval, doctor
 from beads_orch.approval import FileStat, Inputs, Policy, decide
-from beads_orch.config import Config
 from beads_orch.doctor import Context
+from beads_orch.platform import hooks
+from beads_orch.platform.config import Config
 
 DIRS = (("adr-dir", "docs/adr"), ("security-dir", "docs/security"), ("schemas-dir", "schemas"))
 
@@ -106,7 +107,7 @@ def _policy(tmp_path, monkeypatch, mode, body):
         encoding="utf-8",
     )
     cfg = Config().load(path)
-    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr("beads_orch.platform.config.C", cfg)
     monkeypatch.setattr(approval, "C", cfg)
     return approval.policy("sys")
 
@@ -141,7 +142,7 @@ def _doctor(tmp_path, monkeypatch, repos):
     path.write_text("".join(parts) + "[roles]\n", encoding="utf-8")
     monkeypatch.setitem(hooks.GATE_BACKENDS, "fake-local", _Def)
     cfg = Config().load(path)
-    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr("beads_orch.platform.config.C", cfg)
     monkeypatch.setattr(approval, "C", cfg)
     out = {}
     for name in repos:

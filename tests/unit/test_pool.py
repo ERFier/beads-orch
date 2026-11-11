@@ -9,7 +9,8 @@ import threading
 
 import pytest
 
-from beads_orch import journal, pool
+from beads_orch import pool
+from beads_orch.platform import journal
 
 
 def _gate(**overrides):
@@ -163,7 +164,7 @@ class _Harness:
     def __init__(self, monkeypatch, tmp_path, **limits):
         import threading
 
-        from beads_orch import schedule
+        from beads_orch.platform import schedule
 
         self.threading = threading
         self.limits = schedule.Active(max_parallel=2, **limits)
@@ -231,7 +232,7 @@ class _Harness:
 
     def close(self):
         # Unblock every waiter even when an assertion failed.
-        from beads_orch import schedule
+        from beads_orch.platform import schedule
 
         with self.adm.condition:
             self.limits = schedule.Active(max_parallel=2, max_gates=100)
@@ -798,7 +799,7 @@ def test_req267_checks_disabled(harness):
 
 
 def test_req263_job_slots(harness):
-    from beads_orch import schedule
+    from beads_orch.platform import schedule
 
     h = harness()
     assert h.adm.slots_free(1)

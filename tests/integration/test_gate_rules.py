@@ -11,11 +11,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, journal
+from beads_orch import gitops
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import gate as gates
 from beads_orch.gitops import C
+from beads_orch.platform import journal
 from beads_orch.services import gate as gate_policy
 from beads_orch.store.tickets import tickets as ticket_repo
 

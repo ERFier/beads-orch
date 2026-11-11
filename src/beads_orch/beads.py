@@ -15,11 +15,11 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from .config import all_dbs, repo_path
-from .feature_registry import Feature, register_feature
-from .flow import one_line
+from .core.text import one_line
+from .platform.config import all_dbs, repo_path
+from .platform.feature_registry import Feature, register_feature
+from .platform.util import log, sh
 from .shared import instance_id, known_instance_id
-from .util import log, sh
 
 HOLD_LABELS = frozenset({"awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"})
 

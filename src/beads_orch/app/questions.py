@@ -8,10 +8,11 @@ agent, its prompt and `depends_on`) stays in `kinds.process_answer`.
 
 from __future__ import annotations
 
-from .. import beads, kinds, state, util
+from .. import beads, kinds, state
 from ..adapters.beads import BeadsTracker
-from ..config import C, all_dbs, is_system_level, key, root_of
 from ..core.units import QuestionRecord
+from ..platform import util
+from ..platform.config import C, all_dbs, is_system_level, key, root_of
 from ..services.questions import QuestionRouter, QuestionSettings
 from ..store.questions import FileQuestions
 

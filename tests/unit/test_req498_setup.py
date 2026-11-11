@@ -8,9 +8,10 @@ from importlib import resources
 
 import pytest
 
-from beads_orch import doctor, hooks
-from beads_orch.config import Config
+from beads_orch import doctor
 from beads_orch.doctor import Context
+from beads_orch.platform import hooks
+from beads_orch.platform.config import Config
 
 PAGES = {
     "secrets": "secrets.md",
@@ -43,18 +44,20 @@ def test_req498_setup_registered():
 
 def test_req498_setup_owned_by_implementing_module():
     owners = {
-        "secrets": "beads_orch.secrets",
-        "plugins": "beads_orch.hooks",
+        "secrets": "beads_orch.platform.secrets",
+        "plugins": "beads_orch.platform.hooks",
         "prompt-overrides": "beads_orch.agents",
         "notifications": "beads_orch.notify",
         "container-engine": "beads_orch.containers",
-        "team-config": "beads_orch.layers",
-        "repo-config": "beads_orch.layers",
+        "team-config": "beads_orch.platform.layers",
+        "repo-config": "beads_orch.platform.layers",
     }
     hooks.builtin_features()
     for name, module in owners.items():
         assert hooks._FEATURE_MODULES[name] == module
-    assert {"beads_orch.secrets", "beads_orch.hooks"} <= set(hooks.BUILTIN_FEATURE_MODULES)
+    assert {"beads_orch.platform.secrets", "beads_orch.platform.hooks"} <= set(
+        hooks.BUILTIN_FEATURE_MODULES
+    )
 
 
 def test_req498_plain_workspace(tmp_path):

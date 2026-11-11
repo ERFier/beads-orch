@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from beads_orch.config import NOTIFY_EVENTS, Config, ConfigError
+from beads_orch.platform.config import NOTIFY_EVENTS, Config, ConfigError
 
 BASE = """
 [workspace]

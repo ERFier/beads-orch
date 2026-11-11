@@ -10,7 +10,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import gitops
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.services import gate as gate_policy
 
 

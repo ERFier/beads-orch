@@ -8,10 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, config, kinds, specs
+from beads_orch import agents, kinds, specs
 from beads_orch.app import gate as gates
-from beads_orch.config import Config
 from beads_orch.core.units import QuestionRecord
+from beads_orch.platform import config
+from beads_orch.platform.config import Config
 
 TOML = """
 [workspace]

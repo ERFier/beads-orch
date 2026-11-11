@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from beads_orch import hooks
+from beads_orch.platform import hooks
 from tests.unit.test_doctor_config_coverage import coverage, load_context
 
 PAGES = {

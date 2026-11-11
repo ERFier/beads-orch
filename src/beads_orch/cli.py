@@ -27,28 +27,24 @@ from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import (
+from . import (  # noqa: F401 -- importing it registers the container-engine feature
     __version__,
     approval,
     candidates,
-    containers,  # noqa: F401 -- importing it registers the container-engine feature
+    containers,
     decisions,
     doctor,
     flow,
     flowdef,
     flowrender,
-    hooks,
-    journal,
     kinds,
     openspec,
     pipeline,
     progress,
-    secrets,
     skills,
     speckit,
     specs,
     strategies,
-    util,
 )
 from .adapters.beads import tracker
 from .app import admission as _admission
@@ -74,7 +70,23 @@ from .beads import (
     set_metadata,
     unset_metadata,
 )
-from .config import (
+from .core.text import one_line
+from .core.units import RankingRecord, RankOpen, RunRequest
+from .flow import check_change_name
+from .gitops import (
+    _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
+    approval_branch,
+    approval_tip,
+    paths_text,
+)
+from .notify import event as notify_event
+from .platform import (
+    hooks,  # noqa: F401 -- importing it registers the container-engine feature
+    journal,  # noqa: F401 -- importing it registers the container-engine feature
+    secrets,  # noqa: F401 -- importing it registers the container-engine feature
+    util,  # noqa: F401 -- importing it registers the container-engine feature
+)
+from .platform.config import (
     AGENT_ANSWERERS,
     CONFIG_NAME,
     C,
@@ -89,16 +101,8 @@ from .config import (
     tool_model,
     tool_strategy,
 )
-from .core.units import RankingRecord, RankOpen, RunRequest
-from .flow import check_change_name, one_line
-from .gitops import (
-    _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
-    approval_branch,
-    approval_tip,
-    paths_text,
-)
-from .hooks import load_plugins
-from .notify import event as notify_event
+from .platform.hooks import load_plugins
+from .platform.util import git, parse_time, utc_z
 from .services.admission import rank_key
 from .services.questions import AlreadyAnswered, AskRequest
 from .services.readmodel import UNPLANNED, ApprovalView, Need, ReadModel, RepoView
@@ -120,10 +124,9 @@ from .store.ranking import thaw
 from .store.runs import runs as run_repo
 from .store.runs import stored as run_stored
 from .store.tickets import tickets as ticket_repo
-from .util import git, parse_time, utc_z
 
 if TYPE_CHECKING:
-    from .layers import Selection
+    from .platform.layers import Selection
 
 
 def agent_db(a):
@@ -1222,7 +1225,9 @@ def cmd_status(a):
                 f"  {one_line(provider, 64)}  {one_line(e['cls'], 64)}  until "
                 f"{e['until'].astimezone():%Y-%m-%d %H:%M} (local)  {clean_reason(e['detail'])}"
             )
-    from . import schedule  # lazy: agentcli imports cli and must not load schedule (REQ-255)
+    from .platform import (
+        schedule,  # lazy: agentcli imports cli and must not load schedule (REQ-255)
+    )
 
     path = schedule.settings_path()
     act = schedule.Active()
@@ -1379,8 +1384,10 @@ def _queue_reason_text(reason: str, detail: str) -> str:
 
 def cmd_queue(a):
     """Print the dispatch order and, with --all, why other tickets wait; writes nothing."""
-    from . import schedule  # lazy: agentcli imports cli and must not load schedule (REQ-255)
     from .loop import _until_text
+    from .platform import (
+        schedule,  # lazy: agentcli imports cli and must not load schedule (REQ-255)
+    )
 
     if a.repo is not None and a.repo not in C.repos:
         print(
@@ -3021,8 +3028,8 @@ def _show_role_error(a_role: str) -> str:
 
 def _show_select_role(a) -> tuple[str, str] | int:
     """Return (role, repo) for `prompts show <role> [--repo R]`, or the exit code."""
-    from .config import level_of
     from .loop import AGENTLESS_KINDS
+    from .platform.config import level_of
 
     if a.role not in C.roles:
         print(_show_role_error(a.role), file=sys.stderr)
@@ -3061,7 +3068,7 @@ def _show_select_role(a) -> tuple[str, str] | int:
 
 def _show_select_ticket(a, s) -> tuple[str, str, dict] | int:
     """Return (role, repo, issue) for `prompts show --ticket T`, or the exit code."""
-    from .config import level_of
+    from .platform.config import level_of
 
     _check_ticket_id(a.ticket)
     tid = a.ticket
@@ -3309,7 +3316,7 @@ def cmd_prompts_show(a):
     info = None
     if fitted is not None and tool is not None:
         from . import budget as _budget
-        from .config import context_tokens, prompt_share_pct
+        from .platform.config import context_tokens, prompt_share_pct
 
         info = {
             "tool": tool,
@@ -3380,7 +3387,7 @@ def _config_ticket_paths(db: str, i: dict, s: dict) -> tuple[list[str], str | No
 def _config_select(a) -> tuple[Selection, str | None] | int:
     """Resolve --repo, --role and --ticket to one Selection, or return the exit code. Ticket
     data only picks a configured repo, role or path; the `role:` label is a lookup key."""
-    from .layers import Selection
+    from .platform.layers import Selection
 
     dbs = all_dbs()
     if a.repo is not None and a.repo not in C.repos:
@@ -3441,7 +3448,8 @@ def cmd_config(a):
 
 def cmd_config_show(a):
     """Print the effective keys with their provenance; writes nothing, takes no lock (ADR-0086)."""
-    from . import layers
+    from .app import gate as app_gate
+    from .platform import layers
 
     # log lines from records() go to stderr with --json
     picked = _config_select(a)
@@ -3450,7 +3458,7 @@ def cmd_config_show(a):
     sel, note = picked
     with contextlib.redirect_stdout(sys.stderr) if a.json else contextlib.nullcontext():
         recs = layers.records(C, sel)
-        comps = layers.components(C, sel.repo, sel.paths)
+        comps = app_gate.rule_components(C, sel.repo, sel.paths)
         scopes = layers.scope_lines(C)
     if note:
         print(f"config show: {note}", file=sys.stderr)
@@ -4264,7 +4272,7 @@ def cmd_gate_run(a):
     """Replay a stage's gate for a ticket or branch; moves nothing (ADR-0079 Decision 10)."""
     from . import gitops
     from .gatebackends import RemoteBackend
-    from .hooks import GATE_BACKENDS
+    from .platform.hooks import GATE_BACKENDS
 
     names = list(a.backend or [])
     for value in (a.target, *names):
@@ -4884,7 +4892,7 @@ def _complete_roles() -> list[str]:
 
 @_completer(needs_config=False)
 def _complete_config_keys() -> list[str]:
-    from . import confkeys
+    from .platform import confkeys
 
     return [k.path for k in confkeys.KEYS]
 

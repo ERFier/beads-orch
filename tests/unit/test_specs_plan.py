@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import beads, cli, kinds, pipeline, specs
-from beads_orch.config import C
 from beads_orch.core.units import PipelineRunRecord
+from beads_orch.platform.config import C
 from beads_orch.store.runs import runs, stored
 
 

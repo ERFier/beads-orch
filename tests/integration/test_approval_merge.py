@@ -14,7 +14,7 @@ import pytest
 from beads_orch import approval, gitops, loop
 from beads_orch.app import gate as gates
 from beads_orch.beads import label_add
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.ports.vcs import MergeOutcome
 from tests.integration.test_approval_merge_head import side_commit
 from tests.integration.test_gitops import patch_vcs

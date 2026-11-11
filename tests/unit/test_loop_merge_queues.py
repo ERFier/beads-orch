@@ -10,7 +10,7 @@ import pytest
 
 from beads_orch import approval, loop, pipeline
 from beads_orch import preflight as pf
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 
 TIP = "a" * 40

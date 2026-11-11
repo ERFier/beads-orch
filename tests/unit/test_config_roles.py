@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.config import Config, ConfigError, _bad_chars, _check_role_keys
+from beads_orch.platform.config import Config, ConfigError, _bad_chars, _check_role_keys
 from tests.unit.test_config import write
 
 
@@ -107,7 +107,7 @@ def test_cross_family_on_review_loads(tmp_path):
 
 
 def test_non_dict_role_entry_skipped():
-    from beads_orch.config import _check_role_keys
+    from beads_orch.platform.config import _check_role_keys
 
     _check_role_keys({"r": "x"})
 
@@ -232,7 +232,7 @@ def conflict_cfg(tmp_path, key=None):
 
 @pytest.mark.req("REQ-220")
 def test_req220_a_key_absent_or_empty_gives_empty_string(tmp_path, monkeypatch):
-    from beads_orch import config
+    from beads_orch.platform import config
 
     for key in (None, '""'):
         cfg = Config().load(conflict_cfg(tmp_path, key))
@@ -242,7 +242,7 @@ def test_req220_a_key_absent_or_empty_gives_empty_string(tmp_path, monkeypatch):
 
 @pytest.mark.req("REQ-220")
 def test_req220_b_valid_role_loads_and_is_read(tmp_path, monkeypatch):
-    from beads_orch import config
+    from beads_orch.platform import config
 
     cfg = Config().load(conflict_cfg(tmp_path, '"resolve"'))
     monkeypatch.setattr(config, "C", cfg)

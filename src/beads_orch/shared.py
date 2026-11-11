@@ -10,9 +10,9 @@ import subprocess
 from collections.abc import Iterable
 from pathlib import Path
 
-from . import util
-from .config import C
-from .util import log, utc_z
+from .platform import util
+from .platform.config import C
+from .platform.util import log, utc_z
 
 INSTANCE_RE = re.compile(r"^orch-[0-9a-f]{12}$")
 SHARED_FIELDS = (
@@ -211,7 +211,7 @@ def migrate(s: dict) -> None:
     succeeded, so a failed write is retried at the next start. `state.json` keeps its records.
     """
     from . import beads
-    from .config import all_dbs
+    from .platform.config import all_dbs
 
     if not isinstance(s.get("tickets"), dict):
         return
@@ -307,8 +307,8 @@ def _branch_ok(db: str, tid: str, name: str) -> bool:
     last = name.rpartition("/")[2]
     if name.startswith("-") or not (last == tid or last.startswith(tid + "-")):
         return False
-    from .config import repo_path
-    from .util import git
+    from .platform.config import repo_path
+    from .platform.util import git
 
     try:
         done = git("check-ref-format", "--branch", name, cwd=repo_path(db), check=False)
@@ -346,7 +346,7 @@ def adopt(s: dict, db: str, row: dict) -> None:
         if rec.branch is None and _branch_ok(db, tid, name):
             changes["branch"] = name
         else:
-            from .flow import one_line
+            from .core.text import one_line
 
             log(f"state: {tid} branch {one_line(name, 80)!r} in Beads ignored")
     if fresh:
@@ -374,7 +374,7 @@ def review_of(row: dict) -> str | None:
     head, dot, tail = rid.rpartition(".") if isinstance(rid, str) else ("", "", "")
     if dot and tail.isdigit() and head == value:
         return value
-    from .flow import one_line
+    from .core.text import one_line
 
     log(f"{rid}: review_of {one_line(value, 80)} is not its parent; ignored")
     return None

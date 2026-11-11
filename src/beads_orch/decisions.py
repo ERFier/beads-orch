@@ -22,8 +22,8 @@ from .adapters.beads import tracker
 from .approval import clean
 from .beads import change_value_ok
 from .core.units import TicketRecord
-from .hooks import Feature, register_feature
-from .util import git, log
+from .platform.hooks import Feature, register_feature
+from .platform.util import git, log
 
 AREA_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 ADR_RE = re.compile(r"ADR-[0-9]{4,6}")

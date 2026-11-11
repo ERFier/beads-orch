@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from beads_orch.config import PROMPT_CAP_DEFAULTS, Config, ConfigError
+from beads_orch.platform.config import PROMPT_CAP_DEFAULTS, Config, ConfigError
 from tests.unit.test_config import write
 
 
@@ -47,7 +47,7 @@ def test_req524_share_out_of_range_on_reload(tmp_path, capsys):
 
 
 def test_req524_defaults(tmp_path):
-    from beads_orch import config as c
+    from beads_orch.platform import config as c
 
     cfg = load(tmp_path, extra="[tools.t1]\nagent = 'x'\n")
     assert c.context_tokens("t1", cfg) == 128000
@@ -68,7 +68,7 @@ def test_req526_cap_out_of_range(tmp_path, value):
 
 
 def test_req526_caps_merge_with_defaults(tmp_path):
-    from beads_orch import config as c
+    from beads_orch.platform import config as c
 
     cfg = load(tmp_path, extra="[repos.sys.prompt_caps]\nspec = 100\n")
     caps = c.prompt_caps("sys", cfg)

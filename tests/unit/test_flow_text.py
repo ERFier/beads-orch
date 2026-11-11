@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import pytest
 
 from beads_orch import flow
+from beads_orch.core.text import one_line
 
 NOW = datetime(2026, 10, 17, 12, 0, tzinfo=UTC)
 
@@ -24,17 +25,17 @@ def test_change_name_rejects(name):
 
 
 def test_one_line_cases():
-    assert flow.one_line("a\x1b[2Jb\nsecond") == "a?[2Jb"
-    out = flow.one_line("\x1b]52;c;cm0gLXJm\x07x")
+    assert one_line("a\x1b[2Jb\nsecond") == "a?[2Jb"
+    out = one_line("\x1b]52;c;cm0gLXJm\x07x")
     assert "\x1b" not in out and "\x07" not in out
-    assert flow.one_line("x y") == "x"
-    assert flow.one_line("x\ry") == "x"
-    assert flow.one_line("‮evil").startswith("?")
-    assert flow.one_line("a​b") == "a?b"
-    assert len(flow.one_line("a" * 200)) == 80
-    assert flow.one_line("abcdefgh", n=5) == "abcde"
-    assert flow.one_line(None) == ""
-    assert flow.one_line("") == ""
+    assert one_line("x y") == "x"
+    assert one_line("x\ry") == "x"
+    assert one_line("‮evil").startswith("?")
+    assert one_line("a​b") == "a?b"
+    assert len(one_line("a" * 200)) == 80
+    assert one_line("abcdefgh", n=5) == "abcde"
+    assert one_line(None) == ""
+    assert one_line("") == ""
 
 
 def test_age_text():

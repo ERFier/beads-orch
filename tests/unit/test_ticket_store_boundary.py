@@ -11,7 +11,7 @@ The `specs` section (REQ-613, ADR-0131) is a second group: only `state.py` and
 `store/changes.py` may touch it. `"specs"` as a folder name is not a state access.
 
 The questions group (REQ-638, ADR-0136) adds three checks: the section `wps` only in `state.py`
-and `store/work_packages.py`, the attribute `.qdir` only in `config.py` and
+and `store/work_packages.py`, the attribute `.qdir` only in `platform/config.py` and
 `store/questions.py`, no definition or call of a removed question helper, and no call of `put`,
 `update` or `claim` of the question store inside a `with state_lock():` body.
 
@@ -39,7 +39,7 @@ QUESTIONS_GROUP = (
     frozenset({"wps"}),
     frozenset({"state.py", "store/work_packages.py"}),
 )
-QDIR_EXEMPT = frozenset({"config.py", "store/questions.py"})
+QDIR_EXEMPT = frozenset({"platform/config.py", "store/questions.py"})
 REMOVED_HELPERS = frozenset(
     {
         "q_save", "q_all", "q_file", "q_open_for", "q_by_ticket", "q_by_any_id",

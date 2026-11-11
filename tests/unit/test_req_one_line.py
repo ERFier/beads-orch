@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from beads_orch.flow import one_line
+from beads_orch.core.text import one_line
 
 
 def test_req110_escape_sequence_and_second_line():

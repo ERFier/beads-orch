@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import gitops
-from beads_orch.config import C
-from beads_orch.util import change_name_of, replan_of
+from beads_orch.platform.config import C
+from beads_orch.platform.util import change_name_of, replan_of
 
 KEY = "db:replan/x-7"
 PARENT = {"id": "x-7", "title": "Parent", "issue_type": "bug", "labels": []}

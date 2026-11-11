@@ -8,7 +8,8 @@ from datetime import date
 
 import pytest
 
-from beads_orch import cli, journal
+from beads_orch import cli
+from beads_orch.platform import journal
 
 
 def g(start="2026-10-17T12:00:00+00:00", dur=10, stage="merge", **kw):

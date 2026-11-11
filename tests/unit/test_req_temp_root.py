@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch.config import Config, ConfigError
+from beads_orch.platform.config import Config, ConfigError
 
 TOML = """
 [workspace]

@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..core.units import RECORD_SCHEMA
-from ..util import log
+from ..platform.util import log
 
 META = ("version", "schema")
 

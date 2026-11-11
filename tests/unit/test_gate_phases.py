@@ -8,8 +8,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import gatephases, journal
+from beads_orch import gatephases
 from beads_orch.gatephases import Phases, Reader, parse_line
+from beads_orch.platform import journal
 
 START = datetime(2026, 11, 3, tzinfo=UTC)
 

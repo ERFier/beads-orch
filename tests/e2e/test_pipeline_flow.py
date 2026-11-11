@@ -18,7 +18,8 @@ KEY = f"{REPO}:{FOLDER}"
 
 PLUGIN = """
 import json, os
-from beads_orch import hooks, pipeline
+from beads_orch import pipeline
+from beads_orch.platform import hooks
 
 
 @hooks.on("needs_human")

@@ -285,7 +285,7 @@ def _due(gd):  # noqa: F811
 
 @pytest.mark.req("REQ-703")
 def test_req703_journal_unreadable_still_files_the_review_with_empty_gate_data(gd):  # noqa: F811
-    from beads_orch import journal
+    from beads_orch.platform import journal
 
     journal.path().parent.mkdir(parents=True, exist_ok=True)
     journal.path().unlink(missing_ok=True)

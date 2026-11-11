@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, hooks, loop
-from beads_orch.config import C
+from beads_orch import gitops, loop
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from beads_orch.reviewreq import LOGIN_RE, Approval, Provider, Request
 from beads_orch.state import load_state, save_state
 from tests.fakes.review_host import ReviewHost

@@ -10,8 +10,9 @@ import time
 
 import pytest
 
-from beads_orch import gatephases, util
+from beads_orch import gatephases
 from beads_orch.app import gate as gates
+from beads_orch.platform import util
 
 pytestmark = pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc")
 
@@ -112,7 +113,7 @@ def test_req539_hung_rerun_fails_the_gate_and_frees_a_pending_install(tmp_path, 
     import threading
 
     from beads_orch import pipeline, pool, progress
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     def git(*a):
         subprocess.run(

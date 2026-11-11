@@ -10,8 +10,9 @@ import types
 
 import pytest
 
-from beads_orch import config as config_mod
-from beads_orch.config import (
+from beads_orch.pipeline import render
+from beads_orch.platform import config as config_mod
+from beads_orch.platform.config import (
     DEFAULT_GATE_SHELL,
     PIPELINE_DEFAULTS,
     C,
@@ -24,7 +25,6 @@ from beads_orch.config import (
     tool_provider,
     tool_strategy,
 )
-from beads_orch.pipeline import render
 
 BASE = """
 {general}
@@ -292,7 +292,7 @@ def test_config_keyring_service_defaults_or_uses_configured_value(tmp_path, body
 
 
 def test_req196_d_reload_switches_secret_env_reference(tmp_path):
-    from beads_orch import secrets
+    from beads_orch.platform import secrets
 
     C.__init__()
     p = tools_cfg(tmp_path, '\n[notify]\nntfy_token = { secret = "token", env = "A_TOKEN" }\n')
@@ -309,7 +309,7 @@ def test_req196_d_reload_switches_secret_env_reference(tmp_path):
 
 
 def test_req197_failed_secret_reload_keeps_old_reference_and_hides_bad_name(tmp_path, capsys):
-    from beads_orch import secrets
+    from beads_orch.platform import secrets
 
     C.__init__()
     p = tools_cfg(tmp_path, '\n[notify]\nntfy_token = { secret = "token", env = "A_TOKEN" }\n')
@@ -334,7 +334,7 @@ def _reload_with(p, old, new):
 
 
 def test_req196_c_reload_to_malformed_file_keeps_tables_and_drop(tmp_path, capsys):
-    from beads_orch import secrets
+    from beads_orch.platform import secrets
 
     C.__init__()
     p = tools_cfg(tmp_path, '\n[notify]\nntfy_token = { secret = "token", env = "A_TOKEN" }\n')

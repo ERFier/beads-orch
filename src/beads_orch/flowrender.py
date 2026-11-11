@@ -6,8 +6,8 @@ import json
 import re
 import xml.etree.ElementTree as ET
 
-from .flow import one_line
-from .journal import duration_text
+from .core.text import one_line
+from .platform.journal import duration_text
 
 
 def _identifier(value: object) -> str:

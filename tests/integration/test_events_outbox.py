@@ -9,11 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, hooks, specs, state
+from beads_orch import gitops, specs, state
 from beads_orch.app import events as app_events
 from beads_orch.app import merge as app_merge
-from beads_orch.config import C
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from beads_orch.services.events import EventBus
 from beads_orch.store.outbox import StateOutbox
 

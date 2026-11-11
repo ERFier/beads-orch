@@ -14,8 +14,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import kinds
-from beads_orch.config import _strategy_name
-from beads_orch.state import _acquire_lock, _release_lock, clean_reason
+from beads_orch.platform.config import _strategy_name
+from beads_orch.platform.statelock import _acquire_lock, _release_lock
+from beads_orch.state import clean_reason
 from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow import _OutputWatcher, _send_interrupt, _start_orch_bg
 from tests.e2e.test_req_pause_loop import _entry, _seed
@@ -170,7 +171,7 @@ def test_req187_c_invalid_bounds_exit_1_and_leave_state(workspace, args):
 
 
 SPIES = """
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 open({marker!r}, "a").write("loaded\\n")
 
@@ -244,7 +245,7 @@ kinds.run_agent = run_agent
 """
 RECORD_ALL = """
 import json
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 def _rec(name):
@@ -259,7 +260,7 @@ for _n in ("provider_paused", "provider_resumed", "notify"):
     hooks.on(_n)(_rec(_n))
 """
 RESUMED_BOOM = """
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 @hooks.on("provider_resumed")
@@ -547,8 +548,8 @@ def test_req259_hold_logged_once_per_change(workspace, tmp_path, monkeypatch):
 
 
 def test_req259_gate_debt_and_notifications_not_held(workspace, tmp_path, monkeypatch):
-    from beads_orch import journal
-    from beads_orch.config import C
+    from beads_orch.platform import journal
+    from beads_orch.platform.config import C
 
     ws = workspace()
     path = ws.sys / "orch.toml"
@@ -692,7 +693,7 @@ def test_req255_agentcli_does_not_import_schedule():
     src = os.path.dirname(next(iter(beads_orch.__path__)))
     code = (
         "import sys; sys.path.insert(0, sys.argv[1]); import beads_orch.agentcli; "
-        "sys.exit(1 if 'beads_orch.schedule' in sys.modules else 0)"
+        "sys.exit(1 if 'beads_orch.platform.schedule' in sys.modules else 0)"
     )
     done = subprocess.run(
         [sys.executable, "-I", "-c", code, os.path.abspath(src)], capture_output=True, text=True

@@ -10,7 +10,7 @@ import sys
 
 import pytest
 
-from beads_orch import util
+from beads_orch.platform import util
 
 # ---------------------------------------------------------------------------
 # resolve() — bare name present on PATH
@@ -457,7 +457,8 @@ def test_req260_agent_env_has_no_worker_count(monkeypatch, tmp_path):
     """`run_agent` under a gate_workers=2, nice=10 profile: nice yes, ORCH_GATE_WORKERS never."""
     from types import SimpleNamespace
 
-    from beads_orch import agents, config, schedule
+    from beads_orch import agents
+    from beads_orch.platform import config, schedule
 
     class Strat:
         name = "spy"

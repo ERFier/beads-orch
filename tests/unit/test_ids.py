@@ -11,8 +11,8 @@ from contextlib import contextmanager
 import pytest
 
 from beads_orch import cli, gitops, state
-from beads_orch.config import C
 from beads_orch.gitops import adr_file_number, parse_id_lines
+from beads_orch.platform.config import C
 from beads_orch.state import IdNumber, counted_top, load_state, reserve_ids, save_state
 
 

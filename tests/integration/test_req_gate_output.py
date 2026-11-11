@@ -16,10 +16,10 @@ import time
 
 import pytest
 
-from beads_orch import schedule, util
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform import schedule, util
+from beads_orch.platform.config import C
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
 
@@ -431,7 +431,7 @@ def test_req260_worker_count_is_a_plain_integer(repo, cfg, monkeypatch):
 @pytest.mark.req("REQ-540")
 @pytest.mark.skipif(not os.path.isdir("/proc/self"), reason="needs /proc")
 def test_req540_normal_gate_records_idle_max(repo, cfg, monkeypatch, tmp_path):
-    from beads_orch import journal
+    from beads_orch.platform import journal
 
     monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(C, "tmp_root", None, raising=False)

@@ -330,7 +330,7 @@ class _Config:
 def test_hook_helper_deselects_only_unaffected_integration_and_e2e(tmp_path, monkeypatch):
     root = conftest.TESTS.parent
     changed = tmp_path / "changed"
-    changed.write_bytes(b"src/beads_orch/journal.py\0")
+    changed.write_bytes(b"src/beads_orch/platform/journal.py\0")
     monkeypatch.setenv("ORCH_GATE_CHANGED", str(changed))
     monkeypatch.setenv("ORCH_GATE_SCOPE", "integration")
     unit = _Item(conftest.TESTS / "unit" / "test_affected.py")

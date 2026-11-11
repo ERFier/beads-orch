@@ -163,7 +163,7 @@ def test_req19_a_never_reads_package_file_content(pkg, monkeypatch):
 PLUGIN = """
 import os
 from beads_orch import agents
-from beads_orch.hooks import on
+from beads_orch.platform.hooks import on
 
 _real = agents.install_fingerprint
 _calls = [0]

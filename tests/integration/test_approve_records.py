@@ -11,7 +11,7 @@ import pytest
 
 from beads_orch import cli, gitops
 from beads_orch.adapters import git as agit
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
 BRANCH = "feature/work"

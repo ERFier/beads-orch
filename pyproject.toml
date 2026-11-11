@@ -81,7 +81,7 @@ module = [
     "beads_orch.cli",
     "beads_orch.doctor",
     "beads_orch.gitops",
-    "beads_orch.hooks",
+    "beads_orch.platform.hooks",
     "beads_orch.kinds",
     "beads_orch.loop",
     "beads_orch.openspec",
@@ -90,7 +90,7 @@ module = [
     "beads_orch.speckit",
     "beads_orch.specs",
     "beads_orch.state",
-    "beads_orch.util",
+    "beads_orch.platform.util",
 ]
 disallow_untyped_defs = false
 disallow_incomplete_defs = false

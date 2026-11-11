@@ -156,7 +156,7 @@ def test_req646_undrain_between_load_and_save_stays_ended(workspace, monkeypatch
 
     from beads_orch import loop
     from beads_orch.app.admission import AdmissionFacts, Drain
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
     from beads_orch.state import load_state
 
     ws = workspace()

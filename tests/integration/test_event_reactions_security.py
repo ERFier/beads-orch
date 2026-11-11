@@ -6,12 +6,13 @@ import json
 
 import pytest
 
-from beads_orch import hooks, pipeline
+from beads_orch import pipeline
 from beads_orch.app import events as app_events
 from beads_orch.app import reactions
-from beads_orch.config import C
 from beads_orch.core.events import UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from tests.integration import test_pipeline_follow_up as fx
 from tests.integration.test_pipeline_follow_up import (  # noqa: F401 - fixtures and helpers
     ARCHIVE,

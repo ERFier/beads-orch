@@ -15,7 +15,7 @@ from beads_orch.candidates import (
     input_text,
     is_candidate,
 )
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.specs import change_group as real_change_group
 from beads_orch.store.runs import runs
 

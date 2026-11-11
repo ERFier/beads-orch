@@ -11,13 +11,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, gitops, kinds, loop, pipeline, schedule
+from beads_orch import cli, gitops, kinds, loop, pipeline
 from beads_orch import notify as notify_module
 from beads_orch.app import gate as gates
-from beads_orch.config import C
 from beads_orch.core.units import PipelineRunRecord
 from beads_orch.notify import Notification
-from beads_orch.schedule import Active
+from beads_orch.platform import schedule
+from beads_orch.platform.config import C
+from beads_orch.platform.schedule import Active
 from beads_orch.store.questions import question_from
 
 from .ranking_view import record
@@ -229,7 +230,7 @@ def test_req343_needs_human_leaves_out_title_when_read_fails(sent, monkeypatch):
 @pytest.mark.req("REQ-342")
 def test_req342_no_untyped_callers():
     offenders = []
-    for path in sorted(SRC.glob("*.py")):
+    for path in sorted(SRC.rglob("*.py")):
         if path.name == "notify.py":
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):

@@ -8,7 +8,7 @@ import pytest
 
 from beads_orch import flow, loop
 from beads_orch.app import admission
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.services.admission import AdmissionFacts
 from beads_orch.state import is_new
 from beads_orch.state import runs as state_runs

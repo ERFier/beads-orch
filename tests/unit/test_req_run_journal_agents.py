@@ -7,8 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, budget, config, journal, kinds, specs
-from beads_orch.config import Config
+from beads_orch import agents, budget, kinds, specs
+from beads_orch.platform import config, journal
+from beads_orch.platform.config import Config
 
 TOML = """
 [workspace]
@@ -450,7 +451,7 @@ def test_req532_older_agent_lines_give_the_same_metrics_totals(tmp_path, monkeyp
     from argparse import Namespace
 
     from beads_orch import cli
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     def agent_line(i, prompt):
         e = {"v": 1, "type": "agent", "ticket": f"a.{i}", "repo": "r", "kind": "work",

@@ -13,10 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import util
 from beads_orch.agents import run_agent
-from beads_orch.config import C
-from beads_orch.util import cmdline_of, end_leftovers, find_marked
+from beads_orch.platform import util
+from beads_orch.platform.config import C
+from beads_orch.platform.util import cmdline_of, end_leftovers, find_marked
 
 WINDOWS = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")

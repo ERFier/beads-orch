@@ -11,7 +11,7 @@ from tests.integration.test_agentcli import run_agentcli
 DB = "csaf-toolkit"
 SPY = """
 import json
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 @hooks.on("notify")

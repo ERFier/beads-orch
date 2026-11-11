@@ -7,8 +7,8 @@ import os
 import pytest
 
 from beads_orch import cli
-from beads_orch import config as config_mod
-from beads_orch.config import Config, ConfigError
+from beads_orch.platform import config as config_mod
+from beads_orch.platform.config import Config, ConfigError
 from tests.unit.test_config import write
 
 

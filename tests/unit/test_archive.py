@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import archive, config, shared, util
+from beads_orch import archive, shared
+from beads_orch.platform import config, util
 from beads_orch.store.tickets import tickets as ticket_repo
 
 

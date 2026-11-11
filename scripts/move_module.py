@@ -2,11 +2,13 @@
 
     python scripts/move_module.py config platform.config [--dry-run]
 
-Rewrites, in src/, tests/, scripts/ and docs/:
+Rewrites, in src/, tests/, scripts/, docs/ and pyproject.toml:
 - `from beads_orch import config` / `from . import config` (any level, also in lists),
 - `import beads_orch.config` and `from beads_orch.config import X` / `from .config import X`,
 - the moved module's own relative imports (its package depth changes),
-- strings and dotted names `beads_orch.config.` / `beads_orch.config"` (mock.patch targets, docs).
+- strings and dotted names `beads_orch.config.` / `beads_orch.config"` (mock.patch targets, docs),
+- module names in pyproject.toml (the mypy overrides).
+This script itself and the ADRs under docs/adr/ (records of their time) are never rewritten.
 Module-object monkeypatches (`monkeypatch.setattr(config, ...)`) need no change when the basename
 stays. Prints every file it changed and every line it could not rewrite safely.
 """
@@ -15,13 +17,17 @@ from __future__ import annotations
 
 import argparse
 import ast
+import io
 import re
 import subprocess
+import tokenize
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 PKG = "beads_orch"
 SCAN = ("src", "tests", "scripts", "docs")
+ROOT_FILES = ("pyproject.toml",)  # mypy overrides name modules
+KEEP_AS_WRITTEN = ("docs/adr/",)
 TEXT = frozenset({".md", ".toml", ".yaml", ".yml", ".txt", ".cfg"})
 
 
@@ -61,7 +67,9 @@ def rewrite_python(
     """Return new source and warnings. `old`/`new` are absolute dotted names (beads_orch.x)."""
     src = path.read_text(encoding="utf-8")
     tree = ast.parse(src)
-    lines = src.splitlines(keepends=True)
+    # Split on "\n" only: ast counts lines that way, str.splitlines also breaks at \f, \u2028 ...
+    lines = src.split("\n")
+    lines = [x + "\n" for x in lines[:-1]] + ([lines[-1]] if lines[-1] else [])
     pkg_now = package_of(src_root, path) if src_root in path.parents else []
     # The moved file sits at its new place; its relative imports were written for the old place.
     pkg_then = (
@@ -95,7 +103,7 @@ def rewrite_python(
                         )
                 else:
                     out.append(f"import {a.name}" + (f" as {a.asname}" if a.asname else ""))
-            if changed or path == moved_file:
+            if changed:
                 edits.append(
                     (
                         node.lineno,
@@ -133,10 +141,30 @@ def rewrite_python(
             (node.lineno, node.end_lineno or node.lineno, "".join(indent + s + "\n" for s in stmts))
         )
     for start, end, text in sorted(edits, reverse=True):
+        original = "".join(lines[start - 1 : end])
+        notes = _comments(original)
+        if notes:  # keep noqa, type-ignore and other notes on every rewritten line
+            text = "".join(f"{x}  {notes}\n" for x in text.rstrip("\n").split("\n"))
+        if _code(text) == _code(original):
+            continue
         lines[start - 1 : end] = [text]
     result = "".join(lines)
     result = re.sub(rf"\b{re.escape(old)}(?=[.\"'\s:)\]])", new, result)
     return result, warns
+
+
+def _comments(text: str) -> str:
+    """The comments of a statement's source, joined; "" when it has none."""
+    try:
+        toks = tokenize.generate_tokens(io.StringIO(text).readline)
+        return "  ".join(tok.string for tok in toks if tok.type == tokenize.COMMENT)
+    except (tokenize.TokenError, IndentationError):
+        return ""
+
+
+def _code(text: str) -> str:
+    """A statement's source without comments and whitespace, to see whether a rewrite changes it."""
+    return re.sub(r"#[^\n]*|[\s()]|,(?=\s*[)\n])", "", text)
 
 
 def _alias(a: ast.alias) -> str:
@@ -172,22 +200,26 @@ def move(
     moved = None if dry_run else dst_file
     changed: list[Path] = []
     warns: list[str] = []
-    for top in SCAN:
-        for path in sorted((root / top).rglob("*")):
-            if not path.is_file() or "__pycache__" in path.parts:
-                continue
-            before = path.read_text(encoding="utf-8") if path.suffix in TEXT | {".py"} else None
-            if before is None:
-                continue
-            if path.suffix == ".py":
-                text, w = rewrite_python(src, path, old, new, moved)
-                warns += w
-            else:
-                text = re.sub(rf"\b{re.escape(old)}\b", new, before)
-            if text != before:
-                changed.append(path.relative_to(root))
-                if not dry_run:
-                    path.write_text(text, encoding="utf-8")
+    roots = [p for p in (root / f for f in ROOT_FILES) if p.is_file()]
+    me = Path(__file__).resolve()
+    for path in roots + [p for top in SCAN for p in sorted((root / top).rglob("*"))]:
+        rel = path.relative_to(root).as_posix()
+        if not path.is_file() or "__pycache__" in path.parts or path.resolve() == me:
+            continue
+        if rel.startswith(KEEP_AS_WRITTEN):  # ADRs record history; their paths stay
+            continue
+        before = path.read_text(encoding="utf-8") if path.suffix in TEXT | {".py"} else None
+        if before is None:
+            continue
+        if path.suffix == ".py":
+            text, w = rewrite_python(src, path, old, new, moved)
+            warns += w
+        else:
+            text = re.sub(rf"\b{re.escape(old)}\b", new, before)
+        if text != before:
+            changed.append(path.relative_to(root))
+            if not dry_run:
+                path.write_text(text, encoding="utf-8")
     return changed, warns
 
 

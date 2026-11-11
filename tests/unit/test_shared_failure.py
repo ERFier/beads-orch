@@ -6,8 +6,8 @@ import pytest
 
 from beads_orch import gitops
 from beads_orch.app import gate as gates
-from beads_orch.config import C
 from beads_orch.gitops import FixCandidate
+from beads_orch.platform.config import C
 from beads_orch.services import gate as gate_policy
 from tests.linearity import assert_linear
 

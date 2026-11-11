@@ -103,7 +103,7 @@ def test_req506_pipeline_after_the_batch(monkeypatch):
 
 
 def test_bug_batch_change_name():
-    from beads_orch.util import change_name_of
+    from beads_orch.platform.util import change_name_of
 
     assert change_name_of("db:bug-batch/gate-bugs") == "bugs-gate-bugs"
     assert change_name_of("db:openspec/changes/x") == "x"

@@ -14,8 +14,8 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import budget, kinds
-from beads_orch.config import C
 from beads_orch.core.units import QuestionRecord
+from beads_orch.platform.config import C
 
 CORE = 15000  # tokens: above the budget of a 128000 window (12800), below that of 1000000
 WHY = "ticket context 58.6 KiB over the budget 50 KiB of tool {tool}; split or compact the ticket"

@@ -12,8 +12,8 @@ from dataclasses import replace
 
 import pytest
 
-from beads_orch.config import Config
 from beads_orch.flowdef import build, validate
+from beads_orch.platform.config import Config
 from beads_orch.services.flowview import (
     ChangeRecord,
     GraphFacts,

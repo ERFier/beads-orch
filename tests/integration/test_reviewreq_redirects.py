@@ -8,7 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 
 from beads_orch import reviewreq as rr
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.fakes.review_host import ReviewHost
 
 HEAD = "a" * 40

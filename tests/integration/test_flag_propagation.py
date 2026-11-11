@@ -10,9 +10,9 @@ import pytest
 from beads_orch import candidates, gitops, pipeline, specs
 from beads_orch.app import debt, propagation
 from beads_orch.app import events as app_events
-from beads_orch.config import C
 from beads_orch.core.events import ChangePlanned, UnitCreated, UnitMerged
 from beads_orch.core.units import ChangeRecord, RankingRecord, UnitKind, UnitRef
+from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 from tests.unit.entry_ctx import EntryContext
 

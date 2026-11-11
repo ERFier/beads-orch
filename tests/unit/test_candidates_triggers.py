@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 import pytest
 
 from beads_orch import beads, candidates, loop
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 

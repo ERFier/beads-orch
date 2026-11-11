@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch.app import debt
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.integration.test_prompts import FIRST_LINES, PROMPTS, _raw
 
 DB = "db"

@@ -10,13 +10,14 @@ import statistics
 from datetime import datetime
 from pathlib import PurePosixPath
 
-from .. import config, decisions, hooks, journal, state
+from .. import decisions, state
 from ..beads import bd_create, ensure_ticket, list_issues, notes_append
-from ..config import C, all_dbs
+from ..platform import config, hooks, journal
+from ..platform.config import C, all_dbs
+from ..platform.util import git, log, parse_time, utc_z
 from ..services import archreview as review
 from ..store._fields import thaw
 from ..store.tickets import tickets
-from ..util import git, log, parse_time, utc_z
 
 SECTION = "architecture_review"
 _logged: set[str] = set()  # repos whose malformed entry was logged (once per process)

@@ -17,15 +17,16 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Final
 
-from .. import flowdef, journal
-from ..config import C
+from .. import flowdef
 from ..core.events import UnitTransitioned
 from ..core.flow import DriftKind, FlowEdge, FlowMachine, FlowState, Refusal, Transition
+from ..core.text import one_line
 from ..core.units import UnitKind, UnitRef
-from ..flow import one_line
-from ..hooks import Feature, register_feature
+from ..platform import journal
+from ..platform.config import C
+from ..platform.hooks import Feature, register_feature
+from ..platform.util import log, utc_z
 from ..services.flowengine import FLAGS, FlowEngine
-from ..util import log, utc_z
 
 #: An effect gets the database, the unit, the decided transition and the working copy (or None).
 Effect = Callable[[str, str, Transition, Any], None]

@@ -10,7 +10,7 @@ import subprocess  # noqa: F401 - tests patch preflight.subprocess.run (same mod
 
 from . import doctor
 from .doctor import resolve_gate_shell  # noqa: F401 - kept for callers and tests
-from .util import log
+from .platform.util import log
 
 _resolve_one = doctor.resolve_program
 

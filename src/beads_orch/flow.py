@@ -7,7 +7,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import NamedTuple
 
-from .config import key, root_of
+from .platform.config import key, root_of
 from .ports.units import ChangeRepository
 from .store.changes import changes as change_repo
 from .store.runs import runs as run_repo
@@ -211,15 +211,6 @@ def check_change_name(name: str) -> str:
     ):
         raise ValueError(f"invalid change name: {name!r}")
     return name
-
-
-def one_line(text: object, n: int = 80) -> str:
-    """Return the first line of untrusted text, made printable and cut to n characters."""
-    if text is None:
-        return ""
-    lines = str(text).splitlines()
-    first = lines[0] if lines else ""
-    return "".join(ch if ch.isprintable() else "?" for ch in first)[:n]
 
 
 def age_text(ts: str | None, now: datetime) -> str:

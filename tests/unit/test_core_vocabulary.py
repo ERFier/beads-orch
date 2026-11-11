@@ -561,7 +561,7 @@ def test_req633_triage_transition():
 
 def test_req633_transitions_match_todays_writers(monkeypatch, tmp_path):
     """The question service writes the dicts the old writers wrote, field for field."""
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
     from beads_orch.services.questions import QuestionRouter, QuestionSettings
     from beads_orch.store.questions import FileQuestions
 
@@ -834,7 +834,7 @@ def test_triggers_collected_merges_sources_for_a_release_run():
 @pytest.fixture
 def legacy(monkeypatch):
     from beads_orch import pipeline
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(pipeline, "log", lambda *a, **k: None)
     monkeypatch.setattr(pipeline, "_run_event", lambda *a, **k: None)

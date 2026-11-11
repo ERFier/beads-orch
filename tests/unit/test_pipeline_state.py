@@ -8,10 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, config, gitops, hooks, pipeline
+from beads_orch import beads, gitops, pipeline
 from beads_orch.app import events, reactions
-from beads_orch.config import C, ConfigError
 from beads_orch.core.units import PipelineRunRecord, ReleaseRunRecord
+from beads_orch.platform import config, hooks
+from beads_orch.platform.config import C, ConfigError
 from beads_orch.store import runs as run_store
 from beads_orch.store.runs import runs, stored
 

@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import kinds, specs
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.integration.test_changeflow_sites import (  # noqa: F401
     _moves,
     _unit,

@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import TypeGuard
 
-from . import hooks, journal, specs
+from . import specs
 from .app import admission
 from .approval import clean
 from .beads import (
@@ -35,8 +35,8 @@ from .beads import (
     set_parent,
     set_priority,
 )
-from .config import C, Config, all_dbs, integration_branches, root_of
 from .core.admission import StartRequest
+from .core.text import one_line
 from .core.units import (
     BugBatchRecord,
     RankingRecord,
@@ -46,7 +46,10 @@ from .core.units import (
     UnitKind,
     UnitRef,
 )
-from .flow import one_line, valid_mark
+from .flow import valid_mark
+from .platform import hooks, journal
+from .platform.config import C, Config, all_dbs, integration_branches, root_of
+from .platform.util import change_name_of, log, parse_time, replan_of, utc_z
 from .ports.units import ChangeUnit
 from .services.admission import AdmissionFacts
 from .state import save_state
@@ -54,7 +57,6 @@ from .store.changes import changes as change_repo
 from .store.ranking import legacy_pins_dropped, thaw
 from .store.ranking import ranking as ranking_repo
 from .store.tickets import tickets as ticket_repo
-from .util import change_name_of, log, parse_time, replan_of, utc_z
 
 LABEL = "openspec-candidate"
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")

@@ -2,7 +2,7 @@
 
 Every instance, relation and problem comes from `app.readmodel.build`; this module only cuts
 text, adds the flow levels and assembles the document (REQ-661). Read-only; ticket text is
-untrusted and cut with `flow.one_line` (REQ-437).
+untrusted and cut with `core.text.one_line` (REQ-437).
 """
 
 from __future__ import annotations
@@ -13,9 +13,9 @@ from typing import NamedTuple
 
 from . import flowdef
 from .app.readmodel import build
-from .config import C
-from .flow import one_line
-from .hooks import Feature, register_feature
+from .core.text import one_line
+from .platform.config import C
+from .platform.hooks import Feature, register_feature
 from .services.flowview import Scope
 from .services.readmodel import Need
 

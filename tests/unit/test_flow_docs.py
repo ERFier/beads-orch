@@ -7,9 +7,9 @@ import json
 import re
 from pathlib import Path
 
-from beads_orch.config import Config
 from beads_orch.flowdef import build
 from beads_orch.flowrender import render
+from beads_orch.platform.config import Config
 
 DOC = Path(__file__).resolve().parents[2] / "docs" / "architecture.md"
 LEVELS = ("pipeline", "change", "ticket", "review", "archive")

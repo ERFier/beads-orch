@@ -8,7 +8,7 @@ import subprocess
 import pytest
 
 from beads_orch import beads, kinds, state
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
 HOOK = """import json, os, subprocess

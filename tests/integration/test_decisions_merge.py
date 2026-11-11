@@ -6,7 +6,7 @@ import pytest
 
 from beads_orch import decisions, gitops
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_change_merge import env as change_env  # noqa: F401

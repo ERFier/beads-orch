@@ -14,7 +14,7 @@ import pytest
 import beads_orch
 from beads_orch.agents import render, write_agent_wrapper
 from beads_orch.beads import key_part
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.conftest import PROC_DEADLINE
 
 SRC = str(Path(beads_orch.__file__).parent.parent)

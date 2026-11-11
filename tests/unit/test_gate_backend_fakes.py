@@ -10,8 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import hooks
 from beads_orch.gatebackends import LocalBackend, RemoteBackend, Request
+from beads_orch.platform import hooks
 
 PLUGIN = Path(__file__).parents[1] / "fakes" / "gate_backends" / "fake_backends.py"
 

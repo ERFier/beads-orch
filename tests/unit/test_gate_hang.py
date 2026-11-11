@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gatephases, util
+from beads_orch import gatephases
 from beads_orch.app import gate as gates
+from beads_orch.platform import util
 
 
 class World:
@@ -119,7 +120,7 @@ def _hung_gate(monkeypatch, tmp_path, *, hang=True):
 
     monkeypatch.setattr(util, "sh", fake_sh)
     verdict = gates.run_gate("app", {"id": "app-7", "description": "TEST: true"}, str(tmp_path))
-    from beads_orch import journal
+    from beads_orch.platform import journal
 
     return verdict, logged, journal.read()
 
@@ -142,7 +143,8 @@ def test_req540_older_lines(monkeypatch, tmp_path, capsys):
     """A plain timeout has neither field; readers treat such lines as before."""
     from argparse import Namespace
 
-    from beads_orch import cli, journal, progress
+    from beads_orch import cli, progress
+    from beads_orch.platform import journal
 
     (ok, why, kind), _, lines = _hung_gate(monkeypatch, tmp_path, hang=False)
     assert why.startswith("Acceptance gate timed out (") and (ok, kind) == (False, "code")

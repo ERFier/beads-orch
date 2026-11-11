@@ -6,7 +6,8 @@ import subprocess
 
 import pytest
 
-from beads_orch import flow, gatebackends
+from beads_orch import gatebackends
+from beads_orch.core.text import one_line
 from beads_orch.services import gate as gate_policy
 
 DOCS = {"name": "docs", "paths": ["docs/**"], "command": "make docs", "stages": ["base"]}
@@ -67,7 +68,7 @@ def test_req691_reuse_refused_on_another_tree():
 @pytest.mark.parametrize("text", ["x" * 300, "a\nb", "", None, "tab\there\x1b[2J"])
 def test_one_line_equals_flow_one_line(text):
     for n in (80, 200):
-        assert gate_policy._one_line(text, n) == flow.one_line(text, n)
+        assert gate_policy._one_line(text, n) == one_line(text, n)
 
 
 def test_id_pattern_equals_gatebackends():

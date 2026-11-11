@@ -7,8 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import doctor, journal
+from beads_orch import doctor
 from beads_orch.doctor import Result
+from beads_orch.platform import journal
 
 _REF_START = "2026-10-20T10:00:00+00:00"
 _GATE_START = "2026-10-20T12:00:00+00:00"
@@ -512,7 +513,7 @@ def test_req180_test_budget(lines, expected):
     ],
 )
 def test_req182_c_doctor_test_budget(repo, journal, expected, tmp_path, monkeypatch):
-    from beads_orch import journal as journal_module
+    from beads_orch.platform import journal as journal_module
 
     monkeypatch.setattr(journal_module, "path", lambda: tmp_path / "journal.jsonl")
     cfg = SimpleNamespace(repos={"r": repo}, general={"journal": journal})

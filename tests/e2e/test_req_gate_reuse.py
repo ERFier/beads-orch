@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.integration.test_req_gate_reuse import (
     BAD_RECORDS,
     _clean,

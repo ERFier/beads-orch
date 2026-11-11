@@ -5,7 +5,7 @@ import string
 
 import pytest
 
-from beads_orch.layers import locate
+from beads_orch.platform.layers import locate
 
 
 def test_table_header() -> None:

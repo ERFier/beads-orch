@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TypeGuard
 
-from . import __version__, agents, candidates, config, confkeys, hooks, pool, progress
+from . import __version__, agents, candidates, pool, progress
 from .adapters.gate import run_command
 from .adapters.git import vcs
 from .agents import install_fingerprint
@@ -49,17 +49,8 @@ from .beads import (
     write_gate_command,
 )
 from .candidates import CUT_NOTE, NAME_RE, TEXT_MAX, TITLE_MAX, is_candidate
-from .config import (
-    PIPELINE_DEFAULTS,
-    C,
-    Config,
-    ConfigError,
-    all_dbs,
-    base_of,
-    integration_branches,
-    repo_path,
-)
 from .core.admission import StartRequest
+from .core.text import one_line
 from .core.units import (
     RELEASE_COMMIT_FIELDS,
     CloseCheck,
@@ -76,7 +67,7 @@ from .core.units import (
     UnitKind,
     UnitRef,
 )
-from .flow import check_change_name, one_line, valid_mark
+from .flow import check_change_name, valid_mark
 from .gitops import (
     _ID_OK,
     CANDIDATES_LINE_RE,  # noqa: F401 - re-exported
@@ -96,9 +87,21 @@ from .gitops import (
     tag_exists,
     throwaway_clone,
 )
-from .journal import iso
 from .notify import event as notify_event
 from .notify import safe
+from .platform import config, confkeys, hooks
+from .platform.config import (
+    PIPELINE_DEFAULTS,
+    C,
+    Config,
+    ConfigError,
+    all_dbs,
+    base_of,
+    integration_branches,
+    repo_path,
+)
+from .platform.journal import iso
+from .platform.util import bug_batch_of, change_name_of, git, log, replan_of, utc_z
 from .ports.units import RunKind, RunRecord
 from .services.admission import AdmissionFacts, change_merge_priority
 from .specs import PlanError, Ref, on_base, plan_change, repo_format
@@ -110,7 +113,6 @@ from .store.runs import migrate_unreleased
 from .store.runs import runs as run_repo
 from .store.runs import stored as run_stored
 from .store.tickets import tickets
-from .util import bug_batch_of, change_name_of, git, log, replan_of, utc_z
 
 C_DEFAULT_VALIDATE = PIPELINE_DEFAULTS["validate_command"]
 STATES = ("running", "waiting", "held", "done")

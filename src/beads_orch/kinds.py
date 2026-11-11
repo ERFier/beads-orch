@@ -20,11 +20,9 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
-from . import approval, budget, candidates, confkeys, decisions, shared, specs
-from . import config as _config
+from . import approval, budget, candidates, decisions, shared, specs
 from . import gitops as _gitops
 from . import strategies as _strategies
-from . import util as _util
 from .agents import (
     InstallChanged,
     Part,
@@ -65,19 +63,7 @@ from .beads import (
     set_status,
     write_gate_command,
 )
-from .config import (
-    TIERS,
-    C,
-    all_dbs,
-    base_of,
-    derived_tools,
-    is_system_level,
-    key,
-    repo_path,
-    role_tools,
-    root_of,
-    tool_tier,
-)
+from .core.text import one_line
 from .core.units import (
     BugBatchRecord,
     ChangeRecord,
@@ -88,7 +74,6 @@ from .core.units import (
     TicketRecord,
     WorkPackageRecord,
 )
-from .flow import one_line
 from .gitops import (
     RESULT_NAME,
     KeepError,
@@ -124,9 +109,26 @@ from .gitops import (
     unresolved_merge,
     worktree,
 )
-from .hooks import Feature, emit, kind, register_feature
 from .notify import event as notify_event
 from .notify import safe, ticket_text
+from .platform import config as _config
+from .platform import confkeys
+from .platform import util as _util
+from .platform.config import (
+    TIERS,
+    C,
+    all_dbs,
+    base_of,
+    derived_tools,
+    is_system_level,
+    key,
+    repo_path,
+    role_tools,
+    root_of,
+    tool_tier,
+)
+from .platform.hooks import Feature, emit, kind, register_feature
+from .platform.util import git, log
 from .services import changesecurity
 from .services import gate as gate_policy
 from .services.questions import AnswerTicket
@@ -145,7 +147,6 @@ from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
 from .store.work_packages import StateWorkPackages
 from .strategies import effective_family, provider_of
-from .util import git, log
 
 # ------------------------------------------------------------------ escalation
 

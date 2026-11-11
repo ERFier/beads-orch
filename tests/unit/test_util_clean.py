@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import approval, state, util
+from beads_orch import approval, state
+from beads_orch.platform import util
 
 
 def _old_clean(text: str) -> str:
