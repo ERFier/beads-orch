@@ -543,7 +543,7 @@ def test_reload_rejects_invalid_agent(tmp_path, capsys):
 
 
 def test_reload_rejects_unknown_strategy(tmp_path, capsys):
-    from beads_orch import strategies  # noqa: F401  (registers the post-load check)
+    from beads_orch.adapters import strategies  # noqa: F401  (registers the post-load check)
 
     tool = '\n[tools.fake]\ncmd = ["agent"]\n'
     p = write(tmp_path)

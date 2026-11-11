@@ -11,13 +11,14 @@ import subprocess
 
 import pytest
 
-from beads_orch import gitops, pool, specs
+from beads_orch import gitops, pool
 from beads_orch import state as state_mod
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
 from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
+from beads_orch.app import specs
 from beads_orch.core.merge import MergeKind, MergeStep
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.platform import hooks
@@ -275,9 +276,14 @@ def test_req641_repo_without_integration_branches(change_env, published, monkeyp
     e = change_env
     k = _folder(e)
     del e.rec["integration_branch"], e.rec["change_merge"]
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: False)
-    monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "status": "open"})
-    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: e.closed.append((tid, why)))
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: False)
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda db, tid: {"id": tid, "status": "open"})
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.issue", lambda db, tid: {"id": tid, "status": "open"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.specs.bd_close", lambda db, tid, why: e.closed.append((tid, why))
+    )
     merged = []
     monkeypatch.setattr(gitops, "merge_into", lambda *a, **kw: merged.append(a), raising=False)
     specs._finish(e.s, "db", k, "All tickets of the spec folder are merged")

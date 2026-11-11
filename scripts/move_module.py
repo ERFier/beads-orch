@@ -359,6 +359,28 @@ def rewrite_names(
     return result, warns
 
 
+def _drop_imports(src: str, pkg: list[str], module: str, names: set[str]) -> tuple[str, bool]:
+    """`src` without the `names` its top-level `from <module> import ...` statements import."""
+    tree = ast.parse(src)
+    lines = _split_lines(src)
+    edits = []
+    for node in _top_imports(tree):
+        if not isinstance(node, ast.ImportFrom):
+            continue
+        absmod = resolve(pkg, node.level, node.module) if node.level else (node.module or "")
+        if absmod != module or not any(a.name in names for a in node.names):
+            continue
+        keep = [a for a in node.names if a.name not in names]
+        text = ""
+        if keep:
+            target = node.module or ""
+            text = fmt_from(node.level, target, ", ".join(_alias(a) for a in keep)) + "\n"
+        edits.append((node.lineno, node.end_lineno or node.lineno, text))
+    for a, b, text in sorted(edits, reverse=True):
+        lines[a - 1 : b] = [text]
+    return "".join(lines), bool(edits)
+
+
 def split(
     root: Path,
     old_rel: str,
@@ -398,8 +420,23 @@ def split(
         picked.append((first, node.end_lineno or node.lineno))
     if wanted - seen:
         raise SystemExit(f"not top-level names of {old_rel}: {sorted(wanted - seen)}")
-    body = "".join("".join(lines[a - 1 : b]).strip("\n") + "\n\n\n" for a, b in picked)
     pkg_old, pkg_new = package_of(src, src_file), package_of(src, dst_file)
+    # imports inside the moved code (lazy ones) were written for the old place: re-level them
+    moved_lines = list(lines)
+    for imp in ast.walk(tree):
+        if not (isinstance(imp, ast.ImportFrom) and imp.level and imp.col_offset):
+            continue
+        if not any(a <= imp.lineno <= b for a, b in picked):
+            continue
+        if imp.lineno != imp.end_lineno:
+            raise SystemExit(f"{src_file}:{imp.lineno}: multi-line import in moved code")
+        absmod = resolve(pkg_old, imp.level, imp.module)
+        lv, mod = relative(pkg_new, absmod)
+        text = moved_lines[imp.lineno - 1]
+        head = text[: imp.col_offset] + fmt_from(lv, mod, ", ".join(_alias(a) for a in imp.names))
+        notes = _comments(text)
+        moved_lines[imp.lineno - 1] = head + (f"  {notes}" if notes else "") + "\n"
+    body = "".join("".join(moved_lines[a - 1 : b]).strip("\n") + "\n\n\n" for a, b in picked)
     imports = []
     for node in _top_imports(tree):
         if isinstance(node, ast.ImportFrom) and node.level:
@@ -415,6 +452,7 @@ def split(
     head = "".join(x + "\n" for x in imports)
     if dst_file.exists():
         cur = dst_file.read_text(encoding="utf-8")
+        cur, _ = _drop_imports(cur, pkg_new, old, wanted)  # the names are defined here now
         ctree = ast.parse(cur)
         clines = _split_lines(cur)
         last = max((n.end_lineno or 0) for n in _top_imports(ctree)) if _top_imports(ctree) else 0

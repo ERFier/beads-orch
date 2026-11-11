@@ -14,11 +14,13 @@ import stat
 
 import pytest
 
-from beads_orch import gitops, loop, reviewreq
+from beads_orch import gitops, loop
+from beads_orch.adapters import reviewreq as adapters_reviewreq
+from beads_orch.adapters.reviewreq import Approval, Provider, Request
+from beads_orch.app import reviewreq
 from beads_orch.beads import label_add
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
-from beads_orch.reviewreq import Approval, Provider, Request
 from beads_orch.state import approval_of, load_state, save_state
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.fakes.review_host import ReviewHost
@@ -322,7 +324,7 @@ def test_req467_failure_is_notified_once_per_unit_and_reason(rr):
         for _ in range(2):
             loop._sync_review_requests(rr.s)
         assert (_notes_of(rr, t1), _notes_of(rr, t2)) == (2, 2)
-        assert rr.record(t1)["error"] == reviewreq.NOT_UNDERSTOOD
+        assert rr.record(t1)["error"] == adapters_reviewreq.NOT_UNDERSTOOD
         host.reset_failures()
         loop._sync_review_requests(rr.s)  # a success clears the stored error
         assert "error" not in rr.record(t1) and "error" not in rr.record(t2)
@@ -348,7 +350,7 @@ def test_req467_failing_approval_read_is_notified_once(rr):
         host.fail(500)
         for _ in range(3):
             loop._sync_review_requests(rr.s)
-        assert rr.record(tid)["error"] == reviewreq.REQUEST_FAILED
+        assert rr.record(tid)["error"] == adapters_reviewreq.REQUEST_FAILED
         assert _notes_of(rr, tid) == 1
 
 

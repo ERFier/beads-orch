@@ -85,7 +85,7 @@ def _rendered(message, **kw):
 
 SPY = """
 from beads_orch.platform import hooks
-from beads_orch.strategies import ClaudeCode
+from beads_orch.adapters.strategies import ClaudeCode
 
 
 @hooks.strategy("claude-code")

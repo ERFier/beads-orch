@@ -221,7 +221,7 @@ def test_req164_f_all_providers_paused_opens_and_never_holds(monkeypatch):
 
 @pytest.mark.req("REQ-164")
 def test_req164_g_effective_family_chain():
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
 
     cfg = type("Cfg", (), {"tools": {"a": {}, "p": {"provider": "prov"}, "f": {"family": "fam"}}})()
     assert strategies.effective_family("not-a-tool", cfg) == "not-a-tool"
@@ -233,7 +233,7 @@ def test_req164_g_effective_family_chain():
 @pytest.mark.req("REQ-164")
 @pytest.mark.parametrize("name", ["", "ghost", "../x", "--all", "7"])
 def test_req164_g_unknown_name_is_returned_unchanged(name):
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
 
     assert strategies.effective_family(name) == name
 

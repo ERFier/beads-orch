@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import archive, cli, gitops, specs
-from beads_orch.app import changeflow, events, ticketflow
+from beads_orch import archive, cli, gitops
+from beads_orch.app import changeflow, events, specs, ticketflow
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
@@ -80,7 +80,7 @@ def test_req665_change_merge_node_with_open_tickets_merges_nothing(folder, monke
     monkeypatch.setattr(C, "general", {}, raising=False)  # the journal is on
     e.rec.update(node="change-merge", integration=True, integration_branch="feature/x")
     e.rec["change_merge"] = "pending"
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: False)  # every ticket is still open
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: False)
     monkeypatch.setattr(gitops, "merge_or_hold", lambda *a: pytest.fail("a merge was started"))
     base, refs = g(e.repo, "rev-parse", "develop"), _refs(e.repo)
     specs.sync_specs(e.s)  # waits: change-merge is not a node `sync_specs` advances
@@ -181,7 +181,12 @@ def test_req665_text_with_outcome_names_sets_no_flag_or_node(folder, monkeypatch
         "labels": ["archived", "integration", "tickets-done"],
         "metadata": {"node": "change-merge", "outcome": "archived", "flags": ["integration"]},
     }
-    monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "priority": 1, **tricks})
+    monkeypatch.setattr(
+        "beads_orch.app.specs.issue", lambda db, tid: {"id": tid, "priority": 1, **tricks}
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.issue", lambda db, tid: {"id": tid, "priority": 1, **tricks}
+    )
     monkeypatch.setattr(gitops, "merge_or_hold", lambda *a: pytest.fail("a merge was started"))
     base = g(e.repo, "rev-parse", "develop")
     specs.sync_specs(e.s)

@@ -20,9 +20,13 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
-from . import approval, candidates, decisions, shared, specs
+from . import approval, candidates, decisions, shared
 from . import gitops as _gitops
-from . import strategies as _strategies
+from .adapters import specs as adapters_specs
+from .adapters import strategies as _strategies
+from .adapters.notify import event as notify_event
+from .adapters.notify import safe, ticket_text
+from .adapters.strategies import effective_family, provider_of
 from .agents import (
     InstallChanged,
     Part,
@@ -33,7 +37,7 @@ from .agents import (
     ticket_context,  # noqa: F401  (kept: tests and plugins patch it here)
     ticket_context_parts,
 )
-from .app import budget, ticketflow
+from .app import budget, specs, ticketflow
 from .app import gate as gates
 from .beads import (
     HOLD_LABELS,
@@ -112,8 +116,6 @@ from .gitops import (
     unresolved_merge,
     worktree,
 )
-from .notify import event as notify_event
-from .notify import safe, ticket_text
 from .platform import config as _config
 from .platform import confkeys
 from .platform import util as _util
@@ -149,7 +151,6 @@ from .store.runs import runs as run_repo
 from .store.tickets import _thaw
 from .store.tickets import tickets as ticket_repo
 from .store.work_packages import StateWorkPackages
-from .strategies import effective_family, provider_of
 
 # ------------------------------------------------------------------ escalation
 
@@ -1772,7 +1773,7 @@ def _handle_change_review(db, i, s, rid, key, res, tool) -> None:
         return
     if rejected + 1 < _int_of(C.general.get("max_review_rounds"), 2):
         plan_role = "system-plan" if is_system_level(db) else "plan"
-        label = specs.change_label(specs.Ref(db, key))
+        label = adapters_specs.change_label(adapters_specs.Ref(db, key))
         plan: list[str] = []
 
         def file_plan() -> None:
@@ -1837,7 +1838,7 @@ def _change_review_due(db: str, tid: str, s: dict) -> bool:
                 continue
             if not isinstance(rec, (ChangeRecord, BugBatchRecord)):
                 continue
-            state = specs._review_state(rec)
+            state = adapters_specs._review_state(rec)
             if not (
                 rec.node in ("plan", "replan", "tickets")
                 or (rec.node == "security-review" and state.get("status") != "approved")
@@ -2895,7 +2896,7 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
             s,
             kind_name,
             snap=C.snap,
-            ref=specs.spec_ref(i, db),
+            ref=adapters_specs.spec_ref(i, db),
             kept=kept,
             run_time=_run_time(),
             TICKET=tid,
@@ -2921,7 +2922,7 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
     before = snap_ids or set()
     if not claimed(db, tid):
         return
-    ref = specs.spec_ref(i, db)
+    ref = adapters_specs.spec_ref(i, db)
     view = None
     with snapshot_lease(all_dbs()) as snap:
         fitted = _fit(
@@ -2961,7 +2962,9 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
         )
         w.reload()
         if ref and kind_name == "plan":
-            view = specs.folder_view(ref, snap)  # the planner's own slot, read while leased
+            view = adapters_specs.folder_view(
+                ref, snap
+            )  # the planner's own slot, read while leased
     w.note_run(meta)
     if kind_name in ("plan", "replan"):  # after every started attempt, whatever its outcome
         w.call(_drop_inherited_labels, db, tid, kind_name, res or {}, snap_ids, epic, held, s)
@@ -2998,7 +3001,7 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
     acc: dict[str, dict] = {}
     if kind_name == "plan":
         listed = res.get("created")
-        created = specs.clean_ids(
+        created = adapters_specs.clean_ids(
             [*st.get("created", []), *(listed if isinstance(listed, list) else [])]
         )
         if ref and ref.repo == db:
@@ -3012,9 +3015,9 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
     if kind_name == "plan":
         st.pop("created", None)
         if ref and ref.repo == db:
-            lbl = specs.change_label(ref)
+            lbl = adapters_specs.change_label(ref)
             if lbl:
-                specs.label_change(db, lbl, {tid: issue(db, tid), **acc}, plan_tid=tid)
+                adapters_specs.label_change(db, lbl, {tid: issue(db, tid), **acc}, plan_tid=tid)
             else:
                 log(f"{ref.key}: no change label for folder name {PurePosixPath(ref.path).name!r}")
         if ref:
@@ -3043,7 +3046,7 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
         _label_replan(db, tid, res)
         listed = res.get("created")
         if "test_commands" in res:
-            ids = specs.clean_ids(listed if isinstance(listed, list) else [])
+            ids = adapters_specs.clean_ids(listed if isinstance(listed, list) else [])
             _write_test_commands(db, tid, res, _live_created(db, tid, ids, True))
         _replan_depends_on(db, i, st, res)
         w.call(_gitops.open_replan_change, db, i, s)
@@ -3184,7 +3187,7 @@ def _drop_inherited_labels(
     another role loses role:replan. One log line per removal.
     """
     listed = res.get("created")
-    todo = list(specs.clean_ids(listed if isinstance(listed, list) else []))
+    todo = list(adapters_specs.clean_ids(listed if isinstance(listed, list) else []))
     if before is not None:
         todo += sorted(_issue_ids(db) - before)
     else:
@@ -3241,17 +3244,17 @@ def _drop_inherited_labels(
 def _label_replan(db, tid, res):
     """Give a labelled ticket's replan sub-tickets its change label (REQ-40)."""
     v = label_value(issue(db, tid), "change:")
-    if v is None or not specs.change_value_ok(v):
+    if v is None or not change_value_ok(v):
         return
     listed = res.get("created")
     accepted: dict[str, dict] = {}
-    for x in specs.clean_ids(listed if isinstance(listed, list) else []):
+    for x in adapters_specs.clean_ids(listed if isinstance(listed, list) else []):
         i, reason = _created_ticket(db, tid, x, True)
         if reason:
             log(f"{tid}: replan created id {x!r} not labelled: {reason}")
         else:
             accepted[x] = i
-    specs.label_change(db, f"change:{v}", accepted)
+    adapters_specs.label_change(db, f"change:{v}", accepted)
 
 
 def _apply_depends_on(
@@ -3267,7 +3270,7 @@ def _apply_depends_on(
     if not isinstance(value, list):
         log(f"{tid}: depends_on ignored: not a list")
         return []
-    ids = specs.clean_ids(value, field="depends_on")
+    ids = adapters_specs.clean_ids(value, field="depends_on")
     acc: list[str] = []
     for n, x in enumerate(ids):
         reason = ""

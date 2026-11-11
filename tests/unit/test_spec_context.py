@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, openspec, speckit
+from beads_orch import cli
+from beads_orch.adapters import openspec, speckit
 from beads_orch.platform import config
 from beads_orch.platform.config import Config
 

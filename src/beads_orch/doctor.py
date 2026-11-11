@@ -23,11 +23,13 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, beads, containers, openspec, skills
+from . import __version__, beads
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
-from . import strategies as _strategies  # noqa: F401  (registers the strategies)
+from .adapters import containers, openspec, skills
 from .adapters import gate as gate_adapter
+from .adapters import strategies as _strategies  # noqa: F401  (registers the strategies)
 from .adapters.beads import tracker
+from .adapters.strategies import Strategy
 from .platform import agent_env, confkeys, journal, secrets
 from .platform.config import (
     TIERS,
@@ -62,7 +64,6 @@ from .platform.util import (
     sh,
     temp_usage,
 )
-from .strategies import Strategy
 
 STATUSES = ("ok", "warn", "fail")
 SCOPES = ("host", "repo", "tool")
@@ -1559,10 +1560,10 @@ def _review_requests(ctx: Context) -> list[Result]:
 
     Nothing here pushes or opens a request (ADR-0090, REQ-468).
     """
-    from . import reviewreq
+    from .adapters import reviewreq as adapters_reviewreq
 
     cfg, db = _cfg(ctx), _item(ctx)
-    table = reviewreq.settings(db, cfg)
+    table = adapters_reviewreq.settings(db, cfg)
     if table is None:
         return [Result("ok", "skipped: no review_requests table")]
     results: list[Result] = []
@@ -1639,7 +1640,7 @@ def _review_requests(ctx: Context) -> list[Result]:
             results.append(Result("fail", "git ls-remote could not start"))
     if ctx.live and cls is not None and token_ok:
         project = str(table.get("project", ""))
-        reason = cls().access(reviewreq.make_ctx(db, project, table["api_url"]))
+        reason = cls().access(adapters_reviewreq.make_ctx(db, project, table["api_url"]))
         if reason is None:
             results.append(Result("ok", f"token has push access to {_clean(project, 100)}"))
         else:

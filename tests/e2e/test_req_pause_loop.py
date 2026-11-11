@@ -29,7 +29,8 @@ MALFORMED = "state: malformed pause entry for anthropic; treated as expired"
 FIXED_CLOCK = """
 import datetime as _dt
 
-from beads_orch import kinds, loop, strategies
+from beads_orch import kinds, loop
+from beads_orch.adapters import strategies
 
 FIXED = _dt.datetime(2026, 10, 11, 12, 0, tzinfo=_dt.UTC)
 

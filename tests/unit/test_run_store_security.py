@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+import beads_orch
 from beads_orch import candidates as cand
 from beads_orch import pipeline
 from beads_orch.core import candidates
@@ -47,7 +48,7 @@ HOSTILE = [
     "",
 ]
 HOSTILE_IDS = ["x-1; rm", "$(id)", "-rf", "a\nb", "a b", "", "x-1\n", "a|b", "a`id`", 5, ["x-1"]]
-SRC = Path(pipeline.__file__).parent
+SRC = Path(beads_orch.__file__).parent
 
 
 @pytest.fixture(autouse=True)

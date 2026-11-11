@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import beads_orch
 from beads_orch import agents
 from beads_orch.agents import install_fingerprint
 
@@ -103,7 +104,7 @@ def test_req19_a_own_package_under_50_ms(monkeypatch):
         "distribution",
         lambda n: (_ for _ in ()).throw(agents.importlib.metadata.PackageNotFoundError(n)),
     )
-    root = Path(agents.__file__).parent
+    root = Path(beads_orch.__file__).parent
     expected = sum(
         1
         for p in root.rglob("*")

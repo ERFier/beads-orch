@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import gitops, pipeline
-from beads_orch import notify as notify_module
-from beads_orch.notify import Notification
+from beads_orch.adapters import notify as notify_module
+from beads_orch.adapters.notify import Notification
 from beads_orch.platform import hooks, schedule
 from beads_orch.platform.config import C
 from beads_orch.platform.schedule import Active

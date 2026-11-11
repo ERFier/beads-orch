@@ -119,7 +119,7 @@ SPLIT = {
     "src/beads_orch/approval.py": (
         '"""Approval."""\n\nimport re\n\nfrom .util import log\n\n'
         "# the pattern\nPAT = re.compile('a')\n\n\n"
-        "def pure(x):\n    return bool(PAT.match(x))\n\n\n"
+        "def pure(x):\n    from .util import log  # lazy\n\n    return bool(log(PAT.match(x)))\n\n\n"
         "def impure(x):\n    return log(pure(x))\n"
     ),
     "src/beads_orch/loop.py": (
@@ -155,6 +155,7 @@ def test_split_moves_names_and_points_each_use_at_the_new_module(split_tree):
     core = _read(split_tree, "src/beads_orch/core/approval.py")
     assert core.startswith('"""Pure part."""\n\nimport re\nfrom ..util import log\n')
     assert "# the pattern\nPAT = re.compile('a')\n\n\ndef pure(x):" in core
+    assert "    from ..util import log  # lazy\n" in core  # a lazy import is re-levelled too
     old = _read(split_tree, "src/beads_orch/approval.py")
     assert "def pure" not in old and "PAT =" not in old
     assert "from .core.approval import PAT, pure\n" in old and "def impure" in old
@@ -186,7 +187,8 @@ def test_split_moves_names_and_points_each_use_at_the_new_module(split_tree):
 
 def test_split_appends_to_an_existing_module(split_tree):
     (split_tree / "src/beads_orch/core/approval.py").write_text(
-        '"""Kept."""\n\nimport os\n\nX = os.sep\n', encoding="utf-8"
+        '"""Kept."""\n\nimport os\n\nfrom ..approval import PAT, impure\n\nX = os.sep\n',
+        encoding="utf-8",
     )
     old = split_tree / "src/beads_orch/approval.py"
     old.write_text(  # the old module imports the target: the target must not import itself
@@ -197,8 +199,11 @@ def test_split_appends_to_an_existing_module(split_tree):
     )
     _load().split(split_tree, "approval", "core.approval", ["PAT"])
     core = _read(split_tree, "src/beads_orch/core/approval.py")
-    assert core.startswith('"""Kept."""\n\nimport os\nimport re\n')
+    head = core.split("X = os.sep")[0]  # imports land after the target's own (ruff sorts them)
+    assert core.startswith('"""Kept."""\n\nimport os\n') and "\nimport re\n" in head
     assert "from .approval import" not in core and "import X" not in core
+    # the target imported the moved name from the source: that import drops it, keeps the rest
+    assert "from ..approval import impure\n" in core and "import PAT" not in core
     assert core.endswith("X = os.sep\n\n\n# the pattern\nPAT = re.compile('a')\n")
 
 

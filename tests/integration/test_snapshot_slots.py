@@ -11,8 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, gitops, kinds, pool, specs
+from beads_orch import agents, gitops, kinds, pool
 from beads_orch.agents import Part, result_path
+from beads_orch.app import specs
 from beads_orch.core.units import QuestionRecord
 from beads_orch.platform.config import C
 
@@ -175,7 +176,7 @@ def test_req269_sync_specs_skipped_while_slot_zero_is_leased(monkeypatch):
         reads.append(tid)
         return False
 
-    monkeypatch.setattr(specs, "_closed", closed)
+    monkeypatch.setattr("beads_orch.app.specs._closed", closed)
     s = {"specs": {"repo:openspec/changes/x": {"tickets": ["t1"]}}}
     with pool.lease_snapshot_slot(2):
         specs.sync_specs(s)

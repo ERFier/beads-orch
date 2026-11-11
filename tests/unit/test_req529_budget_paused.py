@@ -56,7 +56,7 @@ def probe(monkeypatch):
     monkeypatch.setattr(kinds, "meta_prompt_parts", lambda *a, **k: [])
     monkeypatch.setattr(kinds, "_review_parts", lambda *a, **k: [])
     monkeypatch.setattr(kinds, "keep_replanned", lambda *a, **k: None)
-    monkeypatch.setattr(kinds.specs, "spec_ref", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda *a, **k: None)
     monkeypatch.setattr(
         kinds,
         "question_repo",

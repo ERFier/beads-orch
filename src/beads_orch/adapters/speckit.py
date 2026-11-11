@@ -6,7 +6,8 @@ import re
 from pathlib import Path
 from string import Template
 
-from .platform.config import C
+from ..platform.config import C
+from ..ports.spec_format import SpecRef
 
 MARKER = "spec.md"
 TASK = re.compile(r"^\s*-\s*\[[ xX]\]\s*(?P<id>T\d{3,})\b\s*(?P<text>.*)$", re.MULTILINE)
@@ -41,7 +42,7 @@ def tasks(folder: Path) -> dict[str, str]:
     }
 
 
-def prompt_section(ref, folder: Path) -> str:
+def prompt_section(ref: SpecRef, folder: Path) -> str:
     present = [n + ("/" if (folder / n).is_dir() else "") for n in KNOWN if (folder / n).exists()]
     return Template(C.prompt_text("spec-kit-input.md")).safe_substitute(
         SPEC=str(folder),

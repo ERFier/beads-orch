@@ -27,26 +27,23 @@ from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import (  # noqa: F401 -- importing it registers the container-engine feature
-    __version__,
-    approval,
-    candidates,
-    containers,
-    decisions,
-    doctor,
-    kinds,
+from . import __version__, approval, candidates, decisions, doctor, kinds, pipeline, progress
+from .adapters import (
+    containers,  # noqa: F401 -- importing it registers the container-engine feature
     openspec,
-    pipeline,
-    progress,
     skills,
     speckit,
-    specs,
     strategies,
 )
+from .adapters import specs as adapters_specs
 from .adapters.beads import tracker
+from .adapters.notify import event as notify_event
 from .app import admission as _admission
 from .app import dispatch as app_dispatch
-from .app import flowdef
+from .app import (
+    flowdef,
+    specs,
+)
 from .app import gate as gates
 from .app import readmodel as _read_model
 from .beads import (
@@ -72,7 +69,7 @@ from .beads import (
 from .core import candidates as core_candidates
 from .core import (
     dispatch,
-    flowrender,  # noqa: F401 -- importing it registers the container-engine feature
+    flowrender,
 )
 from .core import flowdef as core_flowdef
 from .core import text as core_text
@@ -85,12 +82,11 @@ from .gitops import (
     approval_tip,
     paths_text,
 )
-from .notify import event as notify_event
 from .platform import (
-    hooks,  # noqa: F401 -- importing it registers the container-engine feature
-    journal,  # noqa: F401 -- importing it registers the container-engine feature
-    secrets,  # noqa: F401 -- importing it registers the container-engine feature
-    util,  # noqa: F401 -- importing it registers the container-engine feature
+    hooks,
+    journal,
+    secrets,
+    util,
 )
 from .platform.config import (
     AGENT_ANSWERERS,
@@ -329,7 +325,7 @@ def cmd_plan(a):
     st = load_state()
     try:
         tid = specs.plan_change(st, db, folder, intro=text.strip())
-    except specs.PlanError as e:
+    except adapters_specs.PlanError as e:
         sys.exit(str(e))
     save_state(st)
     print(tid)
@@ -1423,7 +1419,7 @@ def cmd_queue(a):
         nexts = []
         for tid in repo.order:
             t = by_id[tid]
-            ref = specs.spec_ref(rows[tid], db) if tid in rows else None
+            ref = adapters_specs.spec_ref(rows[tid], db) if tid in rows else None
             cand = dispatch.Candidate(db, {"id": tid}, t.role, "", 0, ref.key if ref else None)
             rank = app_dispatch.expedite_rank(cand, marks, s)
             nexts.append(
@@ -1890,7 +1886,7 @@ def cmd_metrics(a):
             return None
         if (repo, tid) not in groups:
             groups[(repo, tid)] = specs.change_display(
-                repo, specs.change_group(repo, tid, cache, s), s
+                repo, adapters_specs.change_group(repo, tid, cache, s), s
             )
         return groups[(repo, tid)]
 
@@ -3293,7 +3289,7 @@ def cmd_prompts_show(a):
                     s,
                     kind,
                     snap=C.snap,
-                    ref=specs.spec_ref(ticket, db),
+                    ref=adapters_specs.spec_ref(ticket, db),
                     run_time=run_time,
                     tool=tool,
                     TICKET=tid,
@@ -4277,7 +4273,7 @@ def _replay_worktree(rp: Path, ref: str):
 def cmd_gate_run(a):
     """Replay a stage's gate for a ticket or branch; moves nothing (ADR-0079 Decision 10)."""
     from . import gitops
-    from .gatebackends import RemoteBackend
+    from .adapters.gatebackends import RemoteBackend
     from .platform.hooks import GATE_BACKENDS
 
     names = list(a.backend or [])

@@ -19,9 +19,11 @@ from typing import NamedTuple
 
 import beads_orch
 
-from . import approval, containers, pool, progress, strategies
+from . import approval, pool, progress
+from .adapters import containers, strategies
 from .adapters.beads import tracker
 from .adapters.gate import run_root
+from .adapters.strategies import Strategy
 from .app import gate as gates
 from .beads import (
     GATE_KEY,
@@ -75,7 +77,6 @@ from .platform.util import (
 from .pool import pool_need
 from .state import decisions_text, memories_text
 from .store.questions import questions as question_repo
-from .strategies import Strategy
 
 GIT_CHECK_TIMEOUT_S = 30
 

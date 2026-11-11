@@ -11,7 +11,8 @@ import beads_orch
 
 SRC = Path(beads_orch.__file__).parent
 MODULES = (
-    "specs.py",
+    "app/specs.py",
+    "adapters/specs.py",
     "archive.py",
     "gitops.py",
     "app/merge.py",
@@ -25,10 +26,10 @@ TRANSITIONS = frozenset({"finished", "merged", "merge_pending", "archive_filed",
 #: (module, enclosing function) pairs that call a transition without being a registered effect.
 ALLOWED = {
     # Helpers that only registered effects call; the effect owns the edge.
-    ("specs.py", "_finish"): "called by the effects of tickets>done:done and archive>done",
+    ("app/specs.py", "_finish"): "called by the effects of tickets>done:done and archive>done",
     ("gitops.py", "_finish_closed_replan"): "called by the effect of tickets>done:epic closed",
     # A plan write on the same node: the stay of a revised folder, not an edge.
-    ("specs.py", "record_plan"): "reopened keeps the node; the plan edges are effects",
+    ("app/specs.py", "record_plan"): "reopened keeps the node; the plan edges are effects",
     # The change_merge budget marker written while the merge ticket closes; no node move.
     ("app/merge.py", "before_close"): "merged marks the budget measurement, not an edge",
     # Pipeline and release run records are the pipeline level, not an engine-run level.

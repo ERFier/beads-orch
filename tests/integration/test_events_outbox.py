@@ -9,9 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, specs, state
+from beads_orch import gitops, state
 from beads_orch.app import events as app_events
 from beads_orch.app import merge as app_merge
+from beads_orch.app import specs
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
@@ -149,9 +150,13 @@ def test_req584_merged_hook_after_ticket_merge(env):
 
 def test_req585_change_closed_without_a_change_merge(env, monkeypatch):
     row = {"id": "epic-1", "title": "c"}
-    monkeypatch.setattr(specs, "issue", lambda db, tid: dict(row))
-    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: env.order.append("close"))
-    monkeypatch.setattr(specs, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda db, tid: dict(row))
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", lambda db, tid: dict(row))
+    monkeypatch.setattr(
+        "beads_orch.app.specs.bd_close", lambda db, tid, why: env.order.append("close")
+    )
+    monkeypatch.setattr("beads_orch.app.specs.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", lambda *a: None)
     monkeypatch.setattr(EventBus, "drain", lambda self: 0)  # keep the entry, and its row, stored
     s = {"specs": {"r:openspec/changes/c": {"epic": "epic-1"}}}
     specs._finish(s, "r", "r:openspec/changes/c", "done")

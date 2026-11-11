@@ -51,7 +51,7 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(candidates, "issue", lambda db, tid: w.details.get(tid, {"title": "d"}))
     monkeypatch.setattr(candidates.journal, "path", lambda: jp)
     monkeypatch.setattr(candidates.journal, "read", lambda: [])
-    monkeypatch.setattr(candidates.specs, "change_group", lambda repo, tid, cache, s: tid)
+    monkeypatch.setattr("beads_orch.adapters.specs.change_group", lambda repo, tid, cache, s: tid)
     return w
 
 

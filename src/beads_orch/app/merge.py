@@ -255,10 +255,10 @@ class GitMergeEffects:
         )
         if on_branch.returncode != 0:
             return None  # archived on the branch (or never there)
-        from .. import specs  # inside: specs imports app.changeflow
+        from ..adapters import specs as adapters_specs
 
         name = folder.rpartition("/")[2]
-        if specs._existing_archive_ticket(self.db, rec.epic, name):
+        if adapters_specs._existing_archive_ticket(self.db, rec.epic, name):
             return None
         return (
             f"Change {name} is still unarchived on {spec.source} and has no archive ticket. "

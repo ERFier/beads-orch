@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import containers
+from beads_orch.adapters import containers
 from beads_orch.platform.config import Config, ConfigError
 from tests.unit.test_config import write
 

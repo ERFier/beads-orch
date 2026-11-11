@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 
-from . import specs
-from .app import admission
+from .adapters import specs as adapters_specs
+from .app import admission, specs
 from .approval import clean
 from .beads import (
     HOLD_LABELS,
@@ -1230,7 +1230,7 @@ def _metrics(s: dict, seed: dict[str, dict[str, str]] | None = None) -> dict[str
             repo, tid = line.get("repo"), line.get("ticket")
             if not isinstance(repo, str) or not isinstance(tid, str):
                 return None
-            return specs.change_display(repo, specs.change_group(repo, tid, cache, s), s)
+            return specs.change_display(repo, adapters_specs.change_group(repo, tid, cache, s), s)
 
         rows = journal.summarize(journal.read(), key, gates=True)
     except (
@@ -1555,7 +1555,7 @@ def build_final_input(
     dbs = list(all_dbs())
     if rows is None:
         rows = _rows_of(dbs)
-    seed = {db: specs.parents_of(r for d, r in rows if d == db) for db in dbs}
+    seed = {db: adapters_specs.parents_of(r for d, r in rows if d == db) for db in dbs}
     if base is not None:
         details, omitted = list(base.details), [dict(o) for o in base.doc["omitted"]]
         rest = list(base.rest)

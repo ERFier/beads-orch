@@ -9,7 +9,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import gatebackends, pool, state
+from beads_orch import pool, state
+from beads_orch.adapters import gatebackends
 from beads_orch.core import text as core_text
 from beads_orch.platform import journal, statelock
 from beads_orch.platform.config import C

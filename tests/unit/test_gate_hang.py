@@ -152,7 +152,7 @@ def test_req540_older_lines(monkeypatch, tmp_path, capsys):
     assert gate[0]["outcome"] == "timeout"
     assert "hang" not in gate[0] and "idle_max_s" not in gate[0]
     monkeypatch.setattr(cli, "load_state", lambda: {})
-    monkeypatch.setattr(cli.specs, "change_group", lambda repo, tid, cache, st: tid)
+    monkeypatch.setattr("beads_orch.adapters.specs.change_group", lambda repo, tid, cache, st: tid)
     monkeypatch.setattr(progress, "_estimates", None)
     assert progress.estimate("gate", "app", {"stage": "attempt", "outcome": "passed"}) is None
     cli.cmd_metrics(Namespace(since=None, csv=None, tests=False))

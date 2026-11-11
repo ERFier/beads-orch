@@ -15,9 +15,8 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .platform import hooks
-from .platform.util import log
-from .services import gate as gate_policy
+from ..platform import hooks
+from ..platform.util import log
 
 _ID_OK = re.compile(r"[A-Za-z0-9_./:\[\]-]{1,200}")
 _STEP_NAME = re.compile(r"[A-Za-z0-9_.:/ -]{1,80}")
@@ -215,8 +214,8 @@ class ShellBackend(LocalBackend):
     """Today's gate: the ticket's command in the configured gate shell (ADR-0079 Decision 3)."""
 
     def argv(self, request: Request) -> list[str]:
-        from .adapters import gate as gate_adapter
-        from .platform import config
+        from ..platform import config
+        from . import gate as gate_adapter
 
         if not (request.setup or request.check):
             return [*config.C.gate_shell, request.selector]
@@ -228,9 +227,9 @@ class ShellBackend(LocalBackend):
         return [*config.C.gate_shell, script]
 
     def parse(self, request: Request, rc: int | None, output: str) -> dict:
-        from .adapters import gate as gate_adapter
-        from .core.failures import classify_gate
-        from .platform import config
+        from ..core.failures import classify_gate
+        from ..platform import config
+        from . import gate as gate_adapter
 
         if rc is None:
             return {"status": "timeout", "steps": [_step("command", "timeout")], "output": output}
@@ -248,7 +247,7 @@ class ShellBackend(LocalBackend):
         return {
             "status": kind,
             "steps": [_step(name, state)],
-            "failed_tests": gate_policy.gate_test_ids(output),
+            "failed_tests": gate_adapter._gate_test_ids(output),
             "output": output,
         }
 
@@ -265,19 +264,6 @@ class LocalRun(NamedTuple):
     word: str  # the status word of a failed run, "" when none
 
 
-def _expedited(db: str, ticket: str) -> bool:
-    """True when an `orch expedite` mark of `db` covers `ticket` (itself or its tree)."""
-    if not ticket:
-        return False
-    try:
-        from .app.admission import gate_marked
-        from .state import load_state
-
-        return gate_marked(load_state(), db, ticket)
-    except Exception:  # noqa: BLE001 - a state read never fails a gate
-        return False
-
-
 def run_local(
     backend: LocalBackend,
     request: Request,
@@ -288,11 +274,11 @@ def run_local(
     profile: bool = True,
 ) -> LocalRun:
     """Run one local backend's argv as a gate process (the process part of `stage_run`)."""
-    from . import pool, progress
-    from .adapters import gate as gate_adapter
-    from .adapters import gatephases
-    from .platform import config, journal, schedule, util
-    from .platform.util import TERM_ENV, temp_env
+    from .. import pool, progress
+    from ..platform import config, journal, schedule, util
+    from ..platform.util import TERM_ENV, temp_env
+    from . import gate as gate_adapter
+    from . import gatephases
 
     gate_adapter.gate_readings.value = None
     gate_adapter.gate_hang.value = None
@@ -333,7 +319,12 @@ def run_local(
         admitted = (
             pool.admit(
                 pool.pool_need(
-                    stage, db, "", gate=True, ticket=ticket, expedited=_expedited(db, ticket)
+                    stage,
+                    db,
+                    "",
+                    gate=True,
+                    ticket=ticket,
+                    expedited=pool.gate_expedited(db, ticket),
                 ),
                 label=f"{ticket or db}: {stage} gate",
             )
@@ -435,9 +426,9 @@ def finding(
 def result_collection_failure(result: Result) -> str:
     """The collection-problem marker of a failed result (its output, else its JUnit files), or
     "". Such a failure is no test failure; a rerun cannot show it again (ny9l)."""
-    from .adapters import gate as gate_adapter
+    from . import gate as gate_adapter
 
-    return gate_policy.collection_failure(result.output) or gate_adapter.files_collection_failure(
+    return gate_adapter._collection_failure(result.output) or gate_adapter.files_collection_failure(
         result.junit
     )
 
@@ -456,7 +447,7 @@ def stage_fingerprints(db: str, stage: str, request: Request) -> list[str] | Non
     A backend that is not registered, or whose `fingerprint` raises, disables reuse; it never
     fails the gate (ADR-0079 Decision 5).
     """
-    from .platform import config
+    from ..platform import config
 
     parts: list[str] = []
     for name in config.C.stage_backends(db, stage):
@@ -490,8 +481,8 @@ def _run_once(
     admit: bool = True,
 ) -> Result:
     """One backend run: process or refusal, the `report` call, never an exception."""
-    from .adapters import gate as gate_adapter
-    from .platform import journal
+    from ..platform import journal
+    from . import gate as gate_adapter
 
     t0, m0 = journal.now(), time.monotonic()
     result = _env_result()
@@ -576,9 +567,9 @@ def run_remote(backend: Backend, name: str, request: Request) -> tuple[Result, b
     submit; every fallback gives `env` (`ask`) or `timeout` (`wait`), never `pass`. No admission
     slot is held while waiting; waiting time is counted from `poll_s` per sleep.
     """
-    from . import state
-    from .adapters import gate as gate_adapter
-    from .platform.journal import now
+    from .. import state
+    from ..platform.journal import now
+    from . import gate as gate_adapter
 
     submit = getattr(backend, "submit", None)
     poll = getattr(backend, "poll", None)
@@ -711,7 +702,7 @@ def run_stage(
     escapes: it gives `env` (Decision 9). `backends` replaces the stage's configured list and
     `admit=False` runs without an admission slot (both for `orch gate run`).
     """
-    from .platform import config
+    from ..platform import config
 
     shown = request.selector if shown is None else shown
     extras: list[str] = []
@@ -772,8 +763,8 @@ def run_stage(
 
 def _report_refused(report: Any, shown: str, name: str) -> None:
     """The `report` call of a backend that never ran (not registered, constructor raised)."""
-    from .adapters import gate as gate_adapter
-    from .platform import journal
+    from ..platform import journal
+    from . import gate as gate_adapter
 
     at = journal.now()
     try:

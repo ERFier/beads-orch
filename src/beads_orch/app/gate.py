@@ -14,10 +14,10 @@ from pathlib import Path
 from typing import Any, NamedTuple
 
 from ..adapters import gate as gate_adapter
+from ..adapters.gatebackends import RemoteBackend, StageResult, run_stage, stage_fingerprints
+from ..adapters.notify import event as notify_event
+from ..adapters.notify import ticket_text
 from ..beads import flaky_note, issue
-from ..gatebackends import RemoteBackend, StageResult, run_stage, stage_fingerprints
-from ..notify import event as notify_event
-from ..notify import ticket_text
 from ..platform import hooks, journal
 from ..platform.config import GATE_STAGES, C, base_of, key
 from ..platform.hooks import emit

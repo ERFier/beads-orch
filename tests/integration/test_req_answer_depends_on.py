@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, kinds, specs
+from beads_orch import beads, kinds
 from beads_orch.agents import Part
 from beads_orch.core.units import QuestionRecord
 from beads_orch.platform.config import C
@@ -31,7 +31,8 @@ def env(workspace, monkeypatch, tmp_path):
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     logs: list[str] = []
     monkeypatch.setattr(kinds, "log", logs.append)
-    monkeypatch.setattr(specs, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.specs.log", logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", logs.append)
     ws.bdlog, ws.logs = log, logs
     return ws
 

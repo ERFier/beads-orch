@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+import beads_orch
 from beads_orch.platform import journal, schedule
 from beads_orch.platform.config import C
 from beads_orch.platform.schedule import Active, ScheduleError, active, describe, host_info, load
@@ -347,7 +348,7 @@ def test_req334_hj4_unreadable_sources_give_null_never_raise(host_env, monkeypat
 def test_req337_hj5_only_journal_writes_and_estimates_read_the_host():
     import ast
 
-    src = Path(schedule.__file__).parent.parent
+    src = Path(beads_orch.__file__).parent
     users: dict[str, set[str]] = {}
     for file in sorted(p for p in src.rglob("*.py") if "__pycache__" not in p.parts):
         if file.name == "schedule.py":

@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import loop
-from beads_orch import notify as notify_module
+from beads_orch.adapters import notify as notify_module
 from beads_orch.app import questions as app_questions
 from beads_orch.platform import hooks as hooks_module
 from beads_orch.platform.config import C

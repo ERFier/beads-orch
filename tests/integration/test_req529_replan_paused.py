@@ -40,7 +40,7 @@ def test_req529_replan_paused_refusal_keeps_the_ref(tmp_path, monkeypatch):
     monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: calls.append(("nh", why)))
     monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: calls.append(("status", st)))
     monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
-    monkeypatch.setattr(kinds.specs, "spec_ref", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda *a, **k: None)
     for name in ("claimed", "run_agent"):
         monkeypatch.setattr(kinds, name, _boom)
     until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()

@@ -14,9 +14,9 @@ from datetime import UTC, datetime, time, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from .core.failures import Failure
-from .platform import config, hooks, util
-from .platform.config import ConfigError
+from ..core.failures import Failure
+from ..platform import config, hooks, util
+from ..platform.config import ConfigError
 
 MAX_PAUSE = timedelta(days=8)
 _RESET_RE = re.compile(

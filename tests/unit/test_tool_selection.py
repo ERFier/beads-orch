@@ -316,7 +316,8 @@ def test_a_listed_tool_with_a_missing_program_is_still_returned(_tiers):
 
 
 def test_req456_tier_in_the_start_line(_tiers, monkeypatch):
-    from beads_orch import agents, strategies
+    from beads_orch import agents
+    from beads_orch.adapters import strategies
 
     monkeypatch.setattr(strategies, "family_of", lambda t: TIER_TOOLS[t].get("family"))
 
@@ -447,7 +448,7 @@ def test_req529_replan_core_includes_the_kept_ref(_windows, monkeypatch):
     monkeypatch.setattr(kinds, "meta_prompt_parts", parts)
     monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
     monkeypatch.setattr(kinds, "keep_replanned", lambda *a, **k: "refs/orch/replanned/t1/1")
-    monkeypatch.setattr(kinds.specs, "spec_ref", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "claimed", _boom)
     s: dict = {}
     tickets(s).put(tickets(s).ticket("db", "t1").evolve(branch="b"))

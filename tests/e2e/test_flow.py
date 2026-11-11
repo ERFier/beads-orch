@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import specs as specs_mod  # noqa: E402
+from beads_orch.app import specs as specs_mod  # noqa: E402
 from beads_orch.store.tickets import tickets  # noqa: E402
 from tests.conftest import (
     PROC_DEADLINE,
@@ -2730,7 +2730,10 @@ def test_replan_labels_only_accepted_descendants(monkeypatch):
     monkeypatch.setattr(kinds, "issue", fake_issue)
     monkeypatch.setattr(kinds, "log", logs.append)
     monkeypatch.setattr(specs_mod, "log", logs.append)
-    monkeypatch.setattr(specs_mod, "label_add", lambda db, tid, lb: added.append((tid, lb)))
+    monkeypatch.setattr("beads_orch.adapters.specs.log", logs.append)
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.label_add", lambda db, tid, lb: added.append((tid, lb))
+    )
     kinds._label_replan(
         "db", "t", {"created": ["--help", "t.1", "t.2", "t.3", "t.4", "o.1", "t.1"]}
     )
@@ -3058,7 +3061,7 @@ DUMP_HOOK = (
 
 LEAKY_PLUGIN = """
 from beads_orch.platform import hooks
-from beads_orch.strategies import Strategy
+from beads_orch.adapters.strategies import Strategy
 
 
 @hooks.strategy("leaky")
@@ -3255,7 +3258,7 @@ def test_unfinished_plan_run_proceeds_after_the_rerun(workspace, tmp_path):
 
 SPY_PLUGIN = """
 from beads_orch.platform import hooks
-from beads_orch.strategies import Strategy
+from beads_orch.adapters.strategies import Strategy
 
 
 @hooks.strategy("spy")

@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import specs
+from beads_orch.app import specs
 from tests.integration.test_change_security_review import (  # noqa: F401
     REPO,
     ROLE,

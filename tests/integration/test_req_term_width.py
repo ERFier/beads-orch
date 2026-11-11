@@ -5,10 +5,10 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from beads_orch import agents
+from beads_orch.adapters.strategies import Strategy
 from beads_orch.app import gate as gates
 from beads_orch.platform.config import C
 from beads_orch.platform.hooks import STRATEGIES
-from beads_orch.strategies import Strategy
 from tests.integration.test_req_gate_reuse import _git, _issue
 
 

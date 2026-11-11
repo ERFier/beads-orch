@@ -15,7 +15,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import kinds, specs
+from beads_orch import kinds
+from beads_orch.adapters import specs as adapters_specs
+from beads_orch.app import specs
 from beads_orch.platform.config import C
 from tests.integration.test_changeflow_sites import (  # noqa: F401
     _moves,
@@ -28,7 +30,7 @@ from tests.integration.test_changeflow_sites import (  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("orch_agent_on_path")
 
-REAL_LATE_CHILDREN = specs._late_children
+REAL_LATE_CHILDREN = adapters_specs._late_children
 
 
 @pytest.fixture
@@ -45,9 +47,12 @@ def review(folder, monkeypatch, tmp_path):  # noqa: F811
     e.row_over = {}
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(C, "snap", tmp_path / "snap", raising=False)
-    monkeypatch.setattr(specs, "log", e.logs.append)
-    monkeypatch.setattr(specs, "base_of", lambda db: "develop")
-    monkeypatch.setattr(specs, "change_label", lambda ref: "change:x")
+    monkeypatch.setattr("beads_orch.app.specs.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.specs.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.specs.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.specs.change_label", lambda ref: "change:x")
+    monkeypatch.setattr("beads_orch.adapters.specs.change_label", lambda ref: "change:x")
     sensitive = {"epic.1"}
 
     def issue(db, tid):
@@ -78,8 +83,9 @@ def review(folder, monkeypatch, tmp_path):  # noqa: F811
         e.filed.update(title=title, lbls=list(lbls))
         return e.adopt or f"epic.{8 + len(e.calls)}"
 
-    monkeypatch.setattr(specs, "issue", issue)
-    monkeypatch.setattr(specs, "ensure_ticket", ensure)
+    monkeypatch.setattr("beads_orch.app.specs.issue", issue)
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", issue)
+    monkeypatch.setattr("beads_orch.app.specs.ensure_ticket", ensure)
     e.sensitive = sensitive
     return e
 
@@ -150,9 +156,11 @@ def test_req706_first_round_filed(review):
 def test_req706_filed_once(review, monkeypatch):
     e = review
     specs.sync_specs(e.s)
-    monkeypatch.setattr(specs, "_late_children", REAL_LATE_CHILDREN)
+    monkeypatch.setattr("beads_orch.app.specs._late_children", REAL_LATE_CHILDREN)
+    monkeypatch.setattr("beads_orch.adapters.specs._late_children", REAL_LATE_CHILDREN)
     monkeypatch.setattr(
-        specs, "open_issues", lambda repo: [{"id": "epic.9", "status": "open", "parent": "epic"}]
+        "beads_orch.adapters.specs.open_issues",
+        lambda repo: [{"id": "epic.9", "status": "open", "parent": "epic"}],
     )
     specs.sync_specs(e.s)
     assert len(_created(e)) == 1 and _moves(e.published) == ["tickets>security-review"]
@@ -216,7 +224,8 @@ def _holds(monkeypatch, e, labels=()):
         row = base(db, tid)
         return {**row, "labels": [*row.get("labels", []), *labels]} if tid == "epic" else row
 
-    monkeypatch.setattr(specs, "issue", issue)
+    monkeypatch.setattr("beads_orch.app.specs.issue", issue)
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", issue)
     return holds
 
 
@@ -269,9 +278,8 @@ def test_req248_f_review_closed_while_open(review, monkeypatch, held, running):
     monkeypatch.setattr(specs.state_mod, "load_state", lambda: fresh)
     e.row_over["epic.9"] = {"status": "closed"}
     holds = _holds(monkeypatch, e, ["needs-human"] if held else [])
-    monkeypatch.setattr(  # the `folder` stand-in keeps the review open; read its row instead
-        specs,
-        "_closed",
+    monkeypatch.setattr(
+        "beads_orch.app.specs._closed",
         lambda db, tid: tid not in ("epic", "epic.9") or specs.issue(db, tid)["status"] == "closed",
     )
     fired = []

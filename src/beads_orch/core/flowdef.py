@@ -279,10 +279,10 @@ CHANGE = Level(
         Node("plan", "task", "agent", "plan", "kinds.process_plan"),
         Node("tickets", "task", "agent", "tickets", "kinds.process_work", "ticket"),
         Node("replan", "task", "agent", "replan", "kinds.process_replan"),
-        Node("security-review", "task", "orch", "security review", "specs.sync_specs"),
+        Node("security-review", "task", "orch", "security review", "app.specs.sync_specs"),
         Node("archive", "task", "orch", "archive", "archive.process_archive", "archive"),
         Node("change-merge", "task", "orch", "change merge", "gitops.do_merge"),
-        Node("done", "end", "orch", "done", "specs.sync_specs"),
+        Node("done", "end", "orch", "done", "app.specs.sync_specs"),
     ),
     edges=(
         Edge("start", "propose", "start", "proposal requested"),

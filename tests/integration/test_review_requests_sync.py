@@ -11,11 +11,12 @@ import re
 
 import pytest
 
-from beads_orch import gitops, loop, notify
+from beads_orch import gitops, loop
+from beads_orch.adapters import notify
+from beads_orch.adapters.reviewreq import Provider, quote_lines
 from beads_orch.beads import label_add
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
-from beads_orch.reviewreq import Provider, quote_lines
 from beads_orch.state import save_state
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.fakes.review_host import ReviewHost
@@ -240,7 +241,7 @@ def test_req464_untrusted_text_is_fenced(rr, host):
 def test_req464_summary_saved_meanwhile_survives(rr, host, monkeypatch):
     tid, tip = rr.unit()
     save_state(rr.s)
-    from beads_orch import reviewreq
+    from beads_orch.app import reviewreq
     from beads_orch.state import load_state
 
     real = reviewreq.sync_unit
@@ -252,7 +253,7 @@ def test_req464_summary_saved_meanwhile_survives(rr, host, monkeypatch):
         save_state(other)
         return out
 
-    monkeypatch.setattr(reviewreq, "sync_unit", racing)
+    monkeypatch.setattr("beads_orch.app.reviewreq.sync_unit", racing)
     assert loop._sync_review_requests(rr.s) is True
     saved = load_state()["tickets"][f"{DB}:{tid}"]
     assert saved["approval_summary"]["text"] == "late"

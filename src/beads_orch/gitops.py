@@ -17,7 +17,10 @@ from typing import Any, NamedTuple, TypeGuard
 
 from . import approval, decisions, pool
 from .adapters import gate as gate_adapter
+from .adapters.gatebackends import _ID_OK
 from .adapters.git import vcs
+from .adapters.notify import event as notify_event
+from .adapters.notify import safe, ticket_text
 from .app import changeflow, ticketflow
 from .app import dispatch as app_dispatch
 from .app import gate as gates
@@ -49,11 +52,6 @@ from .core import approval as core_approval
 from .core import dispatch
 from .core.text import one_line
 from .core.units import MiniChangeRecord, ResolutionRecord, TicketRecord, UnitKind, UnitRef
-from .gatebackends import (
-    _ID_OK,
-)
-from .notify import event as notify_event
-from .notify import safe, ticket_text
 from .platform import confkeys, journal
 from .platform.config import (
     APPROVAL_DEFAULTS,
@@ -2748,12 +2746,12 @@ def _review_branch_allowed(db: str, branch: str, tip: str) -> bool:
 
 def push_review_branch(db: str, unit_branch: str, tip: str) -> PushResult:
     """Push a waiting unit's own branch fast-forward; the only `git push` of orch (ADR-0090)."""
-    from . import reviewreq
+    from .adapters import reviewreq as adapters_reviewreq
 
     if not _review_branch_allowed(db, unit_branch, tip):
         log(f"review request: refused branch {unit_branch!r}")
         return PushResult(False, "branch refused")
-    remote = (reviewreq.settings(db) or {}).get("remote", "origin")
+    remote = (adapters_reviewreq.settings(db) or {}).get("remote", "origin")
     base, cwd = base_of(db), ref_dir(db)
     ls = sh(
         ["git", "ls-remote", "--heads", remote, f"refs/heads/{base}"],

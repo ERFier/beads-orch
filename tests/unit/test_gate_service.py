@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from beads_orch import gatebackends
+from beads_orch.adapters import gatebackends
 from beads_orch.core.text import one_line
 from beads_orch.services import gate as gate_policy
 

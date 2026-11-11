@@ -660,7 +660,7 @@ def test_req366_doctor_warns(workspace):
 
 @pytest.fixture
 def engine_env(tmp_path, monkeypatch):
-    from beads_orch import containers
+    from beads_orch.adapters import containers
     from tests.fakes.engine_bin import engine_bin
     from tests.fakes.engine_bin import engine_env as write_engine_env
 
@@ -717,7 +717,7 @@ def test_req427_compose_version_failing(tmp_path, engine_env):
 
 def _info_engine(tmp_path, monkeypatch, body):
     """A `podman` that answers `info` with `body` (a shell snippet) ahead of the fake engine."""
-    from beads_orch import containers
+    from beads_orch.adapters import containers
 
     directory = tmp_path / "hostile-bin"
     directory.mkdir()

@@ -1,10 +1,4 @@
-"""Review providers and the `[repos.<db>.review_requests]` settings (ADR-0090).
-
-A provider only talks to its host's API; it never pushes. This module holds the interface, the
-registry entries and `http_json`, the only function that opens a URL. Everything a host answers
-is untrusted: providers copy only documented fields and `validate_request` and
-`validate_approval` bound them before orch uses them (Decision 6).
-"""
+"""Review hosts (ADR-0090): GitHub and GitLab providers, HTTP client, checks, title and body."""
 
 from __future__ import annotations
 
@@ -19,26 +13,48 @@ from http.client import HTTPException
 from typing import Any, ClassVar
 from urllib.parse import quote, urljoin, urlsplit
 
-from . import approval
-from .core import approval as core_approval
-from .platform import hooks, secrets
-from .platform.config import C, Config
-from .platform.util import log, utc_z
-from .state import OID_RE, approval_of, key
-from .store.tickets import tickets
+from .. import approval
+from ..platform import hooks, secrets
+from ..platform.config import C, Config
+from ..platform.util import log, utc_z
+from ..state import OID_RE, approval_of, key
 
 MAX_BYTES = 1024 * 1024
+
+
 TIMEOUT = 30
+
+
 MAX_URL = 300
+
+
 NUMBER_MAX = 10**9
+
+
 REVIEW_PAGES = 10
+
+
 LOGIN_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")
+
+
 TOKEN_UNRESOLVED = "token unresolved"  # noqa: S105 -- a reason text
+
+
 REQUEST_FAILED = "provider request failed"
+
+
 NOT_UNDERSTOOD = "provider answer not understood"
+
+
 NOT_REGISTERED = "provider not registered"
+
+
 TITLE_MAX = 200
+
+
 BODY_MAX = 60_000
+
+
 QUOTE_PREFIX = "| "  # first character is no space, "/", backtick, tilde or ">"
 
 
@@ -526,50 +542,6 @@ def _fail(db: str, tid: str, title: str, rec: dict, reason: str) -> None:
         )
 
 
-def _stored_rr(s: dict, db: str, tid: str) -> Any:
-    """The ticket's stored `review_request` as a plain value (a read-only copy), or None."""
-    r = tickets(s).get(db, tid)
-    return core_approval._plain(r.review_request) if r else None
-
-
-def _put_rr(s: dict, db: str, tid: str, rec: dict) -> None:
-    repo = tickets(s)
-    repo.put(repo.ticket(db, tid).evolve(review_request=rec))
-
-
-def sync_unit(db: str, i: dict, s: dict) -> bool:
-    """Push the unit's branch and open or update its one request; True when the state changed.
-
-    Never raises and never touches labels: a failure is stored, logged and notified once.
-    """
-
-    tid = i["id"]
-    old = _stored_rr(s, db, tid)
-    before = json.dumps(old, sort_keys=True, default=str)
-    rec = dict(old) if isinstance(old, dict) else {}
-    approved = False
-    stored = False
-    try:
-        _sync(db, i, s, rec)
-        _put_rr(s, db, tid, rec)
-        stored = True
-        approved = read_approval(db, i, s)
-        rec = dict(_stored_rr(s, db, tid) or {})  # read_approval may have changed the record
-        rec.pop("error", None)  # only after the whole sync and read-back succeeded
-        rec.pop("error_at", None)
-    except ReviewError as e:
-        if stored:
-            rec = dict(_stored_rr(s, db, tid) or {})
-        _fail(db, tid, str(i.get("title") or ""), rec, e.reason)
-    except Exception as e:  # noqa: BLE001 - a provider plugin must never stop the loop
-        log(f"review request: {db}/{approval.clean(tid)}: {type(e).__name__}")
-        if stored:
-            rec = dict(_stored_rr(s, db, tid) or {})
-        _fail(db, tid, str(i.get("title") or ""), rec, REQUEST_FAILED)
-    _put_rr(s, db, tid, rec)
-    return json.dumps(rec, sort_keys=True, default=str) != before or approved
-
-
 def _baseline(rr: dict) -> tuple[str, frozenset[str]] | None:
     """The stored per-tip baseline `(tip, logins)`, or None when absent or malformed."""
     raw = rr.get("baseline")
@@ -583,35 +555,9 @@ def _baseline(rr: dict) -> tuple[str, frozenset[str]] | None:
     return tip, frozenset(logins)
 
 
-def read_approval(db: str, i: dict, s: dict) -> bool:
-    """Record an approval as `orch approve` does when a listed approver approved the pushed tip.
-
-    Only with non-empty `approvers` and a stored request; the provider's own "approved" flag is
-    never used. Returns True when an approval was written. A failure raises ReviewError with a
-    fixed reason and never approves.
-    """
-    tid = i["id"]
-    table = settings(db) or {}
-    approvers = set(table.get("approvers") or [])
-    stored_rec = _stored_rr(s, db, tid)
-    if (
-        not approvers
-        or not isinstance(stored_rec, dict)
-        or not isinstance(stored_rec.get("number"), int)
-    ):
-        return False
-    before = json.dumps(stored_rec, sort_keys=True, default=str)
-    rec = dict(stored_rec)
-    try:
-        return _read_approval(db, i, s, rec, table, approvers)
-    finally:
-        if json.dumps(rec, sort_keys=True, default=str) != before:
-            _put_rr(s, db, tid, rec)
-
-
 def _read_approval(db: str, i: dict, s: dict, rec: dict, table: dict, approvers: set) -> bool:
-    from . import gitops
-    from .core.text import one_line
+    from .. import gitops
+    from ..core.text import one_line
     from .notify import event, ticket_text
 
     tid = i["id"]
@@ -670,50 +616,6 @@ def _read_approval(db: str, i: dict, s: dict, rec: dict, table: dict, approvers:
     return True
 
 
-def _sync(db: str, i: dict, s: dict, rec: dict) -> None:
-    from . import gitops
-
-    tid = i["id"]
-    table = settings(db) or {}
-    name = table.get("provider", "")
-    cls = hooks.REVIEW_PROVIDERS.get(name)
-    if cls is None:
-        raise ReviewError(NOT_REGISTERED)
-    tip = gitops.approval_tip(db, tid, i, s)
-    if tip is None:
-        return
-    branch = gitops.approval_branch(db, tid, i, s)
-    if rec.get("provider") != name or rec.get("branch") != branch:
-        rec.clear()
-        rec.update(provider=name, branch=branch)
-    if rec.get("pushed_tip") != tip:
-        pushed = gitops.push_review_branch(db, branch, tip)
-        if not pushed.ok:
-            raise ReviewError(pushed.reason or "push failed")
-        rec["pushed_tip"] = tip
-    provider = cls()
-    ctx = make_ctx(db, table.get("project", ""), table.get("api_url", ""))
-    title = build_title(tid, str(i.get("title") or ""))
-    r = tickets(s).get(db, tid)
-    summary = core_approval._plain(r.approval_summary) if r else None
-    body = build_body(name, summary, approval.stored(s, db, tid), tip)
-    sha = _sha(body)
-    number = rec.get("number")
-    req = None
-    if not isinstance(number, int):
-        req = provider.find(ctx, branch)
-        if req is None:
-            req = provider.open(ctx, branch, gitops.base_of(db), title, body)
-            rec["body_sha"] = sha
-        rec["number"], rec["url"] = req.number, req.url
-    if rec.get("body_sha") != sha:
-        if req is None:
-            req = Request(number, rec.get("url"), tip)  # type: ignore[arg-type]
-        done = provider.update(ctx, req, title, body)
-        rec["url"] = done.url or rec.get("url")
-        rec["body_sha"] = sha
-
-
 def settings(db: str, cfg: Config | None = None) -> dict | None:
     """The validated review_requests table of a repo with defaults, or None without a table."""
     cfg = cfg or C
@@ -728,17 +630,3 @@ def settings(db: str, cfg: Config | None = None) -> dict | None:
         "api_url": api_url,
         "approvers": list(table.get("approvers", [])),
     }
-
-
-hooks.register_feature(
-    hooks.Feature(
-        "review-requests",
-        since="0.47.0",
-        keys=("repos.*.review_requests",),
-        docs="docs/guide/how/review-requests.md, docs/extending.md",
-        summary="review requests on a git host for units waiting for approval",
-        applies=lambda cfg: any(approval.mode(db, cfg) is not False for db in cfg.repos),
-        configured=lambda cfg: hooks.has_key(cfg.raw, "repos.*.review_requests"),
-    ),
-    module=__name__,
-)

@@ -16,7 +16,8 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from .. import approval, beads, kinds, pipeline, shared, specs
+from .. import approval, beads, kinds, pipeline, shared
+from ..adapters import specs as adapters_specs
 from ..adapters.beads import tracker
 from ..beads import (
     all_issues,
@@ -438,7 +439,7 @@ def build(
     for m in marks:
         n = 0
         for x in open_by_db.get(m["db"], []):
-            ref = specs.spec_ref(x, m["db"])
+            ref = adapters_specs.spec_ref(x, m["db"])
             c = dispatch.Candidate(m["db"], x, "", "", 0, ref.key if ref else None)
             n += app_dispatch.in_tree(c, m, s)
         counted.append((str(m["id"]), n))
