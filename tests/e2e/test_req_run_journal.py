@@ -34,7 +34,7 @@ BAD_PLUGIN = """
 from pathlib import Path
 
 from beads_orch.platform import hooks
-from beads_orch.strategies import Strategy
+from beads_orch.adapters.strategies import Strategy
 
 MODE_FILE = Path(@MODE_FILE@)
 

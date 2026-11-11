@@ -11,9 +11,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import gatebackends
+from beads_orch.adapters import gatebackends
+from beads_orch.adapters.gatebackends import RemoteBackend
 from beads_orch.app import gate as gates
-from beads_orch.gatebackends import RemoteBackend
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
 

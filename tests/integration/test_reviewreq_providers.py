@@ -7,7 +7,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from beads_orch import reviewreq as rr
+from beads_orch.adapters import reviewreq
+from beads_orch.app import reviewreq as rr
 from beads_orch.platform.config import C
 from tests.fakes.review_host import ReviewHost
 
@@ -20,7 +21,7 @@ def token_env(monkeypatch):
     monkeypatch.setenv("ORCH_SECRET_REVIEW_TOKEN", TOKEN)
 
 
-def configure(monkeypatch, provider: str, url: str) -> rr.Ctx:
+def configure(monkeypatch, provider: str, url: str) -> reviewreq.Ctx:
     table = {
         "provider": provider,
         "project": "o/r",
@@ -28,7 +29,7 @@ def configure(monkeypatch, provider: str, url: str) -> rr.Ctx:
         "token": {"secret": "review-token"},
     }
     monkeypatch.setattr(C, "repos", {"app": {"review_requests": table}}, raising=False)
-    return rr.make_ctx("app", "o/r", url)
+    return reviewreq.make_ctx("app", "o/r", url)
 
 
 @pytest.fixture(params=["github", "gitlab"])
@@ -55,17 +56,17 @@ def test_find_open_update(host):
 def test_approval(host):
     p, ctx = host.provider, host.ctx
     req = p.open(ctx, "feature/x", "develop", "T", "B")
-    assert p.approval(ctx, req) == rr.Approval(HEAD, frozenset(), frozenset())
+    assert p.approval(ctx, req) == reviewreq.Approval(HEAD, frozenset(), frozenset())
     if host.kind == "github":
         host.add_review(1, "alice", "APPROVED", HEAD)
         host.add_review(1, "bob", "APPROVED", "b" * 40)  # not the head
         host.add_review(1, "carol", "CHANGES_REQUESTED", HEAD)
         host.add_review(1, "dave", "APPROVED", HEAD)
         host.add_review(1, "dave", "CHANGES_REQUESTED", HEAD)  # latest per login wins
-        want = rr.Approval(HEAD, frozenset({"alice"}), frozenset({"carol", "dave"}))
+        want = reviewreq.Approval(HEAD, frozenset({"alice"}), frozenset({"carol", "dave"}))
     else:
         host.approve(1, "alice")
-        want = rr.Approval(HEAD, frozenset({"alice"}), frozenset())
+        want = reviewreq.Approval(HEAD, frozenset({"alice"}), frozenset())
     assert p.approval(ctx, req) == want
     host.set_head(1, "c" * 40)
     assert p.approval(ctx, req).head == "c" * 40
@@ -78,7 +79,7 @@ def test_access(host):
     host.set_permission(False)
     assert host.provider.access(host.ctx) == "no push access"
     host.fail(500)
-    assert host.provider.access(host.ctx) == rr.REQUEST_FAILED
+    assert host.provider.access(host.ctx) == reviewreq.REQUEST_FAILED
 
 
 def test_gitlab_project_path_is_encoded_and_token_not_in_url(host):
@@ -102,29 +103,29 @@ def test_url_on_the_api_host_is_kept(host):
     host.provider.open(host.ctx, "feature/x", "develop", "T", "B")
     url = host.items[1]["html_url" if host.kind == "github" else "web_url"]
     api = "https://api.github.com" if host.kind == "github" else "https://gitlab.com/api/v4"
-    req = rr.validate_request({"number": 1, "url": url, "head": HEAD}, api)
+    req = reviewreq.validate_request({"number": 1, "url": url, "head": HEAD}, api)
     assert req is not None and req.url == url
 
 
 def test_req466_oversized_answer(host):
     host.oversize()
-    with pytest.raises(rr.ReviewError) as e:
+    with pytest.raises(reviewreq.ReviewError) as e:
         host.provider.find(host.ctx, "feature/x")
-    assert e.value.reason == rr.NOT_UNDERSTOOD
+    assert e.value.reason == reviewreq.NOT_UNDERSTOOD
 
 
 def test_malformed_json_is_a_failed_request(host):
     host.malformed()
-    with pytest.raises(rr.ReviewError) as e:
+    with pytest.raises(reviewreq.ReviewError) as e:
         host.provider.find(host.ctx, "feature/x")
-    assert e.value.reason == rr.NOT_UNDERSTOOD
+    assert e.value.reason == reviewreq.NOT_UNDERSTOOD
 
 
 def test_req462_token_stays_out_of_the_log(host, capsys):
     host.fail(500)
-    with pytest.raises(rr.ReviewError) as e:
+    with pytest.raises(reviewreq.ReviewError) as e:
         host.provider.find(host.ctx, "feature/x")
-    assert e.value.reason == rr.REQUEST_FAILED
+    assert e.value.reason == reviewreq.REQUEST_FAILED
     out = capsys.readouterr().out
     assert TOKEN not in out and TOKEN not in str(e.value)
     assert f"app {host.kind} GET" in out and "500" in out
@@ -134,9 +135,9 @@ def test_req462_token_stays_out_of_the_log(host, capsys):
 def test_unresolved_token_makes_no_request(host, monkeypatch):
     monkeypatch.delenv("ORCH_SECRET_REVIEW_TOKEN")
     monkeypatch.setattr(rr.secrets, "_keyring", lambda: None)
-    with pytest.raises(rr.ReviewError) as e:
+    with pytest.raises(reviewreq.ReviewError) as e:
         host.provider.find(host.ctx, "feature/x")
-    assert e.value.reason == rr.TOKEN_UNRESOLVED
+    assert e.value.reason == reviewreq.TOKEN_UNRESOLVED
     assert host.requests == []
 
 
@@ -167,9 +168,9 @@ def test_redirect_to_another_host_is_not_followed(monkeypatch):
         t.start()
     try:
         ctx = configure(monkeypatch, "github", f"http://127.0.0.1:{source.server_port}")
-        with pytest.raises(rr.ReviewError) as e:
+        with pytest.raises(reviewreq.ReviewError) as e:
             ctx.call("GET", "/repos/o/r", None)
-        assert e.value.reason == rr.REQUEST_FAILED
+        assert e.value.reason == reviewreq.REQUEST_FAILED
         assert hits == []
     finally:
         for s in (target, source):
@@ -196,18 +197,18 @@ def test_deeply_nested_answer_is_a_failed_request(monkeypatch):
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         ctx = configure(monkeypatch, "github", f"http://127.0.0.1:{server.server_port}")
-        with pytest.raises(rr.ReviewError) as e:
-            rr.GitHub().find(ctx, "feature/x")
+        with pytest.raises(reviewreq.ReviewError) as e:
+            reviewreq.GitHub().find(ctx, "feature/x")
     finally:
         server.shutdown()
         server.server_close()
-    assert e.value.reason == rr.NOT_UNDERSTOOD
+    assert e.value.reason == reviewreq.NOT_UNDERSTOOD
 
 
 def test_gitlab_find_ignores_a_merge_request_from_a_fork(monkeypatch):
     with ReviewHost("gitlab") as h:
         ctx = configure(monkeypatch, "gitlab", h.url)
-        p = rr.GitLab()
+        p = reviewreq.GitLab()
         req = p.open(ctx, "feature/x", "develop", "T", "B")
         h.items[1].update(source_project_id=7, target_project_id=7)
         h.items[2] = {**h.items[1], "iid": 2, "source_project_id": 99}
@@ -230,26 +231,26 @@ def test_github_approval_reads_every_review_page_and_fails_closed():
         pages.append(path)
         return answers[int(path.rsplit("page=", 1)[1])]
 
-    req = rr.Request(1, None, HEAD)
-    result = rr.GitHub().approval(rr.Ctx("app", "o/r", "http://x", call), req)
+    req = reviewreq.Request(1, None, HEAD)
+    result = reviewreq.GitHub().approval(reviewreq.Ctx("app", "o/r", "http://x", call), req)
     assert result.approved_by == frozenset() and result.changes_requested_by == {"alice"}
     assert len(pages) == 2
 
     def endless(method, path, body=None):
         return {"head": {"sha": HEAD}} if path.endswith("/pulls/1") else filler + [approved]
 
-    with pytest.raises(rr.ReviewError) as e:
-        rr.GitHub().approval(rr.Ctx("app", "o/r", "http://x", endless), req)
-    assert e.value.reason == rr.NOT_UNDERSTOOD
+    with pytest.raises(reviewreq.ReviewError) as e:
+        reviewreq.GitHub().approval(reviewreq.Ctx("app", "o/r", "http://x", endless), req)
+    assert e.value.reason == reviewreq.NOT_UNDERSTOOD
 
 
 def test_req462_redirect_to_another_origin_not_followed(monkeypatch, capsys):
     with ReviewHost("github") as a, ReviewHost("github") as b:
         ctx = configure(monkeypatch, "github", a.url)
         a.redirect(f"{b.url}/repos/o/other")
-        with pytest.raises(rr.ReviewError) as e:
+        with pytest.raises(reviewreq.ReviewError) as e:
             ctx.call("GET", "/repos/o/r?x=1")
-        assert e.value.reason == rr.REQUEST_FAILED
+        assert e.value.reason == reviewreq.REQUEST_FAILED
         assert b.requests == []
         out = capsys.readouterr().out
         assert "redirect to another origin refused" in out
@@ -261,9 +262,9 @@ def test_req462_redirect_downgrade_not_followed(monkeypatch, scheme_host):
     with ReviewHost("github") as a:
         ctx = configure(monkeypatch, "github", a.url)
         a.redirect(f"{scheme_host}:{a._server.server_port}/x")
-        with pytest.raises(rr.ReviewError) as e:
+        with pytest.raises(reviewreq.ReviewError) as e:
             ctx.call("GET", "/repos/o/r")
-        assert e.value.reason == rr.REQUEST_FAILED
+        assert e.value.reason == reviewreq.REQUEST_FAILED
         assert len(a.requests) == 1
 
 

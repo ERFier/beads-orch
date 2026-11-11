@@ -9,7 +9,8 @@ import re
 from pathlib import Path, PurePosixPath
 from string import Template
 
-from .platform.config import C, base_of
+from ..platform.config import C, base_of
+from ..ports.spec_format import SpecRef
 
 MARKER = "proposal.md"
 TASK = re.compile(r"^\s*-\s*\[[ xX]\]\s*(?P<id>\d+(?:\.\d+)+)\.?\s+(?P<text>.*)$", re.MULTILINE)
@@ -55,7 +56,7 @@ def capabilities(folder: Path) -> list[str]:
     return sorted(p.parent.name for p in (folder / "specs").glob("*/spec.md"))
 
 
-def prompt_section(ref, folder: Path) -> str:
+def prompt_section(ref: SpecRef, folder: Path) -> str:
     caps = capabilities(folder)
     living = [openspec_root(folder) / "specs" / c / "spec.md" for c in caps]
     rows = [

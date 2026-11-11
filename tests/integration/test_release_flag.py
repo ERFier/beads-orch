@@ -10,12 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, pipeline, specs, state
+from beads_orch import gitops, pipeline, state
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
 from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
-from beads_orch.app import reactions
+from beads_orch.app import reactions, specs
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
 from beads_orch.services.events import EventBus

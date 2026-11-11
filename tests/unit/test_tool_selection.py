@@ -316,7 +316,8 @@ def test_a_listed_tool_with_a_missing_program_is_still_returned(_tiers):
 
 
 def test_req456_tier_in_the_start_line(_tiers, monkeypatch):
-    from beads_orch import agents, strategies
+    from beads_orch import agents
+    from beads_orch.adapters import strategies
 
     monkeypatch.setattr(strategies, "family_of", lambda t: TIER_TOOLS[t].get("family"))
 

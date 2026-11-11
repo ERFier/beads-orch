@@ -18,24 +18,22 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
-from . import (  # noqa: F401 - register the built-in kinds
-    approval,
-    archive,
-    beads,
-    candidates,
-    containers,
-    gitops,
-    kinds,
-    pipeline,
-    pool,
-    progress,
-    reviewreq,
-    shared,
-    specs,
-)
+from . import approval, archive, beads, candidates, gitops, kinds, pipeline, pool, progress, shared  # noqa: F401 - register the built-in kinds
+from .adapters import containers  # noqa: F401 - register the built-in kinds
+from .adapters import reviewreq as adapters_reviewreq
+from .adapters import specs as adapters_specs
 from .adapters.beads import tracker
+from .adapters.notify import event as notify_event
+from .adapters.notify import safe, ticket_text
+from .adapters.strategies import provider_of
 from .agents import InstallChanged, write_agent_wrapper
-from .app import archreview, propagation, ticketflow
+from .app import (
+    archreview,
+    propagation,
+    reviewreq,  # noqa: F401 - register the built-in kinds
+    specs,  # noqa: F401 - register the built-in kinds
+    ticketflow,
+)
 from .app import debt as app_debt
 from .app import dispatch as app_dispatch
 from .app import events as app_events
@@ -81,8 +79,6 @@ from .gitops import (
     ticket_base,
 )
 from .kinds import usable_tools
-from .notify import event as notify_event
-from .notify import safe, ticket_text
 from .platform import (
     journal,  # noqa: F401 - register the built-in kinds
     schedule,  # noqa: F401 - register the built-in kinds
@@ -124,7 +120,6 @@ from .store.questions import questions as question_repo
 from .store.ranking import ranking as ranking_repo
 from .store.tickets import tickets as ticket_repo
 from .store.work_packages import StateWorkPackages
-from .strategies import provider_of
 
 # Windows: lock a byte far beyond the JSON content so the payload at offset 0 is readable.
 _LOCK_OFFSET = 1 << 20
@@ -572,7 +567,7 @@ def dispatchable(
                 waiting_rec is not None
                 and getattr(waiting_rec, "slot_waiting_since", None) is not None
             )
-            ref = specs.spec_ref(i, db)
+            ref = adapters_specs.spec_ref(i, db)
             cand = dispatch.Candidate(
                 db, i, role, rc.get("kind", ""), index, ref.key if ref else None
             )
@@ -1173,7 +1168,7 @@ def _sync_review_requests(s) -> bool:
     """
     changed = False
     for db in all_dbs():
-        if reviewreq.settings(db) is None or approval.mode(db) is False:
+        if adapters_reviewreq.settings(db) is None or approval.mode(db) is False:
             continue
         try:
             rows = [x for x in open_issues(db) if has_label(db, x, "ready-to-merge")]
@@ -1300,7 +1295,7 @@ def _expedite_first(s, db: str, rows: list[dict]) -> list[dict]:
         return rows
 
     def rank(x: dict) -> int:
-        ref = specs.spec_ref(x, db)
+        ref = adapters_specs.spec_ref(x, db)
         return app_dispatch.expedite_rank(
             dispatch.Candidate(db, x, "", "", 0, ref.key if ref else None), marks, s
         )

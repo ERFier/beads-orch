@@ -14,8 +14,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import archive, cli, gitops, specs
-from beads_orch.app import changeflow, events, ticketflow
+from beads_orch import archive, cli, gitops
+from beads_orch.app import changeflow, events, specs, ticketflow
+from beads_orch.app import specs as app_specs
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
@@ -80,7 +81,7 @@ def test_req665_change_merge_node_with_open_tickets_merges_nothing(folder, monke
     monkeypatch.setattr(C, "general", {}, raising=False)  # the journal is on
     e.rec.update(node="change-merge", integration=True, integration_branch="feature/x")
     e.rec["change_merge"] = "pending"
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: False)  # every ticket is still open
+    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: False)  # every ticket is still open
     monkeypatch.setattr(gitops, "merge_or_hold", lambda *a: pytest.fail("a merge was started"))
     base, refs = g(e.repo, "rev-parse", "develop"), _refs(e.repo)
     specs.sync_specs(e.s)  # waits: change-merge is not a node `sync_specs` advances

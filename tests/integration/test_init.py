@@ -309,7 +309,8 @@ def _spec_context_outputs(tmp_path, monkeypatch) -> dict[str, str]:
     import contextlib
     import io
 
-    from beads_orch import cli, openspec, speckit
+    from beads_orch import cli
+    from beads_orch.adapters import openspec, speckit
     from beads_orch.platform import config
 
     d = tmp_path / "ctx"
@@ -458,7 +459,7 @@ def test_templates_codex_comment_names_version_and_trust_model(tmp_path, monkeyp
 
 @pytest.mark.parametrize("workspace", [True, False])
 def test_init_codex_tool_resolves_to_codex_strategy(tmp_path, monkeypatch, workspace):
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
     from beads_orch.platform import config
 
     if not workspace:

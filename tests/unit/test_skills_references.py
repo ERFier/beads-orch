@@ -7,7 +7,8 @@ import re
 import shlex
 from pathlib import Path
 
-from beads_orch import cli, skills
+from beads_orch import cli
+from beads_orch.adapters import skills
 from beads_orch.platform import confkeys
 
 DOCS = Path(__file__).resolve().parents[2] / "docs"

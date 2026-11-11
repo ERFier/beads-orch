@@ -4,7 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, cli, kinds, pipeline, specs
+from beads_orch import beads, cli, kinds, pipeline
+from beads_orch.adapters import specs as adapters_specs
+from beads_orch.app import specs
 from beads_orch.core.units import PipelineRunRecord
 from beads_orch.platform.config import C
 from beads_orch.store.runs import runs, stored
@@ -88,25 +90,25 @@ def test_plan_change_system_and_integration_flags(env, monkeypatch):
 )
 def test_req244_plan_change_rejects_bad_folder(env, folder, text):
     s: dict = {}
-    with pytest.raises(specs.PlanError, match=text):
+    with pytest.raises(adapters_specs.PlanError, match=text):
         specs.plan_change(s, "r", folder)
     assert env.calls == [] and "change_ticket" not in s.get("specs", {}).get(f"r:{folder}", {})
 
 
 def test_req244_plan_change_open_plan_refused(env):
     s = {"specs": {"r:openspec/changes/x": {"open_plan": "t-0"}}}
-    with pytest.raises(specs.PlanError, match="already has an open planning ticket: t-0"):
+    with pytest.raises(adapters_specs.PlanError, match="already has an open planning ticket: t-0"):
         specs.plan_change(s, "r", "openspec/changes/x")
     assert env.calls == [] and "change_ticket" not in s["specs"]["r:openspec/changes/x"]
 
 
 def test_req244_plan_change_unchanged_and_replan(env, monkeypatch):
     s = {"specs": {"r:openspec/changes/x": {"commit": "abcdef0123456789", "epic": "e-1"}}}
-    monkeypatch.setattr(specs, "changed_since", lambda ref, r: " \n")
-    with pytest.raises(specs.PlanError, match="has not changed since it was planned"):
+    monkeypatch.setattr(adapters_specs, "changed_since", lambda ref, r: " \n")
+    with pytest.raises(adapters_specs.PlanError, match="has not changed since it was planned"):
         specs.plan_change(s, "r", "openspec/changes/x")
     assert env.calls == [] and "change_ticket" not in s["specs"]["r:openspec/changes/x"]
-    monkeypatch.setattr(specs, "changed_since", lambda ref, r: "diff")
+    monkeypatch.setattr(adapters_specs, "changed_since", lambda ref, r: "diff")
     monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "open"})
     assert specs.plan_change(s, "r", "openspec/changes/x") == "t-1"
     title, _, lbls, parent = env[0]
@@ -129,7 +131,9 @@ def test_req245_b_c_spec_gap_outside_finding_and_attempts(monkeypatch, before):
     monkeypatch.setattr(kinds, "log", lambda *a, **k: None)
     monkeypatch.setattr(C, "general", {"max_attempts": 2}, raising=False)
 
-    kinds._spec_gap("x", {"id": tid}, "plan", {}, s, {}, specs.Gap([], [], [], outside, "x-c"), [])
+    kinds._spec_gap(
+        "x", {"id": tid}, "plan", {}, s, {}, adapters_specs.Gap([], [], [], outside, "x-c"), []
+    )
 
     st = s["tickets"][f"x:{tid}"]
     assert st["attempts"] == before + 1
@@ -176,8 +180,8 @@ def test_req244_closed_given_ticket_is_replaced(env, monkeypatch):
 
 def test_req244_unchanged_folder_creates_nothing(env, monkeypatch):
     s = {"specs": {KEY: {"commit": "abcdef0123456789", "epic": "x-c", "change_ticket": "x-c"}}}
-    monkeypatch.setattr(specs, "changed_since", lambda ref, r: "")
-    with pytest.raises(specs.PlanError):
+    monkeypatch.setattr(adapters_specs, "changed_since", lambda ref, r: "")
+    with pytest.raises(adapters_specs.PlanError):
         specs.plan_change(s, "r", "openspec/changes/x", change_ticket="x-other")
     assert env.calls == []
 
@@ -197,7 +201,7 @@ def test_req244_hostile_given_ticket_never_reaches_bd(env, monkeypatch, given):
 
 def test_req250_record_from_earlier_version(env, monkeypatch):
     s = {"specs": {KEY: {"commit": "abcdef0123456789", "epic": "x-e"}}}
-    monkeypatch.setattr(specs, "changed_since", lambda ref, r: "diff")
+    monkeypatch.setattr(adapters_specs, "changed_since", lambda ref, r: "diff")
     monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "open"})
     specs.plan_change(s, "r", "openspec/changes/x")
     assert [c[1] for c in env.calls] == ["Replan: x"] and env[0][3] == "x-e"
@@ -207,7 +211,7 @@ def test_req250_record_from_earlier_version(env, monkeypatch):
 
 def test_req250_legacy_record_adopts_an_existing_open_replan_child(env, monkeypatch):
     s = {"specs": {KEY: {"commit": "abcdef0123456789", "epic": "x-e"}}}
-    monkeypatch.setattr(specs, "changed_since", lambda ref, r: "diff")
+    monkeypatch.setattr(adapters_specs, "changed_since", lambda ref, r: "diff")
     monkeypatch.setattr(specs, "issue", lambda db, i: {"status": "open"})
     env.existing = [
         {"id": "x-e.1", "title": "Replan: x", "status": "open", "labels": ["role:plan"]}
@@ -223,7 +227,7 @@ def test_req250_legacy_record_adopts_an_existing_open_replan_child(env, monkeypa
 )
 def test_repo_format(env, monkeypatch, listing, expected):
     monkeypatch.setattr(specs, "git", fake_git(listing=listing))
-    assert specs.repo_format("r") == expected
+    assert adapters_specs.repo_format("r") == expected
 
 
 def test_req244_d_free_text_plan_creates_no_change_ticket(monkeypatch, capsys):
@@ -329,6 +333,6 @@ def test_new_change_reusing_an_archived_name_is_in_flight_and_planned_against_ne
     kept = pipeline._prune_in_flight(s, "r", rec, read_tickets=False)
     assert [i.key for i in kept.in_flight] == [key]
     assert not any("no longer in flight" in line for line in logs)
-    ref = specs.Ref("r", "openspec/changes/x")
+    ref = adapters_specs.Ref("r", "openspec/changes/x")
     gap = specs.coverage(ref, "r", {}, s, {}, view=("openspec", {"1.1": "a", "3.1": "b"}))
     assert gap.missing == ["1.1", "3.1"]  # the old record's tickets cover nothing

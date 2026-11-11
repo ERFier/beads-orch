@@ -7,9 +7,9 @@ from dataclasses import replace
 
 import pytest
 
-from beads_orch import gatebackends
 from beads_orch.adapters import gate as gate_adapter
-from beads_orch.gatebackends import Result, Step, check_argv, read_result
+from beads_orch.adapters import gatebackends
+from beads_orch.adapters.gatebackends import Result, Step, check_argv, read_result
 from beads_orch.platform import hooks
 
 

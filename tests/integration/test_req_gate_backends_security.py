@@ -11,8 +11,8 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import gitops
+from beads_orch.adapters.gatebackends import LocalBackend, RemoteBackend, read_result
 from beads_orch.app import gate as gates
-from beads_orch.gatebackends import LocalBackend, RemoteBackend, read_result
 from beads_orch.platform import hooks, journal
 from beads_orch.platform.config import C
 from beads_orch.services import gate as gate_policy

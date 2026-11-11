@@ -6,9 +6,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from beads_orch.adapters.strategies import ClaudeCode, Codex, Generic, Strategy, parse_reset
 from beads_orch.core.failures import Failure
 from beads_orch.platform import hooks
-from beads_orch.strategies import ClaudeCode, Codex, Generic, Strategy, parse_reset
 from tests.linearity import assert_linear, assert_not_slower
 
 
@@ -60,7 +60,7 @@ def _cfg(tmp_path, tool_body):
 
 
 def test_provider_of(tmp_path, monkeypatch):
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
     from beads_orch.platform import config
 
     class Anth(Strategy):
@@ -79,7 +79,7 @@ def test_provider_of(tmp_path, monkeypatch):
 
 
 def test_family_of_and_tool_model(tmp_path, monkeypatch):
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
     from beads_orch.platform import config
 
     class Anth(Strategy):
@@ -219,7 +219,7 @@ def test_codex_classify_other_codex_output_is_none(text):
 
 
 def test_codex_provider_and_family(tmp_path, monkeypatch):
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
     from beads_orch.platform import config
 
     cfg = _cfg(tmp_path, 'cmd = ["agent"]')
@@ -232,8 +232,8 @@ def test_codex_provider_and_family(tmp_path, monkeypatch):
 
 
 def test_validate_strategies(tmp_path):
+    from beads_orch.adapters.strategies import validate_strategies
     from beads_orch.platform.config import ConfigError
-    from beads_orch.strategies import validate_strategies
 
     validate_strategies(_cfg(tmp_path, 'cmd = ["agent"]\nagent = "generic"'))
     with pytest.raises(ConfigError, match=r"\[tools\.t\] agent names an unknown strategy 'cursor'"):
@@ -352,7 +352,7 @@ LITERALS = [
 
 @pytest.fixture
 def cc(monkeypatch):
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
 
     monkeypatch.setattr(strategies, "now_utc", lambda: _utc(2026, 10, 12, 10, 0))
     return strategies.ClaudeCode()
@@ -424,7 +424,7 @@ def test_claude_code_detail_sanitised(cc):
 def test_claude_code_detail_capped(cc):
     line = "API Error: The socket connection was closed unexpectedly." + "a" * 200
     assert len(cc.classify(line, "").detail) == len(line) <= 300
-    from beads_orch.strategies import sanitise
+    from beads_orch.adapters.strategies import sanitise
 
     assert len(sanitise("a" * 5000 + "\t")) == 300
     long = "API Error: The socket connection was closed unexpectedly." + "a" * 5000 + "\t\x85"
@@ -454,7 +454,7 @@ def test_claude_code_command(cc):
 
 
 def test_claude_code_env_and_registry(tmp_path, monkeypatch):
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
     from beads_orch.platform import config
 
     c = strategies.ClaudeCode()
@@ -507,7 +507,7 @@ def test_req90_d_strategy_name_for_codex_programs(prog, want):
 
 @pytest.mark.parametrize("prog", ["codex", "/usr/bin/codex", "C:\\x\\CODEX.EXE"])
 def test_req90_d_codex_programs_have_openai_provider_and_gpt_family(tmp_path, monkeypatch, prog):
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
     from beads_orch.platform import config
 
     cfg = _cfg(tmp_path, 'cmd = ["agent"]')
@@ -519,7 +519,7 @@ def test_req90_d_codex_programs_have_openai_provider_and_gpt_family(tmp_path, mo
 
 @pytest.mark.parametrize("prog", ["codex-wrapper", "codexx"])
 def test_req90_d_lookalike_programs_stay_generic(tmp_path, monkeypatch, prog):
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
     from beads_orch.platform import config
 
     cfg = _cfg(tmp_path, 'cmd = ["agent"]')
@@ -570,7 +570,7 @@ def test_probe_attributes_of_claude_code_and_codex():
 
 
 def test_effective_family(tmp_path, monkeypatch):
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
     from beads_orch.platform import config
 
     cfg = _cfg(tmp_path, 'cmd = ["agent"]')
@@ -589,7 +589,7 @@ def test_effective_family(tmp_path, monkeypatch):
 
 
 def test_effective_family_strategy_default_provider(tmp_path, monkeypatch):
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
     from beads_orch.platform import config
 
     class P(Strategy):
@@ -603,7 +603,7 @@ def test_effective_family_strategy_default_provider(tmp_path, monkeypatch):
 
 
 def test_effective_family_uses_given_cfg(tmp_path, monkeypatch):
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
     from beads_orch.platform import config
 
     other = _cfg(tmp_path, 'cmd = ["agent"]')

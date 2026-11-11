@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import pytest
 
+import beads_orch.app.reviewreq  # noqa: F401
 import beads_orch.beads  # noqa: F401  (register features before fixtures snapshot them)
 import beads_orch.kinds  # noqa: F401
 import beads_orch.platform.layers  # noqa: F401
-import beads_orch.reviewreq  # noqa: F401
 from beads_orch import doctor
 from beads_orch.doctor import Context, run
 from beads_orch.platform import hooks
@@ -392,7 +392,7 @@ def test_req340_plugin_raising(plugin_doctor):
 
 
 def test_engine_not_configured(feature_context):
-    from beads_orch import containers  # noqa: F401  (registers container-engine)
+    from beads_orch.adapters import containers  # noqa: F401  (registers container-engine)
 
     hooks.FEATURES.append(
         hooks.Feature(

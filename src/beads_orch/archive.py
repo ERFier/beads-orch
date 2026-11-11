@@ -16,7 +16,8 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
-from . import openspec
+from .adapters import openspec
+from .adapters.specs import spec_ref
 from .app import changeflow
 from .beads import claimed, set_status
 from .core.units import UnitRef
@@ -26,7 +27,6 @@ from .platform import confkeys
 from .platform.config import C
 from .platform.hooks import kind
 from .platform.util import atomic_write, git, log, sh
-from .specs import spec_ref
 from .store.changes import changes
 from .store.tickets import tickets as ticket_repo
 

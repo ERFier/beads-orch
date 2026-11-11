@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import notify as notify_module
-from beads_orch.notify import Notification
+from beads_orch.adapters import notify as notify_module
+from beads_orch.adapters.notify import Notification
 from beads_orch.platform import hooks as hooks_module
 from beads_orch.platform import schedule
 from beads_orch.platform.config import C
@@ -154,7 +154,7 @@ def test_req348_raising_channel(rig: Rig) -> None:
 @pytest.mark.parametrize("case", ["hook-replaces", "both", "no-url"])
 def test_req349_builtin_channels(rig: Rig, case: str, monkeypatch: pytest.MonkeyPatch) -> None:
     # the real built-ins, not the recording replacement
-    from beads_orch.notify import _ntfy
+    from beads_orch.adapters.notify import _ntfy
 
     hooks_module.CHANNELS["ntfy"] = _ntfy
     calls: list[dict] = []

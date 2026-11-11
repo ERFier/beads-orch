@@ -234,7 +234,7 @@ def test_req653_release_specs(monkeypatch, kind, source, target, rel, ancestor, 
 def test_change_merge_holds_while_the_folder_is_unarchived_without_an_archive_ticket(
     main, monkeypatch
 ):
-    from beads_orch import specs
+    from beads_orch.adapters import specs as adapters_specs
 
     rec = _change(integration_branch="feature/c", done=True)
     spec = app_merge.change_spec(DB, "e-1", {}, rec, decided=None, approved=False)
@@ -250,7 +250,7 @@ def test_change_merge_holds_while_the_folder_is_unarchived_without_an_archive_ti
         gitops, "git", lambda *a, **k: type("R", (), {"returncode": on_branch["rc"]})()
     )
     found: dict[str, str | None] = {"id": None}
-    monkeypatch.setattr(specs, "_existing_archive_ticket", lambda *a: found["id"])
+    monkeypatch.setattr(adapters_specs, "_existing_archive_ticket", lambda *a: found["id"])
     result = effects.check(spec)
     assert result is not None and not result.ok and result.kind == "archive"
     found["id"] = "e-1.9"  # an archive ticket exists: the merge goes on

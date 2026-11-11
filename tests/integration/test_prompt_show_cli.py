@@ -295,7 +295,7 @@ def test_req332_replan_with_change_section_equals_run_parts(ws, inproc):
     section = [p for p in parts if p["kind"] == "change-tickets"]
     assert len(section) == 1 and first["id"] in section[0]["text"]
     state = load_state()
-    from beads_orch import specs
+    from beads_orch.adapters import specs as adapters_specs
 
     i = issue(REPO, tid)
     expect = kinds.meta_prompt_parts(
@@ -306,7 +306,7 @@ def test_req332_replan_with_change_section_equals_run_parts(ws, inproc):
         state,
         "replan",
         snap=inproc.snap,
-        ref=specs.spec_ref(i, REPO),
+        ref=adapters_specs.spec_ref(i, REPO),
         run_time=frozenset(cli.PROMPT_RUN_TIME),
         TICKET=tid,
         DB=REPO,

@@ -15,7 +15,10 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import kinds, specs
+from beads_orch import kinds
+from beads_orch.adapters import specs as adapters_specs
+from beads_orch.app import specs
+from beads_orch.app import specs as app_specs
 from beads_orch.platform.config import C
 from tests.integration.test_changeflow_sites import (  # noqa: F401
     _moves,
@@ -28,7 +31,7 @@ from tests.integration.test_changeflow_sites import (  # noqa: F401
 
 pytestmark = pytest.mark.usefixtures("orch_agent_on_path")
 
-REAL_LATE_CHILDREN = specs._late_children
+REAL_LATE_CHILDREN = adapters_specs._late_children
 
 
 @pytest.fixture
@@ -47,7 +50,7 @@ def review(folder, monkeypatch, tmp_path):  # noqa: F811
     monkeypatch.setattr(C, "snap", tmp_path / "snap", raising=False)
     monkeypatch.setattr(specs, "log", e.logs.append)
     monkeypatch.setattr(specs, "base_of", lambda db: "develop")
-    monkeypatch.setattr(specs, "change_label", lambda ref: "change:x")
+    monkeypatch.setattr(adapters_specs, "change_label", lambda ref: "change:x")
     sensitive = {"epic.1"}
 
     def issue(db, tid):
@@ -150,7 +153,7 @@ def test_req706_first_round_filed(review):
 def test_req706_filed_once(review, monkeypatch):
     e = review
     specs.sync_specs(e.s)
-    monkeypatch.setattr(specs, "_late_children", REAL_LATE_CHILDREN)
+    monkeypatch.setattr(adapters_specs, "_late_children", REAL_LATE_CHILDREN)
     monkeypatch.setattr(
         specs, "open_issues", lambda repo: [{"id": "epic.9", "status": "open", "parent": "epic"}]
     )
@@ -270,7 +273,7 @@ def test_req248_f_review_closed_while_open(review, monkeypatch, held, running):
     e.row_over["epic.9"] = {"status": "closed"}
     holds = _holds(monkeypatch, e, ["needs-human"] if held else [])
     monkeypatch.setattr(  # the `folder` stand-in keeps the review open; read its row instead
-        specs,
+        app_specs,
         "_closed",
         lambda db, tid: tid not in ("epic", "epic.9") or specs.issue(db, tid)["status"] == "closed",
     )

@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from beads_orch import containers
+from beads_orch.adapters import containers
 from beads_orch.platform import hooks
 from beads_orch.platform.config import Config
 from tests.unit.test_config import write

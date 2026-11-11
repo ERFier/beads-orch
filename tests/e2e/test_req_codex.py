@@ -41,7 +41,7 @@ def test_req90_c_codex_rerun_never_resumes_nor_reads_stdout(workspace, tmp_path)
 
 def test_codex_agent_key_generic_keeps_generic_and_own_provider(workspace, tmp_path):
     """Edge: `agent = "generic"` on a codex tool opts out of the migration (provider = name)."""
-    from beads_orch import strategies
+    from beads_orch.adapters import strategies
     from beads_orch.platform import config
     from beads_orch.platform.config import Config
 

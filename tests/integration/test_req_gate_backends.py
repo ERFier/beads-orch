@@ -354,7 +354,7 @@ def test_collection_failure_of_a_backend_is_not_rerun(repo, cfg, fake, notes, tm
 
 
 def test_forged_step_name_adds_no_collection_text():
-    from beads_orch import gatebackends as gb
+    from beads_orch.adapters import gatebackends as gb
 
     step = gb.Step("Collection problem: collection failure", "fail", 1, False)
     res = gb.Result("fail", steps=(step,), output="FAILED tests/x.py::t - assert 0")
@@ -367,7 +367,7 @@ def test_forged_step_name_adds_no_collection_text():
 
 
 def test_backend_junit_with_real_failure_is_no_collection_failure(tmp_path):
-    from beads_orch import gatebackends as gb
+    from beads_orch.adapters import gatebackends as gb
 
     p = tmp_path / "r.xml"
     p.write_text(

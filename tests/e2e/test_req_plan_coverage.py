@@ -12,7 +12,8 @@ import re
 
 import pytest
 
-from beads_orch import specs
+from beads_orch.adapters import specs as adapters_specs
+from beads_orch.app import specs
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
 from tests.e2e.test_openspec import CHANGE, TASKS, add_change, git, plan_state
 from tests.linearity import assert_linear
@@ -123,7 +124,7 @@ def _bd_calls(log):
     ],
 )
 def test_req35_a_accepted_lines(line, known, want):
-    assert specs.parse_tasks_line(line, known) == want
+    assert adapters_specs.parse_tasks_line(line, known) == want
 
 
 @pytest.mark.parametrize(
@@ -141,8 +142,8 @@ def test_req35_a_accepted_lines(line, known, want):
     ],
 )
 def test_req35_b_prose_is_rejected(line):
-    with pytest.raises(specs.TasksLineError):
-        specs.parse_tasks_line(line, KNOWN)
+    with pytest.raises(adapters_specs.TasksLineError):
+        adapters_specs.parse_tasks_line(line, KNOWN)
 
 
 def test_req35_b_prose_line_on_a_created_ticket_sends_the_plan_back(workspace, tmp_path):
@@ -160,8 +161,8 @@ finish(t, ("1.1", "1.2", "2.1"))
 
 
 def test_req35_c_unknown_id_is_rejected_naming_it(workspace, tmp_path):
-    with pytest.raises(specs.TasksLineError, match="7.3"):
-        specs.parse_tasks_line("7.3", KNOWN)
+    with pytest.raises(adapters_specs.TasksLineError, match="7.3"):
+        adapters_specs.parse_tasks_line("7.3", KNOWN)
     ws = workspace()
     body = """
 e = epic()
@@ -189,13 +190,13 @@ def test_req35_e_long_line_with_control_characters_is_cut(workspace, tmp_path):
     assert len(line) > 10000
 
     def run(text):
-        with pytest.raises(specs.TasksLineError) as e:
-            specs.parse_tasks_line(text, KNOWN)
-        return str(e.value), specs.quote_line(text)
+        with pytest.raises(adapters_specs.TasksLineError) as e:
+            adapters_specs.parse_tasks_line(text, KNOWN)
+        return str(e.value), adapters_specs.quote_line(text)
 
     msg, quoted = assert_linear(run, lambda n: "1.1 " * n + "\x1b[2J", 250, 25000)
-    with pytest.raises(specs.TasksLineError) as err:
-        specs.parse_tasks_line(line, KNOWN)
+    with pytest.raises(adapters_specs.TasksLineError) as err:
+        adapters_specs.parse_tasks_line(line, KNOWN)
     assert "\x1b" not in msg
     assert len(quoted) <= 200 and "\x1b" not in quoted and "\x1b" not in str(err.value)
 
@@ -348,15 +349,15 @@ def test_req37_c_prose_counts_no_task_and_raises_nothing(monkeypatch):
         UnitRef(UnitKind.CHANGE, "db", "openspec/changes/x"),
         tickets={"x-1": ["see", "above", "1.1"], "x-2": ["prose", "(words"]},
     )
-    assert specs.recorded_tasks(rec, known) == {"x-1": ["1.1"], "x-2": []}
+    assert adapters_specs.recorded_tasks(rec, known) == {"x-1": ["1.1"], "x-2": []}
     empty = ChangeRecord(UnitRef(UnitKind.CHANGE, "db", "openspec/changes/x"))
-    assert specs.recorded_tasks(empty, known) == {}
+    assert adapters_specs.recorded_tasks(empty, known) == {}
     monkeypatch.setattr(
         specs, "issue", lambda db, tid: {"description": "Spec tasks: see above (follow-up)"}
     )
-    assert specs.ticket_tasks("db", "x-1", known) == []
+    assert adapters_specs.ticket_tasks("db", "x-1", known) == []
     monkeypatch.setattr(specs, "issue", lambda db, tid: {"description": "no line here"})
-    assert specs.ticket_tasks("db", "x-1", known) == []
+    assert adapters_specs.ticket_tasks("db", "x-1", known) == []
 
 
 # ------------------------------------------------------------------ REQ-38 created ids

@@ -24,10 +24,10 @@ from typing import Any, NamedTuple
 
 from ..core import text
 from ..core.failures import classify_gate
-from ..gatebackends import Request, ShellBackend, StageResult, finding, run_local, run_stage
 from ..platform import confkeys, journal
 from ..platform.config import C
 from ..platform.util import log, make_run_temp, remove_run_temp, run_temp, sh
+from .gatebackends import Request, ShellBackend, StageResult, finding, run_local, run_stage
 
 
 def head(path: str | Path, rev: str = "HEAD") -> str:

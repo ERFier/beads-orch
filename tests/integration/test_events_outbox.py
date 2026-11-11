@@ -9,9 +9,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, specs, state
+from beads_orch import gitops, state
 from beads_orch.app import events as app_events
 from beads_orch.app import merge as app_merge
+from beads_orch.app import specs
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C

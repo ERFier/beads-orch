@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from beads_orch import skills
+from beads_orch.adapters import skills
 
 NAMES = ["orch-candidates", "orch-configure", "orch-onboard", "orch-operate", "orch-troubleshoot"]
 

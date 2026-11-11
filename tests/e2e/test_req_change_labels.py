@@ -7,7 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import specs
+from beads_orch.adapters import specs as adapters_specs
+from beads_orch.app import specs
 from tests.e2e.test_openspec import TASKS, add_change, archives, change_tickets, git
 
 DB = "csaf-toolkit"
@@ -41,12 +42,12 @@ def _commit_folder(ws, name):
     ],
 )
 def test_req39_a_label_values(path, label):
-    assert specs.change_label(specs.Ref("r", path)) == label
+    assert adapters_specs.change_label(adapters_specs.Ref("r", path)) == label
 
 
 @pytest.mark.parametrize("name", ["a b", "a,b", "a\tb", "a\x1bb"])
 def test_req39_b_unsafe_names_give_no_label(name):
-    assert specs.change_label(specs.Ref("r", f"openspec/changes/{name}")) is None
+    assert adapters_specs.change_label(adapters_specs.Ref("r", f"openspec/changes/{name}")) is None
 
 
 def test_req39_c_folder_with_a_comma_is_planned_without_a_label(workspace, tmp_path, monkeypatch):

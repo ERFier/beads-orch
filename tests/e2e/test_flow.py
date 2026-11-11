@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import specs as specs_mod  # noqa: E402
+from beads_orch.app import specs as specs_mod  # noqa: E402
 from beads_orch.store.tickets import tickets  # noqa: E402
 from tests.conftest import (
     PROC_DEADLINE,
@@ -3058,7 +3058,7 @@ DUMP_HOOK = (
 
 LEAKY_PLUGIN = """
 from beads_orch.platform import hooks
-from beads_orch.strategies import Strategy
+from beads_orch.adapters.strategies import Strategy
 
 
 @hooks.strategy("leaky")
@@ -3255,7 +3255,7 @@ def test_unfinished_plan_run_proceeds_after_the_rerun(workspace, tmp_path):
 
 SPY_PLUGIN = """
 from beads_orch.platform import hooks
-from beads_orch.strategies import Strategy
+from beads_orch.adapters.strategies import Strategy
 
 
 @hooks.strategy("spy")

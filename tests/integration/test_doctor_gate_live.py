@@ -11,12 +11,12 @@ import pytest
 
 from beads_orch import doctor
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.adapters.strategies import Strategy
 from beads_orch.core.failures import Failure
 from beads_orch.doctor import make_context
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
 from beads_orch.platform.util import git
-from beads_orch.strategies import Strategy
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts")
 

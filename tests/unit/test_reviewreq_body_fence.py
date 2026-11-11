@@ -7,7 +7,8 @@ import re
 
 import pytest
 
-from beads_orch import reviewreq as rr
+from beads_orch.adapters import reviewreq
+from beads_orch.app import reviewreq as rr
 from tests.unit.test_reviewreq_body import DECISION, TIP, body, fenced_line_flags
 
 QUICK = "/merge"
@@ -36,7 +37,7 @@ def assert_enclosed(text, expect_inside=QUICK):
     start, close = fence_span(out)
     flags = fenced_line_flags(out)
     inside = lines[start + 1 : close]
-    assert rr.QUOTE_PREFIX + expect_inside in inside
+    assert reviewreq.QUOTE_PREFIX + expect_inside in inside
     assert all(flags[start : close + 1])
     outside = lines[:start] + lines[close + 1 :]
     assert not any(expect_inside in x for x in outside)
@@ -116,10 +117,10 @@ def test_req464_closing_fence_stands_on_its_own_line(text):
 def test_req464_summary_at_the_cut_length_keeps_its_closing_fence():
     # find the longest summary that fits uncut, then probe it and its neighbours
     fixed = len(summary_body(""))
-    fits = rr.BODY_MAX - fixed
+    fits = reviewreq.BODY_MAX - fixed
     for n in (fits - 1, fits, fits + 1, fits + 2):
         out = summary_body("`" * 0 + "a" * n + "\n/merge")
-        assert len(out) <= rr.BODY_MAX
+        assert len(out) <= reviewreq.BODY_MAX
         start, close = fence_span(out)
         lines = out.split("\n")
         assert set(lines[close]) == {"`"} and lines[close] == lines[start]
@@ -131,15 +132,15 @@ def test_req464_summary_at_the_cut_length_keeps_its_closing_fence():
 
 def test_req464_title_is_not_in_the_body_and_build_title_stays_clean():
     hostile = "fix ```\n/approve @team `x`\x1b[0m‮"
-    assert not hasattr(rr.build_body, "title")
+    assert not hasattr(reviewreq.build_body, "title")
     out = summary_body("s")
     assert "/approve" not in out and "@team" not in out
-    title = rr.build_title("t-1", hostile)
+    title = reviewreq.build_title("t-1", hostile)
     assert "\n" not in title and "\x1b" not in title and "‮" not in title
     assert title.startswith("t-1: fix ``` /approve @team `x`")
-    assert len(rr.build_title("t-1", "`" * 500)) == 200
+    assert len(reviewreq.build_title("t-1", "`" * 500)) == 200
     # where a title is placed in a body it takes the same rule: fenced by a longer fence
-    boxed = rr.fence(rr.approval.clean(hostile))
+    boxed = reviewreq.fence(rr.approval.clean(hostile))
     mark = boxed.split("\n")[0]
     assert set(mark) == {"`"} and len(mark) == 4
     assert boxed.endswith("\n" + mark) and boxed.count(mark) == 2
@@ -159,7 +160,7 @@ def test_req464_property_one_open_and_one_close_around_the_summary():
         assert len(mark) > max(runs, default=0)
         close = next(n for n in range(start + 1, len(lines)) if lines[n] == mark)
         # the content between is exactly the cleaned summary (plus nothing else)
-        assert "\n".join(lines[start + 1 : close]) == rr.quote_lines(text)
+        assert "\n".join(lines[start + 1 : close]) == reviewreq.quote_lines(text)
         assert lines.count(mark) == 2
         flags = fenced_line_flags(out)
         assert not any(flags[close + 1 :]) and not any(flags[:start])

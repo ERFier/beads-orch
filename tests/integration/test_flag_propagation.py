@@ -7,8 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates, gitops, pipeline, specs
-from beads_orch.app import debt, propagation
+from beads_orch import candidates, gitops, pipeline
+from beads_orch.adapters import specs as adapters_specs
+from beads_orch.app import debt, propagation, specs
 from beads_orch.app import events as app_events
 from beads_orch.core.events import ChangePlanned, UnitCreated, UnitMerged
 from beads_orch.core.units import ChangeRecord, RankingRecord, UnitKind, UnitRef
@@ -230,10 +231,10 @@ def test_req669_p1_candidate(ws, seen, monkeypatch):
 def test_req669_never_lowered(ws, seen, monkeypatch):
     epic = _ticket(ws, 3)
     s: dict = {}
-    ref = specs.Ref("app", "openspec/changes/x")
-    monkeypatch.setattr(specs, "on_base", lambda r: None)
-    monkeypatch.setattr(specs, "title_of", lambda r: "X")
-    monkeypatch.setattr(specs, "format_on_base", lambda r: "openspec")
+    ref = adapters_specs.Ref("app", "openspec/changes/x")
+    monkeypatch.setattr(adapters_specs, "on_base", lambda r: None)
+    monkeypatch.setattr(adapters_specs, "title_of", lambda r: "X")
+    monkeypatch.setattr(adapters_specs, "format_on_base", lambda r: "openspec")
     monkeypatch.setattr(specs, "integration_branches", lambda db: False)
     tid = specs.plan_change(s, "app", ref.path, change_ticket=epic)
     assert (_prio(ws, epic), _prio(ws, tid)) == (3, 1)  # the plan ticket never takes the 3
@@ -242,9 +243,9 @@ def test_req669_never_lowered(ws, seen, monkeypatch):
 
 
 def test_req667_planned_tickets_recorded(ws, seen, monkeypatch):
-    ref = specs.Ref("app", "openspec/changes/x")
+    ref = adapters_specs.Ref("app", "openspec/changes/x")
     monkeypatch.setattr(specs, "integration_branches", lambda db: False)
-    monkeypatch.setattr(specs, "base_commit", lambda repo: "c0ffee")
+    monkeypatch.setattr(adapters_specs, "base_commit", lambda repo: "c0ffee")
     view = ("openspec", {"1.1": "a", "1.2": "b"})
     acc = {
         "app-9.1": {"description": "Spec tasks: 1.1", "labels": []},
@@ -278,7 +279,7 @@ def test_req667_publish_fails(ws, seen, monkeypatch):
 
     monkeypatch.setattr(app_events, "publish", broken)
     monkeypatch.setattr(specs.pool, "slot0_leased", lambda: False)
-    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr(adapters_specs, "_late_children", lambda repo, r, cache: [])
     specs.sync_specs(s)
     archive = change_repo(s).get("app", "openspec/changes/x").archive.ticket
     assert archive in ws.issues("app")
@@ -286,7 +287,7 @@ def test_req667_publish_fails(ws, seen, monkeypatch):
 
 
 def test_req667_change_ticket_of_a_folder(ws, seen):
-    tid = specs._change_ticket("app", specs.Ref("app", "openspec/changes/x"), None)
+    tid = specs._change_ticket("app", adapters_specs.Ref("app", "openspec/changes/x"), None)
     (created,) = _named(seen, "UnitCreated")
     assert dict(created.data) == {"ticket": tid, "role": "change-ticket", "sources": ""}
 
@@ -305,7 +306,7 @@ def test_req667_archive_ticket(ws, seen, monkeypatch):
         )
     )
     monkeypatch.setattr(specs.pool, "slot0_leased", lambda: False)
-    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr(adapters_specs, "_late_children", lambda repo, r, cache: [])
     specs.sync_specs(s)
     (created,) = _named(seen, "UnitCreated")
     assert created.data["role"] == "archive" and created.parent.key == epic

@@ -13,7 +13,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from beads_orch import reviewreq as rr
+from beads_orch.adapters import reviewreq
+from beads_orch.app import reviewreq as rr
 from beads_orch.platform.config import C
 from tests.fakes.review_host import ReviewHost
 
@@ -26,7 +27,7 @@ def token_env(monkeypatch):
     monkeypatch.setenv("ORCH_SECRET_REVIEW_TOKEN", TOKEN)
 
 
-def configure(monkeypatch, provider: str, url: str, project: str = "o/r") -> rr.Ctx:
+def configure(monkeypatch, provider: str, url: str, project: str = "o/r") -> reviewreq.Ctx:
     table = {
         "provider": provider,
         "project": project,
@@ -34,7 +35,7 @@ def configure(monkeypatch, provider: str, url: str, project: str = "o/r") -> rr.
         "token": {"secret": "review-token"},
     }
     monkeypatch.setattr(C, "repos", {"app": {"review_requests": table}}, raising=False)
-    return rr.make_ctx("app", project, url)
+    return reviewreq.make_ctx("app", project, url)
 
 
 @pytest.fixture(params=["github", "gitlab"])
@@ -110,35 +111,35 @@ def test_req462_redirect_to_another_port_or_scheme_is_not_followed(monkeypatch, 
     with raw_server(answer(b"[]")) as (other, other_hits), raw_server(redirect) as (source, _):
         ports.update(other=other.server_port, port=source.server_port)
         ctx = configure(monkeypatch, "github", f"http://127.0.0.1:{source.server_port}")
-        with pytest.raises(rr.ReviewError) as e:
+        with pytest.raises(reviewreq.ReviewError) as e:
             ctx.call("GET", "/repos/o/r", None)
-    assert e.value.reason == rr.REQUEST_FAILED
+    assert e.value.reason == reviewreq.REQUEST_FAILED
     assert other_hits == []
 
 
 def test_req466_answer_of_exactly_1_mib_is_accepted(monkeypatch):
-    assert len(pad_to(rr.MAX_BYTES)) == rr.MAX_BYTES
-    assert isinstance(call_raw(monkeypatch, pad_to(rr.MAX_BYTES)), list)
+    assert len(pad_to(reviewreq.MAX_BYTES)) == reviewreq.MAX_BYTES
+    assert isinstance(call_raw(monkeypatch, pad_to(reviewreq.MAX_BYTES)), list)
 
 
 def test_req466_answer_of_1_mib_plus_one_is_refused(monkeypatch):
-    with pytest.raises(rr.ReviewError) as e:
-        call_raw(monkeypatch, pad_to(rr.MAX_BYTES + 1))
-    assert e.value.reason == rr.NOT_UNDERSTOOD
+    with pytest.raises(reviewreq.ReviewError) as e:
+        call_raw(monkeypatch, pad_to(reviewreq.MAX_BYTES + 1))
+    assert e.value.reason == reviewreq.NOT_UNDERSTOOD
 
 
 @pytest.mark.parametrize("body", [b"null", b"42", b'"text"', b"true", b"1.5"])
 def test_req466_json_scalar_answer_is_refused(monkeypatch, body):
-    with pytest.raises(rr.ReviewError) as e:
+    with pytest.raises(reviewreq.ReviewError) as e:
         call_raw(monkeypatch, body)
-    assert e.value.reason == rr.NOT_UNDERSTOOD
+    assert e.value.reason == reviewreq.NOT_UNDERSTOOD
 
 
 @pytest.mark.parametrize("body", [b'["\xff\xfe"]', b"\xff\xfe[]", b'{"a": "\xc3("}'])
 def test_req466_non_utf8_answer_is_refused(monkeypatch, body):
-    with pytest.raises(rr.ReviewError) as e:
+    with pytest.raises(reviewreq.ReviewError) as e:
         call_raw(monkeypatch, body)
-    assert e.value.reason == rr.NOT_UNDERSTOOD
+    assert e.value.reason == reviewreq.NOT_UNDERSTOOD
 
 
 def test_req466_logins_with_slash_or_dashes_are_dropped(host, capsys):
@@ -173,7 +174,9 @@ def test_req466_logins_with_slash_or_dashes_are_dropped(host, capsys):
     ],
 )
 def test_req466_lookalike_url_is_dropped(url, capsys):
-    req = rr.validate_request({"number": 1, "url": url, "head": HEAD}, "https://api.github.com")
+    req = reviewreq.validate_request(
+        {"number": 1, "url": url, "head": HEAD}, "https://api.github.com"
+    )
     assert req is not None and req.url is None
     assert "provider field url dropped" in capsys.readouterr().out
 
@@ -188,20 +191,20 @@ def test_req466_lookalike_url_from_the_host_keeps_the_request(host):
 
 def test_req466_401_gives_the_fixed_reason(host, capsys):
     host.fail(401)
-    with pytest.raises(rr.ReviewError) as e:
+    with pytest.raises(reviewreq.ReviewError) as e:
         host.provider.find(host.ctx, "feature/x")
-    assert e.value.reason == rr.REQUEST_FAILED and str(e.value) == rr.REQUEST_FAILED
+    assert e.value.reason == reviewreq.REQUEST_FAILED and str(e.value) == reviewreq.REQUEST_FAILED
     assert "401" in capsys.readouterr().out
-    assert host.provider.access(host.ctx) == rr.REQUEST_FAILED
+    assert host.provider.access(host.ctx) == reviewreq.REQUEST_FAILED
 
 
 def test_req466_timeout_gives_the_fixed_reason(host, monkeypatch, capsys):
-    monkeypatch.setattr(rr, "TIMEOUT", 2.0)
+    monkeypatch.setattr(reviewreq, "TIMEOUT", 2.0)
     host.fail("timeout", delay=10.0)
-    with pytest.raises(rr.ReviewError) as e:
+    with pytest.raises(reviewreq.ReviewError) as e:
         host.provider.find(host.ctx, "feature/x")
-    assert e.value.reason == rr.REQUEST_FAILED and str(e.value) == rr.REQUEST_FAILED
-    assert host.provider.access(host.ctx) == rr.REQUEST_FAILED
+    assert e.value.reason == reviewreq.REQUEST_FAILED and str(e.value) == reviewreq.REQUEST_FAILED
+    assert host.provider.access(host.ctx) == reviewreq.REQUEST_FAILED
     out = capsys.readouterr().out
     assert "failed:" in out and TOKEN not in out
 
@@ -220,18 +223,18 @@ def test_req466_fake_host_shields_the_worker_from_a_leaked_default_sigpipe():
 
 @pytest.mark.parametrize("failure", [401, 403, 500, "timeout"])
 def test_req462_token_is_in_no_log_message_or_repr(host, monkeypatch, capsys, failure):
-    monkeypatch.setattr(rr, "TIMEOUT", 2.0)
+    monkeypatch.setattr(reviewreq, "TIMEOUT", 2.0)
     host.fail(failure, delay=10.0)
-    with pytest.raises(rr.ReviewError) as e:
+    with pytest.raises(reviewreq.ReviewError) as e:
         host.provider.find(host.ctx, "feature/x")
     host.reset_failures()
     host.provider.open(host.ctx, "feature/x", "develop", "T", "B")
     host.malformed()
-    with pytest.raises(rr.ReviewError) as e2:
+    with pytest.raises(reviewreq.ReviewError) as e2:
         host.provider.find(host.ctx, "feature/x")
     host.reset_failures()
     host.oversize()
-    with pytest.raises(rr.ReviewError) as e3:
+    with pytest.raises(reviewreq.ReviewError) as e3:
         host.provider.find(host.ctx, "feature/x")
     captured = capsys.readouterr()
     for text in (captured.out, captured.err, repr(host.ctx), str(host.ctx)):
@@ -246,9 +249,9 @@ def test_req462_token_is_in_no_log_message_or_repr(host, monkeypatch, capsys, fa
 def test_req462_unresolved_token_leaks_nothing(host, monkeypatch, capsys):
     monkeypatch.delenv("ORCH_SECRET_REVIEW_TOKEN")
     monkeypatch.setattr(rr.secrets, "_keyring", lambda: None)
-    with pytest.raises(rr.ReviewError) as e:
+    with pytest.raises(reviewreq.ReviewError) as e:
         host.provider.open(host.ctx, "feature/x", "develop", "T", "B")
-    assert str(e.value) == rr.TOKEN_UNRESOLVED
+    assert str(e.value) == reviewreq.TOKEN_UNRESOLVED
     out = capsys.readouterr().out
     assert "ORCH_SECRET" not in str(e.value) and TOKEN not in out
 
@@ -267,7 +270,7 @@ def test_gitlab_project_path_with_slashes_is_encoded_and_not_in_the_query(monkey
     with ReviewHost("gitlab") as h:
         project = "group/sub/proj"
         ctx = configure(monkeypatch, "gitlab", h.url, project)
-        p = rr.GitLab()
+        p = reviewreq.GitLab()
         req = p.open(ctx, "feature/x", "develop", "T", "B")
         p.find(ctx, "feature/x")
         p.update(ctx, req, "T2", "B2")

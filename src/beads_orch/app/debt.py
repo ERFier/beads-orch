@@ -21,6 +21,8 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from .. import gitops, state
+from ..adapters.notify import event as notify_event
+from ..adapters.notify import ticket_text as notify_text
 from ..beads import (
     bd_create,
     ensure_ticket,
@@ -34,8 +36,6 @@ from ..beads import (
 from ..core.events import Event
 from ..core.text import one_line
 from ..kinds import NO_CHANGE_REASON
-from ..notify import event as notify_event
-from ..notify import ticket_text as notify_text
 from ..platform import hooks, journal
 from ..platform.config import C, all_dbs, key
 from ..platform.util import log, parse_time, utc_z

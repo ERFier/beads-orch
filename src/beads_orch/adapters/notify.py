@@ -9,13 +9,13 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from .approval import clean
-from .core.candidates import CUT_NOTE
-from .core.text import one_line
-from .platform import secrets
-from .platform.config import NOTIFY_EVENTS, NOTIFY_PRIORITIES, C, Config
-from .platform.hooks import CHANNELS, HOOKS, Feature, channel, emit, has_key, register_feature
-from .platform.util import log
+from ..approval import clean
+from ..core.candidates import CUT_NOTE
+from ..core.text import one_line
+from ..platform import secrets
+from ..platform.config import NOTIFY_EVENTS, NOTIFY_PRIORITIES, C, Config
+from ..platform.hooks import CHANNELS, HOOKS, Feature, channel, emit, has_key, register_feature
+from ..platform.util import log
 
 _SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]{0,15}")
 _last_sent: dict[tuple[str, str], float] = {}
@@ -144,7 +144,7 @@ def settings(event: str) -> tuple[bool, int, list[str], int, str]:
     events = C.notify.get("events")
     if isinstance(events, Mapping):
         layers += [("orch.toml", events.get(group)), ("orch.toml", events.get(event))]
-    from .platform import schedule  # lazy: agentcli must not import schedule (REQ-255)
+    from ..platform import schedule  # lazy: agentcli must not import schedule (REQ-255)
 
     profile = schedule.current().profile
     if profile is not None:

@@ -6,18 +6,21 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, gitops, specs
-from beads_orch.app import merge as app_merge
-from beads_orch.app import propagation as flag_worker
-from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
-from beads_orch.services import propagation as carry_policy
-from beads_orch.specs import (
+from beads_orch import beads, gitops
+from beads_orch.adapters import specs as adapters_specs
+from beads_orch.adapters.specs import (
     TasksLineError,
     parse_tasks_line,
     quote_line,
     recorded_tasks,
     tasks_line,
 )
+from beads_orch.app import merge as app_merge
+from beads_orch.app import propagation as flag_worker
+from beads_orch.app import specs
+from beads_orch.app import specs as app_specs
+from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
+from beads_orch.services import propagation as carry_policy
 from beads_orch.store.changes import changes as change_repo
 from tests.linearity import assert_linear
 
@@ -89,15 +92,15 @@ def test_recorded_tasks():
 def test_ticket_tasks(monkeypatch):
     desc = {"description": "Spec tasks: none (architect-added; defines)"}
     monkeypatch.setattr(specs, "issue", lambda db, tid: desc)
-    assert specs.ticket_tasks("db", "x.1", {"1.1"}) == []
+    assert adapters_specs.ticket_tasks("db", "x.1", {"1.1"}) == []
     desc = {"description": "Spec tasks: 1.1, junk 1.2"}
-    assert specs.ticket_tasks("db", "x.1", {"1.1"}) == ["1.1"]
-    assert specs.ticket_tasks("db", "x.1", {"1.1"}) == ["1.1"]
+    assert adapters_specs.ticket_tasks("db", "x.1", {"1.1"}) == ["1.1"]
+    assert adapters_specs.ticket_tasks("db", "x.1", {"1.1"}) == ["1.1"]
     monkeypatch.setattr(specs, "issue", lambda db, tid: {})
-    assert specs.ticket_tasks("db", "x.1", {"1.1"}) == []
+    assert adapters_specs.ticket_tasks("db", "x.1", {"1.1"}) == []
 
 
-REF = specs.Ref("r", "openspec/changes/mine")
+REF = adapters_specs.Ref("r", "openspec/changes/mine")
 
 
 def _stub(monkeypatch, issues):
@@ -119,7 +122,7 @@ def _stub(monkeypatch, issues):
 def test_clean_ids_drops_and_logs(monkeypatch):
     logs, _ = _stub(monkeypatch, {})
     bad = ["--help", "--db=/tmp/x", 7, {"id": "x"}, "a b", "a,b", ""]
-    assert specs.clean_ids([*bad, "x-1", "x-1"]) == ["x-1"]
+    assert adapters_specs.clean_ids([*bad, "x-1", "x-1"]) == ["x-1"]
     assert logs == [f"created entry {x!r} ignored: not a ticket id" for x in bad]
 
 
@@ -181,9 +184,9 @@ TASKS = {"1.1": "A", "2.1": "B"}
 
 @pytest.fixture
 def folder(monkeypatch):
-    ref = specs.Ref("db", "openspec/changes/x")
-    monkeypatch.setattr(specs, "tasks_of", lambda _f: TASKS)
-    monkeypatch.setattr(specs, "snapshot_dir", lambda _r: None)
+    ref = adapters_specs.Ref("db", "openspec/changes/x")
+    monkeypatch.setattr(adapters_specs, "tasks_of", lambda _f: TASKS)
+    monkeypatch.setattr(adapters_specs, "snapshot_dir", lambda _r: None)
     monkeypatch.setattr(specs, "record", lambda _s, _r: None)
     return ref
 
@@ -230,7 +233,7 @@ def test_prose_line_and_epic_line_are_bad(folder):
 @pytest.mark.req("REQ-328")
 def test_req328_follow_up_ticket_is_bad(folder, line):
     gap = specs.coverage(folder, "db", {}, {}, {"x.1": ticket(f"Spec tasks: {line}", "human-task")})
-    assert gap.bad == [("x.1", line, specs.FOLLOW_UP_BAD)]
+    assert gap.bad == [("x.1", line, adapters_specs.FOLLOW_UP_BAD)]
 
 
 @pytest.mark.req("REQ-328")
@@ -278,9 +281,9 @@ def test_req328_hostile_reason_is_quoted_and_state_untouched(folder, reason):
     gap = specs.coverage(folder, "db", {}, s, acc)
     assert len(gap.bad) == 1
     tid, quoted, why = gap.bad[0]
-    assert tid == "x.1" and why == specs.FOLLOW_UP_BAD
+    assert tid == "x.1" and why == adapters_specs.FOLLOW_UP_BAD
     assert len(quoted) <= 200 and all(c.isprintable() for c in quoted)
-    assert quoted == specs.quote_line(f"none ({reason})")
+    assert quoted == adapters_specs.quote_line(f"none ({reason})")
     assert s == {}
 
 
@@ -344,11 +347,11 @@ def test_title_of_uses_folder_name(monkeypatch, fmt, path, text, expected):
     class Out:
         stdout = text
 
-    monkeypatch.setattr(specs, "format_on_base", lambda ref: fmt)
+    monkeypatch.setattr(adapters_specs, "format_on_base", lambda ref: fmt)
     monkeypatch.setattr(specs, "base_of", lambda repo: "develop")
     monkeypatch.setattr(specs, "repo_path", lambda repo: ".")
     monkeypatch.setattr(specs, "git", lambda *a, **k: Out())
-    assert specs.title_of(specs.Ref("r", path)) == expected
+    assert adapters_specs.title_of(adapters_specs.Ref("r", path)) == expected
 
 
 @pytest.mark.parametrize(
@@ -365,7 +368,7 @@ def test_title_of_uses_folder_name(monkeypatch, fmt, path, text, expected):
     ],
 )
 def test_change_label(path, label):
-    assert specs.change_label(specs.Ref("r", path)) == label
+    assert adapters_specs.change_label(adapters_specs.Ref("r", path)) == label
 
 
 def test_label_change_labels_and_links_epics_and_logs_failures(monkeypatch):
@@ -392,7 +395,7 @@ def test_label_change_labels_and_links_epics_and_logs_failures(monkeypatch):
         "e2": {"id": "e2", "issue_type": "epic"},
         "bad": {"id": "bad", "issue_type": "epic"},
     }
-    specs.label_change("db", "change:x", issues, plan_tid="p")
+    adapters_specs.label_change("db", "change:x", issues, plan_tid="p")
     assert added == [("db", t, "change:x") for t in ("p", "e", "e2")]
     assert deps == [("db", "e", "p", "related"), ("db", "bad", "p", "related")]
     assert logs == [
@@ -401,17 +404,17 @@ def test_label_change_labels_and_links_epics_and_logs_failures(monkeypatch):
     ]
     added.clear()
     deps.clear()
-    specs.label_change("db", "change:x", issues)
+    adapters_specs.label_change("db", "change:x", issues)
     assert len(added) == 3 and deps == []
 
 
 def _plan(monkeypatch, s, *, key_on):
-    monkeypatch.setattr(specs, "snapshot_dir", lambda ref: None)
-    monkeypatch.setattr(specs, "format_of_folder", lambda d: "openspec")
-    monkeypatch.setattr(specs, "tasks_of", lambda d: {})
-    monkeypatch.setattr(specs, "base_commit", lambda repo: "c0ffee")
+    monkeypatch.setattr(adapters_specs, "snapshot_dir", lambda ref: None)
+    monkeypatch.setattr(adapters_specs, "format_of_folder", lambda d: "openspec")
+    monkeypatch.setattr(adapters_specs, "tasks_of", lambda d: {})
+    monkeypatch.setattr(adapters_specs, "base_commit", lambda repo: "c0ffee")
     monkeypatch.setattr(specs, "integration_branches", lambda db: key_on)
-    ref = specs.Ref("db", "openspec/changes/x")
+    ref = adapters_specs.Ref("db", "openspec/changes/x")
     specs.record_plan(s, ref, "db", "p", {})
     return s["specs"][ref.key]
 
@@ -472,8 +475,8 @@ def test_record_plan_finished_record_marked_when_key_on(monkeypatch):
 def _finishing(monkeypatch, rec):
     """sync_specs on one folder whose tickets, epic and archive ticket are all closed."""
     calls = []
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid != "e")
-    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: tid != "e")
+    monkeypatch.setattr(adapters_specs, "_late_children", lambda repo, r, cache: [])
     monkeypatch.setattr(specs, "issue", lambda repo, tid: {"id": tid})
     monkeypatch.setattr(specs, "base_of", lambda repo: "develop")
     monkeypatch.setattr(specs, "bd_close", lambda *a: calls.append(("close", a)))
@@ -528,7 +531,7 @@ def test_unrecorded_closed_archive_child_is_adopted_and_no_ticket_is_created(mon
 
 
 def test_open_plan_naming_an_open_ticket_still_blocks(monkeypatch):
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: False)
+    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: False)
     s = {"specs": {"db:p": {"tickets": ["t"], "open_plan": "p3"}}}
     specs.sync_specs(s)
     assert s["specs"]["db:p"]["open_plan"] == "p3"
@@ -588,15 +591,15 @@ def _group_env(monkeypatch, result):
 
 def test_change_group_hierarchical_id_is_its_root(monkeypatch):
     calls = _group_env(monkeypatch, [{"id": "r-1", "parent": "x"}])
-    assert specs.change_group("r", "r-1.2.3", {}, {}) == "r-1"
+    assert adapters_specs.change_group("r", "r-1.2.3", {}, {}) == "r-1"
     assert calls == []
 
 
 def test_change_group_uses_parent_and_caches(monkeypatch):
     calls = _group_env(monkeypatch, [{"id": "r-9", "parent": "r-epic"}])
     cache: dict = {}
-    assert specs.change_group("r", "r-9", cache, {}) == "r-epic"
-    assert specs.change_group("r", "r-9", cache, {}) == "r-epic"
+    assert adapters_specs.change_group("r", "r-9", cache, {}) == "r-epic"
+    assert adapters_specs.change_group("r", "r-9", cache, {}) == "r-epic"
     assert calls == ["r"]
 
 
@@ -612,7 +615,7 @@ def test_req234_a_one_list_per_repo(monkeypatch):
     )
     cache: dict = {}
     got = [
-        specs.change_group(r, t, cache, {})
+        adapters_specs.change_group(r, t, cache, {})
         for r, t in [("r", "r-1"), ("r", "r-2"), ("r", "r-3"), ("q", "q-1")]
     ]
     assert got == ["r-e1", "r-e1", "r-e2", "q-e"]
@@ -623,14 +626,14 @@ def test_req234_a_one_list_per_repo(monkeypatch):
 def test_change_group_unusable_parent_maps_to_itself(monkeypatch, parent):
     row = {"id": "r-9"} if parent == "missing" else {"id": "r-9", "parent": parent}
     _group_env(monkeypatch, [row])
-    assert specs.change_group("r", "r-9", {}, {}) == "r-9"
+    assert adapters_specs.change_group("r", "r-9", {}, {}) == "r-9"
 
 
 def test_change_group_skips_non_dict_rows_and_unlisted_tickets(monkeypatch):
     _group_env(monkeypatch, ["junk", 5, {"id": 7, "parent": "r-e"}, {"id": "r-1", "parent": "r-e"}])
     cache: dict = {}
-    assert specs.change_group("r", "r-1", cache, {}) == "r-e"
-    assert specs.change_group("r", "r-2", cache, {}) == "r-2"
+    assert adapters_specs.change_group("r", "r-1", cache, {}) == "r-e"
+    assert adapters_specs.change_group("r", "r-2", cache, {}) == "r-2"
 
 
 @pytest.mark.parametrize(
@@ -640,15 +643,15 @@ def test_change_group_skips_non_dict_rows_and_unlisted_tickets(monkeypatch):
 def test_change_group_bd_failure_maps_to_itself(monkeypatch, exc):
     calls = _group_env(monkeypatch, exc)
     cache: dict = {}
-    assert specs.change_group("r", "r-9", cache, {}) == "r-9"
-    assert specs.change_group("r", "r-8", cache, {}) == "r-8"
+    assert adapters_specs.change_group("r", "r-9", cache, {}) == "r-9"
+    assert adapters_specs.change_group("r", "r-8", cache, {}) == "r-8"
     assert calls == ["r"]
 
 
 @pytest.mark.parametrize("repo,tid", [("other", "r-9"), ("r", "-x"), ("r", "a b")])
 def test_change_group_unknown_repo_or_bad_id_makes_no_call(monkeypatch, repo, tid):
     calls = _group_env(monkeypatch, [{"id": "r-9", "parent": "r-epic"}])
-    assert specs.change_group(repo, tid, {}, {}) == tid
+    assert adapters_specs.change_group(repo, tid, {}, {}) == tid
     assert calls == []
 
 
@@ -672,10 +675,10 @@ def test_change_group_failed_repo_is_not_retried_and_other_repo_still_groups(mon
     monkeypatch.setattr(specs.C, "repos", {"r": {}, "q": {}}, raising=False)
     monkeypatch.setattr(specs, "all_issues", fake_all_issues)
     cache: dict = {}
-    assert specs.change_group("r", "r-1", cache, {}) == "r-1"
-    assert specs.change_group("q", "q-1", cache, {}) == "q-e"
-    assert specs.change_group("r", "r-2", cache, {}) == "r-2"
-    assert specs.change_group("r", "r-1", cache, {}) == "r-1"
+    assert adapters_specs.change_group("r", "r-1", cache, {}) == "r-1"
+    assert adapters_specs.change_group("q", "q-1", cache, {}) == "q-e"
+    assert adapters_specs.change_group("r", "r-2", cache, {}) == "r-2"
+    assert adapters_specs.change_group("r", "r-1", cache, {}) == "r-1"
     assert calls == ["r", "q"]
 
 
@@ -684,7 +687,7 @@ def test_change_group_ten_thousand_rows_one_call_last_duplicate_parent_wins(monk
     rows += [{"id": "r-5", "parent": "r-late"}, {"id": "r-6", "parent": "-x"}]
     calls = _group_env(monkeypatch, rows)
     cache: dict = {}
-    got = [specs.change_group("r", f"r-{i}", cache, {}) for i in range(10_000)]
+    got = [adapters_specs.change_group("r", f"r-{i}", cache, {}) for i in range(10_000)]
     assert calls == ["r"]
     assert got[5] == "r-late"  # a later valid parent overrides the earlier row
     assert got[6] == "r-e"  # a later unusable parent is skipped, the earlier valid one stays
@@ -693,8 +696,8 @@ def test_change_group_ten_thousand_rows_one_call_last_duplicate_parent_wins(monk
 
 def test_req245_outside_tree():
     acc = dict.fromkeys(["x-c", "x-c.1", "x-c.1.2", "x-e", "x-c1"], {})
-    assert specs.outside_tree(acc, "x-c") == ["x-c1", "x-e"]
-    assert "x-z" not in specs.outside_tree(acc, "x-c")
+    assert adapters_specs.outside_tree(acc, "x-c") == ["x-c1", "x-e"]
+    assert "x-z" not in adapters_specs.outside_tree(acc, "x-c")
 
 
 def test_req245_a_outside_tree_makes_no_bd_call(monkeypatch):
@@ -704,7 +707,7 @@ def test_req245_a_outside_tree_makes_no_bd_call(monkeypatch):
     monkeypatch.setattr(beads, "bd", fail)
     monkeypatch.setattr(specs, "issue", fail)
     acc = dict.fromkeys(["x-c", "x-c.1", "x-e"], {})
-    assert specs.outside_tree(acc, "x-c") == ["x-e"]
+    assert adapters_specs.outside_tree(acc, "x-c") == ["x-e"]
 
 
 def test_bug_batch_branch_names(monkeypatch):
@@ -745,13 +748,13 @@ def test_bug_batch_never_opens_a_folder(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("opened a folder")
 
-    monkeypatch.setattr(specs, "tasks_of", boom)
-    monkeypatch.setattr(specs, "format_of_folder", boom)
+    monkeypatch.setattr(adapters_specs, "tasks_of", boom)
+    monkeypatch.setattr(adapters_specs, "format_of_folder", boom)
     monkeypatch.setattr(specs, "git", boom)
-    ref = specs.Ref("db", "bug-batch/x")
+    ref = adapters_specs.Ref("db", "bug-batch/x")
     s = {"specs": {}}
-    assert specs.format_on_base(ref) is None
-    assert specs.delta(ref, _rec(format="bugs")) == ([], [], [])
+    assert adapters_specs.format_on_base(ref) is None
+    assert adapters_specs.delta(ref, _rec(format="bugs")) == ([], [], [])
     assert specs.prompt_section(ref, s, "db") == ""
     specs.record_plan(s, ref, "db", "p1", {})
     assert s["specs"] == {}
@@ -775,8 +778,10 @@ def test_req506_held_member_keeps_the_bug_batch_from_merging(monkeypatch):
     from beads_orch import gitops
 
     merged = []
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid == "a")  # b is held (needs-human)
-    monkeypatch.setattr(specs, "_late_children", lambda *a: [])
+    monkeypatch.setattr(
+        app_specs, "_closed", lambda repo, tid: tid == "a"
+    )  # b is held (needs-human)
+    monkeypatch.setattr(adapters_specs, "_late_children", lambda *a: [])
     monkeypatch.setattr(specs, "log", lambda m: None)
     monkeypatch.setattr(
         specs.gitops, "merge_or_hold", lambda repo, i, s: merged.append(i["id"]), raising=True
@@ -794,7 +799,7 @@ def test_req506_held_member_keeps_the_bug_batch_from_merging(monkeypatch):
 
 def test_req506_late_child_below_the_bug_batch_epic_waits_and_is_logged(monkeypatch):
     logs, merged = [], []
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: True)
+    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: True)
     monkeypatch.setattr(specs, "open_issues", lambda repo: [{"id": "e.9"}])
     monkeypatch.setattr(specs, "open_descendants", lambda epic, rows: ["e.9"])
     monkeypatch.setattr(specs, "log", logs.append)
@@ -821,8 +826,8 @@ def _malformed(bad, with_epic):
 @pytest.mark.parametrize("bad", _BAD_TICKETS, ids=repr)
 @pytest.mark.parametrize("with_epic", [True, False])
 def test_req505_malformed_bug_batch_record_does_not_stop_sync_specs(monkeypatch, bad, with_epic):
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: False)
-    monkeypatch.setattr(specs, "_late_children", lambda *a: [])
+    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: False)
+    monkeypatch.setattr(adapters_specs, "_late_children", lambda *a: [])
     monkeypatch.setattr(specs, "log", lambda m: None)
     rec, s = _malformed(bad, with_epic)
     specs.sync_specs(s)
@@ -845,7 +850,7 @@ def test_req505_malformed_bug_batch_record_does_not_stop_the_branch_lookup(
 
 
 def test_req523_sync_specs_leaves_an_open_replan_record_open(monkeypatch):
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid != "x-7")
+    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: tid != "x-7")
     monkeypatch.setattr(specs, "log", lambda m: None)
     boom = AssertionError("a replan record is no folder")
     for name in ("_finish", "ensure_ticket", "_late_children"):
@@ -870,7 +875,7 @@ def test_req523_sync_specs_leaves_an_open_replan_record_open(monkeypatch):
 )
 def test_req523_has_no_folder(path, rec, expected):
     unit = _rec(**rec) if rec is not None else None
-    assert specs.has_no_folder(specs.Ref("db", path), unit) is expected
+    assert adapters_specs.has_no_folder(adapters_specs.Ref("db", path), unit) is expected
 
 
 @pytest.mark.parametrize(
@@ -910,13 +915,13 @@ def _archive_setup(monkeypatch, *, archive=None, prios=None):
     prios = prios or {"e": 2, "e.1": 1, "e.2": 3}
     created = []
     open_ids = {"e", archive} - {None}
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid not in open_ids)
-    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr(app_specs, "_closed", lambda repo, tid: tid not in open_ids)
+    monkeypatch.setattr(adapters_specs, "_late_children", lambda repo, r, cache: [])
     monkeypatch.setattr(specs, "all_issues", lambda repo: [])
     monkeypatch.setattr(specs, "level_of", lambda repo: "repo")
     monkeypatch.setattr(specs, "issue", lambda repo, tid: {"id": tid, "priority": prios[tid]})
     monkeypatch.setattr(specs, "base_of", lambda repo: "develop")
-    monkeypatch.setattr(specs, "change_label", lambda ref: None)
+    monkeypatch.setattr(adapters_specs, "change_label", lambda ref: None)
     monkeypatch.setattr(specs, "log", lambda m: None)
     monkeypatch.setattr(flag_worker, "issue", lambda repo, tid: {"id": tid, "priority": prios[tid]})
     monkeypatch.setattr(flag_worker, "publish_created", lambda *a, **k: None)

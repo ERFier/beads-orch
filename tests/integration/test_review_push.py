@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, reviewreq
+from beads_orch import gitops
+from beads_orch.adapters import reviewreq as adapters_reviewreq
 
 
 def g(repo: Path, *args: str) -> str:
@@ -44,7 +45,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "log", lambda msg: None)
-    monkeypatch.setattr(reviewreq, "settings", lambda db, cfg=None: {"remote": "origin"})
+    monkeypatch.setattr(adapters_reviewreq, "settings", lambda db, cfg=None: {"remote": "origin"})
     g(repo, "checkout", "-qb", "feature/x-1")
     tip = commit(repo, "work")
     return SimpleNamespace(repo=repo, remote=remote, tip=tip)

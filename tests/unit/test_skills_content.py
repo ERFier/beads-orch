@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from beads_orch import skills
+from beads_orch.adapters import skills
 
 
 def _text(name: str = "orch-onboard") -> str:

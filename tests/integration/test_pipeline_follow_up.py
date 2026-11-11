@@ -72,7 +72,7 @@ def env(tmp_path, monkeypatch):
         monkeypatch.setattr(mod, "C", config)
     for mod in (gitops, pipeline, beads):
         monkeypatch.setattr(mod, "repo_path", lambda db: repo)
-    import beads_orch.specs as specs
+    import beads_orch.app.specs as specs
 
     monkeypatch.setattr(specs, "repo_path", lambda db: repo)
     for mod in (gitops, pipeline, specs):

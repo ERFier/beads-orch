@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import __version__, doctor, skills
+from beads_orch import __version__, doctor
+from beads_orch.adapters import skills
 from beads_orch.doctor import Context, Result
 
 

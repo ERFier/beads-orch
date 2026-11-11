@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from beads_orch import reviewreq as rr
+from beads_orch.adapters import reviewreq
 from tests.unit.test_reviewreq_body import DECISION, TIP, fenced_line_flags
 
 LAZY = re.compile(r"^```.+?\n```$", re.M | re.S)
@@ -43,7 +43,7 @@ def split(text):
 
 def check_prefix(text):
     before, inner, after, opening = split(text)
-    assert inner and all(x.startswith(rr.QUOTE_PREFIX) for x in inner)  # (a)
+    assert inner and all(x.startswith(reviewreq.QUOTE_PREFIX) for x in inner)  # (a)
     flags = fenced_line_flags(text)  # (b) raises on an unclosed fence
     assert [n for n, f in enumerate(flags) if f] == list(
         range(len(before), len(before) + len(inner) + 2)
@@ -54,7 +54,7 @@ def check_prefix(text):
 
 
 def build(summary):
-    return rr.build_body("github", {"status": "done", "text": summary}, DECISION, TIP)
+    return reviewreq.build_body("github", {"status": "done", "text": summary}, DECISION, TIP)
 
 
 @pytest.mark.parametrize("summary", list(HOSTILE.values()), ids=list(HOSTILE))
@@ -81,10 +81,10 @@ def test_req464_c_cut_boundary_keeps_the_prefix():
     ends = set()  # True: the cut fell at a line end, False: inside a line
     for count in COUNTS:
         text = build("/merge\n" * count)
-        assert len(text) <= rr.BODY_MAX
+        assert len(text) <= reviewreq.BODY_MAX
         _before, inner, after = check_prefix(text)
-        assert all(x.startswith(rr.QUOTE_PREFIX) for x in inner)
+        assert all(x.startswith(reviewreq.QUOTE_PREFIX) for x in inner)
         if any(x.startswith("(summary cut at ") for x in after):
             assert after[1].startswith("(summary cut at ")  # outside the fence
-            ends.add(inner[-1] == rr.QUOTE_PREFIX + "/merge")
+            ends.add(inner[-1] == reviewreq.QUOTE_PREFIX + "/merge")
     assert ends == {True, False}

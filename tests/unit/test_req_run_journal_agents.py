@@ -7,7 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, kinds, specs
+from beads_orch import agents, kinds
+from beads_orch.adapters import specs as adapters_specs
 from beads_orch.core import budget as core_budget
 from beads_orch.platform import config, journal
 from beads_orch.platform.config import Config
@@ -304,7 +305,7 @@ def work_run(cfg, monkeypatch, tmp_path):
         "issue": lambda db, tid: {"id": tid, "title": "T", "notes": h.notes},
     }.items():
         monkeypatch.setattr(kinds, name, val, raising=False)
-    monkeypatch.setattr(specs, "spec_ref", lambda i, db: None)
+    monkeypatch.setattr(adapters_specs, "spec_ref", lambda i, db: None)
     monkeypatch.setattr(
         agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
     )

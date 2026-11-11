@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, notify
-from beads_orch import reviewreq as rr
+from beads_orch import gitops
+from beads_orch.adapters import notify, reviewreq
+from beads_orch.app import reviewreq as rr
 from beads_orch.platform import hooks
 from beads_orch.state import approval_of
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -19,7 +20,7 @@ APPROVERS = ["alice", "bob"]
 def setup(monkeypatch):
     answer: dict = {}
 
-    class Fake(rr.Provider):
+    class Fake(reviewreq.Provider):
         def approval(self, ctx, req):
             return answer["value"]
 
@@ -29,7 +30,7 @@ def setup(monkeypatch):
     monkeypatch.setitem(hooks.REVIEW_PROVIDERS, "fake", Fake)
     monkeypatch.setitem(hooks.REVIEW_PROVIDERS, "late", Late)
     table: dict = {"provider": "fake", "project": "o/r", "api_url": "", "approvers": []}
-    monkeypatch.setattr(rr, "settings", lambda db, cfg=None: table)
+    monkeypatch.setattr(reviewreq, "settings", lambda db, cfg=None: table)
     monkeypatch.setattr(gitops, "approval_tip", lambda *a: TIP)
     notes: list = []
     monkeypatch.setattr(notify, "event", lambda *a, **k: notes.append(a))
@@ -47,7 +48,7 @@ def setup(monkeypatch):
     ):
         table["provider"] = provider
         table["approvers"] = list(approvers)
-        answer["value"] = rr.Approval(head, frozenset(by), frozenset(asked))
+        answer["value"] = reviewreq.Approval(head, frozenset(by), frozenset(asked))
         s = state if state is not None else {"index": {}, "tickets": {}, "approvals": {}}
         rec = {"number": 1, "pushed_tip": pushed}
         if baseline is not None:

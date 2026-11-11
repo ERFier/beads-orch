@@ -8,8 +8,8 @@ import tomllib
 
 import pytest
 
-from beads_orch import gatebackends
-from beads_orch.gatebackends import Result, Step, read_result
+from beads_orch.adapters import gatebackends
+from beads_orch.adapters.gatebackends import Result, Step, read_result
 from beads_orch.platform import hooks
 
 

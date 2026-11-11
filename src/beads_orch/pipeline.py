@@ -26,9 +26,13 @@ from typing import TypeGuard
 from . import __version__, agents, candidates, pool, progress
 from .adapters.gate import run_command
 from .adapters.git import vcs
+from .adapters.notify import event as notify_event
+from .adapters.notify import safe
+from .adapters.specs import PlanError, Ref, on_base, repo_format
 from .agents import install_fingerprint
 from .app import admission
 from .app import gate as gates
+from .app.specs import plan_change
 from .approval import clean
 from .beads import (
     all_issues,
@@ -89,8 +93,6 @@ from .gitops import (
     tag_exists,
     throwaway_clone,
 )
-from .notify import event as notify_event
-from .notify import safe
 from .platform import config, confkeys, hooks
 from .platform.config import (
     PIPELINE_DEFAULTS,
@@ -106,7 +108,6 @@ from .platform.journal import iso
 from .platform.util import bug_batch_of, change_name_of, git, log, replan_of, utc_z
 from .ports.units import RunKind, RunRecord
 from .services.admission import AdmissionFacts, change_merge_priority
-from .specs import PlanError, Ref, on_base, plan_change, repo_format
 from .state import _read_state_doc, _rewrite_state, flagged_dbs, run_dbs, save_state
 from .store.changes import changes as change_repo
 from .store.ranking import ranking as ranking_repo

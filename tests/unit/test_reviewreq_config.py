@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import reviewreq
+from beads_orch.adapters import reviewreq as adapters_reviewreq
 from beads_orch.platform import hooks
 from beads_orch.platform.config import Config, ConfigError
 
@@ -37,11 +37,11 @@ def fails(tmp_path, match, **changes):
 
 def test_no_table_means_no_settings(tmp_path):
     cfg = load(tmp_path)
-    assert reviewreq.settings("app", cfg) is None
+    assert adapters_reviewreq.settings("app", cfg) is None
 
 
 def test_defaults_are_filled(tmp_path):
-    got = reviewreq.settings("app", load(tmp_path, GOOD))
+    got = adapters_reviewreq.settings("app", load(tmp_path, GOOD))
     assert got and got["remote"] == "origin" and got["approvers"] == []
     assert got["api_url"] == "https://api.github.com"
 
@@ -52,7 +52,10 @@ def test_req460_unknown_provider(tmp_path):
 
 @pytest.mark.parametrize("url", ["http://127.0.0.1:9/api", "http://localhost/api", "https://h/x"])
 def test_api_url_accepted(tmp_path, url):
-    assert reviewreq.settings("app", load(tmp_path, GOOD, api_url=f'"{url}"'))["api_url"] == url
+    assert (
+        adapters_reviewreq.settings("app", load(tmp_path, GOOD, api_url=f'"{url}"'))["api_url"]
+        == url
+    )
 
 
 @pytest.mark.parametrize(
@@ -107,7 +110,7 @@ def test_req461_plugin_provider(tmp_path, monkeypatch):
     logs = []
     monkeypatch.setattr(hooks, "log", logs.append)
 
-    class Forgejo(reviewreq.Provider):
+    class Forgejo(adapters_reviewreq.Provider):
         default_api_url = "https://codeberg.org/api/v1"
 
     class Forgejo2(Forgejo):
@@ -117,7 +120,7 @@ def test_req461_plugin_provider(tmp_path, monkeypatch):
     hooks.review_provider("forgejo")(Forgejo2)
     assert hooks.REVIEW_PROVIDERS["forgejo"] is Forgejo2
     assert logs == ["review: provider forgejo replaced"]
-    got = reviewreq.settings("app", load(tmp_path, GOOD, provider='"forgejo"'))
+    got = adapters_reviewreq.settings("app", load(tmp_path, GOOD, provider='"forgejo"'))
     assert got["api_url"] == "https://codeberg.org/api/v1"
 
 

@@ -94,7 +94,7 @@ def _gate_lines():
 
 @pytest.mark.req("REQ-561")
 def test_req561_hostile_output_yields_only_bounded_checked_ids(tmp_path, monkeypatch):
-    from beads_orch import gatebackends
+    from beads_orch.adapters import gatebackends
 
     repo = _gate_env(tmp_path, monkeypatch)
     hostile = ["-rf", "--version", "a;b", "a$(id)", "a`id`", "a b", "x" * 201]

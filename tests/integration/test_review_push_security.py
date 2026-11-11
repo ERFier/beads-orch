@@ -12,7 +12,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, reviewreq
+from beads_orch import gitops
+from beads_orch.adapters import reviewreq as adapters_reviewreq
 from beads_orch.platform import secrets
 
 SECRET = "tok-SECRET-0123456789"  # noqa: S105 -- a fake token the wrapper must never see
@@ -60,7 +61,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "base_of", lambda db: bases[db])
     monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "log", lambda msg: None)
-    monkeypatch.setattr(reviewreq, "settings", lambda db, cfg=None: {"remote": "origin"})
+    monkeypatch.setattr(adapters_reviewreq, "settings", lambda db, cfg=None: {"remote": "origin"})
     g(repo, "checkout", "-qb", "feature/x-1")
     tip = commit(repo, "work")
     return SimpleNamespace(repo=repo, remote=remote, tip=tip, base=base, tmp=tmp_path)

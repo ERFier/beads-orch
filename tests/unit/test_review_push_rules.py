@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, reviewreq
+from beads_orch import gitops
+from beads_orch.adapters import reviewreq as adapters_reviewreq
 
 TIP = "a" * 40
 BASE_OID = "b" * 40
@@ -36,7 +37,7 @@ def calls(monkeypatch):
     monkeypatch.setattr(gitops, "base_of", lambda db: cfg.repos[db].get("base_branch", "main"))
     monkeypatch.setattr(gitops, "ref_dir", lambda db: Path("."))
     monkeypatch.setattr(gitops, "log", lambda msg: None)
-    monkeypatch.setattr(reviewreq, "settings", lambda db, cfg=None: {"remote": "origin"})
+    monkeypatch.setattr(adapters_reviewreq, "settings", lambda db, cfg=None: {"remote": "origin"})
 
     def fake_sh(cmd, cwd, check=True, timeout=None, extra_env=None, **kw):
         c.sh.append(list(cmd))

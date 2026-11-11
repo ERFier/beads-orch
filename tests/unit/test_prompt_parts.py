@@ -8,8 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, kinds, specs
+from beads_orch import agents, kinds
+from beads_orch.adapters import specs as adapters_specs
 from beads_orch.app import gate as gates
+from beads_orch.app import specs
 from beads_orch.core.units import QuestionRecord
 from beads_orch.platform import config
 from beads_orch.platform.config import Config
@@ -52,7 +54,7 @@ def cfg(tmp_path, monkeypatch):
         ("work", None, False),
         ("work", None, True),
         ("plan", None, False),
-        ("plan", specs.Ref("r", "openspec/changes/x"), False),
+        ("plan", adapters_specs.Ref("r", "openspec/changes/x"), False),
         ("replan", None, True),
     ],
 )
@@ -232,7 +234,7 @@ def run(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(kinds, "_change_epic", lambda *a: "")
     monkeypatch.setattr(kinds, "_issue_snapshot", lambda *a: set())
     monkeypatch.setattr(kinds, "all_issues", lambda db: [])
-    monkeypatch.setattr(specs, "spec_ref", lambda i, db: None)
+    monkeypatch.setattr(adapters_specs, "spec_ref", lambda i, db: None)
     monkeypatch.setattr(kinds, "issue", lambda db, tid: {"id": tid, "title": "T", **h.ticket})
     monkeypatch.setattr(kinds.shared, "adopt", lambda *a: None)
     monkeypatch.setattr(kinds, "worktree", lambda *a, **k: (tmp_path, "feature/x"))

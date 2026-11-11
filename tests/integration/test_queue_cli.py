@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import cli, loop
-from beads_orch import notify as notify_module
+from beads_orch.adapters import notify as notify_module
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
 from beads_orch.state import load_state

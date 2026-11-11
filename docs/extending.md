@@ -67,7 +67,7 @@ output does not depend on the terminal orch runs in.
 
 ## Container engine (`[containers]`, ADR-0083)
 
-Without a `[containers]` table orch never starts an engine program. With it, `containers.py` (the only module that does) reaches one engine for the workspace: `orch doctor` checks it (`container-engine`), `orch run` removes orch's leftover objects at start, and every agent run is bracketed by a snapshot and a sweep.
+Without a `[containers]` table orch never starts an engine program. With it, `adapters/containers.py` (the only module that does) reaches one engine for the workspace: `orch doctor` checks it (`container-engine`), `orch run` removes orch's leftover objects at start, and every agent run is bracketed by a snapshot and a sweep.
 
 ```toml
 [containers]
@@ -849,7 +849,7 @@ A failed push or request stores a fixed reason, logs one line, sends one notific
 A plugin registers a class with `hooks.review_provider`, under the rules of `gate_backend`: the name matches `[a-z][a-z0-9-]{0,39}`, `github` and `gitlab` are reserved, and a second plugin registration replaces the first with a log line.
 
 ```python
-from beads_orch import reviewreq
+from beads_orch.adapters import reviewreq
 from beads_orch.platform import hooks
 
 
@@ -2065,7 +2065,7 @@ A strategy is the CLI-specific part of an agent run. Register a `Strategy` subcl
 
 ```python
 from beads_orch.platform.hooks import strategy
-from beads_orch.strategies import Strategy
+from beads_orch.adapters.strategies import Strategy
 
 
 @strategy("my-agent")
@@ -2221,14 +2221,14 @@ def chat(n) -> bool:
 
 A gate backend is plugin code that runs a stage's gate in place of the built-in `shell` backend, which is today's gate (the gate shell, `gate_setup`, `ORCH_GATE_STATUS`, `classify_gate`) and the default of every stage. orch keeps the controller parts: the choice of the command (`TEST:` line, `gate_rules`), reuse, admission, the timeout, rerun, flaky counting, the journal line and the send-back. A backend only says how a gate is executed and what came out. Register it with `hooks.gate_backend(name)`; the name matches `[a-z][a-z0-9-]{0,39}`, `shell` is reserved, and a second registration of a name replaces the first with a log line. orch makes one instance per gate run and passes the backend's options table.
 
-Two kinds, set by `kind` (subclass `LocalBackend` or `RemoteBackend` from `beads_orch.gatebackends`). Both implement `available() -> str | None` (`None` when it can run, else a short reason for `orch doctor`) and `fingerprint(request) -> str` (a digest of what the backend runs, for [gate reuse](architecture.md#gate-reuse); it should only read files, and a raising `fingerprint` turns reuse off for that gate and never fails it).
+Two kinds, set by `kind` (subclass `LocalBackend` or `RemoteBackend` from `beads_orch.adapters.gatebackends`). Both implement `available() -> str | None` (`None` when it can run, else a short reason for `orch doctor`) and `fingerprint(request) -> str` (a digest of what the backend runs, for [gate reuse](architecture.md#gate-reuse); it should only read files, and a raising `fingerprint` turns reuse off for that gate and never fails it).
 
 - **Local:** `argv(request) -> list[str]` returns the argument list; orch starts the process itself, in the worktree, with admission, the process group, `nice`, the timeout and the resource readings. `parse(request, rc, output) -> dict` turns the exit code and output into a result. The backend never starts a process.
 - **Remote:** `submit(request) -> str` returns a handle for the request's `commit`; `poll(handle) -> dict | None` returns `None` while queued or running.
 
 A backend may set `definition`, a tuple of globs of the files that define what it runs (see below).
 
-**Adapter names.** A built-in backend in `gatebackends.py` uses only these public names of `adapters/gate.py`: `as_text`, `files_collection_failure`, `gate_hang`, `gate_hung_seen`, `gate_profile`, `gate_readings`, `gate_script`, `gate_started`, `gate_tree`, `GateRun`, `hang_dict`, `head`, `remove_status`, `run_root`, `safe`, `status_word`, `take_hang`, `take_profile`, `take_readings` and `take_started`. They are the adapter's contract (ADR-0163 Decision 3): a rename changes `gatebackends.py` in the same change. Names with a leading underscore are private. A plugin backend should not import `adapters.gate`; it uses the `Request`, `Result` and `LocalBackend`/`RemoteBackend` API described here.
+**Adapter names.** A built-in backend in `adapters/gatebackends.py` uses only these public names of `adapters/gate.py`: `as_text`, `files_collection_failure`, `gate_hang`, `gate_hung_seen`, `gate_profile`, `gate_readings`, `gate_script`, `gate_started`, `gate_tree`, `GateRun`, `hang_dict`, `head`, `remove_status`, `run_root`, `safe`, `status_word`, `take_hang`, `take_profile`, `take_readings` and `take_started`. They are the adapter's contract (ADR-0163 Decision 3): a rename changes `adapters/gatebackends.py` in the same change. Names with a leading underscore are private. A plugin backend should not import `adapters.gate`; it uses the `Request`, `Result` and `LocalBackend`/`RemoteBackend` API described here.
 
 #### Request and result
 
@@ -2309,7 +2309,7 @@ A backend is plugin code with the trust of `[plugins]`: it runs with the dispatc
 ```python
 import sys
 
-from beads_orch.gatebackends import LocalBackend
+from beads_orch.adapters.gatebackends import LocalBackend
 from beads_orch.platform.hooks import gate_backend
 
 

@@ -345,8 +345,9 @@ def test_req609_change_merge_finished(st):
 def test_req687_entry_nodes(monkeypatch):
     from types import SimpleNamespace
 
-    from beads_orch import beads, candidates, gitops, specs
+    from beads_orch import beads, candidates, gitops
     from beads_orch.app import events as app_events
+    from beads_orch.app import specs
     from beads_orch.core.units import RankingRecord
 
     published: list = []
