@@ -119,7 +119,7 @@ SPLIT = {
     "src/beads_orch/approval.py": (
         '"""Approval."""\n\nimport re\n\nfrom .util import log\n\n'
         "# the pattern\nPAT = re.compile('a')\n\n\n"
-        "def pure(x):\n    return bool(PAT.match(x))\n\n\n"
+        "def pure(x):\n    from .util import log  # lazy\n\n    return bool(log(PAT.match(x)))\n\n\n"
         "def impure(x):\n    return log(pure(x))\n"
     ),
     "src/beads_orch/loop.py": (
@@ -155,6 +155,7 @@ def test_split_moves_names_and_points_each_use_at_the_new_module(split_tree):
     core = _read(split_tree, "src/beads_orch/core/approval.py")
     assert core.startswith('"""Pure part."""\n\nimport re\nfrom ..util import log\n')
     assert "# the pattern\nPAT = re.compile('a')\n\n\ndef pure(x):" in core
+    assert "    from ..util import log  # lazy\n" in core  # a lazy import is re-levelled too
     old = _read(split_tree, "src/beads_orch/approval.py")
     assert "def pure" not in old and "PAT =" not in old
     assert "from .core.approval import PAT, pure\n" in old and "def impure" in old

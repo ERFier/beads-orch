@@ -398,8 +398,23 @@ def split(
         picked.append((first, node.end_lineno or node.lineno))
     if wanted - seen:
         raise SystemExit(f"not top-level names of {old_rel}: {sorted(wanted - seen)}")
-    body = "".join("".join(lines[a - 1 : b]).strip("\n") + "\n\n\n" for a, b in picked)
     pkg_old, pkg_new = package_of(src, src_file), package_of(src, dst_file)
+    # imports inside the moved code (lazy ones) were written for the old place: re-level them
+    moved_lines = list(lines)
+    for imp in ast.walk(tree):
+        if not (isinstance(imp, ast.ImportFrom) and imp.level and imp.col_offset):
+            continue
+        if not any(a <= imp.lineno <= b for a, b in picked):
+            continue
+        if imp.lineno != imp.end_lineno:
+            raise SystemExit(f"{src_file}:{imp.lineno}: multi-line import in moved code")
+        absmod = resolve(pkg_old, imp.level, imp.module)
+        lv, mod = relative(pkg_new, absmod)
+        text = moved_lines[imp.lineno - 1]
+        head = text[: imp.col_offset] + fmt_from(lv, mod, ", ".join(_alias(a) for a in imp.names))
+        notes = _comments(text)
+        moved_lines[imp.lineno - 1] = head + (f"  {notes}" if notes else "") + "\n"
+    body = "".join("".join(moved_lines[a - 1 : b]).strip("\n") + "\n\n\n" for a, b in picked)
     imports = []
     for node in _top_imports(tree):
         if isinstance(node, ast.ImportFrom) and node.level:
