@@ -15,9 +15,6 @@ from .units import (
     ShownRanking,
 )
 
-LABEL = "openspec-candidate"
-
-
 NAME_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,39}")
 
 

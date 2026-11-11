@@ -349,11 +349,10 @@ def test_req337_hj5_only_journal_writes_and_estimates_read_the_host():
 
     src = Path(schedule.__file__).parent.parent
     users: dict[str, set[str]] = {}
-    for file in sorted([*src.glob("*.py"), *src.glob("app/*.py"), *src.glob("platform/*.py")]):
+    for file in sorted(p for p in src.rglob("*.py") if "__pycache__" not in p.parts):
         if file.name == "schedule.py":
             continue
-        sub = file.parent.name in ("app", "platform")
-        name = f"{file.parent.name}/{file.name}" if sub else file.name
+        name = file.relative_to(src).as_posix()  # every layer folder (ADR-0168)
         tree = ast.parse(file.read_text(encoding="utf-8"))
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):

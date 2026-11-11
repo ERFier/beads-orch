@@ -42,7 +42,6 @@ from .core.candidates import (
     CLOSED_MAX,
     CUT_NOTE,
     KEY_RE,
-    LABEL,
     MAX_IDS,
     NAME_RE,
     OMITTED_MAX,
@@ -113,6 +112,8 @@ from .store.changes import changes as change_repo
 from .store.ranking import legacy_pins_dropped, thaw
 from .store.ranking import ranking as ranking_repo
 from .store.tickets import tickets as ticket_repo
+
+LABEL = "openspec-candidate"
 
 MAX_BATCHES = 100
 MAX_PROPOSALS = 100

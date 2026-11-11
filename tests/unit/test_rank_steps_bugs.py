@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import pytest
 
 from beads_orch import candidates
+from beads_orch import candidates as beads_orch_candidates
 from beads_orch.candidates import build_bug_input, combine, trim_bugs, validate_bugs, validate_final
 from beads_orch.core import candidates as core_candidates
 from beads_orch.core.candidates import RANK_DIR, RankInput
@@ -119,7 +120,7 @@ def _rows(n_bugs, n_cands=2):
                 "title": "t" * 100,
                 "priority": 2,
                 "status": "open",
-                "labels": [core_candidates.LABEL],
+                "labels": [beads_orch_candidates.LABEL],
             },
         )
         for i in range(n_cands)
@@ -166,7 +167,10 @@ def test_bug_step_index_rows_and_same_text_twice():
 
 def test_bug_index_detail_names_follow_the_written_detail_files(monkeypatch, tmp_path):
     rows = [
-        ("x", {"id": f"x-{i}", "title": "t", "priority": 1, "labels": [core_candidates.LABEL]})
+        (
+            "x",
+            {"id": f"x-{i}", "title": "t", "priority": 1, "labels": [beads_orch_candidates.LABEL]},
+        )
         for i in range(3)
     ]
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
