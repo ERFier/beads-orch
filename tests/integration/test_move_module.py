@@ -187,7 +187,8 @@ def test_split_moves_names_and_points_each_use_at_the_new_module(split_tree):
 
 def test_split_appends_to_an_existing_module(split_tree):
     (split_tree / "src/beads_orch/core/approval.py").write_text(
-        '"""Kept."""\n\nimport os\n\nX = os.sep\n', encoding="utf-8"
+        '"""Kept."""\n\nimport os\n\nfrom ..approval import PAT, impure\n\nX = os.sep\n',
+        encoding="utf-8",
     )
     old = split_tree / "src/beads_orch/approval.py"
     old.write_text(  # the old module imports the target: the target must not import itself
@@ -198,8 +199,11 @@ def test_split_appends_to_an_existing_module(split_tree):
     )
     _load().split(split_tree, "approval", "core.approval", ["PAT"])
     core = _read(split_tree, "src/beads_orch/core/approval.py")
-    assert core.startswith('"""Kept."""\n\nimport os\nimport re\n')
+    head = core.split("X = os.sep")[0]  # imports land after the target's own (ruff sorts them)
+    assert core.startswith('"""Kept."""\n\nimport os\n') and "\nimport re\n" in head
     assert "from .approval import" not in core and "import X" not in core
+    # the target imported the moved name from the source: that import drops it, keeps the rest
+    assert "from ..approval import impure\n" in core and "import PAT" not in core
     assert core.endswith("X = os.sep\n\n\n# the pattern\nPAT = re.compile('a')\n")
 
 
