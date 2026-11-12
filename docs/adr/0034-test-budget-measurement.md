@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-23 · Amended by ADR-0049 (Decision 3: added_s and noise_s from like gates) · Amends ADR-0029 Decision 5 (two result keys), Decision 6 (the exceed rule, the candidate choice, the step order), Decision 7 (the epic note, the candidate text, a second note) and Decision 9 (two `budget` columns) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0019 (the change merge), ADR-0025 (candidates), ADR-0026 (change pipeline, `close-candidates`), ADR-0028 (the `tests` summary, `gate-debt`), ADR-0032 (planner measuring-step rule), ADR-0029 (format)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0049](0049-gate-profile-journal.md) (D2, D4): noise and wall reference from like gates only; [ADR-0166](0166-debt-framework.md) (D3, D4, D5): filing via debt framework: ensure_ticket per epic key, candidate frame, P1. Edited in place: Measurements row filled by task 2.2 of the same change (allowed by D6).
+
 ## Context
 
 ADR-0029 compares the wall seconds of one change gate G with one reference gate R and files test debt when `G - R > test_budget_s` (30 s for beads-orch). On this repo's journal that number follows machine load, not tests (`openspec/changes/test-budget-measurement/proposal.md`, "Why"; the table under "Measurements" below). The change takes three candidates:

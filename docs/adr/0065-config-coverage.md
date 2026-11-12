@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-pgi3` · Spec `openspec/changes/config-coverage` · Amends ADR-0023 (a new built-in check `config-coverage`, a feature registry for plugins) · Builds on ADR-0044 Decision 5 (functional rules go to OpenSpec specs) · Amended by ADR-0067 (the `notifications` feature counts `[notify] channels` and checks channel names)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0067](0067-notification-routing.md) (D5): notifications feature counts [notify] channels and checks channel names; [ADR-0095](0095-mechanism-guide.md) (D1, D5, D6): default_on features, keys 0..8, every mechanism a feature, unit guard (0095 says 'extends').
+
 ## Context
 
 - **Opt-in features need hand-made `orch.toml` edits that nothing checks.** Since 0.16.0 almost every release added a feature that stays off until the operator adds settings by hand: candidate ranking (`[roles.rank]`, `[candidates]`, 0.16.0), the change pipeline (`[repos.<db>.pipeline]`, 0.17.0), role descriptions (0.18.0), `integration_test_command` for gate scopes (0.19.0), the `follow-up` step (0.39.0). Each change listed these edits in the "Workflow follow-up" of its `tasks.md`, so they reach the operator only as text.

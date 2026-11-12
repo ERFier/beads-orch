@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-07 · Clarifies ADR-0001 · Amended by ADR-0035 (Decision 1: optional runtime extras), ADR-0077 (through ADR-0035: argcomplete is the second optional extra, `completion`, imported only by `cli.py`)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0035](0035-secrets.md) (D1): optional runtime extras allowed (keyring); [ADR-0077](0077-completion-ids.md) (D1): argcomplete is the second optional extra, completion.
+
 ## Context
 
 ADR-0001 Decision 1 ends "There are no runtime dependencies." AGENTS.md and the agent notes repeat the rule as "standard library only". These were written about the installed `beads_orch` package: the dispatcher runs agents and should not pull anything else into a workspace's environment.

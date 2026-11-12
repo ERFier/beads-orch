@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-03 · Candidates `beads-orch-d8nf` and `beads-orch-rfiv` · Spec `openspec/changes/gate-runtime` · Builds on [ADR-0011](0011-gate-setup-and-gate-shell.md) (gate setup, gate shell, gate script), [ADR-0013](0013-gate-stages-reuse-and-rerun.md) (gate stages, reuse fingerprints), [ADR-0028](0028-gate-scope-and-test-debt.md) (gate scope, gate debt), [ADR-0042](0042-per-run-temp-dirs.md) (per-run temp dirs), [ADR-0049](0049-gate-profile-journal.md) (gate profile in the journal, `peak_rss_mb`), [ADR-0079](0079-gate-backends.md) (gate backends, `steps`, REQ-396), [ADR-0086](0086-layered-config.md) (key catalog and trust classes) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0166](0166-debt-framework.md) (D6): gate debt filed as P1 candidate without role; gate_debt_role ignored; REQ-537 modified. Edited in place: 2026-11-05 (beads-orch-210c): a rerun with an estimate is stopped past max(60 s, factor x estimate) (D7).
+
 ## Context
 
 Observations (proposal "Why"; the counts were measured on 2026-11-03 over the workspace journal `runs.jsonl`):

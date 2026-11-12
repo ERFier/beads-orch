@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-14 · Amends ADR-0013 Decision 2 (gate reuse: an unchanged tree after a send-back is neither gated nor reused) and ADR-0006 Decision 2 (a fourth bound, `max_sendbacks`, next to attempts, review rounds and replans) · Builds on ADR-0006 (loop safeguards, environment failures), ADR-0011 (merge gate), ADR-0013 (gate stages, rerun, flaky record), ADR-0015 (failure classes)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md): consequence 'base moves only via --no-ff merge in do_merge' replaced by merge_into; [ADR-0157](0157-conflict-sendback-budget.md) (D5): base conflicts use max_conflict_sendbacks; human release renews budget.
+
 ## Context
 
 A ticket is *sent back* when orch hands it to its implementer again after the work was accepted once: a merge conflict or a failed merge gate in `gitops.do_merge` (`reopen_after_merge_failure`). Two kinds of send-back can loop without bound, and the implementer often cannot see why it was sent back (`openspec/changes/sendback-integrity/proposal.md`, "Why").

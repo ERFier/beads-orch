@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-10 · Builds on ADR-0001, ADR-0004, ADR-0006
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0008](0008-agent-free-text-on-stdin.md) (D1): ask/backlog free text as a JSON object on stdin; [ADR-0009](0009-orch-agent-wrapper-import-path.md) (D1): wrapper template gets a second variable part, pinned PYTHONPATH; [ADR-0010](0010-orch-agent-wrapper-safe-path.md) (D1): wrapper runs python -P (via ADR-0009 D2); [ADR-0015](0015-agent-strategies-and-failure-classes.md) (D2, D3, D4): result writes to ORCH_RESULT_FILE; env gains it; unpause refused; [ADR-0017](0017-result-path-in-the-prompt.md) (D2): hand-written result file at $RESULT_PATH named in bundled prompts; [ADR-0051](0051-id-allocation.md) (D1): new orch-agent subcommand ids.
+
 ## Context
 
 Agents are started by `agents.run_agent` through `util.sh(..., extra_env=bd_env(db) | {ORCH_DB, ORCH_TICKET, ORCH_CONFIG})`. `util.sh` starts from `os.environ.copy()`, so an agent inherits everything the dispatcher has, including an activated venv's `PATH`, `VIRTUAL_ENV` and `PYTHONPATH`. `config.py` sets `C.orch_cmd = f"{sys.executable} -m beads_orch"`, and `agents.render` puts that string into every prompt as `$ORCH`. `config.find_config` prefers `$ORCH_CONFIG` over the working directory, so any `orch` an agent starts targets the real workspace.

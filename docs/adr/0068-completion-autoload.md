@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-29 · Candidate `beads-orch-wtjw` · Spec `openspec/changes/completion-autoload` · Amends ADR-0023 (bash completion without a profile line, through a static loader in the wheel) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0035 (optional extras), ADR-0044 Decision 5 (functional rules go to OpenSpec specs) · Amended by ADR-0077 (three static argcomplete loaders for bash, zsh and fish replace the `eval` loader; Decision 3 is kept)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0077](0077-completion-ids.md) (D1, D2, D4): eval loader replaced by three static argcomplete loaders; D3 kept.
+
 ## Context
 
 - **Tab completion needs a manual step today.** `orch completion bash` (ADR-0023, since 2026-10-17) prints the script. The README and `docs/development.md` tell the user to run `source <(orch completion bash)` or to add that line to `~/.bashrc`. Without the line, `orch <Tab>` completes only file names. The user asked on 2026-10-20 (`beads-orch-wtjw`) that completion work right after installing.

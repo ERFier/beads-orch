@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-07 · Candidate `beads-orch-ajoz` (coverage: partial) · Ticket `beads-orch-k8jiq.3` · Spec `openspec/changes/flag-propagation` · Capabilities `flag-propagation` (REQ-667 to REQ-672) and `release-pipeline` (REQ-514 modified) · Implements step A3 of [ADR-0119](0119-target-architecture.md) (Decision 2, domain events and subscribers) · Amends [ADR-0103](0103-release-pipeline.md) Decision 6 (the flag is set by `orch release after` or carried by orch), [ADR-0111](0111-expedite-ranking.md) (the change ticket's mark is carried by the worker) and [ADR-0129](0129-event-reactions.md) Decision 1 (subscriber list) · Builds on [ADR-0122](0122-events-outbox.md) (A1, the outbox and `UnitCreated`/`ChangePlanned`), [ADR-0129](0129-event-reactions.md) Decision 2 (durable requests, per-pass worker), [ADR-0133](0133-merge-service.md) (event versions), [ADR-0138](0138-admission-manager.md) (`change_merge_priority`) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0166](0166-debt-framework.md) (D1): test-debt candidate gets priority 1 unless the propagated priority is higher.
+
 ## Context
 
 This is step A3 of the architecture rework the user approved on 2026-11-05 (~08:20 UTC, [ADR-0119](0119-target-architecture.md)). `docs/architecture-target.md` lists A3 (`beads-orch-ajoz`): priority, the expedite mark and the release flag are carried from a parent to the units created for it, by one policy. Migration rule 1 asks the step to remove the old paths it replaces. A3 is the last step of the pinned order (migration rule 4).

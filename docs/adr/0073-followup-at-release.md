@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-29 · Ticket `beads-orch-kfbx` · Spec `openspec/changes/followup-at-release` · Amends ADR-0062 (Decision 2 "Only after a real release" and the config check) · Builds on ADR-0026 (change pipeline, step kinds), ADR-0050 (release sub-steps, `nothing_released`, skip keeps tag)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Superseded by [ADR-0129](0129-event-reactions.md) (D1, D2, D3, D4): filed by the pass at the change merge; unreleased -> follow_ups; only D5 survives. Amended by [ADR-0103](0103-release-pipeline.md) (D3): release versions only follow-ups whose commit the tag contains.
+
 Amended by ADR-0103 (Decision 5, 2026-11-03): a run with a tag versions only the recorded `(unreleased)` tickets whose `commit` is an ancestor of the tag (a record without `commit` counts as contained), and a change run without a tag titles its follow-up with the lowest existing `v<x>.<y>.<z>` tag that contains its commit.
 
 ## Context

@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-17 · Builds on ADR-0006 (loop safeguards), ADR-0012 (change label and ticket hierarchy), ADR-0018 (send-back counting in `st["sendbacks"]`), ADR-0019 (integration branches and the change merge) · Amended by [ADR-0110](0110-dispatch-hold.md) (Decision 3: running new work counts; new work starts only below the limit) and [ADR-0111](0111-expedite-ranking.md) (Decision 3: a ticket of a `rank` role is never held or counted by the WIP limit) and [ADR-0117](0117-work-limits.md) (Decision 3: the ticket being merged does not count; the hold line splits review, queued and merging)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0046](0046-parallel-dispatch.md) (D6): running marker no longer written; merging read from runs entries; [ADR-0110](0110-dispatch-hold.md) (D3): running new work counts; new work starts only below the limit; [ADR-0111](0111-expedite-ranking.md) (D3): rank-role ticket never held or counted by WIP; [ADR-0117](0117-work-limits.md) (D3): ticket being merged does not count; hold line splits review/queued/merging; [ADR-0138](0138-admission-manager.md) (D3): WIP moved to admission manager; in-place amendment of ADR-0138: stage-3 held.
+
 ## Context
 
 orch starts new work while finished work waits (`openspec/changes/flow-order/proposal.md`, "Why"). `loop.next_ticket` returns the first row of `bd ready` that passes its filters, and Beads sorts `bd ready` by priority, then age. A review ticket inherits its implementation ticket's priority (`kinds.py`) but is created later, so it sits behind every older open ticket of that priority. The same holds for a ticket sent back by a review or a merge.

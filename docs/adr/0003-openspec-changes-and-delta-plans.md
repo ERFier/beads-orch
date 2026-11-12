@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-06 · Extends ADR-0002
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0012](0012-change-label-and-ticket-hierarchy.md) (D4): folder finishes only when no descendant of its epic is open; [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (D4): with integration branches the epic closes after the change merge.
+
 ## Context
 
 ADR-0002 added Spec Kit feature folders as planning input. Two needs were not met:
