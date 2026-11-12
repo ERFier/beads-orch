@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-11 · Builds on ADR-0002 (Spec Kit folders), ADR-0003 (OpenSpec changes and delta plans), ADR-0006 (merge holds without a counted attempt)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (D4): with integration branches the epic closes after the change merge; [ADR-0041](0041-change-ticket-tree.md) (D5): plan and epic go below a change ticket; epic-related-to-plan link moot (unverified); [ADR-0062](0062-workflow-followups.md): coverage check (design D1/D2, not a numbered decision): bad line for follow-up ticket.
+
 ## Context
 
 orch plans a spec folder (an OpenSpec change or a Spec Kit feature) into an epic and tickets, and tracks the folder until its work is merged, archived and its epic closed (`src/beads_orch/specs.py`). Today:

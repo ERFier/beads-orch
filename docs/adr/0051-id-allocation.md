@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-27 · Candidate beads-orch-zavs · Spec openspec/changes/id-allocation · Builds on ADR-0046 (parallel dispatch), ADR-0019 (integration branches), ADR-0044 (ids are never reused) · Amended by ADR-0055 (Decisions 2 and 3)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0055](0055-id-scan-examples.md) (D2, D3): count up to first gap >100 with reservations; prune against base's counted top. Edited in place: beads-orch-xz53: D2 scan regex and implementation regex changed to allow ids after a CSI sequence.
+
 ## Context
 
 - **Parallel branches take the same sequential ids.** Seen on 2026-10-25 at 23:45, the first live base conflict after ADR-0038:

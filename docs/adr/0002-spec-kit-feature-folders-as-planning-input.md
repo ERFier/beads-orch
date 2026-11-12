@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-05
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0012](0012-change-label-and-ticket-hierarchy.md) (D3): coverage now from `Spec tasks:` lines on tickets (plan-integrity), not result covered/skipped.
+
 ## Context
 
 Spec Kit gives a structured front end: specification, clarification, design, task list. Its tasks are one-liners. orch's tickets need files, pasted context, test cases, a gate, a role and security labels, so that small models can finish them. Converting `tasks.md` into tickets 1:1 loses that sizing. Users who combined Spec Kit and Beads also report that the conversion step is error-prone.

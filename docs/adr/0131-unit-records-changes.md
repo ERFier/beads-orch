@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-06 · Candidate `beads-orch-xnby` · Spec `openspec/changes/unit-records-changes` · Capability `unit-records` (REQ-608 to REQ-613) · Implements [ADR-0119](0119-target-architecture.md) Decision 5 for the Change, MiniChange, BugBatch, Archive and Resolution units · Builds on [ADR-0124](0124-unit-records-tickets.md) (C1: ticket and review records, `StaleRecord`, the `version` merge) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0161](0161-flow-engine-changes.md) (D3): flow engine checks change-level transitions; records store node.
+
 ## Context
 
 This is step C2 of the architecture rework the user approved on 2026-11-05 (ADR-0119). Step C1 (`beads-orch-td2a`, ADR-0124) moved ticket and review state behind `store/tickets.py`. ADR-0119 Decision 5 puts the change-level records behind a repository in `store/` too, over today's storage. C1 added `TicketRecord`, `ReviewRecord`, `StaleRecord`, the Protocol `TicketRepository` and `store/tickets.py`, and gave `state._merge_fields` a `version` rule that already applies to both field-merged sections, `specs` and `tickets` (`_FIELD_MERGED_SECTIONS`).

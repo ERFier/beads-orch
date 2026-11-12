@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-08 · Candidate `beads-orch-hudns` (coverage: full) · Ticket `beads-orch-0ihgb.3` · Spec `openspec/changes/flow-shadow-drift` · Capability `flow-engine` (MODIFIED REQ-651) · Amends [ADR-0139](0139-flow-engine-shadow.md) Decision 5 · Builds on [ADR-0119](0119-target-architecture.md) (layers) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Withdrawn: stopgap for the flow shadow that ADR-0144 removed. Amended by [ADR-0152](0152-flow-shadow-followup.md) (D3): retry rule also covers attempt-gate and replan.
+
 ## Context
 
 **The shadow reports drift for two transitions the code makes every day** (bug `beads-orch-hudns`, filed 2026-11-07, found by `beads-orch-brk4x.7`). `app.flowshadow.observe(db, unit, before, outcome, after)` is called after the code made a transition ([ADR-0139](0139-flow-engine-shadow.md) Decision 3). It remembers the node each ticket was last seen at in this process (`_seen[(db, unit)]`). When `before` differs from that node it reports `out-of-step` and checks nothing else (ADR-0139 Decision 5).

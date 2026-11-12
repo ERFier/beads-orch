@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-18 · Amended: 2026-10-18 (sticky policy labels, the decided head; see the Amendment section at the end), 2026-10-18 (the summary run's checkout is a throwaway clone, Decision 4 step 2) · Builds on ADR-0004 (stdlib-only runtime package), ADR-0013 (gate reuse, rerun, flaky records), ADR-0015/ADR-0016 (strategies, failure classes, tool lists), ADR-0018 (send-backs), ADR-0019 (integration branches, change merge, `merge_into`), ADR-0022 (run journal)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0026](0026-change-pipeline.md) (D3): human_approval forces a hold whatever the mode; merge pass skips forced tickets; [ADR-0030](0030-short-commands-and-manual-pause.md) (D3): orch approve records the approval; orch run merges it; [ADR-0047](0047-threat-model-measures.md) (D2): rule list gains loaded-file; [ADR-0079](0079-gate-backends.md) (D2): rule list gains gate-definition:<glob>. Edited in place: 2026-10-18 (beads-orch-aauo.50.1): summary run uses a throwaway clone, not a linked worktree (D4 step 2); 2026-10-18 (beads-orch-aauo.4): amendment A1-A8, sticky policy labels and the decided head (REQ-130/131); 2026-11-04 (beads-orch-zyob): skipped summaries (no role, paused provider) are retried (D4).
+
 ## Context
 
 Merge approval is all-or-nothing per repo (`openspec/changes/approval-policy/proposal.md`, "Why"):

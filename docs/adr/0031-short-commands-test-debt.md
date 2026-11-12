@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-21 · Builds on ADR-0020 (test tiers, no wall-clock assertions), ADR-0028 (gate scope; Decision 7: removing, merging or moving a test is judged by coverage; the session template workspace), ADR-0029 (test budget, tier rules in the prompts, format) and ADR-0030 (recorded approvals: `orch approve` records, `orch run` merges at its next pass; `loop.run` runs `_merge_pending_ready` before it dispatches)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Withdrawn: one-off test edits paying one change's test debt; no lasting decision. Edited in place: 2026-10-22 (beads-orch-5qhn.13/.14): Workspace.cycle keeps approve_all(merge=True); D2 narrowed.
+
 ## Context
 
 The change `short-commands` (epic `beads-orch-wcsz`, ADR-0030) went over the test budget of beads-orch at its change merge on 2026-10-21. orch filed the candidate `beads-orch-wjq6` (ADR-0029). This ADR records the design of the change `short-commands-test-debt` (`openspec/changes/short-commands-test-debt/`), which takes that candidate.
