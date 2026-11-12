@@ -44,18 +44,15 @@ def test_req729_size_budget_holds() -> None:
     ],
 )
 def test_req729_budget_scenarios(delta: int, kind: str) -> None:
-    # A real entry of the repository budget, with its value moved by `delta` from the
-    # file's measured count; every other entry stays as the repository has it.
-    sizes = measure(ROOT)
+    # A controlled file well above its group limit and an entry moved by `delta` from its
+    # count, on the repository's groups and slack: independent of the real entries and sizes.
+    path = "src/beads_orch/controlled.py"
+    size = 1200
     budget = sb.parse(BUDGET_FILE.read_text(encoding="utf-8"))
-    path = sorted(budget.files)[0]
-    size = sizes[path]
-    entry = budget.files[path]
-    tweaked = dataclasses.replace(
-        budget, files={**budget.files, path: dataclasses.replace(entry, lines=size + delta)}
-    )
+    entry = sb.Entry(path=path, lines=size + delta, reason="controlled")
+    tweaked = dataclasses.replace(budget, files={path: entry})
 
-    (violation,) = sb.check(sizes, tweaked)
+    (violation,) = sb.check({path: size}, tweaked)
 
     assert violation.kind == kind
     assert violation.path == path
