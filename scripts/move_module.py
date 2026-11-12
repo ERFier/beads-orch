@@ -27,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PKG = "beads_orch"
 SCAN = ("src", "tests", "scripts", "docs")
 ROOT_FILES = ("pyproject.toml",)  # mypy overrides name modules
-KEEP_AS_WRITTEN = ("docs/adr/",)
+KEEP_AS_WRITTEN = ("docs/adr/", "tests/integration/test_move_module.py")  # its fixtures name old paths
 TEXT = frozenset({".md", ".toml", ".yaml", ".yml", ".txt", ".cfg"})
 
 
