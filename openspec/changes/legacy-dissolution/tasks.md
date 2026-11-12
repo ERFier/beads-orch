@@ -22,7 +22,7 @@ Every step group is one branch off develop. It ends with the full gate, a merge 
 - [x] 3.1 Plan: write "Cut of P2-7" from the classifier output. Name the modules of the `adapters/git/` package (design Decision 5) and of the app target. Name the edges broken: `adapters.specs` → `needs_human` and `_ID_OK`, `adapters.reviewreq` → `approval_tip`, `adapters.gate` → `_head`. Verified by the cut section in design.md listing every top-level name; open questions go to the user.
 - [x] 3.2 Turn `adapters/git.py` into the package `adapters/git/` and move the git-only mechanics into it. Move the orchestration into app, as the cut says. Verified by the import check and the full suite.
 - [x] 3.3 Point the REQ-596 gate test (no `update-ref` or `commit-tree` outside the git adapter) at the package. Verified by the test failing for a planted `update-ref` call in an app module (tests/unit).
-- [ ] 3.4 Update the docs (architecture rows, extending.md gitops helpers) and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.7` with the check named. Verified by the gate log and the identical tree.
+- [x] 3.4 Update the docs (architecture rows, extending.md gitops helpers) and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.7` with the check named. Verified by the gate log and the identical tree.
 
 ## 4. P2-8: agents and agentcli (beads-orch-gvnro.8)
 
