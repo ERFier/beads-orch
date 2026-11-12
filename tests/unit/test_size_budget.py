@@ -5,6 +5,7 @@ The check runs in-process over the working tree: no process starts, no `bd`, no 
 
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 import pytest
@@ -43,17 +44,18 @@ def test_req729_size_budget_holds() -> None:
     ],
 )
 def test_req729_budget_scenarios(delta: int, kind: str) -> None:
-    # Controlled sizes and budget, independent of the real tree, so the scenarios hold
-    # however the real files change size.
-    path = "src/beads_orch/example.py"
-    size = 1100
-    budget = sb.Budget(
-        groups=(sb.Group(("src/*.py",), 1000),),
-        slack=50,
-        files={path: sb.Entry(path, size + delta, "scenario entry")},
+    # A real entry of the repository budget, with its value moved by `delta` from the
+    # file's measured count; every other entry stays as the repository has it.
+    sizes = measure(ROOT)
+    budget = sb.parse(BUDGET_FILE.read_text(encoding="utf-8"))
+    path = sorted(budget.files)[0]
+    size = sizes[path]
+    entry = budget.files[path]
+    tweaked = dataclasses.replace(
+        budget, files={**budget.files, path: dataclasses.replace(entry, lines=size + delta)}
     )
 
-    (violation,) = sb.check({path: size}, budget)
+    (violation,) = sb.check(sizes, tweaked)
 
     assert violation.kind == kind
     assert violation.path == path
