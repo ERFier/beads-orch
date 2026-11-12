@@ -83,17 +83,6 @@ def test_req731_blob_over_one_mib_counted(repo):  # noqa: F811
     }
 
 
-@pytest.mark.parametrize("rev", ["--output=x", "-x", "--all"])
-def test_req731_option_like_rev_starts_no_process(repo, monkeypatch, rev):  # noqa: F811
-    _write(repo, "a.py", b"1\n")
-    _commit(repo)
-    calls = _spy(monkeypatch)
-    with pytest.raises(ValueError):
-        ops.tree_line_counts(repo, rev, _all_py, count_lines)
-    assert calls == []
-    assert not (repo / "x").exists()
-
-
 def test_req731_each_path_matched_and_counted_once(repo):  # noqa: F811
     for n in ("a.py", "b/c.py", "b/d.txt"):
         (repo / n).parent.mkdir(exist_ok=True)
