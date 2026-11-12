@@ -638,6 +638,25 @@ def test_a_new_batch_never_takes_a_name_another_batch_holds(monkeypatch, holders
     assert got is None  # the propose step fails safely instead of sharing the name
 
 
+@pytest.mark.parametrize("failing", ["folder", "archive"])
+def test_an_unreadable_base_never_selects_a_change_name(monkeypatch, failing):
+    def unreadable(*_):
+        raise propose.BaseUnreadable("cannot read refs/heads/develop")
+
+    monkeypatch.setattr(
+        propose, "_folder_exists", unreadable if failing == "folder" else lambda db, f: False
+    )
+    monkeypatch.setattr(
+        propose, "change_archived", unreadable if failing == "archive" else lambda db, n: False
+    )
+    with pytest.raises(propose.BaseUnreadable):
+        propose._change_name("sys", "openspec", "again", reused=True, reserved=set())
+    monkeypatch.setattr(propose, "repo_format", lambda db: "openspec")
+    ctx = SimpleNamespace(db="sys", cfg={"validate_command": "true"}, record=_holders())
+    out = propose._proposal_target(ctx, "again")
+    assert out.state == "wait" and "cannot pick a change name" in out.message
+
+
 def test_reserved_names_cover_every_holder():
     rec = _holders(["h"], ["p"], ["f"], "cur")
     assert propose._reserved_names(rec) == {"h", "p", "f", "cur"}

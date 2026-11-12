@@ -69,6 +69,7 @@ from .run import (
     PROPOSE_CHARS,
     PROPOSE_MAX,
     RESTART,
+    BaseUnreadable,
     Outcome,
     StepContext,
     _advance_run,
@@ -248,9 +249,16 @@ def _batch_text(ctx: StepContext, batch: str) -> str:
 
 
 def _folder_exists(db: str, folder: str) -> bool:
-    ref = f"refs/heads/{base_of(db)}"
-    out = git("ls-tree", "--name-only", ref, "--", folder, cwd=repo_path(db), check=False)
-    return out.returncode == 0 and bool(out.stdout.strip())
+    """True when base holds `folder`; raises BaseUnreadable when base cannot be read."""
+    ref = f"refs/heads/{db}"
+    try:
+        ref = f"refs/heads/{base_of(db)}"
+        out = git("ls-tree", "--name-only", ref, "--", folder, cwd=repo_path(db), check=False)
+    except Exception as ex:  # noqa: BLE001 - any read failure is "no answer"
+        raise BaseUnreadable(f"cannot read {ref} of {db}: {ex}") from ex
+    if out.returncode != 0:
+        raise BaseUnreadable(f"cannot read {ref} of {db}: {one_line(out.stderr)}")
+    return bool(out.stdout.strip())
 
 
 def _reserved_names(rec: RunRecord) -> set[str]:
@@ -287,7 +295,11 @@ def _proposal_target(ctx: StepContext, batch: str) -> tuple[str, str, str, str] 
     if fmt is None:
         return Outcome("fail", f"no OpenSpec or Spec Kit layout in {db}")
     reused = any(p.batch == batch for p in ctx.record.history)
-    change = _change_name(db, fmt, batch, reused=reused, reserved=_reserved_names(ctx.record))
+    try:
+        change = _change_name(db, fmt, batch, reused=reused, reserved=_reserved_names(ctx.record))
+    except BaseUnreadable as ex:
+        # No name can be checked against base, so none is picked; retry on a later tick.
+        return Outcome("wait", f"cannot pick a change name for batch {batch}: {ex}")
     base_folder = f"openspec/changes/{batch}" if fmt == "openspec" else f"specs/{batch}"
     if change is None:
         return Outcome("fail", f"{base_folder} exists on {base_of(db)}")

@@ -169,14 +169,23 @@ def test_req156_g_proposed_batch_can_be_reused_when_all_previous_candidates_clos
         ({"status": "closed"}, False, False),
         ({"status": "open"}, True, False),
         ({"status": "open"}, False, True),
-        ({}, True, True),  # a failed read of the change ticket keeps the change in flight
-        (RuntimeError("bd failed"), True, True),  # a raised read error does too
+        ({}, True, False),  # a missing change ticket: the archive shows the change finished
+        (RuntimeError("bd failed"), True, False),  # an unreadable one too
+        ({}, False, True),  # no closed ticket and no archive: still in flight
+        (RuntimeError("bd failed"), False, True),
+        ({"status": "closed"}, pipeline.BaseUnreadable("no base"), False),
+        ({"status": "open"}, pipeline.BaseUnreadable("no base"), True),  # base unreadable
     ],
 )
 def test_req156_g_batch_is_skipped_only_while_its_earlier_change_is_in_flight(
     env, monkeypatch, live, change_row, archived, skipped
 ):
-    monkeypatch.setattr(pipeline, "change_archived", lambda db, change: archived)
+    def change_archived(db, change):
+        if isinstance(archived, Exception):
+            raise archived
+        return archived
+
+    monkeypatch.setattr(pipeline, "change_archived", change_archived)
     s = state(batch("again", "c-1"))
     s["pipeline"]["sys"]["proposed"] = [
         {

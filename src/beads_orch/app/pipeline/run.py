@@ -406,18 +406,23 @@ def parked_drop_reason(db: str, x: dict) -> str | None:
     return None
 
 
+class BaseUnreadable(RuntimeError):
+    """The base branch could not be read, so a folder or archive lookup has no answer."""
+
+
 def change_archived(db: str, change: str) -> bool:
     """True when base holds a dated archive folder of an OpenSpec change of this name.
 
-    Any failure to read the base counts as "not archived".
+    Raises BaseUnreadable when base cannot be read: that is no answer, not "not archived".
     """
+    ref = f"refs/heads/{db}"
     try:
         ref = f"refs/heads/{base_of(db)}"
         out = git("ls-tree", "--name-only", ref, "--", _ARCHIVE, cwd=repo_path(db), check=False)
-    except Exception:  # noqa: BLE001 - an unreadable base means "not archived"
-        return False
+    except Exception as ex:  # noqa: BLE001 - any read failure is "no answer"
+        raise BaseUnreadable(f"cannot read {ref} of {db}: {ex}") from ex
     if out.returncode != 0:
-        return False
+        raise BaseUnreadable(f"cannot read {ref} of {db}: {one_line(out.stderr)}")
     return any(
         re.fullmatch(rf"\d{{4}}-\d{{2}}-\d{{2}}-{re.escape(change)}", line.rsplit("/", 1)[-1])
         for line in out.stdout.splitlines()
@@ -426,18 +431,19 @@ def change_archived(db: str, change: str) -> bool:
 
 def _change_finished(db: str, p: ProposalRecord) -> bool:
     """True when the change of an earlier proposal merged (change ticket closed) or was
-    archived on base, whichever shows first. A change ticket that cannot be read counts as
-    still in flight, so the batch stays skipped."""
+    archived on base. A change ticket that cannot be read, or has no row, does not count as
+    closed; the archive then decides. A base that cannot be read keeps the change in flight."""
     if p.change_ticket:
         try:
             ticket = issue(db, p.change_ticket)
-        except Exception:  # noqa: BLE001 - an unreadable change ticket keeps the change in flight
-            return False
-        if not ticket:
-            return False
-        if ticket.get("status") == "closed":
+        except Exception:  # noqa: BLE001 - an unreadable change ticket is not "closed"
+            ticket = None
+        if ticket and ticket.get("status") == "closed":
             return True
-    return change_archived(db, p.change)
+    try:
+        return change_archived(db, p.change)
+    except BaseUnreadable:
+        return False
 
 
 def _batch_skip(
