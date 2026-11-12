@@ -210,7 +210,7 @@ def test_req657_argv_clamp():
 
 
 def test_req657_core_over_clamped_budget_reports_clamped_m():
-    from beads_orch import kinds
+    from beads_orch.app.kinds import common as kinds
 
     config.C.general = {"prompt_share_pct": 10}
     config.C.tools = {

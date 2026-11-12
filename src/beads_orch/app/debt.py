@@ -34,7 +34,6 @@ from ..adapters.notify import event as notify_event
 from ..adapters.notify import ticket_text as notify_text
 from ..core.events import Event
 from ..core.text import one_line
-from ..kinds import NO_CHANGE_REASON
 from ..platform import hooks, journal, statelock
 from ..platform.config import C, all_dbs, key
 from ..platform.util import log, parse_time, utc_z
@@ -44,6 +43,7 @@ from ..services.debt import Detector, Finding
 from ..store.changes import changes as change_repo
 from . import archreview, flakydebt, gitops
 from . import propagation as flags
+from .kinds.common import NO_CHANGE_REASON
 
 #: The group of a finding about the whole repo (gate debt).
 REPO_GROUP = "-"

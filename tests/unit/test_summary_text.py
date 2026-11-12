@@ -6,7 +6,7 @@ shows the same two steps on the real path (comment, `orch pending`, notification
 
 from __future__ import annotations
 
-from beads_orch import kinds
+from beads_orch.app.kinds import summary
 from beads_orch.core import approval as core_approval
 
 NOTE = f"\n[cut by orch at {core_approval.SUMMARY_MAX} characters]"
@@ -14,7 +14,7 @@ NOTE = f"\n[cut by orch at {core_approval.SUMMARY_MAX} characters]"
 
 def _summary_text(raw: str) -> str:
     """What kinds.summarize stores for an agent summary `raw` (clean first, then cut)."""
-    return kinds._cut(core_approval.clean(raw), core_approval.SUMMARY_MAX, NOTE)
+    return summary._cut(core_approval.clean(raw), core_approval.SUMMARY_MAX, NOTE)
 
 
 def test_req132_c_bidi_zero_width_nul_and_cr_are_masked():

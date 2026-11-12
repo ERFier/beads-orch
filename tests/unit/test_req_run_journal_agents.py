@@ -7,12 +7,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import kinds
 from beads_orch.adapters import agents as adapters_agents
 from beads_orch.app import agents
+from beads_orch.app import candidates as app_candidates
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.kinds import rank
+from beads_orch.app.kinds import work as kinds_work
 from beads_orch.core import budget as core_budget
 from beads_orch.platform import config, journal
 from beads_orch.platform.config import Config
+from tests.kinds_modules import patch_kinds
 
 TOML = """
 [workspace]
@@ -310,7 +314,7 @@ def work_run(cfg, monkeypatch, tmp_path):
         "_issue_snapshot": lambda *a: set(),
         "issue": lambda db, tid: {"id": tid, "title": "T", "notes": h.notes},
     }.items():
-        monkeypatch.setattr(kinds, name, val, raising=False)
+        patch_kinds(monkeypatch, name, val, raising=False)
     monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)
     monkeypatch.setattr(
         agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
@@ -327,7 +331,7 @@ def work_run(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr("beads_orch.adapters.agents._starting", lambda *a: "")
     monkeypatch.setattr("beads_orch.app.agents._starting", lambda *a: "")
     h.notes = ""
-    h.go = lambda: kinds.process_work(
+    h.go = lambda: kinds_work.process_work(
         "r", {"id": "app-24", "title": "T", "notes": h.notes}, "dev",
         {"kind": "work", "prompt": "role.md"},
         {"index": {}, "tickets": {}, "reviews": {}},
@@ -365,25 +369,66 @@ def test_req532_rank_run_passes_no_prompt_info(monkeypatch):
         seen.append(k)
         raise Stop
 
-    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "tool")
-    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
-    monkeypatch.setattr(kinds, "save_state", lambda s: None)
-    monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext("snap"))
-    monkeypatch.setattr(kinds, "all_dbs", lambda: ["x"])
-    monkeypatch.setattr(kinds, "result_path", lambda snap: pathlib.Path("/nowhere/r.json"))
-    monkeypatch.setattr(kinds, "_rank_prompt", lambda *a, **k: "ranker prompt")
-    monkeypatch.setattr(kinds, "run_agent", run_agent)
-    final = SimpleNamespace(spent=[], details=[], rest=[], doc={"candidates": [{"id": "x-1"}]})
-    monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
-    monkeypatch.setattr(kinds.candidates, "build_final_input", lambda *a, **k: final)
+    monkeypatch.setattr("beads_orch.app.kinds.common._select_tool", lambda *a, **k: "tool")
+    monkeypatch.setattr("beads_orch.app.kinds.rank._select_tool", lambda *a, **k: "tool")
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.work.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.save_state", lambda s: None)
     monkeypatch.setattr(
-        kinds.candidates, "build_bug_input", lambda *a, **k: SimpleNamespace(doc={})
+        "beads_orch.app.kinds.plan.snapshot_lease", lambda dbs: contextlib.nullcontext("snap")
     )
-    monkeypatch.setattr(kinds.candidates, "write_details", lambda root, details: None)
-    monkeypatch.setattr(kinds.candidates, "clear_details", lambda root: None)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.snapshot_lease", lambda dbs: contextlib.nullcontext("snap")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.snapshot_lease", lambda dbs: contextlib.nullcontext("snap")
+    )
+    monkeypatch.setattr("beads_orch.app.kinds.plan.all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.app.kinds.answer.all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.app.kinds.rank.all_dbs", lambda: ["x"])
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(rank, "_rank_prompt", lambda *a, **k: "ranker prompt")
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", run_agent)
+    final = SimpleNamespace(spent=[], details=[], rest=[], doc={"candidates": [{"id": "x-1"}]})
+    monkeypatch.setattr(app_candidates, "gather_rows", lambda: [])
+    monkeypatch.setattr(app_candidates, "build_final_input", lambda *a, **k: final)
+    monkeypatch.setattr(app_candidates, "build_bug_input", lambda *a, **k: SimpleNamespace(doc={}))
+    monkeypatch.setattr(app_candidates, "write_details", lambda root, details: None)
+    monkeypatch.setattr(app_candidates, "clear_details", lambda root: None)
     s = {"index": {}, "tickets": {}, "candidates": {"v": 1}}
     with pytest.raises(Stop):
-        kinds.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
+        rank.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
     assert seen
     assert not seen[0].get("prompt_info")
 

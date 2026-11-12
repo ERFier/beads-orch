@@ -229,6 +229,27 @@ Edges broken in this step:
 - `adapters.gatebackends` → `pool`: through the binding.
 - `progress` → `pool`: through `platform/estimates.py`.
 
+## Cut of P2-10
+
+Written 2026-11-12 from the `# ---` sections of `kinds.py` and `scripts/layer_cut.py` on develop c943f7f1. `kinds` (3,817 lines) becomes the package `app/kinds/`, one module per kind:
+
+- `app/kinds/common.py` (62 names): the escalation section (tool choice, `_Work`, `handle_unavailable`, `needs_human`, `emit`, `notify_event` and the shared effects), plus the helpers `work` uses from the plan and review sections: `ARCH_REVIEW_LABEL`, `ARCH_REVIEW_PROMPT`, `_EMPTY_TREE`, `_arch_target`, `_change_review_due`, `_clear_hiding_flags`, `_earlier_attempt`, `_restore_review_worktree`, `_review_changed`, `_review_role_for`, `_store_structural_debt`, `_tree_diff`, `work_prompt_parts`. Without these, `work`, `review` and `plan` would import each other.
+- `app/kinds/work.py`: `_agent_done`, `_change_labels`, `_decide_approval`, `_fx_cannot_run`, `_fx_close_unchanged`, `_fx_escalate`, `_fx_request_review`, `_fx_retry`, `_fx_stop`, `_merge_head_is_one_base_commit`, `_plan_mitigations`, `_process_work`, `_publish_unchanged`, `_rejoin`, `_run_fix`, `process_work`
+- `app/kinds/review.py`: `THREAT_EPIC_KEY`, `_change_review_parts`, `_change_review_record`, `_change_review_worktree`, `_file_new_threats`, `_fx_more_changes`, `_fx_review_cannot_run`, `_fx_review_conflict`, `_fx_review_escalate`, `_fx_review_failed`, `_fx_review_keeps_failing`, `_fx_review_stop`, `_handle_change_review`, `_hold_foreign_review`, `_int_of`, `_path_list`, `_process_change_review`, `_process_review`, `_review_parts`, `_review_ticket_still_orchs`, `_round_logged`, `_run_change_review`, `_store_review_state`, `_threat_change`, `_threat_epic`, `merge_resolution_section`, `process_review`, `review_note`, `review_prompt`, `review_prompt_parts`
+- `app/kinds/plan.py`: `_answer_depends_on`, `_apply_depends_on`, `_change_epic`, `_change_paths`, `_created_ticket`, `_depend_on_in_flight`, `_drop_inherited_labels`, `_integration_paths`, `_issue_ids`, `_issue_snapshot`, `_label_replan`, `_live_created`, `_open_plan_changes`, `_paths_overlap`, `_process_meta`, `_process_meta_run`, `_replan_depends_on`, `_spec_gap`, `_spec_gap_run`, `_write_test_commands`, `meta_prompt_parts`, `process_plan`, `process_replan`, `test_command_entries`
+- `app/kinds/answer.py`: `_answer_stop`, `answer_prompt_parts`, `process_answer`
+- `app/kinds/rank.py`: `_RankEnd`, `_close_pending`, `_merged_candidates`, `_process_rank`, `_rank_fail`, `_rank_prompt`, `_rank_run`, `process_rank`
+- `app/kinds/delegate.py`: `process_delegate`
+- `app/kinds/summary.py`: `DIFF_MAX`, `DIFF_STAT_MAX`, `TICKET_LINES_MAX`, `TITLE_MAX`, `_cut`, `_run_summary`, `_summary_fail`, `_summary_inputs`, `process_summary`, `summarize`, `summary_tool_free`
+
+Notes on the cut:
+
+- The review kind and the change security review (ADR-0165) share one module, because `process_review` lives in the security-review section.
+- The imports go one way: `answer → plan → review → work → common`; `rank` and `summary` use only `common`.
+- `app/kinds/__init__.py` imports every kind module, so the `@kind` handlers and the `ticketflow` effects register when the package is imported, as they did when `kinds` was imported. It re-exports nothing; callers import from the module that defines a name.
+- `PROMPT_RUN_TIME` moves from `cli` to `core.text`, which breaks the lazy edge `kinds` → `cli`.
+- The lazy imports in `app/specs.py` marked "P2-10 resolves it" lose their marker, because the cycle through `kinds` is gone. `propagation` moves to the top. `events` and `merge` stay inside their functions for another reason: importing them at module level loads `app.debt`, whose features would then register for every command. That changes what `orch doctor` reports, which REQ-726 rules out.
+
 ## Risks / Trade-offs
 
 - **[Risk] A patch target misses after a split, and a test passes for the wrong reason.**

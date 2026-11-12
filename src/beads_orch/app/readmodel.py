@@ -16,7 +16,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from .. import kinds, pipeline
+from .. import pipeline
 from ..adapters import specs as adapters_specs
 from ..adapters.beads import bd as beads
 from ..adapters.beads import tracker
@@ -70,6 +70,7 @@ from ..store.work_packages import StateWorkPackages
 from . import approval, flowdef
 from . import dispatch as app_dispatch
 from .gitops import _ID_OK, approval_tip, change_epic, integration_branch, ticket_base
+from .kinds import common as kinds
 
 _READ_ERRORS = (ConfigError, OSError, subprocess.SubprocessError)
 _BD_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)

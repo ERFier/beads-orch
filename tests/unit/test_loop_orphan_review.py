@@ -9,6 +9,7 @@ import pytest
 
 from beads_orch import loop
 from beads_orch.app import gate as gates
+from tests.kinds_modules import patch_kinds
 
 STARTED = "2026-11-01T10:00:00"
 PENDING = {
@@ -121,7 +122,7 @@ def test_a_raising_create_child_keeps_the_pending_review(monkeypatch):
     request stays for startup recovery to adopt or clear."""
     from contextlib import nullcontext
 
-    from beads_orch import kinds
+    from beads_orch.app.kinds import work
     from beads_orch.platform import config
 
     saved = []
@@ -162,7 +163,7 @@ def test_a_raising_create_child_keeps_the_pending_review(monkeypatch):
     for key, value in (("tools", {}), ("general", {}), ("repos", {"a": {}})):
         monkeypatch.setattr(config.C, key, value, raising=False)
     for name, value in stubs.items():
-        monkeypatch.setattr(kinds, name, value)
+        patch_kinds(monkeypatch, name, value)
     monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (True, "", "ok"))
     monkeypatch.setattr(gates, "gate_row", lambda db, i: i)
     monkeypatch.setattr(gates, "note_gate_commit", lambda *a, **k: None)
@@ -170,12 +171,12 @@ def test_a_raising_create_child_keeps_the_pending_review(monkeypatch):
     def boom(*a, **k):
         raise ValueError("not json")
 
-    monkeypatch.setattr(kinds, "create_child", boom)
+    monkeypatch.setattr("beads_orch.app.kinds.work.create_child", boom)
     s = {"tickets": {}, "reviews": {}, "index": {}}
     i = {"id": "a-1", "title": "T", "labels": []}
     rc = {"run_tests": True, "review_role": "review"}
     with pytest.raises(ValueError):
-        kinds.process_work("a", i, "impl", rc, s)
+        work.process_work("a", i, "impl", rc, s)
     assert set(s["pending_reviews"]) == {"a:a-1"}
     assert s["pending_reviews"]["a:a-1"]["role"] == "review"
     assert saved and "a:a-1" in saved[-1]

@@ -1,0 +1,770 @@
+"""The plan and replan kinds: plan a change or a failed ticket into tickets.
+
+Moved from `kinds` in legacy-dissolution P2-10; shared helpers are in `common`.
+"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import PurePosixPath
+from typing import Any
+
+from ...adapters import specs as adapters_specs
+from ...adapters.beads.bd import (
+    HOLD_LABELS,
+    ORCH_KEY_PREFIX,
+    all_issues,
+    bd_close,
+    blocks_ids,
+    claimed,
+    dep_add,
+    depends_transitively,
+    issue,
+    label_rm,
+    label_value,
+    labels,
+    open_issues,
+    role_of,
+    set_role,
+    set_status,
+    write_gate_command,
+)
+from ...adapters.git import ops
+from ...adapters.git.ops import (
+    KeepError,
+    keep_replanned,
+    remove_worktree,
+)
+from ...core.text import change_value_ok, one_line
+from ...platform.config import (
+    C,
+    all_dbs,
+)
+from ...platform.hooks import kind
+from ...platform.util import git, log
+from ...store.changes import changes as change_repo
+from ...store.tickets import tickets as ticket_repo
+from .. import gitops as _gitops
+from .. import specs
+from ..agents import (
+    Part,
+    render_parts,
+    result_path,
+    run_agent,
+    ticket_context_parts,
+)
+from ..gitops import (
+    needs_human,
+    snapshot_lease,
+    ticket_base,
+)
+from .common import (
+    _choose_for,
+    _drop_worktree,
+    _fit,
+    _prompt_info,
+    _questions,
+    _refused_over,
+    _run_time,
+    _scope_paths,
+    _scope_sections,
+    _work,
+    handle_unavailable,
+)
+from .review import (
+    THREAT_EPIC_KEY,
+)
+
+
+def meta_prompt_parts(
+    db,
+    i,
+    st,
+    rc,
+    s,
+    kind_name,
+    *,
+    snap,
+    ref=None,
+    kept=None,
+    run_time: frozenset[str] = frozenset(),
+    tool: str | None = None,
+    **kw,
+) -> Any:
+    """The parts of a `plan`/`replan` prompt; fitted to the budget of `tool` when one is given."""
+    parts = render_parts(rc, db, snap=snap, run_time=run_time, **kw)
+    if ref:
+        if "SNAPSHOT" in run_time:
+            text = f"\n(filled at run time from {ref.key})"
+        else:
+            text = "\n" + specs.prompt_section(ref, s, db, snap)
+        parts.append(
+            Part(f"spec input {ref.key} (filled at run time from the snapshot)", "spec", text)
+        )
+    ctx = ticket_context_parts(db, i, st, change_tickets=(kind_name == "replan"))
+    parts.append(ctx[0]._replace(text="\n\n" + ctx[0].text))
+    parts.extend(ctx[1:])
+    if kept:
+        parts.append(
+            Part(
+                "earlier attempt ref (git)",
+                "earlier-attempt",
+                "\n\n## Earlier attempt of this ticket\n"
+                "The branch of this ticket is deleted when this replan finishes, so a "
+                "sub-ticket's branch does not contain its commits. They are kept at "
+                f"`{kept}` (a git ref in the repo, not a branch). Never plan a sub-ticket "
+                "as 'extend the existing ...' without saying so: write into its description "
+                f"'the earlier attempt is at {kept}; take what this ticket names from it' "
+                "and name the files or commits to take.",
+            )
+        )
+    return _fit(db, i["id"], tool, parts)
+
+
+def _process_meta(db, i, role, rc, s, kind_name):
+    with _work(s, db, i["id"]) as w:
+        return _process_meta_run(db, i, role, rc, s, kind_name, w)
+
+
+def _process_meta_run(db, i, role, rc, s, kind_name, w):
+    tid, st = i["id"], w.st
+    kept = None
+    if kind_name == "replan":
+        try:
+            kept = w.call(keep_replanned, db, tid, st.get("branch"), ticket_base(db, i, s))
+        except KeepError as e:  # the branch stays: nothing is replanned over unkept work
+            st["history"].append(f"Replan not started: {e}")
+            return needs_human(db, tid, f"replan not started, the branch is kept: {e}")
+    tool = _choose_for(
+        s,
+        db,
+        tid,
+        role,
+        rc,
+        lambda: meta_prompt_parts(
+            db,
+            i,
+            st,
+            rc,
+            s,
+            kind_name,
+            snap=C.snap,
+            ref=adapters_specs.spec_ref(i, db),
+            kept=kept,
+            run_time=_run_time(),
+            TICKET=tid,
+            DB=db,
+        ),
+    )
+    if tool is None:
+        return
+    epic = _change_epic(db, tid) if kind_name == "plan" else ""
+    snap_ids: set[str] | None = set()
+    held: dict[str, set[str]] = {}
+    if kind_name in ("plan", "replan"):
+        try:
+            rows = all_issues(db)
+            snap_ids = {x["id"] for x in rows if isinstance(x.get("id"), str)}
+            held = {
+                x["id"]: {lb for lb in labels(x) if lb in HOLD_LABELS}
+                for x in rows
+                if x.get("id") in (tid, epic)
+            }
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            snap_ids = None
+    before = snap_ids or set()
+    if not claimed(db, tid):
+        return
+    ref = adapters_specs.spec_ref(i, db)
+    view = None
+    with snapshot_lease(all_dbs()) as snap:
+        fitted = _fit(
+            db,
+            tid,
+            tool,
+            meta_prompt_parts(
+                db,
+                i,
+                st,
+                rc,
+                s,
+                kind_name,
+                snap=snap,
+                ref=ref,
+                kept=kept,
+                TICKET=tid,
+                DB=db,
+                RESULT_PATH=str(result_path(snap)),
+            ),
+        )
+        if _refused_over(db, tid, tool, fitted, lambda: _drop_worktree(db, tid, st, None)):
+            return
+        prompt = "".join(p.text for p in fitted.parts)
+        w.flush()
+        ok, res, meta = run_agent(
+            db,
+            tool,
+            prompt,
+            snap,
+            tid,
+            keep_role_labels=(kind_name == "replan"),
+            role=role,
+            attempt=st.get("attempts", 0) + 1,
+            s=s,
+            prompt_info=_prompt_info(tool, prompt, fitted),
+        )
+        w.reload()
+        if ref and kind_name == "plan":
+            view = adapters_specs.folder_view(
+                ref, snap
+            )  # the planner's own slot, read while leased
+    w.note_run(meta)
+    if kind_name in ("plan", "replan"):  # after every started attempt, whatever its outcome
+        w.call(_drop_inherited_labels, db, tid, kind_name, res or {}, snap_ids, epic, held, s)
+    if w.call(handle_unavailable, db, tid, rc, s, meta, has_result=res is not None):
+        return
+
+    if waiting := _questions().open_for(db, tid):
+        for q in waiting:
+            _questions().complete(q)
+        set_status(db, tid, "open")
+        log(f"{tid}: {kind_name} waiting for an answer")
+        return
+
+    if meta["kind"] in ("env", "tool"):
+        cause = f"environment/tool failure in {meta['tool']}"
+        st["history"].append(f"Env/tool failure ({meta['tool']}): {kind_name}")
+        needs_human(db, tid, cause)
+        set_status(db, tid, "open")
+        return
+
+    res = res or {}
+    if not ok or res.get("status") != "done":
+        set_status(db, tid, "open")
+        if meta.get("result_error"):
+            st["history"].append(meta["result_error"])
+        why = (
+            res.get("summary")
+            or meta.get("result_error")
+            or (meta.get("detail") if meta["kind"] == "unfinished" else None)
+            or "-"
+        )
+        return needs_human(db, tid, f"{kind_name} failed: {why}")
+    created: list[str] = []
+    acc: dict[str, dict] = {}
+    if kind_name == "plan":
+        listed = res.get("created")
+        created = adapters_specs.clean_ids(
+            [*st.get("created", []), *(listed if isinstance(listed, list) else [])]
+        )
+        if ref and ref.repo == db:
+            acc = w.call(specs.accepted_issues, s, ref, db, created)
+    gap = (
+        w.call(specs.coverage, ref, db, res, s, acc, view) if ref and kind_name == "plan" else None
+    )
+    if gap:
+        _write_test_commands(db, tid, res, set(acc))
+        return w.call(_spec_gap, db, i, role, rc, s, res, gap, created)
+    if kind_name == "plan":
+        st.pop("created", None)
+        if ref and ref.repo == db:
+            lbl = adapters_specs.change_label(ref)
+            if lbl:
+                adapters_specs.label_change(db, lbl, {tid: issue(db, tid), **acc}, plan_tid=tid)
+            else:
+                log(f"{ref.key}: no change label for folder name {PurePosixPath(ref.path).name!r}")
+        if ref:
+            w.call(specs.record_plan, s, ref, db, tid, acc, view)
+        if "test_commands" in res:  # no bd show per created ticket for a result without it
+            if ref and ref.repo == db:
+                ok = set(acc)
+            else:
+                if epic and snap_ids is None:
+                    log(f"{tid}: sibling test_commands off, pre-run ticket list unavailable")
+                    epic = ""
+                ok = _live_created(db, tid, created, True, epic, before)
+            _write_test_commands(db, tid, res, ok)
+        w.call(_depend_on_in_flight, db, tid, created, s)
+        bd_close(db, tid, f"Planned: {', '.join(created)}")
+        if not ref:
+            _open_plan_changes(db, i, s, created, w)
+    else:
+        remove_worktree(db, tid, st.get("branch"))
+        st["replans"] = st.get("replans", 0) + 1
+        st["questions_at_replan"] = _questions().total(db, tid)
+        st.update(attempts=0, review_rounds=0, findings=None, branch=None)
+        if role_of(issue(db, tid)) == "replan":
+            set_role(db, tid, "replan", "impl-complex")
+        set_status(db, tid, "open")
+        _label_replan(db, tid, res)
+        listed = res.get("created")
+        if "test_commands" in res:
+            ids = adapters_specs.clean_ids(listed if isinstance(listed, list) else [])
+            _write_test_commands(db, tid, res, _live_created(db, tid, ids, True))
+        _replan_depends_on(db, i, st, res)
+        w.call(_gitops.open_replan_change, db, i, s)
+    log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
+
+
+def _open_plan_changes(db, i, s, created, w) -> None:
+    """A plan that is not an OpenSpec change and files several tickets below one epic (or below
+    itself) builds them on one mini change, merged into the base once (ADR-0105)."""
+    tid = i["id"]
+    heads: list[dict] = [i]
+    try:
+        rows = {str(r.get("id")): r for r in open_issues(db)}
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
+        log(f"{tid}: created tickets not readable: {e}")
+        return
+    for cid in created:
+        row = rows.get(cid)
+        if cid != tid and row is not None and row.get("issue_type") == "epic":
+            heads.append(row)
+    row = rows.get(tid.rpartition(".")[0])  # an open epic parent, from the list read above
+    if row is not None and row.get("issue_type") == "epic":
+        marker = f"{ORCH_KEY_PREFIX}{THREAT_EPIC_KEY}"  # a threat-mitigation epic
+        if any(x.startswith(marker) for x in (row.get("description") or "").splitlines()):
+            heads.append(row)
+    for head in heads:
+        w.call(_gitops.open_replan_change, db, head, s)
+
+
+def _change_epic(db, tid):
+    """The id of the change epic `tid` is a child of, else "" (a measure planning ticket)."""
+    parent = tid.rpartition(".")[0]
+    if not parent:
+        return ""
+    try:
+        return parent if issue(db, parent).get("issue_type") == "epic" else ""
+    except Exception as e:  # noqa: BLE001
+        log(f"{tid}: parent {parent} not readable: {e}")
+        return ""
+
+
+def _created_ticket(db, tid, x, descendant, epic="", before=frozenset()):
+    """Check that a created id resolves to itself and is open; return (issue, reason).
+
+    With `epic`, children of that epic count as descendants too (a measure planning ticket
+    files its tickets next to itself, under the change epic); such a sibling must not have
+    existed before the run (`before`) and is never the run ticket itself.
+    """
+    if descendant and not x.startswith(tid + "."):
+        if not (epic and x.startswith(epic + ".")):
+            return None, "not a descendant"
+        if x == tid or x in before:
+            return None, "not created by this run"
+    try:
+        i = issue(db, x)
+    except Exception as e:  # noqa: BLE001
+        return None, f"show failed: {e}"
+    if i.get("id") != x:
+        return None, f"resolves to {i.get('id')}"
+    return i, "closed" if i.get("status") == "closed" else ""
+
+
+def _live_created(db, tid, ids, descendant, epic="", before=frozenset()):
+    """The ids of `ids` that pass the created-ticket checks."""
+    return {x for x in ids if not _created_ticket(db, tid, x, descendant, epic, before)[1]}
+
+
+def test_command_entries(value, accepted):
+    """Split a `test_commands` field into (id -> command to write, [(id, reason)] skipped)."""
+    if not isinstance(value, dict):
+        return {}, [("", "not an object")]
+    write: dict[str, str] = {}
+    skipped: list[tuple[str, str]] = []
+    for x, v in value.items():
+        k = str(x)
+        if k not in accepted:
+            skipped.append((k, "not a ticket this run created"))
+        elif not isinstance(v, str):
+            skipped.append((k, "not a string"))
+        else:
+            cmd = v.strip().strip("`").strip()
+            if not 1 <= len(cmd) <= 2000:
+                skipped.append((k, "empty or longer than 2000 characters"))
+            elif any(ord(c) < 0x20 or ord(c) == 0x7F for c in cmd):
+                skipped.append((k, "contains a line break or control character"))
+            else:
+                write[k] = cmd
+    return write, skipped
+
+
+def _write_test_commands(db, tid, res, accepted):
+    """Write the checked `test_commands` of a plan/replan result (ADR-0082, REQ-418)."""
+    try:
+        if "test_commands" not in res:
+            return
+        write, skipped = test_command_entries(res["test_commands"], accepted)
+        for x, reason in skipped:
+            if x:
+                log(f"{tid}: test_commands entry {one_line(x, 64)} ignored: {reason}")
+            else:
+                log(f"{tid}: test_commands ignored: {reason}")
+        for x, cmd in write.items():
+            write_gate_command(db, x, cmd)
+    except Exception as e:  # noqa: BLE001 - never stops the loop or fails the plan
+        log(f"{tid}: test_commands not processed: {one_line(str(e), 100)}")
+
+
+def _issue_snapshot(db) -> set[str] | None:
+    """The ids of all tickets, or None when the listing failed."""
+    try:
+        return {x["id"] for x in all_issues(db) if isinstance(x.get("id"), str)}
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def _issue_ids(db) -> set[str]:
+    return _issue_snapshot(db) or set()
+
+
+def _drop_inherited_labels(
+    db,
+    tid,
+    kind_name,
+    res,
+    before: set[str] | None,
+    epic: str = "",
+    held: dict[str, set[str]] | None = None,
+    s: dict | None = None,
+) -> None:
+    """Remove the labels `bd create --parent` copied onto the sub-tickets of a plan or replan.
+
+    Visits the listed `created` ids and every other ticket below `tid` (or below the change
+    `epic`) that did not exist before the run (`before`; None: the pre-run listing failed). A hold
+    label is removed only from a direct child of `tid` or `epic` that the pre-run listing proves
+    new, that orch has no state record for, that is still open and unclaimed, and (child of the
+    epic) whose parent carried that label when the run started (`held`: parent id -> labels). It
+    is never `human-task` (the planner may set it). For a replan, a descendant of `tid` with
+    another role loses role:replan. One log line per removal.
+    """
+    listed = res.get("created")
+    todo = list(adapters_specs.clean_ids(listed if isinstance(listed, list) else []))
+    if before is not None:
+        todo += sorted(_issue_ids(db) - before)
+    else:
+        log(f"{tid}: inherited hold labels not checked, pre-run ticket list unavailable")
+    prefixes = tuple(p + "." for p in (tid, epic) if p)
+    repo = ticket_repo(s) if s is not None else None
+
+    def is_known(x: str) -> bool:
+        # a ticket entry, or a review that is linked even without an entry of its own
+        return repo is not None and (repo.get(db, x) is not None or repo.review(db, x) is not None)
+
+    for x in dict.fromkeys(todo):
+        if x == tid or not x.startswith(prefixes):
+            continue
+        try:
+            i = issue(db, x)
+            if i.get("id") != x:  # bd resolved a partial id to another ticket
+                log(f"{tid}: could not check labels of {x} (resolves to {i.get('id')})")
+                continue
+            lbls = labels(i)
+            drop: list[str] = []
+            parent = x.rsplit(".", 1)[0]
+            if (
+                before is not None
+                and x not in before
+                and parent in (tid, epic)
+                and not is_known(x)
+                and i.get("status") == "open"
+                and not i.get("assignee")
+            ):
+                # a running ticket is never held, so its children inherit nothing to keep
+                allowed = (
+                    HOLD_LABELS if parent == tid else HOLD_LABELS & (held or {}).get(parent, set())
+                )
+                drop = sorted(lb for lb in lbls if lb in allowed)
+            roles = [lb for lb in lbls if lb.startswith("role:")]
+            if (
+                kind_name == "replan"
+                and x.startswith(tid + ".")
+                and "role:replan" in roles
+                and len(roles) > 1
+            ):
+                drop.append("role:replan")
+            for lb in drop:
+                label_rm(db, x, lb)
+                if lb in labels(issue(db, x)):
+                    log(f"{tid}: could not check labels of {x} (label {lb} stayed)")
+                else:
+                    log(f"{tid}: removed inherited {lb} from {x}")
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError) as e:
+            log(f"{tid}: could not check labels of {x} ({type(e).__name__})")
+
+
+def _label_replan(db, tid, res):
+    """Give a labelled ticket's replan sub-tickets its change label (REQ-40)."""
+    v = label_value(issue(db, tid), "change:")
+    if v is None or not change_value_ok(v):
+        return
+    listed = res.get("created")
+    accepted: dict[str, dict] = {}
+    for x in adapters_specs.clean_ids(listed if isinstance(listed, list) else []):
+        i, reason = _created_ticket(db, tid, x, True)
+        if reason:
+            log(f"{tid}: replan created id {x!r} not labelled: {reason}")
+        else:
+            accepted[x] = i
+    adapters_specs.label_change(db, f"change:{v}", accepted)
+
+
+def _apply_depends_on(
+    db: str, tid: str, value: object, *, scope_ok, blocked_reason: str = ""
+) -> list[str]:
+    """Add `blocks` dependencies of `tid` on the ids in `value`; return the accepted ids.
+
+    `value` is untrusted agent output. `scope_ok(x, other)` returns "" or the reason `other`
+    (the shown ticket `x`) is out of scope; `blocked_reason` rejects every id at once. A rejected
+    id is logged and skipped, never an error; an id the ticket already waits for is accepted
+    without another `bd` call (idempotent, decision beads-orch-9lic).
+    """
+    if not isinstance(value, list):
+        log(f"{tid}: depends_on ignored: not a list")
+        return []
+    ids = adapters_specs.clean_ids(value, field="depends_on")
+    acc: list[str] = []
+    for n, x in enumerate(ids):
+        reason = ""
+        if n >= 20:
+            reason = "more than 20 ids"
+        elif blocked_reason:
+            reason = blocked_reason
+        elif x == tid:
+            reason = "the ticket itself"
+        elif tid.startswith(x + "."):
+            reason = "an ancestor"
+        elif x.startswith(tid + "."):
+            reason = "a descendant"
+        else:
+            try:
+                other = issue(db, x)
+            except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+                reason = "show failed"
+            else:
+                if other.get("id") != x:
+                    reason = "not found"
+                elif other.get("status") == "closed":
+                    reason = "closed"
+                else:
+                    reason = scope_ok(x, other)
+                if not reason:
+                    try:
+                        have = blocks_ids(issue(db, tid))
+                    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+                        have = []
+                    if x in have:
+                        pass
+                    elif depends_transitively(db, x, tid):
+                        reason = "would close a dependency cycle"
+                    elif not dep_add(db, tid, x, "blocks"):
+                        reason = "refused by bd"
+        if reason:
+            log(f"{tid}: depends_on {one_line(x, 64)!r} rejected: {reason}")
+        else:
+            acc.append(x)
+    return acc
+
+
+def _replan_depends_on(db: str, i: dict, st: dict, res: dict) -> list[str]:
+    """Make the replanned ticket wait for existing tickets of its change (ADR-0033, REQ-38)."""
+    tid = i["id"]
+    if "depends_on" not in res:
+        return []
+    v = label_value(i, "change:")
+    change_ok = v is not None and change_value_ok(v)
+
+    def in_change(x: str, other: dict) -> str:
+        return "" if f"change:{v}" in labels(other) else f"not in change {v}"
+
+    acc = _apply_depends_on(
+        db,
+        tid,
+        res["depends_on"],
+        scope_ok=in_change,
+        blocked_reason="" if change_ok else "the ticket has no change label",
+    )
+    if acc:
+        st["history"].append(f"Replan: waits for {', '.join(acc)}")
+        log(f"{tid}: waits for {', '.join(acc)} (depends_on)")
+    return acc
+
+
+def _paths_overlap(a: set[str], b: set[str]) -> bool:
+    """True when a path of `a` equals a path of `b` or lies below it (or the reverse)."""
+    for x in a:
+        for y in b:
+            xs, ys = x.rstrip("/"), y.rstrip("/")
+            if xs == ys or xs.startswith(ys + "/") or ys.startswith(xs + "/"):
+                return True
+    return False
+
+
+def _integration_paths(db: str, rec) -> set[str]:
+    """The paths the change's integration branch already changed against the base (read-only)."""
+    branch = rec.integration_branch or _gitops.integration_branch(rec.key, rec)
+    try:
+        r = git(
+            "diff",
+            "--no-renames",
+            "--no-ext-diff",
+            "--name-only",
+            "-z",
+            f"refs/heads/{_gitops.base_of(db)}...refs/heads/{branch}",
+            "--",
+            cwd=ops.ref_dir(db),
+            check=False,
+        )
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        return set()
+    return {x for x in r.stdout.split("\0") if x} if r.returncode == 0 else set()
+
+
+def _change_paths(db: str, rec) -> set[str]:
+    """The paths an in-flight change touches until it merges into the base.
+
+    Those its integration branch already changed against the base, plus the `Files:` sections of
+    all its member tickets, open or closed (a closed one has merged into the branch)."""
+    found = _integration_paths(db, rec)
+    for member in rec.tickets:
+        try:
+            other = issue(db, member)
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            continue
+        found |= _scope_paths(_scope_sections(other.get("description") or "")[0])
+    return found
+
+
+def _depend_on_in_flight(db: str, tid: str, created: list[str], s: dict) -> None:
+    """Make a planned ticket wait for the epic of an in-flight change that touches its files.
+
+    The files are the paths of the ticket's `Files:` section; the change's are `_change_paths`.
+    Each added dependency is logged; a ticket of the change itself is skipped."""
+    changes = [r for r in change_repo(s).changes(db) if r.integration and r.epic]
+    changes = [r for r in changes if not r.done and not r.blocked]
+    if not changes:
+        return
+    cache: dict[str, set[str]] = {}
+    for x in created:
+        try:
+            i = issue(db, x)
+        except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+            continue
+        if i.get("id") != x or i.get("status") == "closed" or i.get("issue_type") == "epic":
+            continue
+        mine = _scope_paths(_scope_sections(i.get("description") or "")[0])
+        if not mine:
+            continue
+        own = _gitops.change_of(db, x, s, held=True)
+        for rec in changes:
+            epic = rec.epic
+            if not isinstance(epic, str) or (own is not None and own.epic == epic):
+                continue
+            if x.startswith(epic + ".") or x in rec.tickets:
+                continue
+            if epic not in cache:
+                cache[epic] = _change_paths(db, rec)
+            if not _paths_overlap(mine, cache[epic]):
+                continue
+            if _apply_depends_on(db, x, [epic], scope_ok=lambda _x, _o: ""):
+                log(f"{x}: waits for in-flight change {epic} (it touches the same files)")
+
+
+def _answer_depends_on(q: dict, res: dict, s) -> None:
+    """Make the ticket an answer blocks wait for the tickets the answer names (ADR-0096)."""
+    if "depends_on" not in res:
+        return
+    qdb, tid = q["db"], q["blocks"]
+    try:
+        blocked = issue(qdb, tid)
+    except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):
+        log(f"{tid}: depends_on ignored: ticket not readable")
+        return
+    v = label_value(blocked, "change:")
+    root = tid.split(".", 1)[0]
+
+    def same_scope(x: str, other: dict) -> str:
+        if v is not None and change_value_ok(v) and f"change:{v}" in labels(other):
+            return ""
+        return "" if x.split(".", 1)[0] == root else "not in the ticket's change or epic"
+
+    acc = _apply_depends_on(qdb, tid, res["depends_on"], scope_ok=same_scope)
+    if acc:
+        repo = ticket_repo(s)
+        repo.put(repo.ticket(qdb, tid).noted(f"Answer {q['id']}: waits for {', '.join(acc)}"))
+        log(f"{tid}: waits for {', '.join(acc)} (depends_on of answer {q['id']})")
+
+
+def _spec_gap(db, i, role, rc, s, res, gap, created):
+    """Send a plan back that does not account for every task of its feature folder."""
+    with _work(s, db, i["id"]) as w:
+        _spec_gap_run(db, i, rc, w, res, gap, created)
+
+
+def _spec_gap_run(db, i, rc, w, res, gap, created):
+    tid, st = i["id"], w.st
+    st["attempts"] += 1
+    st["created"] = created
+    parts = []
+    if gap.missing:
+        parts.append(
+            f"Your plan does not account for these tasks of tasks.md: {', '.join(gap.missing)}. "
+            "Create tickets for them, list them under spec_tasks_skipped with a reason, or — for "
+            "tasks removed since the last plan — under spec_tasks_withdrawn."
+        )
+    parts += [f"Your result lists {t} as covered, but no ticket names it." for t in gap.claims]
+    if gap.bad:
+        lines = "; ".join(f'{b}: "{q}" ({reason})' for b, q, reason in gap.bad)
+        parts.append(
+            "These Spec tasks: lines are invalid (a line holds task ids of tasks.md separated by "
+            f"commas, or none (reason); an epic gets no line): {lines}."
+        )
+    if gap.outside:
+        ids = ", ".join(gap.outside[:20])
+        if len(gap.outside) > 20:
+            ids += f", … and {len(gap.outside) - 20} more"
+        change = gap.change
+        parts.append(
+            f"These tickets are not below the change ticket {change}: {ids}. Create every "
+            f"ticket with --parent {change}, and close the ones outside with bd close."
+        )
+    parts.append(
+        f"Tickets you already created (do not create them again): {', '.join(created) or 'none'}. "
+        "Report all task IDs again in the result, including those covered before."
+    )
+    st["findings"] = " ".join(parts)
+    what = ", ".join(gap.missing)
+    if gap.missing:
+        log(f"{tid}: plan misses spec tasks {what} (attempt {st['attempts']})")
+    if gap.bad:
+        log(
+            f"{tid}: plan has invalid Spec tasks lines on {', '.join(b[0] for b in gap.bad)} "
+            f"(attempt {st['attempts']})"
+        )
+    if gap.outside:
+        log(
+            f"{tid}: plan keeps tickets outside the change ticket {gap.change}: "
+            f"{', '.join(gap.outside[:20])} (attempt {st['attempts']})"
+        )
+    why = (
+        f"plan keeps missing spec tasks {what}"
+        if gap.missing
+        else f"plan keeps invalid Spec tasks lines on {', '.join(b[0] for b in gap.bad)}"
+        if gap.bad
+        else f"plan keeps tickets outside the change ticket {gap.change}"
+    )
+    if st["attempts"] >= C.general.get("max_attempts", 2):
+        set_status(db, tid, "open")
+        return needs_human(db, tid, why)
+    set_status(db, tid, "open")
+
+
+@kind("plan")
+def process_plan(db, i, role, rc, s):
+    _process_meta(db, i, role, rc, s, "plan")
+
+
+@kind("replan")
+def process_replan(db, i, role, rc, s):
+    _process_meta(db, i, role, rc, s, "replan")

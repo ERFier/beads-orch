@@ -26,7 +26,7 @@ def test_paths_text():
 
 
 def test_kinds_still_exports_needs_human():
-    from beads_orch.kinds import needs_human
+    from beads_orch.app.kinds.common import needs_human
 
     assert needs_human is gitops.needs_human
 

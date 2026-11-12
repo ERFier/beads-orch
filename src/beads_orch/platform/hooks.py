@@ -80,7 +80,7 @@ BUILTIN_FEATURE_MODULES: tuple[str, ...] = (
     "beads_orch.app.candidates",
     "beads_orch.adapters.notify",
     "beads_orch.adapters.containers",
-    "beads_orch.kinds",
+    "beads_orch.app.kinds.common",
     "beads_orch.app.agents",
     "beads_orch.pipeline",
     "beads_orch.app.propagation",

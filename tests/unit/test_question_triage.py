@@ -230,10 +230,11 @@ def test_req280_stop_question_and_replan_routing(qs):
 
 def test_req280_record_answer_logs_cleaned_text(qs, monkeypatch):
     _, logs = qs
-    from beads_orch import kinds
 
     monkeypatch.setattr(beads, "bd_close", lambda *args: None)
-    monkeypatch.setattr(kinds, "emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.emit", lambda *args, **kwargs: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.emit", lambda *args, **kwargs: None)
     answer = "yes\x1b[2J\nand more"
     q = _q("q1", "Why?")
     app_questions.router().answer(_record(q), answer, "human")
@@ -256,13 +257,23 @@ def test_req217_routed_to_replan_answer_is_listed_as_triaged(qs):
 
 @pytest.mark.req("REQ-281")
 def test_req281_answer_resets_only_the_counter_of_the_stopped_ticket(qs, monkeypatch):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import answer as kinds_answer
     from beads_orch.services.questions import QuestionRouter
     from beads_orch.store.tickets import tickets
 
     monkeypatch.setattr(QuestionRouter, "answer", lambda self, q, *a, **kw: q)
-    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
-    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.review.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", lambda *a: None)
 
     def entry():
         return {
@@ -271,7 +282,7 @@ def test_req281_answer_resets_only_the_counter_of_the_stopped_ticket(qs, monkeyp
 
     s = {"tickets": {"r:t-1": entry(), "r:t-2": entry()}, "index": {}}
     q = _q("q1", "Stopped", stop="attempts")
-    kinds._answer_stop(
+    kinds_answer._answer_stop(
         _record(q), {"status": "done", "option": "", "answer": "hint", "general": True}, s
     )
     first = tickets(s).get("r", "t-1")  # through the repository, which adds version and schema
@@ -282,12 +293,42 @@ def test_req281_answer_resets_only_the_counter_of_the_stopped_ticket(qs, monkeyp
 
 @pytest.mark.req("REQ-280")
 def test_req280_earlier_stop_file_uses_up_the_triage_at_the_limit(qs, monkeypatch):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import common as kinds
 
     held, created = [], []
-    monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: held.append((tid, why)))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.needs_human", lambda db, tid, why: held.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.needs_human", lambda db, tid, why: held.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.needs_human", lambda db, tid, why: held.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.needs_human", lambda db, tid, why: held.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.needs_human", lambda db, tid, why: held.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.needs_human", lambda db, tid, why: held.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.needs_human", lambda db, tid, why: held.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.needs_human", lambda db, tid, why: held.append((tid, why))
+    )
     monkeypatch.setattr(beads, "bd_create", lambda *a, **kw: created.append(a))
-    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", lambda *a: None)
     _q("csaf-earlier", "Stopped", answer=None, stop="attempts")
     rc = {"question_triage": "answer-opus", "needs_human_triage": True}
     kinds.escalate("r", "t-1", "test", rc, {"attempts": 2}, "too many failed attempts", "attempts")
@@ -351,17 +392,28 @@ def test_slow_question_same_id_in_two_dbs_logs_each_once(qs, monkeypatch):
 
 
 def _triage_context(monkeypatch, description, findings, history=()):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import common as kinds
 
     row = {"id": "t-1", "priority": 2, "description": description, "dependencies": []}
     monkeypatch.setattr(
         C, "roles", {"": {"question_triage": "answer-opus", "needs_human_triage": True}}
     )
-    monkeypatch.setattr(kinds, "issue", lambda db, tid: row)
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", lambda db, tid: row)
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", lambda db, tid: row)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", lambda db, tid: row)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", lambda db, tid: row)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", lambda db, tid: row)
     monkeypatch.setattr(beads, "show_many", lambda db, ids, check=True: [row])
     monkeypatch.setattr(beads, "ensure_ticket", lambda *a, **kw: "q-new")
     monkeypatch.setattr(beads, "dep_add", lambda *a: True)
-    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", lambda *a: None)
     st = {"history": list(history), "findings": findings}
     rc = {"question_triage": "answer-opus", "needs_human_triage": True}
     assert kinds.triage_stop("r", "t-1", "test", rc, st, "attempts", "too many failed attempts")
@@ -376,7 +428,7 @@ def _findings(test_id):
 
 
 def test_triage_context_after_two_no_change_attempts_has_the_sendback_findings(qs, monkeypatch):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import common as kinds
 
     findings = _findings("tests/unit/test_guide.py::test_real")
     context = _triage_context(
@@ -450,13 +502,24 @@ def test_triage_context_without_files_section_has_no_scope_line(qs, monkeypatch)
 
 
 def test_triage_stop_returns_false_when_issue_raises(qs, monkeypatch):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import common as kinds
 
     def boom(db, tid):
         raise RuntimeError("bd down")
 
-    monkeypatch.setattr(kinds, "issue", boom)
-    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", boom)
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", boom)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", boom)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", boom)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", boom)
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", lambda *a: None)
     rc = {"question_triage": "answer-opus", "needs_human_triage": True}
     assert not kinds.triage_stop("r", "t-1", "test", rc, {}, "attempts", "why")
 
@@ -471,7 +534,8 @@ def test_req637_rules_unchanged(qs, monkeypatch, capsys):
     """
     from argparse import Namespace
 
-    from beads_orch import cli, kinds, loop
+    from beads_orch import cli, loop
+    from beads_orch.app.kinds import common as kinds
 
     calls, logs = qs
     rc = {"kind": "work", "question_triage": "answer-opus", "needs_human_triage": True}
@@ -501,9 +565,20 @@ def test_req637_rules_unchanged(qs, monkeypatch, capsys):
     monkeypatch.setattr(cli, "agent_db", lambda a: "r")
     monkeypatch.setattr(cli, "issue", lambda db, tid: issues[tid])
     monkeypatch.setattr(cli, "load_state", lambda: {"tickets": {}, "index": {}})
-    monkeypatch.setattr(kinds, "issue", lambda db, tid: issues[tid])
-    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: notified.append(text))
-    monkeypatch.setattr(kinds, "emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.notify_event", lambda name, text, **k: notified.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.notify_event", lambda name, text, **k: notified.append(text)
+    )
+    monkeypatch.setattr("beads_orch.app.kinds.common.emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.emit", lambda *a, **k: None)
 
     def ask(text, blocks="t-1"):
         args = Namespace(

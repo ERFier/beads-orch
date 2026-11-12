@@ -87,10 +87,10 @@ def test_malformed_names_are_refused(changes, field):
     ],
 )
 def test_failed_registration_leaves_registry_unchanged(changes, field):
-    hooks.register_feature(feature("kept"), module="beads_orch.kinds")
+    hooks.register_feature(feature("kept"), module="beads_orch.app.kinds.common")
     before = (hooks.features(), dict(hooks._FEATURE_MODULES))
     with pytest.raises(ValueError, match=rf"feature 'bad': {field}"):
-        hooks.register_feature(feature("bad", **changes), module="beads_orch.kinds")
+        hooks.register_feature(feature("bad", **changes), module="beads_orch.app.kinds.common")
     assert (hooks.features(), dict(hooks._FEATURE_MODULES)) == before
 
 

@@ -642,9 +642,10 @@ def test_req131_c_the_continuation_run_records_nothing_more(tmp_path, monkeypatc
 def test_req131_c_every_run_agent_call_in_kinds_passes_s():
     import ast
 
-    src = Path(beads_orch.__file__).parent / "kinds.py"
+    pkg = Path(beads_orch.__file__).parent / "app" / "kinds"
     calls = [
         n
+        for src in sorted(pkg.glob("*.py"))
         for n in ast.walk(ast.parse(src.read_text()))
         if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "run_agent"
     ]

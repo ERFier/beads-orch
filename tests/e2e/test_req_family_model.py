@@ -209,8 +209,8 @@ def _modules():
 
 
 def _exempt_lines(path, tree):
-    """Lines of the function `review_note` in kinds.py: the review note may name family/model."""
-    if path.name != "kinds.py":
+    """Lines of the function `review_note` in app/kinds/review.py: the note may name family/model."""
+    if path.as_posix().endswith("app/kinds/review.py") is False:
         return set()
     lines = set()
     for node in ast.walk(tree):
@@ -266,7 +266,8 @@ def test_req89_c_the_walk_detects_a_planted_reference(tmp_path):
 
 
 def test_req89_c_only_review_note_in_kinds_is_exempt(tmp_path):
-    f = tmp_path / "kinds.py"
+    f = tmp_path / "app" / "kinds" / "review.py"
+    f.parent.mkdir(parents=True)
     f.write_text(
         "def review_note(t):\n    return family_of(t)\n\n\ndef other(t):\n    return model\n"
     )

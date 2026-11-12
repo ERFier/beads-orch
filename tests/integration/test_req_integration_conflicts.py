@@ -16,7 +16,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import kinds
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.git import ops
@@ -24,6 +23,7 @@ from beads_orch.app import gate as gates
 from beads_orch.app import gitops
 from beads_orch.app import merge as app_merge
 from beads_orch.app.agents import Part
+from beads_orch.app.kinds import review, work
 from beads_orch.core.units import ResolutionState
 from beads_orch.platform import config
 from beads_orch.store.changes import changes as change_repo
@@ -36,6 +36,7 @@ from tests.integration.test_req_change_integration_sync import (  # noqa: F401
     g,
     world,
 )
+from tests.kinds_modules import patch_kinds
 from tests.unit.test_loop_merge_queues import world as loop_world  # noqa: F401
 
 KEY = "db:openspec/changes/x"
@@ -409,7 +410,7 @@ def run(tickets, monkeypatch):
         "log": lambda m: tickets.logs.append(m),
     }
     for name, fn in stubs.items():
-        monkeypatch.setattr(kinds, name, fn)
+        patch_kinds(monkeypatch, name, fn)
     monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (False, "stop here", "gate"))
     monkeypatch.setattr(gitops.C, "tools", {}, raising=False)
     # prompt fitting reads the real config object, which `world` does not load (Decision 7)
@@ -418,7 +419,7 @@ def run(tickets, monkeypatch):
     tickets.wt = wt
 
     def go():
-        kinds.process_work("db", tickets.issue, "merge-resolve", {"kind": "work"}, tickets.state)
+        work.process_work("db", tickets.issue, "merge-resolve", {"kind": "work"}, tickets.state)
 
     tickets.go = go
     return tickets
@@ -452,11 +453,15 @@ def test_req224_a_union_resolution_is_committed_as_the_base_merge(run):
 def test_req224_a_base_moving_during_the_run_is_a_send_back(run, monkeypatch):
     sent, seen = [], []
     monkeypatch.setattr(
-        kinds, "send_back", lambda db, i, s, why, path, **_kw: sent.append(why) or True
+        "beads_orch.app.kinds.work.send_back",
+        lambda db, i, s, why, path, **_kw: sent.append(why) or True,
     )
     monkeypatch.setattr(
-        kinds,
-        "ensure_base",
+        "beads_orch.app.kinds.work.ensure_base",
+        lambda db, path, **k: seen.append(k.get("base")) or ("conflict", ["a.py"]),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.ensure_base",
         lambda db, path, **k: seen.append(k.get("base")) or ("conflict", ["a.py"]),
     )
     run.go()
@@ -568,7 +573,7 @@ def test_req654_automatic_merge_fails(merge, monkeypatch):
 
 
 def _section(w):
-    return kinds.merge_resolution_section("db", "e-1.1", w.state, base="feature/x", path=w.wt)
+    return review.merge_resolution_section("db", "e-1.1", w.state, base="feature/x", path=w.wt)
 
 
 def _refs(repo):
@@ -624,7 +629,9 @@ def test_req226_a_section_without_a_tree_says_so(merge, monkeypatch):
 
 
 def test_req226_other_tickets_get_no_section(merge):
-    assert kinds.merge_resolution_section("db", "e-1.2", merge.state, base="x", path=merge.wt) == ""
+    assert (
+        review.merge_resolution_section("db", "e-1.2", merge.state, base="x", path=merge.wt) == ""
+    )
 
 
 def test_req226_a_recorded_resolution_is_not_replayed_into_the_automatic_merge(run):

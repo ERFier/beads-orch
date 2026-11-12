@@ -1,6 +1,5 @@
 # Legacy modules and their line counts (ADR-0168 Decision 6). Only shrinks.
-# 4 modules, 14803 lines
-cli.py 5053
-kinds.py 3815
-loop.py 2343
+# 3 modules, 10989 lines
+cli.py 5052
+loop.py 2345
 pipeline.py 3592

@@ -27,7 +27,7 @@ from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import __version__, kinds, pipeline
+from . import __version__, pipeline
 from .adapters import (
     containers,  # noqa: F401 -- importing it registers the container-engine feature
     openspec,
@@ -73,6 +73,8 @@ from .app.gitops import (  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 
     approval_tip,
     paths_text,
 )
+from .app.kinds import common as kinds
+from .app.kinds import plan
 from .app.readmodel import find_db
 from .core import approval as core_approval
 from .core import candidates as core_candidates
@@ -83,7 +85,7 @@ from .core import (
 from .core import flowdef as core_flowdef
 from .core import text as core_text
 from .core.dispatch import check_change_name
-from .core.text import change_value_ok, clean_reason, one_line
+from .core.text import PROMPT_RUN_TIME, change_value_ok, clean_reason, one_line
 from .core.units import RankingRecord, RankOpen, RunRequest
 from .platform import (
     hooks,
@@ -3025,9 +3027,6 @@ def cmd_skills(a):
         raise SystemExit(1)
 
 
-PROMPT_RUN_TIME = ("BRANCH", "RESULT_PATH", "REFERENCE", "SNAPSHOT", "SYSTEM_DIR")
-
-
 def _show_role_error(a_role: str) -> str:
     return f"prompts show: unknown role {one_line(a_role, 64)!r}; roles: " + ", ".join(
         one_line(r, 64) for r in C.roles
@@ -3287,7 +3286,7 @@ def cmd_prompts_show(a):
                     BASE=ticket_base(db, ticket, s),
                 )
             else:
-                parts = kinds.meta_prompt_parts(
+                parts = plan.meta_prompt_parts(
                     db,
                     ticket,
                     st,

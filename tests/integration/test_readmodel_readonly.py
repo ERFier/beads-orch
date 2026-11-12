@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, kinds, loop
+from beads_orch import cli, loop
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.beads.bd import label_add
 from beads_orch.app import readmodel as builder
@@ -196,7 +196,15 @@ def test_req614_need_closed_reads_no_blockers_and_no_tool_choice(env, monkeypatc
     real = beads.bd
     monkeypatch.setattr(beads, "bd", lambda db, *a, **k: calls.append(a) or real(db, *a, **k))
     picked: list[str] = []
-    monkeypatch.setattr(kinds, "pick_tool", lambda *a, **k: picked.append(a[2]))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.pick_tool", lambda *a, **k: picked.append(a[2])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.pick_tool", lambda *a, **k: picked.append(a[2])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.pick_tool", lambda *a, **k: picked.append(a[2])
+    )
 
     builder.build(env.s, Need.CLOSED, repo=DB)
     assert not [c for c in calls if c[:1] == ("show",)] and picked == []

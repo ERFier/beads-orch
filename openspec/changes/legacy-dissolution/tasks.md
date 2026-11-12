@@ -45,9 +45,9 @@ Every step group is one branch off develop. It ends with the full gate, a merge 
 
 ## 6. P2-10: kinds (beads-orch-gvnro.10)
 
-- [ ] 6.1 Plan: write "Cut of P2-10", the `app/kinds/` package with one module per kind and a shared module for what several kinds use (`needs_human`, `emit`, `notify_event` and others). Move `PROMPT_RUN_TIME` to core. Resolve the `app.specs` → `kinds` cycle and remove the two lazy imports marked "P2-10 resolves it". Verified by the cut section in design.md listing every top-level name; open questions go to the user.
-- [ ] 6.2 Move the code with the codemod. Verified by the import check, `grep "P2-10 resolves it"` finding nothing, and the full suite.
-- [ ] 6.3 Update the docs (`extending.md` `kinds.needs_human`) and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.10` with the check named. Verified by the gate log and the identical tree.
+- [x] 6.1 Plan: write "Cut of P2-10", the `app/kinds/` package with one module per kind and a shared module for what several kinds use (`needs_human`, `emit`, `notify_event` and others). Move `PROMPT_RUN_TIME` to core. Resolve the `app.specs` → `kinds` cycle and remove the two lazy imports marked "P2-10 resolves it". Verified by the cut section in design.md listing every top-level name; open questions go to the user.
+- [x] 6.2 Move the code with the codemod. Verified by the import check, `grep "P2-10 resolves it"` finding nothing, and the full suite.
+- [x] 6.3 Update the docs (`extending.md` `kinds.needs_human`) and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.10` with the check named. Verified by the gate log and the identical tree.
 
 ## 7. P2-11: pipeline (beads-orch-gvnro.11)
 

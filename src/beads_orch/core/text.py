@@ -62,3 +62,6 @@ def clean_text(text: object, *, indent: str = "") -> str:
         elif c != "\r":
             out.append(c if c.isprintable() else "?")
     return "".join(out)
+
+
+PROMPT_RUN_TIME = ("BRANCH", "RESULT_PATH", "REFERENCE", "SNAPSHOT", "SYSTEM_DIR")

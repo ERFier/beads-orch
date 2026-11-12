@@ -18,7 +18,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
-from . import kinds, pipeline  # noqa: F401 - register the built-in kinds
+from . import pipeline  # noqa: F401 - register the built-in kinds
 from .adapters import containers  # noqa: F401 - register the built-in kinds
 from .adapters import reviewreq as adapters_reviewreq
 from .adapters import specs as adapters_specs
@@ -79,13 +79,15 @@ from .app.gitops import (
     target_red_held,
     ticket_base,
 )
+from .app.kinds import common as kinds  # noqa: F401 - register the built-in kinds
+from .app.kinds import summary
+from .app.kinds.common import usable_tools
 from .app.shared import adopt, migrate
 from .core import approval as core_approval
 from .core import dispatch
 from .core.admission import StartRequest
 from .core.text import clean_reason, one_line
 from .core.units import PendingReview, UnitKind
-from .kinds import usable_tools
 from .platform import (
     journal,  # noqa: F401 - register the built-in kinds
     progress,  # noqa: F401 - register the built-in kinds
@@ -1099,11 +1101,11 @@ def _summarize_waiting(s, stop, halt=None, *, held: bool = False):
             if (
                 sm.get("status") == "skipped"
                 and sm.get("reason") == core_approval.SUMMARY_NO_TOOL
-                and not kinds.summary_tool_free(s, db, tid)
+                and not summary.summary_tool_free(s, db, tid)
             ):
                 continue  # still paused: nothing changed, so no write, log or notification
             try:
-                kinds.summarize(db, tid, s)
+                summary.summarize(db, tid, s)
             except InstallChanged as e:  # REQ-19: stop the loop, keep the unit as it is
                 log(str(e))
                 save_state(s)
@@ -1580,7 +1582,7 @@ def _run_ticket_job(db: str, i: dict, role: str, job_id: str, *, new: bool = Fal
     The `runs` entry exists from the start of the job to its end (ADR-0046). A
     KeyboardInterrupt propagates after the entry is removed; the caller reopens the ticket.
     """
-    from .kinds import needs_human
+    from .app.kinds.common import needs_human
 
     s = load_state()
     failed = False
@@ -1896,7 +1898,7 @@ def run(once=False, max_tickets=None):
                     # a failing scan raises here: the marker stays and the next start retries
                     adopted = _recover_review(rdb, rtid, entry, s)
                     if adopted is None:
-                        from .kinds import needs_human
+                        from .app.kinds.common import needs_human
 
                         needs_human(rdb, rtid, "several reviews of an interrupted run")
                     elif not holds:

@@ -12,9 +12,10 @@ import subprocess
 
 import pytest
 
-from beads_orch import cli, kinds, loop
+from beads_orch import cli, loop
 from beads_orch.app import ticketflow
 from beads_orch.app.agents import run_agent as real_run_agent
+from beads_orch.app.kinds import common as kinds
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
 from beads_orch.store.state import load_state, save_state
@@ -73,7 +74,13 @@ def _agent(monkeypatch, role_prefix, result, ok=True):
             return real_run_agent(db, tool, *args, **kw)
         return ok, result, {"kind": "ok", "tool": tool, "detail": ""}
 
-    monkeypatch.setattr(kinds, "run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", run)
 
 
 def _raw_node(tid, value):

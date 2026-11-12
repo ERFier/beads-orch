@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch.app import gitops
+from beads_orch.app.kinds import plan
 from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 
@@ -149,16 +150,37 @@ def _plan_env(monkeypatch, issues: dict[str, dict], paths: tuple[str, ...] = ())
     """kinds with a fake Beads: `issues` by id; returns the logs and the added dependencies.
 
     `paths` are what the change's integration branch already changed against the base."""
-    from beads_orch import kinds
+    from beads_orch.app.kinds import common as kinds
+    from beads_orch.app.kinds import plan
 
     logs: list[str] = []
     deps: list[tuple] = []
-    monkeypatch.setattr(kinds, "log", logs.append)
-    monkeypatch.setattr(kinds, "_integration_paths", lambda db, rec: set(paths))
-    monkeypatch.setattr(kinds, "issue", lambda db, x: issues.get(x, {}))
-    monkeypatch.setattr(kinds, "blocks_ids", lambda i: [])
-    monkeypatch.setattr(kinds, "depends_transitively", lambda db, a, b: False)
-    monkeypatch.setattr(kinds, "dep_add", lambda db, a, b, t=None: deps.append((a, b, t)) or True)
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", logs.append)
+    monkeypatch.setattr(plan, "_integration_paths", lambda db, rec: set(paths))
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", lambda db, x: issues.get(x, {}))
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", lambda db, x: issues.get(x, {}))
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", lambda db, x: issues.get(x, {}))
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", lambda db, x: issues.get(x, {}))
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", lambda db, x: issues.get(x, {}))
+    monkeypatch.setattr("beads_orch.app.kinds.plan.blocks_ids", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.kinds.plan.depends_transitively", lambda db, a, b: False)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.dep_add", lambda db, a, b, t=None: deps.append((a, b, t)) or True
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.dep_add",
+        lambda db, a, b, t=None: deps.append((a, b, t)) or True,
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.dep_add", lambda db, a, b, t=None: deps.append((a, b, t)) or True
+    )
     return kinds, logs, deps
 
 
@@ -182,7 +204,7 @@ def test_plan_ticket_waits_for_in_flight_change_touching_its_files(monkeypatch, 
         "ex-2.1": _issue("ex-2.1", files),
     }
     kinds, logs, deps = _plan_env(monkeypatch, issues)
-    kinds._depend_on_in_flight("db", "ex-2", ["ex-2.1"], state())
+    plan._depend_on_in_flight("db", "ex-2", ["ex-2.1"], state())
     assert deps == ([("ex-2.1", "db-1", "blocks")] if waits else [])
     assert any("waits for in-flight change db-1" in line for line in logs) is waits
 
@@ -196,17 +218,17 @@ def test_plan_ticket_waits_for_path_only_a_closed_member_touched(monkeypatch, br
         "ex-2.1": _issue("ex-2.1", "src/beads_orch/gitops.py"),
     }
     kinds, _logs, deps = _plan_env(monkeypatch, issues, branch_paths)
-    kinds._depend_on_in_flight("db", "ex-2", ["ex-2.1"], state())
+    plan._depend_on_in_flight("db", "ex-2", ["ex-2.1"], state())
     assert deps == [("ex-2.1", "db-1", "blocks")]
     # a path only the branch diff shows (no Files: section names it) counts as well
     issues["db-1.1"]["description"] = "Files: other.py\n"
     kinds, _logs, deps = _plan_env(monkeypatch, issues, ("src/beads_orch/gitops.py",))
-    kinds._depend_on_in_flight("db", "ex-2", ["ex-2.1"], state())
+    plan._depend_on_in_flight("db", "ex-2", ["ex-2.1"], state())
     assert deps == [("ex-2.1", "db-1", "blocks")]
 
 
 def test_plan_ticket_of_the_change_itself_gets_no_dependency(monkeypatch):
     issues = {"db-1.1": _issue("db-1.1", "a.py"), "db-1.2": _issue("db-1.2", "a.py")}
     kinds, _logs, deps = _plan_env(monkeypatch, issues)
-    kinds._depend_on_in_flight("db", "db-1", ["db-1.2"], state())
+    plan._depend_on_in_flight("db", "db-1", ["db-1.2"], state())
     assert deps == []

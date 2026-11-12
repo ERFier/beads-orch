@@ -12,9 +12,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import kinds
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import archreview, reactions
+from beads_orch.app.kinds import common as kinds
 from beads_orch.platform import statelock
 from beads_orch.services import archreview as review
 from tests.integration.test_archreview import (  # noqa: F401  (gd is a fixture)
@@ -149,7 +149,8 @@ def test_req702_structural_debt_that_is_no_list_is_ignored(raw):
 
 @pytest.mark.req("REQ-702")
 def test_req702_only_structural_debt_is_read_from_the_result(monkeypatch):
-    monkeypatch.setattr(kinds, "notes_append", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.notes_append", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.notes_append", lambda *a: None)
     st: dict = {}
     res = {
         "status": "done",

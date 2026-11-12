@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import kinds, loop
+from beads_orch import loop
 from beads_orch.app.questions import LegacyQuestionEffects
 from beads_orch.core.units import StaleRecord
 from beads_orch.platform import util
@@ -87,7 +87,12 @@ def test_req636_human_notification_text_is_cleaned(qdir, monkeypatch):
     )
     sent: list = []
     monkeypatch.setattr(
-        kinds, "notify_event", lambda event, text, **kw: sent.append((event, text, kw))
+        "beads_orch.app.kinds.common.notify_event",
+        lambda event, text, **kw: sent.append((event, text, kw)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.notify_event",
+        lambda event, text, **kw: sent.append((event, text, kw)),
     )
     rec = FileQuestions().get("db", "q1")
     LegacyQuestionEffects().notify(rec)
@@ -192,7 +197,7 @@ def test_req634_no_production_caller_puts_or_catches_stale_record():
             checked.add(rel)
         offenders += _question_store_offenders(source, rel)
     # the scan really reaches the modules that use the store, whatever alias they import it by
-    assert {"kinds.py", "cli.py", "app/agents.py", "loop.py", "app/gitops.py"} <= checked
+    assert {"app/kinds/answer.py", "cli.py", "app/agents.py", "loop.py", "app/gitops.py"} <= checked
     assert offenders == []
 
 

@@ -2710,7 +2710,7 @@ def test_list_failure_does_not_dispatch_a_candidate(workspace, monkeypatch):
 
 
 def test_replan_labels_only_accepted_descendants(monkeypatch):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import plan as kinds_plan
 
     logs: list[str] = []
     added: list[tuple] = []
@@ -2729,27 +2729,38 @@ def test_replan_labels_only_accepted_descendants(monkeypatch):
             raise i
         return i
 
-    monkeypatch.setattr(kinds, "issue", fake_issue)
-    monkeypatch.setattr(kinds, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", logs.append)
     monkeypatch.setattr(specs_mod, "log", logs.append)
     monkeypatch.setattr("beads_orch.adapters.specs.log", logs.append)
     monkeypatch.setattr(
         "beads_orch.adapters.specs.label_add", lambda db, tid, lb: added.append((tid, lb))
     )
-    kinds._label_replan(
+    kinds_plan._label_replan(
         "db", "t", {"created": ["--help", "t.1", "t.2", "t.3", "t.4", "o.1", "t.1"]}
     )
     assert added == [("t.1", "change:x")]
     assert len(logs) == 5 and all("not labelled" in x or "ignored" in x for x in logs)
     # a label value that is not allowed, or none at all, labels nothing
     issues["t"] = {"id": "t", "labels": ["change:a b"]}
-    kinds._label_replan("db", "t", {"created": ["t.1"]})
+    kinds_plan._label_replan("db", "t", {"created": ["t.1"]})
     issues["t"] = {"id": "t", "labels": []}
-    kinds._label_replan("db", "t", {"created": ["t.1"]})
+    kinds_plan._label_replan("db", "t", {"created": ["t.1"]})
     assert added == [("t.1", "change:x")]
     # a malformed created field is ignored
     issues["t"] = {"id": "t", "labels": ["change:x"]}
-    kinds._label_replan("db", "t", {"created": "t.1"})
+    kinds_plan._label_replan("db", "t", {"created": "t.1"})
     assert added == [("t.1", "change:x")]
 
 
@@ -3666,11 +3677,16 @@ def test_answer_continuation_of_a_generic_tool_names_the_path_in_previous_run(wo
 
 
 def test_network_pause_while_active_keeps_no_new_notification(monkeypatch):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import common as kinds
 
     notes = []
-    monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: notes.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.common.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.notify_event", lambda *a, **k: notes.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.rank.notify_event", lambda *a, **k: notes.append(a))
     until = datetime.now(UTC) + timedelta(hours=1)
     s = {
         "paused": {

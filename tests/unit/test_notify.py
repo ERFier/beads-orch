@@ -274,13 +274,16 @@ def _save_question(q: dict) -> None:
 def test_req270_notification_claimed_once(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
 
-    from beads_orch import kinds
-
     _question_env(tmp_path, monkeypatch)
     q = {"id": "q1", "db": "r", "blocks": "t-1", "question": "Why?", "answer": None}
     _save_question({**q, "notify_deferred": True})
     sent: list[str] = []
-    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: sent.append(text))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.notify_event", lambda name, text, **k: sent.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.notify_event", lambda name, text, **k: sent.append(text)
+    )
     barrier = threading.Barrier(2)
 
     def run() -> None:

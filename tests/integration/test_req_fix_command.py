@@ -16,11 +16,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import kinds
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import gate as gates
 from beads_orch.app import gitops
+from beads_orch.app import gitops as app_gitops
 from beads_orch.app.agents import Part
+from beads_orch.app.kinds import work as kinds_work
 from beads_orch.platform.config import C
 from tests.integration.test_req_change_integration_sync import world  # noqa: F401
 from tests.integration.test_req_integration_conflicts import (  # noqa: F401
@@ -29,6 +30,7 @@ from tests.integration.test_req_integration_conflicts import (  # noqa: F401
     tickets,
 )
 from tests.integration.test_req_integration_conflicts import g as _g
+from tests.kinds_modules import patch_kinds
 from tests.unit.test_loop_merge_queues import world as loop_world  # noqa: F401
 
 
@@ -103,11 +105,11 @@ def work(tmp_path, monkeypatch):
         "log": lambda m: w.logs.append(m),
     }
     for name, fn in stubs.items():
-        monkeypatch.setattr(kinds, name, fn)
+        patch_kinds(monkeypatch, name, fn)
     monkeypatch.setattr(gates, "run_gate", run_gate)
 
     def go(role="w"):
-        kinds.process_work("db", w.issue, role, {"kind": "work"}, w.s)
+        kinds_work.process_work("db", w.issue, role, {"kind": "work"}, w.s)
 
     w.go = go
     w.files = lambda ref="HEAD": _git(repo, "ls-tree", "-r", "--name-only", ref).split("\n")
@@ -230,7 +232,7 @@ def test_req684_fixer_writes_no_gate_record(work, monkeypatch):
         lambda **f: (journal_stages.append(f.get("stage", "")), real_journal(**f))[1],
     )
     snaps: list[tuple[str, int]] = []
-    real_fix = kinds.run_fix
+    real_fix = app_gitops.run_fix
 
     def spy(db, path, ticket):
         snaps.append((json.dumps(work.st, sort_keys=True), len(journal_stages)))
@@ -238,7 +240,7 @@ def test_req684_fixer_writes_no_gate_record(work, monkeypatch):
         snaps.append((json.dumps(work.st, sort_keys=True), len(journal_stages)))
         return out
 
-    monkeypatch.setattr(kinds, "run_fix", spy)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_fix", spy)
     work.go()
     assert len(snaps) == 2 and snaps[0] == snaps[1]  # the fixer recorded nothing
     assert "fixed" in work.files()

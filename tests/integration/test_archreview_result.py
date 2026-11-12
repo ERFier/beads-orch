@@ -11,7 +11,7 @@ import subprocess
 
 import pytest
 
-from beads_orch import kinds
+from beads_orch.app.kinds import common as kinds
 from tests.e2e.test_flow_change_integration import REPO, _configure, _git, _titled
 
 TARGET = "docs/architecture-target.md"
