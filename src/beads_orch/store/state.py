@@ -150,6 +150,21 @@ def remove_run(s, job_id: str) -> None:
 RELEASED_KEEP_S = 600
 
 
+def _prune_released_holds(s) -> None:
+    """Drop the released `plan_holds` entries older than `RELEASED_KEEP_S` s (or unreadable)."""
+    holds = s.get("plan_holds")
+    if not isinstance(holds, dict):
+        return
+    now = datetime.now(UTC)
+    for k in list(holds):
+        e = holds[k]
+        if not (isinstance(e, dict) and "released" in e):
+            continue
+        at = parse_time(e["released"]) if isinstance(e["released"], str) else None
+        if at is None or (now - at).total_seconds() >= RELEASED_KEEP_S:
+            del holds[k]
+
+
 def add_plan_hold(s, db: str, tid: str, since: str, anchors: list[str]) -> None:
     """Hold the tickets a plan or replan of `tid` creates until its result is applied (psvkl).
 
@@ -157,6 +172,7 @@ def add_plan_hold(s, db: str, tid: str, since: str, anchors: list[str]) -> None:
     first attempt."""
     if not isinstance(s.get("plan_holds"), dict):
         s["plan_holds"] = {}
+    _prune_released_holds(s)
     old = s["plan_holds"].get(key(db, tid))
     if not any(e is old for e in plan_holds(s)):
         s["plan_holds"][key(db, tid)] = {
@@ -173,6 +189,7 @@ def remove_plan_hold(s, db: str, tid: str) -> None:
     if isinstance(e, dict) and "released" not in e:
         # kept for a while: a `bd ready` snapshot taken before the release may be stale
         e["released"] = utc_z()
+    _prune_released_holds(s)
 
 
 def plan_holds(s, released: bool = False) -> list[dict]:

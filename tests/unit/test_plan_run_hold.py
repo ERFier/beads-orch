@@ -97,3 +97,15 @@ def test_an_unreadable_parent_still_anchors_the_plan_hold(monkeypatch):
 
     monkeypatch.setattr(plan, "issue", boom)
     assert plan.plan_hold_anchors("d", "d-e.1", "plan") == ["d-e.1", "d-e"]
+
+
+def test_expired_released_holds_are_pruned_and_recent_ones_kept():
+    state: dict = {}
+    for tid in ("d-a", "d-b", "d-c"):
+        add_plan_hold(state, "d", tid, SINCE, [tid])
+    for tid in ("d-a", "d-b"):
+        remove_plan_hold(state, "d", tid)
+    state["plan_holds"]["d:d-a"]["released"] = "2026-11-12T19:00:00Z"  # long expired
+    remove_plan_hold(state, "d", "d-c")  # any update prunes
+    assert set(state["plan_holds"]) == {"d:d-b", "d:d-c"}
+    assert {e["tid"] for e in plan_holds(state, released=True)} == {"d-b", "d-c"}
