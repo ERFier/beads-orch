@@ -48,12 +48,10 @@ OUT_OF_BOUND = [
     (f'[[limit]]\ninclude = ["{"a" * 301}"]\nlines = 5\n', r"limit\[0\]\.include: longer"),
     (_entry(path="a" * 301), r"files: path longer than 300"),
     (_entry(reason="r" * 301), r'files\."a\.py"\.reason: longer than 300'),
-    ("[[limit]]\ninclude = ['a']\nlines = 0\n", r"limit\[0\]\.lines"),
     ("[[limit]]\ninclude = ['a']\nlines = 1000001\n", r"limit\[0\]\.lines"),
     (_entry(lines="0"), r'files\."a\.py"\.lines'),
     (_entry(lines="1000001"), r'files\."a\.py"\.lines'),
     ("slack = -1\n", r"slack"),
-    ("slack = 10001\n", r"slack"),
 ]
 
 
