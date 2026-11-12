@@ -291,6 +291,34 @@ def _jobs_heading(act, counted: int, parked: int) -> str:
     )
 
 
+def _jobs_json(act, snap: dict) -> dict:
+    """The Jobs block as one document: the limits, the counts and every job with `parked`."""
+    counted, n_parked = _job_counts(snap)
+    jobs = []
+    for jid, e, info in snap["rows"]:
+        since = info["since"] if info else None
+        jobs.append(
+            {
+                "id": jid,
+                "kind": e.get("kind"),
+                "db": e.get("db"),
+                "tid": e.get("tid"),
+                "merging": e.get("merging"),
+                "started": e.get("started"),
+                "parked": info is not None,
+                "parked_wait": info["wait"] if info else None,
+                "parked_since": since.isoformat() if since else None,
+            }
+        )
+    return {
+        "max_parallel": act.max_parallel,
+        "max_gates": act.max_gates,
+        "counted": counted,
+        "parked": n_parked,
+        "jobs": jobs,
+    }
+
+
 def _job_lines(s, snap: dict) -> tuple[list[str], set[str]]:
     """The Jobs block body for `orch status` and the tickets those jobs own (read-only)."""
     entries = _job_entries(s)
@@ -417,10 +445,24 @@ def _activity_lines(now: datetime) -> list[str]:
     return out if len(out) > 1 else []
 
 
+def _schedule_limits():
+    """The limits of the schedule that is active now (the defaults when it is unset or broken)."""
+    from ...platform import schedule  # lazy, as in cmd_status
+
+    try:
+        st = schedule.load(schedule.settings_path())
+    except schedule.ScheduleError:
+        return schedule.Active()
+    return schedule.active(st, schedule.now()) if st is not None else schedule.Active()
+
+
 def cmd_status(a):
     from ..loop.recovery import _claimed_in_progress, _orphaned_in_progress
 
     s = load_state()
+    if getattr(a, "json", False):
+        print(json.dumps(_jobs_json(_schedule_limits(), _job_snapshot(s)), indent=2))
+        return
     questions = _question_dicts()
     now = datetime.now(UTC)
     model = _read_model.build(s, Need.CLOSED | Need.FLOW)
