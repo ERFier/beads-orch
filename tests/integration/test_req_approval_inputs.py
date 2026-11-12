@@ -9,8 +9,8 @@ import subprocess
 
 import pytest
 
-from beads_orch import approval
-from beads_orch.approval import Unit
+from beads_orch.app import approval
+from beads_orch.app.approval import Unit
 from beads_orch.core import approval as core_approval
 from beads_orch.core.approval import FileStat, InputsError
 from beads_orch.platform import util

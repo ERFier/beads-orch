@@ -45,3 +45,20 @@ def clean_reason(text: object) -> str:
         return ""
     cleaned = "".join(c for c in str(text) if unicodedata.category(c) not in _DROPPED_CATEGORIES)
     return cleaned.strip()[:200]
+
+
+def clean_text(text: object, *, indent: str = "") -> str:
+    """Make untrusted text safe for a terminal or log.
+
+    None becomes an empty string. Newlines stay and are followed by `indent`, tabs become spaces,
+    CR is dropped and every other non-printable character becomes `?`.
+    """
+    out = []
+    for c in "" if text is None else str(text):
+        if c == "\n":
+            out.append("\n" + indent)
+        elif c == "\t":
+            out.append(" ")
+        elif c != "\r":
+            out.append(c if c.isprintable() else "?")
+    return "".join(out)

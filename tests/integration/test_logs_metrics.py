@@ -727,9 +727,10 @@ def test_req334_hj1_no_raw_host_value_in_journal_status_doctor_or_csv(
     import hashlib
     from datetime import UTC
 
-    from beads_orch import cli, doctor
+    from beads_orch import cli
     from beads_orch.adapters import agents as adapters_agents
-    from beads_orch.doctor import make_context
+    from beads_orch.app import doctor
+    from beads_orch.app.doctor import make_context
     from beads_orch.platform.config import C
 
     if source == "hostname":

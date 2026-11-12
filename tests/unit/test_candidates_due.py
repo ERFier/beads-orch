@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
-from beads_orch import candidates as cand
+from beads_orch.app import candidates as cand
 
 from .ranking_view import record
 

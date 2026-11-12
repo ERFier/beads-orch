@@ -13,7 +13,7 @@ from http.client import HTTPException
 from typing import Any, ClassVar
 from urllib.parse import quote, urljoin, urlsplit
 
-from .. import approval
+from ..core import approval as core_approval
 from ..core.text import OID_RE
 from ..platform import hooks, secrets
 from ..platform.config import C, Config
@@ -452,7 +452,7 @@ class GitLab(Provider):
 
 def build_title(tid: str, title: str) -> str:
     """`<id>: <ticket title>`, cleaned to one printable line and cut to TITLE_MAX characters."""
-    text = approval.clean(f"{tid}: {title}").replace("\n", " ")
+    text = core_approval.clean(f"{tid}: {title}").replace("\n", " ")
     return text[:TITLE_MAX]
 
 
@@ -480,7 +480,7 @@ def build_body(provider: str, summary_entry: object, decision_entry: object, tip
     text = summary_entry.get("text") if isinstance(summary_entry, dict) else None
     done = isinstance(summary_entry, dict) and summary_entry.get("status") == "done"
     decision = (
-        approval.decision_text(decision_entry)
+        core_approval.decision_text(decision_entry)
         if isinstance(decision_entry, dict)
         else "no decision recorded"
     )
@@ -491,7 +491,7 @@ def build_body(provider: str, summary_entry: object, decision_entry: object, tip
         f"tip {tip[:12]}",
         "",
         "orch merges this locally after `orch approve` or an approval by a listed approver "
-        f"at this head; it does not merge on {approval.clean(provider)}.",
+        f"at this head; it does not merge on {core_approval.clean(provider)}.",
     ]
 
     def build(summary: str | None, cut: bool = False) -> str:
@@ -510,7 +510,7 @@ def build_body(provider: str, summary_entry: object, decision_entry: object, tip
 
     if not (done and isinstance(text, str)):
         return build(None)[:BODY_MAX]
-    summary = approval.clean(text)
+    summary = core_approval.clean(text)
     n = len(summary)
     while True:
         out = build(summary[:n], n < len(summary))
@@ -529,7 +529,7 @@ def _sha(body: str) -> str:
 def _fail(db: str, tid: str, title: str, rec: dict, reason: str) -> None:
     from .notify import event, ticket_text
 
-    log(f"review request: {db}/{approval.clean(tid)}: {reason}")
+    log(f"review request: {db}/{core_approval.clean(tid)}: {reason}")
     if rec.get("error") != reason:
         rec["error_at"] = utc_z()
         rec["error"] = reason

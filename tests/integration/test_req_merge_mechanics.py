@@ -14,10 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import approval, loop
+from beads_orch import loop
 from beads_orch.adapters import git as adapters_git
+from beads_orch.app import approval, gitops
 from beads_orch.app import gate as gates
-from beads_orch.app import gitops
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.e2e.test_flow import _state_ticket
 from tests.fakes.vcs import merge_into as _vcs_merge_into

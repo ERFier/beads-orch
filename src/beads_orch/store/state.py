@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from datetime import time as datetime_time
 
+from ..core import text as core_text
 from ..core.text import OID_RE, one_line
-from ..platform import util
 from ..platform.config import key
 from ..platform.hooks import Feature, register_feature
 from ..platform.statelock import (
@@ -884,7 +884,7 @@ def _q_text(text: object) -> str:
     Newlines stay, tabs become spaces, CR is dropped, other non-printables become ?. The indent
     keeps agent text from forging a `[id] (...)` header or an `Answer (...)` line.
     """
-    return util.clean_text(text, indent="    ")
+    return core_text.clean_text(text, indent="    ")
 
 
 def q_clean(q: Mapping) -> dict:

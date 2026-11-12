@@ -11,7 +11,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import cli, loop, pool
+from beads_orch import cli, loop
+from beads_orch.app import pool
 from beads_orch.platform import schedule
 from beads_orch.platform.config import C
 from beads_orch.store import state

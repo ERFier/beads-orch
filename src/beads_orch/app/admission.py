@@ -577,7 +577,7 @@ def count_wip(
 
 def waiting_gates(s: dict) -> list[tuple[str, str, str]]:
     """The waiting gates as `(db, ticket, target branch)`, in queue order."""
-    from .. import pool  # lazy: the pool is not part of the facts of a read-only caller
+    from . import pool  # lazy: the pool is not part of the facts of a read-only caller
 
     return pool.gate_waits_with_targets(s)
 

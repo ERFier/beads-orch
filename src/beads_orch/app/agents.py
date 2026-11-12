@@ -15,7 +15,6 @@ from typing import NamedTuple
 
 import beads_orch
 
-from .. import approval, pool, progress
 from ..adapters import strategies
 from ..adapters.agents import (
     InstallChanged,
@@ -53,7 +52,7 @@ from ..adapters.git.ops import RESULT_NAME
 from ..adapters.strategies import Strategy
 from ..core.failures import classify_agent
 from ..core.text import change_value_ok, one_line
-from ..platform import agent_env, confkeys, hooks, journal
+from ..platform import agent_env, confkeys, hooks, journal, progress
 from ..platform.config import (
     C,
     base_of,
@@ -74,10 +73,11 @@ from ..platform.util import (
     sh,
     temp_env,
 )
-from ..pool import pool_need
 from ..store.questions import questions as question_repo
+from . import approval, pool
 from . import gate as gates
 from .gitops import files_paths, id_order
+from .pool import pool_need
 from .state_text import decisions_text, memories_text
 
 _RUNS_LOCK = threading.Lock()

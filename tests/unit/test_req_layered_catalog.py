@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 
 import beads_orch
-from beads_orch import archive
+from beads_orch.app import archive
 from beads_orch.platform import config, confkeys, hooks, schedule, secrets
 
 PACKAGE = Path(beads_orch.__file__).parent
@@ -203,7 +203,7 @@ def _literal_reads(module):
 def test_req443_catalog_is_complete():
     # Import all built-in feature registrants, even when this file runs alone.
     for name in (
-        "candidates",
+        "app.candidates",
         "adapters.notify",
         "app.gitops",
         "pipeline",

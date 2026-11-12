@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import doctor
-from beads_orch.doctor import Check, Context, Line, Result, checks, make_context, register, run
+from beads_orch.app import doctor
+from beads_orch.app.doctor import Check, Context, Line, Result, checks, make_context, register, run
 from beads_orch.platform.config import Config
 
 
@@ -188,7 +188,7 @@ def test_make_context_with_config(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     cfg = Config().load(p)
-    monkeypatch.setattr("beads_orch.doctor.all_dbs", lambda: ["sys", "other"])
+    monkeypatch.setattr("beads_orch.app.doctor.all_dbs", lambda: ["sys", "other"])
     c = make_context(cfg)
     assert c.cfg is cfg
     assert c.repos == ("sys", "other")

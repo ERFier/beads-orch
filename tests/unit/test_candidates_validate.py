@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.candidates import combine, validate_bugs, validate_final
+from beads_orch.app.candidates import combine, validate_bugs, validate_final
 from beads_orch.core import candidates as core_candidates
 from beads_orch.core.candidates import RankInput
 

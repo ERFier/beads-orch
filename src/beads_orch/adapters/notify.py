@@ -9,7 +9,7 @@ import urllib.request
 from collections.abc import Mapping
 from dataclasses import dataclass
 
-from ..approval import clean
+from ..core.approval import clean
 from ..core.candidates import CUT_NOTE
 from ..core.text import one_line
 from ..platform import secrets

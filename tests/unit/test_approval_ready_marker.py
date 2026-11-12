@@ -11,8 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import approval, cli
-from beads_orch.app import readmodel
+from beads_orch import cli
+from beads_orch.app import approval, readmodel
 from beads_orch.services.readmodel import (
     ApprovalFacts,
     Facts,

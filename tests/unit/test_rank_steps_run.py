@@ -11,7 +11,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates, kinds
+from beads_orch import kinds
+from beads_orch.app import candidates
 from beads_orch.core import candidates as core_candidates
 from tests.unit.test_candidates_input import bug, row, world  # noqa: F401 - the fixture
 

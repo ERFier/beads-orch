@@ -5,8 +5,8 @@ from __future__ import annotations
 import threading
 from types import SimpleNamespace
 
-from beads_orch import cli, loop, pipeline, pool
-from beads_orch.app import readmodel
+from beads_orch import cli, loop, pipeline
+from beads_orch.app import pool, readmodel
 from beads_orch.services.readmodel import Facts, RepoFacts, project
 
 

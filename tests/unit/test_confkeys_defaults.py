@@ -14,10 +14,10 @@ PACKAGE = Path(beads_orch.__file__).parent
 MODULES = (
     "app/agents",
     "adapters/agents",
-    "archive",
+    "app/archive",
     "app/gitops",
     "adapters/git/ops",
-    "doctor",
+    "app/doctor",
     "pipeline",
     "kinds",
 )

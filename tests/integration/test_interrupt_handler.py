@@ -28,7 +28,7 @@ SCRIPT = textwrap.dedent(
             util.log("x" * 200)
         raise SystemExit(0)
 
-    import beads_orch.preflight as pf
+    import beads_orch.app.preflight as pf
     pf.check = spam
     loop.run()
     """

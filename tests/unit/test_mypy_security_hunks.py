@@ -8,8 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import doctor
-from beads_orch.app import agents
+from beads_orch.app import agents, doctor
 from beads_orch.platform import secrets
 
 

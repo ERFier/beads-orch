@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch.candidates import clear_details, summary, trim_final, write_details
+from beads_orch.app.candidates import clear_details, summary, trim_final, write_details
 from beads_orch.core import candidates as core_candidates
 from beads_orch.core.candidates import SUMMARY_MAX, SUMMARY_MIN, RankInput, input_text, summary_cap
 

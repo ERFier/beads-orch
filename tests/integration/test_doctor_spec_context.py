@@ -6,8 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, doctor
-from beads_orch.doctor import Context
+from beads_orch import cli
+from beads_orch.app import doctor
+from beads_orch.app.doctor import Context
 from tests.conftest import git
 
 CONTEXT = b"schema: spec-driven\ncontext: |\n  Python project\n"

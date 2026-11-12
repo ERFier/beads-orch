@@ -143,8 +143,8 @@ def test_req540_older_lines(monkeypatch, tmp_path, capsys):
     """A plain timeout has neither field; readers treat such lines as before."""
     from argparse import Namespace
 
-    from beads_orch import cli, progress
-    from beads_orch.platform import journal
+    from beads_orch import cli
+    from beads_orch.platform import journal, progress
 
     (ok, why, kind), _, lines = _hung_gate(monkeypatch, tmp_path, hang=False)
     assert why.startswith("Acceptance gate timed out (") and (ok, kind) == (False, "code")

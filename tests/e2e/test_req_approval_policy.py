@@ -41,7 +41,7 @@ import json
 import os
 import subprocess
 
-from beads_orch import approval
+from beads_orch.app import approval
 from beads_orch.adapters.git import ops as git_ops
 from beads_orch.app import gitops
 from beads_orch.adapters.beads import bd as beads

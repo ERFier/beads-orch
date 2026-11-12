@@ -449,7 +449,7 @@ def hang_dict(hung: tuple[int, int] | None) -> dict | None:
 
 def hang_why(cmd: str, hung: tuple[int, int], db: str, stage: str, ticket: str, out: str) -> str:
     """Log the hang and return the finding of a hung gate (REQ-540)."""
-    from .. import progress  # lazy: progress imports the journal readers
+    from ..platform import progress  # lazy: progress imports the journal readers
 
     expect = progress.estimate("gate", db, {"stage": stage, "outcome": "passed"})
     usually = "no estimate" if expect is None else f"usually {text.duration_text(expect)}"

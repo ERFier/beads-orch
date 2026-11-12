@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import archive, cli
-from beads_orch.app import changeflow, events, specs, ticketflow
+from beads_orch import cli
+from beads_orch.app import archive, changeflow, events, specs, ticketflow
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.platform import journal
 from beads_orch.platform.config import C

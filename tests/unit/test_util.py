@@ -339,7 +339,7 @@ def test_program_path_explicit_path_requires_executable_file(tmp_path):
 
 
 def test_doctor_resolve_program_returns_program_path(monkeypatch):
-    from beads_orch import doctor
+    from beads_orch.app import doctor
 
     monkeypatch.setattr(shutil, "which", lambda name: "/opt/bin/" + name)
     assert doctor.resolve_program("tool") == util.program_path("tool") == "/opt/bin/tool"

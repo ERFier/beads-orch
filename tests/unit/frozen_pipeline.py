@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from typing import TypeGuard
 
 from beads_orch.app.gitops import _ID_OK
-from beads_orch.approval import clean
+from beads_orch.core.approval import clean
 from beads_orch.core.candidates import NAME_RE
 from beads_orch.core.dispatch import check_change_name
 from beads_orch.core.text import one_line

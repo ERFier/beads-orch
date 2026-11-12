@@ -235,8 +235,7 @@ def test_req386_shell_argv(tmp_path, monkeypatch):
 def test_run_local_marks_an_expedited_gate(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from beads_orch import pool
-    from beads_orch.app import gitops
+    from beads_orch.app import gitops, pool
     from beads_orch.platform import util
 
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)

@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any, Literal
 
+from .text import clean_text
+
 Mode = bool | Literal["policy"]
 
 
@@ -244,3 +246,22 @@ def _plain(value: Any) -> Any:
     if isinstance(value, list | tuple):
         return [_plain(v) for v in value]
     return value
+
+
+def clean(text: str) -> str:
+    """Make text safe for a terminal: keep newlines, tabs become spaces, drop CR, mask the rest."""
+    return clean_text(text)
+
+
+def decision_text(entry: dict) -> str:
+    """One display line for a stored decision entry (ADR-0024 Decision 7)."""
+    error = entry.get("error")
+    if error:
+        e = clean(str(error))
+        return f"score unavailable ({e}); rules: inputs-unavailable:{e}"
+    rules = ", ".join(clean(str(r)) for r in entry.get("rules") or ()) or "none"
+    text = f"score {entry.get('score')}/{entry.get('threshold')}; rules: {rules}"
+    top = [f"{clean(str(n))} {p}" for n, p in (entry.get("contributions") or ())[:3]]
+    if top:
+        text += "; top: " + ", ".join(top)
+    return text

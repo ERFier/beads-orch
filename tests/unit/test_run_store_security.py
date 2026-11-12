@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import candidates as cand
 from beads_orch import pipeline
+from beads_orch.app import candidates as cand
 from beads_orch.core import candidates
 from beads_orch.core.dispatch import check_change_name
 from beads_orch.core.units import (

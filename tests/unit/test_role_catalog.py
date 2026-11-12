@@ -454,7 +454,7 @@ def test_req162_d_real_lookup_with_nul_in_cmd_never_leaves_render(cfg, monkeypat
 
 @pytest.mark.req("REQ-162")
 def test_req162_d_doctor_resolve_program_is_program_path():
-    from beads_orch import doctor
+    from beads_orch.app import doctor
     from beads_orch.platform import util
 
     assert doctor.resolve_program("python3") == util.program_path("python3")

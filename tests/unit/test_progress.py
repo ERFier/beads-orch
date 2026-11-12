@@ -6,9 +6,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from beads_orch import progress
 from beads_orch.core import text as core_text
-from beads_orch.platform import journal
+from beads_orch.platform import journal, progress
 
 
 @pytest.fixture(autouse=True)

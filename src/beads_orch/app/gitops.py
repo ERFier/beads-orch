@@ -14,7 +14,6 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any, NamedTuple, TypeGuard
 
-from .. import approval, pool
 from ..adapters import gate as gate_adapter
 from ..adapters.beads.bd import (
     all_issues,
@@ -89,7 +88,7 @@ from ..store.questions import questions as question_repo
 from ..store.runs import runs as run_repo
 from ..store.state import IdNumber, load_state, save_state
 from ..store.tickets import tickets as ticket_repo
-from . import changeflow, ticketflow
+from . import approval, changeflow, pool, ticketflow
 from . import decisions as app_decisions
 from . import dispatch as app_dispatch
 from . import gate as gates
@@ -331,7 +330,7 @@ def _hand_written(db: str, e: dict, rec: ChangeUnit) -> list[str]:
         if r.returncode == 0:
             ids, dropped = parse_candidates_line(r.stdout or "")
             if dropped:
-                shown = one_line(approval.clean(", ".join(dropped)), 200)
+                shown = one_line(core_approval.clean(", ".join(dropped)), 200)
                 log(f"pipeline {db}: close-candidates: dropped from the Candidates line: {shown}")
             return ids
     return []
@@ -604,7 +603,7 @@ def id_scan(db: str, prefix: str) -> dict[str, set[IdNumber]]:
         if result.returncode != 0 and not (args[0] == "grep" and result.returncode == 1):
             raise RuntimeError(
                 f"ids: cannot read the branches of {db}: "
-                f"{one_line(approval.clean(result.stderr), 200)}"
+                f"{one_line(core_approval.clean(result.stderr), 200)}"
             )
         return result.stdout if result.returncode == 0 else ""
 
@@ -741,7 +740,7 @@ def _proposal_outside(db: str, tid: str, s: dict, target: str, branch: str) -> s
     bad = [x for x in paths if not folder or not x.startswith(folder + "/")]
     if not bad:
         return None
-    shown = ", ".join(approval.clean(x).replace("\n", " ") for x in bad[:5])
+    shown = ", ".join(core_approval.clean(x).replace("\n", " ") for x in bad[:5])
     return f"proposal changes {shown} outside {folder}"
 
 
@@ -761,7 +760,7 @@ def foreign_commits(
             exempt.add(rec.branch)
     mine = _common_git_dir(db)
     if mine is None or head.startswith("-"):
-        return f"foreign commits not checked: git failed for {approval.clean(target)}"
+        return f"foreign commits not checked: git failed for {core_approval.clean(target)}"
     cand: set[str] = set()
     for d in C.repos:
         if d != db and _common_git_dir(d) != mine:
@@ -775,7 +774,7 @@ def foreign_commits(
                 cand.add(ch.integration_branch)
     for b in sorted(x for x in cand if isinstance(x, str) and x and x not in exempt):
         ref = f"refs/heads/{b}"
-        failed = f"foreign commits not checked: git failed for {approval.clean(b)}"
+        failed = f"foreign commits not checked: git failed for {core_approval.clean(b)}"
         v = git("rev-parse", "-q", "--verify", ref, cwd=cwd, check=False)
         if v.returncode == 1 and not v.stdout.strip():
             continue
@@ -801,7 +800,7 @@ def foreign_commits(
                 if a.returncode != 1:
                     return failed
             else:
-                return f"foreign commits from {approval.clean(b)}"
+                return f"foreign commits from {core_approval.clean(b)}"
     return None
 
 
@@ -821,14 +820,14 @@ def _proposal_coverage(db: str, tid: str, s: dict, branch: str) -> str | None:
         for name in ("proposal.md", "spec.md"):
             kind, text = _tree_file(ref_dir(db), branch, f"{folder}/{name}")
             if kind == "not-a-file":
-                return "proposal " + approval.clean(
+                return "proposal " + core_approval.clean(
                     f"coverage not readable: {folder}/{name} is not a regular file"
                 )
             if kind == "text":
                 why = coverage_problem(text or "", ids)
-                return None if why is None else f"proposal {approval.clean(why)}"
+                return None if why is None else f"proposal {core_approval.clean(why)}"
     # no readable proposal/spec (or a malformed folder): fail closed, like missing lines
-    return "proposal " + approval.clean("coverage not declared for " + ", ".join(ids[:5]))
+    return "proposal " + core_approval.clean("coverage not declared for " + ", ".join(ids[:5]))
 
 
 def hold_after_env_fault(db, tid, why, kind):
@@ -841,7 +840,7 @@ def hold_after_env_fault(db, tid, why, kind):
         tid,
         f"merge blocked ({kind}): {why[-300:]}",
         notify_name="merge-blocked-env",
-        text=f"{head}\n{approval.clean(why[-300:])}",
+        text=f"{head}\n{core_approval.clean(why[-300:])}",
     )
 
 
@@ -979,7 +978,7 @@ def notify_ready(db: str, i: dict, s: dict) -> None:
     else:
         lines = [ticket_text(db, tid, i.get("title"))]
     if entry:
-        lines.append(approval.decision_text(entry).split("; top:")[0])
+        lines.append(core_approval.decision_text(entry).split("; top:")[0])
     held = ticket_repo(s).get(db, tid)
     sm = held.approval_summary if held is not None else None
     text = sm.get("text") if isinstance(sm, Mapping) and sm.get("status") == "done" else None
@@ -992,7 +991,7 @@ def notify_ready(db: str, i: dict, s: dict) -> None:
     lines.append(f"→ orch approve {tid}")
     notify_event(
         "ready-to-merge",
-        "\n".join(approval.clean(x) for x in lines),
+        "\n".join(core_approval.clean(x) for x in lines),
         db=db,
         subject=key(db, tid),
     )
@@ -1005,8 +1004,8 @@ def summary_worktree(db: str, unit: approval.Unit, tip: str) -> AbstractContextM
 
 def _why(d: core_approval.Decision) -> str:
     if d.error:
-        return f"score unavailable: {approval.clean(d.error)}"
-    rules = ", ".join(approval.clean(r) for r in d.rules) or "none"
+        return f"score unavailable: {core_approval.clean(d.error)}"
+    rules = ", ".join(core_approval.clean(r) for r in d.rules) or "none"
     return f"score {d.score}/{d.threshold}; rules: {rules}"
 
 
@@ -1139,7 +1138,7 @@ def hold_human(
     if label:
         label_add(db, tid, "needs-human")
     if text is None:
-        text = f"{ticket_text(db, tid, _title_of(db, tid))}: {approval.clean(why)}"
+        text = f"{ticket_text(db, tid, _title_of(db, tid))}: {core_approval.clean(why)}"
     notify_event(notify_name, text, db=db, subject=subject or key(db, tid))
     log(f"{tid}: needs human — {why}")
     emit("needs_human", db=db, tid=tid, why=why)
@@ -1148,7 +1147,7 @@ def hold_human(
 def needs_human(db, tid, why, title: str | None = None):
     text = None
     if title is not None:
-        text = f"{ticket_text(db, tid, title)}: {approval.clean(why)}"
+        text = f"{ticket_text(db, tid, title)}: {core_approval.clean(why)}"
     hold_human(db, tid, why, text=text)
 
 
@@ -1363,7 +1362,7 @@ def reopen_after_merge_failure(db, i, s, why, kind=""):
     set_status(db, tid, "open")
     notify_event(
         "merge-blocked",
-        f"{ticket_text(db, tid, i.get('title'))} sent back: {approval.clean(why[:300])}",
+        f"{ticket_text(db, tid, i.get('title'))} sent back: {core_approval.clean(why[:300])}",
         db=db,
         subject=key(db, tid),
     )

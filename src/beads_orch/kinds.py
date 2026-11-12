@@ -20,7 +20,6 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
 
-from . import approval, candidates
 from .adapters import specs as adapters_specs
 from .adapters import strategies as _strategies
 from .adapters.agents import InstallChanged  # noqa: F401  (kept: tests and plugins patch it here)
@@ -69,7 +68,7 @@ from .adapters.git.ops import (
 from .adapters.notify import event as notify_event
 from .adapters.notify import safe, ticket_text
 from .adapters.strategies import effective_family, provider_of
-from .app import budget, specs, ticketflow
+from .app import approval, budget, candidates, specs, ticketflow
 from .app import decisions as app_decisions
 from .app import gate as gates
 from .app import gitops as _gitops
@@ -3590,7 +3589,7 @@ def _summary_inputs(db: str, unit: approval.Unit, tip: str, entry: dict | None) 
             titles[tid] = issue(db, tid).get("title", "")
         except Exception:  # noqa: BLE001 - a missing title is not a reason to skip the summary
             titles[tid] = ""
-    rows = [f"- {t}: {_cut(approval.clean(str(v)), TITLE_MAX)}" for t, v in titles.items()]
+    rows = [f"- {t}: {_cut(core_approval.clean(str(v)), TITLE_MAX)}" for t, v in titles.items()]
     if len(rows) > TICKET_LINES_MAX:
         more = len(rows) - TICKET_LINES_MAX
         rows = [*rows[:TICKET_LINES_MAX], f"- … and {more} more"]
@@ -3605,7 +3604,7 @@ def _summary_inputs(db: str, unit: approval.Unit, tip: str, entry: dict | None) 
             f"\n[diff cut by orch at {DIFF_MAX} characters; read the files in the "
             "working directory]",
         ),
-        "DECISION": approval.decision_text(entry) if entry else "",
+        "DECISION": core_approval.decision_text(entry) if entry else "",
     }
 
 
@@ -3655,7 +3654,7 @@ def summarize(db: str, tid: str, s: dict) -> None:
         _summary_fail(sm, f"run raised {type(e).__name__}")
     sm["at"] = now()
     store()
-    reason = f": {approval.clean(str(sm['reason']))}" if sm.get("reason") else ""
+    reason = f": {core_approval.clean(str(sm['reason']))}" if sm.get("reason") else ""
     log(f"{tid}: summary {sm['status']}{reason}")
     try:
         notify_ready(db, issue(db, tid), s)
@@ -3694,7 +3693,7 @@ def _run_summary(db, tid, s, rc, tool, sm) -> None:
         return _summary_fail(sm, "no valid result")
     if not text.strip():
         return _summary_fail(sm, "empty summary")
-    text = approval.clean(text)
+    text = core_approval.clean(text)
     text = _cut(
         text,
         core_approval.SUMMARY_MAX,

@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates, pipeline
+from beads_orch import pipeline
+from beads_orch.app import candidates
 from beads_orch.platform.config import C
 from beads_orch.store.runs import runs, stored
 

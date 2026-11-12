@@ -7,7 +7,8 @@ import types
 
 import pytest
 
-from beads_orch import cli, doctor
+from beads_orch import cli
+from beads_orch.app import doctor
 from beads_orch.platform import config
 from beads_orch.platform.config import Config
 

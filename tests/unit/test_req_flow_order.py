@@ -139,7 +139,7 @@ def serial_loop(monkeypatch, tmp_path):
     import signal
 
     from beads_orch import loop
-    from beads_orch import preflight as pf
+    from beads_orch.app import preflight as pf
     from beads_orch.platform.config import C
 
     calls: list[str] = []

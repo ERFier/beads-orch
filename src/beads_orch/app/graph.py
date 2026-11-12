@@ -11,13 +11,13 @@ import contextlib
 import sys
 from typing import NamedTuple
 
-from .app import flowdef
-from .app.readmodel import build
-from .core.text import one_line
-from .platform.config import C
-from .platform.hooks import Feature, register_feature
-from .services.flowview import Scope
-from .services.readmodel import Need
+from ..core.text import one_line
+from ..platform.config import C
+from ..platform.hooks import Feature, register_feature
+from ..services.flowview import Scope
+from ..services.readmodel import Need
+from . import flowdef
+from .readmodel import build
 
 
 class Mode(NamedTuple):

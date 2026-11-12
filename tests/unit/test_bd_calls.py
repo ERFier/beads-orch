@@ -84,7 +84,7 @@ def test_req569_run_end_switches_counting_off(env, monkeypatch):
     monkeypatch.setattr(loop, "log", lambda *a, **k: None)
     monkeypatch.setattr(loop.signal, "signal", lambda *a: None)
     monkeypatch.setattr(loop, "_acquire_lock", lambda path: lambda: None)
-    monkeypatch.setattr("beads_orch.preflight.check", lambda cfg: None)
+    monkeypatch.setattr("beads_orch.app.preflight.check", lambda cfg: None)
     monkeypatch.setattr(loop, "write_agent_wrapper", stop)
     beads.set_counting(True)
     beads._count("app", ["show"])

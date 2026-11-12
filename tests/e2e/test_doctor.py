@@ -14,7 +14,7 @@ import pytest
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts")
 
 PLUGIN = """
-from beads_orch import doctor
+from beads_orch.app import doctor
 
 
 def _remote(ctx):

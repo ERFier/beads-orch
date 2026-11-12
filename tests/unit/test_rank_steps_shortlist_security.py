@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from beads_orch.candidates import build_shortlist_input, combine, validate_shortlist
+from beads_orch.app.candidates import build_shortlist_input, combine, validate_shortlist
 from beads_orch.core.candidates import (
     REASON_CLOSED_MAX,
     SHORTLIST_GROUP_IDS_MAX,

@@ -447,7 +447,7 @@ def test_early_strategy_failure_writes_one_tool_line(lines, monkeypatch):
 
 
 def _guard_cfg(tmp_path, monkeypatch, extra):
-    from beads_orch import approval
+    from beads_orch.app import approval
 
     (tmp_path / "orch.toml").write_text(
         TOML.replace('base_branch = "develop"', f'base_branch = "develop"\n{extra}')

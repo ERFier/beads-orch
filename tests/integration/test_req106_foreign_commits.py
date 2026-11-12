@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import approval
 from beads_orch.app import gitops
+from beads_orch.core import approval as core_approval
 
 DB = "app"
 
@@ -219,7 +219,7 @@ def test_req106_j_branch_name_in_text_is_cleaned(world, monkeypatch):
     monkeypatch.setattr("beads_orch.adapters.git.ops.git", fake)
     monkeypatch.setattr("beads_orch.app.gitops.git", fake)
     out = world.check("A", "feature/a")
-    assert out == f"foreign commits not checked: git failed for {approval.clean(bad)}"
+    assert out == f"foreign commits not checked: git failed for {core_approval.clean(bad)}"
     assert "\x1b" not in out
 
 

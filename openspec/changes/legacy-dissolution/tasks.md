@@ -32,16 +32,16 @@ Every step group is one branch off develop. It ends with the full gate, a merge 
 
 ## 5. P2-9: approval, candidates, archive, pool, progress, doctor, preflight, graph (beads-orch-gvnro.9)
 
-- [ ] 5.1 Plan: write "Cut of P2-9". It covers:
+- [x] 5.1 Plan: write "Cut of P2-9". It covers:
   - `pool` and `progress` to platform;
   - the pure names of `approval` (`clean`, `decision_text` and the rest the classifier finds) to `core.approval`;
   - the rest of `approval`, and `candidates`, `archive`, `doctor`, `preflight` and `graph`, to app;
   - the edges broken: `pool` → `state` and `gitops`, and adapters → `approval`.
 
   Verified by the cut section in design.md listing every top-level name; open questions go to the user.
-- [ ] 5.2 Break the `pool` edges: move `gate_waits_with_targets` into `app.admission`, and turn `gate_expedited` into a flag passed by the caller. Verified by the import check for platform and the admission and gate tests.
-- [ ] 5.3 Move the modules with the codemod. Verified by the import check and the full suite.
-- [ ] 5.4 Update the docs (the `extending.md` doctor checks) and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.9` with the check named. Verified by the gate log and the identical tree.
+- [x] 5.2 Break the `pool` edges: move `gate_waits_with_targets` into `app.admission`, and turn `gate_expedited` into a flag passed by the caller. Verified by the import check for platform and the admission and gate tests.
+- [x] 5.3 Move the modules with the codemod. Verified by the import check and the full suite.
+- [x] 5.4 Update the docs (the `extending.md` doctor checks) and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.9` with the check named. Verified by the gate log and the identical tree.
 
 ## 6. P2-10: kinds (beads-orch-gvnro.10)
 

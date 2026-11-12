@@ -10,11 +10,10 @@ from types import SimpleNamespace
 import pytest
 
 import beads_orch
-from beads_orch import pool
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.git import ops
 from beads_orch.app import gate as gates
-from beads_orch.app import gitops
+from beads_orch.app import gitops, pool
 from beads_orch.app.agents import result_path
 from beads_orch.platform.config import C
 from beads_orch.ports.vcs import MoveOutcome

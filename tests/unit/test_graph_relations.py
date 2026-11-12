@@ -5,8 +5,8 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from beads_orch import graph
-from beads_orch.graph import Mode
+from beads_orch.app import graph
+from beads_orch.app.graph import Mode
 from beads_orch.services.flowview import GraphView, Relation
 
 

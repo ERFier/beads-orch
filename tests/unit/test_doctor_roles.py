@@ -9,8 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, doctor, preflight
-from beads_orch.doctor import Context
+from beads_orch import cli
+from beads_orch.app import doctor, preflight
+from beads_orch.app.doctor import Context
 from beads_orch.platform import config
 from beads_orch.store import state
 

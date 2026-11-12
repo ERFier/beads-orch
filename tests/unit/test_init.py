@@ -9,8 +9,8 @@ from importlib import resources
 
 import pytest
 
+from beads_orch.app.doctor import Context, _check_secrets
 from beads_orch.cli import detect_gate, toml_str
-from beads_orch.doctor import Context, _check_secrets
 from beads_orch.platform.config import Config
 from tests.integration.test_init import _run_init, _scan_for_denylist
 

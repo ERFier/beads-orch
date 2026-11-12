@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pool
+from beads_orch.app import pool
 
 
 @pytest.fixture

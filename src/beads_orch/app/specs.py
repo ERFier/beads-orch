@@ -20,7 +20,6 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import cast
 
-from .. import pool
 from ..adapters.beads.bd import (
     _fresh_reads,
     all_issues,
@@ -94,7 +93,7 @@ from ..ports.units import ChangeUnit
 from ..services import changesecurity
 from ..store import state as state_mod
 from ..store.changes import changes as change_repo
-from . import changeflow, gitops
+from . import changeflow, gitops, pool
 
 # ------------------------------------------------------------------ delta
 

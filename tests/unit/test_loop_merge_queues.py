@@ -8,8 +8,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import approval, loop, pipeline
-from beads_orch import preflight as pf
+from beads_orch import loop, pipeline
+from beads_orch.app import approval
+from beads_orch.app import preflight as pf
 from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 
@@ -135,8 +136,7 @@ def _unit(state_key: str, **stored):
 
 def test_req264_change_merge_is_queued_and_holds_the_integration_key(monkeypatch):
     """merge_or_hold never merges; the change merge's job keys name base and integration."""
-    from beads_orch import pool
-    from beads_orch.app import gitops
+    from beads_orch.app import gitops, pool
 
     labels: list[str] = []
     monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
@@ -163,8 +163,7 @@ def test_req264_integration_sync_waits_while_the_change_merge_holds_the_key(monk
     """A change merge's job keys block ticket_worktree's integration sync on the same branch."""
     from pathlib import Path
 
-    from beads_orch import pool
-    from beads_orch.app import gitops
+    from beads_orch.app import gitops, pool
 
     synced: list[str] = []
     monkeypatch.setattr(gitops, "held_change", lambda db, tid, s: None)
@@ -305,7 +304,8 @@ def test_base_merge_is_offered_while_a_member_merge_holds_its_integration_key(mo
 
 def test_capacity_only_merge_refusal_is_not_reported(monkeypatch, world, tmp_path):
     """`no free slot` is not a held key: no log line, no merge-refusal.json, no status line."""
-    from beads_orch import cli, pool
+    from beads_orch import cli
+    from beads_orch.app import pool
 
     _two_target_world(monkeypatch, world)
     started: list[str] = []
@@ -355,7 +355,7 @@ def test_refused_merge_job_is_logged_once_and_published(monkeypatch, world, tmp_
             real(db, tid, target, s) | ({"a:main"} if tid == "a-m" else set())
         ),
     )
-    from beads_orch import pool
+    from beads_orch.app import pool
 
     monkeypatch.setattr(pool, "target_key", lambda db, t: f"{db}:{t}")
     orig = pool.write_refusal

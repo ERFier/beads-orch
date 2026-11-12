@@ -389,7 +389,7 @@ def test_unreadable_installation_counts_as_changed(env, monkeypatch):
 
 @pytest.mark.req("REQ-297")
 def test_req297_command_step_start_line(env, monkeypatch):
-    from beads_orch import progress
+    from beads_orch.platform import progress
 
     lines: list[str] = []
     monkeypatch.setattr(pipeline, "log", lines.append)

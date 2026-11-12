@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TypeGuard
 
-from . import __version__, candidates, pool, progress
+from . import __version__
 from .adapters.agents import install_fingerprint
 from .adapters.beads.bd import (
     all_issues,
@@ -56,8 +56,9 @@ from .adapters.git.ops import (  # noqa: F401 - re-exported  # noqa: F401 - re-e
 from .adapters.notify import event as notify_event
 from .adapters.notify import safe
 from .adapters.specs import PlanError, Ref, on_base, repo_format
-from .app import admission, agents
+from .app import admission, agents, candidates, pool
 from .app import gate as gates
+from .app.candidates import is_candidate
 from .app.gitops import (  # noqa: F401 - re-exported  # noqa: F401 - re-exported  # noqa: F401 - re-exported
     _ID_OK,
     CANDIDATES_LINE_RE,
@@ -71,10 +72,9 @@ from .app.gitops import (  # noqa: F401 - re-exported  # noqa: F401 - re-exporte
     slug,
 )
 from .app.specs import plan_change
-from .approval import clean
-from .candidates import is_candidate
 from .core import candidates as core_candidates
 from .core.admission import StartRequest
+from .core.approval import clean
 from .core.candidates import CUT_NOTE, NAME_RE, TEXT_MAX, TITLE_MAX
 from .core.dispatch import check_change_name, valid_mark
 from .core.text import change_value_ok, one_line
@@ -94,7 +94,7 @@ from .core.units import (
     UnitKind,
     UnitRef,
 )
-from .platform import config, confkeys, hooks
+from .platform import config, confkeys, hooks, progress
 from .platform.config import (
     PIPELINE_DEFAULTS,
     C,

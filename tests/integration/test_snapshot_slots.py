@@ -11,9 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import kinds, pool
+from beads_orch import kinds
 from beads_orch.adapters import agents as adapters_agents
-from beads_orch.app import agents, specs
+from beads_orch.app import agents, pool, specs
 from beads_orch.app.agents import Part, result_path
 from beads_orch.core.units import QuestionRecord
 from beads_orch.platform.config import C

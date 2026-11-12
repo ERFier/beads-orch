@@ -205,7 +205,7 @@ def test_req698_human_approval_follows_the_approval_setting(gd, approval, held):
 
 
 def approval_forced(s: dict, tid: str):
-    from beads_orch import approval
+    from beads_orch.app import approval
 
     return approval.forced(s, DB, tid)
 

@@ -7,8 +7,8 @@ import sys
 
 import pytest
 
-from beads_orch import doctor, preflight
-from beads_orch.doctor import make_context
+from beads_orch.app import doctor, preflight
+from beads_orch.app.doctor import make_context
 from beads_orch.platform.config import C
 
 WARN = "gate_target_s is set but [general] journal = false; the gate target has no data"

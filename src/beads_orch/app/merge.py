@@ -12,7 +12,6 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .. import pool
 from ..adapters.beads import BeadsTracker
 from ..adapters.git import ops
 from ..core.events import ChangeArchived, Event
@@ -40,7 +39,7 @@ from ..store.merges import steps as merge_steps
 from ..store.runs import set_release_commit
 from ..store.state import load_state, save_state
 from ..store.tickets import tickets
-from . import changeflow, gitops, ticketflow
+from . import changeflow, gitops, pool, ticketflow
 from . import decisions as app_decisions
 from . import events as app_events
 from . import gate as gates

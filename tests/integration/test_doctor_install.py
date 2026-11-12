@@ -8,8 +8,9 @@ import sys
 
 import pytest
 
-from beads_orch import __version__, doctor
-from beads_orch.doctor import make_context
+from beads_orch import __version__
+from beads_orch.app import doctor
+from beads_orch.app.doctor import make_context
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts")
 
