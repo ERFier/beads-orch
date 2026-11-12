@@ -1481,16 +1481,21 @@ A waiting start logs one line when it starts to wait and again only when its rea
 `orch status` prints a `Jobs` block after the schedule:
 
 ```
-Jobs (max_parallel 2, max_gates 1):
+Jobs (2 of max_parallel 2 counted, 1 parked; max_gates 1):
   4711-3 ticket app-12 since 09:12
   4711-5 ticket app-9 since 09:20, merge, merging app-9
+  4711-7 ticket app-13 since 09:21, parked: waiting for attempt gate capacity since 09:21
 Waiting:
+  app-13: attempt gate attempt: max_gates 1 reached (est. 1400 MB, 9.6 cores)
   app-14: attempt gate attempt: max_gates 1 reached (est. 1400 MB, 9.6 cores)
 ```
 
-- **The header** shows the limits of the active profile.
-- **A `Jobs` line** is the job id (`<orch pid>-<n>`), the kind, the ticket, the time it started and, while a ticket job merges its approved ticket, `merge, merging <ticket>`. It is read from `runs` in `state.json`; a `running` marker left by an older orch shows as one job named `running`. Merge, summary and pipeline jobs do not write `runs` entries and are not listed.
-- **A `Waiting` line** is a start that waits in admission: its label (`<ticket>: <stage> gate` or `<ticket>: agent run`), its work (the gate stage or role kind), the reason and, when known, its estimate. It is read from `<data>/pool.json`, which `orch run` rewrites when the list changes.
+- **The header** shows the limits of the active profile (`max_parallel`, `max_gates`).
+- **The `Jobs` heading counts.** `counted` is the number of jobs that take a slot, out of `max_parallel`; `parked` is the number of jobs that gave their slot back while they wait in admission ([ADR-0098](adr/0098-pool-admission.md) Decision 5, [ADR-0171](adr/0171-status-parked-jobs.md) Decision 2). A parked job does not count against `max_parallel`. A pipeline job takes no slot and is not counted.
+- **A `Jobs` line** is the job id (`<orch pid>-<n>`), the kind, the ticket, the time it started and, while a ticket job merges its approved ticket, `merge, merging <ticket>`. It is read from `runs` in `state.json`, and every `runs` entry is listed: ticket, merge, summary and pipeline jobs alike. A `running` marker left by an older orch shows as one job named `running`.
+- **A parked job** ends with `, parked: <wait> since HH:MM` ([ADR-0171](adr/0171-status-parked-jobs.md) Decisions 1 and 3). A start refused for gate capacity (`max_gates` reached or the gate CPU share) reads `waiting for <kind> gate capacity`; a start refused for another reason shows that reason, for example `parked: memory: need 100 MB, free 50 MB above reserve 512 MB since 09:21`. The mark comes from the parked row of `<data>/pool.json`, matched by its `job` against the `runs` id of the job. A row without a `job`, or one that is not `parked: true`, marks nothing.
+- **A `Waiting` line** is a start that waits in admission: its label (`<ticket>: <stage> gate` or `<ticket>: agent run`), its work (the gate stage or role kind), the reason and, when known, its estimate. It is read from `<data>/pool.json`, which `orch run` rewrites when the list changes. A parked start also has a `Waiting` line.
+- **`orch status --json`** prints only the Jobs block, as one indented JSON document ([ADR-0171](adr/0171-status-parked-jobs.md) Decision 4). Its top-level keys are `max_parallel`, `max_gates`, `counted` and `parked` (the numbers of the heading) and `jobs`, one object per listed job with `id`, `kind`, `db`, `tid`, `merging`, `started`, and `parked` (a boolean on every job). A parked job also has `parked_wait` (the text after `parked:`) and `parked_since` (an ISO 8601 time); both are `null` for a job that is not parked. The command reads the same files as the text form and writes nothing.
 - **`Jobs: none`** means no recorded job runs (or `orch run` is not running).
 
 `orch status` only reads both files. The `now:` line of the schedule block and the `machine-settings` check also show the limits, for example `now: off (profile off: max_parallel 2; max_gates 1; memory_reserve_mb 512; cpu_target 90 %; gate_cpu_target 60 %)`.
