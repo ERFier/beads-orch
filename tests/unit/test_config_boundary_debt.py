@@ -30,8 +30,23 @@ def fails(tmp_path, key, repo):
         "true",
         '"a\\\\b.toml"',
         '"a\\u0000b.toml"',
+        '["a.toml"]',
+        "[]",
+        "1.5",
     ],
-    ids=["outside", "absolute", "embedded-dotdot", "empty", "int", "bool", "backslash", "nul"],
+    ids=[
+        "outside",
+        "absolute",
+        "embedded-dotdot",
+        "empty",
+        "int",
+        "bool",
+        "backslash",
+        "nul",
+        "list",
+        "empty-list",
+        "float",
+    ],
 )
 def test_req736_budget_path_outside_repo(tmp_path, value):
     fails(tmp_path, "boundary_budget", repo=f"boundary_budget = {value}\n")
@@ -40,7 +55,9 @@ def test_req736_budget_path_outside_repo(tmp_path, value):
 @pytest.mark.parametrize(
     "budget", ['boundary_budget = "boundary-budget.toml"\n', ""], ids=["set", "unset"]
 )
-@pytest.mark.parametrize("value", ["-1", "true", '"3"'], ids=["negative", "bool", "string"])
+@pytest.mark.parametrize(
+    "value", ["-1", "true", '"3"', "1.0"], ids=["negative", "bool", "string", "float"]
+)
 def test_req736_negative_target(tmp_path, value, budget):
     repo = f"{budget}boundary_debt_target = {value}\n"
     fails(tmp_path, "boundary_debt_target", repo=repo)
@@ -51,6 +68,12 @@ def test_req736_valid_keys_load(tmp_path):
     loaded = load(tmp_path, repo=repo).repos["sys"]
     assert loaded["boundary_budget"] == "boundary-budget.toml"
     assert loaded["boundary_debt_target"] == 2
+
+
+def test_req736_target_huge_int_accepted(tmp_path):
+    huge = 2**62
+    loaded = load(tmp_path, repo=f"boundary_debt_target = {huge}\n").repos["sys"]
+    assert loaded["boundary_debt_target"] == huge
 
 
 def test_req736_unset_budget_keeps_detector_off(tmp_path):
