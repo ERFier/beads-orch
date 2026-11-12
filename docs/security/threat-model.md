@@ -3954,6 +3954,8 @@ Security review `beads-orch-e3ky7.9.5.2` (of `beads-orch-e3ky7.9.5`) reports: a 
 
 **REQs touched** REQ-106 (j), (k) added (security class, release-blocking, planned). **Outcome** one new risk **R-213** (L2 × I3, `Mitigate`), one `new_mitigations` entry, no new DFD id or STRIDE row, no human question, no change to `SECURITY.md` (no accepted risk).
 
+**Implementation check (beads-orch-ztktt.6, 2026-11-12).** REQ-106 (j) and (k) are implemented (beads-orch-ztktt.1 to .5) and R-213 is `Implemented`; the residual is L2 × I2, in the band. The letters stay (j) foreign commits and (k) `MERGE_HEAD`: REQ-106 already used each letter once (its ADR-0105 case is (i); the ADR-0105 case lettered (j) is REQ-101's), and the code comments and tests (`test_req106_j_*`) use these letters. Deviations from the planned wording, recorded in REQ-106: a review refusal holds the review ticket (`cannot-run`), not the reviewed ticket; the check uses every merge base; a replanned ticket's own mini-change integration branch is exempt; the `MERGE_HEAD` file must name exactly one commit. No new crossing, threat or requirement.
+
 ## Keyed-review adoption assessment (beads-orch-gu8ff.19)
 
 Security review `beads-orch-gu8ff.7.2` (of `beads-orch-gu8ff.7`, change-security-review, ADR-0165 Decision 4) reports: the effect `_fx_file_security_review` of `specs.sync_specs` files the change security review with `beads.ensure_ticket`, which returns **any** ticket whose last description line is `orch-key: security-review:<db>:<change key>:<round>`. The key is predictable (configured db, change key from the record, round 1, 2, …), and `ensure_ticket` adopts closed tickets by default (`closed_ok=True`). Rated by the reviewer **L2 × I3** (Spoofing, Elevation of privilege).
