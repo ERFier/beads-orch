@@ -1126,6 +1126,31 @@ def _wait_ticket_closed(ws, db, tid, timeout=60):
     raise TimeoutError(f"{db}:{tid} not closed within {timeout}s")
 
 
+def _wait_path(path, p, timeout=60):
+    """Poll until `path` exists; fail with orch's exit code if orch ends first."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if path.exists():
+            return
+        assert p.poll() is None, f"orch exited {p.returncode} before {path.name} appeared"
+        time.sleep(0.05)
+    p.kill()
+    raise TimeoutError(f"{path} not created within {timeout}s")
+
+
+def _wait_stopping(console_log, release, timeout=60):
+    """Wait until orch's console log shows the stop, then release the held fake agent."""
+    deadline = time.monotonic() + timeout
+    try:
+        while time.monotonic() < deadline:
+            if console_log.exists() and "] stopping" in console_log.read_text(encoding="utf-8"):
+                return
+            time.sleep(0.05)
+        raise TimeoutError("orch did not log 'stopping' after the interrupt")
+    finally:
+        release.touch()  # also on failure: never leave the agent held
+
+
 @pytest.mark.parametrize("pipe_lost", [False, True], ids=["pipe", "pipe-reader-gone"])
 def test_sigint_one_finishes_ticket_exits_0(workspace, pipe_lost):
     """First interrupt: the sleeping ticket finishes, orch exits 0, the next ticket is not started.
@@ -1134,6 +1159,9 @@ def test_sigint_one_finishes_ticket_exits_0(workspace, pipe_lost):
     interrupt goes to the whole process group: orch must still stop gracefully.
     """
     ws = workspace()
+    # The agent holds until the test has seen orch log the stop, so a loaded machine cannot let
+    # the run end before the interrupt arrives (a timed FAKE_SLEEP raced with a starved test).
+    started, release = ws.root / "sigint-started", ws.root / "sigint-release"
     sleeping = ws.bd(
         "csaf-toolkit",
         "create",
@@ -1143,7 +1171,7 @@ def test_sigint_one_finishes_ticket_exits_0(workspace, pipe_lost):
         "-l",
         "role:impl-simple",
         "-d",
-        "TEST: true\nFAKE_SLEEP: 5",
+        f"TEST: true\nFAKE_STARTED: {started}\nFAKE_WAIT_FOR: {release}",
         "-p",
         "0",
     )["id"]
@@ -1162,7 +1190,9 @@ def test_sigint_one_finishes_ticket_exits_0(workspace, pipe_lost):
     )["id"]
 
     p = _start_orch_bg(ws, "run")
-    _wait_running_marker(ws, p)  # orch has dispatched the ticket and the fake agent is running
+    _wait_running_marker(ws, p)  # orch has dispatched the ticket
+    _wait_path(started, p)  # the fake agent is running and holds
+    console_log = ws.sys / ".orchestra" / "console.log"
     if pipe_lost:
         p.stdout.close()
         p.stderr.close()
@@ -1171,13 +1201,15 @@ def test_sigint_one_finishes_ticket_exits_0(workspace, pipe_lost):
         else:
             os.killpg(p.pid, signal.SIGINT)
         stdout = stderr = ""
+        _wait_stopping(console_log, release)
         p.wait(timeout=PROC_DEADLINE)
-        console = (ws.sys / ".orchestra" / "console.log").read_text(encoding="utf-8")
+        console = console_log.read_text(encoding="utf-8")
         assert "] stopping" in console
         state = json.loads(_orch_state_path(ws).read_text(encoding="utf-8"))
         assert not state.get("runs")
     else:
         _send_interrupt(p)
+        _wait_stopping(console_log, release)
         stdout, stderr = p.communicate(timeout=PROC_DEADLINE)
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     # sleeping ticket was processed (awaiting-review label means the agent succeeded)
