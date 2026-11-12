@@ -198,7 +198,8 @@ ALLOWED = {
     "adapters/strategies.py",
     "adapters/agents.py",
     "app/agents.py",  # with adapters/agents.py, the two halves of agents (P2-8)
-    "cli.py",
+    "app/cli/approve.py",  # with app/cli/status.py, what was cli.py (P2-13)
+    "app/cli/status.py",
     "platform/journal.py",
 }
 
@@ -253,7 +254,12 @@ def test_req89_c_the_names_are_referenced_only_in_the_allowed_modules():
 
 def test_req89_c_the_ast_walk_sees_the_allowed_modules():
     """Guards the walk itself: it must find the names where they are known to live."""
-    for name in ("platform/config.py", "adapters/strategies.py", "adapters/agents.py", "cli.py"):
+    for name in (
+        "platform/config.py",
+        "adapters/strategies.py",
+        "adapters/agents.py",
+        "app/cli/status.py",
+    ):
         assert _refs(SRC / name), name
 
 
