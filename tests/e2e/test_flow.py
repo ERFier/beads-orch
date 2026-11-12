@@ -2648,7 +2648,6 @@ def test_epic_with_open_child_is_not_held(workspace, monkeypatch):
 
 
 def _next_ticket_in_process(ws, monkeypatch):
-    from beads_orch.app.loop import common as loop
     from beads_orch.platform.config import C
 
     C.__init__()
@@ -2661,7 +2660,9 @@ def _next_ticket_in_process(ws, monkeypatch):
     _patched = {}
     monkeypatch.setattr("beads_orch.app.loop.common._HELD", _patched)
     monkeypatch.setattr("beads_orch.app.loop.order._HELD", _patched)
-    return loop
+    from beads_orch.app.loop import order
+
+    return order  # next_ticket and its reads (the loop's order module since P2-12)
 
 
 def _parent_with_children(ws, n):

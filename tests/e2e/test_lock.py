@@ -65,7 +65,7 @@ from pathlib import Path
 
 _orig_stdout = sys.stdout
 sys.stdout = sys.stderr
-from beads_orch.app.loop.common import _acquire_lock
+from beads_orch.app.loop.recovery import _acquire_lock
 
 lock_path = Path(sys.argv[1])
 release = _acquire_lock(lock_path)
@@ -132,7 +132,7 @@ from pathlib import Path
 
 _orig_stdout = sys.stdout
 sys.stdout = sys.stderr
-from beads_orch.app.loop.common import _acquire_lock
+from beads_orch.app.loop.recovery import _acquire_lock
 
 lock_path = Path(sys.argv[1])
 try:
@@ -397,7 +397,7 @@ from pathlib import Path
 
 _orig_stdout = sys.stdout
 sys.stdout = sys.stderr
-from beads_orch.app.loop.common import _acquire_lock
+from beads_orch.app.loop.recovery import _acquire_lock
 
 lock_path = Path(sys.argv[1])
 release = _acquire_lock(lock_path)
