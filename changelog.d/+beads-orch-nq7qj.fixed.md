@@ -1,1 +1,1 @@
-The REQ-539 test that a busy gate is not stopped by the hang watch no longer fails on a heavily loaded machine.
+The gate hang watch no longer reads a busy gate as hung when its final check runs after the gate has exited.

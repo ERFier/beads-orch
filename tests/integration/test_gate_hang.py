@@ -44,13 +44,9 @@ def _alive(pid: int) -> bool:
 
 @pytest.mark.req("REQ-539")
 def test_req539_busy_loop_gate_is_not_stopped(tmp_path):
-    """A gate that burns CPU for a few seconds survives a 2 s stretch.
-
-    The window is 2 s, not 1 s: on a loaded runner (full suite under xdist) the starting bash can
-    get no CPU tick for a whole 1 s window, which the rule rightly reads as idle (flaky before).
-    """
-    cmd = ["bash", "-c", "while ((SECONDS < 6)); do :; done; echo done"]
-    watch = gatephases.HangWatch(2, 1.0, None, time.monotonic(), util.current_group_cpu)
+    """A gate that burns CPU for a few seconds survives a 1 s stretch."""
+    cmd = ["bash", "-c", "while ((SECONDS < 4)); do :; done; echo done"]
+    watch = gatephases.HangWatch(1, 1.0, None, time.monotonic(), util.current_group_cpu)
     r = util.sh(cmd, cwd=tmp_path, check=False, timeout=60, group=True, watch=watch.check)
     assert r.returncode == 0 and "done" in r.stdout
     assert watch.idle_max_s is not None

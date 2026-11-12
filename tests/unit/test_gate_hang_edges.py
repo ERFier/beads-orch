@@ -215,3 +215,18 @@ def test_req539_the_watch_raises_only_gate_hung():
             drive(world, watch, 300)
         except util.GateHung:
             raise AssertionError("drive returns GateHung") from None
+
+
+@pytest.mark.req("REQ-539")
+def test_req539_check_after_the_group_exited_is_not_a_hang():
+    """util.sh checks once more after the gate exited; an empty group is gone, not idle.
+
+    Regression of a flake: a busy gate that ended more than idle_s after the last sample was read
+    as idle by that final check.
+    """
+    samples = [(0.0, {1: 0.0}), (1.0, {1: 1.0}), (2.05, {1: 2.05}), (3.1, {})]
+    world = World(lambda t: dict(samples)[t])
+    watch = gatephases.HangWatch(1, 1.0, None, 0.0, world.scan, world.clock)
+    for t, _ in samples:
+        world.t = t
+        watch.check()
