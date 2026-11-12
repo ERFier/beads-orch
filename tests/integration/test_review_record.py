@@ -30,6 +30,7 @@ from tests.integration.test_gitops import patch_vcs
 from tests.integration.test_pipeline_release import env as release_env  # noqa: F401
 from tests.integration.test_pipeline_release import run as release_run
 from tests.integration.test_req_merge_mechanics import env, g  # noqa: F401
+from tests.kinds_modules import patch_kinds
 
 
 def _entry(s, db, tid):
@@ -183,55 +184,66 @@ def _run_review(
         if notes_error:
             raise RuntimeError(notes_error)
 
-    ns = kinds.__dict__
     roles = {"impl": {"review_role": "review"}} if row is not None else {}
-    monkeypatch.setitem(ns, "C", SimpleNamespace(general={}, roles=roles, tools={}))
-    monkeypatch.setitem(ns, "role_of", lambda issue: "impl")
+    patch_kinds(monkeypatch, "C", SimpleNamespace(general={}, roles=roles, tools={}), raising=False)
+    patch_kinds(monkeypatch, "role_of", lambda issue: "impl", raising=False)
     # prompt fitting reads the real config object (Decision 7)
     for key, value in (("tools", {}), ("general", {}), ("repos", {db: {}})):
         if key not in config.C.__dict__:  # a test that set its own tools keeps them
             monkeypatch.setattr(config.C, key, value, raising=False)
-    monkeypatch.setitem(ns, "key", lambda db, rid: f"{db}:{rid}")
+    patch_kinds(monkeypatch, "key", lambda db, rid: f"{db}:{rid}", raising=False)
     labels = ["awaiting-review"] if row is not None else []
-    monkeypatch.setitem(ns, "issue", lambda db, i: {"id": i, "labels": labels})
+    patch_kinds(monkeypatch, "issue", lambda db, i: {"id": i, "labels": labels}, raising=False)
     st_rev = {"attempts": 0, "history": []}
     # the repository keeps the identity of a stored entry, so the caller's dicts see the writes
     s["tickets"].setdefault(f"{db}:t-1", st_impl)
     s["tickets"].setdefault(f"{db}:{rid}", st_rev)
-    monkeypatch.setitem(ns, "ticket_base", lambda *a, **k: "develop")
-    monkeypatch.setitem(ns, "worktree", lambda *a, **k: ("/nowhere", "br"))
-    monkeypatch.setitem(ns, "_select_tool", lambda *a, **k: tool)
-    monkeypatch.setitem(ns, "review_avoid_family", lambda *a, **k: None)
-    monkeypatch.setitem(ns, "ensure_base", lambda *a, **k: ("ok", []))
-    monkeypatch.setitem(ns, "foreign_commits", lambda *a, **k: None)
-    monkeypatch.setitem(ns, "reference_lease", lambda *a, **k: nullcontext(("/snap", [])))
-    monkeypatch.setitem(ns, "set_status", lambda *a, **k: None)
-    monkeypatch.setitem(ns, "claimed", lambda *a, **k: True)
-    monkeypatch.setitem(ns, "render", lambda *a, **k: "p")
-    monkeypatch.setitem(ns, "ticket_context", lambda *a, **k: "")
-    # test-seam update required by Decision 7 of prompt-budget: the prompt is built from parts
-    monkeypatch.setitem(ns, "render_parts", lambda *a, **k: [Part("", "role-prompt", "p")])
-    monkeypatch.setitem(ns, "ticket_context_parts", lambda *a, **k: [Part("", "ticket", "")])
-    monkeypatch.setitem(ns, "result_path", lambda p: p)
-    monkeypatch.setitem(
-        ns, "run_agent", lambda *a, **k: (res is not None, res, {"kind": meta_kind, "tool": tool})
+    patch_kinds(monkeypatch, "ticket_base", lambda *a, **k: "develop", raising=False)
+    patch_kinds(monkeypatch, "worktree", lambda *a, **k: ("/nowhere", "br"), raising=False)
+    patch_kinds(monkeypatch, "_select_tool", lambda *a, **k: tool, raising=False)
+    patch_kinds(monkeypatch, "review_avoid_family", lambda *a, **k: None, raising=False)
+    patch_kinds(monkeypatch, "ensure_base", lambda *a, **k: ("ok", []), raising=False)
+    patch_kinds(monkeypatch, "foreign_commits", lambda *a, **k: None, raising=False)
+    patch_kinds(
+        monkeypatch, "reference_lease", lambda *a, **k: nullcontext(("/snap", [])), raising=False
     )
-    monkeypatch.setitem(ns, "note_run", lambda rec, meta: rec)
-    monkeypatch.setitem(ns, "handle_unavailable", lambda *a, **k: unavailable)
-    monkeypatch.setitem(ns, "git", lambda *a, **k: None)
-    monkeypatch.setitem(ns, "_file_new_threats", lambda *a, **k: None)
-    monkeypatch.setitem(ns, "label_rm", lambda *a, **k: None)
-    monkeypatch.setitem(ns, "bd_close", lambda db, rid, why: calls.append(("close", why)))
+    patch_kinds(monkeypatch, "set_status", lambda *a, **k: None, raising=False)
+    patch_kinds(monkeypatch, "claimed", lambda *a, **k: True, raising=False)
+    patch_kinds(monkeypatch, "render", lambda *a, **k: "p", raising=False)
+    patch_kinds(monkeypatch, "ticket_context", lambda *a, **k: "", raising=False)
+    # test-seam update required by Decision 7 of prompt-budget: the prompt is built from parts
+    patch_kinds(
+        monkeypatch, "render_parts", lambda *a, **k: [Part("", "role-prompt", "p")], raising=False
+    )
+    patch_kinds(
+        monkeypatch, "ticket_context_parts", lambda *a, **k: [Part("", "ticket", "")], raising=False
+    )
+    patch_kinds(monkeypatch, "result_path", lambda p: p, raising=False)
+    patch_kinds(
+        monkeypatch,
+        "run_agent",
+        lambda *a, **k: (res is not None, res, {"kind": meta_kind, "tool": tool}),
+        raising=False,
+    )
+    patch_kinds(monkeypatch, "note_run", lambda rec, meta: rec, raising=False)
+    patch_kinds(monkeypatch, "handle_unavailable", lambda *a, **k: unavailable, raising=False)
+    patch_kinds(monkeypatch, "git", lambda *a, **k: None, raising=False)
+    patch_kinds(monkeypatch, "_file_new_threats", lambda *a, **k: None, raising=False)
+    patch_kinds(monkeypatch, "label_rm", lambda *a, **k: None, raising=False)
+    patch_kinds(
+        monkeypatch, "bd_close", lambda db, rid, why: calls.append(("close", why)), raising=False
+    )
     if not real_notes:
-        monkeypatch.setitem(ns, "notes_append", fake_notes)
-    monkeypatch.setitem(
-        ns,
+        patch_kinds(monkeypatch, "notes_append", fake_notes, raising=False)
+    patch_kinds(
+        monkeypatch,
         "merge_or_hold",
         merge or (lambda *a, **k: calls.append(("merge",))),
+        raising=False,
     )
-    monkeypatch.setitem(ns, "needs_human", lambda *a, **k: calls.append(("human",)))
-    monkeypatch.setitem(ns, "escalate", lambda *a, **k: None)
-    monkeypatch.setitem(ns, "log", lambda m: calls.append(("log", m)))
+    patch_kinds(monkeypatch, "needs_human", lambda *a, **k: calls.append(("human",)), raising=False)
+    patch_kinds(monkeypatch, "escalate", lambda *a, **k: None, raising=False)
+    patch_kinds(monkeypatch, "log", lambda m: calls.append(("log", m)), raising=False)
     rc = {}
     kinds_review.process_review(db, row or {"id": rid}, "review", rc, s)
     return st_impl, calls, notes

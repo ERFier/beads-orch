@@ -93,8 +93,7 @@ from ..ports.units import ChangeUnit
 from ..services import changesecurity
 from ..store import state as state_mod
 from ..store.changes import changes as change_repo
-from . import changeflow, gitops, merge, pool
-from . import events as app_events
+from . import changeflow, gitops, pool
 from . import propagation as flags
 
 # ------------------------------------------------------------------ delta
@@ -288,6 +287,9 @@ def _publish_finished(repo, k, why, row):
     """Publish `UnitClosed` (outcome `finished`) of a change closed without a change merge."""
     from ..core.events import UnitClosed
     from ..platform.util import utc_z
+
+    # inside: importing it at module level would load app.debt and its features for every command
+    from . import events as app_events
 
     name = PurePosixPath(k.split(":", 1)[1]).name
     try:
@@ -491,6 +493,9 @@ def _fx_file_security_review(s: dict, ref: UnitRef, _t: object) -> None:
 @changeflow.effect("change", "security-review>change-merge:approved")
 def _fx_security_approved_merge(s: dict, ref: UnitRef, t: Transition) -> None:
     """Edge `security-review>change-merge:approved`: the change merge starts."""
+
+    # inside: importing it at module level would load app.debt and its features for every command
+    from . import merge
 
     merge._fx_change_ready(s, ref, t)
 

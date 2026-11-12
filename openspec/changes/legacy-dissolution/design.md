@@ -248,7 +248,7 @@ Notes on the cut:
 - The imports go one way: `answer → plan → review → work → common`; `rank` and `summary` use only `common`.
 - `app/kinds/__init__.py` imports every kind module, so the `@kind` handlers and the `ticketflow` effects register when the package is imported, as they did when `kinds` was imported. It re-exports nothing; callers import from the module that defines a name.
 - `PROMPT_RUN_TIME` moves from `cli` to `core.text`, which breaks the lazy edge `kinds` → `cli`.
-- The two lazy imports in `app/specs.py` marked "P2-10 resolves it" become top-level imports where the cycle is gone.
+- The lazy imports in `app/specs.py` marked "P2-10 resolves it" lose their marker, because the cycle through `kinds` is gone. `propagation` moves to the top. `events` and `merge` stay inside their functions for another reason: importing them at module level loads `app.debt`, whose features would then register for every command. That changes what `orch doctor` reports, which REQ-726 rules out.
 
 ## Risks / Trade-offs
 
