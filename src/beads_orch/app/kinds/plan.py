@@ -43,6 +43,7 @@ from ...platform.config import (
 from ...platform.hooks import kind
 from ...platform.util import git, log
 from ...store.changes import changes as change_repo
+from ...store.state import remove_plan_hold
 from ...store.tickets import tickets as ticket_repo
 from .. import gitops as _gitops
 from .. import specs
@@ -303,6 +304,7 @@ def _process_meta_run(db, i, role, rc, s, kind_name, w):
             _write_test_commands(db, tid, res, _live_created(db, tid, ids, True))
         _replan_depends_on(db, i, st, res)
         w.call(_gitops.open_replan_change, db, i, s)
+    remove_plan_hold(s, db, tid)  # the result is applied: the tickets it created may start
     log(f"{tid}: {kind_name} done, created {res.get('created', [])}")
 
 
@@ -329,8 +331,18 @@ def _open_plan_changes(db, i, s, created, w) -> None:
         w.call(_gitops.open_replan_change, db, head, s)
 
 
-def _change_epic(db, tid):
-    """The id of the change epic `tid` is a child of, else "" (a measure planning ticket)."""
+def plan_hold_anchors(db, tid, kind_name) -> list[str]:
+    """The ids whose descendants a running plan or replan of `tid` may create (psvkl); mirrors
+    `_created_ticket`: the run ticket, and for a plan also its change epic."""
+    # an unreadable parent still anchors: fail closed, siblings stay held
+    epic = _change_epic(db, tid, tid.rpartition(".")[0]) if kind_name == "plan" else ""
+    return [tid, epic] if epic else [tid]
+
+
+def _change_epic(db, tid, unreadable=""):
+    """The id of the change epic `tid` is a child of, else "" (a measure planning ticket).
+
+    `unreadable` is returned when the parent cannot be read."""
     parent = tid.rpartition(".")[0]
     if not parent:
         return ""
@@ -338,7 +350,7 @@ def _change_epic(db, tid):
         return parent if issue(db, parent).get("issue_type") == "epic" else ""
     except Exception as e:  # noqa: BLE001
         log(f"{tid}: parent {parent} not readable: {e}")
-        return ""
+        return unreadable
 
 
 def _created_ticket(db, tid, x, descendant, epic="", before=frozenset()):
