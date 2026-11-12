@@ -489,6 +489,19 @@ KEYS: tuple[Key, ...] = (
         since="0.51.0",
     ),
     Key(
+        "repos.*.size_budget",
+        "gate",
+        help="Repo-relative size-budget file (ADR-0169); unset turns the size-debt detector off.",
+        since="0.66.0",
+    ),
+    Key(
+        "repos.*.size_debt_target",
+        "gate",
+        default=0,
+        help="Excess lines over the size limits the size-debt detector tolerates (integer >= 0).",
+        since="0.66.0",
+    ),
+    Key(
         "repos.*.test_budget_s",
         "gate",
         help="Added-test duration budget in seconds.",
