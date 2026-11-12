@@ -1,0 +1,82 @@
+# Size budget (ADR-0169, REQ-727..729): the ratchet over src/ and tests/ Python files.
+slack = 50
+
+[[limit]]
+include = ["src/*.py"]
+lines = 1000
+
+[[limit]]
+include = ["tests/*.py"]
+lines = 1500
+
+[files."src/beads_orch/app/agents.py"]
+lines = 1028
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/app/candidates.py"]
+lines = 2572
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/app/cli/parser.py"]
+lines = 1282
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/app/doctor.py"]
+lines = 2141
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/app/gitops.py"]
+lines = 2168
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/app/kinds/common.py"]
+lines = 1031
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/app/kinds/review.py"]
+lines = 1008
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/app/merge.py"]
+lines = 1023
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/app/pipeline/run.py"]
+lines = 1788
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/core/units.py"]
+lines = 1302
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/platform/config.py"]
+lines = 1765
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/platform/journal.py"]
+lines = 1484
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/platform/layers.py"]
+lines = 1230
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."src/beads_orch/platform/util.py"]
+lines = 1009
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."tests/e2e/test_flow.py"]
+lines = 4673
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."tests/integration/test_pipeline_release.py"]
+lines = 1651
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."tests/unit/test_pipeline_state.py"]
+lines = 1581
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+
+[files."tests/unit/test_state.py"]
+lines = 1687
+reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
