@@ -66,8 +66,8 @@ lines = 1009
 reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
 
 [files."tests/e2e/test_flow.py"]
-lines = 4673
-reason = "recorded at ratchet start (debt-size-detector); reduce through the size-debt candidate"
+lines = 4675
+reason = "recorded at ratchet start (debt-size-detector); +2 by beads-orch-psvkl.4 (plan-running e2e test); reduce through the size-debt candidate"
 
 [files."tests/integration/test_pipeline_release.py"]
 lines = 1651
