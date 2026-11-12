@@ -326,7 +326,7 @@ def test_req508_pool_json_marks_parked_rows_of_two_counted_jobs(parking, tmp_pat
     h.until(lambda: path.exists() and len(json.loads(path.read_text())) == 3)
     rows = json.loads(path.read_text())
     assert [r["parked"] for r in rows] == [True, True, True]
-    assert [r["job"] for r in rows] == ["B", "D", "E"]
+    assert sorted(r["job"] for r in rows) == ["B", "D", "E"]  # thread order is not fixed
     assert all(isinstance(r["parked_since"], str) for r in rows)
     assert len(h.pool.counted_running()) == 2
 
