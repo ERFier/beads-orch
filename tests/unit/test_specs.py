@@ -6,8 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, gitops
+from beads_orch import gitops
 from beads_orch.adapters import specs as adapters_specs
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.specs import (
     TasksLineError,
     parse_tasks_line,

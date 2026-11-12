@@ -828,8 +828,8 @@ def test_req705_fallback_check_expects_the_role(monkeypatch, tid, role, accepted
     rid = "rev-1"
     review = {"id": rid, "labels": [f"role:{role}"], "description": f"Review of {tid}"}
     monkeypatch.setattr(kinds, "issue", lambda db, t: impl)
-    monkeypatch.setattr(kinds.shared, "review_of", lambda i: tid)
-    monkeypatch.setattr(kinds.shared, "adopt", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.store.shared.review_of", lambda i: tid)
+    monkeypatch.setattr("beads_orch.app.shared.adopt", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "_process_review", lambda *a, **k: None)
     linked: list = []
     monkeypatch.setattr(kinds, "needs_human", lambda *a, **k: linked.append("human"))

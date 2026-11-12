@@ -11,8 +11,7 @@ from __future__ import annotations
 import subprocess
 from collections.abc import Callable, Iterable
 
-from .. import state
-from ..beads import (
+from ..adapters.beads.bd import (
     RELEASE_AFTER_KEY,
     issue,
     metadata_support,
@@ -23,11 +22,12 @@ from ..beads import (
 from ..core.candidates import id_ok
 from ..core.events import Event
 from ..core.units import MiniChangeRecord, UnitKind, UnitRef
-from ..platform import hooks
+from ..platform import hooks, statelock
 from ..platform.config import all_dbs, key
 from ..platform.util import change_name_of, log, utc_z
 from ..ports.units import ChangeUnit
 from ..services import propagation as policy
+from ..store import state
 from ..store.changes import changes as change_repo
 
 SECTION = "carries"
@@ -70,7 +70,7 @@ def _request(db: str, ticket: str, role: str, parent: str | None, sources: list[
             written[0] = True
         return doc
 
-    state._rewrite_state(apply_, "flag-propagation")
+    statelock._rewrite_state(apply_, "flag-propagation")
     return written[0]
 
 

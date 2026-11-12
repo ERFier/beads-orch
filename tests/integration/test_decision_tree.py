@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import state
+from beads_orch.app import state_text
 from beads_orch.platform.config import C
 
 REPO = "csaf-toolkit"
@@ -30,7 +30,7 @@ def test_decision_joins_epic_and_change_of_blocked_member(workspace):
     kid = ws.bd(REPO, "create", "Kid", "-t", "task", "--parent", epic, "-d", "x", "-l", "change:x")[
         "id"
     ]
-    state.add_pending_decision(_q(ws, REPO, kid), "A) go")
+    state_text.add_pending_decision(_q(ws, REPO, kid), "A) go")
     (doc,) = _decisions(ws, REPO)
     assert doc["id"].startswith(epic + ".")
     assert "change:x" in doc["labels"]
@@ -42,7 +42,7 @@ def test_decision_joins_epic_without_change_label(workspace):
     _load(ws)
     epic = ws.bd(REPO, "create", "Epic", "-t", "epic", "-d", "x")["id"]
     kid = ws.bd(REPO, "create", "Kid", "-t", "task", "--parent", epic, "-d", "x")["id"]
-    state.add_pending_decision(_q(ws, REPO, kid), "A) go")
+    state_text.add_pending_decision(_q(ws, REPO, kid), "A) go")
     (doc,) = _decisions(ws, REPO)
     assert doc["id"].startswith(epic + ".")
     assert not any(lb.startswith("change:") for lb in doc["labels"])
@@ -51,7 +51,7 @@ def test_decision_joins_epic_without_change_label(workspace):
 def test_decision_without_blocked_ticket_is_standalone(workspace):
     ws = workspace()
     _load(ws)
-    state.add_pending_decision(_q(ws, REPO, None), "A) go")
+    state_text.add_pending_decision(_q(ws, REPO, None), "A) go")
     (doc,) = _decisions(ws, REPO)
     assert "." not in doc["id"]
 
@@ -60,7 +60,7 @@ def test_decision_for_ticket_outside_a_tree_is_standalone(workspace):
     ws = workspace()
     _load(ws)
     top = ws.bd(REPO, "create", "Top", "-t", "task", "-d", "x", "-l", "change:x")["id"]
-    state.add_pending_decision(_q(ws, REPO, top), "A) go")
+    state_text.add_pending_decision(_q(ws, REPO, top), "A) go")
     (doc,) = _decisions(ws, REPO)
     assert "." not in doc["id"]
     assert not any(lb.startswith("change:") for lb in doc["labels"])
@@ -74,7 +74,7 @@ def test_system_level_decision_is_unchanged(workspace):
         "id"
     ]
     mirror = {"db": C.system, "id": "sys-1"}
-    state.add_pending_decision(_q(ws, REPO, kid, mirror=mirror), "A) go")
+    state_text.add_pending_decision(_q(ws, REPO, kid, mirror=mirror), "A) go")
     assert not _decisions(ws, REPO)
     (doc,) = _decisions(ws, C.system)
     assert "." not in doc["id"]
@@ -89,7 +89,7 @@ def test_req366_document_decision_ticket(workspace):
     kid = ws.bd(REPO, "create", "Kid", "-t", "task", "--parent", epic, "-d", "x", "-l", "change:x")[
         "id"
     ]
-    state.add_pending_decision(_q(ws, REPO, kid), "A) go")
+    state_text.add_pending_decision(_q(ws, REPO, kid), "A) go")
     (doc,) = _decisions(ws, REPO)
     assert "result field `decision`" in doc["description"]
     assert "decisions file" not in doc["description"]

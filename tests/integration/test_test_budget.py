@@ -8,13 +8,15 @@ import subprocess
 
 import pytest
 
-from beads_orch import beads, gitops, shared, state
+from beads_orch import gitops
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import debt, reactions
 from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
 from beads_orch.core.events import UnitMerged
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.platform.config import C
+from beads_orch.store import state
 from tests.integration.test_change_merge import commit, env, g, rev  # noqa: F401  (fixture)
 
 _find_keyed = beads.find_keyed
@@ -350,7 +352,8 @@ def bdlog(budget, monkeypatch):
 
     # shared.write keeps module-level caches that leak between tests and would add a metadata
     # `update` to the ordered write log depending on test order
-    monkeypatch.setattr(shared, "write", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.store.shared.write", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.shared.write", lambda *a, **k: None)
     monkeypatch.setattr(beads, "bd", fake_bd)
     monkeypatch.setattr(gitops, "bd_close", bd_close)
     monkeypatch.setattr(

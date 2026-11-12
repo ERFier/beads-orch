@@ -6,8 +6,10 @@ import json
 
 import pytest
 
-from beads_orch import beads, shared, state
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.app import shared as app_shared
 from beads_orch.platform.config import C
+from beads_orch.store import shared, state
 from beads_orch.store.tickets import tickets
 
 DB = "csaf-toolkit"
@@ -123,10 +125,11 @@ def test_req410_save_state_writes_after_the_lock(workspace, monkeypatch):
     real = shared.write
 
     def spy(changed, st):
-        held.append((state.C.data / "state.lock").exists())
+        held.append((C.data / "state.lock").exists())
         real(changed, st)
 
-    monkeypatch.setattr(shared, "write", spy)
+    monkeypatch.setattr("beads_orch.store.shared.write", spy)
+    monkeypatch.setattr("beads_orch.app.shared.write", spy)
     state.save_state(s)
     assert held == [False]
     assert _record(ws, tid)["attempts"] == 3
@@ -178,17 +181,17 @@ def test_req414_migration(workspace, tmp_path, monkeypatch, capfd, case):
     _load(ws)
     if case == "Retry after a failure":
         monkeypatch.setenv("FAKE_BD_FAIL", f"update {a} ")
-        shared.migrate(s)
+        app_shared.migrate(s)
         assert DB not in s.get("beads_migrated", {})
         assert "metadata" not in ws.issues(DB)[a]
         monkeypatch.delenv("FAKE_BD_FAIL")
         _load(ws)  # the next start
-        shared.migrate(s)
+        app_shared.migrate(s)
         assert DB in s["beads_migrated"]
         assert _record(ws, a)["attempts"] == 1
         assert len(_set_metadata_calls(log, b)) == 1
         return
-    shared.migrate(s)
+    app_shared.migrate(s)
     if case == "First start":
         assert _record(ws, a)["attempts"] == 1 and _record(ws, b)["attempts"] == 1
         assert "metadata" not in ws.issues(DB)[c]
@@ -211,7 +214,7 @@ def test_req414_migration_reads_more_than_fifty_hold_labelled_tickets(workspace,
         ws.bd(DB, "close", t)
     s = {"tickets": {f"{DB}:{t}": {"attempts": 1} for t in ids}}
     _load(ws)
-    shared.migrate(s)
+    app_shared.migrate(s)
     assert DB in s["beads_migrated"]
     assert all(_record(ws, t)["attempts"] == 1 for t in ids)
 

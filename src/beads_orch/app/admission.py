@@ -14,11 +14,11 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from ..beads import has_label, issue, open_issues
+from ..adapters.beads.bd import has_label, issue, open_issues
 from ..core import dispatch
 from ..core.admission import StartRequest
 from ..core.dispatch import check_change_name, valid_mark
-from ..core.text import one_line
+from ..core.text import clean_reason, one_line
 from ..core.units import (
     BugBatchRecord,
     MiniChangeRecord,
@@ -41,10 +41,10 @@ from ..services.admission import (
     change_merge_priority,
     rank_key,
 )
-from ..state import clean_reason, dispatch_pause, pause_entries, runs
 from ..store.changes import changes as change_repo
 from ..store.runs import _ID_OK
 from ..store.runs import runs as run_repo
+from ..store.state import dispatch_pause, pause_entries, runs
 from . import dispatch as app_dispatch
 
 _MALFORMED: set[str] = set()

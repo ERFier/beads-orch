@@ -15,23 +15,13 @@ from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any, NamedTuple, TypeGuard
 
-from . import approval, decisions, pool
+from . import approval, pool
 from .adapters import gate as gate_adapter
-from .adapters.gatebackends import _ID_OK
-from .adapters.git import vcs
-from .adapters.notify import event as notify_event
-from .adapters.notify import safe, ticket_text
-from .app import changeflow, ticketflow
-from .app import dispatch as app_dispatch
-from .app import gate as gates
-from .app.admission import count as slot_count
-from .app.admission import limit as slot_limit
-from .beads import (
+from .adapters.beads.bd import (
     all_issues,
     bd_close,
     bd_create,
     change_members,
-    change_value_ok,
     dep_add,
     depends_transitively,
     ensure_ticket,
@@ -48,9 +38,19 @@ from .beads import (
     set_role,
     set_status,
 )
+from .adapters.gatebackends import _ID_OK
+from .adapters.git import vcs
+from .adapters.notify import event as notify_event
+from .adapters.notify import safe, ticket_text
+from .app import changeflow, ticketflow
+from .app import decisions as app_decisions
+from .app import dispatch as app_dispatch
+from .app import gate as gates
+from .app.admission import count as slot_count
+from .app.admission import limit as slot_limit
 from .core import approval as core_approval
 from .core import dispatch
-from .core.text import one_line
+from .core.text import OID_RE, change_value_ok, one_line
 from .core.units import MiniChangeRecord, ResolutionRecord, TicketRecord, UnitKind, UnitRef
 from .platform import confkeys, journal
 from .platform.config import (
@@ -72,16 +72,12 @@ from .platform.util import bug_batch_of, git, log, replan_of, sh, utc_z
 from .ports.units import ChangeUnit
 from .services import gate as gate_policy
 from .services.admission import change_merge_priority  # noqa: F401 - re-export (tests, ADR-0117)
-from .state import (
-    OID_RE,
-    IdNumber,
-    load_state,
-    save_state,
-)
+from .store import decisions
 from .store.changes import changes as change_repo
 from .store.merges import steps as merge_steps
 from .store.questions import questions as question_repo
 from .store.runs import runs as run_repo
+from .store.state import IdNumber, load_state, save_state
 from .store.tickets import tickets as ticket_repo
 
 RESULT_NAME = ".orch-result.json"  # always in the agent's working directory
@@ -1115,7 +1111,7 @@ def _prepare_decision(s: dict, db: str, tid: str, i: dict, dscope: str) -> str |
         return None
     v = label_value(i, "change:")
     try:
-        nxt = decisions.ensure_record(db, tid, rec, v if v and change_value_ok(v) else None)
+        nxt = app_decisions.ensure_record(db, tid, rec, v if v and change_value_ok(v) else None)
     except Exception as e:  # noqa: BLE001
         return f"decision record not created: {type(e).__name__}"
     if nxt is not rec:

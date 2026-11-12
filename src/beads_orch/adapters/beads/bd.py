@@ -15,11 +15,11 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from .core.text import one_line
-from .platform.config import all_dbs, repo_path
-from .platform.feature_registry import Feature, register_feature
-from .platform.util import log, sh
-from .shared import instance_id, known_instance_id
+from ...core.text import one_line
+from ...platform.config import all_dbs, repo_path
+from ...platform.feature_registry import Feature, register_feature
+from ...platform.instance import instance_id, known_instance_id
+from ...platform.util import log, sh
 
 HOLD_LABELS = frozenset({"awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"})
 
@@ -261,6 +261,14 @@ def gc(db: str) -> GcResult:
 
 def one(d):
     return (d[0] if d else {}) if isinstance(d, list) else (d or {})
+
+
+def locate(tid: str) -> str | None:
+    """The database whose `bd show` returns `tid`, in configured order, or None."""
+    for db in all_dbs():
+        if one(bd(db, "show", tid, js=True, check=False)).get("id") == tid:
+            return db
+    return None
 
 
 def issue(db, tid):
@@ -889,11 +897,6 @@ def ready(db):
     return d.get("issues", []) if isinstance(d, dict) else d
 
 
-def change_value_ok(v: str) -> bool:
-    """Whether `v` can be the value of a change label (REQ-39)."""
-    return bool(v) and "," not in v and all(c.isprintable() and not c.isspace() for c in v)
-
-
 def related(a: str, b: str) -> bool:
     """Whether the ids are equal or one is a dotted ancestor of the other (ADR-0012)."""
     return a == b or a.startswith(b + ".") or b.startswith(a + ".")
@@ -960,19 +963,6 @@ def has_label(db, x, lb):
     if "status" in x:
         return lb in labels(x)
     return lb in (x.get("labels") or labels(issue(db, x["id"])))
-
-
-def find_db(tid, state=None):
-    if state:
-        from .store.tickets import tickets
-
-        known = tickets(state).db_of(tid)
-        if known is not None:
-            return known
-    for db in all_dbs():
-        if one(bd(db, "show", tid, js=True, check=False)).get("id") == tid:
-            return db
-    return None
 
 
 register_feature(

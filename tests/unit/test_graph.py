@@ -10,7 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, graph
+from beads_orch import graph
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.graph import Mode
 from beads_orch.services.flowview import GraphView, InstanceView, RowFacts, status_of
 from beads_orch.services.readmodel import Need

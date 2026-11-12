@@ -14,11 +14,13 @@ from typing import Any
 from .. import approval
 from ..adapters.reviewreq import (
     NOT_REGISTERED,
+    NOT_UNDERSTOOD,
     REQUEST_FAILED,
+    Approval,
     Request,
     ReviewError,
+    _baseline,
     _fail,
-    _read_approval,
     _sha,
     build_body,
     build_title,
@@ -27,7 +29,9 @@ from ..adapters.reviewreq import (
 )
 from ..core import approval as core_approval
 from ..platform import hooks
-from ..platform.util import log
+from ..platform.config import key
+from ..platform.util import log, utc_z
+from ..store.state import approval_of
 from ..store.tickets import tickets
 
 
@@ -157,3 +161,64 @@ hooks.register_feature(
     ),
     module=__name__,
 )
+
+
+def _read_approval(db: str, i: dict, s: dict, rec: dict, table: dict, approvers: set) -> bool:
+    from .. import gitops
+    from ..adapters.notify import event, ticket_text
+    from ..core.text import one_line
+
+    tid = i["id"]
+    cls = hooks.REVIEW_PROVIDERS.get(table.get("provider", ""))
+    tip = gitops.approval_tip(db, tid, i, s)
+    pushed = rec.get("pushed_tip")
+    if cls is None or tip is None or pushed != tip:
+        return False
+    old = approval_of(s, db, tid)
+    recorded = bool(old and old["tip"] == tip)
+    ctx = make_ctx(db, table.get("project", ""), table.get("api_url", ""))
+    req = Request(rec["number"], rec.get("url"), tip)
+    got = cls().approval(ctx, req)  # validated by the provider through validate_approval
+    if not isinstance(got, Approval):
+        raise ReviewError(NOT_UNDERSTOOD)
+    blocking = sorted(got.changes_requested_by & approvers)
+    if blocking:
+        rec["changes_requested_by"] = blocking
+    else:
+        rec.pop("changes_requested_by", None)
+    if recorded:  # the approval stays; only the change request is shown in orch pending
+        return False
+    counted = got.approved_by
+    if not getattr(cls, "approvals_at_head", True):
+        if got.head != tip:
+            return False
+        base = _baseline(rec)
+        if base is None or base[0] != tip:
+            rec["baseline"] = {"tip": tip, "logins": sorted(got.approved_by)}
+            log(
+                f"review request: {db}/{approval.clean(tid)}: baseline stored at {tip[:12]} "
+                f"({len(got.approved_by)} logins)"
+            )
+            return True
+        kept = base[1] & got.approved_by
+        if kept != base[1]:
+            rec["baseline"] = {"tip": tip, "logins": sorted(kept)}
+        counted = got.approved_by - kept
+    chosen = sorted(counted & approvers)
+    if got.head != tip or not chosen or blocking:
+        return False
+    by = one_line(f"{table.get('provider', '')}:{chosen[0]}", 64)
+    s.setdefault("approvals", {})[key(db, tid)] = {
+        "by": by,
+        "at": utc_z(),
+        "tip": tip,
+    }
+    log(f"review request: {db}/{approval.clean(tid)}: approved by {by} at {tip[:12]}")
+    event(
+        "message",
+        f"{ticket_text(db, tid, str(i.get('title') or ''))}: approved by {by} on the review "
+        "request; it merges at the next pass.",
+        db=db,
+        subject=f"{db}:{tid}:review-approved",
+    )
+    return True

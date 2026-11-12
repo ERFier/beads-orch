@@ -10,15 +10,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, pipeline, state
+from beads_orch import gitops, pipeline
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
 from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
 from beads_orch.app import reactions, specs
-from beads_orch.platform import hooks
+from beads_orch.platform import hooks, statelock
 from beads_orch.platform.config import C
 from beads_orch.services.events import EventBus
+from beads_orch.store import state
 from beads_orch.store.tickets import tickets
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
@@ -103,18 +104,18 @@ SECTIONS = ("release_triggers", "release_requested", "release_pipeline", "releas
 
 def pull(e):
     """What the pass's `save_state` does: adopt the sections the subscriber wrote to disk."""
-    disk = state._read_state_doc("test")
+    disk = statelock._read_state_doc("test")
     for sec in SECTIONS:
         e.s[sec] = dict(disk.get(sec) or {})
 
 
 def push(e):
     """What the pass's `save_state` does: write the sections of the pass to disk."""
-    state._rewrite_state(lambda d: {**d, **{k: e.s.get(k, {}) for k in SECTIONS}}, "test")
+    statelock._rewrite_state(lambda d: {**d, **{k: e.s.get(k, {}) for k in SECTIONS}}, "test")
 
 
 def seed(e, **sections):
-    state._rewrite_state(lambda d: {**d, **sections}, "test")
+    statelock._rewrite_state(lambda d: {**d, **sections}, "test")
 
 
 def triggers(e):
@@ -504,12 +505,12 @@ def test_req599_a_failed_state_rewrite_is_caught_by_the_bus_and_the_merge_stays(
         raise RuntimeError("state: cannot read state.json")
 
     with monkeypatch.context() as m:
-        m.setattr(state, "_rewrite_state", broken)
+        m.setattr(statelock, "_rewrite_state", broken)
         assert gitops.do_merge("app", "app-7", env.s)[0] is True  # no exception out of the merge
     assert ("close", "app-7") in env.events
     assert any("release-trigger failed" in x for x in env.logs)
     assert "app-7.py" in g(env.repo, "ls-tree", "--name-only", "develop")
-    assert state._read_state_doc("test").get("release_triggers", {}) == {}
+    assert statelock._read_state_doc("test").get("release_triggers", {}) == {}
 
 
 @pytest.mark.req("REQ-599")
@@ -518,8 +519,8 @@ def test_req599_the_passes_save_state_keeps_the_trigger_the_subscriber_wrote(env
     ticket_branch(env, "app-7", "develop")
     s = env.s
     assert gitops.do_merge("app", "app-7", s)[0] is True
-    assert list(state._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
+    assert list(statelock._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
     state.save_state(s)  # the pass's in-memory state never saw the trigger
-    assert list(state._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
+    assert list(statelock._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
     assert list(s["release_triggers"]) == ["app:app-7"]
     assert release_tick(env)["by"] == ["app-7"] and env.calls == ["release"]

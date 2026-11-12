@@ -10,19 +10,7 @@ from string import Template
 from typing import Any, NamedTuple
 
 from .. import gitops
-from ..beads import (
-    _fresh_reads,
-    all_issues,
-    change_value_ok,
-    dep_add,
-    is_epic,
-    issue,
-    label_add,
-    labels,
-    open_descendants,
-    open_issues,
-    role_of,
-)
+from ..core.text import change_value_ok
 from ..core.units import (
     BugBatchRecord,
     ChangeRecord,
@@ -39,6 +27,18 @@ from ..platform.util import bug_batch_of, git, log, replan_of
 from ..ports.spec_format import SpecFormat
 from ..ports.units import ChangeUnit
 from . import openspec, speckit
+from .beads.bd import (
+    _fresh_reads,
+    all_issues,
+    dep_add,
+    is_epic,
+    issue,
+    label_add,
+    labels,
+    open_descendants,
+    open_issues,
+    role_of,
+)
 
 SPEC_LINE = re.compile(r"^Spec:\s*(?:(?P<repo>[\w.-]+):)?(?P<path>[^\s:]+)\s*$", re.MULTILINE)
 

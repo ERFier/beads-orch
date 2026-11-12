@@ -10,10 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import state as state_mod
 from beads_orch.app import gate as gates
+from beads_orch.core import text as core_text
+from beads_orch.platform import statelock
 from beads_orch.platform.config import C
-from beads_orch.state import load_state, save_state
+from beads_orch.store import state as state_mod
+from beads_orch.store.state import load_state, save_state
 
 from .entry_ctx import EntryContext
 
@@ -477,7 +479,7 @@ def test_pause_end(for_, until, expected, monkeypatch):
     ],
 )
 def test_req187_clean_reason(text, expected):
-    got = state_mod.clean_reason(text)
+    got = core_text.clean_reason(text)
     assert got == expected
     assert not any(unicodedata.category(c).startswith("C") for c in got)
 
@@ -767,7 +769,7 @@ def test_old_running_marker_is_kept_by_a_save(st):
 
 
 def test_req264_runs_entries_of_two_state_copies_are_both_kept(st):
-    from beads_orch.state import add_run, remove_run, runs
+    from beads_orch.store.state import add_run, remove_run, runs
 
     s1, s2 = load_state(), load_state()
     add_run(s1, "1-1", {"kind": "ticket", "db": "a", "tid": "a-1", "pid": 1, "merging": None})
@@ -783,7 +785,7 @@ def test_req264_runs_entries_of_two_state_copies_are_both_kept(st):
 
 
 def test_runs_skips_malformed_entries():
-    from beads_orch.state import runs
+    from beads_orch.store.state import runs
 
     s = {"runs": {"a": {"tid": "x", "db": "d"}, "b": "junk", "c": {"tid": 5}}}
     assert set(runs(s)) == {"a"}
@@ -916,7 +918,7 @@ def test_req14_e_questions_since_replan(st, monkeypatch, at, want):
 def test_req264_tickets_entries_of_two_state_copies_are_both_kept_and_runs_end_empty(st):
     import threading
 
-    from beads_orch.state import add_run, remove_run
+    from beads_orch.store.state import add_run, remove_run
 
     s1, s2 = load_state(), load_state()
     for s, n in ((s1, 1), (s2, 2)):
@@ -962,7 +964,7 @@ def test_req264_tickets_entries_of_two_state_copies_are_both_kept_and_runs_end_e
         lambda: load_state(),
         lambda: save_state({"tickets": {}}),
         lambda: state_mod.reserve_ids("db", "ADR-", 1, "t", [], [], "now"),
-        lambda: state_mod.take_remote_run("db", "b", 1, "2026-11-01"),
+        lambda: statelock.take_remote_run("db", "b", 1, "2026-11-01"),
     ],
     ids=["load", "save", "ids", "remote"],
 )
@@ -976,7 +978,7 @@ def test_every_state_path_refuses_an_unreadable_document_alike(st, content, call
 
 @pytest.fixture
 def store(monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     out = SimpleNamespace(created=[], rows=[], fail=False, links=[])
 
@@ -1009,7 +1011,7 @@ def store(monkeypatch):
 
 
 def test_ensure_ticket_reuses_the_ticket_of_a_key_after_lost_state(store):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     first = beads.ensure_ticket("db", "human:r1:0", "Held", "text", ["human-task"])
     store.rows[0]["status"] = "closed"  # a human closed it while orch was down
@@ -1020,7 +1022,8 @@ def test_ensure_ticket_reuses_the_ticket_of_a_key_after_lost_state(store):
 
 
 def test_backlog_and_flaky_tickets_are_found_again_with_and_without_a_marker(store, monkeypatch):
-    from beads_orch import beads, cli
+    from beads_orch import cli
+    from beads_orch.adapters.beads import bd as beads
 
     monkeypatch.setattr(cli, "agent_db", lambda a: "db")
     monkeypatch.setattr(cli, "bd_create", beads.bd_create)
@@ -1062,7 +1065,7 @@ def test_backlog_reuses_a_pre_marker_finding_and_repairs_only_a_missing_link(
 
 
 def test_ensure_ticket_with_closed_ok_false_creates_a_new_ticket_for_a_new_episode(store):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     beads.ensure_ticket("db", "hold:r1", "Held", "text", [], closed_ok=False)
     store.rows[0]["status"] = "closed"
@@ -1070,7 +1073,7 @@ def test_ensure_ticket_with_closed_ok_false_creates_a_new_ticket_for_a_new_episo
 
 
 def test_a_failed_lookup_creates_nothing(store):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     store.fail = True
     with pytest.raises(RuntimeError):
@@ -1081,7 +1084,7 @@ def test_a_failed_lookup_creates_nothing(store):
 
 
 def test_create_child_with_a_key_reuses_the_ticket_and_keeps_the_fallback(store, monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k") == ("t1", True)
     assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k") == ("t1", True)
@@ -1101,7 +1104,7 @@ def test_create_child_with_a_key_reuses_the_ticket_and_keeps_the_fallback(store,
 def test_create_child_replay_after_a_fallback_creation_reports_it_and_repairs_the_link(
     store, monkeypatch
 ):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     def no_parent(db, title, desc, lbls, prio=2, parent=None, itype="task", **kw):
         if parent == "p":
@@ -1131,7 +1134,7 @@ def replay(store, monkeypatch):
 
     Returns the orch-key line of the ticket; a key with closed_ok=True is reused after the
     close, one with closed_ok=False only while the ticket is open."""
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     def run(modules, site, closed_ok):
         for mod in modules:
@@ -1182,7 +1185,7 @@ def test_follow_up_replay_reuses_the_ticket_even_when_closed(replay, monkeypatch
     )
 
     def site():
-        from beads_orch import beads
+        from beads_orch.adapters.beads import bd as beads
 
         rec = {"db": "db", "name": "x", "commit": "a" * 40, "change": None}
         monkeypatch.setattr(pipeline, "_update_record", lambda *a: None)
@@ -1214,7 +1217,8 @@ def test_conflict_resolution_replay_reuses_an_open_ticket_only(replay, monkeypat
 def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, monkeypatch):
     from contextlib import contextmanager
 
-    from beads_orch import beads, kinds
+    from beads_orch import kinds
+    from beads_orch.adapters.beads import bd as beads
     from beads_orch.platform import config
 
     @contextmanager
@@ -1256,7 +1260,7 @@ def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, mo
     monkeypatch.setattr(
         kinds, "run_agent", lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"})
     )
-    monkeypatch.setattr(kinds.decisions, "check", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.decisions.check", lambda *a: None)
     monkeypatch.setattr(kinds, "git", lambda *a, **k: SimpleNamespace(returncode=1))
 
     def site():
@@ -1293,7 +1297,8 @@ class _Saved:
 
 @pytest.fixture
 def asks(store, monkeypatch, tmp_path):
-    from beads_orch import beads, cli
+    from beads_orch import cli
+    from beads_orch.adapters.beads import bd as beads
 
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
     monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
@@ -1360,7 +1365,8 @@ def test_ask_reuse_replay_after_lost_question_state_reuses_the_ticket(asks, monk
 
 @pytest.fixture
 def keyed(store, monkeypatch):
-    from beads_orch import beads, kinds, pipeline
+    from beads_orch import kinds, pipeline
+    from beads_orch.adapters.beads import bd as beads
 
     monkeypatch.setattr(kinds, "bd_create", beads.bd_create)
     monkeypatch.setattr(pipeline, "bd_create", beads.bd_create)
@@ -1480,7 +1486,7 @@ def test_every_orch_created_ticket_goes_through_a_key():
     src = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
     unkeyed: list[str] = []
     for path in sorted(src.rglob("*.py")):
-        if path.name != "beads.py":
+        if path.relative_to(src).parts[:2] != ("adapters", "beads"):  # the Beads adapter itself
             name = path.relative_to(src).as_posix()
             unkeyed += _unkeyed_creations(path.read_text(encoding="utf-8"), name)
     assert unkeyed == []

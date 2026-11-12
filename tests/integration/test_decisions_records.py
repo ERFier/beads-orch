@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import beads, decisions
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.app import decisions as app_decisions
 from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
 
@@ -21,7 +22,7 @@ def ws(workspace):
 
 def test_req357_record_fields(ws, monkeypatch):
     text = "Use one issue per decision " + "and keep it short " * 8
-    rid, sha = decisions.create(
+    rid, sha = app_decisions.create(
         DB,
         text,
         source="ticket x-1, ADR ADR-0074",
@@ -52,4 +53,4 @@ def test_req357_record_fields(ws, monkeypatch):
 
     monkeypatch.setattr(beads, "bd_create", boom)
     with pytest.raises(ValueError):
-        decisions.create(DB, "-rf is bad", source="x", adr=None, areas=[], change=None)
+        app_decisions.create(DB, "-rf is bad", source="x", adr=None, areas=[], change=None)

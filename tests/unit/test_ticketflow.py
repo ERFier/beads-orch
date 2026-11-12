@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, state
+from beads_orch import gitops
 from beads_orch.app import events, ticketflow
 from beads_orch.core.events import UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
+from beads_orch.store import state
 from beads_orch.store.tickets import tickets
 
 GREEN = "attempt-gate>review:green"

@@ -9,7 +9,8 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import agents, beads
+from beads_orch import agents
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.platform import config
 from beads_orch.platform.config import Config
 

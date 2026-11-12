@@ -8,8 +8,8 @@ import pytest
 
 from beads_orch.core.units import PendingReview, StaleRecord, UnitKind
 from beads_orch.platform.config import C
-from beads_orch.state import load_state, save_state
 from beads_orch.store import tickets as store_mod
+from beads_orch.store.state import load_state, save_state
 from beads_orch.store.tickets import tickets
 
 DB = "db"

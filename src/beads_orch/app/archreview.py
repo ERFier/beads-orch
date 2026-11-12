@@ -10,14 +10,15 @@ import statistics
 from datetime import datetime
 from pathlib import PurePosixPath
 
-from .. import decisions, state
-from ..beads import bd_create, ensure_ticket, list_issues, notes_append
-from ..platform import config, hooks, journal
+from ..adapters.beads.bd import bd_create, ensure_ticket, list_issues, notes_append
+from ..platform import config, hooks, journal, statelock
 from ..platform.config import C, all_dbs
 from ..platform.util import git, log, parse_time, utc_z
 from ..services import archreview as review
+from ..store import decisions, state
 from ..store._fields import thaw
 from ..store.tickets import tickets
+from . import decisions as app_decisions
 
 SECTION = "architecture_review"
 _logged: set[str] = set()  # repos whose malformed entry was logged (once per process)
@@ -49,7 +50,7 @@ def record(db: str, *, change: bool = False, request: str | None = None) -> None
             section[db] = entry
             return doc
 
-        state._rewrite_state(apply, "architecture-review")
+        statelock._rewrite_state(apply, "architecture-review")
     except Exception as ex:  # noqa: BLE001 - a trigger never stops the loop
         log(f"{db}: architecture review record failed: {type(ex).__name__}")
 
@@ -140,7 +141,7 @@ def _adrs(db: str, base: str, start: datetime) -> list[str]:
 
 
 def _decisions(s: dict, db: str, start: datetime) -> list[str]:
-    rows = decisions.records(db)
+    rows = app_decisions.records(db)
     found = []
     for rid, entry in decisions.registry(s, db).items():
         row = rows.get(rid)
@@ -201,7 +202,7 @@ def _triggers(entry: dict, every: int | None) -> str:
 
 
 def _file_one(s: dict, db: str, cfg: dict) -> None:
-    doc = state._read_state_doc("architecture-review")
+    doc = statelock._read_state_doc("architecture-review")
     section = doc.get(SECTION)
     entry, _bad = review.read_entry(section.get(db) if isinstance(section, dict) else None)
     if not review.due(entry, cfg["every"], cfg["on"]):
@@ -239,7 +240,7 @@ def _file_one(s: dict, db: str, cfg: dict) -> None:
         sec[db] = review.reset(cur, tid, filed)
         return disk
 
-    state._rewrite_state(apply, "architecture-review")
+    statelock._rewrite_state(apply, "architecture-review")
     log(f"{db}: architecture review: filed {tid} ({trigger})")
 
 

@@ -12,8 +12,8 @@ from pathlib import Path
 import pytest
 
 import beads_orch
+from beads_orch.adapters.beads.bd import key_part
 from beads_orch.agents import render, write_agent_wrapper
-from beads_orch.beads import key_part
 from beads_orch.platform.config import C
 from tests.conftest import PROC_DEADLINE
 

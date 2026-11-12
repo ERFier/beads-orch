@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import pool, state
+from beads_orch import pool
 from beads_orch.adapters import gatebackends
 from beads_orch.core import text as core_text
 from beads_orch.platform import journal, statelock
@@ -71,7 +71,7 @@ def test_failures_return_false(jd, monkeypatch, capsys, kind):
         monkeypatch.setattr(os, "open", _boom(OSError("secret")))
         name = "OSError"
     elif kind == "timeout":
-        monkeypatch.setattr(state, "state_lock", _boom(TimeoutError("x")))
+        monkeypatch.setattr("beads_orch.platform.statelock.state_lock", _boom(TimeoutError("x")))
         monkeypatch.setattr(journal, "state_lock", _boom(TimeoutError("x")))
         name = "TimeoutError"
     else:

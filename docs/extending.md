@@ -2046,7 +2046,7 @@ files   = ["orch-plugins/ci.py"]     # files relative to orch.toml
 A kind is a processor for every role with `kind = "<name>"`:
 
 ```python
-from beads_orch.beads import bd_close
+from beads_orch.adapters.beads.bd import bd_close
 from beads_orch.platform.hooks import kind
 
 
@@ -2376,7 +2376,7 @@ beads-orch is developed with its own workflow. Add it to your workspace like any
 
 Code inside orch reaches Beads and git through two ports in `src/beads_orch/ports/` ([Target architecture](architecture-target.md), ADR-0119). They are `typing.Protocol` classes marked `runtime_checkable`, so any object with the right methods satisfies them:
 
-- **`Tracker`** (`ports/tracker.py`) covers one Beads database. The adapter is `adapters.beads.BeadsTracker`, obtained with `tracker(db)`. Every method makes one call to a named function in `beads.py`, so the pass cache, the call counting and the per-database lock apply to it. No module other than `beads.py` calls `beads.bd`.
+- **`Tracker`** (`ports/tracker.py`) covers one Beads database. The adapter is `adapters.beads.BeadsTracker`, obtained with `tracker(db)`. Every method makes one call to a named function in `adapters/beads/bd.py`, so the pass cache, the call counting and the per-database lock apply to it. No module other than `adapters/beads/bd.py` calls `bd`.
 - **`Vcs`** (`ports/vcs.py`) covers one repo. The adapter is `adapters.git.GitVcs`, obtained with `vcs(db)`. It contains the single branch mover of ADR-0019: `merge_into(source, target, *, allowed, trailers=()) -> MergeOutcome` and `move_branch(target, new, old, *, allowed, message="") -> MoveOutcome`. The `allowed` predicate is required and stays policy in `gitops` (`movable`, `release_movable`). A target it rejects gets kind `refused` before anything is read or written. `adapters/git.py` is the only module that passes `update-ref` or `commit-tree` to git.
 
 `tests/unit/test_port_boundaries.py` checks both rules in the gate.

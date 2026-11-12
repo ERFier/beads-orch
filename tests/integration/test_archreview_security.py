@@ -12,8 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import beads, kinds, state
+from beads_orch import kinds
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import archreview, reactions
+from beads_orch.platform import statelock
 from beads_orch.services import archreview as review
 from tests.integration.test_archreview import (  # noqa: F401  (gd is a fixture)
     DB,
@@ -350,7 +352,7 @@ def test_req703_candidate_filing_failure_is_logged_and_keeps_the_findings(gd, mo
     monkeypatch.setenv("FAKE_BD_FAIL", "create")
     reactions.architecture_review(merged_review())  # does not raise
     assert candidates(gd) == []
-    kept = state._read_state_doc("test")["tickets"][f"{DB}:{RID}"]["structural_debt"]
+    kept = statelock._read_state_doc("test")["tickets"][f"{DB}:{RID}"]["structural_debt"]
     assert kept == [finding("Split cli.py")]
     assert any("candidate failed" in x or "filing failed" in x for x in gd.logs)
     monkeypatch.delenv("FAKE_BD_FAIL")

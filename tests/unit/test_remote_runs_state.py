@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import state
+from beads_orch.platform import statelock
 from beads_orch.platform.config import C
 
 REMOTE = "fake-remote"
@@ -48,7 +48,7 @@ def _runs() -> dict:
 )
 def test_req392_malformed_remote_runs_count_zero(data, entry):
     _write_state({"remote_runs": {"db": {REMOTE: entry}}})
-    assert state.take_remote_run("db", REMOTE, 1, _today()) is True
+    assert statelock.take_remote_run("db", REMOTE, 1, _today()) is True
     assert _runs() == {"db": {REMOTE: {"day": _today(), "count": 1}}}
 
 
@@ -56,7 +56,7 @@ def test_req392_malformed_remote_runs_count_zero(data, entry):
 @pytest.mark.parametrize("shape", [[], "x", 7, None])
 def test_req392_remote_runs_not_a_dict_is_rewritten(data, shape):
     _write_state({"remote_runs": shape, "other": 1})
-    assert state.take_remote_run("db", REMOTE, 1, _today()) is True
+    assert statelock.take_remote_run("db", REMOTE, 1, _today()) is True
     assert _runs() == {"db": {REMOTE: {"day": _today(), "count": 1}}}
     assert json.loads(C.state_file.read_text())["other"] == 1
 
@@ -73,8 +73,8 @@ def test_req392_day_rollover_and_pruning(data):
             }
         }
     )
-    assert state.take_remote_run("db", REMOTE, 1, _today()) is True  # the new day resets
-    assert state.take_remote_run("db", REMOTE, 1, _today()) is False  # at the cap again
+    assert statelock.take_remote_run("db", REMOTE, 1, _today()) is True  # the new day resets
+    assert statelock.take_remote_run("db", REMOTE, 1, _today()) is False  # at the cap again
     assert _runs() == {
         "db": {REMOTE: {"day": _today(), "count": 1}, "b": {"day": _today(), "count": 4}}
     }

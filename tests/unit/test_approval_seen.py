@@ -4,7 +4,8 @@ import subprocess
 
 import pytest
 
-from beads_orch import approval, beads
+from beads_orch import approval
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.core import approval as core_approval
 from beads_orch.platform import config
 from beads_orch.platform.config import Config

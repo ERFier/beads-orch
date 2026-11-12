@@ -203,7 +203,7 @@ def test_req418_failing_write_is_logged_and_other_entries_are_written(env, monke
 
 
 def test_req418_metadata_support_is_probed_once_per_database(env, monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     ws = env
     beads._metadata_support.clear()
@@ -224,7 +224,7 @@ def test_req418_metadata_support_is_probed_once_per_database(env, monkeypatch):
 
 @pytest.mark.parametrize("path", ["direct", "batch"])
 def test_req418_old_bd_probe_line_appears_once_for_several_writes(env, monkeypatch, capsys, path):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     ws = env
     beads._metadata_support.clear()

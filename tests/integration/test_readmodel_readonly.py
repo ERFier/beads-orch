@@ -15,9 +15,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import approval, beads, cli, kinds, loop
+from beads_orch import approval, cli, kinds, loop
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.beads.bd import label_add
 from beads_orch.app import readmodel as builder
-from beads_orch.beads import label_add
 from beads_orch.core.text import one_line
 from beads_orch.platform.config import C, ConfigError
 from beads_orch.services.readmodel import Need

@@ -9,7 +9,7 @@ from beads_orch import loop
 from beads_orch.app.admission import count_wip
 from beads_orch.platform.config import C
 from beads_orch.platform.config import key as config_key
-from beads_orch.state import add_run, load_state, runs, save_state
+from beads_orch.store.state import add_run, load_state, runs, save_state
 
 DB = "csaf-toolkit"
 LINE = "new work waits: {} in review, 0 queued for merge, 0 new running, wip_limit 2"

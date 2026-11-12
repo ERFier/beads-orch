@@ -690,7 +690,7 @@ def _isolate_beads_claims():
     every test, so a claim left by an earlier test in the same xdist worker made `set_status`
     add `--assignee ""` to a later test's write.
     """
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     beads._held.clear()
     beads._no_claim_flag.clear()

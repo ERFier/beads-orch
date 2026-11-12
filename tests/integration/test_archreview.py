@@ -5,12 +5,13 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import loop, state
+from beads_orch import loop
 from beads_orch.app import archreview, reactions
 from beads_orch.app import debt as app_debt
 from beads_orch.app import events as app_events
 from beads_orch.core.events import UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform import statelock
 from beads_orch.platform.config import C
 from tests.integration import test_flaky_debt as flaky
 from tests.integration.test_change_merge import env  # noqa: F401  (fixture)
@@ -43,7 +44,7 @@ flaky_env = flaky.env  # the flaky-debt setup of test_flaky_debt
 
 
 def section() -> dict:
-    doc = state._read_state_doc("test")
+    doc = statelock._read_state_doc("test")
     return doc.get("architecture_review", {})
 
 
@@ -147,7 +148,7 @@ def test_req697_new_flaky_debt_ticket_requests_a_review(flaky_env):
 def test_req703_malformed_entry_is_logged_once_and_treated_as_empty(gd, monkeypatch, raw):  # noqa: F811
     turn_on(every=2)
     monkeypatch.setattr(archreview, "_logged", set())
-    state._rewrite_state(lambda d: {**d, "architecture_review": {DB: raw}}, "test")
+    statelock._rewrite_state(lambda d: {**d, "architecture_review": {DB: raw}}, "test")
     reactions.architecture_review(change_merged())
     reactions.architecture_review(change_merged())
     assert section()[DB]["changes"] == 2
@@ -253,7 +254,7 @@ def store(findings: list[dict]) -> None:
         doc.setdefault("tickets", {})[f"{DB}:{RID}"] = {"structural_debt": findings}
         return doc
 
-    state._rewrite_state(apply, "test")
+    statelock._rewrite_state(apply, "test")
 
 
 def merged_review() -> UnitMerged:
@@ -280,7 +281,7 @@ def test_req702_two_findings_filed_when_the_review_merges(gd):  # noqa: F811
     for x in found:
         assert sorted(x["labels"]) == ["openspec-candidate", "structural-debt"]
         assert x["priority"] == 2 and RID in x["description"]
-    assert not state._read_state_doc("test")["tickets"][f"{DB}:{RID}"].get("structural_debt")
+    assert not statelock._read_state_doc("test")["tickets"][f"{DB}:{RID}"].get("structural_debt")
 
 
 @pytest.mark.req("REQ-702")

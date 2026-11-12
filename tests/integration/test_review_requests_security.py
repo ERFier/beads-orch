@@ -16,12 +16,12 @@ import pytest
 
 from beads_orch import gitops, loop
 from beads_orch.adapters import reviewreq as adapters_reviewreq
+from beads_orch.adapters.beads.bd import label_add
 from beads_orch.adapters.reviewreq import Approval, Provider, Request
 from beads_orch.app import reviewreq
-from beads_orch.beads import label_add
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
-from beads_orch.state import approval_of, load_state, save_state
+from beads_orch.store.state import approval_of, load_state, save_state
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.fakes.review_host import ReviewHost
 from tests.integration.test_req_approval_head import (  # noqa: F401

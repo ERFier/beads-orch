@@ -21,7 +21,18 @@ from pathlib import Path, PurePosixPath
 from typing import cast
 
 from .. import gitops, pool
-from .. import state as state_mod
+from ..adapters.beads.bd import (
+    _fresh_reads,
+    all_issues,
+    bd_close,
+    bd_create,
+    create_child,
+    ensure_ticket,
+    is_epic,
+    issue,
+    labels,
+    role_of,
+)
 from ..adapters.specs import (
     FOLLOW_UP_BAD,
     FOLLOW_UP_REASON,
@@ -62,20 +73,8 @@ from ..adapters.specs import (
     tasks_of,
     title_of,
 )
-from ..beads import (
-    _fresh_reads,
-    all_issues,
-    bd_close,
-    bd_create,
-    change_value_ok,
-    create_child,
-    ensure_ticket,
-    is_epic,
-    issue,
-    labels,
-    role_of,
-)
 from ..core.flow import Transition
+from ..core.text import change_value_ok
 from ..core.units import (
     ArchiveRecord,
     BugBatchRecord,
@@ -94,6 +93,7 @@ from ..platform.config import (
 from ..platform.util import log
 from ..ports.units import ChangeUnit
 from ..services import changesecurity
+from ..store import state as state_mod
 from ..store.changes import changes as change_repo
 from . import changeflow
 

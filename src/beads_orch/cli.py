@@ -27,7 +27,7 @@ from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import __version__, approval, candidates, decisions, doctor, kinds, pipeline, progress
+from . import __version__, approval, candidates, doctor, kinds, pipeline, progress
 from .adapters import (
     containers,  # noqa: F401 -- importing it registers the container-engine feature
     openspec,
@@ -37,23 +37,12 @@ from .adapters import (
 )
 from .adapters import specs as adapters_specs
 from .adapters.beads import tracker
-from .adapters.notify import event as notify_event
-from .app import admission as _admission
-from .app import dispatch as app_dispatch
-from .app import (
-    flowdef,
-    specs,
-)
-from .app import gate as gates
-from .app import readmodel as _read_model
-from .beads import (
+from .adapters.beads.bd import (
     RELEASE_AFTER_KEY,
     bd_create,
-    change_value_ok,
     dep_add,
     ensure_ticket,
     find_backlog,
-    find_db,
     has_label,
     issue,
     key_part,
@@ -66,6 +55,17 @@ from .beads import (
     set_metadata,
     unset_metadata,
 )
+from .adapters.notify import event as notify_event
+from .app import admission as _admission
+from .app import decisions as app_decisions
+from .app import dispatch as app_dispatch
+from .app import (
+    flowdef,
+    specs,
+)
+from .app import gate as gates
+from .app import readmodel as _read_model
+from .app.readmodel import find_db
 from .core import candidates as core_candidates
 from .core import (
     dispatch,
@@ -74,7 +74,7 @@ from .core import (
 from .core import flowdef as core_flowdef
 from .core import text as core_text
 from .core.dispatch import check_change_name
-from .core.text import one_line
+from .core.text import change_value_ok, clean_reason, one_line
 from .core.units import RankingRecord, RankOpen, RunRequest
 from .gitops import (
     _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
@@ -108,9 +108,14 @@ from .platform.util import git, parse_time, utc_z
 from .services.admission import rank_key
 from .services.questions import AlreadyAnswered, AskRequest
 from .services.readmodel import UNPLANNED, ApprovalView, Need, ReadModel, RepoView
-from .state import (
+from .store import decisions
+from .store.questions import questions as question_repo
+from .store.ranking import ranking as ranking_repo
+from .store.ranking import thaw
+from .store.runs import runs as run_repo
+from .store.runs import stored as run_stored
+from .store.state import (
     approval_of,
-    clean_reason,
     dispatch_pause,
     load_state,
     log,
@@ -120,11 +125,6 @@ from .state import (
     run_dbs,
     save_state,
 )
-from .store.questions import questions as question_repo
-from .store.ranking import ranking as ranking_repo
-from .store.ranking import thaw
-from .store.runs import runs as run_repo
-from .store.runs import stored as run_stored
 from .store.tickets import tickets as ticket_repo
 
 if TYPE_CHECKING:
@@ -498,7 +498,8 @@ def cmd_backlog(a):
 
 
 def cmd_ids(a: argparse.Namespace) -> None:
-    from . import gitops, state
+    from . import gitops
+    from .store import state
 
     cmd = "orch-agent ids" if getattr(a, "owner", None) else "orch ids"
     prefix, count = a.prefix, a.count
@@ -555,24 +556,24 @@ def cmd_decisions(a: argparse.Namespace) -> int:
     s = load_state()
     try:
         if a.action == "list":
-            for line in decisions.list_lines(s, a.repo):
+            for line in app_decisions.list_lines(s, a.repo):
                 print(line)
             return 0
         if a.action == "import":
             try:
-                code = decisions.import_entries(
-                    s, a.repo, decisions.entries(Path(a.path)), a.only, a.dry_run, a.path
+                code = app_decisions.import_entries(
+                    s, a.repo, app_decisions.entries(Path(a.path)), a.only, a.dry_run, a.path
                 )
             finally:
                 if not a.dry_run:
                     save_state(s)
         elif a.action == "retire":
             try:
-                code = decisions.retire(s, a.repo, a.ids, a.by, a.reason)
+                code = app_decisions.retire(s, a.repo, a.ids, a.by, a.reason)
             finally:
                 save_state(s)
         else:
-            code = decisions.accept(s, a.repo, a.ids)
+            code = app_decisions.accept(s, a.repo, a.ids)
             save_state(s)
         return code
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError) as error:
@@ -776,7 +777,7 @@ def cmd_approve(a):
         db = find_db(tid, s)
         i = issue(db, tid) if db else {}
         lb = labels(i)
-        if "ready-to-merge" not in lb:
+        if not db or "ready-to-merge" not in lb:  # no database: no labels either
             print(f"{tid}: not ready to merge, skipped.")
             continue
         tip = approval_tip(db, tid, i, s)
@@ -990,7 +991,8 @@ def _stamp(ts) -> datetime:
 
 def _job_lines(s) -> tuple[list[str], set[str]]:
     """The Jobs block body for `orch status` and the tickets those jobs own (read-only)."""
-    from . import pool, state
+    from . import pool
+    from .store import state
 
     entries = list(state.runs(s).items())
     marker = s.get("running")
@@ -1177,7 +1179,7 @@ def cmd_status(a):
         print("Possibly orphaned in_progress:")
         for odb, otid in orphans:
             print(f"   {otid} ({odb})")
-    from .shared import known_instance_id
+    from .platform.instance import known_instance_id
 
     foreign = [
         (db, i, who)
@@ -2154,7 +2156,7 @@ def _expedite_db(a, kind: str, ident: str, s: dict) -> str:
     if kind == "ticket":
         db = a.repo if a.repo is not None else find_db(ident, s)
         row = (tracker(db).get(ident, check=False) or {}) if db else {}
-        if row.get("id") != ident:
+        if not db or row.get("id") != ident:
             print(f"Unknown ticket {ident}.")
             raise SystemExit(1)
         if row.get("status") == "closed":
@@ -4825,7 +4827,7 @@ def _complete_decisions(parsed_args) -> dict[str, str]:
 
     def rows_of(db: str) -> list[tuple[int, str, str | None]]:
         known = decisions.registry(s, db)
-        rows = decisions.records(db).items()
+        rows = app_decisions.records(db).items()
         return [(0, r, row.get("title")) for r, row in rows if r not in known]
 
     return _bd_ids("decisions", parsed_args, rows_of, limit=COMPLETE_MAX_TICKETS)

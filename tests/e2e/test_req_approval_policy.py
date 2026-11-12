@@ -41,7 +41,8 @@ import json
 import os
 import subprocess
 
-from beads_orch import approval, beads, gitops
+from beads_orch import approval, gitops
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.platform import hooks, util
 
 LOG = os.environ.get("PROBE_LOG")

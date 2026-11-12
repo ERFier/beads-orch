@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import beads
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import readmodel
 from beads_orch.platform.config import C
 from beads_orch.services.readmodel import Need

@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from beads_orch import state as S
 from beads_orch.adapters.beads import BeadsTracker
+from beads_orch.app import state_text
 from beads_orch.app.questions import LegacyQuestionEffects
 from beads_orch.platform.config import C
 from beads_orch.services.questions import QuestionRouter, QuestionSettings
@@ -238,7 +238,7 @@ def test_req281_a_stop_cleared_by_the_answerer(env):
     enable(ws, "test")
     tid = make(ws, "test", hook(ws) + ATTEMPTS)
     C.load(ws.sys / "orch.toml")
-    decisions = S.decisions_text(DB)
+    decisions = state_text.decisions_text(DB)
     out = run(ws)
     first = stops(ws)[0]
     assert first["answered_by"] == "architect" and first["general"] is False
@@ -247,8 +247,8 @@ def test_req281_a_stop_cleared_by_the_answerer(env):
     assert "decision" not in " ".join(snap["labels"]) and titles(ws) == ["Ticket needs you"]
     st = state(ws, tid)
     assert st["history"] and "Attempt with test" in st["history"][0]
-    assert not (C.pending / f"{DB}.jsonl").exists() and S.pending_decisions(DB) == []
-    assert S.decisions_text(DB) == decisions
+    assert not (C.pending / f"{DB}.jsonl").exists() and state_text.pending_decisions(DB) == []
+    assert state_text.decisions_text(DB) == decisions
     assert not [i for i in ws.issues(DB).values() if "Document decision" in i["title"]]
 
 

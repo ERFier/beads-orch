@@ -8,10 +8,12 @@ import sys
 
 import pytest
 
-from beads_orch import cli, decisions
+from beads_orch import cli
+from beads_orch.app import decisions as app_decisions
 from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
 from beads_orch.platform.util import git
+from beads_orch.store import decisions
 
 DB = "csaf-toolkit"
 
@@ -58,7 +60,7 @@ def test_req364_import(workspace, monkeypatch, capsys, case):
         return
     if case in ("failure", "interrupt"):
         C.load(ws.sys / "orch.toml")
-        original = decisions.beads.bd_create
+        original = app_decisions.beads.bd_create
         count = 0
 
         def fail_second(*args, **kw):
@@ -70,18 +72,18 @@ def test_req364_import(workspace, monkeypatch, capsys, case):
                 raise RuntimeError("bd create failed")
             return original(*args, **kw)
 
-        monkeypatch.setattr(decisions.beads, "bd_create", fail_second)
+        monkeypatch.setattr("beads_orch.adapters.beads.bd.bd_create", fail_second)
         args = cli.build_parser().parse_args(["decisions", "import", "--repo", DB, str(log)])
         if case == "interrupt":
             with pytest.raises(KeyboardInterrupt):
                 args.f(args)
         else:
             assert args.f(args) == 1
-        second = decisions.entries(log)[1].key
+        second = app_decisions.entries(log)[1].key
         if case == "failure":
             assert second in capsys.readouterr().err
         assert len(reg(ws)) == 1
-        monkeypatch.setattr(decisions.beads, "bd_create", original)
+        monkeypatch.setattr("beads_orch.adapters.beads.bd.bd_create", original)
         result = run(ws, "import", str(log))
         assert result.returncode == 0, result.stderr
         assert len(reg(ws)) == 2
@@ -92,7 +94,7 @@ def test_req364_import(workspace, monkeypatch, capsys, case):
         result = run(ws, "import", str(log), "--dry-run")
         assert result.returncode == 0, result.stderr
         assert not (ws.sys / ".orchestra" / "state.json").exists()
-        for e in decisions.entries(log):
+        for e in app_decisions.entries(log):
             assert f"{e.key}  {e.date}  {e.text[:80]}" in result.stdout
         assert not [r for r in ws.issues(DB).values() if r.get("issue_type") == "decision"]
         key = "ADR-0015" if case == "selection" else "ADR-0099"
@@ -109,7 +111,7 @@ def test_req364_import(workspace, monkeypatch, capsys, case):
     before = reg(ws)
     assert len(before) == 2
     assert {e["source"] for e in before.values()} == {
-        f"import:{e.key}" for e in decisions.entries(log)
+        f"import:{e.key}" for e in app_decisions.entries(log)
     }
     assert {e["adr"] for e in before.values()} == {"ADR-0014", None}
     rows = ws.issues(DB)
@@ -125,7 +127,7 @@ def test_req364_import(workspace, monkeypatch, capsys, case):
         result = run(ws, "import", str(log))
         assert result.returncode == 0
         assert reg(ws) == before
-        for e in decisions.entries(log):
+        for e in app_decisions.entries(log):
             assert f"{e.key} already registered" in result.stdout
         result = run(ws, "import", str(log), "--dry-run")
         assert result.stdout.count("(registered)") == 2
@@ -174,7 +176,7 @@ def test_req365_list_accept(workspace, case):
         row = ws.issues(DB)[ids[0]]
         assert entry["sha"] == core_decisions.digest(row["title"], row["description"])
         assert entry["source"] == "accept" and entry["scope"] == "base"
-        assert decisions.select(reg(ws), ws.issues(DB), areas=set(), change=None, db=DB)
+        assert app_decisions.select(reg(ws), ws.issues(DB), areas=set(), change=None, db=DB)
     elif case == "retired":
         result = run(ws, "retire", ids[0], "--reason", "Old rule")
         assert result.returncode == 0, result.stderr
@@ -277,7 +279,7 @@ def test_req371_retire(workspace, monkeypatch, tmp_path, case):
     else:
         assert "  retired  Rule 0" in lines
     rows = {r["id"]: r for r in ws.issues(DB).values()}
-    sel = decisions.select(reg(ws), rows, areas=set(), change=None, db=DB)
+    sel = app_decisions.select(reg(ws), rows, areas=set(), change=None, db=DB)
     assert not [x for x in sel if f"({a})" in x]
 
 
@@ -341,7 +343,7 @@ def test_req372_recorded(workspace, monkeypatch, tmp_path, case):
         assert not gone.get("superseded_by") and gone["retired"]
         rows = {r["id"]: r for r in ws.issues(DB).values()}
         assert decisions.state_of(DB, a, gone, rows[a]) == "retired"
-        assert not decisions.select(
+        assert not app_decisions.select(
             decisions.registry(s, DB), rows, areas=set(), change=None, db=DB
         )
 
@@ -417,7 +419,7 @@ def test_req372_reason_cut_and_cleaned(workspace, reason, stored):
 
 
 def test_req371_retired_ids_leave_the_next_prompt_part(workspace):
-    from beads_orch.state import decisions_text
+    from beads_orch.app.state_text import decisions_text
 
     ws = workspace()
     a, b = _accepted(ws)

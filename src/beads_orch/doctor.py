@@ -23,11 +23,12 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__, beads
+from . import __version__
 from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from .adapters import containers, openspec, skills
 from .adapters import gate as gate_adapter
 from .adapters import strategies as _strategies  # noqa: F401  (registers the strategies)
+from .adapters.beads import bd as beads
 from .adapters.beads import tracker
 from .adapters.strategies import Strategy
 from .platform import agent_env, confkeys, journal, secrets

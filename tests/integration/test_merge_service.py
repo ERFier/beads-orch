@@ -12,7 +12,6 @@ import subprocess
 import pytest
 
 from beads_orch import gitops, pool
-from beads_orch import state as state_mod
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
@@ -25,6 +24,7 @@ from beads_orch.platform import hooks
 from beads_orch.platform.config import C
 from beads_orch.ports.vcs import MergeOutcome
 from beads_orch.store import merges as merge_store
+from beads_orch.store import state as state_mod
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_change_merge import commit, replan, rev  # noqa: F401
 from tests.integration.test_change_merge import env as change_env  # noqa: F401

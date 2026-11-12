@@ -14,9 +14,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from beads_orch import kinds
+from beads_orch.core.text import clean_reason
 from beads_orch.platform.config import _strategy_name
 from beads_orch.platform.statelock import _acquire_lock, _release_lock
-from beads_orch.state import clean_reason
 from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow import _OutputWatcher, _send_interrupt, _start_orch_bg
 from tests.e2e.test_req_pause_loop import _entry, _seed

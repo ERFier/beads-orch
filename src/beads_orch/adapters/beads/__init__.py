@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 
-from .. import beads
-from ..ports.tracker import Issue
+from ...ports.tracker import Issue
+from . import bd as beads
 
 
 class BeadsTracker:

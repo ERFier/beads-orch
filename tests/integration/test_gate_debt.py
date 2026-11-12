@@ -7,10 +7,10 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
+from beads_orch.adapters.beads.bd import issue
 from beads_orch.agents import render, ticket_context
 from beads_orch.app import debt
 from beads_orch.app import gate as gates
-from beads_orch.beads import issue
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
 

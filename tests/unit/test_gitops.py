@@ -125,7 +125,7 @@ def mc(monkeypatch, tmp_path, discards):
             return gitops._head(str(at or tmp_path), rev)
 
     monkeypatch.setattr(gitops, "vcs", lambda db: Vcs())
-    monkeypatch.setattr(gitops.decisions, "promote_change", lambda *a: None)
+    monkeypatch.setattr("beads_orch.store.decisions.promote_change", lambda *a: None)
     monkeypatch.setattr(gitops, "ticket_text", lambda *a: "text")
     return {"gate": gate, "results": results}
 

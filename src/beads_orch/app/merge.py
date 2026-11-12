@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .. import decisions, gitops, pool
+from .. import gitops, pool
 from ..adapters.beads import BeadsTracker
 from ..core.events import ChangeArchived, Event
 from ..core.merge import (
@@ -33,12 +33,14 @@ from ..ports.tracker import Issue
 from ..ports.units import ChangeUnit, TicketRepository
 from ..ports.vcs import AutoMerge, SyncOutcome
 from ..services.merge import MergeService
-from ..state import load_state, save_state
+from ..store import decisions
 from ..store.changes import changes as change_repo
 from ..store.merges import steps as merge_steps
 from ..store.runs import set_release_commit
+from ..store.state import load_state, save_state
 from ..store.tickets import tickets
 from . import changeflow, ticketflow
+from . import decisions as app_decisions
 from . import events as app_events
 from . import gate as gates
 
@@ -352,7 +354,7 @@ class GitMergeEffects:
     def _register_decision(self, spec: MergeSpec) -> None:
         rec = gitops.ticket_repo(self.s).ticket(self.db, self.tid)
         if rec.decision:  # register_merged skips a record that is registered already
-            decisions.register_merged(
+            app_decisions.register_merged(
                 self.s, self.db, self.tid, rec, spec.after.decision_scope, spec.target
             )
 

@@ -10,9 +10,9 @@ from __future__ import annotations
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 
-from .. import state
 from ..core.events import event_from_record
 from ..core.units import UnitRef
+from ..platform import statelock
 from ..platform.util import parse_time
 from ..ports.outbox import Entry
 
@@ -114,7 +114,7 @@ class StateOutbox:
             added = True
             return doc
 
-        state._rewrite_state(update, _WHO)
+        statelock._rewrite_state(update, _WHO)
         return added
 
     def _silent(self, doc: dict) -> list[tuple[int, Entry]]:
@@ -123,11 +123,11 @@ class StateOutbox:
 
     def pending(self) -> list[Entry]:
         self._begin("pending", "prune")
-        found = self._entries(state._read_state_doc(_WHO))
+        found = self._entries(statelock._read_state_doc(_WHO))
         return [e for _, e in sorted(found, key=lambda x: x[0]) if not _done(e)]
 
     def highest_version(self, unit: UnitRef) -> int:
-        found = self._silent(state._read_state_doc(_WHO))
+        found = self._silent(statelock._read_state_doc(_WHO))
         return max((e.event.version for _, e in found if str(e.event.unit) == str(unit)), default=0)
 
     def mark(self, key: str, subscriber: str) -> None:
@@ -146,7 +146,7 @@ class StateOutbox:
                 raw["event"]["data"] = {}
             return doc
 
-        state._rewrite_state(update, _WHO)
+        statelock._rewrite_state(update, _WHO)
 
     def prune(self, now: str) -> None:
         self._begin("prune", "pending")
@@ -173,4 +173,4 @@ class StateOutbox:
                     del sec[key]
             return doc
 
-        state._rewrite_state(update, _WHO)
+        statelock._rewrite_state(update, _WHO)

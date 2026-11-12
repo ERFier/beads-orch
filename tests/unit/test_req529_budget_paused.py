@@ -65,7 +65,7 @@ def probe(monkeypatch):
         ),
     )
     monkeypatch.setattr(kinds, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(kinds.shared, "adopt", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.shared.adopt", lambda *a, **k: None)
     monkeypatch.setattr(kinds, "key", lambda db, rid: rid)
     monkeypatch.setattr(kinds, "worktree", lambda *a, **k: ("/wt", "br"))
     monkeypatch.setattr(kinds, "merge_resolution_section", lambda *a, **k: "")

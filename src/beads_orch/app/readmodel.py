@@ -16,10 +16,11 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from .. import approval, beads, kinds, pipeline, shared
+from .. import approval, kinds, pipeline
 from ..adapters import specs as adapters_specs
+from ..adapters.beads import bd as beads
 from ..adapters.beads import tracker
-from ..beads import (
+from ..adapters.beads.bd import (
     all_issues,
     closed_with_labels,
     has_label,
@@ -29,7 +30,7 @@ from ..beads import (
     ready,
     role_of,
 )
-from ..beads import issue as bd_issue
+from ..adapters.beads.bd import issue as bd_issue
 from ..core import dispatch
 from ..core.text import one_line
 from ..core.units import UnitKind, UnitRef
@@ -60,10 +61,11 @@ from ..services.readmodel import (
     WipFacts,
     project,
 )
-from ..state import approval_of, dispatch_pause, pause_entries, runs
+from ..store import shared
 from ..store.changes import changes as change_repo
 from ..store.questions import questions as question_repo
 from ..store.runs import runs as run_repo
+from ..store.state import approval_of, dispatch_pause, pause_entries, runs
 from ..store.tickets import tickets as ticket_repo
 from ..store.work_packages import StateWorkPackages
 from . import dispatch as app_dispatch
@@ -240,7 +242,7 @@ def build(
     `s is None` loads the state here, so a renderer that may not import `state` can ask (REQ-661).
     """
     if s is None:
-        from ..state import load_state
+        from ..store.state import load_state
 
         s = load_state()
     from ..loop import AGENTLESS_KINDS, _until_text, dispatchable, order_ready, read_ready
@@ -616,7 +618,7 @@ def _graph_facts(
         if not _ok(root):
             raise LookupError(scope.ticket)
         try:
-            root_db = beads.find_db(root, s)
+            root_db = find_db(root, s)
         except _BD_ERRORS as exc:
             problems.append(f"graph: {_reason(exc)}")
         if root_db is not None and root_db not in all_rows:
@@ -713,3 +715,13 @@ def _tool(s: dict, db: str, tid: str, rc: dict, agentless: object) -> str:
     impl = linked.review_of if linked is not None else None
     avoid = kinds.review_avoid_family(s, db, rc, impl) if impl else None
     return kinds.pick_tool(s, db, tid, rc, avoid_family=avoid) or "no tool"
+
+
+def find_db(tid: str, state: dict | None = None) -> str | None:
+    if state:
+        from ..store.tickets import tickets
+
+        known = tickets(state).db_of(tid)
+        if known is not None:
+            return known
+    return beads.locate(tid)

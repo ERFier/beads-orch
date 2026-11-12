@@ -253,7 +253,7 @@ def test_req668_worker_drops_a_missing_or_closed_target_without_a_write(monkeypa
 
 @pytest.mark.req("REQ-668")
 def test_req668_apply_logs_and_drops_malformed_requests_and_goes_on(monkeypatch, st):
-    from beads_orch import state
+    from beads_orch.store import state
 
     logs = []
     monkeypatch.setattr(propagation, "log", logs.append)
@@ -278,7 +278,7 @@ def test_req668_apply_logs_and_drops_malformed_requests_and_goes_on(monkeypatch,
 
 @pytest.mark.req("REQ-668")
 def test_req668_apply_survives_a_raising_request_and_keeps_it(monkeypatch, st):
-    from beads_orch import state
+    from beads_orch.store import state
 
     logs = []
     monkeypatch.setattr(propagation, "log", logs.append)

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from beads_orch import agents
-from beads_orch.beads import issue
+from beads_orch.adapters.beads.bd import issue
 from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"

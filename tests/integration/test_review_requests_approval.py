@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from beads_orch import gitops, loop
-from beads_orch.state import approval_of
+from beads_orch.store.state import approval_of
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.fakes.review_host import ReviewHost
 from tests.integration.test_req_approval_head import (  # noqa: F401
@@ -43,7 +43,7 @@ def start(rr, host, approvers=APPROVERS):
 
 
 def stored(tid):
-    from beads_orch.state import load_state
+    from beads_orch.store.state import load_state
 
     return approval_of(load_state(), DB, tid)
 
@@ -107,7 +107,7 @@ def gitlab(rr):
 
 def send_back(rr, tid, host):
     """A send-back: the branch gets a new tip, orch pushes it, the host shows it as head."""
-    from beads_orch.state import save_state
+    from beads_orch.store.state import save_state
 
     tip = _commit_on_branch(rr.repo, "feature/t", rr.tmp / "seed", "README", "again\n")
     repo = ticket_repo(rr.s)
@@ -123,7 +123,7 @@ def test_req465_gitlab_stale_approval_not_counted(rr, gitlab):
     loop._sync_review_requests(rr.s)
     assert stored(tid) is not None  # alice approved after tip a's baseline
     tip_b = send_back(rr, tid, gitlab)
-    from beads_orch.state import load_state, save_state
+    from beads_orch.store.state import load_state, save_state
 
     s = load_state()
     s["approvals"].pop(f"{DB}:{tid}", None)

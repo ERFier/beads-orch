@@ -567,7 +567,7 @@ def run_remote(backend: Backend, name: str, request: Request) -> tuple[Result, b
     submit; every fallback gives `env` (`ask`) or `timeout` (`wait`), never `pass`. No admission
     slot is held while waiting; waiting time is counted from `poll_s` per sleep.
     """
-    from .. import state
+    from ..platform import statelock
     from ..platform.journal import now
     from . import gate as gate_adapter
 
@@ -625,7 +625,7 @@ def run_remote(backend: Backend, name: str, request: Request) -> tuple[Result, b
         tree = gate_adapter.gate_tree(request.worktree)
         if not request.commit or not head or tree != head:
             return fall("has uncommitted changes")
-        if not state.take_remote_run(request.repo, name, cap, now().strftime("%Y-%m-%d")):
+        if not statelock.take_remote_run(request.repo, name, cap, now().strftime("%Y-%m-%d")):
             return fall("reached its daily cap")
         try:
             handle = submit(request)

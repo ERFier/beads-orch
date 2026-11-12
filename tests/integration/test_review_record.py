@@ -682,7 +682,7 @@ def test_review_state_is_saved_before_readiness_and_the_finalizer_keeps_the_merg
 ):
     """merge_or_hold saves first: a merge job starting at once sees the reviewer, and the review
     job's later save keeps what that job wrote (beads-orch-x6g9.6)."""
-    from beads_orch.state import load_state, save_state
+    from beads_orch.store.state import load_state, save_state
 
     monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)

@@ -248,7 +248,7 @@ def fire(
         work.flush()
         repo, record = work.repo, work.rec
     else:
-        from ..state import load_state  # lazy: state is legacy
+        from ..store.state import load_state  # lazy: state is legacy
         from ..store.tickets import tickets
 
         repo = tickets(state if state is not None else load_state())
@@ -286,7 +286,7 @@ def fire(
     else:
         repo.put(nxt)
         if state is None:
-            from ..state import save_state  # lazy: state is legacy
+            from ..store.state import save_state  # lazy: state is legacy
 
             save_state(repo._s)
             repo = tickets(load_state())

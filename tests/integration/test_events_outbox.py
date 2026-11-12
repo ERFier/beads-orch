@@ -9,12 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, state
+from beads_orch import gitops
 from beads_orch.app import events as app_events
 from beads_orch.app import merge as app_merge
 from beads_orch.app import specs
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
-from beads_orch.platform import hooks
+from beads_orch.platform import hooks, statelock
 from beads_orch.platform.config import C
 from beads_orch.services.events import EventBus
 from beads_orch.store.outbox import StateOutbox
@@ -72,7 +72,7 @@ def env(tmp_path, monkeypatch):
 
 def stored():
     box = StateOutbox(log=lambda *a: None)
-    found = box._entries(state._read_state_doc("test"))
+    found = box._entries(statelock._read_state_doc("test"))
     return {entry.event.key: entry.event for _, entry in found}
 
 
