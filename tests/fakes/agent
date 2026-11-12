@@ -434,7 +434,8 @@ elif "**change proposer**" in first:
         body = doc.split("```json\n", 1)[1].rsplit("\n```", 1)[0]
         data = json.loads(body)
         ids = [c["id"] for c in (data.get("candidates", []) if isinstance(data, dict) else data)]
-        base = os.path.join("openspec", "changes", batch)
+        named = re.search(r"Write only below (openspec/changes/[\w.-]+?)\.(?:\s|$)", p)  # a renamed change names its own folder
+        base = named.group(1) if named else os.path.join("openspec", "changes", batch)
         cov = os.environ.get("FAKE_PROPOSE_COVERAGE", "full")  # full, none, conflict, nofile, dir, specpartial
         lines = {"none": "", "conflict": "".join(f"Coverage: {i} full\nCoverage: {i} partial: rest\n" for i in ids)
                  }.get(cov, "".join(f"Coverage: {i} full\n" for i in ids))
