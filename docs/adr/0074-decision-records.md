@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-30 · Candidate `beads-orch-x8fk` · Spec `openspec/changes/decision-records` · Amends ADR-0014 (the text of the decision-documentation ticket; routing unchanged) and ADR-0058 (the toctree "Ideas and decisions" no longer lists `docs/decisions.md`) · Builds on ADR-0044 Decision 5 (requirements in specs) and ADR-0051 (`id_scan`) · Amended by ADR-0076 (decisions retire)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0076](0076-decisions-retire.md) (D2, D8): registry gains human writer and retired field; fourth command retire; [ADR-0107](0107-prompt-budget.md) (D7): prompt budget caps and cuts the decisions part per tool (layering unverified).
+
 ## Context
 
 - **The decisions file is large and only its tail reaches agents.** Observed 2026-10-29: `docs/decisions.md`, this repo's `decisions_file`, is 141 KB with 77 one-line entries. 65 of them summarize an ADR, often in several hundred words. 12 record a decision without an ADR, mostly general answers documented by "Document decision from <question>" tickets. `state.decisions_text` puts only the last 5000 characters into the prompt: on that day, the last 2 of 77 entries. The 12 decisions without an ADR, which no ADR file repeats, are invisible to agents.

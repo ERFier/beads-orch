@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-10 · Amends ADR-0009 (Decision 2, template bytes) · Builds on ADR-0004, ADR-0007
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0168](0168-legacy-dissolution.md) (D1): exact bytes now name beads_orch.app.cli.agent, not agentcli.
+
 ## Context
 
 ADR-0009 Decision 2 fixes the bytes of both generated wrapper files. As Python literals:

@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-05 · Ticket `beads-orch-vc9n8.3` · Change `ports-tracker-vcs` (capability `tracker-vcs-ports`, REQ-593 to REQ-598) · Candidate `beads-orch-1yw7` (also covers the closed `beads-orch-6y3y`) · Implements [ADR-0119](0119-target-architecture.md) Decision 4 for the Tracker and Vcs ports · Amends [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) in where the single mover lives (`adapters/git.py`), not in what it does
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0168](0168-legacy-dissolution.md) (D2): beads.py moved into adapters/beads (was: stays, adapter wraps it); git adapter became a package.
+
 ## Context
 
 This is step P1 of the architecture rework the user approved on 2026-11-05 (~08:20 UTC, [ADR-0119](0119-target-architecture.md)). ADR-0119 Decision 4 puts each part of the outside world behind a `typing.Protocol` in `ports/`, with adapters in `adapters/`; the test fakes implement the same Protocols and contract tests run against both. ADR-0119 also says that the port stubs are guesses and the candidate that first uses a port completes it and may change its methods.

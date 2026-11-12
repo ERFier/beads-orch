@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-29 · Ticket `beads-orch-v7n6` · Spec `openspec/changes/gate-cpu-share` · Amends ADR-0046 (admission) · Builds on ADR-0045 (machine settings file), ADR-0049 (gate estimates per profile)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0098](0098-pool-admission.md) (D2, D4): gate share counts only running gates; cpu_target also for gates; new reason texts.
+
 Amended by ADR-0098 (Decisions 1, 2 and 4, 2026-11-02): the gate share counts only the running gates' estimates and `cpu_target` still applies to gates (Decision 2 here); the reasons are `cpu: gates <x> of <y> cores, need <x>, gate share <n> %` and `cpu: busy <x> of <n> cores, need <x>, target <n> %`, and `… gate target <n> %` goes away (Decision 4 here).
 
 ## Context

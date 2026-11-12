@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-23 · Amends ADR-0004 Decision 1 (optional runtime extras) · Builds on ADR-0007 (refusal guard, scrubbed agent environment), ADR-0022 (the run journal holds no values), ADR-0023 (doctor check registry), ADR-0030 (short commands), ADR-0033 (format) · Amended by ADR-0067 (`[notify] events` may hold tables of event settings), ADR-0077 (argcomplete is the second optional extra, `completion`; `cli.py` is its only importing module)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0067](0067-notification-routing.md) (D1): [notify] events may hold tables of event settings; [ADR-0077](0077-completion-ids.md) (D3): argcomplete is a second optional extra, completion; [ADR-0083](0083-container-engine.md) (D1): containers.endpoint is a new secret-capable key; [ADR-0090](0090-review-requests.md) (D1): [repos.<db>.review_requests] token is a new secret-capable key.
+
 ## Context
 
 `orch.toml` is committed in the system repo, and `[notify] ntfy_url` is the only place orch reads the ntfy topic URL from. Anyone who knows an ntfy.sh topic can read and send its notifications, so this repo's committed topic counts as known. More credentials are coming: provider tokens for review requests (`beads-orch-4tn5`), deploy commands of the change pipeline (`beads-orch-18wa`) and remote hosts (`beads-orch-4bz`). `beads-orch-7aym` (remote CI gate) is blocked by this change. On 2026-10-20 the user approved the `keyring` package and left the choice between a hard dependency and an optional extra to the design. The change takes one candidate: `beads-orch-1jk9` (`openspec/changes/secrets/proposal.md`).

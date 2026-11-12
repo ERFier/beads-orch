@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-26 · Candidate `beads-orch-1d4i` · Builds on ADR-0020 (test tiers, no wall-clock assertions), ADR-0028 (gate scope; Decision 7: removing, merging or moving a test is judged by coverage), ADR-0029 (test budget, tier rules) and ADR-0041 (one ticket tree per change and per ticket: `specs.outside_tree`, `kinds._spec_gap`, REQ-245, REQ-248, REQ-250)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Withdrawn: one-off test edits paying one change's test debt; no lasting decision.
+
 ## Context
 
 The change `change-ticket-tree` (epic `beads-orch-jnlm`, ADR-0041) went over the e2e budget of beads-orch at its change merge. orch's budget check (ADR-0029) reported +6 e2e tests against `test_budget_e2e = 5`, and +6.7 s estimated gate time against `test_budget_s = 30` (wall -589.0 s, noise 121.0 s). The time is within its budget; the e2e count is not. orch filed the candidate `beads-orch-1d4i`. This ADR records the design of the change `change-ticket-tree-test-debt` (`openspec/changes/change-ticket-tree-test-debt/`), which takes that candidate.
