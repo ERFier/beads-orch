@@ -21,6 +21,7 @@ from beads_orch.app.pipeline import human as app_pipeline_human
 from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform import config as config_module
 from beads_orch.platform import hooks
+from tests.pipeline_modules import having as pipeline_having
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
@@ -63,7 +64,7 @@ def env(tmp_path, monkeypatch):
         general={"timeout_s": 60},
         pipelines={"sys": out.cfg},
     )
-    for mod in (gitops, git_ops, pipeline, gate_adapter, config_module):
+    for mod in (gitops, git_ops, *pipeline_having("C"), gate_adapter, config_module):
         monkeypatch.setattr(mod, "C", config)
     monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)

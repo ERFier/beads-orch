@@ -23,6 +23,7 @@ from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform import config as config_module
 from beads_orch.platform import hooks
 from beads_orch.ports.vcs import MergeOutcome
+from tests.pipeline_modules import having as pipeline_having
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 WAIT_S = 30  # fails a hang; nothing is timed
@@ -97,7 +98,7 @@ def env(tmp_path, monkeypatch):
         general=out.general,
         pipelines={"sys": out.cfg},
     )
-    for mod in (gitops, git_ops, pipeline, gate_adapter, gates):
+    for mod in (gitops, git_ops, *pipeline_having("C"), gate_adapter, gates):
         monkeypatch.setattr(mod, "C", config)
     monkeypatch.setattr(config_module.C, "gate_shell", config.gate_shell, raising=False)
     monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)

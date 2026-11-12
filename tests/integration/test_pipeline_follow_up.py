@@ -22,6 +22,7 @@ from beads_orch.core.events import ChangeArchived, UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.platform import hooks
 from tests.conftest import install_fakes
+from tests.pipeline_modules import having as pipeline_having
 
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
@@ -73,14 +74,14 @@ def env(tmp_path, monkeypatch):
         releases={},
     )
     out.config = config
-    for mod in (gitops, git_ops, pipeline, gates):
+    for mod in (gitops, git_ops, *pipeline_having("C"), gates):
         monkeypatch.setattr(mod, "C", config)
-    for mod in (gitops, git_ops, pipeline, beads):
+    for mod in (gitops, git_ops, *pipeline_having("repo_path"), beads):
         monkeypatch.setattr(mod, "repo_path", lambda db: repo)
     import beads_orch.app.specs as specs
 
     monkeypatch.setattr("beads_orch.adapters.specs.repo_path", lambda db: repo)
-    for mod in (gitops, git_ops, pipeline, specs):
+    for mod in (gitops, git_ops, *pipeline_having("base_of"), specs):
         monkeypatch.setattr(mod, "base_of", lambda db: "develop")
     monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
     monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)

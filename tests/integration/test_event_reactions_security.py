@@ -29,6 +29,7 @@ from tests.integration.test_pipeline_follow_up import (  # noqa: F401 - fixtures
     tag,
     tickets,
 )
+from tests.pipeline_modules import having as pipeline_having
 
 env = fx.env  # the fixture of the follow-up tests: a temporary repo with the fake bd
 AT = "2026-11-06T10:00:00Z"
@@ -53,7 +54,8 @@ def bare(monkeypatch):
         return fn
 
     for name in ("git", "bd_create", "ensure_ticket", "title_set", "dep_add", "issue"):
-        monkeypatch.setattr(pipeline, name, trap(name))
+        for mod in pipeline_having(name):
+            monkeypatch.setattr(mod, name, trap(name))
     monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
     monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
     monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
