@@ -53,7 +53,7 @@ Every step group is one branch off develop. It ends with the full gate, a merge 
 
 - [x] 7.1 Plan: write "Cut of P2-11", the `app/pipeline/` package (`Outcome`, `Kind`, `StepContext`, and the steps by theme). Make public the private names `app.merge` uses, or move the git helpers among them (`_is_ancestor`, `_rev`, `git`) to `adapters/git`. Verified by the cut section in design.md listing every top-level name; open questions go to the user.
 - [x] 7.2 Move the code with the codemod. Verified by the import check and the full suite.
-- [ ] 7.3 Update the docs (`extending.md` `pipeline.Outcome`) and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.11` with the check named. Verified by the gate log and the identical tree.
+- [x] 7.3 Update the docs (`extending.md` `pipeline.Outcome`) and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.11` with the check named. Verified by the gate log and the identical tree.
 
 ## 8. P2-12: loop (beads-orch-gvnro.12)
 
