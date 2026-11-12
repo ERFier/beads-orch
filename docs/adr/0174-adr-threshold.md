@@ -50,7 +50,8 @@ The causes are in the prompts and the project rules, not in the agents:
    change changes or narrows in the same form, so the plan and the review can check them.
 4. **Accepted ADRs are not edited.** A clarification or correction is a new short ADR that amends the
    old one; only typos and broken links are fixed in place. "Amended by" and "Superseded by" are
-   derived from the later ADRs' `Amends:`/`Supersedes:` lines, not written by hand.
+   derived from the later ADRs' `Amends:`/`Supersedes:` lines into the ADR index and one generated
+   status line in the older ADR, never written by hand; a check keeps both current.
 5. **Scope.** The bundled prompts (architect, system architect, planner, proposer, the OpenSpec and
    Spec Kit input fragments and the constitution template) follow these rules for every workspace;
    this repo's OpenSpec configuration and role notes follow them too.
