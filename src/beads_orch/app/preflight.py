@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import subprocess  # noqa: F401 - tests patch preflight.subprocess.run (same module object)
 
+from ..platform.util import log
 from . import doctor
 from .doctor import resolve_gate_shell  # noqa: F401 - kept for callers and tests
-from .platform.util import log
 
 _resolve_one = doctor.resolve_program
 

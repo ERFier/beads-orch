@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from beads_orch import candidates as cand
+from beads_orch.app import candidates as cand
 from beads_orch.core import candidates
 from beads_orch.store.ranking import ranking as ranking_repo
 
@@ -133,7 +133,7 @@ def test_store_persists_converted_pins_and_logs_dropped_names(monkeypatch):
 
 def validate(res, inp):
     """The final step and `combine`: the ranking the old single step gave for batches only."""
-    from beads_orch.candidates import combine, validate_final
+    from beads_orch.app.candidates import combine, validate_final
 
     part, msgs = validate_final(res, inp)
     ranking, more = combine(None, part)

@@ -15,6 +15,7 @@ from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from typing import Any, TypeGuard
 
+from ..core.text import clean_text
 from ..core.units import (
     PARKED_MAX,
     PENDING_MAX,
@@ -35,7 +36,7 @@ from ..core.units import (
     SlotWait,
     StaleRecord,
 )
-from ..platform.util import clean_text, log, parse_time, utc_z
+from ..platform.util import log, parse_time, utc_z
 from ..ports.units import RunKind, RunRecord
 from ._fields import malformed, read_fields, thaw
 

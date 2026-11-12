@@ -55,7 +55,7 @@ def mentions(node: ast.AST, word: str = FORBIDDEN) -> list[str]:
 
 
 def test_req133_b_approval_py_never_mentions_the_summary():
-    assert mentions(_tree("approval")) == []
+    assert mentions(_tree("app/approval")) == []
 
 
 @pytest.mark.parametrize(

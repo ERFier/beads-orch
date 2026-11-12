@@ -10,8 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates, kinds
+from beads_orch import kinds
 from beads_orch.adapters.beads import bd as beads
+from beads_orch.app import candidates
 from beads_orch.core.candidates import RankInput
 from beads_orch.core.units import RankingState
 from beads_orch.store.ranking import ranking as ranking_repo

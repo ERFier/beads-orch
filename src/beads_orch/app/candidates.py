@@ -14,8 +14,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 
-from .adapters import specs as adapters_specs
-from .adapters.beads.bd import (
+from ..adapters import specs as adapters_specs
+from ..adapters.beads.bd import (
     HOLD_LABELS,
     all_issues,
     bd_close,
@@ -31,10 +31,9 @@ from .adapters.beads.bd import (
     set_parent,
     set_priority,
 )
-from .app import admission, specs
-from .approval import clean
-from .core.admission import StartRequest
-from .core.candidates import (
+from ..core.admission import StartRequest
+from ..core.approval import clean
+from ..core.candidates import (
     _BATCH_LABEL,
     CANDIDATES_MAX,
     CHANGED_MSG,
@@ -92,26 +91,20 @@ from .core.candidates import (
     input_text,
     summary_cap,
 )
-from .core.dispatch import valid_mark
-from .core.text import one_line
-from .core.units import (
-    BugBatchRecord,
-    RankingRecord,
-    RankOpen,
-    StaleRecord,
-    UnitKind,
-    UnitRef,
-)
-from .platform import hooks, journal
-from .platform.config import C, Config, all_dbs, integration_branches, root_of
-from .platform.util import change_name_of, log, parse_time, replan_of, utc_z
-from .ports.units import ChangeUnit
-from .services.admission import AdmissionFacts
-from .store.changes import changes as change_repo
-from .store.ranking import legacy_pins_dropped, thaw
-from .store.ranking import ranking as ranking_repo
-from .store.state import save_state
-from .store.tickets import tickets as ticket_repo
+from ..core.dispatch import valid_mark
+from ..core.text import one_line
+from ..core.units import BugBatchRecord, RankingRecord, RankOpen, StaleRecord, UnitKind, UnitRef
+from ..platform import hooks, journal
+from ..platform.config import C, Config, all_dbs, integration_branches, root_of
+from ..platform.util import change_name_of, log, parse_time, replan_of, utc_z
+from ..ports.units import ChangeUnit
+from ..services.admission import AdmissionFacts
+from ..store.changes import changes as change_repo
+from ..store.ranking import legacy_pins_dropped, thaw
+from ..store.ranking import ranking as ranking_repo
+from ..store.state import save_state
+from ..store.tickets import tickets as ticket_repo
+from . import admission, specs
 
 LABEL = "openspec-candidate"
 
@@ -2243,8 +2236,8 @@ def _apply_bug_batch(s: dict, name: str, b: dict, e: RankingRecord, tid: str) ->
             rows[bid] = row
     if len(rows) < 2:
         raise _Skip("fewer than 2 members left, dropped: " + ", ".join(_lg(x) for x in dropped))
-    from .app import propagation as flags  # inside: app imports candidates
-    from .services import propagation as carry_policy
+    from ..services import propagation as carry_policy
+    from . import propagation as flags  # inside: app imports candidates
 
     prio = flags.first_priority(
         carry_policy.BUG_BATCH_EPIC,

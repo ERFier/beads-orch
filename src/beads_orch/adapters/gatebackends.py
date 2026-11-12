@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 import time
 from abc import ABC, abstractmethod
-from collections.abc import Mapping, Sequence
-from contextlib import nullcontext
+from collections.abc import Callable, Mapping, Sequence
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -264,6 +264,29 @@ class LocalRun(NamedTuple):
     word: str  # the status word of a failed run, "" when none
 
 
+#: (stage, db, ticket) -> the admission context of a gate run; `app.pool` binds it on import
+#: (an adapter may not import app, legacy-dissolution P2-9).
+_gate_admission: Callable[[str, str, str], AbstractContextManager[Any]] | None = None
+_unbound_logged = False
+
+
+def bind_gate_admission(fn: Callable[[str, str, str], AbstractContextManager[Any]]) -> None:
+    """Bind the pool's gate admission that `run_local` waits for (ADR-0046 D3)."""
+    global _gate_admission
+    _gate_admission = fn
+
+
+def _admit_gate(stage: str, db: str, ticket: str) -> AbstractContextManager[Any]:
+    """The bound gate admission; unbound, the gate starts at once and that is logged once."""
+    global _unbound_logged
+    if _gate_admission is None:
+        if not _unbound_logged:
+            _unbound_logged = True
+            log("gate: no admission bound (app.pool not imported); gates start at once")
+        return nullcontext()
+    return _gate_admission(stage, db, ticket)
+
+
 def run_local(
     backend: LocalBackend,
     request: Request,
@@ -274,8 +297,7 @@ def run_local(
     profile: bool = True,
 ) -> LocalRun:
     """Run one local backend's argv as a gate process (the process part of `stage_run`)."""
-    from .. import pool, progress
-    from ..platform import config, journal, schedule, util
+    from ..platform import config, journal, progress, schedule, util
     from ..platform.util import TERM_ENV, temp_env
     from . import gate as gate_adapter
     from . import gatephases
@@ -316,21 +338,7 @@ def run_local(
         status = extra.get("ORCH_GATE_STATUS", "")
         if not isinstance(backend, ShellBackend):
             argv = check_argv(argv)
-        admitted = (
-            pool.admit(
-                pool.pool_need(
-                    stage,
-                    db,
-                    "",
-                    gate=True,
-                    ticket=ticket,
-                    expedited=pool.gate_expedited(db, ticket),
-                ),
-                label=f"{ticket or db}: {stage} gate",
-            )
-            if stage
-            else nullcontext()
-        )
+        admitted = _admit_gate(stage, db, ticket) if stage else nullcontext()
         expect = (
             progress.estimate("gate", db, {"stage": stage, "outcome": "passed"}) if stage else None
         )

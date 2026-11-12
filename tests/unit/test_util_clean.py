@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import approval
-from beads_orch.platform import util
+from beads_orch.core import approval as core_approval
+from beads_orch.core import text as core_text
 from beads_orch.store import state
 
 
@@ -50,11 +50,11 @@ INPUTS = [
 
 @pytest.mark.parametrize("text", INPUTS)
 def test_clean_text_matches_old_implementations(text: object) -> None:
-    assert util.clean_text(text, indent="    ") == _old_q_text(text)
+    assert core_text.clean_text(text, indent="    ") == _old_q_text(text)
     assert state._q_text(text) == _old_q_text(text)
     if text is not None:
-        assert approval.clean(str(text)) == _old_clean(str(text))
-        assert util.clean_text(text) == _old_clean(str(text))
+        assert core_approval.clean(str(text)) == _old_clean(str(text))
+        assert core_text.clean_text(text) == _old_clean(str(text))
 
 
 def test_forged_header_is_indented() -> None:
@@ -73,12 +73,12 @@ CONTROLS = (
 
 @pytest.mark.parametrize("ch", CONTROLS, ids=lambda c: f"U+{ord(c):04X}")
 def test_clean_text_replaces_control_and_bidi_characters(ch: str) -> None:
-    assert util.clean_text(f"a{ch}b") == "a?b"
-    assert util.clean_text(f"a{ch}b", indent="    ") == "a?b"
+    assert core_text.clean_text(f"a{ch}b") == "a?b"
+    assert core_text.clean_text(f"a{ch}b", indent="    ") == "a?b"
 
 
 def test_clean_text_newline_tab_and_cr() -> None:
-    assert util.clean_text("a\nb\tc\rd") == "a\nb cd"
+    assert core_text.clean_text("a\nb\tc\rd") == "a\nb cd"
 
 
 @pytest.mark.parametrize(
@@ -92,7 +92,7 @@ def test_clean_text_newline_tab_and_cr() -> None:
     ],
 )
 def test_clean_text_indent_covers_every_later_line(text: str) -> None:
-    out = util.clean_text(text, indent="    ")
+    out = core_text.clean_text(text, indent="    ")
     lines = out.split("\n")
     assert len(lines) == len(text.replace("\r", "").split("\n"))
     assert all(line.startswith("    ") for line in lines[1:])
@@ -105,7 +105,7 @@ def test_clean_text_indent_covers_every_later_line(text: str) -> None:
 )
 def test_clean_text_no_escape_survives(text: str) -> None:
     for indent in ("", "    "):
-        out = util.clean_text(text, indent=indent)
+        out = core_text.clean_text(text, indent=indent)
         assert "\x1b" not in out
         assert "\x9b" not in out
         assert all(c == "\n" or c.isprintable() for c in out)

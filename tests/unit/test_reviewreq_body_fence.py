@@ -8,7 +8,7 @@ import re
 import pytest
 
 from beads_orch.adapters import reviewreq
-from beads_orch.app import reviewreq as rr
+from beads_orch.core import approval as core_approval
 from tests.unit.test_reviewreq_body import DECISION, TIP, body, fenced_line_flags
 
 QUICK = "/merge"
@@ -140,7 +140,7 @@ def test_req464_title_is_not_in_the_body_and_build_title_stays_clean():
     assert title.startswith("t-1: fix ``` /approve @team `x`")
     assert len(reviewreq.build_title("t-1", "`" * 500)) == 200
     # where a title is placed in a body it takes the same rule: fenced by a longer fence
-    boxed = reviewreq.fence(rr.approval.clean(hostile))
+    boxed = reviewreq.fence(core_approval.clean(hostile))
     mark = boxed.split("\n")[0]
     assert set(mark) == {"`"} and len(mark) == 4
     assert boxed.endswith("\n" + mark) and boxed.count(mark) == 2

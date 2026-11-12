@@ -10,26 +10,27 @@ from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from statistics import mean
 from typing import TYPE_CHECKING, Any
 
-from .core.admission import Readings as CoreReadings
-from .core.admission import ResourceLimits, ResourceNeed
-from .platform import hooks, journal, util
+from ..adapters import gatebackends
+from ..core.admission import Readings as CoreReadings
+from ..core.admission import ResourceLimits, ResourceNeed
+from ..platform import hooks, journal, util
+from ..platform.estimates import Estimates
 
 if TYPE_CHECKING:
-    from .platform import schedule
-    from .services.admission import AdmissionManager
+    from ..platform import schedule
+    from ..services.admission import AdmissionManager
 
 
 def _current_limits() -> schedule.Active:
-    from .platform import schedule  # lazy: agentcli must not import it (REQ-255)
+    from ..platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
     return schedule.current()
 
 
 def manager() -> AdmissionManager:
-    from .app.admission import manager as _manager  # lazy: it imports schedule and config
+    from .admission import manager as _manager  # lazy: it imports schedule and config
 
     return _manager()
 
@@ -325,112 +326,8 @@ class Pool:
         return [job for job in jobs if job.thread.is_alive()]
 
 
-ESTIMATE_WINDOW = 10
-ESTIMATE_MARGIN = 1.25
 SAMPLE_INTERVAL_S = 2.0
 SWAP_GROWTH_MB = 64
-
-
-def estimate(
-    lines: list[dict],
-    work: str,
-    repo: str,
-    tool: str,
-    profile: journal.Profile | None = None,
-) -> tuple[float | None, float | None, str]:
-    """Estimate memory (MB), CPU (cores) and the source ("", "work" or "type") of a start.
-
-    The own key comes first; without a measured line the same work with any tool (agents
-    only), then the same type in the repo (REQ-550).
-    """
-
-    def collect(
-        match: Callable[[dict], bool], *, match_profile: bool = False
-    ) -> list[tuple[float, float]]:
-        samples: list[tuple[float, float]] = []
-        for line in reversed(lines):
-            if line.get("repo") != repo or not match(line):
-                continue
-            if match_profile and journal.gate_profile(line) != profile:
-                continue
-            peak, cpu, duration = (line.get(k) for k in ("peak_rss_mb", "cpu_s", "duration_s"))
-            if any(isinstance(v, bool) or not isinstance(v, int | float) for v in (peak, cpu)):
-                continue
-            if (
-                isinstance(duration, bool)
-                or not isinstance(duration, int | float)
-                or not duration > 0
-            ):
-                continue
-            samples.append((peak, cpu / duration))
-            if len(samples) == ESTIMATE_WINDOW:
-                break
-        return samples
-
-    def own(line: dict) -> bool:
-        if line.get("type") == "agent":
-            return line.get("kind") == work and line.get("tool") == tool
-        return line.get("type") == "gate" and line.get("stage") == work and tool == ""
-
-    def same_work(line: dict) -> bool:
-        return line.get("type") == "agent" and line.get("kind") == work
-
-    def same_type(line: dict) -> bool:
-        return line.get("type") == ("agent" if tool != "" else "gate")
-
-    with_profile = profile is not None and tool == ""
-    chain: list[tuple[str, list[tuple[float, float]]]] = [
-        ("", collect(own, match_profile=with_profile))
-    ]
-    if with_profile:
-        chain.append(("", collect(own)))
-    if tool != "":
-        chain.append(("work", collect(same_work)))
-    chain.append(("type", collect(same_type)))
-    for source, samples in chain:
-        if samples:
-            return (
-                mean(peak for peak, _ in samples) * ESTIMATE_MARGIN,
-                mean(cpu for _, cpu in samples) * ESTIMATE_MARGIN,
-                source,
-            )
-    return None, None, ""
-
-
-class Estimates:
-    """Reuse journal lines across keys until the file's size or nanosecond mtime changes."""
-
-    def __init__(self, path: Path | None = None) -> None:
-        self.path = path if path is not None else journal.path()
-        self._stamp: tuple[int, int] | None = None
-        self._loaded = False
-        self._lines: list[dict] = []
-
-    def lines(self) -> list[dict]:
-        """Read history again only when its size or nanosecond mtime changed."""
-        try:
-            stat = self.path.stat()
-            stamp = (stat.st_size, stat.st_mtime_ns)
-        except OSError:
-            stamp = None
-        if not self._loaded or stamp != self._stamp:
-            try:
-                self._lines = journal.read(self.path)
-            except Exception:  # noqa: BLE001 - an unreadable journal means no estimate
-                self._lines = []
-            self._stamp = stamp
-            self._loaded = True
-        return self._lines
-
-    def estimate(
-        self,
-        work: str,
-        repo: str,
-        tool: str,
-        profile: journal.Profile | None = None,
-    ) -> tuple[float | None, float | None, str]:
-        """Read changed history through the journal reader and estimate one key."""
-        return estimate(self.lines(), work, repo, tool, profile)
 
 
 Need = ResourceNeed
@@ -527,7 +424,7 @@ class Admission:
 
     @contextmanager
     def admit(self, need: Need, label: str, *, tool_limit: int | None = None) -> Iterator[None]:
-        from .services.admission import holds_gates, is_release_gate  # lazy, as manager()
+        from ..services.admission import holds_gates, is_release_gate  # lazy, as manager()
 
         start = _Start(need, label, tool_limit, threading.get_ident())
         try:
@@ -796,10 +693,10 @@ def gate_waits() -> list[tuple[str, str]]:
 
 def gate_waits_with_targets(s: dict) -> list[tuple[str, str, str]]:
     """`(db, ticket, target)` of the waiting gates; an unreadable target is the base."""
-    from .app.gitops import ticket_base
-    from .platform.config import (
+    from ..platform.config import (
         base_of,  # lazy, as `pool_need`: the pool stays free of the repo layers
     )
+    from .gitops import ticket_base
 
     out: list[tuple[str, str, str]] = []
     for db, tid in gate_waits():
@@ -895,8 +792,8 @@ def gate_expedited(db: str, ticket: str) -> bool:
     if not ticket:
         return False
     try:
-        from .app.admission import gate_marked
-        from .store.state import load_state
+        from ..store.state import load_state
+        from .admission import gate_marked
 
         return gate_marked(load_state(), db, ticket)
     except Exception:  # noqa: BLE001 - a state read never fails a gate
@@ -923,7 +820,7 @@ def pool_need(
         _estimates = Estimates()
     profile = None
     if gate:
-        from .platform import schedule  # lazy: agentcli must not import it (REQ-255)
+        from ..platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
         act = schedule.current()
         profile = (
@@ -943,3 +840,15 @@ def pool_need(
         expedited=expedited,
         ticket=ticket,
     )
+
+
+def _gate_admission(stage: str, db: str, ticket: str) -> AbstractContextManager[Any]:
+    """The admission of one gate run: its pool need, expedited when an expedite mark covers it."""
+    return admit(
+        pool_need(stage, db, "", gate=True, ticket=ticket, expedited=gate_expedited(db, ticket)),
+        label=f"{ticket or db}: {stage} gate",
+    )
+
+
+# The gate backends wait for this admission (adapters may not import app).
+gatebackends.bind_gate_admission(_gate_admission)

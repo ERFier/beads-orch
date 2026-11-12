@@ -389,7 +389,7 @@ def test_ticket_worktree_done_record_falls_back_to_base(tw):
 
 def test_member_merge_keys_leave_the_base_key_free(monkeypatch):
     """A member merge into its integration branch does not hold the base key (beads-orch-0gvgo)."""
-    from beads_orch import pool
+    from beads_orch.app import pool
 
     monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")

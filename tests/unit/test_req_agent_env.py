@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import doctor
+from beads_orch.app import doctor
 from beads_orch.platform import secrets, util
 from beads_orch.platform.util import scrub_env, sh
 

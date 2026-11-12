@@ -7,8 +7,8 @@ import subprocess
 
 import pytest
 
-from beads_orch import approval
-from beads_orch.approval import Unit
+from beads_orch.app import approval
+from beads_orch.app.approval import Unit
 from beads_orch.core import approval as core_approval
 from beads_orch.platform.config import C, key
 from beads_orch.store.tickets import tickets

@@ -12,9 +12,9 @@ import subprocess
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 
-from .adapters.beads import tracker
-from .adapters.beads.bd import all_issues, labels
-from .core.approval import (
+from ..adapters.beads import tracker
+from ..adapters.beads.bd import all_issues, labels
+from ..core.approval import (
     _OBJECT_ID,
     FACTORS,
     SUMMARY_NO_TOOL,
@@ -34,10 +34,10 @@ from .core.approval import (
     _seen,
     _valid,
 )
-from .platform.config import APPROVAL_DEFAULTS, GATE_STAGES, C, Config, base_of, repo_path
-from .platform.hooks import Feature, register_feature
-from .platform.util import clean_text, git, utc_z
-from .store.tickets import tickets
+from ..platform.config import APPROVAL_DEFAULTS, GATE_STAGES, C, Config, base_of, repo_path
+from ..platform.hooks import Feature, register_feature
+from ..platform.util import git, utc_z
+from ..store.tickets import tickets
 
 # Skipped reasons that are not final: a later pass retries them once a summary role exists
 # (and, for SUMMARY_NO_TOOL, once a tool of that role is not paused).
@@ -112,7 +112,7 @@ def unguarded_definitions(cfg: Config, db: str) -> tuple[str, ...]:
 
 def gate_definitions(cfg: Config, db: str) -> tuple[str, ...]:
     """Globs of the files that define what the repo's gate backends run (ADR-0079 Decision 8)."""
-    from .platform.hooks import GATE_BACKENDS
+    from ..platform.hooks import GATE_BACKENDS
 
     names = {n for stage in (*GATE_STAGES, "release") for n in cfg.stage_backends(db, stage)}
     globs: set[str] = set()
@@ -287,25 +287,6 @@ def inputs(db: str, unit: Unit, s: dict) -> Inputs:
         seen_only=frozenset(seen_names - beads_names),
         observed=observed,
     )
-
-
-def clean(text: str) -> str:
-    """Make text safe for a terminal: keep newlines, tabs become spaces, drop CR, mask the rest."""
-    return clean_text(text)
-
-
-def decision_text(entry: dict) -> str:
-    """One display line for a stored decision entry (ADR-0024 Decision 7)."""
-    error = entry.get("error")
-    if error:
-        e = clean(str(error))
-        return f"score unavailable ({e}); rules: inputs-unavailable:{e}"
-    rules = ", ".join(clean(str(r)) for r in entry.get("rules") or ()) or "none"
-    text = f"score {entry.get('score')}/{entry.get('threshold')}; rules: {rules}"
-    top = [f"{clean(str(n))} {p}" for n, p in (entry.get("contributions") or ())[:3]]
-    if top:
-        text += "; top: " + ", ".join(top)
-    return text
 
 
 def decide(inputs: Inputs, cfg: Policy) -> Decision:

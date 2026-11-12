@@ -13,11 +13,11 @@ SRC = Path(beads_orch.__file__).parent
 MODULES = (
     "app/specs.py",
     "adapters/specs.py",
-    "archive.py",
+    "app/archive.py",
     "app/gitops.py",
     "app/merge.py",
     "app/admission.py",
-    "candidates.py",
+    "app/candidates.py",
     "pipeline.py",
 )
 #: Record transitions of a change-level unit. Data writes of stays and holds are not listed.

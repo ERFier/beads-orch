@@ -280,7 +280,7 @@ CHANGE = Level(
         Node("tickets", "task", "agent", "tickets", "kinds.process_work", "ticket"),
         Node("replan", "task", "agent", "replan", "kinds.process_replan"),
         Node("security-review", "task", "orch", "security review", "app.specs.sync_specs"),
-        Node("archive", "task", "orch", "archive", "archive.process_archive", "archive"),
+        Node("archive", "task", "orch", "archive", "app.archive.process_archive", "archive"),
         Node("change-merge", "task", "orch", "change merge", "app.gitops.do_merge"),
         Node("done", "end", "orch", "done", "app.specs.sync_specs"),
     ),
@@ -337,8 +337,8 @@ CHANGE = Level(
 
 ARCHIVE = Level(
     nodes=(
-        Node("start", "start", "orch", "start", "archive.process_archive"),
-        Node("run", "task", "orch", "run", "archive.process_archive"),
+        Node("start", "start", "orch", "start", "app.archive.process_archive"),
+        Node("run", "task", "orch", "run", "app.archive.process_archive"),
         Node("merge", "task", "orch", "merge", "app.gitops.do_merge"),
         Node("needs-human", "wait", "human", "needs human", "app.gitops.needs_human"),
         Node("archived", "end", "orch", "archived", "app.gitops.do_merge"),

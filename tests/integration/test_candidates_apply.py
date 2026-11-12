@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from beads_orch import candidates
-from beads_orch.candidates import apply, auto_keys
+from beads_orch.app import candidates
+from beads_orch.app.candidates import apply, auto_keys
 from beads_orch.core import candidates as core_candidates
 from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo

@@ -7,7 +7,7 @@ import os
 import pytest
 
 from beads_orch.adapters.beads.bd import missing_metadata_flags
-from beads_orch.doctor import version_of
+from beads_orch.app.doctor import version_of
 
 
 @pytest.mark.parametrize(
@@ -34,7 +34,7 @@ def test_version_of_cuts_to_60_characters():
 
 
 def test_orch_candidates_skip_empty_and_relative_entries():
-    from beads_orch.doctor import _orch_candidates
+    from beads_orch.app.doctor import _orch_candidates
 
     assert _orch_candidates(os.pathsep.join(["", ".", "rel/bin"])) == []
 
@@ -50,7 +50,7 @@ def test_orch_candidates_skip_empty_and_relative_entries():
 def test_editable_text_windows_forms_are_text_only(monkeypatch, url):
     import nturl2path
 
-    from beads_orch import doctor
+    from beads_orch.app import doctor
 
     monkeypatch.setattr(doctor, "_NT", True)
     monkeypatch.setattr(doctor, "url2pathname", nturl2path.url2pathname)
@@ -65,7 +65,7 @@ def test_editable_text_windows_forms_are_text_only(monkeypatch, url):
 def test_editable_text_windows_drive_path_is_checked(monkeypatch):
     import nturl2path
 
-    from beads_orch import doctor
+    from beads_orch.app import doctor
 
     monkeypatch.setattr(doctor, "_NT", True)
     monkeypatch.setattr(doctor, "url2pathname", nturl2path.url2pathname)
@@ -79,7 +79,7 @@ def test_editable_text_windows_drive_path_is_checked(monkeypatch):
 def test_help_word_regex_is_linear_on_blank_lines():
     import re
 
-    from beads_orch.doctor import _HELP_WORD_RE
+    from beads_orch.app.doctor import _HELP_WORD_RE
     from tests.linearity import assert_linear
 
     pattern = re.compile(_HELP_WORD_RE.format("auth"), re.MULTILINE)
@@ -92,7 +92,7 @@ def test_help_word_regex_is_linear_on_blank_lines():
     ("v", "older"), [("0.9.9", True), ("1.0.0", False), ("1.3.1", False), ("1.0.0-rc1", False)]
 )
 def test_bd_dolt_min(v, older):
-    from beads_orch.doctor import BD_DOLT_MIN, _version_tuple
+    from beads_orch.app.doctor import BD_DOLT_MIN, _version_tuple
 
     assert (_version_tuple(v) < BD_DOLT_MIN) is older
 
@@ -101,7 +101,7 @@ def test_req120_a_orch_exe_is_looked_up_only_on_windows(tmp_path, monkeypatch):
     """The candidate name follows the platform: `orch.exe` on Windows, `orch` elsewhere."""
     import types
 
-    from beads_orch import doctor
+    from beads_orch.app import doctor
 
     d = tmp_path / "bin"
     d.mkdir()
@@ -147,7 +147,7 @@ def test_req120_a_orch_exe_is_looked_up_only_on_windows(tmp_path, monkeypatch):
     ],
 )
 def test_first_program(command, want):
-    from beads_orch.doctor import _first_program
+    from beads_orch.app.doctor import _first_program
 
     assert _first_program(command) == want
 
@@ -173,7 +173,7 @@ def test_missing_metadata_flags(create, update, want):
 
 
 def test_req453_config_layer_lines(tmp_path, monkeypatch):
-    from beads_orch import doctor
+    from beads_orch.app import doctor
     from beads_orch.platform.config import Config
 
     monkeypatch.setenv("ORCH_USER_CONFIG", str(tmp_path / "user.toml"))
@@ -181,7 +181,7 @@ def test_req453_config_layer_lines(tmp_path, monkeypatch):
     path = tmp_path / "orch.toml"
     path.write_text('[workspace]\nsystem_repo = "app"\n[repos.app]\npath = "app"\n[roles]\n')
     cfg = Config().load(path)
-    monkeypatch.setattr("beads_orch.doctor.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.doctor.all_dbs", lambda: ["app"])
     lines = doctor.run(doctor.make_context(cfg), only=["config-layers"])
     assert [(line.status, line.message) for line in lines] == [
         ("ok", "orch: catalog: loaded"),
@@ -193,7 +193,7 @@ def test_req453_config_layer_lines(tmp_path, monkeypatch):
 
 
 def test_req453_unresolved_team_pin():
-    from beads_orch import doctor
+    from beads_orch.app import doctor
 
     error = "team.rev: commit 0123456789ab is missing"
     [line] = doctor.run(doctor.make_context(None, error), only=["config-layers"])
@@ -202,7 +202,7 @@ def test_req453_unresolved_team_pin():
 
 
 def test_req453_config_layers_contains_exceptions():
-    from beads_orch import doctor
+    from beads_orch.app import doctor
 
     class BrokenConfig:
         @property

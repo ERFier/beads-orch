@@ -10,9 +10,8 @@ from dataclasses import asdict
 
 import pytest
 
-from beads_orch import approval
-from beads_orch import approval as ap
-from beads_orch.approval import Inputs, Policy, decide
+from beads_orch.app import approval
+from beads_orch.app.approval import Inputs, Policy, decide
 from beads_orch.core import approval as core_approval
 from beads_orch.core.approval import FACTORS, Decision, FileStat
 
@@ -42,7 +41,7 @@ def test_is_test_and_code():
 
 
 def test_req132_c_clean():
-    assert ap.clean("a\x1b[2Jb\r\n\tc‮​\x00") == "a?[2Jb\n c???"
+    assert core_approval.clean("a\x1b[2Jb\r\n\tc‮​\x00") == "a?[2Jb\n c???"
 
 
 ENTRY = {
@@ -57,7 +56,7 @@ ENTRY = {
 
 
 def test_decision_text_example():
-    assert ap.decision_text(ENTRY) == (
+    assert core_approval.decision_text(ENTRY) == (
         "score 55/40; rules: adr-dir:docs/adr; "
         "top: contract-files 25, diff-size 18, review-rounds 10"
     )
@@ -65,27 +64,29 @@ def test_decision_text_example():
 
 def test_decision_text_no_rule_no_top():
     e = dict(ENTRY, rules=[], contributions=[])
-    assert ap.decision_text(e) == "score 55/40; rules: none"
+    assert core_approval.decision_text(e) == "score 55/40; rules: none"
 
 
 def test_decision_text_top_three_and_multiple_rules():
     e = dict(
         ENTRY, rules=["label:a", "path:b"], contributions=[["a", 4], ["b", 3], ["c", 2], ["d", 1]]
     )
-    assert ap.decision_text(e) == "score 55/40; rules: label:a, path:b; top: a 4, b 3, c 2"
+    assert (
+        core_approval.decision_text(e) == "score 55/40; rules: label:a, path:b; top: a 4, b 3, c 2"
+    )
 
 
 def test_decision_text_error():
     e = dict(ENTRY, score=None, error="git failed")
-    assert ap.decision_text(e) == (
+    assert core_approval.decision_text(e) == (
         "score unavailable (git failed); rules: inputs-unavailable:git failed"
     )
 
 
 def test_req134_b_decision_text_cleans_rules():
     e = dict(ENTRY, rules=["path:\x1b[2J"])
-    assert "\x1b" not in ap.decision_text(e)
-    assert "path:?[2J" in ap.decision_text(e)
+    assert "\x1b" not in core_approval.decision_text(e)
+    assert "path:?[2J" in core_approval.decision_text(e)
 
 
 DIRS = (("adr-dir", "docs/adr"), ("security-dir", "docs/security"), ("schemas-dir", "schemas"))

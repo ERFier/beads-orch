@@ -980,7 +980,7 @@ def test_resumed_parked_equals_resume_parked(legacy, monkeypatch):
 
 
 def test_stored_sets_what_candidates_store_sets(monkeypatch):
-    from beads_orch import candidates
+    from beads_orch.app import candidates
 
     monkeypatch.setattr(candidates, "_known_dbs", lambda: {"sys"})
     first = candidates.Ranking(

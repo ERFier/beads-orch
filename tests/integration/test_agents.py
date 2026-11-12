@@ -54,7 +54,7 @@ def _tool_script(tmp_path, name):
 
 
 def _agent_env(tmp_path, monkeypatch, tool):
-    from beads_orch import pool
+    from beads_orch.app import pool
 
     monkeypatch.setattr(agents.C, "tools", {"t": tool}, raising=False)
     monkeypatch.setattr(agents.C, "logs", tmp_path / "logs", raising=False)

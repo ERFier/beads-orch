@@ -14,12 +14,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pipeline, pool
+from beads_orch import pipeline
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.git import ops as git_ops
-from beads_orch.app import events, gitops, reactions
+from beads_orch.app import events, gitops, pool, reactions
 from beads_orch.app import gate as gates
 from beads_orch.platform import config as config_module
 from beads_orch.platform import hooks

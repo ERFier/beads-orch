@@ -455,7 +455,7 @@ def test_req105_unit_clean_base_change_is_in_the_branch_before_the_next_worktree
 
 
 def test_req105_unit_busy_integration_branch_skips_the_dispatch_sync(world, monkeypatch):
-    from beads_orch import pool
+    from beads_orch.app import pool
 
     advance_base(world)
     created: list[str] = []
@@ -551,7 +551,7 @@ def test_edge_symlinked_change_worktree_is_refused_and_not_removed(world, tmp_pa
 
 
 def test_req105_unit_member_merge_syncs_the_base_before_its_gate(world, monkeypatch):
-    from beads_orch import pool
+    from beads_orch.app import pool
 
     advance_base(world)
     tip = g(world.repo, "rev-parse", "feature/x")

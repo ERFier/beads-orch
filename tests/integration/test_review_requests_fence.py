@@ -6,8 +6,9 @@ Through `loop._sync_review_requests` against `tests/fakes/review_host.py` on 127
 
 from __future__ import annotations
 
-from beads_orch import approval, loop
+from beads_orch import loop
 from beads_orch.adapters import reviewreq as adapters_reviewreq
+from beads_orch.app import approval
 from beads_orch.store.state import save_state
 from tests.integration.test_req_approval_head import DB, env, g  # noqa: F401
 from tests.integration.test_review_requests_sync import host, rr  # noqa: F401

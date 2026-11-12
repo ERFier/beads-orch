@@ -10,13 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pipeline, pool
+from beads_orch import pipeline
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.git import ops
 from beads_orch.adapters.git import ops as git_ops
-from beads_orch.app import events, gitops, reactions
+from beads_orch.app import events, gitops, pool, reactions
 from beads_orch.app import gate as gates
 from beads_orch.platform import config as config_module
 from beads_orch.platform import hooks
@@ -1193,7 +1193,7 @@ def test_req292_wait_log_line_is_one_clean_line(env):
 
 def one_log(env, monkeypatch):
     """Pipeline and progress lines in one list, in order."""
-    from beads_orch import progress
+    from beads_orch.platform import progress
 
     lines: list[str] = []
     monkeypatch.setattr(pipeline, "log", lines.append)
@@ -1300,8 +1300,7 @@ def test_req299_failing_activity_writer_and_estimate_leave_the_release_done(
     env, monkeypatch, tmp_path
 ):
     """Threat-model RV4: a raising writer, estimate and heartbeat never change the outcome."""
-    from beads_orch import progress
-    from beads_orch.platform import journal
+    from beads_orch.platform import journal, progress
 
     lines = one_log(env, monkeypatch)
     monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)

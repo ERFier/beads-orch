@@ -11,13 +11,12 @@ import subprocess
 
 import pytest
 
-from beads_orch import pool
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.git import ops
 from beads_orch.app import events as app_events
 from beads_orch.app import gate as gates
-from beads_orch.app import gitops, specs
+from beads_orch.app import gitops, pool, specs
 from beads_orch.app import merge as app_merge
 from beads_orch.core.merge import MergeKind, MergeStep
 from beads_orch.core.units import UnitKind, UnitRef

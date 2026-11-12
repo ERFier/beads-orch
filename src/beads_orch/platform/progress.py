@@ -14,11 +14,11 @@ from datetime import datetime
 from pathlib import Path
 from statistics import median
 
-from . import pool
-from .core import text as core_text
-from .core.text import one_line
-from .platform import journal, util
-from .platform.util import log
+from ..core import text as core_text
+from ..core.text import one_line
+from . import journal, util
+from .estimates import Estimates
+from .util import log
 
 HEARTBEAT_S = 300
 
@@ -41,7 +41,7 @@ _lock = threading.Lock()
 _write_lock = threading.Lock()
 _path: Path | None = None
 _last_text: str | None = None
-_estimates: pool.Estimates | None = None
+_estimates: Estimates | None = None
 _warned: set[str] = set()
 
 
@@ -159,7 +159,7 @@ def estimate(type: str, repo: str, match: Mapping[str, object]) -> float | None:
             return None
         path = journal.path()
         if _estimates is None or _estimates.path != path:
-            _estimates = pool.Estimates(path)
+            _estimates = Estimates(path)
         return expected(_estimates.lines(), type=type, repo=repo, match=match)
     except Exception:  # noqa: BLE001 - a missing estimate must not stop a phase
         return None

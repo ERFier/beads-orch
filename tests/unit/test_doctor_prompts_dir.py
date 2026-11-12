@@ -6,8 +6,9 @@ import os
 
 import pytest
 
-from beads_orch import __version__, doctor
-from beads_orch.doctor import Context, Result
+from beads_orch import __version__
+from beads_orch.app import doctor
+from beads_orch.app.doctor import Context, Result
 
 
 def _ctx(prompts_dir):

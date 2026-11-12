@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from beads_orch.candidates import combine, validate_bugs, validate_final
+from beads_orch.app.candidates import combine, validate_bugs, validate_final
 from beads_orch.core.candidates import REASON_MAX, RankInput
 
 CANDS = [{"id": "x-3", "db": "x"}, {"id": "x-4", "db": "x"}, {"id": "b-1", "db": "b"}]

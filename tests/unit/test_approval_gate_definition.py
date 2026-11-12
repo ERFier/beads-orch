@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import approval, doctor
-from beads_orch.approval import Inputs, Policy, decide
+from beads_orch.app import approval, doctor
+from beads_orch.app.approval import Inputs, Policy, decide
+from beads_orch.app.doctor import Context
 from beads_orch.core import approval as core_approval
 from beads_orch.core.approval import FileStat
-from beads_orch.doctor import Context
 from beads_orch.platform import hooks
 from beads_orch.platform.config import Config
 

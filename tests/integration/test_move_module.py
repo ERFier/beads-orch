@@ -132,10 +132,10 @@ SPLIT = {
         "from beads_orch import approval\n\n\n"
         "def test(monkeypatch):\n"
         "    monkeypatch.setattr(approval, 'pure', None)\n"
-        '    monkeypatch.setattr("beads_orch.approval.PAT", None)\n'
+        '    monkeypatch.setattr("beads_orch.app.approval.PAT", None)\n'
         "    monkeypatch.setattr(approval, 'impure', None)\n"
     ),
-    "docs/b.md": "`beads_orch.approval.pure` and `beads_orch.approval.impure`\n",
+    "docs/b.md": "`beads_orch.app.approval.pure` and `beads_orch.app.approval.impure`\n",
 }
 
 
@@ -173,7 +173,7 @@ def test_split_moves_names_and_points_each_use_at_the_new_module(split_tree):
     assert '"beads_orch.core.approval.PAT"' in test
     assert "setattr(approval, 'impure', None)" in test
     assert _read(split_tree, "docs/b.md") == (
-        "`beads_orch.core.approval.pure` and `beads_orch.approval.impure`\n"
+        "`beads_orch.core.approval.pure` and `beads_orch.app.approval.impure`\n"
     )
     out = subprocess.run(
         [sys.executable, "-c", "from beads_orch import loop; print(loop.f())"],

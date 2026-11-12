@@ -23,16 +23,16 @@ from typing import NamedTuple
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
-from . import __version__
-from . import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
-from .adapters import containers, openspec, skills
-from .adapters import gate as gate_adapter
-from .adapters import strategies as _strategies  # noqa: F401  (registers the strategies)
-from .adapters.beads import bd as beads
-from .adapters.beads import tracker
-from .adapters.strategies import Strategy
-from .platform import agent_env, confkeys, journal, secrets
-from .platform.config import (
+from .. import __version__
+from .. import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
+from ..adapters import containers, openspec, skills
+from ..adapters import gate as gate_adapter
+from ..adapters import strategies as _strategies  # noqa: F401  (registers the strategies)
+from ..adapters.beads import bd as beads
+from ..adapters.beads import tracker
+from ..adapters.strategies import Strategy
+from ..platform import agent_env, confkeys, journal, secrets
+from ..platform.config import (
     TIERS,
     Config,
     all_dbs,
@@ -47,7 +47,7 @@ from .platform.config import (
     tool_strategy,
     tool_tier,
 )
-from .platform.hooks import (
+from ..platform.hooks import (
     BUILTIN_STEP_KINDS,
     REVIEW_PROVIDERS,
     STRATEGIES,
@@ -56,7 +56,7 @@ from .platform.hooks import (
     has_key,
     register_feature,
 )
-from .platform.util import (
+from ..platform.util import (
     child_env,
     direct_url_editable,
     git,
@@ -1128,7 +1128,7 @@ def _config_layers(ctx: Context) -> list[Result]:
             if ctx.config_error and "team" in ctx.config_error.lower():
                 return [Result("fail", f"team: {ctx.config_error}", _CONFIG_HINT)]
             return []
-        from .platform.layers import user_path
+        from ..platform.layers import user_path
 
         cfg = ctx.cfg
         loaded = cfg.layers
@@ -1263,7 +1263,7 @@ def _temp(ctx: Context) -> list[Result]:
 
 def _machine_settings(ctx: Context) -> list[Result]:
     """The machine-local schedule file, loaded read-only (ADR-0045, ADR-0030)."""
-    from .platform import schedule  # lazy: agentcli imports doctor via cli (REQ-255)
+    from ..platform import schedule  # lazy: agentcli imports doctor via cli (REQ-255)
 
     path = schedule.settings_path()
     try:
@@ -1561,7 +1561,7 @@ def _review_requests(ctx: Context) -> list[Result]:
 
     Nothing here pushes or opens a request (ADR-0090, REQ-468).
     """
-    from .adapters import reviewreq as adapters_reviewreq
+    from ..adapters import reviewreq as adapters_reviewreq
 
     cfg, db = _cfg(ctx), _item(ctx)
     table = adapters_reviewreq.settings(db, cfg)
@@ -1854,9 +1854,9 @@ def _containers(ctx: Context) -> list[Result]:
 
 
 def _gate_backends(ctx: Context) -> list[Result]:
+    from ..platform.config import GATE_STAGES
+    from ..platform.hooks import GATE_BACKENDS
     from . import approval
-    from .platform.config import GATE_STAGES
-    from .platform.hooks import GATE_BACKENDS
 
     cfg, db = _cfg(ctx), _item(ctx)
     repo = cfg.repos[db]

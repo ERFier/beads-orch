@@ -6,9 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates, pipeline
+from beads_orch import pipeline
 from beads_orch.adapters.specs import change_group as real_change_group
-from beads_orch.candidates import build_bug_input, build_final_input, is_candidate
+from beads_orch.app import candidates
+from beads_orch.app.candidates import build_bug_input, build_final_input, is_candidate
 from beads_orch.core import candidates as core_candidates
 from beads_orch.core.candidates import CandidatesError, RankInput, input_text
 from beads_orch.platform.config import C

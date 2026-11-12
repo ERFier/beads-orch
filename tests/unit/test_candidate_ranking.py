@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import candidates
+from beads_orch.app import candidates
 from beads_orch.core import candidates as core_candidates
 from tests.unit.test_candidates_input import bug, row, world  # noqa: F401 - the fixture
 from tests.unit.test_rank_steps_run import Run, _rows

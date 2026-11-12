@@ -12,7 +12,7 @@ from pathlib import Path
 import pytest
 
 CLI = Path(__file__).resolve().parents[2] / "src" / "beads_orch" / "cli.py"
-GRAPH = CLI.parent / "graph.py"
+GRAPH = CLI.parent / "app" / "graph.py"
 DISPATCH = (CLI.parent / "app" / "dispatch.py", CLI.parent / "core" / "dispatch.py")
 
 #: Functions that compute state; a view function must read the read model instead.

@@ -16,7 +16,7 @@ from typing import Any
 
 from ..adapters.beads import bd as beads
 from ..adapters.beads import tracker
-from ..approval import clean
+from ..core.approval import clean
 from ..core.decisions import (
     _DATE_RE,
     DECISIONS_MAX,

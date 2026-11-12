@@ -162,7 +162,7 @@ def test_req206_unresolved_reference_logged_at_start_of_run(
     monkeypatch.setattr(loop, "log", lines.append)
     monkeypatch.setattr(loop.signal, "signal", lambda *a: None)
     monkeypatch.setattr(loop, "_acquire_lock", lambda path: lambda: None)
-    monkeypatch.setattr("beads_orch.preflight.check", lambda cfg: None)
+    monkeypatch.setattr("beads_orch.app.preflight.check", lambda cfg: None)
     monkeypatch.setattr(loop, "write_agent_wrapper", stop)
 
     with pytest.raises(Sentinel):

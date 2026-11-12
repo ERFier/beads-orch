@@ -27,7 +27,7 @@ from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import __version__, approval, candidates, doctor, kinds, pipeline, progress
+from . import __version__, kinds, pipeline
 from .adapters import (
     containers,  # noqa: F401 -- importing it registers the container-engine feature
     openspec,
@@ -57,12 +57,14 @@ from .adapters.beads.bd import (
 )
 from .adapters.notify import event as notify_event
 from .app import admission as _admission
-from .app import decisions as app_decisions
-from .app import dispatch as app_dispatch
 from .app import (
+    candidates,
+    doctor,
     flowdef,
     specs,
 )
+from .app import decisions as app_decisions
+from .app import dispatch as app_dispatch
 from .app import gate as gates
 from .app import readmodel as _read_model
 from .app.gitops import (  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
@@ -72,6 +74,7 @@ from .app.gitops import (  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 
     paths_text,
 )
 from .app.readmodel import find_db
+from .core import approval as core_approval
 from .core import candidates as core_candidates
 from .core import (
     dispatch,
@@ -85,6 +88,7 @@ from .core.units import RankingRecord, RankOpen, RunRequest
 from .platform import (
     hooks,
     journal,
+    progress,
     secrets,
     util,
 )
@@ -650,7 +654,7 @@ def _approved_text(ap: dict) -> str:
 
 
 def _needs_text(tid: str, v: ApprovalView) -> str:
-    return f"needs your approval → orch approve {one_line(approval.clean(tid), 80)}"
+    return f"needs your approval → orch approve {one_line(core_approval.clean(tid), 80)}"
 
 
 _MARKER_TEXT: dict[str, Callable[[str, ApprovalView], str]] = {
@@ -659,10 +663,10 @@ _MARKER_TEXT: dict[str, Callable[[str, ApprovalView], str]] = {
     "policy-human": _needs_text,
     "change-branch": lambda tid, v: (
         "no approval needed: merges into its change branch "
-        f"{one_line(approval.clean(v.target), 200)}"
+        f"{one_line(core_approval.clean(v.target), 200)}"
     ),
     "approved": lambda tid, v: (
-        f"approved by {one_line(approval.clean(v.approved_by), 64)} "
+        f"approved by {one_line(core_approval.clean(v.approved_by), 64)} "
         f"(tip {(v.tip or '')[:12]}), waiting for the merge queue"
     ),
     "off": lambda tid, v: "no approval needed (approval is off for this repo)",
@@ -686,7 +690,7 @@ def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
     if isinstance(sm, dict) and status == "done" and isinstance(sm.get("text"), str):
         return [
             "   Summary (agent-written, not used for the decision):",
-            *(f"     {line}" for line in approval.clean(sm["text"]).split("\n")),
+            *(f"     {line}" for line in core_approval.clean(sm["text"]).split("\n")),
         ]
     # A stale "no summary role configured" is not shown once a summary role exists (the next
     # loop pass runs the summary); it reads as not written yet.
@@ -697,7 +701,7 @@ def _summary_lines(s: dict, db: str, tid: str, entry: dict) -> list[str]:
         and "summary" in C.roles
     )
     if isinstance(sm, dict) and (status == "failed" or status == "skipped") and not stale:
-        reason = approval.clean(str(sm.get("reason") or "unknown")).replace("\n", " ")
+        reason = core_approval.clean(str(sm.get("reason") or "unknown")).replace("\n", " ")
         return [f"   No summary available ({reason})."]
     if status == "pending" or (status != "done" and entry["human"]):
         return ["   Summary not written yet."]
@@ -713,18 +717,18 @@ def _request_lines(s: dict, db: str, tid: str) -> list[str]:
     lines = []
     url, number = rec.get("url"), rec.get("number")
     if isinstance(url, str) and url:
-        lines.append(f"   request {one_line(approval.clean(url), 300)}")
+        lines.append(f"   request {one_line(core_approval.clean(url), 300)}")
     elif isinstance(number, int) and not isinstance(number, bool):
         lines.append(f"   request #{number}")
     asked = rec.get("changes_requested_by")
     if isinstance(asked, list) and asked:
-        who = ", ".join(one_line(approval.clean(str(x)), 100) for x in asked[:50])
+        who = ", ".join(one_line(core_approval.clean(str(x)), 100) for x in asked[:50])
         lines.append(f"   changes requested by {who}")
     error = rec.get("error")
     if isinstance(error, str) and error:
-        at = one_line(approval.clean(str(rec.get("error_at") or "")), 32)
+        at = one_line(core_approval.clean(str(rec.get("error_at") or "")), 32)
         lines.append(
-            f"   request error: {one_line(approval.clean(error), 100)}"
+            f"   request error: {one_line(core_approval.clean(error), 100)}"
             + (f" at {at}" if at else "")
         )
     return lines
@@ -742,7 +746,7 @@ def cmd_pending(a):
             if view is None:
                 continue
             human = human or view.needs_human
-            rows.append(f"{one_line(t.id, 80)} ({db}): {approval.clean(t.title)}")
+            rows.append(f"{one_line(t.id, 80)} ({db}): {core_approval.clean(t.title)}")
             rows.append("   " + _marker_text(t.id, view))
             rows.append(f"   tip {view.tip[:12]}" if view.tip else "   tip unreadable")
             rows += _request_lines(s, db, t.id)
@@ -751,11 +755,11 @@ def cmd_pending(a):
             if ap:
                 rows.append("   " + _approved_text(ap))
             if entry:
-                rows.append("   " + approval.decision_text(entry))
+                rows.append("   " + core_approval.decision_text(entry))
                 rows += _summary_lines(s, db, t.id, entry)
     for repo in model.repos:
         closed = [
-            f"{c.id} ({repo.db}): {approval.clean(c.title)} "
+            f"{c.id} ({repo.db}): {core_approval.clean(c.title)} "
             "(closed — merge with `orch approve` after reopening)"
             for c in repo.closed
             if "ready-to-merge" in c.labels
@@ -917,7 +921,7 @@ def _inflight_lines(repo: RepoView, s: dict, questions: list[dict]) -> list[str]
         for t in ready:
             entry = t.approval.decision if t.approval is not None else None
             if entry and entry["human"] is True:
-                lines.append(f"     {one_line(t.id, 80)}: {approval.decision_text(entry)}")
+                lines.append(f"     {one_line(t.id, 80)}: {core_approval.decision_text(entry)}")
         for t in ready:
             ap = approval_of(s, db, t.id)
             if ap:
@@ -991,7 +995,7 @@ def _stamp(ts) -> datetime:
 
 def _job_lines(s) -> tuple[list[str], set[str]]:
     """The Jobs block body for `orch status` and the tickets those jobs own (read-only)."""
-    from . import pool
+    from .app import pool
     from .store import state
 
     entries = list(state.runs(s).items())
@@ -1047,7 +1051,7 @@ def _job_lines(s) -> tuple[list[str], set[str]]:
 
 def _refusal_line() -> str | None:
     """The loop's reason for not starting a dispatchable ticket (dispatch-refusal.json)."""
-    from . import pool
+    from .app import pool
 
     row = pool.read_refusal(C.data / "dispatch-refusal.json")
     if row is None:
@@ -1058,7 +1062,7 @@ def _refusal_line() -> str | None:
 
 def _merge_refusal_line() -> str | None:
     """The loop's reason for not starting a queued merge job (merge-refusal.json)."""
-    from . import pool
+    from .app import pool
 
     row = pool.read_refusal(C.data / "merge-refusal.json")
     if row is None:
@@ -2400,7 +2404,7 @@ def cmd_candidates(a) -> None:
 
 def _pl_text(x: object, n: int = 300) -> str:
     """Untrusted state text for the terminal (REQ-159 (d))."""
-    return one_line(approval.clean(str(x)), n)
+    return one_line(core_approval.clean(str(x)), n)
 
 
 def _pl_when(raw: object) -> str:
@@ -3148,7 +3152,7 @@ def _show_tool(a, role, rc, s, db, tid) -> str | None | int:
 def _show_text(parts, run_time: list[str], sizes=None, budget_line: str | None = None) -> str:
     lines = []
     for n, p in enumerate(parts, 1):
-        source = approval.clean(p.source).replace("\n", " ")
+        source = core_approval.clean(p.source).replace("\n", " ")
         size = ""
         if sizes is not None:
             z = sizes[n - 1]
@@ -3161,11 +3165,11 @@ def _show_text(parts, run_time: list[str], sizes=None, budget_line: str | None =
             lines.append(
                 "placeholders: "
                 + "; ".join(
-                    f"${k} = {approval.clean(v).replace(chr(10), ' ')}"
+                    f"${k} = {core_approval.clean(v).replace(chr(10), ' ')}"
                     for k, v in p.placeholders.items()
                 )
             )
-        body = approval.clean(p.text).split("\n")
+        body = core_approval.clean(p.text).split("\n")
         if body and body[-1] == "":
             body.pop()
         lines.extend(f"│ {line}" for line in body)
@@ -3218,7 +3222,7 @@ def cmd_flow_show(a):
 
 def cmd_graph(a):
     """Print the live work of all repos as orch-flow instances; takes no lock, writes nothing."""
-    from . import graph
+    from .app import graph
 
     if a.change is not None and not change_value_ok(a.change):
         print(f"graph: invalid change name {one_line(a.change, 64)!r}", file=sys.stderr)
@@ -3350,7 +3354,7 @@ def cmd_prompts_show(a):
         if info is not None and fitted is not None and tool is not None:
             line = (
                 f"start prompt ~{fitted.tokens} tok of budget {info['tokens']} "
-                f"(tool {approval.clean(tool)}: context_tokens {info['context_tokens']}, "
+                f"(tool {core_approval.clean(tool)}: context_tokens {info['context_tokens']}, "
                 f"share {info['share_pct']}%)"
             )
         print(_show_text(parts, used, sizes, line))

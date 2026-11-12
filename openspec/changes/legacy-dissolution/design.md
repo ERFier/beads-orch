@@ -201,6 +201,34 @@ Written 2026-11-12 from `scripts/layer_cut.py` on develop 021bcbe6. P2-8 fixed o
 
 `ports.agent_runner` is not a fit for this cut. `run_agent` holds the labels, the approval policy and the pool admission, which are orchestration, and the adapter half has no single entry point. The port stays as it is.
 
+## Cut of P2-9
+
+Written 2026-11-12 from `scripts/layer_cut.py` on develop 272f8253.
+
+- `approval` → `app/approval.py`, except `clean` and `decision_text` → `core/approval.py`. `adapters.notify` and `adapters.reviewreq` use these two. They need `clean_text`, which is pure, so `clean_text` moves from `platform/util.py` to `core/text.py`.
+- `pool` → `app/pool.py`, except `Estimates` (the journal reader `progress` needs) and the journal estimate it calls (`estimate`, `ESTIMATE_MARGIN`, `ESTIMATE_WINDOW`) → `platform/estimates.py`. `progress` has an `estimate` of its own, so the two cannot share one module.
+- `progress` → `platform/progress.py` (whole move).
+- `candidates`, `archive`, `doctor`, `preflight` and `graph` → `app/` under their own names (whole moves).
+
+Why `pool` goes to `app` and not to `platform` (this reverses Decision 4's first sketch and keeps ADR-0168's row):
+
+- `pool.Admission` builds `services.admission.AdmissionManager`, and `platform` may not import `services`.
+- `gate_expedited` reads the expedite marks through `app.admission`.
+- `gate_waits_with_targets` reads `app.gitops.ticket_base`.
+
+So `pool` is orchestration, and the one adapter that used it gets admission bound in instead:
+
+- `adapters.gatebackends.run_local` asked `pool.admit(pool.pool_need(stage, db, "", gate=True, ticket=..., expedited=pool.gate_expedited(...)))`.
+- Now it calls the gate admission that `app/pool.py` binds when it is imported (`bind_gate_admission`), the same pattern as the shared-record writer of P2-6.
+- Every entry point imports `app/pool.py` through `app.agents`.
+- Unbound, a gate starts at once and logs once, as `probe_gate` already does without a stage.
+
+Edges broken in this step:
+
+- `adapters.notify`, `adapters.reviewreq` → `approval`: through `core.approval`.
+- `adapters.gatebackends` → `pool`: through the binding.
+- `progress` → `pool`: through `platform/estimates.py`.
+
 ## Risks / Trade-offs
 
 - **[Risk] A patch target misses after a split, and a test passes for the wrong reason.**

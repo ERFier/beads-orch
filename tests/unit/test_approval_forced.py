@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import approval, loop
+from beads_orch import loop
+from beads_orch.app import approval, gitops
 from beads_orch.app import dispatch as app_dispatch
-from beads_orch.app import gitops
 from beads_orch.core.dispatch import Candidate
 
 pytestmark = pytest.mark.req("REQ-156")

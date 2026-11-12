@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from beads_orch import approval
+from beads_orch.app import approval
 from beads_orch.platform.config import APPROVAL_DEFAULTS, Config, ConfigError
 
 

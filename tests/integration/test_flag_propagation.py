@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates, pipeline
+from beads_orch import pipeline
 from beads_orch.adapters import specs as adapters_specs
-from beads_orch.app import debt, gitops, propagation, specs
+from beads_orch.app import candidates, debt, gitops, propagation, specs
 from beads_orch.app import events as app_events
 from beads_orch.core.events import ChangePlanned, UnitCreated, UnitMerged
 from beads_orch.core.units import ChangeRecord, RankingRecord, UnitKind, UnitRef

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import preflight
+from beads_orch.app import preflight
 from beads_orch.core.failures import classify_gate
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="symlinked shell is POSIX only")

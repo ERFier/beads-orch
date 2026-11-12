@@ -70,7 +70,7 @@ MOVED: dict[str, str] = {
         ],
         "adapters.gate",
     ),
-    "pool_need": "pool",
+    "pool_need": "app.pool",
     **dict.fromkeys(
         [
             "run_gate",
@@ -134,7 +134,7 @@ OLD_NAMES = frozenset(
 # Same name, different meaning: module -> reason. Such a module is not a second definition.
 UNRELATED: dict[str, dict[str, str]] = {
     "fingerprint": {
-        "approval": "the stored decision's fingerprint (branch tip and policy), not a gate plan's",
+        "app.approval": "the stored decision's fingerprint (branch tip and policy), not a gate plan's",
         "platform.layers": "the reload fingerprint of source files and config tips, not a gate's",
     },
     "status_word": {
@@ -330,7 +330,7 @@ def test_req694_tree_clean():
 # Modules (besides adapters.gate and gatebackends) that mention `gate_shell` in a list display
 # without running a gate: services.gate hashes it into the fingerprint (REQ-46), doctor probes the
 # configured shell (`gate-shell` check). Neither runs the TEST: line or a gate stage.
-SHELL_NOT_A_GATE_COMMAND = {"services.gate", "doctor"}
+SHELL_NOT_A_GATE_COMMAND = {"services.gate", "app.doctor"}
 SHELL_OWNERS = {"adapters.gate", "adapters.gatebackends"}
 # pipeline refuses a description with a second TEST: line; it never reads the command.
 TEST_LINE_NOT_A_READER = {"pipeline"}

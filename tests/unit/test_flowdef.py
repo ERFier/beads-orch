@@ -316,7 +316,7 @@ def test_req399_only_the_shadow_reads_the_definition():
     # app/flowdef builds the document from core/flowdef (ADR-0168: the definition is pure).
     assert importers - {"app.changeflow"} == {
         "cli",
-        "graph",
+        "app.graph",
         "app.flowdef",
         "app.readmodel",
         "app.ticketflow",

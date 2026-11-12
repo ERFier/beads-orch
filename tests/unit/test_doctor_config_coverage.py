@@ -8,8 +8,8 @@ import beads_orch.adapters.beads.bd as beads  # noqa: F401  (register features b
 import beads_orch.app.reviewreq  # noqa: F401
 import beads_orch.kinds  # noqa: F401
 import beads_orch.platform.layers  # noqa: F401
-from beads_orch import doctor
-from beads_orch.doctor import Context, run
+from beads_orch.app import doctor
+from beads_orch.app.doctor import Context, run
 from beads_orch.platform import hooks
 from beads_orch.platform.config import Config
 
@@ -165,7 +165,7 @@ def names(lines, name):
 
 
 def test_req341_registered():
-    import beads_orch.doctor  # noqa: F401
+    import beads_orch.app.doctor  # noqa: F401
 
     got = [f.name for f in hooks.features()]
     for name in (

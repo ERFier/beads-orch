@@ -18,7 +18,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
-from . import approval, archive, candidates, kinds, pipeline, pool, progress  # noqa: F401 - register the built-in kinds
+from . import kinds, pipeline  # noqa: F401 - register the built-in kinds
 from .adapters import containers  # noqa: F401 - register the built-in kinds
 from .adapters import reviewreq as adapters_reviewreq
 from .adapters import specs as adapters_specs
@@ -46,8 +46,12 @@ from .adapters.notify import event as notify_event
 from .adapters.notify import safe, ticket_text
 from .adapters.strategies import provider_of
 from .app import (
+    approval,  # noqa: F401 - register the built-in kinds
+    archive,  # noqa: F401 - register the built-in kinds
     archreview,
+    candidates,  # noqa: F401 - register the built-in kinds
     gitops,  # noqa: F401 - register the built-in kinds
+    pool,  # noqa: F401 - register the built-in kinds
     propagation,
     reviewreq,  # noqa: F401 - register the built-in kinds
     specs,  # noqa: F401 - register the built-in kinds
@@ -84,6 +88,7 @@ from .core.units import PendingReview, UnitKind
 from .kinds import usable_tools
 from .platform import (
     journal,  # noqa: F401 - register the built-in kinds
+    progress,  # noqa: F401 - register the built-in kinds
     schedule,  # noqa: F401 - register the built-in kinds
     secrets,  # noqa: F401 - register the built-in kinds
     util,  # noqa: F401 - register the built-in kinds
@@ -1778,7 +1783,7 @@ class RefusalWatch:
 
 
 def run(once=False, max_tickets=None):
-    from . import preflight
+    from .app import preflight
 
     # Graceful shutdown on SIGINT / SIGBREAK (REQ-9, ADR-0006 Decision 5).
     # First interrupt: set stop_requested, log, finish current ticket (idle_wait sees the flag

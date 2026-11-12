@@ -9,10 +9,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import pool
 from beads_orch.adapters import gatebackends
 from beads_orch.core import text as core_text
-from beads_orch.platform import journal, statelock
+from beads_orch.platform import estimates, journal, statelock
 from beads_orch.platform.config import C
 
 
@@ -817,7 +816,7 @@ def test_req335_hj2_forged_line_joins_no_comparison(forged):
     measured = {"type": "gate", "repo": "r", "stage": "merge", "duration_s": 3}
     good = measured | {"host": "b", "cpus": 6, "nice": 0, "peak_rss_mb": 1000, "cpu_s": 3}
     hostile = measured | {"nice": 0, "peak_rss_mb": 9000, "cpu_s": 90} | forged
-    assert pool.estimate([hostile, good], "merge", "r", "", ("b", 6, 0)) == (1250.0, 1.25, "")
+    assert estimates.estimate([hostile, good], "merge", "r", "", ("b", 6, 0)) == (1250.0, 1.25, "")
 
 
 @pytest.mark.req("REQ-335")

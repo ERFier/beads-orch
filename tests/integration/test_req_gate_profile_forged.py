@@ -275,7 +275,7 @@ def test_req337_hj5_renaming_the_host_changes_only_the_host_of_new_lines(
     tmp_path,
     monkeypatch,
 ):
-    from beads_orch import approval
+    from beads_orch.app import approval
     from tests.unit.test_approval_decide import inp, pol
 
     machine = tmp_path / "machine.toml"

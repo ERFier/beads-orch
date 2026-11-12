@@ -11,7 +11,6 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from .. import approval
 from ..adapters.reviewreq import (
     NOT_REGISTERED,
     NOT_UNDERSTOOD,
@@ -33,6 +32,7 @@ from ..platform.config import key
 from ..platform.util import log, utc_z
 from ..store.state import approval_of
 from ..store.tickets import tickets
+from . import approval
 
 
 def _stored_rr(s: dict, db: str, tid: str) -> Any:
@@ -71,7 +71,7 @@ def sync_unit(db: str, i: dict, s: dict) -> bool:
             rec = dict(_stored_rr(s, db, tid) or {})
         _fail(db, tid, str(i.get("title") or ""), rec, e.reason)
     except Exception as e:  # noqa: BLE001 - a provider plugin must never stop the loop
-        log(f"review request: {db}/{approval.clean(tid)}: {type(e).__name__}")
+        log(f"review request: {db}/{core_approval.clean(tid)}: {type(e).__name__}")
         if stored:
             rec = dict(_stored_rr(s, db, tid) or {})
         _fail(db, tid, str(i.get("title") or ""), rec, REQUEST_FAILED)
@@ -197,7 +197,7 @@ def _read_approval(db: str, i: dict, s: dict, rec: dict, table: dict, approvers:
         if base is None or base[0] != tip:
             rec["baseline"] = {"tip": tip, "logins": sorted(got.approved_by)}
             log(
-                f"review request: {db}/{approval.clean(tid)}: baseline stored at {tip[:12]} "
+                f"review request: {db}/{core_approval.clean(tid)}: baseline stored at {tip[:12]} "
                 f"({len(got.approved_by)} logins)"
             )
             return True
@@ -214,7 +214,7 @@ def _read_approval(db: str, i: dict, s: dict, rec: dict, table: dict, approvers:
         "at": utc_z(),
         "tip": tip,
     }
-    log(f"review request: {db}/{approval.clean(tid)}: approved by {by} at {tip[:12]}")
+    log(f"review request: {db}/{core_approval.clean(tid)}: approved by {by} at {tip[:12]}")
     event(
         "message",
         f"{ticket_text(db, tid, str(i.get('title') or ''))}: approved by {by} on the review "

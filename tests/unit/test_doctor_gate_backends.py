@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import doctor
-from beads_orch.doctor import Context, Result
+from beads_orch.app import doctor
+from beads_orch.app.doctor import Context, Result
 from beads_orch.platform import hooks
 from beads_orch.platform.config import Config
 

@@ -9,11 +9,10 @@ import threading
 
 import pytest
 
-from beads_orch import pool
 from beads_orch.adapters.git import ops
 from beads_orch.app import events as app_events
 from beads_orch.app import gate as gates
-from beads_orch.app import gitops
+from beads_orch.app import gitops, pool
 from beads_orch.app import merge as app_merge
 from beads_orch.core.merge import MergeKind
 from beads_orch.core.units import UnitKind, UnitRef

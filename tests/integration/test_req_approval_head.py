@@ -13,12 +13,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import approval, loop
+from beads_orch import loop
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.git import ops
 from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import approval, gitops
 from beads_orch.app import gate as gates
-from beads_orch.app import gitops
 from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gitops import patch_vcs

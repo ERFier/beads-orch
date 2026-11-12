@@ -669,7 +669,7 @@ def test_stale_automatic_pause_keeps_concurrent_manual_pause(st, cls, monkeypatc
 
 
 def test_concurrent_pin_added_while_old_pin_consumed(st):
-    from beads_orch import candidates
+    from beads_orch.app import candidates
 
     _write(st, {"candidates": {"v": 1, "pins": ["old"]}})
     job = load_state()
@@ -684,7 +684,7 @@ def test_concurrent_pin_added_while_old_pin_consumed(st):
 
 @pytest.mark.parametrize("cli_first", [True, False])
 def test_concurrent_pin_reorder_survives_job_consuming_a_pin(st, capsys, cli_first):
-    from beads_orch import candidates
+    from beads_orch.app import candidates
 
     _write(st, {"candidates": {"v": 1, "pins": ["a", "b", "c"]}})
     job = load_state()

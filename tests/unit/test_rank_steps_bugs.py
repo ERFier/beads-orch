@@ -6,9 +6,15 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import candidates
-from beads_orch import candidates as beads_orch_candidates
-from beads_orch.candidates import build_bug_input, combine, trim_bugs, validate_bugs, validate_final
+from beads_orch.app import candidates
+from beads_orch.app import candidates as beads_orch_candidates
+from beads_orch.app.candidates import (
+    build_bug_input,
+    combine,
+    trim_bugs,
+    validate_bugs,
+    validate_final,
+)
 from beads_orch.core import candidates as core_candidates
 from beads_orch.core.candidates import RANK_DIR, RankInput
 

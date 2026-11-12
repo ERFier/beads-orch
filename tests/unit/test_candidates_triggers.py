@@ -8,8 +8,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import candidates, loop
+from beads_orch import loop
 from beads_orch.adapters.beads import bd as beads
+from beads_orch.app import candidates
 from beads_orch.core import candidates as core_candidates
 from beads_orch.platform.config import C
 
@@ -52,7 +53,7 @@ def test_req145_c_a_failing_request_is_logged_and_the_state_is_still_saved(monke
 
 def test_req145_c_a_stop_request_skips_the_step(monkeypatch, tmp_path):
     """loop.run calls _rank_triggers only while no stop is requested."""
-    import beads_orch.preflight as pf
+    import beads_orch.app.preflight as pf
 
     calls: list[str] = []
     monkeypatch.setattr(C, "data", tmp_path, raising=False)

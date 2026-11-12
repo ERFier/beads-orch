@@ -20,7 +20,8 @@ from __future__ import annotations
 import json
 from contextlib import ExitStack
 
-from beads_orch import loop, pipeline, pool
+from beads_orch import loop, pipeline
+from beads_orch.app import pool
 from beads_orch.platform.config import C
 from tests.e2e.test_pipeline_parallel import REPO, _entry, _git, _setup
 from tests.e2e.test_pipeline_propose import _edit

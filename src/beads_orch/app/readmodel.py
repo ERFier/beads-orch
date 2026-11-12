@@ -16,7 +16,7 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 
-from .. import approval, kinds, pipeline
+from .. import kinds, pipeline
 from ..adapters import specs as adapters_specs
 from ..adapters.beads import bd as beads
 from ..adapters.beads import tracker
@@ -67,8 +67,8 @@ from ..store.runs import runs as run_repo
 from ..store.state import approval_of, dispatch_pause, pause_entries, runs
 from ..store.tickets import tickets as ticket_repo
 from ..store.work_packages import StateWorkPackages
+from . import approval, flowdef
 from . import dispatch as app_dispatch
-from . import flowdef
 from .gitops import _ID_OK, approval_tip, change_epic, integration_branch, ticket_base
 
 _READ_ERRORS = (ConfigError, OSError, subprocess.SubprocessError)

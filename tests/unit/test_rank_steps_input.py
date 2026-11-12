@@ -5,8 +5,8 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import candidates
-from beads_orch.candidates import (
+from beads_orch.app import candidates
+from beads_orch.app.candidates import (
     build_final_input,
     clear_details,
     summary,

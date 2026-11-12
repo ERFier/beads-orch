@@ -7,9 +7,9 @@ import subprocess
 
 import pytest
 
-from beads_orch import approval
 from beads_orch.adapters.beads import bd as beads
-from beads_orch.approval import Unit
+from beads_orch.app import approval
+from beads_orch.app.approval import Unit
 from beads_orch.core.approval import FileStat, InputsError
 from beads_orch.platform.config import C, key
 
