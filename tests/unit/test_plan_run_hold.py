@@ -67,3 +67,9 @@ def test_plan_hold_helpers():
     remove_plan_hold(s, "d", "d-e.1")
     remove_plan_hold(s, "d", "d-e.1")
     assert plan_holds(s) == []
+
+
+def test_a_minimum_date_hold_does_not_crash():
+    state = {"plan_holds": {"d:d-e.1": RUN | {"since": "0001-01-01T00:00:00Z"}}}
+    row = {"id": "d-e.2", "created_at": LATE}
+    assert held_by_plan_run(row, "d", state, {"d-e.1"}) == "d-e.1"

@@ -499,6 +499,15 @@ def test_a_closed_plan_ticket_with_its_run_entry_still_holds_its_children(env):
     assert _queued([kid], state) == [kid]
 
 
+def test_a_hold_of_a_deferred_run_ticket_without_runs_entry_lapses(env):
+    ws = env
+    epic = ws.bd(DB, "create", "Change", "-t", "epic")["id"]
+    run = _create(ws, "Plan", "-l", "role:plan", "--parent", epic)
+    kid = _create(ws, "Created by the plan", "-l", "role:impl-simple", "--parent", epic)
+    ws.bd(DB, "update", run, "--status", "deferred")
+    assert _queued([kid], {"plan_holds": _hold(run, [run, epic])}) == [kid]
+
+
 @pytest.mark.parametrize("failed", [False, True])
 def test_an_unrelated_ticket_is_never_held_by_a_plan(env, failed):
     """Only descendants of the anchors wait; the plan's own child does."""

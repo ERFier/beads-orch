@@ -102,6 +102,14 @@ def _until_text(until) -> str:
     return until.astimezone().strftime("%H:%M")
 
 
+def _before(made: datetime, since: datetime) -> bool:
+    """`made` is more than 1 s before `since`; safe at the datetime minimum."""
+    try:
+        return made < since - timedelta(seconds=1)
+    except OverflowError:
+        return False
+
+
 def held_by_plan_run(
     row: dict,
     db: str,
@@ -125,7 +133,7 @@ def held_by_plan_run(
         if not any(tid.startswith(a + ".") for a in e["anchors"]):
             continue
         since = parse_time(e["since"])
-        if made is not None and since is not None and made < since - timedelta(seconds=1):
+        if made is not None and since is not None and _before(made, since):
             continue
         if rid in running_tids or (open_ids is not None and rid in open_ids()):
             return rid
@@ -157,7 +165,13 @@ def dispatchable(
 
     def open_ids() -> set[str]:
         if not ids:
-            ids.append({str(x.get("id")) for x in opened()})
+            ids.append(
+                {
+                    str(x.get("id"))
+                    for x in opened()
+                    if x.get("status", "open") in ("open", "in_progress")
+                }
+            )
         return ids[0]
 
     # Holds and runs are read from disk after the ready rows: a plan that registered after the
