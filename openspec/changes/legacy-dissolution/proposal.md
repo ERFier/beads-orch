@@ -18,7 +18,7 @@ The user decided on 2026-11-11 to plan the rest as an OpenSpec change with an ex
 - **P2-9:** `approval`, `candidates`, `archive`, `doctor`, `preflight` and `graph` move into `app`. `pool` and `progress` move into `platform`, a refinement because adapters use them.
 - **P2-10, P2-11, P2-12:** `kinds`, `pipeline` and `loop` each become an `app` subpackage.
 - **P2-13:** `cli` becomes `app/cli`, with one module per command group. The `orch` entry point and `python -m beads_orch` follow.
-- **A plan step before each code step:** an explicit name-to-module table is written into this change's design and approved by the user before code moves.
+- **A plan step before each code step:** an explicit name-to-module table is written into this change's design before code moves; the user is asked only when it raises a question.
 - **A dependency classifier script** that computes the cut of a module by what each function transitively touches.
 - **BREAKING (internal only):** old import paths vanish without shims (ADR-0168 Decision 4). Plugins change their imports as `docs/extending.md` shows.
 

@@ -29,7 +29,7 @@
 ## Goals / Non-Goals
 
 **Goals:**
-- Each step is planned explicitly before code moves. A table records every top-level name of the step's modules and its target module, and the user approves it.
+- Each step is planned explicitly before code moves. A table records every top-level name of the step's modules and its target module before code moves.
 - Every blocking edge above is broken by moving the function to the layer it belongs in, or by passing the dependency in as an argument. Never by widening the layer rules.
 - The cuts stay mechanical and checkable: one classifier decides what is pure, what is git- or process-only, and what is orchestration.
 
@@ -42,7 +42,7 @@
 
 ### Decision 1: A plan step per code step, in this change
 
-Each step starts with a task that writes a section "Cut of P2-n" into this design.md. The section is a table of every top-level name of the step's modules, its target module and its reason (the classifier group, or a blocking edge), plus the edges the step breaks. The user approves the section before the code step starts, and changes go through `openspec update`.
+Each step starts with a task that writes a section "Cut of P2-n" into this design.md. The section is a table of every top-level name of the step's modules, its target module and its reason (the classifier group, or a blocking edge), plus the edges the step breaks. The code step follows directly; the user is asked only when the cut raises a question that the ADR, this design or the code does not answer (user decision 2026-11-12). Changes to the plan go through `openspec update`.
 
 *Rejected:* planning all eight cuts now. The later cuts depend on the earlier ones (P2-10 depends on where P2-6 to P2-9 put things), and a plan written today would be rewritten anyway.
 
@@ -143,7 +143,7 @@ P2-13 sets `orch = "beads_orch.app.cli:main"`, and `__main__.py` imports from `a
 ## Migration Plan
 
 - **Each step:**
-  1. a plan task, approved by the user;
+  1. a plan task (the cut, written down; questions only when one comes up);
   2. a branch `chore/beads-orch-gvnro.<n>-<name>` off develop;
   3. the codemod, then hand fixes;
   4. the full gate;
