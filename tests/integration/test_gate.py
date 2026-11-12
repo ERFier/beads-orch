@@ -48,7 +48,7 @@ def test_trailing_backslash_setup(tmp_path):
 
 import tempfile  # noqa: E402
 
-from beads_orch import gitops  # noqa: E402
+from beads_orch.app import gitops  # noqa: E402
 from beads_orch.platform import util  # noqa: E402
 
 

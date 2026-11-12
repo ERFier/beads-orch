@@ -14,7 +14,7 @@ MODULES = (
     "app/specs.py",
     "adapters/specs.py",
     "archive.py",
-    "gitops.py",
+    "app/gitops.py",
     "app/merge.py",
     "app/admission.py",
     "candidates.py",
@@ -27,7 +27,7 @@ TRANSITIONS = frozenset({"finished", "merged", "merge_pending", "archive_filed",
 ALLOWED = {
     # Helpers that only registered effects call; the effect owns the edge.
     ("app/specs.py", "_finish"): "called by the effects of tickets>done:done and archive>done",
-    ("gitops.py", "_finish_closed_replan"): "called by the effect of tickets>done:epic closed",
+    ("app/gitops.py", "_finish_closed_replan"): "called by the effect of tickets>done:epic closed",
     # A plan write on the same node: the stay of a revised folder, not an edge.
     ("app/specs.py", "record_plan"): "reopened keeps the node; the plan edges are effects",
     # The change_merge budget marker written while the merge ticket closes; no node move.

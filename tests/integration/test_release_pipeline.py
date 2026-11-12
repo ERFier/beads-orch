@@ -14,11 +14,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, pipeline, pool
+from beads_orch import pipeline, pool
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.beads import bd as beads
-from beads_orch.app import events, reactions
+from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import events, gitops, reactions
 from beads_orch.app import gate as gates
 from beads_orch.platform import config as config_module
 from beads_orch.platform import hooks
@@ -102,11 +103,11 @@ def env(tmp_path, monkeypatch):
         pipelines={},
         releases={"sys": out.release},
     )
-    for mod in (gitops, pipeline, gate_adapter, config_module, gates):
+    for mod in (gitops, git_ops, pipeline, gate_adapter, config_module, gates):
         monkeypatch.setattr(mod, "C", config)
     out.config = config
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
-    for mod in (gitops, pipeline):
+    for mod in (gitops, git_ops, pipeline):
         monkeypatch.setattr(mod, "repo_path", lambda db: repo)
         monkeypatch.setattr(mod, "base_of", lambda db: "develop")
     monkeypatch.setattr(pipeline, "log", out.logs.append)
@@ -160,7 +161,9 @@ def env(tmp_path, monkeypatch):
         out.calls.append(args)
         return real_git(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
     monkeypatch.setattr(adapters_git, "git", spy)
     monkeypatch.setattr(pipeline, "git", spy)
     return out

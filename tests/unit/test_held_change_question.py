@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch.app import gitops
 from beads_orch.store.questions import question_from
 
 

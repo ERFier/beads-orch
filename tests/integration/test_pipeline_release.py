@@ -10,11 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, pipeline, pool
+from beads_orch import pipeline, pool
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.beads import bd as beads
-from beads_orch.app import events, reactions
+from beads_orch.adapters.git import ops
+from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import events, gitops, reactions
 from beads_orch.app import gate as gates
 from beads_orch.platform import config as config_module
 from beads_orch.platform import hooks
@@ -93,13 +95,17 @@ def env(tmp_path, monkeypatch):
         general=out.general,
         pipelines={"sys": out.cfg},
     )
-    for mod in (gitops, pipeline, gate_adapter, gates):
+    for mod in (gitops, git_ops, pipeline, gate_adapter, gates):
         monkeypatch.setattr(mod, "C", config)
     monkeypatch.setattr(config_module.C, "gate_shell", config.gate_shell, raising=False)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
     monkeypatch.setattr(pipeline, "log", out.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
@@ -134,7 +140,9 @@ def env(tmp_path, monkeypatch):
         out.calls.append(args)
         return real_git(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
     monkeypatch.setattr(adapters_git, "git", spy)
     monkeypatch.setattr(pipeline, "git", spy)
     real_move = adapters_git.GitVcs.move_branch
@@ -568,23 +576,21 @@ def test_req153_g_symlink_is_unlinked_never_followed(env, gate):
 
 def test_worktree_helper_rejects_bad_names(env):
     with pytest.raises(ValueError):
-        with gitops.release_worktree("sys", "../x", "chore/release-1.0.0", env.tip):
+        with ops.release_worktree("sys", "../x", "chore/release-1.0.0", env.tip):
             pass
     with pytest.raises(ValueError):
-        with gitops.release_worktree("sys", "1.0.0", "-b", env.tip):
+        with ops.release_worktree("sys", "1.0.0", "-b", env.tip):
             pass
 
 
 def test_worktree_add_failure_is_reported(env):
     with pytest.raises(RuntimeError, match="git worktree add failed"):
-        with gitops.release_worktree("sys", "1.0.0", "chore/release-1.0.0", "0" * 40):
+        with ops.release_worktree("sys", "1.0.0", "chore/release-1.0.0", "0" * 40):
             pass
     git(env.repo, "branch", "chore/release-1.0.0", env.tip)
     git(env.repo, "worktree", "add", str(env.wt / "other"), "chore/release-1.0.0")
     with pytest.raises(RuntimeError, match="git worktree add failed"):
-        with gitops.release_worktree(
-            "sys", "1.0.0", "chore/release-1.0.0", env.tip, reuse=(env.tip,)
-        ):
+        with ops.release_worktree("sys", "1.0.0", "chore/release-1.0.0", env.tip, reuse=(env.tip,)):
             pass
 
 
@@ -611,7 +617,11 @@ class _VcsProxy:
 
 def patch_merge(monkeypatch, merge):
     real_vcs = gitops.vcs
-    monkeypatch.setattr(gitops, "vcs", lambda db: _VcsProxy(real_vcs(db), merge))
+    monkeypatch.setattr("beads_orch.app.gitops.vcs", lambda db: _VcsProxy(real_vcs(db), merge))
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.vcs", lambda db: _VcsProxy(real_vcs(db), merge)
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.vcs", lambda db: _VcsProxy(real_vcs(db), merge))
 
 
 def fail_once(monkeypatch, name, result):
@@ -891,7 +901,7 @@ def test_req153_a_guards_are_consulted(env, monkeypatch):
 
 
 def test_base_not_movable_at_step_5(env, monkeypatch):
-    monkeypatch.setattr(gitops, "movable", lambda db, t, s: False)
+    monkeypatch.setattr("beads_orch.app.gitops.movable", lambda db, t, s: False)
     held(run(env), "develop is not a branch orch may move")
 
 
@@ -1484,7 +1494,15 @@ def test_req653_merge_back_conflicts(env, monkeypatch):
     move_after_tag(env, monkeypatch, moved_fragment)
     seen = published(env, monkeypatch)
     logged = []
-    monkeypatch.setattr(gitops, "log", lambda *a: logged.append(" ".join(map(str, a))))
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.log", lambda *a: logged.append(" ".join(map(str, a)))
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.log", lambda *a: logged.append(" ".join(map(str, a)))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.log", lambda *a: logged.append(" ".join(map(str, a)))
+    )
     e = tick(start(env))
     dev = rev(env, "develop")
     held(

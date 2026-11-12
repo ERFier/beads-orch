@@ -4372,7 +4372,7 @@ def test_journal_off_writes_no_file_and_the_flow_is_unchanged(workspace, tmp_pat
 
 DO_MERGE_RECORDER = """\
 import json, os, threading
-from beads_orch import gitops
+from beads_orch.app import gitops
 from beads_orch.store import state
 
 _real = gitops.do_merge

@@ -21,7 +21,6 @@ from types import SimpleNamespace
 from typing import Any
 
 from . import approval, candidates
-from . import gitops as _gitops
 from .adapters import specs as adapters_specs
 from .adapters import strategies as _strategies
 from .adapters.beads.bd import (
@@ -51,6 +50,21 @@ from .adapters.beads.bd import (
     set_status,
     write_gate_command,
 )
+from .adapters.git import ops
+from .adapters.git.ops import (
+    RESULT_NAME,
+    KeepError,
+    _head,
+    commit_all,
+    commit_subject,
+    ensure_base,
+    keep_replanned,
+    remove_worktree,
+    replanned_refs,
+    sync_with_base,
+    unmerged_paths,
+    unresolved_merge,
+)
 from .adapters.notify import event as notify_event
 from .adapters.notify import safe, ticket_text
 from .adapters.strategies import effective_family, provider_of
@@ -67,7 +81,31 @@ from .agents import (
 from .app import budget, specs, ticketflow
 from .app import decisions as app_decisions
 from .app import gate as gates
+from .app import gitops as _gitops
 from .app import shared as app_shared
+from .app.gitops import (
+    apply_send_back,
+    change_candidate_ids,
+    change_of,
+    commit_body,
+    foreign_commits,
+    merge_or_hold,
+    merge_unit,
+    needs_human,
+    notify_ready,
+    paths_text,
+    reference_lease,
+    replan_record_of,
+    resolution_of,
+    run_fix,
+    send_back,
+    snapshot_lease,
+    summary_worktree,
+    target_red,
+    ticket_base,
+    ticket_worktree,
+    worktree,
+)
 from .core import approval as core_approval
 from .core import budget as core_budget
 from .core import candidates as core_candidates
@@ -81,41 +119,6 @@ from .core.units import (
     RunState,
     TicketRecord,
     WorkPackageRecord,
-)
-from .gitops import (
-    RESULT_NAME,
-    KeepError,
-    _head,
-    apply_send_back,
-    change_candidate_ids,
-    change_of,
-    commit_all,
-    commit_body,
-    commit_subject,
-    ensure_base,
-    foreign_commits,
-    keep_replanned,
-    merge_or_hold,
-    merge_unit,
-    needs_human,
-    notify_ready,
-    paths_text,
-    reference_lease,
-    remove_worktree,
-    replan_record_of,
-    replanned_refs,
-    resolution_of,
-    run_fix,
-    send_back,
-    snapshot_lease,
-    summary_worktree,
-    sync_with_base,
-    target_red,
-    ticket_base,
-    ticket_worktree,
-    unmerged_paths,
-    unresolved_merge,
-    worktree,
 )
 from .platform import config as _config
 from .platform import confkeys
@@ -3356,7 +3359,7 @@ def _integration_paths(db: str, rec) -> set[str]:
             "-z",
             f"refs/heads/{_gitops.base_of(db)}...refs/heads/{branch}",
             "--",
-            cwd=_gitops.ref_dir(db),
+            cwd=ops.ref_dir(db),
             check=False,
         )
     except (RuntimeError, OSError, subprocess.SubprocessError, ValueError):

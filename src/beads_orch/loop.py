@@ -18,7 +18,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
-from . import approval, archive, candidates, gitops, kinds, pipeline, pool, progress  # noqa: F401 - register the built-in kinds
+from . import approval, archive, candidates, kinds, pipeline, pool, progress  # noqa: F401 - register the built-in kinds
 from .adapters import containers  # noqa: F401 - register the built-in kinds
 from .adapters import reviewreq as adapters_reviewreq
 from .adapters import specs as adapters_specs
@@ -40,12 +40,14 @@ from .adapters.beads.bd import (
     role_of,
     set_status,
 )
+from .adapters.git.ops import ensure_excludes
 from .adapters.notify import event as notify_event
 from .adapters.notify import safe, ticket_text
 from .adapters.strategies import provider_of
 from .agents import InstallChanged, write_agent_wrapper
 from .app import (
     archreview,
+    gitops,  # noqa: F401 - register the built-in kinds
     propagation,
     reviewreq,  # noqa: F401 - register the built-in kinds
     specs,  # noqa: F401 - register the built-in kinds
@@ -57,19 +59,12 @@ from .app import events as app_events
 from .app import merge as app_merge
 from .app.admission import count_wip, drain_entry, drain_progress, manager, waiting_gates
 from .app.admission import facts as admission_facts
-from .app.shared import adopt, migrate
-from .core import approval as core_approval
-from .core import dispatch
-from .core.admission import StartRequest
-from .core.text import clean_reason, one_line
-from .core.units import PendingReview, UnitKind
-from .gitops import (
+from .app.gitops import (
     change_epic,
     change_of,
     check_changes,
     decided_tip,
     do_merge,
-    ensure_excludes,
     held_change,
     hold_for_approval,
     merge_keys,
@@ -80,6 +75,12 @@ from .gitops import (
     target_red_held,
     ticket_base,
 )
+from .app.shared import adopt, migrate
+from .core import approval as core_approval
+from .core import dispatch
+from .core.admission import StartRequest
+from .core.text import clean_reason, one_line
+from .core.units import PendingReview, UnitKind
 from .kinds import usable_tools
 from .platform import (
     journal,  # noqa: F401 - register the built-in kinds

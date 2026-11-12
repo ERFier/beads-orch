@@ -399,7 +399,7 @@ def bugs_env(monkeypatch):
 
 
 def test_req507_bug_planned_into_the_change(bugs_env, monkeypatch):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     s = bugs_env.run()
     assert bugs_env.parents == [("x-7", "ct-1")]

@@ -20,7 +20,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import cast
 
-from .. import gitops, pool
+from .. import pool
 from ..adapters.beads.bd import (
     _fresh_reads,
     all_issues,
@@ -47,7 +47,6 @@ from ..adapters.specs import (
     _existing_archive_ticket,
     _folder_texts,
     _format_of,
-    _hold_epic_once,
     _int,
     _late_children,
     _MergeUnit,
@@ -95,7 +94,7 @@ from ..ports.units import ChangeUnit
 from ..services import changesecurity
 from ..store import state as state_mod
 from ..store.changes import changes as change_repo
-from . import changeflow
+from . import changeflow, gitops
 
 # ------------------------------------------------------------------ delta
 
@@ -823,3 +822,16 @@ def _closed(repo, tid):
 def _current_node(crepo, entry) -> str | None:
     now = crepo.get(entry.ref.db, entry.ref.key)
     return now.node if now is not None else None
+
+
+def _hold_epic_once(repo: str, epic: str, why: str, who: str) -> None:
+    """Put `needs-human` with the reason on the epic unless it carries it; errors are logged."""
+    try:
+        with _fresh_reads():
+            held = "needs-human" in labels(issue(repo, epic))
+        if held:
+            return
+        log(f"{who}: {why}")
+        gitops.needs_human(repo, epic, why)
+    except Exception as e:  # noqa: BLE001 - the hold is best effort; the node stays anyway
+        log(f"{who}: {e}")

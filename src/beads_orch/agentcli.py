@@ -10,7 +10,7 @@ from collections.abc import Mapping
 from pathlib import Path
 
 from . import cli
-from .gitops import RESULT_NAME
+from .adapters.git.ops import RESULT_NAME
 from .platform import hooks, util
 from .platform.config import C, ConfigError
 

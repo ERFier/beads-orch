@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import approval, gitops, loop
+from beads_orch import approval, loop
 from beads_orch.app import dispatch as app_dispatch
+from beads_orch.app import gitops
 from beads_orch.core.dispatch import Candidate
 
 pytestmark = pytest.mark.req("REQ-156")
@@ -52,7 +53,9 @@ def held(monkeypatch):
     monkeypatch.setattr(approval, "evaluate", boom)
     monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: out["labels"].append(lab))
     monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: out["notes"].append(a[1]))
-    monkeypatch.setattr(gitops, "log", out["logs"].append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", out["logs"].append)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", out["logs"].append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", out["logs"].append)
     monkeypatch.setattr(gitops, "change_epic", lambda *a: None)
     return out
 

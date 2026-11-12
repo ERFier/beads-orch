@@ -32,9 +32,9 @@ from .gatebackends import Request, ShellBackend, StageResult, finding, run_local
 
 def head(path: str | Path, rev: str = "HEAD") -> str:
     """`git rev-parse <rev>` in path; "" on any failure (`gitops._head`, read at call time)."""
-    from .. import gitops  # module attribute at call time, so monkeypatches keep working
+    from .git import ops
 
-    return gitops._head(path, rev)
+    return ops._head(path, rev)
 
 
 def safe(fn: Callable[[], Any]) -> Any:

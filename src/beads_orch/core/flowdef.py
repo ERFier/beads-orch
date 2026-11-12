@@ -49,9 +49,9 @@ class Level:
 
 
 GUARDS = (
-    Guard("base-check", "base check", "gitops.ensure_base"),
+    Guard("base-check", "base check", "adapters.git.ops.ensure_base"),
     Guard("merge-gate", "merge gate", "app.gate.run_gate"),
-    Guard("approval", "approval", "gitops.hold_for_approval"),
+    Guard("approval", "approval", "app.gitops.hold_for_approval"),
     Guard("merge-into", "merge into", "adapters.git.GitVcs"),
     Guard("release-gate", "release gate", "app.gate.release_gate"),
 )
@@ -61,8 +61,8 @@ BOUNDS = (
     Bound("attempts", "general.max_attempts", 2, "kinds.process_work"),
     Bound("review-rounds", "general.max_review_rounds", 2, "kinds.process_review"),
     Bound("replans", "general.max_replans", 1, "kinds.process_replan"),
-    Bound("sendbacks", "general.max_sendbacks", 3, "gitops.send_back"),
-    Bound("conflict-sendbacks", "general.max_conflict_sendbacks", 3, "gitops.send_back"),
+    Bound("sendbacks", "general.max_sendbacks", 3, "app.gitops.send_back"),
+    Bound("conflict-sendbacks", "general.max_conflict_sendbacks", 3, "app.gitops.send_back"),
     # No orch.toml key: the value is the number of configured roles (ADR-0144 Decision 4).
     Bound("escalations", None, 0, None),
 )
@@ -85,7 +85,7 @@ TICKET = Level(
             "task",
             "orch",
             "dispatch (stays when no tool, worktree or claim is possible)",
-            "gitops.ticket_worktree",
+            "app.gitops.ticket_worktree",
         ),
         Node(
             "implement",
@@ -106,17 +106,17 @@ TICKET = Level(
             "kinds.process_review",
             "review",
         ),
-        Node("approval", "gate", "orch", "approval", "gitops.hold_for_approval"),
+        Node("approval", "gate", "orch", "approval", "app.gitops.hold_for_approval"),
         Node("human-approval", "wait", "human", "human approval", "cli.cmd_approve"),
         Node(
             "merge",
             "task",
             "orch",
             "merge (stays while the target moved, a change is not ready or a shared fix is ahead)",
-            "gitops.do_merge",
+            "app.gitops.do_merge",
         ),
-        Node("needs-human", "wait", "human", "needs human", "gitops.needs_human"),
-        Node("merged", "end", "orch", "merged", "gitops.do_merge"),
+        Node("needs-human", "wait", "human", "needs human", "app.gitops.needs_human"),
+        Node("merged", "end", "orch", "merged", "app.gitops.do_merge"),
         Node("closed", "end", "human", "closed", None),
     ),
     edges=(
@@ -249,7 +249,7 @@ REVIEW = Level(
     nodes=(
         Node("start", "start", "orch", "start", "kinds.process_review"),
         Node("run", "task", "agent", "run", "kinds.process_review"),
-        Node("needs-human", "wait", "human", "needs human", "gitops.needs_human"),
+        Node("needs-human", "wait", "human", "needs human", "app.gitops.needs_human"),
         Node("approved", "end", "orch", "approved", "kinds.process_review"),
         Node("changes-requested", "end", "orch", "changes requested", "kinds.process_review"),
         Node("closed", "end", "human", "closed", None),
@@ -275,13 +275,13 @@ CHANGE = Level(
         Node("start", "start", "orch", "start", "pipeline._propose"),
         Node("propose", "task", "agent", "propose", "kinds.process_work"),
         Node("approve-proposal", "wait", "human", "approve proposal", "pipeline._approve_proposal"),
-        Node("proposal-merge", "task", "orch", "proposal merge", "gitops.do_merge"),
+        Node("proposal-merge", "task", "orch", "proposal merge", "app.gitops.do_merge"),
         Node("plan", "task", "agent", "plan", "kinds.process_plan"),
         Node("tickets", "task", "agent", "tickets", "kinds.process_work", "ticket"),
         Node("replan", "task", "agent", "replan", "kinds.process_replan"),
         Node("security-review", "task", "orch", "security review", "app.specs.sync_specs"),
         Node("archive", "task", "orch", "archive", "archive.process_archive", "archive"),
-        Node("change-merge", "task", "orch", "change merge", "gitops.do_merge"),
+        Node("change-merge", "task", "orch", "change merge", "app.gitops.do_merge"),
         Node("done", "end", "orch", "done", "app.specs.sync_specs"),
     ),
     edges=(
@@ -339,9 +339,9 @@ ARCHIVE = Level(
     nodes=(
         Node("start", "start", "orch", "start", "archive.process_archive"),
         Node("run", "task", "orch", "run", "archive.process_archive"),
-        Node("merge", "task", "orch", "merge", "gitops.do_merge"),
-        Node("needs-human", "wait", "human", "needs human", "gitops.needs_human"),
-        Node("archived", "end", "orch", "archived", "gitops.do_merge"),
+        Node("merge", "task", "orch", "merge", "app.gitops.do_merge"),
+        Node("needs-human", "wait", "human", "needs human", "app.gitops.needs_human"),
+        Node("archived", "end", "orch", "archived", "app.gitops.do_merge"),
         Node("closed", "end", "human", "closed", None),
     ),
     edges=(

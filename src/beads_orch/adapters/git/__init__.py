@@ -10,9 +10,9 @@ from collections.abc import Callable, Iterator
 from contextlib import AbstractContextManager, contextmanager
 from pathlib import Path
 
-from ..platform.config import C, _bad_chars, repo_path
-from ..platform.util import git, log, sh
-from ..ports.vcs import AutoMerge, MergeOutcome, MoveOutcome, SyncOutcome, VcsError
+from ...platform.config import C, _bad_chars, repo_path
+from ...platform.util import git, log, sh
+from ...ports.vcs import AutoMerge, MergeOutcome, MoveOutcome, SyncOutcome, VcsError
 
 
 def ref_dir(db: str) -> Path:
@@ -43,14 +43,14 @@ class GitVcs:
         return r.stdout.strip() if not r.returncode else None
 
     def head(self, rev: str = "HEAD", *, at: Path | None = None) -> str:
-        from .. import gitops  # module attribute at call time, so monkeypatches keep working
+        from . import ops
 
-        return gitops._head(at or ref_dir(self.db), rev)
+        return ops._head(at or ref_dir(self.db), rev)
 
     def sync(self, checkout: Path, target: str) -> SyncOutcome:
-        from .. import gitops
+        from . import ops
 
-        state, paths = gitops.ensure_base(self.db, checkout, base=target)
+        state, paths = ops.ensure_base(self.db, checkout, base=target)
         return SyncOutcome(state, tuple(paths))
 
     def is_ancestor(self, old: str, new: str) -> bool:
@@ -62,9 +62,9 @@ class GitVcs:
         )
 
     def base_merge_on(self, head: str, accepted: frozenset[str] | set[str], target: str) -> bool:
-        from .. import gitops  # module attribute at call time
+        from . import ops
 
-        return gitops._base_merge_on(ref_dir(self.db), head, set(accepted), target)
+        return ops._base_merge_on(ref_dir(self.db), head, set(accepted), target)
 
     def merge_commit_of(self, tip: str, target: str) -> str | None:
         try:
@@ -92,7 +92,7 @@ class GitVcs:
         return path
 
     def auto_merge(self, ours: str, theirs: str) -> AutoMerge | None:
-        from .. import gitops  # module attribute at call time
+        from . import ops
 
         rp = repo_path(self.db)
         try:
@@ -107,7 +107,7 @@ class GitVcs:
             path.parent.mkdir(parents=True, exist_ok=True)
             git("worktree", "add", "--detach", str(path), ours, cwd=rp)
             # the review needs the merge with conflict markers left in the files
-            state, paths = gitops.merge_base_into(path, theirs, no_commit=True, keep_conflict=True)
+            state, paths = ops.merge_base_into(path, theirs, no_commit=True, keep_conflict=True)
             if state != "merged" and not paths:
                 return None  # a failure other than a conflict
             git("add", "-A", cwd=path)
@@ -151,10 +151,10 @@ class GitVcs:
 
     @contextmanager
     def _detached(self, branch: str) -> Iterator[Path]:
-        from .. import gitops  # module attribute at call time
+        from . import ops
 
         rp = repo_path(self.db)
-        p = gitops._change_worktree(self.db, branch)
+        p = ops._change_worktree(self.db, branch)
         try:
             if p.exists():
                 git("worktree", "remove", "--force", str(p), cwd=rp, check=False)

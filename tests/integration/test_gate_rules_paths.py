@@ -7,11 +7,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, kinds
+from beads_orch import kinds
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.adapters.git import ops as git_ops
 from beads_orch.agents import Part
 from beads_orch.app import gate as gates
-from beads_orch.gitops import C
+from beads_orch.app import gitops
+from beads_orch.app.gitops import C
 from beads_orch.platform import util
 
 
@@ -48,11 +50,22 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
     monkeypatch.setenv("MARK", str(marker))
     lines: list[str] = []
-    monkeypatch.setattr(gitops, "log", lambda msg, *a, **k: lines.append(str(msg)))
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda msg, *a, **k: lines.append(str(msg)))
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.log", lambda msg, *a, **k: lines.append(str(msg))
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda msg, *a, **k: lines.append(str(msg)))
     monkeypatch.setattr(gates, "log", lambda msg, *a, **k: lines.append(str(msg)))
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.wt_path", lambda db, tid: tmp_path / "wt" / db / tid
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(
         gitops, "issue", lambda db, tid: {"id": tid, "labels": [], "description": ""}
@@ -101,7 +114,7 @@ def spy_sh(e):
         calls.append((list(cmd), dict(k.get("extra_env") or {})))
         return real(cmd, *a, **k)
 
-    for mod in (gitops, gate_adapter, util):  # the diff, the tree reading and the gate shell
+    for mod in (git_ops, gate_adapter, util):  # the diff, the tree reading and the gate shell
         e.mp.setattr(mod, "sh", spy)
     return calls
 

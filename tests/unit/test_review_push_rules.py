@@ -12,7 +12,8 @@ from types import SimpleNamespace
 import pytest
 
 import beads_orch
-from beads_orch import gitops
+from beads_orch.adapters.git import ops
+from beads_orch.app import gitops
 
 TIP = "a" * 40
 BASE_OID = "b" * 40
@@ -33,10 +34,23 @@ def calls(monkeypatch):
         general={"branch_prefixes": {"task": "feature", "bug": "fix"}},
         pipelines={"db": {"release_branch": "main", "steps": ["release"]}},
     )
-    monkeypatch.setattr(gitops, "C", cfg)
-    monkeypatch.setattr(gitops, "base_of", lambda db: cfg.repos[db].get("base_branch", "main"))
-    monkeypatch.setattr(gitops, "ref_dir", lambda db: Path("."))
-    monkeypatch.setattr(gitops, "log", lambda msg: None)
+    monkeypatch.setattr("beads_orch.app.gitops.C", cfg)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", cfg)
+    monkeypatch.setattr("beads_orch.app.gitops.C", cfg)
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.base_of", lambda db: cfg.repos[db].get("base_branch", "main")
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.base_of", lambda db: cfg.repos[db].get("base_branch", "main")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.base_of", lambda db: cfg.repos[db].get("base_branch", "main")
+    )
+    monkeypatch.setattr("beads_orch.adapters.git.ops.ref_dir", lambda db: Path("."))
+    monkeypatch.setattr("beads_orch.app.gitops.ref_dir", lambda db: Path("."))
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda msg: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda msg: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda msg: None)
     monkeypatch.setattr(
         "beads_orch.app.reviewreq.settings", lambda db, cfg=None: {"remote": "origin"}
     )
@@ -56,8 +70,10 @@ def calls(monkeypatch):
         c.git.append(args)
         return SimpleNamespace(returncode=0, stdout=f"{BASE_OID}\n", stderr="")
 
-    monkeypatch.setattr(gitops, "sh", fake_sh)
-    monkeypatch.setattr(gitops, "git", fake_git)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.sh", fake_sh)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake_git)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", fake_git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake_git)
     return c
 
 
@@ -76,23 +92,23 @@ def calls(monkeypatch):
     ],
 )
 def test_req463_branch_rule_refuses_without_running_git(calls, branch):
-    r = gitops.push_review_branch("db", branch, TIP)
-    assert r == gitops.PushResult(False, "branch refused")
+    r = ops.push_review_branch("db", branch, TIP)
+    assert r == ops.PushResult(False, "branch refused")
     assert calls.sh == [] and calls.git == []
 
 
 def test_review_branch_refuses_release_branch_of_release_table_only_repo(calls):
     gitops.C.pipelines = {}
     gitops.C.releases = {"db": {"release_branch": "stable", "steps": ["release"]}}
-    r = gitops.push_review_branch("db", "stable", TIP)
-    assert r == gitops.PushResult(False, "branch refused")
+    r = ops.push_review_branch("db", "stable", TIP)
+    assert r == ops.PushResult(False, "branch refused")
     assert calls.sh == []
     assert gitops.release_movable("db", "stable")
     assert not gitops.release_movable("db", "develop")
 
 
 def test_req463_refuses_a_tip_that_is_not_an_oid(calls):
-    assert gitops.push_review_branch("db", "feature/x", "HEAD").reason == "branch refused"
+    assert ops.push_review_branch("db", "feature/x", "HEAD").reason == "branch refused"
     assert calls.sh == []
 
 
@@ -100,11 +116,11 @@ def test_req463_label_prefixed_branch_is_accepted(calls):
     gitops.C.general["branch_prefixes"] = {"task": "feature", "docs": "documentation"}
     for branch in ("docs/x-1", "documentation/x-1"):
         calls.sh.clear()
-        assert gitops.push_review_branch("db", branch, TIP) == gitops.PushResult(True, None)
+        assert ops.push_review_branch("db", branch, TIP) == ops.PushResult(True, None)
 
 
 def test_req463_exact_push_argument_list(calls):
-    assert gitops.push_review_branch("db", "feature/x-1", TIP).ok
+    assert ops.push_review_branch("db", "feature/x-1", TIP).ok
     push = calls.sh[-1]
     assert push == [
         "git",
@@ -130,4 +146,4 @@ def test_req463_push_only_in_push_review_branch():
             # the enclosing function: the last top-level `def` before the match
             defs = re.findall(r"^def (\w+)", text[: m.start()], re.M)
             hits.append((path.name, defs[-1] if defs else None))
-    assert hits == [("gitops.py", "push_review_branch")]
+    assert hits == [("ops.py", "push_review_branch")]

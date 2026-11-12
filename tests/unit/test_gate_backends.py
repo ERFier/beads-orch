@@ -209,13 +209,13 @@ def _request(tmp_path, **kw):
 
 
 def test_req386_shell_registered():
-    from beads_orch import gitops  # noqa: F401
+    from beads_orch.app import gitops  # noqa: F401
 
     assert hooks.GATE_BACKENDS["shell"] is gatebackends.ShellBackend
 
 
 def test_req386_shell_argv(tmp_path, monkeypatch):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     monkeypatch.setattr(
         gitops.C,
@@ -235,7 +235,8 @@ def test_req386_shell_argv(tmp_path, monkeypatch):
 def test_run_local_marks_an_expedited_gate(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from beads_orch import gitops, pool
+    from beads_orch import pool
+    from beads_orch.app import gitops
     from beads_orch.platform import util
 
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
@@ -278,7 +279,7 @@ def test_run_local_marks_an_expedited_gate(tmp_path, monkeypatch):
     ],
 )
 def test_req386_shell_parse(tmp_path, monkeypatch, rc, word, output, status, step, step_status):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
     flag = tmp_path / "status"

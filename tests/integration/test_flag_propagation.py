@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates, gitops, pipeline
+from beads_orch import candidates, pipeline
 from beads_orch.adapters import specs as adapters_specs
-from beads_orch.app import debt, propagation, specs
+from beads_orch.app import debt, gitops, propagation, specs
 from beads_orch.app import events as app_events
 from beads_orch.core.events import ChangePlanned, UnitCreated, UnitMerged
 from beads_orch.core.units import ChangeRecord, RankingRecord, UnitKind, UnitRef
@@ -375,8 +375,16 @@ def test_req667_resolution_ticket(ws, seen, monkeypatch):
             UnitRef(UnitKind.CHANGE, "app", "openspec/changes/x"), format="openspec", epic=epic
         )
     )
-    monkeypatch.setattr(gitops, "git", lambda *a, **k: SimpleNamespace(stdout="abc\n"))
-    monkeypatch.setattr(gitops, "_apply", lambda s_, r, f: None)
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git", lambda *a, **k: SimpleNamespace(stdout="abc\n")
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.git", lambda *a, **k: SimpleNamespace(stdout="abc\n")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git", lambda *a, **k: SimpleNamespace(stdout="abc\n")
+    )
+    monkeypatch.setattr("beads_orch.app.gitops._apply", lambda s_, r, f: None)
     assert gitops._create_resolution(
         "app", rec, s, "merge-resolve", "develop", "feature/x", ["a.py"]
     )

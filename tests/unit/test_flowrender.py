@@ -124,7 +124,7 @@ DOCUMENT_JSON = r"""{
         {
           "id": "approval",
           "label": "approval",
-          "code": "gitops.hold_for_approval"
+          "code": "app.gitops.hold_for_approval"
         }
       ]
     }

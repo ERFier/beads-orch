@@ -14,9 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import approval, gitops, loop
+from beads_orch import approval, loop
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.e2e.test_flow import _state_ticket
 from tests.fakes.vcs import merge_into as _vcs_merge_into
@@ -89,15 +90,22 @@ def env(tmp_path, monkeypatch):
     wt_root = tmp_path / "wt"
     rec = Recorder(gitops.git)
     log = SimpleNamespace(closes=[], labels_added=[], labels_removed=[], notes=[], status=[])
-    monkeypatch.setattr(gitops, "git", rec)
+    monkeypatch.setattr("beads_orch.app.gitops.git", rec)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", rec)
+    monkeypatch.setattr("beads_orch.app.gitops.git", rec)
     monkeypatch.setattr(adapters_git, "git", rec)
     monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(gitops.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     monkeypatch.setattr(gitops.C, "repos", {"db": {}}, raising=False)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: wt_root / db / tid)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.wt_path", lambda db, tid: wt_root / db / tid)
+    monkeypatch.setattr("beads_orch.app.gitops.wt_path", lambda db, tid: wt_root / db / tid)
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {**ISSUE, "id": tid})
@@ -228,7 +236,9 @@ def test_req101b_non_movable_target_raises_and_changes_no_ref(env, monkeypatch):
 
 
 def test_req101b_empty_base_is_not_movable(env, monkeypatch):
-    monkeypatch.setattr(gitops, "base_of", lambda db: "")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "")
     before = refs(env.repo)
     with pytest.raises(ValueError):
         run_merge(env)

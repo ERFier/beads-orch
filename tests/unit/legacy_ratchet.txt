@@ -1,17 +1,16 @@
 # Legacy modules and their line counts (ADR-0168 Decision 6). Only shrinks.
-# 15 modules, 25989 lines
+# 14 modules, 23194 lines
 agentcli.py 223
-agents.py 1323
+agents.py 1320
 approval.py 507
-archive.py 364
+archive.py 365
 candidates.py 2579
-cli.py 5048
+cli.py 5049
 doctor.py 2086
-gitops.py 2800
 graph.py 77
-kinds.py 3813
-loop.py 2337
-pipeline.py 3590
+kinds.py 3816
+loop.py 2338
+pipeline.py 3592
 pool.py 945
 preflight.py 63
 progress.py 234

@@ -14,9 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
+from beads_orch.adapters.git import ops
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from beads_orch.platform import config
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets
@@ -244,10 +245,17 @@ def world(tmp_path, monkeypatch):
     commit(repo, "m.py", "member\n")
     g(repo, "checkout", "-q", "-b", "human", "develop")
     wt_root = tmp_path / "worktrees"
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=wt_root, general={}, repos={}))
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    _patched = SimpleNamespace(wt_root=wt_root, general={}, repos={})
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
     monkeypatch.setattr(config.C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(config.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     notes: list[tuple] = []
@@ -255,10 +263,14 @@ def world(tmp_path, monkeypatch):
     monkeypatch.setattr(gitops, "needs_human", lambda *a: notes.append(a))
     monkeypatch.setattr(gitops, "label_rm", lambda *a: labels.append(("rm",) + a))
     monkeypatch.setattr(gitops, "label_add", lambda *a: labels.append(("add",) + a))
-    monkeypatch.setattr(gitops, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: None)
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
     rec = Recorder(gitops.git)
-    monkeypatch.setattr(gitops, "git", rec)
+    monkeypatch.setattr("beads_orch.app.gitops.git", rec)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", rec)
+    monkeypatch.setattr("beads_orch.app.gitops.git", rec)
     monkeypatch.setattr(adapters_git, "git", rec)
     rec_state = {
         "integration": True,
@@ -375,7 +387,7 @@ def test_req102_member_merge_loses_the_swap_and_waits_with_its_label(world, monk
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/m"))
-    monkeypatch.setattr(gitops, "ensure_base", lambda db, path, base=None: ("ok", []))
+    monkeypatch.setattr(ops, "ensure_base", lambda db, path, base=None: ("ok", []))
     monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (True, "", "code"))
     closed = []
     monkeypatch.setattr(gitops, "bd_close", lambda *a: closed.append(a))
@@ -448,7 +460,9 @@ def test_req105_unit_busy_integration_branch_skips_the_dispatch_sync(world, monk
     advance_base(world)
     created: list[str] = []
     logs: list[str] = []
-    monkeypatch.setattr(gitops, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", logs.append)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", logs.append)
 
     def fake(db, i, st, base=None):
         created.append(base)
@@ -487,7 +501,9 @@ def test_req105_unit_hold_clears_once_base_is_an_ancestor(world, monkeypatch):
     conflicting_base(world)
     rec, key = world.record, "db:openspec/changes/x"
     _sync(key, rec)
-    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.adapters.git.ops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
     gitops.check_changes(world.state)
     assert rec["conflict"] == ["a.py"]
     g(world.repo, "checkout", "-q", "feature/x")
@@ -503,7 +519,9 @@ def test_req104_unit_released_invalid_name_drops_integration(world, monkeypatch)
     bad = "db:openspec/changes/-x"
     rec = {"integration": True, "epic": "e-1", "blocked": "bad name", "tickets": {}}
     state = {"specs": {bad: rec}}
-    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.adapters.git.ops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
     monkeypatch.setattr(gitops, "labels", lambda i: [])
     heads = g(world.repo, "for-each-ref", "refs/heads")

@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, gitops, kinds, pool
+from beads_orch import agents, kinds, pool
 from beads_orch.agents import Part, result_path
 from beads_orch.app import specs
 from beads_orch.core.units import QuestionRecord
@@ -39,9 +39,13 @@ def two_slots(tmp_path, monkeypatch):
     # prompt fitting reads the real config object (Decision 7)
     for key, value in (("tools", {}), ("general", {}), ("repos", {"repo": {}})):
         monkeypatch.setattr(C, key, value, raising=False)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "_max_slots", lambda: 2)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops._max_slots", lambda: 2)
     monkeypatch.setattr(kinds, "all_dbs", lambda: ["repo"])
     return tmp_path / "snap"
 

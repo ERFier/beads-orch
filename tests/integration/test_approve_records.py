@@ -9,8 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, gitops
+from beads_orch import cli
 from beads_orch.adapters import git as agit
+from beads_orch.app import gitops
 from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
@@ -142,7 +143,7 @@ def inproc(ws, monkeypatch):
         calls.append(list(cmd))
         return real(cmd, *a, **k)
 
-    monkeypatch.setattr(gitops, "sh", sh)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.sh", sh)
     monkeypatch.setattr(agit, "sh", sh)
     return calls
 

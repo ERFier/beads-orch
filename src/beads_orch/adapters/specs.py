@@ -9,7 +9,6 @@ from pathlib import Path, PurePosixPath
 from string import Template
 from typing import Any, NamedTuple
 
-from .. import gitops
 from ..core.text import change_value_ok
 from ..core.units import (
     BugBatchRecord,
@@ -26,15 +25,13 @@ from ..platform.config import (
 from ..platform.util import bug_batch_of, git, log, replan_of
 from ..ports.spec_format import SpecFormat
 from ..ports.units import ChangeUnit
-from . import openspec, speckit
+from . import gatebackends, openspec, speckit
 from .beads.bd import (
-    _fresh_reads,
     all_issues,
     dep_add,
     is_epic,
     issue,
     label_add,
-    labels,
     open_descendants,
     open_issues,
     role_of,
@@ -396,19 +393,6 @@ def _folder_texts(repo: str, path: str) -> list[str]:
     return out
 
 
-def _hold_epic_once(repo: str, epic: str, why: str, who: str) -> None:
-    """Put `needs-human` with the reason on the epic unless it carries it; errors are logged."""
-    try:
-        with _fresh_reads():
-            held = "needs-human" in labels(issue(repo, epic))
-        if held:
-            return
-        log(f"{who}: {why}")
-        gitops.needs_human(repo, epic, why)
-    except Exception as e:  # noqa: BLE001 - the hold is best effort; the node stays anyway
-        log(f"{who}: {e}")
-
-
 def _existing_archive_ticket(repo: str, epic: str, name: str) -> str | None:
     """Id of a child of `epic` titled 'Archive OpenSpec change <name>' with an archive role.
 
@@ -438,7 +422,7 @@ def parents_of(rows: Iterable[object]) -> dict[str, str]:
         parent = row.get("parent")
         if (
             isinstance(parent, str)
-            and gitops._ID_OK.fullmatch(parent)
+            and gatebackends._ID_OK.fullmatch(parent)
             and not parent.startswith("-")
         ):
             out[row["id"]] = parent
@@ -453,7 +437,11 @@ def change_group(repo: str, tid: str, cache: dict, s: dict) -> str:
     root = root_of(tid)
     if root is not None:
         return root
-    ok = repo in C.repos and gitops._ID_OK.fullmatch(tid) is not None and not tid.startswith("-")
+    ok = (
+        repo in C.repos
+        and gatebackends._ID_OK.fullmatch(tid) is not None
+        and not tid.startswith("-")
+    )
     if not ok:
         return tid
     if repo not in cache:

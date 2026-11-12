@@ -106,7 +106,8 @@ def read_approval(db: str, i: dict, s: dict) -> bool:
 
 
 def _sync(db: str, i: dict, s: dict, rec: dict) -> None:
-    from .. import gitops
+    from ..adapters.git import ops
+    from . import gitops
 
     tid = i["id"]
     table = settings(db) or {}
@@ -122,7 +123,7 @@ def _sync(db: str, i: dict, s: dict, rec: dict) -> None:
         rec.clear()
         rec.update(provider=name, branch=branch)
     if rec.get("pushed_tip") != tip:
-        pushed = gitops.push_review_branch(db, branch, tip)
+        pushed = ops.push_review_branch(db, branch, tip)
         if not pushed.ok:
             raise ReviewError(pushed.reason or "push failed")
         rec["pushed_tip"] = tip
@@ -164,9 +165,9 @@ hooks.register_feature(
 
 
 def _read_approval(db: str, i: dict, s: dict, rec: dict, table: dict, approvers: set) -> bool:
-    from .. import gitops
     from ..adapters.notify import event, ticket_text
     from ..core.text import one_line
+    from . import gitops
 
     tid = i["id"]
     cls = hooks.REVIEW_PROVIDERS.get(table.get("provider", ""))

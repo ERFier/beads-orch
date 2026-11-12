@@ -11,7 +11,7 @@ import beads_orch
 from beads_orch.platform import confkeys, hooks
 
 PACKAGE = Path(beads_orch.__file__).parent
-MODULES = ("agents", "archive", "gitops", "doctor", "pipeline", "kinds")
+MODULES = ("agents", "archive", "app/gitops", "adapters/git/ops", "doctor", "pipeline", "kinds")
 LITERAL_FALLBACK = re.compile(
     r"""\.get\(\s*["'](timeout_s|max_sendbacks|security_review_role)["']\s*,\s*["'0-9]"""
 )

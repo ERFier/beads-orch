@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch.app import gitops
 from beads_orch.app import merge as app_merge
 from beads_orch.core.merge import MergeKind
 from beads_orch.core.units import (
@@ -33,7 +33,9 @@ def stub(monkeypatch):
     """gitops lookups for a ticket `t-2`; `found` is the (key, record) of its change."""
     box = {"found": None, "mini": None, "decision": False}
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
     monkeypatch.setattr(gitops, "_worktree_of", lambda s, db, i, base: (PATH, "feature/t-2"))
     monkeypatch.setattr(gitops, "change_of", lambda db, tid, s, held=False: box["found"])
@@ -134,7 +136,9 @@ def _change(kind=UnitKind.CHANGE, key="openspec/changes/c", **kw):
 
 @pytest.fixture
 def main(monkeypatch):
-    monkeypatch.setattr(gitops, "base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "main")
 
 
 def test_req640_change_epic(main):
@@ -172,7 +176,9 @@ def test_req621_replanned_ticket_of_a_mini_change(stub):
 
 
 def test_req621_ticket_without_a_mini_change(stub, monkeypatch):
-    monkeypatch.setattr(gitops, "base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "main")
     spec = app_merge.ticket_spec(DB, "t-1", {}, "main", decided=None, approved=False)
     assert spec.kind is MergeKind.TICKET_INTO_BASE
 
@@ -187,8 +193,18 @@ def test_req640_change_checks_in_order(main, monkeypatch):
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "open_descendants", lambda tid, issues: ["e-1.1"])
     monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
-    monkeypatch.setattr(gitops, "git", lambda *a, **k: type("R", (), {"returncode": 1})())
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git", lambda *a, **k: type("R", (), {"returncode": 1})()
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.git", lambda *a, **k: type("R", (), {"returncode": 1})()
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git", lambda *a, **k: type("R", (), {"returncode": 1})()
+    )
     monkeypatch.setattr(gitops, "_prepare_decision", lambda *a: "no record")
     for kind in ("change", "children", "env"):
         result = effects.check(spec)
@@ -241,12 +257,23 @@ def test_change_merge_holds_while_the_folder_is_unarchived_without_an_archive_ti
     monkeypatch.setattr(gitops, "_record_at", lambda s, key: rec)
     monkeypatch.setattr(gitops, "open_descendants", lambda tid, issues: [])
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
-    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
     monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "_prepare_decision", lambda *a: None)
     on_branch = {"rc": 0}
     monkeypatch.setattr(
-        gitops, "git", lambda *a, **k: type("R", (), {"returncode": on_branch["rc"]})()
+        "beads_orch.app.gitops.git",
+        lambda *a, **k: type("R", (), {"returncode": on_branch["rc"]})(),
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.git",
+        lambda *a, **k: type("R", (), {"returncode": on_branch["rc"]})(),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git",
+        lambda *a, **k: type("R", (), {"returncode": on_branch["rc"]})(),
     )
     found: dict[str, str | None] = {"id": None}
     monkeypatch.setattr("beads_orch.app.specs._existing_archive_ticket", lambda *a: found["id"])

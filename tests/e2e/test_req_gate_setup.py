@@ -15,10 +15,11 @@ import time
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters.gate import gate_script
+from beads_orch.adapters.git import ops as git_ops
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from beads_orch.platform import util
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX only")
@@ -86,7 +87,7 @@ def test_req26_a_no_setup_is_command_and_argv_unchanged(monkeypatch, tmp_path):
         calls.append((argv, kw))
         return subprocess.CompletedProcess(argv, 0, "", "")
 
-    for mod in (util, gate_adapter, gitops):
+    for mod in (util, gate_adapter, git_ops):
         monkeypatch.setattr(mod, "sh", fake_sh)
     assert gates.run_gate("r", _issue("pytest"), tmp_path) == (True, "", "code")
     assert calls[0][0] == ["bash", "-lc", "pytest"]

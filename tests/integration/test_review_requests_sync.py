@@ -11,10 +11,11 @@ import re
 
 import pytest
 
-from beads_orch import gitops, loop
+from beads_orch import loop
 from beads_orch.adapters import notify
 from beads_orch.adapters.beads.bd import label_add
 from beads_orch.adapters.reviewreq import Provider, quote_lines
+from beads_orch.app import gitops
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
 from beads_orch.store.state import save_state
@@ -56,7 +57,7 @@ def rr(env, tmp_path, monkeypatch):
         cmds.append(list(cmd))
         return real_sh(cmd, *a, **k)
 
-    monkeypatch.setattr(gitops, "sh", sh)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.sh", sh)
 
     def unit(branch="feature/t"):
         tid, tip = _ticket(env, branch=branch)

@@ -135,19 +135,20 @@ def _unit(state_key: str, **stored):
 
 def test_req264_change_merge_is_queued_and_holds_the_integration_key(monkeypatch):
     """merge_or_hold never merges; the change merge's job keys name base and integration."""
-    from beads_orch import gitops, pool
+    from beads_orch import pool
+    from beads_orch.app import gitops
 
     labels: list[str] = []
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
     monkeypatch.setattr(gitops, "hold_for_approval", lambda db, i, s: (False, None))
     monkeypatch.setattr(gitops, "save_state", lambda s: None)
     monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: labels.append(lab))
     monkeypatch.setattr(gitops, "do_merge", lambda *a, **k: pytest.fail("merged inline"))
     monkeypatch.setattr(
-        gitops,
-        "change_epic",
-        lambda db, tid, s: _unit("db:specs/x", integration_branch="change/x"),
+        gitops, "change_epic", lambda db, tid, s: _unit("db:specs/x", integration_branch="change/x")
     )
     gitops.merge_or_hold("db", {"id": "epic"}, {})
     assert labels == ["ready-to-merge"]
@@ -162,12 +163,16 @@ def test_req264_integration_sync_waits_while_the_change_merge_holds_the_key(monk
     """A change merge's job keys block ticket_worktree's integration sync on the same branch."""
     from pathlib import Path
 
-    from beads_orch import gitops, pool
+    from beads_orch import pool
+    from beads_orch.app import gitops
 
     synced: list[str] = []
     monkeypatch.setattr(gitops, "held_change", lambda db, tid, s: None)
     monkeypatch.setattr(gitops, "change_of", lambda db, tid, s: _unit("db:specs/x"))
-    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: Path("/nonexistent/wt"))
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.wt_path", lambda db, tid: Path("/nonexistent/wt")
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.wt_path", lambda db, tid: Path("/nonexistent/wt"))
     monkeypatch.setattr(gitops, "resolution_of", lambda db, tid, s: None)
     monkeypatch.setattr(gitops, "ensure_integration", lambda db, rec, s: True)
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "change/x")
@@ -176,11 +181,11 @@ def test_req264_integration_sync_waits_while_the_change_merge_holds_the_key(monk
     )
     monkeypatch.setattr(gitops, "worktree", lambda *a, **k: (Path("/wt"), "feature/m"))
     monkeypatch.setattr(
-        gitops,
-        "change_epic",
-        lambda db, tid, s: _unit("db:specs/x", integration_branch="change/x"),
+        gitops, "change_epic", lambda db, tid, s: _unit("db:specs/x", integration_branch="change/x")
     )
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     s: dict = {"tickets": {}}
     p = pool.Pool(max_parallel=lambda: 2)
     pool.install_pool(p)
@@ -249,7 +254,7 @@ def test_merge_pass_merges_expedited_automatic_row_first(monkeypatch):
 
 def _two_target_world(monkeypatch, world):
     """a-m is a change member merging into change/x; a-1 merges into the base `main`."""
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     st, saved, logs = world
     path = C.data / "machine.toml"
@@ -267,10 +272,11 @@ def _two_target_world(monkeypatch, world):
         loop, "ticket_base", lambda db, x, s: "change/x" if x["id"] == "a-m" else "main"
     )
     monkeypatch.setattr(loop, "merge_keys", gitops.merge_keys)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "main")
     monkeypatch.setattr(
-        gitops,
-        "change_epic",
+        "beads_orch.app.gitops.change_epic",
         lambda db, tid, s: (
             _unit("a:specs/x", integration_branch="change/x") if tid == "a-m" else None
         ),

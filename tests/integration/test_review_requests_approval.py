@@ -5,7 +5,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, loop
+from beads_orch import loop
+from beads_orch.app import gitops
 from beads_orch.store.state import approval_of
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.fakes.review_host import ReviewHost

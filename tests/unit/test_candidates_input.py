@@ -789,7 +789,7 @@ def test_req500_input_too_large(world):
     ],
 )
 def test_req499_files_rule_matches_gitops(description):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     assert core_candidates._files_of(description) == gitops.files_paths(description)
 

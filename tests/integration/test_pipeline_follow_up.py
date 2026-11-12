@@ -10,9 +10,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, pipeline
+from beads_orch import pipeline
 from beads_orch.adapters.beads import bd as beads
-from beads_orch.app import events, reactions
+from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import events, gitops, reactions
 from beads_orch.app import gate as gates
 from beads_orch.core.events import ChangeArchived, UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
@@ -69,14 +70,14 @@ def env(tmp_path, monkeypatch):
         releases={},
     )
     out.config = config
-    for mod in (gitops, pipeline, gates):
+    for mod in (gitops, git_ops, pipeline, gates):
         monkeypatch.setattr(mod, "C", config)
-    for mod in (gitops, pipeline, beads):
+    for mod in (gitops, git_ops, pipeline, beads):
         monkeypatch.setattr(mod, "repo_path", lambda db: repo)
     import beads_orch.app.specs as specs
 
     monkeypatch.setattr("beads_orch.adapters.specs.repo_path", lambda db: repo)
-    for mod in (gitops, pipeline, specs):
+    for mod in (gitops, git_ops, pipeline, specs):
         monkeypatch.setattr(mod, "base_of", lambda db: "develop")
     monkeypatch.setattr(pipeline, "log", out.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)

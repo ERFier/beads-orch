@@ -102,7 +102,8 @@ FORBIDDEN_MODULES = (
     "state",
     "loop",
     "cli",
-    "gitops",
+    "app.gitops",
+    "adapters.git.ops",
     "adapters.beads",
     "store",
 )

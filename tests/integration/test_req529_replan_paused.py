@@ -5,8 +5,10 @@ from __future__ import annotations
 import subprocess
 from datetime import UTC, datetime, timedelta
 
-from beads_orch import gitops, kinds
+from beads_orch import kinds
 from beads_orch.adapters import git as agit
+from beads_orch.adapters.git import ops
+from beads_orch.app import gitops
 from beads_orch.core import budget as core_budget
 from beads_orch.platform.config import C
 
@@ -27,9 +29,12 @@ def test_req529_replan_paused_refusal_keeps_the_ref(tmp_path, monkeypatch):
     g("commit", "-q", "--allow-empty", "-m", "base")
     g("checkout", "-q", "-b", "feature/x")
     g("commit", "-q", "--allow-empty", "-m", "work")
-    monkeypatch.setattr(gitops, "ref_dir", lambda db: tmp_path)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.ref_dir", lambda db: tmp_path)
+    monkeypatch.setattr("beads_orch.app.gitops.ref_dir", lambda db: tmp_path)
     monkeypatch.setattr(agit, "ref_dir", lambda db: tmp_path)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     calls: list = []
     monkeypatch.setattr(C, "tools", TOOLS, raising=False)
     monkeypatch.setattr(C, "general", {}, raising=False)
@@ -49,7 +54,7 @@ def test_req529_replan_paused_refusal_keeps_the_ref(tmp_path, monkeypatch):
     kinds.process_replan("db", {"id": "t1"}, "planner", {"kind": "replan", "tools": ["ta"]}, s)
     assert [c[0] for c in calls] == ["nh", "status"]
     assert "over the budget 50 KiB of tool ta" in calls[0][1]
-    refs = gitops.replanned_refs("db", "t1")
+    refs = ops.replanned_refs("db", "t1")
     assert [r for r, _ in refs] == ["refs/orch/replanned/t1/1"]  # kept, not lost with the refusal
     tip = gitops.git("rev-parse", "refs/heads/feature/x", cwd=tmp_path).stdout.strip()
     assert refs[0][1] == tip

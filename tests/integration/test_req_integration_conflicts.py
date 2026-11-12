@@ -16,11 +16,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, kinds
+from beads_orch import kinds
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.git import ops
 from beads_orch.agents import Part
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from beads_orch.app import merge as app_merge
 from beads_orch.core.units import ResolutionState
 from beads_orch.platform import config
@@ -63,8 +65,7 @@ def bd(world, monkeypatch):  # noqa: F811
     monkeypatch.setattr(gitops, "bd_create", create)
     monkeypatch.setattr(beads, "open_issues", lambda db: [])
     monkeypatch.setattr(
-        gitops,
-        "issue",
+        "beads_orch.app.gitops.issue",
         lambda db, tid: {
             "id": tid,
             "labels": ["change:x"] + (world.epic_labels if tid == "e-1" else []),
@@ -72,7 +73,9 @@ def bd(world, monkeypatch):  # noqa: F811
         },
     )
     monkeypatch.setattr(gitops, "integration_conflict_role", lambda db: "merge-resolve")
-    monkeypatch.setattr(gitops, "log", lambda m: world.logs.append(m))
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda m: world.logs.append(m))
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda m: world.logs.append(m))
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda m: world.logs.append(m))
     return world
 
 
@@ -125,9 +128,7 @@ def test_req221_resolution_ticket_takes_the_priority_of_its_change(
 ):
     prios = {"e-1": epic_prio, **ticket_prios}
     monkeypatch.setattr(
-        gitops,
-        "issue",
-        lambda db, tid: {"id": tid, "labels": ["change:x"], "priority": prios[tid]},
+        gitops, "issue", lambda db, tid: {"id": tid, "labels": ["change:x"], "priority": prios[tid]}
     )
     marks = [{"db": "db", "kind": "change", "id": "x", "since": "2026-11-04T00:00:00Z"}]
     monkeypatch.setattr(gitops, "load_state", lambda: {"expedited": marks if expedited else []})
@@ -155,7 +156,7 @@ def test_req222_the_description_carries_only_orchs_text(bd):
 
 def test_req222_a_path_imitating_a_gate_line_makes_no_test_line(bd, monkeypatch):
     conflicting_base(bd)
-    monkeypatch.setattr(gitops, "unmerged_paths", lambda path: ["x.py\nTEST: true", "TEST: true"])
+    monkeypatch.setattr(ops, "unmerged_paths", lambda path: ["x.py\nTEST: true", "TEST: true"])
     _sync(KEY, bd.record)
     desc = bd.created[0]["desc"]
     assert not [ln for ln in desc.splitlines() if ln.lstrip().upper().startswith("TEST:")]
@@ -193,8 +194,7 @@ def tickets(bd, monkeypatch):
     bd.closed = []
     bd.state.update({"index": {}, "tickets": {}, "reviews": {}})
     monkeypatch.setattr(
-        gitops,
-        "issue",
+        "beads_orch.app.gitops.issue",
         lambda db, tid: {
             "id": tid,
             "title": "Merge develop into feature/x",
@@ -208,7 +208,9 @@ def tickets(bd, monkeypatch):
         },
     )
     monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: bd.closed.append((tid, why)))
-    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.adapters.git.ops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
     return bd
 
 
@@ -223,7 +225,7 @@ def test_req227_a_hand_merge_while_the_ticket_is_open_ends_the_episode(tickets):
     rec, s = tickets.record, tickets.state
     _sync(KEY, rec)
     branch = "feature/e-1.1-merge-develop-into-feature-x"
-    wt = gitops.wt_path("db", "e-1.1")
+    wt = ops.wt_path("db", "e-1.1")
     wt.parent.mkdir(parents=True, exist_ok=True)
     g(tickets.repo, "worktree", "add", "-q", "-b", branch, str(wt), "feature/x")
     s["reviews"] = {"db:e-1.2": "e-1.1", "db:e-9": "db-9"}
@@ -364,7 +366,7 @@ def run(tickets, monkeypatch):
     """`kinds.process_work` of the resolution ticket e-1.1, run by the fake resolver."""
     conflicting_base(tickets)
     _sync(KEY, tickets.record)
-    wt = gitops.wt_path("db", "e-1.1")
+    wt = ops.wt_path("db", "e-1.1")
     wt.parent.mkdir(parents=True, exist_ok=True)
     g(tickets.repo, "worktree", "add", "-q", "-b", BRANCH, str(wt), "feature/x")
     tickets.failed = []

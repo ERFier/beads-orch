@@ -811,7 +811,7 @@ approvers = ["alice"]
 
 ### The push
 
-`gitops.push_review_branch` is the only code that runs `git push`. It pushes only a branch of the unit that matches the branch rules (a configured branch prefix; never a base branch, the release branch or a tag), only after the published-base check, and as `git push --porcelain --no-follow-tags --no-verify <remote> <tip>:refs/heads/<branch>`: fast-forward only, never with `+`, `--force`, `--tags`, `--mirror` or `--delete`. The published-base check runs `git ls-remote --heads <remote> refs/heads/<base>`; the remote base must exist locally and contain the merge base of the branch and the base branch, otherwise orch pushes nothing (`base not published`, or `remote base unknown`: fetch it first). So the push contains only the unit's own commits, never local base history you have not pushed. A rejected push (`review branch diverged`) is not retried with force. Credentials are your git configuration (credential helper or SSH key).
+`adapters.git.ops.push_review_branch` is the only code that runs `git push`. It pushes only a branch of the unit that matches the branch rules (a configured branch prefix; never a base branch, the release branch or a tag), only after the published-base check, and as `git push --porcelain --no-follow-tags --no-verify <remote> <tip>:refs/heads/<branch>`: fast-forward only, never with `+`, `--force`, `--tags`, `--mirror` or `--delete`. The published-base check runs `git ls-remote --heads <remote> refs/heads/<base>`; the remote base must exist locally and contain the merge base of the branch and the base branch, otherwise orch pushes nothing (`base not published`, or `remote base unknown`: fetch it first). So the push contains only the unit's own commits, never local base history you have not pushed. A rejected push (`review branch diverged`) is not retried with force. Credentials are your git configuration (credential helper or SSH key).
 
 ### The `Provider` interface
 
@@ -2057,7 +2057,7 @@ def echo(db, issue, role, rc, state):
     bd_close(db, issue["id"], "echoed")
 ```
 
-A processor must leave the ticket in a state where it is not picked up again forever. Close it, set it back to `open` with a dependency or hold label, or call `beads_orch.kinds.needs_human`. For agent work, reuse the helpers in `beads_orch.gitops`, `beads_orch.agents` and `beads_orch.kinds` (`worktree`, `render`, `run_agent`, `fail`, `merge_or_hold`) instead of re-implementing them.
+A processor must leave the ticket in a state where it is not picked up again forever. Close it, set it back to `open` with a dependency or hold label, or call `beads_orch.kinds.needs_human`. For agent work, reuse the helpers in `beads_orch.app.gitops`, `beads_orch.agents` and `beads_orch.kinds` (`worktree`, `render`, `run_agent`, `fail`, `merge_or_hold`) instead of re-implementing them.
 
 ### Plugin strategies
 
@@ -2381,7 +2381,7 @@ Code inside orch reaches Beads and git through two ports in `src/beads_orch/port
 
 `tests/unit/test_port_boundaries.py` checks both rules in the gate.
 
-**Fakes for tests.** `tests/fakes/tracker.py` has `MemoryTracker`, an in-memory issue database with no process or filesystem access. `tests/fakes/vcs.py` has `MemoryVcs`, with commits, refs and checkouts in memory under a given root. Use them in unit tests instead of patching `beads.bd` or `gitops.git` one attribute at a time. The fake `bd` binary in `tests/fakes/bd` stays: `BeadsTracker` runs against it.
+**Fakes for tests.** `tests/fakes/tracker.py` has `MemoryTracker`, an in-memory issue database with no process or filesystem access. `tests/fakes/vcs.py` has `MemoryVcs`, with commits, refs and checkouts in memory under a given root. Use them in unit tests instead of patching `bd.bd` or `ops.git` one attribute at a time. The fake `bd` binary in `tests/fakes/bd` stays: `BeadsTracker` runs against it.
 
 **Contract suites.** `tests/integration/test_contract_tracker.py` runs each case against `BeadsTracker` over the fake `bd` and against `MemoryTracker`. `tests/integration/test_contract_vcs.py` runs each case against `GitVcs` over a temporary git repo and against `MemoryVcs`. Each suite also checks that both implementations are instances of the Protocol and that each public method has the Protocol's signature. A new adapter or fake for either port is added as one more parameter of its suite and must pass every case. A change to a port changes its Protocol, both implementations and the suite together.
 

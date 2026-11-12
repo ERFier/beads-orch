@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.app import decisions as app_decisions
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from beads_orch.core import decisions as core_decisions
 from beads_orch.platform.config import C
 from beads_orch.store import decisions
@@ -150,7 +150,9 @@ def test_req360_dropped_integration_removes_entries(change_env, fake, monkeypatc
             e.s, "db", rid, sha=SHA, date="2020-01-01", adr=None, areas=[], change=None,
             scope="change:x" if rid == "r1" else "base", source="ticket:t",
         )  # fmt: skip
-    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.adapters.git.ops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
     monkeypatch.setattr(gitops, "labels", lambda i: [])
 
     def blocked(db, rec, s):

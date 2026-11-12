@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import archive, gitops
+from beads_orch import archive
 from beads_orch.app import changeflow, events, ticketflow
 from beads_orch.core.units import ArchiveRecord, ChangeRecord, UnitKind, UnitRef
 from beads_orch.platform import journal
@@ -49,7 +49,7 @@ def rig(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "repos", {DB: {}}, raising=False)
     ticketflow.reset()
     monkeypatch.setattr(events, "publish", lambda *e: None)
-    monkeypatch.setattr(gitops, "hold_human", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.gitops.hold_human", lambda *a, **k: None)
     r = Rig(tmp_path)
     monkeypatch.setattr(archive, "ticket_worktree", lambda *a: (r.path, "feature/a-1"))
     monkeypatch.setattr(archive, "claimed", lambda *a: True)

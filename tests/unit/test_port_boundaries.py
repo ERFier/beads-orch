@@ -48,7 +48,13 @@ def raw_bd_calls(module: str, source: str) -> list[Finding]:
     return found
 
 
-GIT_ADAPTER = "beads_orch.adapters.git"
+GIT_ADAPTER = "beads_orch.adapters.git"  # a package (legacy-dissolution P2-7)
+
+
+def _in_git_adapter(module: str) -> bool:
+    return module == GIT_ADAPTER or module.startswith(GIT_ADAPTER + ".")
+
+
 REF_WRITERS = ("update-ref", "commit-tree")
 MOVERS = ("merge_into", "_move_branch")
 VCS_CLASSES = ("GitVcs", "Vcs", "MemoryVcs")
@@ -56,7 +62,7 @@ VCS_CLASSES = ("GitVcs", "Vcs", "MemoryVcs")
 
 def ref_writes(module: str, source: str) -> list[Finding]:
     """Return (line, text) for a ref-writing git verb passed to a call, or a mover def/import."""
-    if module == GIT_ADAPTER:
+    if _in_git_adapter(module):
         return []
     tree = ast.parse(source)
     methods = {
@@ -195,7 +201,7 @@ def test_req594_findings_carry_module_and_line(tmp_path):
     ],
 )
 def test_req596_ref_write_outside_adapter(source):
-    found = ref_writes("beads_orch.gitops", source)
+    found = ref_writes("beads_orch.app.gitops", source)
     assert len(found) == 1
     assert found[0][0] == (2 if source.startswith(("def f", "class")) else 1)
     assert ref_writes(GIT_ADAPTER, source) == []
@@ -214,7 +220,7 @@ def test_req596_tree_clean():
 
 def test_req596_starred_list_literal_found():
     """`git(*["commit-tree", ...])` hides the verb in a starred list: found."""
-    found = ref_writes("beads_orch.gitops", "def f():\n    git(*['commit-tree', t, '-p', o])\n")
+    found = ref_writes("beads_orch.app.gitops", "def f():\n    git(*['commit-tree', t, '-p', o])\n")
     assert found == [(2, "git commit-tree")]
 
 
@@ -230,7 +236,7 @@ def test_req596_verb_in_module_constant_is_a_known_limitation(source):
     """KNOWN LIMITATION: `ref_writes` looks at the arguments of calls only, so a verb that sits in
     a module-level constant or list is not found there. `test_req596_verb_literal_only_in_adapter`
     closes that gap for the real tree by forbidding the verb string outside the adapter."""
-    assert ref_writes("beads_orch.gitops", source) == []
+    assert ref_writes("beads_orch.app.gitops", source) == []
 
 
 def test_req596_verb_literal_only_in_adapter():
@@ -238,7 +244,7 @@ def test_req596_verb_literal_only_in_adapter():
     found = []
     for path in sorted(SOURCE.rglob("*.py")):
         module = ".".join(path.relative_to(SOURCE.parent).with_suffix("").parts)
-        if module == GIT_ADAPTER:
+        if _in_git_adapter(module):
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Constant) and node.value in REF_WRITERS:

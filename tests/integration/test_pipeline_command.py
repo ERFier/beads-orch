@@ -12,10 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, pipeline
+from beads_orch import pipeline
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters.beads import bd as beads
-from beads_orch.app import events, reactions
+from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import events, gitops, reactions
 from beads_orch.platform import config as config_module
 from beads_orch.platform import hooks
 
@@ -60,9 +61,11 @@ def env(tmp_path, monkeypatch):
         general={"timeout_s": 60},
         pipelines={"sys": out.cfg},
     )
-    for mod in (gitops, pipeline, gate_adapter, config_module):
+    for mod in (gitops, git_ops, pipeline, gate_adapter, config_module):
         monkeypatch.setattr(mod, "C", config)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
     monkeypatch.setattr(pipeline, "log", out.logs.append)
     monkeypatch.setattr(pipeline, "save_state", lambda s: None)
