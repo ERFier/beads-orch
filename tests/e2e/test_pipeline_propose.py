@@ -557,7 +557,7 @@ def test_req155_a_many_candidates_are_cut_and_listed_as_omitted(workspace):
     assert len(doc["candidates"][0]["description"]) <= 1200
 
 
-def _finished_again(ws, extra_proposed=()):
+def _finished_again(ws, extra_proposed=(), batch=None):
     """Batch "again" whose earlier change "again" finished; returns the candidate id."""
     a = _candidate(ws, "kept open as partly covered")
     ct = ws.bd(REPO, "create", "Change again", "-t", "epic", "-p", "2")["id"]
@@ -578,7 +578,7 @@ def _finished_again(ws, extra_proposed=()):
         ws,
         lambda s: s["pipeline"][REPO].__setitem__("proposed", [old, *extra_proposed]),
     )
-    _request(ws, 1)
+    _request(ws, 1, batch)
     return a
 
 
@@ -614,24 +614,44 @@ def test_a_batch_whose_earlier_change_finished_is_proposed_again_under_a_fresh_n
     assert "change:again-2" in epic["labels"] and "change:again" not in epic["labels"]
 
 
-def test_a_fresh_name_skips_a_name_held_by_another_batchs_proposal(workspace):
+def test_a_fresh_name_skips_a_name_held_by_a_parked_proposal_of_another_batch(workspace):
     ws = _setup(workspace, autonomy=3)
-    other = {
+    x = _candidate(ws, "held by the other batch")
+    other_ct = ws.bd(REPO, "create", "Change again-2", "-t", "epic", "-p", "2")["id"]
+    other_ticket = ws.bd(REPO, "create", "Parked holder of elsewhere", "-t", "task", "-p", "2")[
+        "id"
+    ]
+    parked = {
+        "run": "0123456789ab",
         "batch": "elsewhere",
-        "change": "again-2",
-        "ticket": "other-1",
-        "candidates": ["x-1"],
-        "change_ticket": "other-ct",
+        "proposal": {
+            "batch": "elsewhere",
+            "change": "again-2",
+            "ticket": other_ticket,
+            "folder": "openspec/changes/again-2",
+            "candidates": [x],
+            "change_ticket": other_ct,
+        },
+        "change_ticket": other_ct,
+        "at": "2026-10-19T12:00:00Z",
     }
-    _finished_again(ws, extra_proposed=[other])
+    # The human names batch "again", so the parked proposal is not resumed and stays held
+    _finished_again(ws, batch="again")
+    _edit(ws, lambda s: s["pipeline"][REPO].__setitem__("parked", [parked]))
     ws.orch("run", "--once")
     ws.orch("run", "--once")
     tid, _ = _proposal(ws)
-    assert _entry(ws)["proposal"]["change"] == "again-3"
+    entry = _entry(ws)
+    assert entry["proposal"]["change"] == "again-3" and entry["batch"] == "again"
     ct, epic = _change_epic(ws, tid)
     assert epic["title"] == "Change again-3"
     assert "change:again-3" in epic["labels"]
     assert not {"change:again", "change:again-2"} & set(epic["labels"])
+    # the other batch's proposal is still held, untouched, and keeps its name
+    assert [p["proposal"]["change"] for p in entry["parked"]] == ["again-2"]
+    assert entry["parked"][0]["batch"] == "elsewhere"
+    assert [p["change"] for p in entry["proposed"]][:1] == ["again"]
+    assert ws.issues(REPO)[other_ct]["status"] != "closed"
 
 
 def test_the_renamed_proposal_is_planned_and_accepted_under_the_new_change_label(
