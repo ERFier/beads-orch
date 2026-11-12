@@ -77,6 +77,8 @@ ntfy_url = ""   # empty = console only; better: { secret = "ntfy-url" } (orch se
 # flaky_debt_threshold: file one fix ticket per test that passed only on its gate rerun this many times in the window; off when unset
 # flaky_debt_window_days: days (1 to 90) of reruns that count (default 7)
 # flaky_debt_role:  role of the flaky-debt ticket (default impl-complex)
+# size_budget:     repo-relative size-budget file (ADR-0169); the size-debt detector is off when unset
+# size_debt_target: excess lines over the size limits tolerated before a size-debt ticket (integer >= 0, default 0)
 # test_budget_s:    file a test-debt ticket when the estimated gate time of a change's added tests exceeds this many seconds; off when unset
 # test_budget_e2e:   file a test-debt ticket when added tests in the e2e group exceed this count (0 allowed); off when unset
 # test_budget_e2e_group: group used for the e2e test count (default tests/e2e)
@@ -113,6 +115,8 @@ test_command     = $test_command
 # flaky_debt_threshold = 3   # file a fix ticket for a test that passed only on its rerun 3 times
 # flaky_debt_window_days = 7   # days of reruns that count
 # flaky_debt_role = "impl-complex"   # role of the flaky-debt ticket
+# size_budget = "size-budget.toml"   # repo-relative size-budget file; off when unset
+# size_debt_target = 0   # excess lines over the size limits tolerated (integer >= 0)
 # test_budget_s = 30
 # test_budget_e2e = 5
 # test_budget_e2e_group = "tests/e2e"

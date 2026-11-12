@@ -15,7 +15,7 @@ import time
 import unicodedata
 from collections.abc import Callable
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 
 from . import secrets
@@ -605,6 +605,34 @@ def _check_flaky_debt(repos: dict, roles: dict) -> None:
             )
 
 
+def _check_size_debt(repos: dict) -> None:
+    """Validate the size-debt keys of each repo (ADR-0169, REQ-730)."""
+    for db, repo in repos.items():
+        if not isinstance(repo, dict):
+            continue
+        if "size_budget" in repo:
+            value = repo["size_budget"]
+            if (
+                not isinstance(value, str)
+                or not value
+                or "\\" in value
+                or "\0" in value
+                or PurePosixPath(value).is_absolute()
+                or ".." in PurePosixPath(value).parts
+            ):
+                raise ConfigError(
+                    f"orch.toml: [repos.{db}] size_budget must be a repo-relative path "
+                    f"without '..', got {value!r}"
+                )
+        if "size_debt_target" in repo:
+            value = repo["size_debt_target"]
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                raise ConfigError(
+                    f"orch.toml: [repos.{db}] size_debt_target must be an integer >= 0, "
+                    f"got {value!r}"
+                )
+
+
 def _check_conflict_role(repos: dict, roles: dict) -> None:
     """Validate integration_conflict_role of each repo (integration-conflicts)."""
     for db, repo in repos.items():
@@ -767,6 +795,7 @@ class Config:
         _check_role_keys(self.roles)
         _check_gate_target(self.repos, self.roles)
         _check_flaky_debt(self.repos, self.roles)
+        _check_size_debt(self.repos)
         _check_architecture_review(self.repos, self.roles)
         _check_conflict_role(self.repos, self.roles)
         _check_test_budget(self.repos)

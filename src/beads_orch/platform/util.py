@@ -603,7 +603,7 @@ def atomic_write(path: Path, data: str | bytes, *, mode: int | None = None) -> N
 
 
 def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=None,
-       run_id=None, label="", unset=(), nice=None, binary=False, watch=None):
+       run_id=None, label="", unset=(), nice=None, binary=False, watch=None, input=None):
 # fmt: on
     """Run cmd and capture its output.
 
@@ -613,12 +613,15 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
     attach them as `leftovers` to the result or to a raised TimeoutExpired.
     unset: environment keys removed from the child environment after extra_env is applied.
     binary: (group=False) stdout and stderr stay bytes, undecoded.
+    input: (binary=True, group=False) bytes written to the child's stdin.
     nice: (group=True, POSIX) priority of the child's process group, set right after the start
     (ADR-0045 D7); a failure is logged and the run continues.
     watch: (group=True) called on the first wake-up at least 1 s after the last call and once
     after the leader ended. A TimeoutExpired (GateHung) from it ends the run like the deadline;
     any other exception is logged once and disables the watch (ADR-0108).
     """
+    if input is not None and not (binary and not group):
+        raise ValueError("sh: input= needs binary=True and group=False")
     cmd = resolve(cmd)
     env = os.environ.copy()
     if scrub is not None:
@@ -635,6 +638,7 @@ def sh(cmd, cwd, check=True, timeout=None, extra_env=None, group=False, scrub=No
             capture_output=True,
             check=check,
             timeout=timeout,
+            input=input,
             **own_group(),
         )
     if not group:
@@ -961,9 +965,9 @@ def temp_usage(root: Path, limit: int = 200_000) -> tuple[int, int, bool]:
     return len(entries), size, True
 
 
-def git(*args, cwd, check=True, timeout=None, binary=False):
-    """Run git; `binary=True` keeps stdout and stderr as undecoded bytes."""
-    return sh(["git", *args], cwd=cwd, check=check, timeout=timeout, binary=binary)
+def git(*args, cwd, check=True, timeout=None, binary=False, input=None):
+    """Run git; `binary=True` keeps stdout and stderr as undecoded bytes, `input` is stdin bytes."""
+    return sh(["git", *args], cwd=cwd, check=check, timeout=timeout, binary=binary, input=input)
 
 
 def direct_url_editable(text):

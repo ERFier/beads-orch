@@ -281,6 +281,7 @@ def test_repo_shaped_config_is_ok(tmp_path, monkeypatch):
         '[repos.app]\npath = "app"\nintegration_branches = true\n'
         'integration_test_command = "true"\n'
         'fix_command = "true"\nflaky_debt_threshold = 3\n'
+        'size_budget = ".orch/size-budget.toml"\n'
         'flaky_debt_role = "propose"\n'
         '[repos.app.architecture_review]\nevery = 5\nrole = "propose"\n'
         '[repos.app.pipeline]\nsteps = ["propose", "trigger-release"]\n'
