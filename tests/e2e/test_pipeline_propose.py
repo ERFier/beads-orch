@@ -660,3 +660,18 @@ def test_the_renamed_proposal_is_planned_and_accepted_under_the_new_change_label
         assert "change:again" not in labels
     assert "change:again-2" in _labels(ws, ct)
     assert "change:again-2" in _labels(ws, plan_id)
+
+    # The planner finishes and its created implementation tickets are accepted
+    _pump(ws, lambda: ws.issues(REPO)[plan_id]["status"] == "closed", rounds=30)
+    impl = {
+        i: x
+        for i, x in ws.issues(REPO).items()
+        if i.startswith(f"{ct}.") and x["title"].startswith("Implement spec task")
+    }
+    assert impl, "the plan created no implementation tickets"
+    for i in impl:
+        assert "change:again-2" in _labels(ws, i)
+        assert "change:again" not in _labels(ws, i)
+    recorded = _state(ws)["specs"][f"{REPO}:{folder}"]
+    assert set(impl) <= set(recorded["tickets"])
+    assert all(recorded["tickets"][i] for i in impl)
