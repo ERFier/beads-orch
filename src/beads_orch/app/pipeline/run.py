@@ -413,6 +413,14 @@ def change_archived(db: str, change: str) -> bool:
     )
 
 
+def _change_finished(db: str, p: ProposalRecord) -> bool:
+    """True when the change of an earlier proposal merged (change ticket closed) or was
+    archived on base, whichever shows first."""
+    if p.change_ticket and (issue(db, p.change_ticket) or {}).get("status") == "closed":
+        return True
+    return change_archived(db, p.change)
+
+
 def _batch_skip(
     db: str, batch: dict, where: dict, proposed: Iterable[ProposalRecord], *, live: bool
 ) -> str | None:
@@ -422,6 +430,10 @@ def _batch_skip(
         if p.batch == batch["name"] and any(
             (i := issue(db, tid)) and i.get("status") != "closed" for tid in p.candidates
         ):
+            # A finished change (merged or archived): a candidate kept open as partly
+            # covered may be proposed again.
+            if _change_finished(db, p):
+                continue
             return f"already proposed in {p.ticket or '?'}"
     if not live:
         return None

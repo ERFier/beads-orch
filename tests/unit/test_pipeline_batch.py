@@ -159,6 +159,57 @@ def test_req156_g_proposed_batch_can_be_reused_when_all_previous_candidates_clos
     assert next_batch(s, "sys", live=live) == ("first", [])
 
 
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize(
+    ("change_status", "archived", "expected"),
+    [
+        ("closed", False, ("again", [])),
+        ("open", True, ("again", [])),
+        ("open", False, (None, None)),
+    ],
+)
+def test_req156_g_batch_is_skipped_only_while_its_earlier_change_is_in_flight(
+    env, monkeypatch, live, change_status, archived, expected
+):
+    monkeypatch.setattr(pipeline, "change_archived", lambda db, change: archived)
+    s = state(batch("again", "c-1"))
+    s["pipeline"]["sys"]["proposed"] = [
+        {
+            "batch": "again",
+            "change": "again",
+            "ticket": "p-1",
+            "candidates": ["c-1"],
+            "change_ticket": "ct-1",
+        }
+    ]
+    env.issues["ct-1"] = {"status": change_status}  # c-1 stays open as partly covered
+    out = next_batch(s, "sys", live=live)
+    if expected[0] is None:
+        assert out == (
+            None,
+            [
+                "pipeline sys: batch again skipped: already proposed in p-1",
+                "no batch left in the ranking",
+            ],
+        )
+    else:
+        assert out == expected
+
+
+@pytest.mark.parametrize("live", [False, True])
+@pytest.mark.parametrize(("archived", "expected"), [(True, ("again", [])), (False, None)])
+def test_req156_g_legacy_proposal_without_change_ticket_finishes_by_its_archive(
+    env, monkeypatch, live, archived, expected
+):
+    monkeypatch.setattr(pipeline, "change_archived", lambda db, change: archived)
+    s = state(batch("again", "c-1"))
+    s["pipeline"]["sys"]["proposed"] = [
+        {"batch": "again", "change": "again", "ticket": "p-1", "candidates": ["c-1"]}
+    ]
+    out = next_batch(s, "sys", live=live)
+    assert (out == expected) if expected else out[0] is None
+
+
 @pytest.mark.req("REQ-160")
 @pytest.mark.parametrize("ticket", [None, 123, "", "-option", "p-1\nforged log", "p-1\x1b[31m"])
 @pytest.mark.parametrize("live", [False, True])
