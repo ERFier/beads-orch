@@ -123,6 +123,14 @@ BASELINE = [
         "add repos.*.review_requests; see docs/extending.md",
         "docs/guide/how/review-requests.md",
     ),
+    (
+        "warn",
+        "config-coverage",
+        "size-debt (since 0.66.0) is not set up: a P1 candidate when files exceed the size "
+        "limits of the repo's size budget",
+        "add repos.*.size_budget; see docs/guide/how/size-debt.md",
+        "docs/guide/how/size-debt.md",
+    ),
 ]
 
 
