@@ -6,9 +6,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.beads.bd import GcResult
+from beads_orch.app.loop import housekeeping
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
 
@@ -36,12 +36,17 @@ def env(monkeypatch):
 
     monkeypatch.setattr(beads, "gc", fake_gc)
     monkeypatch.setattr(journal, "append_bd_gc", lambda **kw: lines.append(kw) or True)
-    monkeypatch.setattr(loop, "log", logged.append)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", logged.append)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", logged.append)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", logged.append)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", logged.append)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", logged.append)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", logged.append)
     return calls, lines, logged, result
 
 
 def _run(s, busy=(), stop=False):
-    return loop._run_bd_gc(s, NOW, set(busy), lambda: stop)
+    return housekeeping._run_bd_gc(s, NOW, set(busy), lambda: stop)
 
 
 def test_req564_first_collection(env):
@@ -106,7 +111,7 @@ def test_req565_no_retry_before_the_interval(env):
     s: dict = {}
     _run(s)
     later = NOW + timedelta(hours=1)
-    assert not loop._run_bd_gc(s, later, set(), lambda: False)
+    assert not housekeeping._run_bd_gc(s, later, set(), lambda: False)
     assert calls == ["app"]
 
 

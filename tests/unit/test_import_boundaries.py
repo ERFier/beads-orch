@@ -123,7 +123,7 @@ def test_every_new_package_exists():
         ("beads_orch.core.units", False, "from ..platform import util\n", ["core imports"]),
         ("beads_orch.adapters.beads", False, "from ..services import merge\n", ["imports"]),
         ("beads_orch.app", True, "from . import wiring\n", []),
-        ("beads_orch.loop", False, "from .app import build\nimport keyring\n", []),
+        ("beads_orch.app.loop.common", False, "from .app import build\nimport keyring\n", []),
     ],
 )
 def test_violations_found(module, is_package, source, expected):

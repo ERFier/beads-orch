@@ -12,9 +12,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.app import debt, gitops
 from beads_orch.app import gate as gates
+from beads_orch.app.loop import merges
 from beads_orch.platform import journal, schedule
 from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -343,7 +343,7 @@ def test_req337_hj5_merge_or_hold_is_the_same_under_both_host_names(approval_env
             _commit_on_branch(ae.repo, branch, ae.tmp / f"seed-{kind}-{name}", path, f"{name}\n")
             ticket_repo(ae.s).put(ticket_repo(ae.s).ticket(APPROVAL_DB, tid).evolve(branch=branch))
             gitops.merge_or_hold(APPROVAL_DB, gitops.issue(APPROVAL_DB, tid), ae.s)
-            loop._merge_pending_ready(ae.s)  # merges happen only in the merge queue
+            merges._merge_pending_ready(ae.s)  # merges happen only in the merge queue
             entry = _entry(ae, tid)
             seen[kind] = (
                 "ready-to-merge" in gitops.issue(APPROVAL_DB, tid)["labels"],

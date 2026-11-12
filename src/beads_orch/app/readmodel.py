@@ -246,9 +246,10 @@ def build(
         from ..store.state import load_state
 
         s = load_state()
-    from ..loop import AGENTLESS_KINDS, _until_text, dispatchable, order_ready, read_ready
     from .admission import facts as admission_facts  # inside: it imports schedule (REQ-255)
     from .admission import manager
+    from .loop.common import AGENTLESS_KINDS
+    from .loop.order import _until_text, dispatchable, order_ready, read_ready
 
     now = datetime.now(UTC)
     dbs = [repo] if repo is not None else list(all_dbs())

@@ -5,8 +5,10 @@ from __future__ import annotations
 import threading
 from types import SimpleNamespace
 
-from beads_orch import cli, loop
+from beads_orch import cli
 from beads_orch.app import pool, readmodel
+from beads_orch.app.loop import common as loop
+from beads_orch.app.loop import jobs
 from beads_orch.app.pipeline import run as pipeline
 from beads_orch.services.readmodel import Facts, RepoFacts, project
 
@@ -96,9 +98,22 @@ def test_agent_hold_sweep_keeps_a_live_hold_and_drops_an_orphaned_step(monkeypat
 
 def test_dispatch_watchdog_logs_once_per_reason_and_notifies_once(monkeypatch, tmp_path):
     logs, sent = [], []
-    monkeypatch.setattr(loop, "log", logs.append)
-    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: sent.append((a, k)))
-    watch = loop.RefusalWatch(lambda: False)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", logs.append)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.notify_event", lambda *a, **k: sent.append((a, k))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.notify_event", lambda *a, **k: sent.append((a, k))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.jobs.notify_event", lambda *a, **k: sent.append((a, k))
+    )
+    watch = jobs.RefusalWatch(lambda: False)
     path = tmp_path / "dispatch-refusal.json"
     for _ in range(loop.STALL_PASSES + 3):
         watch.note(path, "t-1", "no free slot")
@@ -115,9 +130,18 @@ def test_dispatch_watchdog_logs_once_per_reason_and_notifies_once(monkeypatch, t
 def test_dispatch_watchdog_stays_quiet_while_a_job_runs(monkeypatch, tmp_path):
     sent = []
     lines = []
-    monkeypatch.setattr(loop, "log", lines.append)
-    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: sent.append(a))
-    watch = loop.RefusalWatch(lambda: True)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lines.append)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.notify_event", lambda *a, **k: sent.append(a)
+    )
+    monkeypatch.setattr("beads_orch.app.loop.merges.notify_event", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr("beads_orch.app.loop.jobs.notify_event", lambda *a, **k: sent.append(a))
+    watch = jobs.RefusalWatch(lambda: True)
     for _ in range(loop.STALL_PASSES * 2):
         watch.note(tmp_path / "r.json", "t-1", "no free slot")
     assert sent == []
@@ -206,9 +230,13 @@ def _stub_status(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "_inflight_lines", lambda *a: [])
     monkeypatch.setattr(cli, "_pipeline_lines", lambda *a: [])
     monkeypatch.setattr(cli, "_job_lines", lambda s: ([], set()))
-    monkeypatch.setattr(loop, "read_ready", lambda: {})
-    monkeypatch.setattr(loop, "_orphaned_in_progress", lambda **kw: [])
-    monkeypatch.setattr(loop, "_claimed_in_progress", lambda o: [])
+    monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.recovery._orphaned_in_progress", lambda **kw: [])
+    monkeypatch.setattr("beads_orch.app.loop.run._orphaned_in_progress", lambda **kw: [])
+    monkeypatch.setattr("beads_orch.app.loop.recovery._claimed_in_progress", lambda o: [])
+    monkeypatch.setattr("beads_orch.app.loop.run._claimed_in_progress", lambda o: [])
     monkeypatch.setattr(cli, "_activity_lines", lambda now: [])
     monkeypatch.setattr(cli, "_changes_lines", lambda m: [])
     monkeypatch.setattr(schedule, "settings_path", lambda: Path("/nonexistent/schedule.json"))

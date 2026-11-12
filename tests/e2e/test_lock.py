@@ -65,7 +65,7 @@ from pathlib import Path
 
 _orig_stdout = sys.stdout
 sys.stdout = sys.stderr
-from beads_orch.loop import _acquire_lock
+from beads_orch.app.loop.recovery import _acquire_lock
 
 lock_path = Path(sys.argv[1])
 release = _acquire_lock(lock_path)
@@ -132,7 +132,7 @@ from pathlib import Path
 
 _orig_stdout = sys.stdout
 sys.stdout = sys.stderr
-from beads_orch.loop import _acquire_lock
+from beads_orch.app.loop.recovery import _acquire_lock
 
 lock_path = Path(sys.argv[1])
 try:
@@ -397,7 +397,7 @@ from pathlib import Path
 
 _orig_stdout = sys.stdout
 sys.stdout = sys.stderr
-from beads_orch.loop import _acquire_lock
+from beads_orch.app.loop.recovery import _acquire_lock
 
 lock_path = Path(sys.argv[1])
 release = _acquire_lock(lock_path)
@@ -431,7 +431,7 @@ release()
 
 def test_release_idempotent_and_file_persists(tmp_path):
     """Release can be called twice without raising; the lock file is never deleted."""
-    from beads_orch.loop import _acquire_lock
+    from beads_orch.app.loop.recovery import _acquire_lock
 
     lock_path = tmp_path / "orch.lock"
     release = _acquire_lock(lock_path)
@@ -457,7 +457,7 @@ def test_same_process_second_acquire_exits_2(tmp_path):
     msvcrt.locking byte-range locks are exclusive even within the same process; a second
     LK_NBLCK attempt on the same byte (offset 1<<20) fails immediately.
     """
-    from beads_orch.loop import _acquire_lock
+    from beads_orch.app.loop.recovery import _acquire_lock
 
     lock_path = tmp_path / "orch.lock"
     release = _acquire_lock(lock_path)

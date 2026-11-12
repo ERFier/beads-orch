@@ -40,8 +40,12 @@ def _spawn_calls(source):
 _ALLOWED_SPAWNS = {
     ("util.py", "sh", "subprocess.run"),
     ("util.py", "sh", "subprocess.Popen"),
-    ("loop.py", "_exec_restart", "subprocess.Popen"),  # the orch restart keeps orch's environment
-    ("loop.py", "_exec_restart", "os.execv"),
+    (
+        "recovery.py",
+        "_exec_restart",
+        "subprocess.Popen",
+    ),  # the orch restart keeps orch's environment
+    ("recovery.py", "_exec_restart", "os.execv"),
 }
 # calls that pass an env= built with util.child_env
 _ALLOWED_ENV_SPAWNS = {

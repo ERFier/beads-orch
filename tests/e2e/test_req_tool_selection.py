@@ -54,7 +54,7 @@ if not claude and not os.path.exists(mark):
 WRITE_BOTH_PAUSES = """
 import datetime
 
-from beads_orch import loop
+from beads_orch.app.loop import jobs as loop  # its KINDS is the hooks registry
 
 _orig = loop.KINDS["work"]
 

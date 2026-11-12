@@ -79,7 +79,7 @@ _RELEASE_GUARDS = ("release-gate", "merge-into")
 
 TICKET = Level(
     nodes=(
-        Node("start", "start", "orch", "start", "loop.next_ticket"),
+        Node("start", "start", "orch", "start", "app.loop.order.next_ticket"),
         Node(
             "dispatch",
             "task",

@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.app import gate as gates
+from beads_orch.app.loop import recovery
 from tests.kinds_modules import patch_kinds
 
 STARTED = "2026-11-01T10:00:00"
@@ -35,9 +35,32 @@ def _row(rid="a-1.1", role="review", created="2099-01-01T00:00:00+00:00", **kw):
 @pytest.fixture
 def scan(monkeypatch):
     def run(rows, reviews=None, listed=None):
-        monkeypatch.setattr(loop, "open_issues", lambda db: listed or rows)
-        monkeypatch.setattr(loop, "issue", lambda db, rid: next(r for r in rows if r["id"] == rid))
-        return loop._orphan_reviews("a", "a-1", PENDING, {"reviews": reviews or {}})
+        monkeypatch.setattr("beads_orch.app.loop.order.open_issues", lambda db: listed or rows)
+        monkeypatch.setattr(
+            "beads_orch.app.loop.housekeeping.open_issues", lambda db: listed or rows
+        )
+        monkeypatch.setattr("beads_orch.app.loop.recovery.open_issues", lambda db: listed or rows)
+        monkeypatch.setattr("beads_orch.app.loop.merges.open_issues", lambda db: listed or rows)
+        monkeypatch.setattr(
+            "beads_orch.app.loop.order.issue",
+            lambda db, rid: next(r for r in rows if r["id"] == rid),
+        )
+        monkeypatch.setattr(
+            "beads_orch.app.loop.housekeeping.issue",
+            lambda db, rid: next(r for r in rows if r["id"] == rid),
+        )
+        monkeypatch.setattr(
+            "beads_orch.app.loop.recovery.issue",
+            lambda db, rid: next(r for r in rows if r["id"] == rid),
+        )
+        monkeypatch.setattr(
+            "beads_orch.app.loop.merges.issue",
+            lambda db, rid: next(r for r in rows if r["id"] == rid),
+        )
+        monkeypatch.setattr(
+            "beads_orch.app.loop.run.issue", lambda db, rid: next(r for r in rows if r["id"] == rid)
+        )
+        return recovery._orphan_reviews("a", "a-1", PENDING, {"reviews": reviews or {}})
 
     return run
 
@@ -75,9 +98,12 @@ def test_a_failing_scan_raises(scan, monkeypatch):
     def boom(db):
         raise RuntimeError("bd down")
 
-    monkeypatch.setattr(loop, "open_issues", boom)
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", boom)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.open_issues", boom)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.open_issues", boom)
+    monkeypatch.setattr("beads_orch.app.loop.merges.open_issues", boom)
     with pytest.raises(RuntimeError):
-        loop._orphan_reviews("a", "a-1", PENDING, {})
+        recovery._orphan_reviews("a", "a-1", PENDING, {})
 
 
 def test_a_failed_hold_label_keeps_the_pending_record_for_the_next_start(monkeypatch):
@@ -87,9 +113,45 @@ def test_a_failed_hold_label_keeps_the_pending_record_for_the_next_start(monkeyp
     saved = []
     labels_added = []
     calls = []
-    monkeypatch.setattr(loop, "open_issues", lambda db: rows)
-    monkeypatch.setattr(loop, "issue", lambda db, rid: next(r for r in rows if r["id"] == rid))
-    monkeypatch.setattr(loop, "save_state", lambda s: saved.append(copy.deepcopy(s)))
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.merges.open_issues", lambda db: rows)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.issue", lambda db, rid: next(r for r in rows if r["id"] == rid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.issue",
+        lambda db, rid: next(r for r in rows if r["id"] == rid),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.issue",
+        lambda db, rid: next(r for r in rows if r["id"] == rid),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.issue", lambda db, rid: next(r for r in rows if r["id"] == rid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.issue", lambda db, rid: next(r for r in rows if r["id"] == rid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.save_state", lambda s: saved.append(copy.deepcopy(s))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.save_state", lambda s: saved.append(copy.deepcopy(s))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.save_state", lambda s: saved.append(copy.deepcopy(s))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.save_state", lambda s: saved.append(copy.deepcopy(s))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.jobs.save_state", lambda s: saved.append(copy.deepcopy(s))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.save_state", lambda s: saved.append(copy.deepcopy(s))
+    )
 
     def label_add(db, tid, label):
         calls.append((db, tid, label))
@@ -97,7 +159,7 @@ def test_a_failed_hold_label_keeps_the_pending_record_for_the_next_start(monkeyp
             raise RuntimeError("label write failed")
         labels_added.append((db, tid, label))
 
-    monkeypatch.setattr(loop, "label_add", label_add)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.label_add", label_add)
     s = {
         "reviews": {},
         "index": {},
@@ -106,11 +168,11 @@ def test_a_failed_hold_label_keeps_the_pending_record_for_the_next_start(monkeyp
     }
 
     with pytest.raises(RuntimeError):
-        loop._recover_review("a", "a-1", {}, s)
+        recovery._recover_review("a", "a-1", {}, s)
     assert "a:a-1" in saved[-1]["pending_reviews"]
     assert saved[-1]["reviews"] == {"a:a-1.1": "a-1"}
 
-    assert loop._recover_review("a", "a-1", {}, s) is True
+    assert recovery._recover_review("a", "a-1", {}, s) is True
     assert calls == [("a", "a-1", "awaiting-review"), ("a", "a-1", "awaiting-review")]
     assert labels_added == [("a", "a-1", "awaiting-review")]
     assert saved[-1]["pending_reviews"] == {}

@@ -15,10 +15,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, loop
+from beads_orch import cli
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.beads.bd import label_add
 from beads_orch.app import readmodel as builder
+from beads_orch.app.loop import recovery
 from beads_orch.core import approval as core_approval
 from beads_orch.core.text import one_line
 from beads_orch.platform.config import C, ConfigError
@@ -53,7 +54,7 @@ def test_req614_read_only(workspace, tmp_path):
     sf.parent.mkdir(exist_ok=True)
     sf.write_text(json.dumps({"index": {}, "tickets": {}}), encoding="utf-8")
     before = sf.read_bytes()
-    release = loop._acquire_lock(ws.sys / ".orchestra" / "orch.lock")
+    release = recovery._acquire_lock(ws.sys / ".orchestra" / "orch.lock")
     try:
         for args in (("status",), ("pending",), ("queue", "--all")):
             ws.orch(*args)  # check=True: exit 0

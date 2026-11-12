@@ -6,9 +6,10 @@ import subprocess
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.app import approval, gitops
 from beads_orch.app.gitops import C
+from beads_orch.app.loop import common as loop
+from beads_orch.app.loop import merges
 from beads_orch.store.tickets import tickets as ticket_repo
 
 _REAL_REOPEN = gitops.reopen_after_merge_failure
@@ -142,20 +143,35 @@ class Merge:
         row = {"id": "x.24", "labels": ["ready-to-merge"]}
         mp = monkeypatch
         loop._MERGE_BLOCKED.clear()
-        mp.setattr(loop, "all_dbs", lambda: ["db"])
-        mp.setattr(loop, "open_issues", lambda db: [row])
-        mp.setattr(loop, "has_label", lambda db, x, lab: True)
-        mp.setattr(loop, "issue", lambda db, tid: row)
-        mp.setattr(loop, "held_change", lambda db, tid, s: None)
-        mp.setattr(loop, "ticket_base", lambda db, x, s: "feature/x")
-        mp.setattr(loop, "base_of", lambda db: "develop")
-        mp.setattr(loop, "open_blockers", lambda db, i: list(self.blockers))
+        mp.setattr("beads_orch.app.loop.order.all_dbs", lambda: ["db"])
+        mp.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: ["db"])
+        mp.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: ["db"])
+        mp.setattr("beads_orch.app.loop.merges.all_dbs", lambda: ["db"])
+        mp.setattr("beads_orch.app.loop.order.open_issues", lambda db: [row])
+        mp.setattr("beads_orch.app.loop.housekeeping.open_issues", lambda db: [row])
+        mp.setattr("beads_orch.app.loop.recovery.open_issues", lambda db: [row])
+        mp.setattr("beads_orch.app.loop.merges.open_issues", lambda db: [row])
+        mp.setattr("beads_orch.app.loop.housekeeping.has_label", lambda db, x, lab: True)
+        mp.setattr("beads_orch.app.loop.merges.has_label", lambda db, x, lab: True)
+        mp.setattr("beads_orch.app.loop.order.issue", lambda db, tid: row)
+        mp.setattr("beads_orch.app.loop.housekeeping.issue", lambda db, tid: row)
+        mp.setattr("beads_orch.app.loop.recovery.issue", lambda db, tid: row)
+        mp.setattr("beads_orch.app.loop.merges.issue", lambda db, tid: row)
+        mp.setattr("beads_orch.app.loop.run.issue", lambda db, tid: row)
+        mp.setattr("beads_orch.app.loop.order.held_change", lambda db, tid, s: None)
+        mp.setattr("beads_orch.app.loop.merges.held_change", lambda db, tid, s: None)
+        mp.setattr("beads_orch.app.loop.merges.ticket_base", lambda db, x, s: "feature/x")
+        mp.setattr("beads_orch.app.loop.merges.base_of", lambda db: "develop")
+        mp.setattr("beads_orch.app.loop.merges.open_blockers", lambda db, i: list(self.blockers))
         mp.setattr(approval, "mode", lambda db: False)
         mp.setattr(approval, "forced", lambda s, db, tid: False)
-        mp.setattr(loop, "do_merge", lambda *a, **k: self.merges.append((a, k)) or (True, "", ""))
+        mp.setattr(
+            "beads_orch.app.loop.merges.do_merge",
+            lambda *a, **k: self.merges.append((a, k)) or (True, "", ""),
+        )
 
     def run(self):
-        loop._merge_pending_ready(self.state)
+        merges._merge_pending_ready(self.state)
         return [x for x in self.capsys.readouterr().out.splitlines() if "merge waits" in x]
 
 
@@ -180,8 +196,8 @@ def test_blocker_closed_merges_with_fresh_gate(merge):
 def test_approved_unit_with_open_blocker_keeps_its_approval(merge, monkeypatch):
     entry = {"tip": "abc", "by": "me"}
     merge.state["approvals"] = {"db:x.24": entry}
-    monkeypatch.setattr(loop, "_clean_approvals", lambda *a: None)
-    monkeypatch.setattr(loop, "approval_of", lambda s, db, tid: entry)
+    monkeypatch.setattr(merges, "_clean_approvals", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.approval_of", lambda s, db, tid: entry)
     assert len(merge.run()) == 1
     assert merge.merges == []
     assert merge.state["approvals"] == {"db:x.24": entry}

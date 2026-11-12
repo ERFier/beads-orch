@@ -486,17 +486,17 @@ def test_req187_clean_reason(text, expected):
 
 
 def test_until_text_open_end():
-    from beads_orch.loop import _until_text
+    from beads_orch.app.loop.order import _until_text
 
     assert _until_text(None) == "orch unpause"
 
 
 def test_dispatch_pause_log_names_the_end_date_when_not_today(monkeypatch, capsys):
-    from beads_orch import loop
+    from beads_orch.app.loop import housekeeping
 
-    monkeypatch.setattr(loop, "_DISPATCH_HELD", False)
+    monkeypatch.setattr(housekeeping, "_DISPATCH_HELD", False)
     end = datetime.now(UTC) + timedelta(days=2)
-    loop._log_dispatch_hold({"by": "me", "since": "x", "until": end, "reason": ""})
+    housekeeping._log_dispatch_hold({"by": "me", "since": "x", "until": end, "reason": ""})
     assert f"until {end.astimezone():%Y-%m-%d %H:%M}" in capsys.readouterr().out
 
 
@@ -584,7 +584,7 @@ def test_req108_malformed_expedited_loads(st, value):
 @pytest.mark.parametrize("keep_other", [True, False], ids=["keeps-other", "prunes-last"])
 @pytest.mark.parametrize("cli_first", [True, False], ids=["cli-first", "job-first"])
 def test_expedited_concurrent_cli_add_and_job_prune_both_kept(st, capsys, keep_other, cli_first):
-    from beads_orch import loop
+    from beads_orch.app.loop import order as loop_order
 
     other = {"db": "a", "kind": "ticket", "id": "a-2", "since": "2026-10-17T10:03:00+00:00"}
     _write(st, {"expedited": [dict(_M2), other] if keep_other else [dict(_M2)]})
@@ -594,7 +594,7 @@ def test_expedited_concurrent_cli_add_and_job_prune_both_kept(st, capsys, keep_o
     open_by_db = {"a": [{"id": "a-2"}] if keep_other else []}
     if cli_first:
         save_state(cli)
-    loop._prune_expedited(job, open_by_db)  # the real prune path; saves job
+    loop_order._prune_expedited(job, open_by_db)  # the real prune path; saves job
     if not cli_first:
         save_state(cli)
     assert [m["id"] for m in _disk(st)["expedited"]][-1] == "b-7"

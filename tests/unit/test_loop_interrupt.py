@@ -6,7 +6,7 @@ import signal
 import sys
 import threading
 
-from beads_orch import loop
+from beads_orch.app.loop import run
 from tests.unit.test_loop_stalled_ticket import world  # noqa: F401
 
 HANG_DEADLINE_S = 30  # catches a hang; not a duration assertion
@@ -23,7 +23,7 @@ def test_interrupt_handler_returns_while_the_wake_lock_is_held(world, monkeypatc
             events.append(ev)
         return ev
 
-    monkeypatch.setattr(loop.threading, "Event", make_event)
+    monkeypatch.setattr(threading, "Event", make_event)
     returned: list[bool] = []
 
     def run_a(i, s):
@@ -39,7 +39,7 @@ def test_interrupt_handler_returns_while_the_wake_lock_is_held(world, monkeypatc
 
     behaviour["a-1"] = run_a
     behaviour["a-2"] = lambda i, s: rows["a-2"].update(status="closed")
-    loop.run(once=True)
+    run.run(once=True)
     assert returned == [True]
     assert capfd.readouterr().out.rstrip().endswith("stopping after a-1")
     assert runs == ["a-1"]

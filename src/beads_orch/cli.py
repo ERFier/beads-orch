@@ -310,7 +310,7 @@ def cmd_init(a):
 
 
 def cmd_run(a):
-    from .loop import run
+    from .app.loop.run import run
 
     run(once=a.once, max_tickets=a.max)
 
@@ -1130,7 +1130,7 @@ def _activity_lines(now: datetime) -> list[str]:
 
 
 def cmd_status(a):
-    from .loop import _claimed_in_progress, _orphaned_in_progress
+    from .app.loop.recovery import _claimed_in_progress, _orphaned_in_progress
 
     s = load_state()
     questions = _question_dicts()
@@ -1395,7 +1395,7 @@ def _queue_reason_text(reason: str, detail: str) -> str:
 
 def cmd_queue(a):
     """Print the dispatch order and, with --all, why other tickets wait; writes nothing."""
-    from .loop import _until_text
+    from .app.loop.order import _until_text
     from .platform import (
         schedule,  # lazy: agentcli imports cli and must not load schedule (REQ-255)
     )
@@ -3036,7 +3036,7 @@ def _show_role_error(a_role: str) -> str:
 
 def _show_select_role(a) -> tuple[str, str] | int:
     """Return (role, repo) for `prompts show <role> [--repo R]`, or the exit code."""
-    from .loop import AGENTLESS_KINDS
+    from .app.loop.common import AGENTLESS_KINDS
     from .platform.config import level_of
 
     if a.role not in C.roles:

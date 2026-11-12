@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.app import approval, gitops
 from beads_orch.app import dispatch as app_dispatch
+from beads_orch.app.loop import merges
 from beads_orch.core.dispatch import Candidate
 
 pytestmark = pytest.mark.req("REQ-156")
@@ -82,17 +82,24 @@ def test_unforced_ticket_unchanged(held, monkeypatch):
 
 def test_merge_pending_ready_skips_forced(monkeypatch):
     row = {"id": "t-1", "labels": ["ready-to-merge"]}
-    monkeypatch.setattr(loop, "all_dbs", lambda: [DB])
-    monkeypatch.setattr(loop, "open_issues", lambda db: [row])
-    monkeypatch.setattr(loop, "has_label", lambda db, x, lab: True)
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", lambda db: [row])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.open_issues", lambda db: [row])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.open_issues", lambda db: [row])
+    monkeypatch.setattr("beads_orch.app.loop.merges.open_issues", lambda db: [row])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.has_label", lambda db, x, lab: True)
+    monkeypatch.setattr("beads_orch.app.loop.merges.has_label", lambda db, x, lab: True)
     monkeypatch.setattr(approval, "mode", lambda db: False)
 
     def boom(*a, **k):
         raise AssertionError("must not merge")
 
-    monkeypatch.setattr(loop, "do_merge", boom)
-    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "main")
-    loop._merge_pending_ready(state())
+    monkeypatch.setattr("beads_orch.app.loop.merges.do_merge", boom)
+    monkeypatch.setattr("beads_orch.app.loop.merges.ticket_base", lambda db, x, s: "main")
+    merges._merge_pending_ready(state())
 
 
 def cand(tid):

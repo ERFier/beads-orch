@@ -11,12 +11,12 @@ import re
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.adapters import notify
 from beads_orch.adapters.beads.bd import label_add
 from beads_orch.adapters.git import ops as git_ops
 from beads_orch.adapters.reviewreq import Provider, quote_lines
 from beads_orch.app import gitops
+from beads_orch.app.loop import merges
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
 from beads_orch.store.state import save_state
@@ -102,7 +102,7 @@ def edited(h):
 
 def test_req464_request_opened(rr, host):
     tid, tip = rr.unit()
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     assert len(host.items) == 1
     item = host.items[1]
     body = item["body"] if host.kind == "github" else item["description"]
@@ -126,10 +126,10 @@ def test_req464_request_opened(rr, host):
 
 def test_req464_nothing_changed(rr, host):
     rr.unit()
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     host.requests.clear()
     rr.cmds.clear()
-    assert loop._sync_review_requests(rr.s) is False
+    assert merges._sync_review_requests(rr.s) is False
     assert not [c for c in rr.cmds if "push" in c]
     assert opened(host) == [] and edited(host) == []
 
@@ -138,7 +138,7 @@ def test_req464_summary_arrives_later(rr, host):
     tid, tip = rr.unit()
     rr.s["tickets"][f"{DB}:{tid}"]["approval_summary"] = {"status": "pending", "tip": tip}
     save_state(rr.s)
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     field = "body" if host.kind == "github" else "description"
     assert "No summary is available." in host.items[1][field]
     rr.s["tickets"][f"{DB}:{tid}"]["approval_summary"] = {
@@ -148,7 +148,7 @@ def test_req464_summary_arrives_later(rr, host):
     }
     save_state(rr.s)
     pushes = [c for c in rr.cmds if "push" in c]
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     assert "It tightens the gate." in host.items[1][field]
     assert len(edited(host)) == 1 and len(opened(host)) == 1
     assert [c for c in rr.cmds if "push" in c] == pushes
@@ -160,7 +160,7 @@ def test_req467_provider_unreachable(rr, monkeypatch, capsys):
         t1, _ = rr.unit(branch="feature/t")
         t2, _ = rr.unit(branch="feature/u")
         host.fail(500)
-        assert loop._sync_review_requests(rr.s) is True
+        assert merges._sync_review_requests(rr.s) is True
         out = capsys.readouterr().out
         for tid in (t1, t2):
             assert f"{DB}/{tid}: provider request failed" in out
@@ -169,12 +169,12 @@ def test_req467_provider_unreachable(rr, monkeypatch, capsys):
             assert "needs-human" not in (gitops.issue(DB, tid).get("labels") or [])
         assert len(rr.notes) == 2  # one per unit
         assert not [h for h in rr.holds if h[0] == "needs_human"]  # a failed sync is no hold
-        loop._sync_review_requests(rr.s)
+        merges._sync_review_requests(rr.s)
         assert len(rr.notes) == 2  # not again for the same reason
         save_state(rr.s)
         assert "   request error: provider request failed at " in rr.ws.orch("pending")
         host.reset_failures()
-        loop._sync_review_requests(rr.s)
+        merges._sync_review_requests(rr.s)
         assert len(host.items) == 2
         assert "error" not in rr.record(t1) and "error" not in rr.record(t2)
 
@@ -184,14 +184,14 @@ def test_req467_approve_without_the_provider(rr):
         rr.table("github", host.url)
         tid, tip = rr.unit()
         host.fail(500)
-        loop._sync_review_requests(rr.s)
+        merges._sync_review_requests(rr.s)
         rr.s["approvals"] = {
             f"{DB}:{tid}": {"by": "alice", "at": "2026-10-21T00:00:00Z", "tip": tip}
         }
         save_state(rr.s)
         before = g(rr.repo, "rev-parse", "develop")
-        loop._sync_review_requests(rr.s)
-        loop._merge_pending_ready(rr.s)
+        merges._sync_review_requests(rr.s)
+        merges._merge_pending_ready(rr.s)
         assert g(rr.repo, "rev-parse", "develop") != before
         assert gitops.issue(DB, tid)["status"] == "closed"
 
@@ -204,7 +204,7 @@ def test_req467_raising_provider_plugin_does_not_stop_the_pass(rr, monkeypatch):
     monkeypatch.setitem(hooks.REVIEW_PROVIDERS, "boom", Boom)
     rr.table("boom", "http://127.0.0.1:1")
     tid, _ = rr.unit()
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     assert rr.record(tid)["error"] == "provider request failed"
     assert "ready-to-merge" in (gitops.issue(DB, tid).get("labels") or [])
 
@@ -213,7 +213,7 @@ def test_req460_no_table(rr):
     with ReviewHost("github") as host:
         tid, _ = rr.unit()
         before = rr.remote_refs()
-        assert loop._sync_review_requests(rr.s) is False
+        assert merges._sync_review_requests(rr.s) is False
         assert host.requests == []
         assert not [c for c in rr.cmds if "push" in c or "ls-remote" in c]
         assert rr.remote_refs() == before
@@ -228,7 +228,7 @@ def test_req464_untrusted_text_is_fenced(rr, host):
         "tip": tip,
         "text": hostile,
     }
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     item = host.items[1]
     lines = (item["body"] if host.kind == "github" else item["description"]).split("\n")
     start = next(n for n, x in enumerate(lines) if x.startswith("`"))
@@ -256,7 +256,7 @@ def test_req464_summary_saved_meanwhile_survives(rr, host, monkeypatch):
         return out
 
     monkeypatch.setattr("beads_orch.app.reviewreq.sync_unit", racing)
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     saved = load_state()["tickets"][f"{DB}:{tid}"]
     assert saved["approval_summary"]["text"] == "late"
     assert saved["review_request"]["number"] == 1
@@ -270,7 +270,7 @@ def test_stale_approval_keeps_the_request_in_step(rr, host):
     rr.s["approvals"] = {
         f"{DB}:{tid}": {"by": "alice", "at": "2026-10-21T00:00:00Z", "tip": "0" * 40}
     }
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     assert len(host.items) == 1
 
 
@@ -282,7 +282,7 @@ def test_req464_c_summary_lines_are_prefixed(rr, host):
         "tip": tip,
         "text": text,
     }
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     item = host.items[1]
     sent = item["body"] if host.kind == "github" else item["description"]
     lines = sent.split("\n")

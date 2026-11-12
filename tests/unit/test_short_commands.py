@@ -121,7 +121,7 @@ def test_req186_short_commands_guard(case, tmp_path):
     if case == "real":
         graph = call_graph(Path(beads_orch.__file__).parent, "beads_orch")
         targets = frozenset(
-            {"app.gitops.do_merge", "app.gate.run_gate", "app.agents.run_agent", "loop.run"}
+            {"app.gitops.do_merge", "app.gate.run_gate", "app.agents.run_agent", "app.loop.run.run"}
         )
         failures = [
             f"{handler} reaches {target}: {' -> '.join(path)}"
@@ -129,7 +129,7 @@ def test_req186_short_commands_guard(case, tmp_path):
             for target, path in sorted(paths_to(graph, handler, targets).items())
         ]
         assert not failures, "\n".join(failures)
-        assert "loop.run" in paths_to(graph, "cli.cmd_run", targets)
+        assert "app.loop.run.run" in paths_to(graph, "cli.cmd_run", targets)
         assert "app.gate.run_gate" in paths_to(graph, "app.kinds.work._process_work", targets)
     else:
         root = tmp_path / "pkg"

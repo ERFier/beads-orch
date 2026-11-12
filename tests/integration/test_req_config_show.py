@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from beads_orch.loop import _acquire_lock
+from beads_orch.app.loop.recovery import _acquire_lock
 from beads_orch.platform.config import C
 from tests.conftest import git, run_with_deadline
 
