@@ -42,12 +42,18 @@ def test_sources_keys_modules_and_skips_pycache(tmp_path):
     assert sources(tmp_path, ["src"]) == {"p": "", "p.m": "x = 1"}
 
 
+def report(violations: list[b.Violation], skipped: tuple[str, ...] = ()) -> str:
+    """The gate's failure text: every violation with its kind, then skipped modules."""
+    lines = [f"{v.kind}: {v.message}" for v in violations]
+    lines += [f"{m} does not parse and was skipped" for m in skipped]
+    return "\n".join(lines)
+
+
 def test_req735_private_name_budget_holds():
     budget = b.parse(BUDGET.read_text(encoding="utf-8"))
     found = found_in_tree()
-    problems = [v.message for v in b.check(found.crossings, budget)]
-    problems += [f"{m} does not parse and was skipped" for m in found.skipped]
-    assert not problems, "\n".join(problems)
+    problems = report(b.check(found.crossings, budget), found.skipped)
+    assert not problems, problems
 
 
 def _without_a_name(budget: b.Budget) -> tuple[b.Budget, b.Crossing]:
@@ -80,3 +86,6 @@ def test_req735_budget_drift_is_reported(change, kind):
     assert crossing.module in violations[0].message
     assert crossing.owner in violations[0].message
     assert crossing.name in violations[0].message
+    text = report(violations)
+    assert text.startswith(f"{kind}: ")
+    assert crossing.name in text
