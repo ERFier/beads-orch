@@ -8,9 +8,11 @@ repo content: it is parsed with `tomllib` and never imported, compiled or run.
 
 from __future__ import annotations
 
+import ast
+import posixpath
 import re
 import tomllib
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -161,6 +163,103 @@ def parse(text: str) -> Budget:
         seen.add(pair)
         allows.append(entry)
     return Budget(parsed_roots, tuple(allows))
+
+
+def module_of(path: str, roots: Sequence[str]) -> str | None:
+    """Dotted module of a repo-relative POSIX `.py` path below a root, else None."""
+    if not path.endswith(".py"):
+        return None
+    normal = (posixpath.normpath(root) for root in roots)
+    for root in sorted(normal, key=len, reverse=True):
+        prefix = "" if root in ("", ".") else root + "/"
+        if not path.startswith(prefix):
+            continue
+        parts = path[len(prefix) : -len(".py")].split("/")
+        if parts[-1] == "__init__":
+            parts = parts[:-1]
+        if parts and all(_IDENT.fullmatch(p) for p in parts):
+            return ".".join(parts)
+    return None
+
+
+def _crossings_of(
+    module: str, tree: ast.AST, modules: Collection[str], packages: Collection[str]
+) -> set[Crossing]:
+    is_package = module in packages or any(m.startswith(module + ".") for m in modules)
+    package = module.split(".") if is_package else module.split(".")[:-1]
+    found: set[Crossing] = set()
+    aliases: dict[str, set[str]] = {}
+
+    def add(owner: str, name: str) -> None:
+        if owner != module and owner in modules and _is_private(name):
+            found.add(Crossing(module, owner, name))
+
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname and alias.name in modules:
+                    aliases.setdefault(alias.asname, set()).add(alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            if node.level:
+                base = package[: max(len(package) - (node.level - 1), 0)]
+                prefix = ".".join([*base, *(node.module.split(".") if node.module else [])])
+            else:
+                prefix = node.module or ""
+            if not prefix:
+                continue
+            for alias in node.names:
+                add(prefix, alias.name)
+                if f"{prefix}.{alias.name}" in modules:
+                    aliases.setdefault(alias.asname or alias.name, set()).add(
+                        f"{prefix}.{alias.name}"
+                    )
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, ast.Attribute)
+            and isinstance(node.value, ast.Name)
+            and node.value.id in aliases
+        ):
+            for owner in aliases[node.value.id]:
+                add(owner, node.attr)
+    return found
+
+
+def index(files: Mapping[str, str], roots: Sequence[str]) -> tuple[dict[str, str], frozenset[str]]:
+    """Path-keyed sources into (module -> text, packages), keeping package identity (REQ-734).
+
+    Paths outside `roots` are dropped; a path ending in `/__init__.py` makes its module a
+    package, and a package wins over a module of the same name (as in Python)."""
+    modules: dict[str, str] = {}
+    packages: set[str] = set()
+    for path in sorted(files):
+        module = module_of(path, roots)
+        if module is None:
+            continue
+        if path == "__init__.py" or path.endswith("/__init__.py"):
+            packages.add(module)
+            modules[module] = files[path]
+        elif module not in packages:
+            modules[module] = files[path]
+    return modules, frozenset(packages)
+
+
+def crossings(sources: Mapping[str, str], packages: Collection[str] = ()) -> Found:
+    """Crossings among the modules of `sources` (module name -> source text), REQ-734.
+
+    A module counts as a package (its relative imports start at itself) when it is listed in
+    `packages` (filled by `index`) or when another module of `sources` lies below it. A source
+    that does not parse goes to `skipped`; the others are still counted."""
+    pkgs = set(packages)
+    found: set[Crossing] = set()
+    skipped: list[str] = []
+    for module in sorted(sources):
+        try:
+            tree = ast.parse(sources[module])
+        except (SyntaxError, ValueError, RecursionError):
+            skipped.append(module)
+            continue
+        found |= _crossings_of(module, tree, sources.keys(), pkgs)
+    return Found(frozenset(found), tuple(skipped))
 
 
 def check(found: Iterable[Crossing], budget: Budget) -> list[Violation]:
