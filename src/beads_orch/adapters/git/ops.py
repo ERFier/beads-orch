@@ -6,10 +6,11 @@ Moved from `gitops` in legacy-dissolution P2-7; the orchestration is `app/gitops
 from __future__ import annotations
 
 import bisect
+import os
 import re
 import shutil
 import subprocess
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
@@ -364,6 +365,64 @@ def _tree_file(cwd: str | Path, rev: str, path: str) -> tuple[str, str | None]:
     if c.returncode != 0:
         return "absent", None
     return "text", c.stdout or ""
+
+
+def tree_line_counts(
+    cwd: str | Path,
+    rev: str,
+    match: Callable[[str], bool],
+    count: Callable[[bytes], int],
+) -> dict[str, int]:
+    """Path -> `count(content)` for the regular-file blobs of `rev` whose path `match` accepts.
+
+    One `git ls-tree -r -z --full-tree` and one `git cat-file --batch`; symlinks and submodules
+    are skipped; the working tree is never read (REQ-731, ADR-0169). A git failure raises
+    RuntimeError naming the command."""
+    if rev.startswith("-"):
+        raise ValueError(f"invalid revision: {rev!r}")
+    ls_cmd = ["git", "ls-tree", "-r", "-z", "--full-tree", rev]
+    r = git("ls-tree", "-r", "-z", "--full-tree", rev, cwd=cwd, check=False, binary=True)
+    if r.returncode != 0:
+        err = r.stderr.decode("utf-8", "replace")
+        raise RuntimeError(f"{' '.join(ls_cmd)} failed: {one_line(err)}")
+    wanted: list[tuple[str, str]] = []
+    for raw in r.stdout.split(b"\0"):
+        rec = os.fsdecode(raw)  # lossless for non-UTF-8 names (surrogateescape)
+        meta, sep, path = rec.partition("\t")
+        fields = meta.split(" ")
+        if not sep or len(fields) != 3:
+            continue
+        mode, otype, oid = fields
+        if otype != "blob" or mode not in ("100644", "100755"):
+            continue
+        if not OID_RE.fullmatch(oid) or not match(path):
+            continue
+        wanted.append((path, oid))
+    if not wanted:
+        return {}
+    cat_cmd = ["git", "cat-file", "--batch"]
+    stdin = "".join(f"{oid}\n" for _, oid in wanted).encode()
+    p = git("cat-file", "--batch", cwd=cwd, check=False, binary=True, input=stdin)
+    if p.returncode != 0:
+        err = p.stderr.decode("utf-8", "replace")
+        raise RuntimeError(f"{' '.join(cat_cmd)} failed: {one_line(err)}")
+    out = p.stdout
+    pos = 0
+    counts: dict[str, int] = {}
+    for path, oid in wanted:
+        nl = out.find(b"\n", pos)
+        header = out[pos:nl].decode("utf-8", "replace").split(" ") if nl >= 0 else []
+        if len(header) != 3 or header[1] != "blob" or not header[2].isdigit():
+            raise RuntimeError(f"{' '.join(cat_cmd)}: object {oid} missing or malformed")
+        size = int(header[2])
+        start = nl + 1
+        if len(out) < start + size + 1:
+            raise RuntimeError(f"{' '.join(cat_cmd)}: short read for object {oid}")
+        if out[start + size : start + size + 1] != b"\n":
+            raise RuntimeError(f"{' '.join(cat_cmd)}: bad terminator after object {oid}")
+        counts[path] = count(out[start : start + size])
+        pos = start + size + 1
+    return counts
 
 
 def change_proposal_text(db: str, entry: dict) -> str | None:
