@@ -51,7 +51,10 @@ def env(monkeypatch):
 
     def issue(db, tid):
         out.calls.append((db, tid))
-        return out.issues.get(tid, {"status": "open"})
+        row = out.issues.get(tid, {"status": "open"})
+        if isinstance(row, Exception):
+            raise row
+        return row
 
     monkeypatch.setattr("beads_orch.app.pipeline.run.issue", issue)
     monkeypatch.setattr("beads_orch.app.pipeline.human.issue", issue)
@@ -161,15 +164,17 @@ def test_req156_g_proposed_batch_can_be_reused_when_all_previous_candidates_clos
 
 @pytest.mark.parametrize("live", [False, True])
 @pytest.mark.parametrize(
-    ("change_status", "archived", "expected"),
+    ("change_row", "archived", "skipped"),
     [
-        ("closed", False, ("again", [])),
-        ("open", True, ("again", [])),
-        ("open", False, (None, None)),
+        ({"status": "closed"}, False, False),
+        ({"status": "open"}, True, False),
+        ({"status": "open"}, False, True),
+        ({}, True, True),  # a failed read of the change ticket keeps the change in flight
+        (RuntimeError("bd failed"), True, True),  # a raised read error does too
     ],
 )
 def test_req156_g_batch_is_skipped_only_while_its_earlier_change_is_in_flight(
-    env, monkeypatch, live, change_status, archived, expected
+    env, monkeypatch, live, change_row, archived, skipped
 ):
     monkeypatch.setattr(pipeline, "change_archived", lambda db, change: archived)
     s = state(batch("again", "c-1"))
@@ -182,9 +187,9 @@ def test_req156_g_batch_is_skipped_only_while_its_earlier_change_is_in_flight(
             "change_ticket": "ct-1",
         }
     ]
-    env.issues["ct-1"] = {"status": change_status}  # c-1 stays open as partly covered
+    env.issues["ct-1"] = change_row  # c-1 stays open as partly covered
     out = next_batch(s, "sys", live=live)
-    if expected[0] is None:
+    if skipped:
         assert out == (
             None,
             [
@@ -193,7 +198,7 @@ def test_req156_g_batch_is_skipped_only_while_its_earlier_change_is_in_flight(
             ],
         )
     else:
-        assert out == expected
+        assert out == ("again", [])
 
 
 @pytest.mark.parametrize("live", [False, True])

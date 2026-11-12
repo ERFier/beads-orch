@@ -415,9 +415,17 @@ def change_archived(db: str, change: str) -> bool:
 
 def _change_finished(db: str, p: ProposalRecord) -> bool:
     """True when the change of an earlier proposal merged (change ticket closed) or was
-    archived on base, whichever shows first."""
-    if p.change_ticket and (issue(db, p.change_ticket) or {}).get("status") == "closed":
-        return True
+    archived on base, whichever shows first. A change ticket that cannot be read counts as
+    still in flight, so the batch stays skipped."""
+    if p.change_ticket:
+        try:
+            ticket = issue(db, p.change_ticket)
+        except Exception:  # noqa: BLE001 - an unreadable change ticket keeps the change in flight
+            return False
+        if not ticket:
+            return False
+        if ticket.get("status") == "closed":
+            return True
     return change_archived(db, p.change)
 
 
