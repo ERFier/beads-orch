@@ -43,3 +43,17 @@ def test_req731_cat_file_missing_or_truncated_raises(monkeypatch, stdout, msg):
         ops.tree_line_counts(Path("/nonexistent-repo"), "HEAD", lambda p: True, _count_lines)
     cat_calls = [inp for args, inp in calls if args[0] == "cat-file"]
     assert cat_calls == [f"{OID}\n".encode()]
+
+
+@pytest.mark.parametrize("rev", ["--output=x", "-x", "--all"])
+def test_req731_option_like_rev_starts_no_process(monkeypatch, tmp_path, rev):
+    calls: list[object] = []
+
+    def boom(cmd, *a, **kw):
+        calls.append(cmd)
+        raise AssertionError("no process may start")
+
+    monkeypatch.setattr(ops.subprocess, "run", boom)
+    with pytest.raises(ValueError):
+        ops.tree_line_counts(tmp_path / "missing", rev, lambda p: True, _count_lines)
+    assert calls == []
