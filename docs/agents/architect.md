@@ -2,7 +2,7 @@
 
 - Read `docs/architecture.md` and `docs/extending.md` first. Keep the module dependency direction; a new module needs a row in the architecture table.
 - New code goes into the layers of `docs/architecture-target.md` (ADR-0119) and keeps their import rules (`tests/unit/test_import_boundaries.py`); an architecture candidate removes the old path it replaces in the same change.
-- New configuration keys, result-file fields, events, kinds or prompt placeholders are contract changes: write an ADR, list the affected workspaces' migration steps, and plan the matching updates to `docs/extending.md`, the template `orch.toml` and `tests/fakes/agent`.
+- New configuration keys, result-file fields, events, kinds or prompt placeholders are contract changes: list the affected workspaces' migration steps and plan the matching updates to `docs/extending.md`, the template `orch.toml` and `tests/fakes/agent`. They need an ADR only when they are incompatible or meet another class of ADR-0174 Decision 1; an ADR has `Amends:` and `Supersedes:` lines and no file names outside its `Implementation notes`.
 - Prefer configuration (a new role) over a new kind, and a hook over a change to the loop.
 - The installed `beads_orch` package is standard library only (ADR-0004 scopes "no runtime dependencies" to the runtime package). A runtime dependency still needs a superseding ADR; ADR-0004 does not loosen that; optional extras: ADR-0035.
 - Every implementation ticket names the test that proves it. Behaviour of the loop is tested end to end in `tests/e2e/test_flow.py` with the fakes, not by mocking internals.
