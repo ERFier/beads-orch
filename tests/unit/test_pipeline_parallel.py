@@ -1129,7 +1129,7 @@ def proposals(monkeypatch):
         return None
 
     monkeypatch.setattr(propose, "_create_proposal", create)
-    monkeypatch.setattr(propose, "_proposal_target", lambda ctx, batch: ("f", "f", "c"))
+    monkeypatch.setattr(propose, "_proposal_target", lambda ctx, batch: ("f", "f", "c", "b"))
     return made
 
 
