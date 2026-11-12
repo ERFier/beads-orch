@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import journal
-from beads_orch.journal import junit_summary
+from beads_orch.platform import journal
+from beads_orch.platform.journal import junit_summary
 
 
 def _suite(cases: str) -> str:

@@ -10,37 +10,38 @@ from dataclasses import asdict
 
 import pytest
 
-from beads_orch import approval
-from beads_orch import approval as ap
-from beads_orch.approval import FACTORS, Decision, FileStat, Inputs, Policy, decide
+from beads_orch.app import approval
+from beads_orch.app.approval import Inputs, Policy, decide
+from beads_orch.core import approval as core_approval
+from beads_orch.core.approval import FACTORS, Decision, FileStat
 
 
 def test_in_dir():
-    assert ap._in_dir("docs/adr/0001.md", "docs/adr/")
-    assert not ap._in_dir("docs/adrx/a.md", "docs/adr")
-    assert ap._in_dir("docs/adr", "./docs/adr")
-    assert not ap._in_dir("docs/adr/a.md", "")
-    assert not ap._in_dir("a.md", "./")
+    assert core_approval._in_dir("docs/adr/0001.md", "docs/adr/")
+    assert not core_approval._in_dir("docs/adrx/a.md", "docs/adr")
+    assert core_approval._in_dir("docs/adr", "./docs/adr")
+    assert not core_approval._in_dir("docs/adr/a.md", "")
+    assert not core_approval._in_dir("a.md", "./")
 
 
 def test_is_manifest():
-    assert ap._is_manifest("a/b/requirements-dev.txt")
-    assert ap._is_manifest("go.mod")
-    assert not ap._is_manifest("pyproject.toml.bak")
+    assert core_approval._is_manifest("a/b/requirements-dev.txt")
+    assert core_approval._is_manifest("go.mod")
+    assert not core_approval._is_manifest("pyproject.toml.bak")
 
 
 def test_is_test_and_code():
-    assert ap._is_test("tests/unit/x.py")
-    assert ap._is_test("src/foo_test.go")
-    assert ap._is_test("conftest.py")
-    assert not ap._is_test("src/foo.py")
-    assert not ap._is_code("tests/x.py")
-    assert ap._is_code("src/A.PY")
-    assert not ap._is_code("README.md")
+    assert core_approval._is_test("tests/unit/x.py")
+    assert core_approval._is_test("src/foo_test.go")
+    assert core_approval._is_test("conftest.py")
+    assert not core_approval._is_test("src/foo.py")
+    assert not core_approval._is_code("tests/x.py")
+    assert core_approval._is_code("src/A.PY")
+    assert not core_approval._is_code("README.md")
 
 
 def test_req132_c_clean():
-    assert ap.clean("a\x1b[2Jb\r\n\tc‮​\x00") == "a?[2Jb\n c???"
+    assert core_approval.clean("a\x1b[2Jb\r\n\tc‮​\x00") == "a?[2Jb\n c???"
 
 
 ENTRY = {
@@ -55,7 +56,7 @@ ENTRY = {
 
 
 def test_decision_text_example():
-    assert ap.decision_text(ENTRY) == (
+    assert core_approval.decision_text(ENTRY) == (
         "score 55/40; rules: adr-dir:docs/adr; "
         "top: contract-files 25, diff-size 18, review-rounds 10"
     )
@@ -63,27 +64,29 @@ def test_decision_text_example():
 
 def test_decision_text_no_rule_no_top():
     e = dict(ENTRY, rules=[], contributions=[])
-    assert ap.decision_text(e) == "score 55/40; rules: none"
+    assert core_approval.decision_text(e) == "score 55/40; rules: none"
 
 
 def test_decision_text_top_three_and_multiple_rules():
     e = dict(
         ENTRY, rules=["label:a", "path:b"], contributions=[["a", 4], ["b", 3], ["c", 2], ["d", 1]]
     )
-    assert ap.decision_text(e) == "score 55/40; rules: label:a, path:b; top: a 4, b 3, c 2"
+    assert (
+        core_approval.decision_text(e) == "score 55/40; rules: label:a, path:b; top: a 4, b 3, c 2"
+    )
 
 
 def test_decision_text_error():
     e = dict(ENTRY, score=None, error="git failed")
-    assert ap.decision_text(e) == (
+    assert core_approval.decision_text(e) == (
         "score unavailable (git failed); rules: inputs-unavailable:git failed"
     )
 
 
 def test_req134_b_decision_text_cleans_rules():
     e = dict(ENTRY, rules=["path:\x1b[2J"])
-    assert "\x1b" not in ap.decision_text(e)
-    assert "path:?[2J" in ap.decision_text(e)
+    assert "\x1b" not in core_approval.decision_text(e)
+    assert "path:?[2J" in core_approval.decision_text(e)
 
 
 DIRS = (("adr-dir", "docs/adr"), ("security-dir", "docs/security"), ("schemas-dir", "schemas"))
@@ -172,7 +175,7 @@ def test_seen_only_name_not_configured_gives_no_rule():
 
 
 def test_rules_and_factors_are_unchanged():
-    assert approval.RULES == OLD_RULES
+    assert core_approval.RULES == OLD_RULES
     assert FACTORS == OLD_FACTORS
 
 
@@ -398,8 +401,8 @@ class _FakeLocal:
 
 
 def _gate_policy(tmp_path, monkeypatch, body):
-    from beads_orch import hooks
-    from beads_orch.config import Config
+    from beads_orch.platform import hooks
+    from beads_orch.platform.config import Config
 
     (tmp_path / "sys").mkdir(exist_ok=True)
     path = tmp_path / "orch.toml"
@@ -409,7 +412,7 @@ def _gate_policy(tmp_path, monkeypatch, body):
         encoding="utf-8",
     )
     cfg = Config().load(path)
-    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr("beads_orch.platform.config.C", cfg)
     monkeypatch.setattr(approval, "C", cfg)
     monkeypatch.setitem(hooks.GATE_BACKENDS, "fake-local", _FakeLocal)
     return approval.policy("sys")

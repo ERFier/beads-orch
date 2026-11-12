@@ -6,7 +6,7 @@ import re
 
 import pytest
 
-from beads_orch import reviewreq as rr
+from beads_orch.adapters import reviewreq
 
 TIP = "ab" * 20
 DECISION = {"score": 55, "threshold": 40, "rules": ["adr-dir:docs/adr"], "contributions": []}
@@ -14,12 +14,12 @@ SUMMARY = {"status": "done", "text": "Changed the gate."}
 
 
 def body(summary=SUMMARY, decision=DECISION, tip=TIP, provider="github"):
-    return rr.build_body(provider, summary, decision, tip)
+    return reviewreq.build_body(provider, summary, decision, tip)
 
 
 def test_req464_title_is_cleaned_and_cut():
-    assert rr.build_title("t-1", "Fix\x1b[31m it\r\nnow") == "t-1: Fix?[31m it now"
-    assert len(rr.build_title("t-1", "x" * 500)) == 200
+    assert reviewreq.build_title("t-1", "Fix\x1b[31m it\r\nnow") == "t-1: Fix?[31m it now"
+    assert len(reviewreq.build_title("t-1", "x" * 500)) == 200
 
 
 def test_req464_body_labels_decision_tip_and_footer():
@@ -47,11 +47,11 @@ def test_req464_body_is_cut_and_cleaned():
 
 
 def test_req464_body_sha_follows_the_inputs():
-    base = rr._sha(body())
-    assert rr._sha(body()) == base
-    assert rr._sha(body(tip="cd" * 20)) != base
-    assert rr._sha(body(decision={**DECISION, "score": 1})) != base
-    assert rr._sha(body(summary={"status": "done", "text": "other"})) != base
+    base = reviewreq._sha(body())
+    assert reviewreq._sha(body()) == base
+    assert reviewreq._sha(body(tip="cd" * 20)) != base
+    assert reviewreq._sha(body(decision={**DECISION, "score": 1})) != base
+    assert reviewreq._sha(body(summary={"status": "done", "text": "other"})) != base
 
 
 HOSTILE = (
@@ -69,7 +69,7 @@ def test_req464_hostile_summary_stays_inside_one_fence():
     assert opening == "`" * 9  # the longest run is the eight tildes
     close = lines.index(opening, start + 1)
     inside = "\n".join(lines[start + 1 : close])
-    assert inside == rr.quote_lines(HOSTILE)
+    assert inside == reviewreq.quote_lines(HOSTILE)
     outside = "\n".join(lines[:start] + lines[close + 1 :])
     for bad in ("/merge", "/approve", "Fixes #1", "@alice", "evil.example", "<img"):
         assert bad not in outside
@@ -96,7 +96,7 @@ def test_req464_cut_summary_keeps_its_fence():
     ],
 )
 def test_req464_fence_is_longer_than_any_run(text, expected):
-    out = rr.fence(text)
+    out = reviewreq.fence(text)
     assert out.startswith(expected + "\n") and out.endswith("\n" + expected)
     assert out.count("\n") >= 1 and out.split("\n")[0] == expected
 
@@ -188,7 +188,7 @@ def test_req464_c_gitlab_lazy_pattern_leaves_no_command(summary):
     [("a\nb", "| a\n| b"), ("a\n", "| a"), ("", "| "), ("\n\n", "| \n| ")],
 )
 def test_req464_c_quote_lines(text, expected):
-    assert rr.quote_lines(text) == expected
+    assert reviewreq.quote_lines(text) == expected
 
 
 def test_req464_c_cut_summary_keeps_prefix_and_fence():

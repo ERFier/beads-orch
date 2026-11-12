@@ -4,11 +4,11 @@ import json
 
 import pytest
 
-from beads_orch import agents as _agents
-from beads_orch import hooks
+from beads_orch.app import agents as _agents
 from beads_orch.app import events, reactions
-from beads_orch.config import C
-from beads_orch.state import load_state, save_state
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
+from beads_orch.store.state import load_state, save_state
 
 
 @pytest.fixture(autouse=True)
@@ -92,28 +92,52 @@ class _Pl:
     def __init__(self, monkeypatch, ran):
         from datetime import UTC, datetime
 
-        from beads_orch import pipeline
+        from beads_orch.app.pipeline import human
+        from beads_orch.app.pipeline import run as pipeline
 
         self.pl, self.now = pipeline, datetime(2026, 10, 19, 12, tzinfo=UTC)
         self.logs, self.notes, self.runs = [], [], []
         self.issue = {"id": "h-1", "status": "open"}
         self.ran = ran
-        monkeypatch.setattr(pipeline, "log", self.logs.append)
-        monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+        monkeypatch.setattr("beads_orch.app.pipeline.run.log", self.logs.append)
+        monkeypatch.setattr("beads_orch.app.pipeline.human.log", self.logs.append)
+        monkeypatch.setattr("beads_orch.app.pipeline.propose.log", self.logs.append)
+        monkeypatch.setattr("beads_orch.app.pipeline.release.log", self.logs.append)
+        monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+        monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
         monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
         monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
-        monkeypatch.setattr(pipeline, "issue", lambda db, tid: self.issue)
-        monkeypatch.setattr(pipeline, "bd_close", lambda *a: None)
-        monkeypatch.setattr(pipeline, "notify_event", lambda n, t, **k: self.notes.append(t))
+        monkeypatch.setattr("beads_orch.app.pipeline.run.issue", lambda db, tid: self.issue)
+        monkeypatch.setattr("beads_orch.app.pipeline.human.issue", lambda db, tid: self.issue)
+        monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", lambda db, tid: self.issue)
+        monkeypatch.setattr("beads_orch.app.pipeline.release.issue", lambda db, tid: self.issue)
+        monkeypatch.setattr("beads_orch.app.pipeline.run.bd_close", lambda *a: None)
+        monkeypatch.setattr("beads_orch.app.pipeline.human.bd_close", lambda *a: None)
+        monkeypatch.setattr(
+            "beads_orch.app.pipeline.run.notify_event", lambda n, t, **k: self.notes.append(t)
+        )
+        monkeypatch.setattr(
+            "beads_orch.app.pipeline.propose.notify_event", lambda n, t, **k: self.notes.append(t)
+        )
+        monkeypatch.setattr(
+            "beads_orch.app.pipeline.release.notify_event", lambda n, t, **k: self.notes.append(t)
+        )
         monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: self.ran)
-        monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
-        monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
-        monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
+        monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+        monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+        monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
+        monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "main")
+        monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "main")
+        monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "main")
+        monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "main")
+        monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: "/nowhere")
+        monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: "/nowhere")
+        monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: "/nowhere")
         monkeypatch.setattr(
             C, "pipelines", {"sys": {"steps": ["human:check", "next"]}}, raising=False
         )
         monkeypatch.setattr(hooks, "STEP_KINDS", {})
-        hooks.step_kind("human:", builtin=True)(pipeline._human)
+        hooks.step_kind("human:", builtin=True)(human._human)
         hooks.step_kind("next")(lambda ctx: self.runs.append(1) or pipeline.Outcome("done"))
         self.s = {
             "pipeline": {
@@ -156,7 +180,7 @@ class _Pl:
     ],
 )
 def test_req277_close_during_an_agent_run(monkeypatch, ran, closed_at, waits):
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     p = _Pl(monkeypatch, bool(ran))
     if ran is None:
@@ -181,7 +205,7 @@ def test_req277_close_during_an_agent_run(monkeypatch, ran, closed_at, waits):
 def test_req277_close_before_orch_started_waits(monkeypatch):
     from datetime import timedelta
 
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     p = _Pl(monkeypatch, False)
     monkeypatch.setattr(p.pl.agents, "ran_during", _REAL_RAN_DURING)
@@ -230,7 +254,7 @@ def test_req278_reopened_ticket_clears_the_check(monkeypatch):
     ["2026-10-27T02:30:09Z", "2026-10-27T02:30:09+00:00", "2026-10-27T04:30:09+02:00"],
 )
 def test_req277_closed_at_spellings_parse(closed_at):
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import run as pipeline
 
     t = pipeline._closed_at({"closed_at": closed_at})
     assert t is not None and t.utcoffset().total_seconds() == 0
@@ -242,7 +266,7 @@ def test_req277_closed_at_spellings_parse(closed_at):
     "row", [{"closed_at": ""}, {"closed_at": "yesterday"}, {"closed_at": 5}, {}]
 )
 def test_req277_unreadable_closed_at_waits(monkeypatch, row):
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     p = _Pl(monkeypatch, False)
     agents._reset_runs(p.now, [])
@@ -259,7 +283,7 @@ def test_req277_unreadable_closed_at_waits(monkeypatch, row):
 def test_req277_agent_written_closed_at_far_future_or_past(monkeypatch, offset_days, waits):
     from datetime import timedelta
 
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     p = _Pl(monkeypatch, False)
     agents._reset_runs(p.now, [])  # no run: a far future time is outside every interval

@@ -8,12 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
-from beads_orch.app import admission
+from beads_orch.app import admission, gitops
 from beads_orch.app import admission as adm
-from beads_orch.config import C
 from beads_orch.core.admission import StartRequest
 from beads_orch.core.units import BugBatchRecord, ChangeState, UnitKind, UnitRef
+from beads_orch.platform.config import C
 from beads_orch.services.admission import change_merge_priority
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.runs import runs
@@ -328,33 +327,46 @@ def test_req571_repo_without_pipeline(pipes):
 
 
 def test_req571_repo_without_pipeline_members_dispatch_and_no_status_line(pipes, monkeypatch):
-    from beads_orch import cli, loop, pipeline
     from beads_orch.app import readmodel
+    from beads_orch.app.cli import status as cli_status
+    from beads_orch.app.loop import order
+    from beads_orch.app.pipeline import run as pipeline
     from beads_orch.services.readmodel import Need
 
     monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)
     monkeypatch.setattr(C, "repos", {"lib": {}}, raising=False)
     monkeypatch.setattr(C, "general", {"wip_limit": 2}, raising=False)
-    monkeypatch.setattr(loop, "log", lambda *_: None)
-    monkeypatch.setattr(loop, "_full", lambda db, r: r)
-    monkeypatch.setattr(loop, "held_change", lambda *_: None)
-    monkeypatch.setattr(loop, "target_red_held", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order._full", lambda db, r: r)
+    monkeypatch.setattr("beads_orch.app.loop.recovery._full", lambda db, r: r)
+    monkeypatch.setattr("beads_orch.app.loop.order.held_change", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.held_change", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.target_red_held", lambda *_: None)
     monkeypatch.setattr(pipeline, "pipeline_repos", lambda: [])
     monkeypatch.setattr(readmodel, "runs", lambda s: {})
     monkeypatch.setattr(readmodel, "all_dbs", lambda: ["lib"])
     monkeypatch.setattr(readmodel, "open_issues", lambda db: [])
-    monkeypatch.setattr(loop, "read_ready", lambda: {"lib": []})
+    monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {"lib": []})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {"lib": []})
+    monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {"lib": []})
     monkeypatch.setattr(C, "repos", {"lib": {}}, raising=False)
     s = {
         "specs": {"lib:bug-batch/x": {"format": "bugs", "epic": "lib-1", "tickets": {"lib-10": {}}}}
     }
     rows = [{"id": "lib-10", "status": "open", "labels": ["role:impl"]}]
-    got = loop.dispatchable("lib", rows, frozenset(), None, s, lambda: rows, quiet=True)
+    got = order.dispatchable("lib", rows, frozenset(), None, s, lambda: rows, quiet=True)
     assert [c.issue["id"] for c in got] == ["lib-10"]
     assert adm.limit("lib") is None
     monkeypatch.setattr(readmodel, "open_issues", lambda db: rows)
-    monkeypatch.setattr(loop, "read_ready", lambda: {"lib": rows})
-    lines = cli._pipeline_lines(readmodel.build(s, Need.NONE))
+    monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {"lib": rows})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {"lib": rows})
+    monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {"lib": rows})
+    lines = cli_status._pipeline_lines(readmodel.build(s, Need.NONE))
     assert not [x for x in lines if x.startswith("Changes in flight")]
 
 
@@ -384,17 +396,20 @@ def test_req571_slots_imports():
             mods.add(f"rel:{n.module}" if n.level else (n.module or "").split(".")[0])
     own = {m for m in mods if m.startswith("rel:")}
     assert own <= {
-        "rel:beads",
-        "rel:config",
+        "rel:adapters.beads.bd",
+        "rel:platform",  # `from ..platform import schedule`
+        "rel:platform.config",
         "rel:core.admission",
+        "rel:core.text",
         "rel:core.units",
-        "rel:flow",
+        "rel:core",  # `from ..core import dispatch`
+        "rel:core.dispatch",
         "rel:services.admission",
-        "rel:state",
+        "rel:store.state",
         "rel:store.changes",
         "rel:store.runs",
-        "rel:util",
-        "rel:None",  # `from .. import flow, schedule`
+        "rel:platform.util",
+        "rel:None",  # `from . import dispatch as app_dispatch`
     }
     assert mods - own <= {"__future__", "collections", "dataclasses", "datetime"}
 
@@ -588,19 +603,26 @@ def test_req575_mark_set_while_a_bug_batch_waits(pipes):
 
 
 def test_dispatchable_skips_a_member_of_a_waiting_record(pipes, monkeypatch):
-    from beads_orch import loop
+    from beads_orch.app.loop import order
 
     monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)
     monkeypatch.setattr(C, "repos", {"app": {}}, raising=False)
-    monkeypatch.setattr(loop, "log", lambda *_: None)
-    monkeypatch.setattr(loop, "_full", lambda db, r: r)
-    monkeypatch.setattr(loop, "held_change", lambda *_: None)
-    monkeypatch.setattr(loop, "target_red_held", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order._full", lambda db, r: r)
+    monkeypatch.setattr("beads_orch.app.loop.recovery._full", lambda db, r: r)
+    monkeypatch.setattr("beads_orch.app.loop.order.held_change", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.held_change", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.target_red_held", lambda *_: None)
     s = _waiting_state()
     rows = [{"id": "app-10", "status": "open", "labels": ["role:impl"]}]
 
     def run(skipped):
-        return loop.dispatchable(
+        return order.dispatchable(
             "app", rows, frozenset(), None, s, lambda: rows, quiet=True, skipped=skipped
         )
 
@@ -619,21 +641,28 @@ def test_dispatchable_skips_a_member_of_a_waiting_record(pipes, monkeypatch):
 
 def test_dispatch_queue_lists_change_slot_before_the_tickets_own_blocks(pipes, monkeypatch):
     """A bug-batch member that waits for a slot and has an open sub-ticket shows `change-slot`."""
-    from beads_orch import loop
+    from beads_orch.app.loop import order
 
     monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)
     monkeypatch.setattr(C, "repos", {"app": {}}, raising=False)
-    monkeypatch.setattr(loop, "log", lambda *_: None)
-    monkeypatch.setattr(loop, "_full", lambda db, r: r)
-    monkeypatch.setattr(loop, "held_change", lambda *_: None)
-    monkeypatch.setattr(loop, "target_red_held", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order._full", lambda db, r: r)
+    monkeypatch.setattr("beads_orch.app.loop.recovery._full", lambda db, r: r)
+    monkeypatch.setattr("beads_orch.app.loop.order.held_change", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.held_change", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.target_red_held", lambda *_: None)
     s = _waiting_state()
     rows = [
         {"id": "app-10", "status": "open", "labels": ["role:impl"]},
         {"id": "app-10.1", "status": "open", "labels": []},
     ]
     skipped: list = []
-    got = loop.dispatchable(
+    got = order.dispatchable(
         "app", rows[:1], frozenset(), None, s, lambda: rows, quiet=True, skipped=skipped
     )
     assert got == []
@@ -641,19 +670,26 @@ def test_dispatch_queue_lists_change_slot_before_the_tickets_own_blocks(pipes, m
 
 
 def test_req571_single_ticket_takes_no_slot(monkeypatch):
-    from beads_orch import loop
+    from beads_orch.app.loop import order
 
     monkeypatch.setattr(C, "pipelines", {"app": {"max_changes": 1}}, raising=False)
     monkeypatch.setattr(adm, "open_issues", lambda db: [])
     monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)
     monkeypatch.setattr(C, "repos", {"app": {}}, raising=False)
-    monkeypatch.setattr(loop, "log", lambda *_: None)
-    monkeypatch.setattr(loop, "_full", lambda db, r: r)
-    monkeypatch.setattr(loop, "held_change", lambda *_: None)
-    monkeypatch.setattr(loop, "target_red_held", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order._full", lambda db, r: r)
+    monkeypatch.setattr("beads_orch.app.loop.recovery._full", lambda db, r: r)
+    monkeypatch.setattr("beads_orch.app.loop.order.held_change", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.held_change", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.target_red_held", lambda *_: None)
     s = {"pipeline": _state()["pipeline"]}
     rows = [{"id": "app-9", "status": "open", "priority": 1, "labels": ["role:impl"]}]
-    got = loop.dispatchable("app", rows, frozenset(), None, s, lambda: rows, quiet=True)
+    got = order.dispatchable("app", rows, frozenset(), None, s, lambda: rows, quiet=True)
     assert [c.issue["id"] for c in got] == ["app-9"]
     assert adm.count(s, "app") == 1
 
@@ -699,19 +735,26 @@ def test_stage_3_agent_run_is_held_by_counted_gate_waits_through_order_ready(mon
     """Three tickets wait for gate capacity on one target, wip_limit 2: two count (the first is
     free), a ready stage-3 ticket of a started change is held; once the first gate starts the
     count drops and the ticket is admitted. Reviews and expedited tickets keep their exemption."""
-    from beads_orch import flow, loop
+    from beads_orch.app import dispatch as app_dispatch
+    from beads_orch.app.loop import order
+    from beads_orch.core import dispatch
 
-    monkeypatch.setattr(loop, "log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda *_: None)
     s = {"pipeline": {"app": {"proposal": {"ticket": "s3"}}}}  # a started change: stage 3
-    cand = flow.Candidate("app", {"id": "s3"}, "impl", "work", 0, None)
-    other = flow.Candidate("app", {"id": "s3b"}, "impl", "work", 1, None)
-    review = flow.Candidate("app", {"id": "rv"}, "reviewer", "review", 2, None)
+    cand = dispatch.Candidate("app", {"id": "s3"}, "impl", "work", 0, None)
+    other = dispatch.Candidate("app", {"id": "s3b"}, "impl", "work", 1, None)
+    review = dispatch.Candidate("app", {"id": "rv"}, "reviewer", "review", 2, None)
     mark = [{"db": "app", "kind": "ticket", "id": "s3", "since": "t"}]
-    assert flow.stage(cand, s, []) == 3
+    assert app_dispatch.stage(cand, s, []) == 3
 
     def ids(cands, marks=()):
         facts, _ = facts_for[0]
-        got = loop.order_ready("app", cands, s, [], list(marks), facts)
+        got = order.order_ready("app", cands, s, [], list(marks), facts)
         return [c.issue["id"] for c in got]
 
     three = [("app", t, "feature/x") for t in ("t1", "t2", "t3")]

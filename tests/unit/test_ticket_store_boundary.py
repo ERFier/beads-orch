@@ -1,21 +1,21 @@
 """Ticket store boundary (REQ-592, ADR-0124).
 
-Only `state.py`, `shared.py` and `store/tickets.py` may read or write the `tickets`, `reviews`,
+Only `store/state.py`, the shared record (`store/shared.py`, `app/shared.py`) and `store/tickets.py` may read or write the `tickets`, `reviews`,
 `pending_reviews` and `index` sections of the state document. Every other module goes through
 the ticket repository. The check is syntactic: a subscript or a `get`, `setdefault` or `pop`
 call with one of those literal keys on a receiver that is the state (a name `s`, `state`,
 `fresh`, `work`, `disk` or `doc`, an attribute `.s`, or a call of `load_state()`). A change
 record's member map (`rec.get("tickets")`) has another receiver and is not flagged.
 
-The `specs` section (REQ-613, ADR-0131) is a second group: only `state.py` and
+The `specs` section (REQ-613, ADR-0131) is a second group: only `store/state.py` and
 `store/changes.py` may touch it. `"specs"` as a folder name is not a state access.
 
-The questions group (REQ-638, ADR-0136) adds three checks: the section `wps` only in `state.py`
-and `store/work_packages.py`, the attribute `.qdir` only in `config.py` and
+The questions group (REQ-638, ADR-0136) adds three checks: the section `wps` only in `store/state.py`
+and `store/work_packages.py`, the attribute `.qdir` only in `platform/config.py` and
 `store/questions.py`, no definition or call of a removed question helper, and no call of `put`,
 `update` or `claim` of the question store inside a `with state_lock():` body.
 
-The seven run sections (REQ-631) are a third group: only `state.py`, `store/runs.py` and
+The seven run sections (REQ-631) are a third group: only `store/state.py`, `store/runs.py` and
 `store/ranking.py` may touch them, and the old readers `pipeline.entry`, `candidates.entry`,
 `pipeline._put`, `pipeline._view`, `write_release_trigger`, `Kind.section` and `Kind.requests`
 are gone. `"pipeline"` as a job kind or CLI command and `b["candidates"]` are not state accesses.
@@ -32,14 +32,14 @@ METHODS = {"get", "setdefault", "pop"}
 # Section groups: (sections, modules exempt from the check).
 TICKETS_GROUP = (
     frozenset({"tickets", "reviews", "pending_reviews", "index"}),
-    frozenset({"state.py", "shared.py", "store/tickets.py"}),
+    frozenset({"store/state.py", "store/shared.py", "app/shared.py", "store/tickets.py"}),
 )
-SPECS_GROUP = (frozenset({"specs"}), frozenset({"state.py", "store/changes.py"}))
+SPECS_GROUP = (frozenset({"specs"}), frozenset({"store/state.py", "store/changes.py"}))
 QUESTIONS_GROUP = (
     frozenset({"wps"}),
-    frozenset({"state.py", "store/work_packages.py"}),
+    frozenset({"store/state.py", "store/work_packages.py"}),
 )
-QDIR_EXEMPT = frozenset({"config.py", "store/questions.py"})
+QDIR_EXEMPT = frozenset({"platform/config.py", "store/questions.py"})
 REMOVED_HELPERS = frozenset(
     {
         "q_save", "q_all", "q_file", "q_open_for", "q_by_ticket", "q_by_any_id",
@@ -61,7 +61,7 @@ RUNS_GROUP = (
             "candidates",
         }
     ),
-    frozenset({"state.py", "store/runs.py", "store/ranking.py"}),
+    frozenset({"store/state.py", "store/runs.py", "store/ranking.py"}),
 )
 SECTIONS, EXEMPT = TICKETS_GROUP
 
@@ -167,7 +167,7 @@ def test_req592_change_record_member_map_allowed():
 def test_req592_no_tstate():
     for snippet in (
         "def tstate(s, db, tid): ...",
-        "from beads_orch.state import tstate",
+        "from beads_orch.store.state import tstate",
         'tstate(s, "r", "t")',
         "class tstate: pass",
         "def f(tstate): pass",
@@ -396,7 +396,7 @@ def test_req631_old_readers_removed():
         ("def entry(s, db): ...", "candidates.py"),
         ("def write_release_trigger(s, db): ...", "mod.py"),
         ("write_release_trigger(s, db, t)", "mod.py"),
-        ("from beads_orch.state import write_release_trigger", "mod.py"),
+        ("from beads_orch.store.state import write_release_trigger", "mod.py"),
         ("class Kind:\n    section: str\n", "mod.py"),
         ("class Kind:\n    def requests(self): ...\n", "mod.py"),
         ("x = Kind.section", "mod.py"),

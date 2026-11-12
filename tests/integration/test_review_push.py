@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, reviewreq
+from beads_orch.adapters.git import ops
 
 
 def g(repo: Path, *args: str) -> str:
@@ -40,11 +40,24 @@ def env(tmp_path, monkeypatch):
         general={"branch_prefixes": {"task": "feature"}},
         pipelines={},
     )
-    monkeypatch.setattr(gitops, "C", cfg)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "log", lambda msg: None)
-    monkeypatch.setattr(reviewreq, "settings", lambda db, cfg=None: {"remote": "origin"})
+    monkeypatch.setattr("beads_orch.app.gitops.C", cfg)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", cfg)
+    monkeypatch.setattr("beads_orch.app.gitops.C", cfg)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda msg: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda msg: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda msg: None)
+    monkeypatch.setattr(
+        "beads_orch.app.reviewreq.settings", lambda db, cfg=None: {"remote": "origin"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.reviewreq.settings", lambda db, cfg=None: {"remote": "origin"}
+    )
     g(repo, "checkout", "-qb", "feature/x-1")
     tip = commit(repo, "work")
     return SimpleNamespace(repo=repo, remote=remote, tip=tip)
@@ -62,13 +75,13 @@ def changed(before: dict, after: dict) -> set[str]:
 def test_req463_ticket_branch_pushed(env):
     g(env.repo, "tag", "local-tag", env.tip)
     before = refs(env.remote)
-    assert gitops.push_review_branch("db", "feature/x-1", env.tip) == gitops.PushResult(True, None)
+    assert ops.push_review_branch("db", "feature/x-1", env.tip) == ops.PushResult(True, None)
     after = refs(env.remote)
     assert changed(before, after) == {"refs/heads/feature/x-1"}
     assert after["refs/heads/feature/x-1"] == env.tip
     assert "refs/tags/local-tag" not in after
     # pushing the same tip again is a no-op success
-    assert gitops.push_review_branch("db", "feature/x-1", env.tip).ok
+    assert ops.push_review_branch("db", "feature/x-1", env.tip).ok
 
 
 def test_req463_unpublished_base_commits(env):
@@ -77,18 +90,18 @@ def test_req463_unpublished_base_commits(env):
     g(env.repo, "checkout", "-qb", "feature/y-1")
     tip = commit(env.repo, "y")
     before = refs(env.remote)
-    assert gitops.push_review_branch("db", "feature/y-1", tip) == gitops.PushResult(
+    assert ops.push_review_branch("db", "feature/y-1", tip) == ops.PushResult(
         False, "base not published"
     )
     assert refs(env.remote) == before
 
 
 def test_req463_diverged_remote_branch(env):
-    assert gitops.push_review_branch("db", "feature/x-1", env.tip).ok
+    assert ops.push_review_branch("db", "feature/x-1", env.tip).ok
     g(env.repo, "reset", "-q", "--hard", "HEAD~1")
     other = commit(env.repo, "rewritten")
     before = refs(env.remote)
-    assert gitops.push_review_branch("db", "feature/x-1", other) == gitops.PushResult(
+    assert ops.push_review_branch("db", "feature/x-1", other) == ops.PushResult(
         False, "review branch diverged"
     )
     assert refs(env.remote) == before
@@ -97,16 +110,14 @@ def test_req463_diverged_remote_branch(env):
 @pytest.mark.parametrize("branch", ["develop", "main", "unprefixed"])
 def test_req463_base_branch_refused(env, branch):
     before = refs(env.remote)
-    assert gitops.push_review_branch("db", branch, env.tip) == gitops.PushResult(
-        False, "branch refused"
-    )
+    assert ops.push_review_branch("db", branch, env.tip) == ops.PushResult(False, "branch refused")
     assert refs(env.remote) == before
 
 
 def test_req463_remote_base_unknown(env):
     g(env.remote, "branch", "-m", "develop", "other")
     before = refs(env.remote)
-    assert gitops.push_review_branch("db", "feature/x-1", env.tip) == gitops.PushResult(
+    assert ops.push_review_branch("db", "feature/x-1", env.tip) == ops.PushResult(
         False, "remote base unknown"
     )
     assert refs(env.remote) == before

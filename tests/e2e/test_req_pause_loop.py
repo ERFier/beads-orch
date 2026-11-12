@@ -29,7 +29,22 @@ MALFORMED = "state: malformed pause entry for anthropic; treated as expired"
 FIXED_CLOCK = """
 import datetime as _dt
 
-from beads_orch import kinds, loop, strategies
+import importlib as _importlib
+
+_LM = [_importlib.import_module("beads_orch.app.loop." + _n) for _n in ("common", "order", "housekeeping", "recovery", "merges", "jobs", "run")]
+
+_KM = [_importlib.import_module("beads_orch.app.kinds." + _n)
+       for _n in ("common", "work", "review", "plan", "answer", "rank", "delegate", "summary")]
+
+
+def _kget(name):
+    return next(getattr(m, name) for m in _KM if hasattr(m, name))
+
+
+def _kset(name, value):
+    for m in [m for m in _KM if hasattr(m, name)] or _KM[:1]:
+        setattr(m, name, value)
+from beads_orch.adapters import strategies
 
 FIXED = _dt.datetime(2026, 10, 11, 12, 0, tzinfo=_dt.UTC)
 
@@ -45,13 +60,15 @@ class FixedDatetime(_dt.datetime, metaclass=_Meta):
         return FIXED if tz is None else FIXED.astimezone(tz)
 
 
-kinds.datetime = FixedDatetime
-loop.datetime = FixedDatetime
+_kset("datetime", FixedDatetime)
+for _m in _LM:
+    if hasattr(_m, "datetime"):
+        _m.datetime = FixedDatetime
 strategies.now_utc = lambda: FIXED
 """
 
 RAISING_RESUMED = """
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 @hooks.on("provider_resumed")

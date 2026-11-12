@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 
-from beads_orch import skills
+from beads_orch.adapters import skills
 
 
 def _text(name: str = "orch-onboard") -> str:
@@ -58,9 +58,9 @@ def test_req477_human_decisions_named():
 def test_req477_orch_spans_parse():
     import shlex
 
-    from beads_orch import cli
+    from beads_orch.app.cli import parser as cli_parser
 
-    parser = cli.build_parser()
+    parser = cli_parser.build_parser()
     spans = re.findall(r"`(orch [^`]+)`", _text())
     assert spans
     for span in spans:

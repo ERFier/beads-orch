@@ -17,9 +17,24 @@ from tests.e2e.test_flow_change_integration import BRANCH, REPO, _configure, _gi
 HOOKS = """
 import json
 from pathlib import Path
-from beads_orch.hooks import on
+from beads_orch.platform.hooks import on
 
-from beads_orch import gitops, kinds, util
+import importlib as _importlib
+
+_KM = [_importlib.import_module("beads_orch.app.kinds." + _n)
+       for _n in ("common", "work", "review", "plan", "answer", "rank", "delegate", "summary")]
+
+
+def _kget(name):
+    return next(getattr(m, name) for m in _KM if hasattr(m, name))
+
+
+def _kset(name, value):
+    for m in [m for m in _KM if hasattr(m, name)] or _KM[:1]:
+        setattr(m, name, value)
+from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import gitops
+from beads_orch.platform import util
 from beads_orch.adapters import git as agit
 
 OUT = Path(__file__).with_name("seen.jsonl")
@@ -40,12 +55,12 @@ def _wrap(orig):
 
 
 util.sh = _wrap(util.sh)
-gitops.sh = _wrap(gitops.sh)
+git_ops.sh = _wrap(git_ops.sh)
 agit.sh = _wrap(agit.sh)
 
 if Path(__file__).with_name("blind").exists():
-    _real_head = kinds._head
-    kinds._head = lambda path, rev="HEAD": "" if rev.endswith("^{tree}") else _real_head(path, rev)
+    _real_head = _kget("_head")
+    _kset("_head", lambda path, rev="HEAD": "" if rev.endswith("^{tree}") else _real_head(path, rev))
 
 @on("closed_unchanged")
 def raises(**kw):

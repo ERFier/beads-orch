@@ -11,9 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads
-from beads_orch.beads import bd_create, flaky_note
-from beads_orch.config import C
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.beads.bd import bd_create, flaky_note
+from beads_orch.platform.config import C
 from tests.conftest import install_blocked_close_refuser
 
 DB = "csaf-toolkit"
@@ -270,14 +270,21 @@ def _ask_args(tid, **kw):
 
 def _ask_with_loop_release(ws, monkeypatch, *, loop_before_claim: bool):
     """Run `cmd_ask` with the loop's release between the flag set and the claim."""
-    from beads_orch import cli, kinds
     from beads_orch.app import questions as app_questions
+    from beads_orch.app.cli import questions
     from beads_orch.services.questions import QuestionRouter
     from beads_orch.store.questions import question_from
 
     sent: list[str] = []
-    monkeypatch.setattr(cli, "notify_event", lambda name, text, **k: sent.append(text))
-    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: sent.append(text))
+    monkeypatch.setattr(
+        "beads_orch.app.cli.approve.notify_event", lambda name, text, **k: sent.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.notify_event", lambda name, text, **k: sent.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.notify_event", lambda name, text, **k: sent.append(text)
+    )
     tid = ws.bd(DB, "create", "Worker task")["id"]
     real = QuestionRouter.complete
 
@@ -288,7 +295,7 @@ def _ask_with_loop_release(ws, monkeypatch, *, loop_before_claim: bool):
         return done
 
     monkeypatch.setattr(QuestionRouter, "complete", complete)
-    cli.cmd_ask(_ask_args(tid))
+    questions.cmd_ask(_ask_args(tid))
     if not loop_before_claim:  # the loop's next pass holds a copy read before the ask claimed
         (path,) = C.qdir.glob("*.json")
         q = json.loads(path.read_text(encoding="utf-8"))
@@ -307,14 +314,18 @@ def test_req270_ask_and_loop_notify_a_question_once(workspace, monkeypatch, loop
 
 
 def test_req270_question_answered_before_the_claim_is_not_notified(workspace, monkeypatch):
-    from beads_orch import kinds
     from beads_orch.app import questions as app_questions
     from beads_orch.store.questions import FileQuestions, question_from
 
     ws = workspace()
     _load(ws)
     sent: list[str] = []
-    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: sent.append(text))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.notify_event", lambda name, text, **k: sent.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.notify_event", lambda name, text, **k: sent.append(text)
+    )
     q = {"id": "q-1", "db": DB, "blocks": "t-1", "question": "Why?", "answer": None}
     stale = FileQuestions().put(question_from({**q, "notify_deferred": True}))
     # the loop read this copy before the answer arrived

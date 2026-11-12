@@ -7,7 +7,7 @@ The review has one of two subjects. Read the ticket's `Rules` and `Context` to s
 
 For either subject:
 - Every new path from agent-controlled data (result file, ticket text, memories, answers, branch names derived from titles) to a subprocess argument, a file path or git state is a finding unless validated.
-- Check that the dispatcher still never pushes, tags or merges outside `gitops.do_merge`, and that `--untracked-files=no`/base-branch checks before merging are intact.
+- Check that the dispatcher still never pushes, tags or merges outside `app.gitops.do_merge`, and that `--untracked-files=no`/base-branch checks before merging are intact.
 - Check plugin loading only reads `[plugins]` from `orch.toml` and that hook errors stay contained.
 - Check that nothing writes outside the workspace, `.orchestra/` and the worktree/snapshot roots.
 - Review the whole diff against the whole ticket or change on every run and report every finding at once, rated from Critical to Info, the most severe first; do not stop at the first problem. A review is never only a check of earlier fixes, and commit messages or other tickets are not a list of what to check.

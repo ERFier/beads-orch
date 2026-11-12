@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import decisions, gitops
+from beads_orch.app import decisions as app_decisions
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.app import gitops
+from beads_orch.core import decisions as core_decisions
+from beads_orch.platform.config import C
+from beads_orch.store import decisions
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
@@ -25,11 +28,15 @@ class Fake:
     def __init__(self, monkeypatch):
         self.created, self.closed, self.deps, self.logs = [], [], [], []
         self.fail_create = False
-        monkeypatch.setattr(decisions, "log", self.logs.append)
-        monkeypatch.setattr(decisions, "create", self.create)
-        monkeypatch.setattr(decisions.beads, "bd_close", lambda db, r, why: self.closed.append(why))
+        monkeypatch.setattr("beads_orch.store.decisions.log", self.logs.append)
+        monkeypatch.setattr("beads_orch.app.decisions.log", self.logs.append)
+        monkeypatch.setattr(app_decisions, "create", self.create)
         monkeypatch.setattr(
-            decisions.beads, "dep_add", lambda db, n, o, t=None: self.deps.append((n, o, t)) or True
+            "beads_orch.adapters.beads.bd.bd_close", lambda db, r, why: self.closed.append(why)
+        )
+        monkeypatch.setattr(
+            "beads_orch.adapters.beads.bd.dep_add",
+            lambda db, n, o, t=None: self.deps.append((n, o, t)) or True,
         )
 
     def create(self, db, text, **kw):
@@ -143,7 +150,9 @@ def test_req360_dropped_integration_removes_entries(change_env, fake, monkeypatc
             e.s, "db", rid, sha=SHA, date="2020-01-01", adr=None, areas=[], change=None,
             scope="change:x" if rid == "r1" else "base", source="ticket:t",
         )  # fmt: skip
-    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.adapters.git.ops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
     monkeypatch.setattr(gitops, "labels", lambda i: [])
 
     def blocked(db, rec, s):
@@ -195,11 +204,11 @@ def test_req357_record_of_architect_ticket(workspace):
     rec = rec.evolve(
         decision={"text": "Import is one process", "adr": "ADR-0012", "areas": ["import"]}
     )
-    rec = decisions.ensure_record("csaf-toolkit", "app-7", rec, "x")
+    rec = app_decisions.ensure_record("csaf-toolkit", "app-7", rec, "x")
     rid = rec.decision["record"]
     row = ws.bd("csaf-toolkit", "show", rid)
     row = row[0] if isinstance(row, list) else row
     assert row["issue_type"] == "decision" and not row.get("parent")
     assert sorted(row["labels"]) == ["area:import", "change:x", "decision"]
     assert "\n\nSource: ticket app-7, ADR ADR-0012\n\norch-key: decision:" in row["description"]
-    assert rec.decision["sha"] == decisions.digest(row["title"], row["description"])
+    assert rec.decision["sha"] == core_decisions.digest(row["title"], row["description"])

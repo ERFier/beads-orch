@@ -7,11 +7,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, kinds, util
 from beads_orch.adapters import gate as gate_adapter
-from beads_orch.agents import Part
+from beads_orch.adapters.git import ops as git_ops
 from beads_orch.app import gate as gates
-from beads_orch.gitops import C
+from beads_orch.app import gitops
+from beads_orch.app.agents import Part
+from beads_orch.app.gitops import C
+from beads_orch.app.kinds import work
+from beads_orch.platform import util
+from tests.kinds_modules import patch_kinds
 
 
 def g(repo, *args):
@@ -47,11 +51,22 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "wt_root", tmp_path / "wt", raising=False)
     monkeypatch.setenv("MARK", str(marker))
     lines: list[str] = []
-    monkeypatch.setattr(gitops, "log", lambda msg, *a, **k: lines.append(str(msg)))
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda msg, *a, **k: lines.append(str(msg)))
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.log", lambda msg, *a, **k: lines.append(str(msg))
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda msg, *a, **k: lines.append(str(msg)))
     monkeypatch.setattr(gates, "log", lambda msg, *a, **k: lines.append(str(msg)))
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.wt_path", lambda db, tid: tmp_path / "wt" / db / tid
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(
         gitops, "issue", lambda db, tid: {"id": tid, "labels": [], "description": ""}
@@ -94,13 +109,13 @@ def attempt(e, base="refs/heads/develop"):
 def spy_sh(e):
     """Record every `sh` call of the gate; return the list of (argv, extra_env)."""
     calls: list = []
-    real = gitops.sh
+    real = git_ops.sh
 
     def spy(cmd, *a, **k):
         calls.append((list(cmd), dict(k.get("extra_env") or {})))
         return real(cmd, *a, **k)
 
-    for mod in (gitops, gate_adapter, util):  # the diff, the tree reading and the gate shell
+    for mod in (git_ops, gate_adapter, util):  # the diff, the tree reading and the gate shell
         e.mp.setattr(mod, "sh", spy)
     return calls
 
@@ -194,7 +209,7 @@ def test_req31_f_attempt_diff_uses_full_ref(env):
         assert g(repo, "status", "--porcelain")
         return True, {"status": "done", "summary": "s"}, {"kind": "ok", "tool": "t"}
 
-    real = gitops.sh
+    real = git_ops.sh
 
     def spy(cmd, *a, **k):
         if list(cmd[:2]) == ["git", "diff"]:
@@ -233,10 +248,10 @@ def test_req31_f_attempt_diff_uses_full_ref(env):
         "log": lambda *a, **k: None,
     }
     for n, v in stubs.items():
-        mp.setattr(kinds, n, v)
+        patch_kinds(mp, n, v)
     mp.setattr(gates, "note_gate_commit", lambda *a, **k: None)
     i = {"id": "t2", "title": "T", "description": "", "labels": []}
-    kinds.process_work("db", i, "impl", {"run_tests": True, "review_role": ""}, env.s)
+    work.process_work("db", i, "impl", {"run_tests": True, "review_role": ""}, env.s)
     assert seen.get("merged")
     assert any("refs/heads/develop...HEAD" in a for d in seen["diffs"] for a in d)
     assert not any(

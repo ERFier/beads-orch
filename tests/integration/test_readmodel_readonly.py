@@ -15,11 +15,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import approval, beads, cli, kinds, loop
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.beads.bd import label_add
 from beads_orch.app import readmodel as builder
-from beads_orch.beads import label_add
-from beads_orch.config import C, ConfigError
-from beads_orch.flow import one_line
+from beads_orch.app.cli import approve
+from beads_orch.app.cli import status as cli_status
+from beads_orch.app.loop import recovery
+from beads_orch.core import approval as core_approval
+from beads_orch.core.text import one_line
+from beads_orch.platform.config import C, ConfigError
 from beads_orch.services.readmodel import Need
 from tests.integration.test_req_approval_head import DB, _change, _ticket, env  # noqa: F401
 
@@ -51,7 +55,7 @@ def test_req614_read_only(workspace, tmp_path):
     sf.parent.mkdir(exist_ok=True)
     sf.write_text(json.dumps({"index": {}, "tickets": {}}), encoding="utf-8")
     before = sf.read_bytes()
-    release = loop._acquire_lock(ws.sys / ".orchestra" / "orch.lock")
+    release = recovery._acquire_lock(ws.sys / ".orchestra" / "orch.lock")
     try:
         for args in (("status",), ("pending",), ("queue", "--all")):
             ws.orch(*args)  # check=True: exit 0
@@ -100,9 +104,9 @@ def test_req617_untrusted_text_is_cleaned_and_cut_in_all_three_views(env, capsys
     _save(env)
     title = beads.issue(DB, tid)["title"]
 
-    _, status = _out(capsys, cli.cmd_status)
-    _, pending = _out(capsys, cli.cmd_pending)
-    _, queue = _out(capsys, cli.cmd_queue, repo=None, all=True, json=False)
+    _, status = _out(capsys, cli_status.cmd_status)
+    _, pending = _out(capsys, approve.cmd_pending)
+    _, queue = _out(capsys, cli_status.cmd_queue, repo=None, all=True, json=False)
 
     for text in (status, pending, queue):
         assert "\x1b" not in text and _no_control(text)
@@ -112,7 +116,7 @@ def test_req617_untrusted_text_is_cleaned_and_cut_in_all_three_views(env, capsys
     assert f"{q_line(tid)}{one_line(HOSTILE, 80)}\n" in status
     assert f"approved by {one_line(HOSTILE_NAME, 64)} at " in status
     # pending: whole title through approval.clean (newlines kept, control characters masked)
-    assert f"{tid} ({DB}): {approval.clean(title)}\n" in pending
+    assert f"{tid} ({DB}): {core_approval.clean(title)}\n" in pending
     assert f"approved by {one_line(HOSTILE_NAME, 64)} at " in pending
     # queue --all never prints a title or question text
     assert "second line" not in queue and "y" * 100 not in queue
@@ -150,7 +154,7 @@ def test_req617_a_hostile_change_name_is_dropped_and_creates_no_branch_or_path(
     ).stdout
     before_tree = sorted(p.name for p in env.tmp.parent.glob("*"))
 
-    _, out = _out(capsys, cli.cmd_status)
+    _, out = _out(capsys, cli_status.cmd_status)
 
     # `slots.in_flight_of` drops an entry whose name is not a valid change name, so the model
     # never sees it: it is neither rendered nor an error, and nothing is created for it
@@ -194,7 +198,15 @@ def test_req614_need_closed_reads_no_blockers_and_no_tool_choice(env, monkeypatc
     real = beads.bd
     monkeypatch.setattr(beads, "bd", lambda db, *a, **k: calls.append(a) or real(db, *a, **k))
     picked: list[str] = []
-    monkeypatch.setattr(kinds, "pick_tool", lambda *a, **k: picked.append(a[2]))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.pick_tool", lambda *a, **k: picked.append(a[2])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.pick_tool", lambda *a, **k: picked.append(a[2])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.pick_tool", lambda *a, **k: picked.append(a[2])
+    )
 
     builder.build(env.s, Need.CLOSED, repo=DB)
     assert not [c for c in calls if c[:1] == ("show",)] and picked == []

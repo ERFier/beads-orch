@@ -12,10 +12,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, gitops, hooks, pipeline
-from beads_orch import config as config_module
 from beads_orch.adapters import gate as gate_adapter
-from beads_orch.app import events, reactions
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import events, gitops, reactions
+from beads_orch.app.pipeline import human
+from beads_orch.app.pipeline import human as app_pipeline_human
+from beads_orch.app.pipeline import run as pipeline
+from beads_orch.platform import config as config_module
+from beads_orch.platform import hooks
+from tests.pipeline_modules import having as pipeline_having
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
@@ -58,23 +64,38 @@ def env(tmp_path, monkeypatch):
         general={"timeout_s": 60},
         pipelines={"sys": out.cfg},
     )
-    for mod in (gitops, pipeline, gate_adapter, config_module):
+    for mod in (gitops, git_ops, *pipeline_having("C"), gate_adapter, config_module):
         monkeypatch.setattr(mod, "C", config)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "develop")
     monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
     monkeypatch.setattr(
         reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
     )
-    monkeypatch.setattr(pipeline, "install_fingerprint", lambda: tuple(out.fingerprint))
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.install_fingerprint", lambda: tuple(out.fingerprint)
+    )
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     monkeypatch.setattr(pipeline, "_install_changed", False)  # in-process, restored afterwards
     monkeypatch.setattr(pipeline, "_agent_hold", set())
-    hooks.step_kind("command:", builtin=True)(pipeline._command)
+    hooks.step_kind("command:", builtin=True)(human._command)
 
     def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
         out.created.append((title, desc, lbls))
@@ -82,7 +103,10 @@ def env(tmp_path, monkeypatch):
 
     for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
         monkeypatch.setattr(beads, lookup, lambda db: [])
-    monkeypatch.setattr(pipeline, "bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.bd_create", bd_create)
     for var, val in (("NAME", "Test"), ("EMAIL", "test@example.invalid")):
         monkeypatch.setenv(f"GIT_AUTHOR_{var}", val)
         monkeypatch.setenv(f"GIT_COMMITTER_{var}", val)
@@ -220,7 +244,9 @@ def test_unsafe_or_missing_value_holds_without_running(env, entry, template, mes
 
 @pytest.mark.req("REQ-150")
 def test_repo_path_with_a_space_holds(env, tmp_path, monkeypatch):
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: tmp_path / "a b")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: tmp_path / "a b")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: tmp_path / "a b")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: tmp_path / "a b")
     e = run(env, "echo {repo}")
     assert e["state"] == "held" and "unsafe in a command" in e["message"]
     assert gate_calls(env) == []
@@ -331,7 +357,8 @@ def test_exception_in_the_run_cleans_up(env, monkeypatch):
     def boom(*a, **k):
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(pipeline, "run_command", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.run_command", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.run_command", boom)
     e = run(env, "true")
     assert e["state"] == "held" and "RuntimeError" in e["message"] and clone_paths(env) == []
 
@@ -366,7 +393,7 @@ def test_installation_change_sets_installed(env):
     assert e["installed"] is False
     env.logs.clear()
     changing = iter([[("a", 1)], [("a", 2)]])
-    pipeline.install_fingerprint = lambda: tuple(next(changing))
+    app_pipeline_human.install_fingerprint = lambda: tuple(next(changing))
     e = run(env, "true")
     assert e["installed"] is True
     assert "pipeline sys: command:x changed orch's installation" in env.logs
@@ -377,17 +404,20 @@ def test_unreadable_installation_counts_as_changed(env, monkeypatch):
     def broken():
         raise OSError("x")
 
-    monkeypatch.setattr(pipeline, "install_fingerprint", broken)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.install_fingerprint", broken)
     e = run(env, "true")
     assert e["installed"] is True
 
 
 @pytest.mark.req("REQ-297")
 def test_req297_command_step_start_line(env, monkeypatch):
-    from beads_orch import progress
+    from beads_orch.platform import progress
 
     lines: list[str] = []
-    monkeypatch.setattr(pipeline, "log", lines.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lines.append)
     monkeypatch.setattr(progress, "log", lines.append)
     waits = [3]
 
@@ -395,7 +425,7 @@ def test_req297_command_step_start_line(env, monkeypatch):
         if waits[0]:
             waits[0] -= 1
             return pipeline.Outcome("wait", "not yet")
-        return pipeline._command(ctx)
+        return human._command(ctx)
 
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     hooks.step_kind("command:", builtin=True)(slow)

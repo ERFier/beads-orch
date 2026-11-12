@@ -161,10 +161,24 @@ INSTALL_PLUGIN = """
 import contextlib
 import os
 
-from beads_orch import agents, kinds
+import importlib as _importlib
+
+_KM = [_importlib.import_module("beads_orch.app.kinds." + _n)
+       for _n in ("common", "work", "review", "plan", "answer", "rank", "delegate", "summary")]
+
+
+def _kget(name):
+    return next(getattr(m, name) for m in _KM if hasattr(m, name))
+
+
+def _kset(name, value):
+    for m in [m for m in _KM if hasattr(m, name)] or _KM[:1]:
+        setattr(m, name, value)
+from beads_orch.adapters import agents as _adapter_agents
+from beads_orch.app import agents
 
 _orig = agents.install_fingerprint
-_wt = kinds.summary_worktree
+_wt = _kget("summary_worktree")
 _calls = []
 
 
@@ -185,7 +199,8 @@ def _mark(*a, **k):
 
 
 agents.install_fingerprint = _changed
-kinds.summary_worktree = _mark
+_adapter_agents.install_fingerprint = _changed
+_kset("summary_worktree", _mark)
 """
 
 

@@ -41,7 +41,11 @@ import json
 import os
 import subprocess
 
-from beads_orch import approval, beads, gitops, hooks, util
+from beads_orch.app import approval
+from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import gitops
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.platform import hooks, util
 
 LOG = os.environ.get("PROBE_LOG")
 NOTES = os.environ.get("PROBE_NOTES")
@@ -87,6 +91,7 @@ class _SpyVcs:
 
 
 gitops.vcs = _SpyVcs
+git_ops.vcs = _SpyVcs
 
 FAULT = os.environ.get("PROBE_FAULT", "")
 if FAULT == "diff-timeout":

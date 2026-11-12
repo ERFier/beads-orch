@@ -12,8 +12,8 @@ from uuid import uuid4
 
 import pytest
 
-from beads_orch import journal
-from beads_orch import strategies as s
+from beads_orch.adapters import strategies as s
+from beads_orch.platform import journal
 
 START = datetime(2026, 10, 17, 12, tzinfo=UTC)
 END = START + timedelta(seconds=30)

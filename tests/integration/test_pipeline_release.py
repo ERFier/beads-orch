@@ -10,13 +10,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, gitops, hooks, pipeline, pool
-from beads_orch import config as config_module
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
-from beads_orch.app import events, reactions
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.git import ops
+from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import events, gitops, pool, reactions
 from beads_orch.app import gate as gates
+from beads_orch.app.pipeline import human, release
+from beads_orch.app.pipeline import release as app_pipeline_release
+from beads_orch.app.pipeline import run as pipeline
+from beads_orch.platform import config as config_module
+from beads_orch.platform import hooks
 from beads_orch.ports.vcs import MergeOutcome
+from tests.pipeline_modules import having as pipeline_having
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
 WAIT_S = 30  # fails a hang; nothing is timed
@@ -91,17 +98,32 @@ def env(tmp_path, monkeypatch):
         general=out.general,
         pipelines={"sys": out.cfg},
     )
-    for mod in (gitops, pipeline, gate_adapter, gates):
+    for mod in (gitops, git_ops, *pipeline_having("C"), gate_adapter, gates):
         monkeypatch.setattr(mod, "C", config)
     monkeypatch.setattr(config_module.C, "gate_shell", config.gate_shell, raising=False)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(
         events,
         "publish",
@@ -112,12 +134,29 @@ def env(tmp_path, monkeypatch):
     )
     monkeypatch.setattr(gates, "journal_gate", lambda **kw: out.gates.append(kw))
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
-    hooks.step_kind("release", builtin=True)(pipeline._release)
+    hooks.step_kind("release", builtin=True)(release._release)
     for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
         monkeypatch.setattr(beads, lookup, lambda db: [])
     monkeypatch.setattr(
-        pipeline,
-        "bd_create",
+        "beads_orch.app.pipeline.run.bd_create",
+        lambda db, title, desc, lbls, prio=2, parent=None, itype="task": (
+            out.created.append((title, desc)) or f"h-{len(out.created)}"
+        ),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.bd_create",
+        lambda db, title, desc, lbls, prio=2, parent=None, itype="task": (
+            out.created.append((title, desc)) or f"h-{len(out.created)}"
+        ),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.bd_create",
+        lambda db, title, desc, lbls, prio=2, parent=None, itype="task": (
+            out.created.append((title, desc)) or f"h-{len(out.created)}"
+        ),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.bd_create",
         lambda db, title, desc, lbls, prio=2, parent=None, itype="task": (
             out.created.append((title, desc)) or f"h-{len(out.created)}"
         ),
@@ -132,9 +171,13 @@ def env(tmp_path, monkeypatch):
         out.calls.append(args)
         return real_git(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
     monkeypatch.setattr(adapters_git, "git", spy)
-    monkeypatch.setattr(pipeline, "git", spy)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.git", spy)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.git", spy)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.git", spy)
     real_move = adapters_git.GitVcs.move_branch
 
     def move(self, target, new, old, *, allowed, message=""):
@@ -202,7 +245,12 @@ def git_words(env):
 def test_req292_stop_while_waiting_keeps_the_recorded_release(env, monkeypatch):
     saved: list[dict] = []
     monkeypatch.setattr(
-        pipeline, "save_state", lambda s: saved.append(dict(s["pipeline"]["sys"]["release"]))
+        "beads_orch.app.pipeline.run.save_state",
+        lambda s: saved.append(dict(s["pipeline"]["sys"]["release"])),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.save_state",
+        lambda s: saved.append(dict(s["pipeline"]["sys"]["release"])),
     )
     p = pool.Pool(max_parallel=lambda: 2)
     hold = threading.Event()
@@ -522,7 +570,8 @@ def test_towncrier_timeout_and_setup_failure(env, monkeypatch):
             gate_adapter.CommandRun(1, "no setup", True, 1.0),
         ]
     )
-    monkeypatch.setattr(pipeline, "run_command", lambda *a, **k: next(runs))
+    monkeypatch.setattr("beads_orch.app.pipeline.human.run_command", lambda *a, **k: next(runs))
+    monkeypatch.setattr("beads_orch.app.pipeline.release.run_command", lambda *a, **k: next(runs))
     held(run(env), "towncrier timed out after 60 s")
     held(run(env), "gate_setup failed")
 
@@ -566,23 +615,21 @@ def test_req153_g_symlink_is_unlinked_never_followed(env, gate):
 
 def test_worktree_helper_rejects_bad_names(env):
     with pytest.raises(ValueError):
-        with gitops.release_worktree("sys", "../x", "chore/release-1.0.0", env.tip):
+        with ops.release_worktree("sys", "../x", "chore/release-1.0.0", env.tip):
             pass
     with pytest.raises(ValueError):
-        with gitops.release_worktree("sys", "1.0.0", "-b", env.tip):
+        with ops.release_worktree("sys", "1.0.0", "-b", env.tip):
             pass
 
 
 def test_worktree_add_failure_is_reported(env):
     with pytest.raises(RuntimeError, match="git worktree add failed"):
-        with gitops.release_worktree("sys", "1.0.0", "chore/release-1.0.0", "0" * 40):
+        with ops.release_worktree("sys", "1.0.0", "chore/release-1.0.0", "0" * 40):
             pass
     git(env.repo, "branch", "chore/release-1.0.0", env.tip)
     git(env.repo, "worktree", "add", str(env.wt / "other"), "chore/release-1.0.0")
     with pytest.raises(RuntimeError, match="git worktree add failed"):
-        with gitops.release_worktree(
-            "sys", "1.0.0", "chore/release-1.0.0", env.tip, reuse=(env.tip,)
-        ):
+        with ops.release_worktree("sys", "1.0.0", "chore/release-1.0.0", env.tip, reuse=(env.tip,)):
             pass
 
 
@@ -609,7 +656,11 @@ class _VcsProxy:
 
 def patch_merge(monkeypatch, merge):
     real_vcs = gitops.vcs
-    monkeypatch.setattr(gitops, "vcs", lambda db: _VcsProxy(real_vcs(db), merge))
+    monkeypatch.setattr("beads_orch.app.gitops.vcs", lambda db: _VcsProxy(real_vcs(db), merge))
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.vcs", lambda db: _VcsProxy(real_vcs(db), merge)
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.vcs", lambda db: _VcsProxy(real_vcs(db), merge))
 
 
 def fail_once(monkeypatch, name, result):
@@ -625,13 +676,13 @@ def fail_once(monkeypatch, name, result):
 
 def move_after_tag(env, monkeypatch, mover=moved_develop):
     """develop moves after step 4 (the tag), so step 5 meets a moved base."""
-    real = pipeline.create_tag
+    real = app_pipeline_release.create_tag
 
     def tag_and_move(*a):
         real(*a)
         mover(env)
 
-    monkeypatch.setattr(pipeline, "create_tag", tag_and_move)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.create_tag", tag_and_move)
 
 
 def moved_fragment(env):
@@ -684,9 +735,9 @@ def test_req287_skip_release_keeps_only_a_verified_tag(env, monkeypatch, scenari
         move_after_tag(env, monkeypatch, moved_fragment)
 
     env.cfg.update({"steps": ["release", "command:install"], "commands": {"install": "echo {tag}"}})
-    hooks.step_kind("command:", builtin=True)(pipeline._command)
+    hooks.step_kind("command:", builtin=True)(human._command)
     outputs = []
-    monkeypatch.setattr(pipeline, "_write_log", lambda db, step, output: outputs.append(output))
+    monkeypatch.setattr(human, "_write_log", lambda db, step, output: outputs.append(output))
     s = start(env, steps=["release", "command:install"])
     e = tick(s)
     held(e, "merge into" if scenario == "before tag" else "merge back conflicts")
@@ -804,9 +855,9 @@ def test_req285_planted_merge_hooks_do_not_run(env, monkeypatch):
 )
 def test_req285_merge_back_diff_violation_resets_the_branch(env, monkeypatch, verdict, message):
     move_after_tag(env, monkeypatch)
-    real = pipeline._diff_violation
+    real = release._diff_violation
     monkeypatch.setattr(
-        pipeline,
+        release,
         "_diff_violation",
         lambda db, old, *a: real(db, old, *a) if old == env.tip else verdict,
     )
@@ -851,13 +902,13 @@ def test_req153_e_release_commit_parent_is_checked(env, monkeypatch):
 @pytest.mark.req("REQ-153")
 def test_req153_e_main_moved_before_step_5_holds(env, monkeypatch):
     s = start(env)
-    real = pipeline.create_tag
+    real = app_pipeline_release.create_tag
 
     def tag_and_move(*a):
         real(*a)
         git(env.repo, "branch", "-f", "main", env.tip)  # somebody moved main
 
-    monkeypatch.setattr(pipeline, "create_tag", tag_and_move)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.create_tag", tag_and_move)
     e = tick(s)
     held(e, "refs/heads/main moved since the release commit")
     assert env.moves == ["main"] and rev(env, "develop") == env.tip
@@ -883,13 +934,13 @@ def test_step_3_and_5_failure_kinds(env, monkeypatch):
 
 @pytest.mark.req("REQ-153")
 def test_req153_a_guards_are_consulted(env, monkeypatch):
-    monkeypatch.setattr(pipeline, "release_movable", lambda db, t: False)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.release_movable", lambda db, t: False)
     e = run(env)
     held(e, "main is not a branch orch may move")
 
 
 def test_base_not_movable_at_step_5(env, monkeypatch):
-    monkeypatch.setattr(gitops, "movable", lambda db, t, s: False)
+    monkeypatch.setattr("beads_orch.app.gitops.movable", lambda db, t, s: False)
     held(run(env), "develop is not a branch orch may move")
 
 
@@ -914,7 +965,7 @@ def test_entry_without_a_commit_or_release_branch(env):
 
 
 def test_changelog_violation_parser():
-    v = pipeline._changelog_violation
+    v = release._changelog_violation
     assert (
         v(
             " D changelog.d/a.md\0D  changelog.d/b.md\0 M NEWS.rst\0?? NEWS.rst\0",
@@ -953,7 +1004,7 @@ def test_req153_f_gate_planted_pre_commit_hook_does_not_run(env):
     ],
 )
 def test_req153_f_commit_diff_violation_resets_the_branch(env, monkeypatch, verdict, message):
-    monkeypatch.setattr(pipeline, "_diff_violation", lambda *a: verdict)
+    monkeypatch.setattr(release, "_diff_violation", lambda *a: verdict)
     held(run(env), message)
     assert git(env.repo, "rev-parse", "chore/release-0.17.0") == env.tip
     assert env.moves == [] and not worktrees(env)
@@ -1108,8 +1159,8 @@ def test_req158_b_conflict_paths_are_cleaned_and_one_line(env, monkeypatch):
 )
 def test_req287_forged_release_values_are_not_kept_on_skip(env, monkeypatch, key, value):
     env.cfg.update({"steps": ["release", "command:install"], "commands": {"install": "echo {tag}"}})
-    hooks.step_kind("command:", builtin=True)(pipeline._command)
-    monkeypatch.setattr(pipeline, "_write_log", lambda db, step, output: None)
+    hooks.step_kind("command:", builtin=True)(human._command)
+    monkeypatch.setattr(human, "_write_log", lambda db, step, output: None)
     move_after_tag(env, monkeypatch, moved_fragment)
     s = start(env, steps=["release", "command:install"])
     e = tick(s)
@@ -1181,10 +1232,13 @@ def test_req292_wait_log_line_is_one_clean_line(env):
 
 def one_log(env, monkeypatch):
     """Pipeline and progress lines in one list, in order."""
-    from beads_orch import progress
+    from beads_orch.platform import progress
 
     lines: list[str] = []
-    monkeypatch.setattr(pipeline, "log", lines.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lines.append)
     monkeypatch.setattr(progress, "log", lines.append)
     return lines
 
@@ -1192,7 +1246,9 @@ def one_log(env, monkeypatch):
 @pytest.mark.req("REQ-297")
 def test_req297_release_start_lines(env, monkeypatch):
     lines = one_log(env, monkeypatch)
-    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.notify_event", lambda *a, **k: None)
     e = run(env)
     assert e["state"] == "done"
     wanted = [
@@ -1212,7 +1268,9 @@ def test_req297_release_start_lines(env, monkeypatch):
 def test_req297_release_resume_start_lines(env, monkeypatch):
     """A resume after a hold with the release commit recorded skips the gate sub-step."""
     lines = one_log(env, monkeypatch)
-    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.notify_event", lambda *a, **k: None)
     fail_once(monkeypatch, "merge_into", (False, "conflict", "target moved: x"))
     s = start(env)
     held(tick(s), "merge into main failed (conflict)")
@@ -1225,7 +1283,13 @@ def test_req297_release_resume_start_lines(env, monkeypatch):
 @pytest.mark.req("REQ-298")
 def test_req298_release_notification(env, monkeypatch):
     sent: list[tuple] = []
-    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.notify_event", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.notify_event", lambda *a, **k: sent.append(a)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.notify_event", lambda *a, **k: sent.append(a)
+    )
     monkeypatch.setattr(reactions, "notify_event", lambda *a, **k: sent.append(a))
     assert run(env)["state"] == "done"
     assert sent == [
@@ -1259,7 +1323,13 @@ def test_req298_release_notification_names_every_unreleased_change(
     env, monkeypatch, names, own, text
 ):
     sent: list[tuple] = []
-    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.notify_event", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.notify_event", lambda *a, **k: sent.append(a)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.notify_event", lambda *a, **k: sent.append(a)
+    )
     monkeypatch.setattr(reactions, "notify_event", lambda *a, **k: sent.append(a))
     recs = {
         f"sys:{x}@{'a' * 40}": {"db": "sys", "name": x, "ticket": f"beads-orch-a{i}"}
@@ -1275,7 +1345,9 @@ def test_req298_failing_notification_leaves_the_release_done(env, monkeypatch):
     def boom(*a, **k):
         raise OSError("no bus")
 
-    monkeypatch.setattr(pipeline, "notify_event", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.notify_event", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.notify_event", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.notify_event", boom)
     monkeypatch.setattr(reactions, "notify_event", boom)
     e = run(env)
     assert e["state"] == "done" and e["message"] == "released v0.17.0"
@@ -1288,10 +1360,12 @@ def test_req299_failing_activity_writer_and_estimate_leave_the_release_done(
     env, monkeypatch, tmp_path
 ):
     """Threat-model RV4: a raising writer, estimate and heartbeat never change the outcome."""
-    from beads_orch import journal, progress
+    from beads_orch.platform import journal, progress
 
     lines = one_log(env, monkeypatch)
-    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.notify_event", lambda *a, **k: None)
 
     def broken(*a, **kw):
         raise OSError("down")
@@ -1378,7 +1452,7 @@ def test_req600_publish_fails(env, monkeypatch):
 @pytest.mark.req("REQ-602")
 def test_req602_same_line_as_before(env):
     env.cfg.update({"steps": ["command:install"], "commands": {"install": "exit 1"}})
-    hooks.step_kind("command:", builtin=True)(pipeline._command)
+    hooks.step_kind("command:", builtin=True)(human._command)
     e = run(env, steps=["command:install"])
     assert e["state"] == "held"
     (line,) = env.journal
@@ -1404,7 +1478,7 @@ def test_req602_release_run_command_install_line(env, monkeypatch):
         "commands": {"install": "exit 1"},
     }
     monkeypatch.setattr(pipeline.C, "releases", {"sys": table}, raising=False)
-    hooks.step_kind("command:", builtin=True)(pipeline._command)
+    hooks.step_kind("command:", builtin=True)(human._command)
     e = start(env, steps=["command:install"])["pipeline"]["sys"]
     s = {"release_pipeline": {"sys": e}}
     pipeline.tick(s, NOW, **NEVER)
@@ -1481,7 +1555,15 @@ def test_req653_merge_back_conflicts(env, monkeypatch):
     move_after_tag(env, monkeypatch, moved_fragment)
     seen = published(env, monkeypatch)
     logged = []
-    monkeypatch.setattr(gitops, "log", lambda *a: logged.append(" ".join(map(str, a))))
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.log", lambda *a: logged.append(" ".join(map(str, a)))
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.log", lambda *a: logged.append(" ".join(map(str, a)))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.log", lambda *a: logged.append(" ".join(map(str, a)))
+    )
     e = tick(start(env))
     dev = rev(env, "develop")
     held(

@@ -6,8 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, config, openspec, speckit
-from beads_orch.config import Config
+from beads_orch.adapters import openspec, speckit
+from beads_orch.app.cli import parser, work
+from beads_orch.platform import config
+from beads_orch.platform.config import Config
+from tests.cli_modules import having as cli_having
 
 
 def load(monkeypatch, tmp_path, repo_extra="", prompts=None):
@@ -18,12 +21,12 @@ def load(monkeypatch, tmp_path, repo_extra="", prompts=None):
         head + '[repos.s]\npath = "s"\nbase_branch = "main"\n' + repo_extra + "[roles]\n"
     )
     c = Config().load(tmp_path / "orch.toml")
-    for mod in (cli, speckit, openspec, config):
+    for mod in (*cli_having("C"), speckit, openspec, config):
         monkeypatch.setattr(mod, "C", c)
     return c
 
 
-def run(fmt, repo=None, cmd=cli.cmd_spec_context):
+def run(fmt, repo=None, cmd=work.cmd_spec_context):
     return cmd(SimpleNamespace(repo=repo, format=fmt, write=False, force=False))
 
 
@@ -123,7 +126,7 @@ def test_req469_unknown_repo_or_format(monkeypatch, tmp_path, capsys):
     assert run("openspec", repo="nope") == 2
     assert capsys.readouterr().out == ""
     with pytest.raises(SystemExit) as e:
-        cli.build_parser().parse_args(["spec-context", "--format", "word"])
+        parser.build_parser().parse_args(["spec-context", "--format", "word"])
     assert e.value.code == 2
     assert capsys.readouterr().out == ""
 
@@ -132,7 +135,7 @@ def test_req471_alias_output(monkeypatch, tmp_path, capsys):
     load(monkeypatch, tmp_path, EXTRA)
     run("speckit")
     expected = capsys.readouterr().out
-    assert cli.cmd_spec_constitution(SimpleNamespace(repo=None)) == 0
+    assert work.cmd_spec_constitution(SimpleNamespace(repo=None)) == 0
     got = capsys.readouterr()
     assert got.out == expected
     assert "spec-context --format speckit" in got.err

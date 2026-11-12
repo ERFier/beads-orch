@@ -9,8 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, cli, gitops
-from beads_orch.config import Config
+from beads_orch.app import agents, gitops
+from beads_orch.app.cli import parser, show
+from beads_orch.platform.config import Config
 from beads_orch.store.questions import question_from
 from beads_orch.store.tickets import tickets
 
@@ -93,10 +94,30 @@ def _ticket(monkeypatch, *, notes="", findings=None):
         "tickets": {},
         "questions": {},
     }
-    monkeypatch.setattr(cli, "find_db", lambda tid, s=None: "app")
-    monkeypatch.setattr(cli, "issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.checks.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.show.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.control.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.approve.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.setup.find_db", lambda tid, s=None: "app")
+    monkeypatch.setattr("beads_orch.app.cli.checks.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.show.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.approve.issue", lambda db, tid: ticket)
+    monkeypatch.setattr("beads_orch.app.cli.questions.issue", lambda db, tid: ticket)
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
-    monkeypatch.setattr(cli, "load_state", lambda: state)
+    monkeypatch.setattr("beads_orch.app.cli.parser.load_state", lambda: state)
+    monkeypatch.setattr("beads_orch.app.cli.checks.load_state", lambda: state)
+    monkeypatch.setattr("beads_orch.app.cli.show.load_state", lambda: state)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", lambda: state)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", lambda: state)
+    monkeypatch.setattr("beads_orch.app.cli.control.load_state", lambda: state)
+    monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", lambda: state)
+    monkeypatch.setattr("beads_orch.app.cli.status.load_state", lambda: state)
+    monkeypatch.setattr("beads_orch.app.cli.approve.load_state", lambda: state)
+    monkeypatch.setattr("beads_orch.app.cli.questions.load_state", lambda: state)
+    monkeypatch.setattr("beads_orch.app.cli.work.load_state", lambda: state)
     monkeypatch.setattr(
         agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
     )
@@ -109,8 +130,8 @@ def _ticket(monkeypatch, *, notes="", findings=None):
 
 
 def _run(capsys, *args):
-    a = cli.build_parser().parse_args(["prompts", "show", *args])
-    rc = cli.cmd_prompts(a)
+    a = parser.build_parser().parse_args(["prompts", "show", *args])
+    rc = show.cmd_prompts(a)
     out = capsys.readouterr()
     return rc, out.out, out.err
 

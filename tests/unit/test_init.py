@@ -9,9 +9,9 @@ from importlib import resources
 
 import pytest
 
-from beads_orch.cli import detect_gate, toml_str
-from beads_orch.config import Config
-from beads_orch.doctor import Context, _check_secrets
+from beads_orch.app.cli.setup import detect_gate, toml_str
+from beads_orch.app.doctor import Context, _check_secrets
+from beads_orch.platform.config import Config
 from tests.integration.test_init import _run_init, _scan_for_denylist
 
 
@@ -134,7 +134,7 @@ def test_detect_gate_ignores_oversized_package_json(tmp_path):
 
 
 def test_req379_hint_after_detection(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    monkeypatch.setattr("beads_orch.app.cli.setup.detect_base_branch", lambda cwd: ("main", True))
     (tmp_path / "go.mod").write_text("module example\n", encoding="utf-8")
     _run_init(monkeypatch, tmp_path)
     output = capsys.readouterr().out
@@ -150,7 +150,7 @@ def test_req379_hint_after_detection(tmp_path, monkeypatch, capsys):
 
 
 def test_req379_pointer_in_written_file(tmp_path, monkeypatch):
-    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    monkeypatch.setattr("beads_orch.app.cli.setup.detect_base_branch", lambda cwd: ("main", True))
     _run_init(monkeypatch, tmp_path)
     Config().load(tmp_path / "orch.toml")
     comments = [
@@ -164,7 +164,7 @@ def test_req379_pointer_in_written_file(tmp_path, monkeypatch):
 
 
 def test_detected_package_json_is_written_as_data(tmp_path, monkeypatch):
-    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    monkeypatch.setattr("beads_orch.app.cli.setup.detect_base_branch", lambda cwd: ("main", True))
     (tmp_path / "package.json").write_text(
         '{"scripts": {"test": "jest; touch pwned"}}', encoding="utf-8"
     )
@@ -176,7 +176,7 @@ def test_detected_package_json_is_written_as_data(tmp_path, monkeypatch):
 
 
 def test_package_json_without_test_script_writes_empty_gate(tmp_path, monkeypatch, capsys):
-    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    monkeypatch.setattr("beads_orch.app.cli.setup.detect_base_branch", lambda cwd: ("main", True))
     (tmp_path / "package.json").write_text("{}", encoding="utf-8")
     _run_init(monkeypatch, tmp_path)
     text = (tmp_path / "orch.toml").read_text(encoding="utf-8")
@@ -370,7 +370,7 @@ _HOSTILE_KINDS = [
 
 @pytest.mark.parametrize("kind", _HOSTILE_KINDS)
 def test_req379_hostile_package_json_is_data(tmp_path, monkeypatch, kind):
-    monkeypatch.setattr("beads_orch.cli.detect_base_branch", lambda cwd: ("main", True))
+    monkeypatch.setattr("beads_orch.app.cli.setup.detect_base_branch", lambda cwd: ("main", True))
     expected = _hostile_package_json(tmp_path, kind)
     assert detect_gate(tmp_path) == expected
     _run_init(monkeypatch, tmp_path)
@@ -536,7 +536,8 @@ def test_templates_notify_lines_load_uncommented(tmp_path, monkeypatch, workspac
 def test_req480_agent_programs(tmp_path, monkeypatch):
     import subprocess
 
-    from beads_orch import cli, util
+    from beads_orch.app.cli import setup
+    from beads_orch.platform import util
 
     def no_process(*a, **k):
         raise AssertionError("process started")
@@ -545,16 +546,16 @@ def test_req480_agent_programs(tmp_path, monkeypatch):
     monkeypatch.setattr(
         util, "program_path", lambda p: "/usr/bin/claude" if p == "claude" else None
     )
-    monkeypatch.setattr(cli, "detect_base_branch", lambda cwd: ("main", False))
-    inv = cli.detect_inventory(tmp_path)
+    monkeypatch.setattr(setup, "detect_base_branch", lambda cwd: ("main", False))
+    inv = setup.detect_inventory(tmp_path)
     assert inv["agent_programs"] == {"claude": True, "codex": False}
 
 
 def test_req480_nothing_detected(tmp_path, monkeypatch):
-    from beads_orch import cli
+    from beads_orch.app.cli import setup
 
-    monkeypatch.setattr(cli, "detect_base_branch", lambda cwd: ("main", False))
-    inv = cli.detect_inventory(tmp_path)
+    monkeypatch.setattr(setup, "detect_base_branch", lambda cwd: ("main", False))
+    inv = setup.detect_inventory(tmp_path)
     assert inv["test_command"] == {"value": "", "detected": False}
     assert inv["spec_formats"] == []
     assert inv["decision_sources"] == []
@@ -562,10 +563,10 @@ def test_req480_nothing_detected(tmp_path, monkeypatch):
 
 
 def _inventory(tmp_path, monkeypatch):
-    from beads_orch import cli
+    from beads_orch.app.cli import setup
 
-    monkeypatch.setattr(cli, "detect_base_branch", lambda cwd: ("main", False))
-    return cli.detect_inventory(tmp_path)
+    monkeypatch.setattr(setup, "detect_base_branch", lambda cwd: ("main", False))
+    return setup.detect_inventory(tmp_path)
 
 
 @pytest.mark.parametrize(

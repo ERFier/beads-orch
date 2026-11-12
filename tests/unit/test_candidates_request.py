@@ -7,9 +7,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import beads
-from beads_orch import candidates as cand
-from beads_orch.config import C
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.app import candidates as cand
+from beads_orch.platform.config import C
 
 NOW = datetime(2026, 10, 19, 12, 0, 0, tzinfo=UTC)
 STAMP = "2026-10-19T12:00:00Z"
@@ -18,6 +18,7 @@ STAMP = "2026-10-19T12:00:00Z"
 @pytest.fixture(autouse=True)
 def env(monkeypatch):
     monkeypatch.setattr(cand, "all_dbs", lambda: ["sys", "x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys", "x"])
     monkeypatch.setattr(C, "system", "sys", raising=False)
     monkeypatch.setattr(C, "candidates", {"role": "rank"}, raising=False)
     monkeypatch.setattr(cand, "log", lambda m: logs.append(m))

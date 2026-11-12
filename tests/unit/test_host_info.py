@@ -10,9 +10,10 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import journal, schedule
-from beads_orch.config import C
-from beads_orch.schedule import Active, ScheduleError, active, describe, host_info, load
+import beads_orch
+from beads_orch.platform import journal, schedule
+from beads_orch.platform.config import C
+from beads_orch.platform.schedule import Active, ScheduleError, active, describe, host_info, load
 
 MACHINE_ID = "0123456789abcdef0123456789abcdef"
 UPPER_ID = "ABCDEF0123456789ABCDEF0123456789"
@@ -347,12 +348,12 @@ def test_req334_hj4_unreadable_sources_give_null_never_raise(host_env, monkeypat
 def test_req337_hj5_only_journal_writes_and_estimates_read_the_host():
     import ast
 
-    src = Path(schedule.__file__).parent
+    src = Path(beads_orch.__file__).parent
     users: dict[str, set[str]] = {}
-    for file in sorted([*src.glob("*.py"), *src.glob("app/*.py")]):
+    for file in sorted(p for p in src.rglob("*.py") if "__pycache__" not in p.parts):
         if file.name == "schedule.py":
             continue
-        name = f"{file.parent.name}/{file.name}" if file.parent.name == "app" else file.name
+        name = file.relative_to(src).as_posix()  # every layer folder (ADR-0168)
         tree = ast.parse(file.read_text(encoding="utf-8"))
         for fn in ast.walk(tree):
             if not isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef):
@@ -362,5 +363,5 @@ def test_req337_hj5_only_journal_writes_and_estimates_read_the_host():
                 users.setdefault(name, set()).add(fn.name)
     # agent line writer (agents), admission estimate (pool) and gate line writer (app/gate): reports only
     assert users["app/gate.py"] == {"journal_gate"}
-    assert users["pool.py"] == {"pool_need"}
-    assert set(users) == {"agents.py", "app/gate.py", "pool.py"}
+    assert users["app/pool.py"] == {"pool_need"}
+    assert set(users) == {"adapters/agents.py", "app/gate.py", "app/pool.py"}

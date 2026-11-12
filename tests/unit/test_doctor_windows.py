@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import doctor, pool
-from beads_orch.doctor import Context, Result
+from beads_orch.app import doctor, pool
+from beads_orch.app.doctor import Context, Result
 
 GIT_BIN = r"C:\Program Files\Git\bin"
 GIT_USR = r"C:\Program Files\Git\usr\bin"

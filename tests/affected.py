@@ -30,6 +30,7 @@ READERS: dict[str, tuple[str, ...]] = {
     "tests/integration/test_e2e_marker.py": (),
     "tests/integration/test_extending.py": ("changelog.d/", "CHANGELOG.md"),
     "tests/integration/test_fake_agent.py": (),
+    "tests/integration/test_move_module.py": (),
     "tests/integration/test_gitops.py": ("src/beads_orch/",),
     "tests/integration/test_orch_bg_lifetime.py": (),
     "tests/integration/test_orch_stats.py": (),
@@ -132,7 +133,7 @@ def _imports(tree: ast.AST, module: str) -> set[str]:
     return names
 
 
-_CLI_ROOTS = ("beads_orch.cli", "beads_orch.__main__", "beads_orch.agentcli")
+_CLI_ROOTS = ("beads_orch.__main__", "beads_orch.app.cli.main", "beads_orch.app.cli.agent")
 _DRIVER_NAMES = frozenset({"workspace", "Workspace", "subprocess"})
 
 

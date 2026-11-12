@@ -70,7 +70,7 @@ MOVED: dict[str, str] = {
         ],
         "adapters.gate",
     ),
-    "pool_need": "pool",
+    "pool_need": "app.pool",
     **dict.fromkeys(
         [
             "run_gate",
@@ -134,17 +134,17 @@ OLD_NAMES = frozenset(
 # Same name, different meaning: module -> reason. Such a module is not a second definition.
 UNRELATED: dict[str, dict[str, str]] = {
     "fingerprint": {
-        "approval": "the stored decision's fingerprint (branch tip and policy), not a gate plan's",
-        "layers": "the reload fingerprint of source files and config tips, not a gate's",
+        "app.approval": "the stored decision's fingerprint (branch tip and policy), not a gate plan's",
+        "platform.layers": "the reload fingerprint of source files and config tips, not a gate's",
     },
     "status_word": {
-        "journal": "the status field of a parsed agent result line (ADR-0022), not a gate verdict",
+        "platform.journal": "the status field of a parsed agent result line (ADR-0022), not a gate verdict",
     },
     "plan": {
         "services.debt": "the debt cap/dedupe plan (ADR-0166 Decision 1, REQ-717), not a gate plan",
     },
     "gate_profile": {
-        "journal": "reads the host and worker profile of a journal line (ADR-0064), not the "
+        "platform.journal": "reads the host and worker profile of a journal line (ADR-0064), not the "
         "thread-local readings of a stage",
     },
 }
@@ -236,19 +236,22 @@ def owner_failures(modules: Mapping[str, str]) -> list[str]:
 
 
 def imports_of(module: str, source: str, target: str) -> list[str]:
-    """`module:line` for every import of the sibling module `target` in `source`."""
+    """`module:line` for every import of module `target` (dotted, below beads_orch) in `source`.
+
+    Relative imports resolve from `module`'s package, so a move into a layer folder keeps
+    them visible (ADR-0168)."""
+    package = module.split(".")[:-1]
+    parent, _, leaf = target.rpartition(".")
     found = []
     for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.ImportFrom):
             names = [a.name for a in node.names]
-            if node.level == 1 and (
-                node.module == target or (node.module is None and target in names)
-            ):
-                found.append(f"{module}:{node.lineno}")
-            elif node.level == 0 and (
-                node.module == f"beads_orch.{target}"
-                or (node.module == "beads_orch" and target in names)
-            ):
+            if node.level:
+                base = package[: len(package) - (node.level - 1)]
+                absmod = ".".join([*base, *(node.module.split(".") if node.module else [])])
+            else:
+                absmod = (node.module or "").removeprefix("beads_orch").lstrip(".")
+            if absmod == target or (absmod == parent and leaf in names):
                 found.append(f"{module}:{node.lineno}")
         elif isinstance(node, ast.Import):
             if any(a.name == f"beads_orch.{target}" for a in node.names):
@@ -257,10 +260,19 @@ def imports_of(module: str, source: str, target: str) -> list[str]:
 
 
 def test_req692_backend_imports_gitops():
-    real = (SOURCE / "gatebackends.py").read_text(encoding="utf-8")
-    assert imports_of("gatebackends", real, "gitops") == []
-    snippet = "def f():\n    x = 1\n    from . import gitops\n    return gitops\n"
-    assert imports_of("gatebackends", snippet, "gitops") == ["gatebackends:3"]
+    real = (SOURCE / "adapters" / "gatebackends.py").read_text(encoding="utf-8")
+    assert imports_of("adapters.gatebackends", real, "app.gitops") == []
+    snippet = "def f():\n    x = 1\n    from ..app import gitops\n    return gitops\n"
+    assert imports_of("adapters.gatebackends", snippet, "app.gitops") == ["adapters.gatebackends:3"]
+    snippet = (
+        "def f():\n    from ..app import gitops as g\n    from beads_orch.app.gitops import x\n"
+    )
+    assert imports_of("adapters.gatebackends", snippet, "app.gitops") == [
+        "adapters.gatebackends:2",
+        "adapters.gatebackends:3",
+    ]
+    sibling = "from . import gitops\n"  # adapters.gitops, another module: not counted
+    assert imports_of("adapters.gatebackends", sibling, "app.gitops") == []
 
 
 def test_req692_adapter_copies_equal_services_gate():
@@ -285,7 +297,8 @@ def test_req692_adapter_copies_equal_services_gate():
 
 def test_req694_re_export_found():
     """gitops neither defines nor imports a moved or old gate name (REQ-694)."""
-    assert gitops_failures(sources()["gitops"]) == []
+    modules = sources()
+    assert gitops_failures(modules["app.gitops"] + modules["adapters.git.ops"]) == []
     snippet = "from .app.gate import run_gate\n"
     failures = gitops_failures(snippet)
     assert len(failures) == 1
@@ -306,9 +319,10 @@ def test_req694_name_defined_twice():
 def test_req694_tree_clean():
     """The real tree passes all REQ-692 and REQ-694 checks."""
     modules = sources()
-    assert gitops_failures(modules["gitops"]) == []
+    assert gitops_failures(modules["app.gitops"]) == []
+    assert gitops_failures(modules["adapters.git.ops"]) == []
     assert owner_failures(modules) == []
-    assert imports_of("gatebackends", modules["gatebackends"], "gitops") == []
+    assert imports_of("adapters.gatebackends", modules["adapters.gatebackends"], "app.gitops") == []
 
 
 # --- REQ-692 / REQ-693 / REQ-32 / REQ-416: where the gate shell and the TEST: line are used ---
@@ -316,10 +330,15 @@ def test_req694_tree_clean():
 # Modules (besides adapters.gate and gatebackends) that mention `gate_shell` in a list display
 # without running a gate: services.gate hashes it into the fingerprint (REQ-46), doctor probes the
 # configured shell (`gate-shell` check). Neither runs the TEST: line or a gate stage.
-SHELL_NOT_A_GATE_COMMAND = {"services.gate", "doctor"}
-SHELL_OWNERS = {"adapters.gate", "gatebackends"}
+SHELL_NOT_A_GATE_COMMAND = {"services.gate", "app.doctor"}
+SHELL_OWNERS = {"adapters.gate", "adapters.gatebackends"}
 # pipeline refuses a description with a second TEST: line; it never reads the command.
-TEST_LINE_NOT_A_READER = {"pipeline"}
+TEST_LINE_NOT_A_READER = {
+    "app.pipeline.run",
+    "app.pipeline.human",
+    "app.pipeline.propose",
+    "app.pipeline.release",
+}
 
 
 def _mentions_gate_shell(node: ast.AST) -> bool:
@@ -351,7 +370,7 @@ def test_req692_gate_shell_only_in_adapter():
     ]
     assert bad == []
     # the shell backend really builds the command: the check is not vacuous
-    assert gate_shell_commands("gatebackends", modules["gatebackends"])
+    assert gate_shell_commands("adapters.gatebackends", modules["adapters.gatebackends"])
     snippet = "def f(C, script):\n    return [*C.gate_shell, script]\n"
     assert gate_shell_commands("elsewhere", snippet) == ["elsewhere:2"]
     assert gate_shell_commands("elsewhere", "def f(gate_shell):\n    return (*gate_shell, 'x')\n")

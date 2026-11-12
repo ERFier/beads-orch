@@ -30,8 +30,8 @@ EVIL = {
 }
 
 PLUGIN = f"""
-from beads_orch import hooks
-from beads_orch.strategies import Strategy
+from beads_orch.platform import hooks
+from beads_orch.adapters.strategies import Strategy
 
 
 @hooks.strategy("evil")

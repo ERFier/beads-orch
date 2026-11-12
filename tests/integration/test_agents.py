@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import agents
+from beads_orch.adapters import agents as adapters_agents
+from beads_orch.app import agents
 
 # --- result_path and $RESULT_PATH (ADR-0017) -------------------------------------------------
 
@@ -14,19 +15,19 @@ from beads_orch import agents
 
 def test_worktree_changed_untracked_and_clean(tmp_path):
     repo = _repo(tmp_path / "repo")
-    assert agents.worktree_changed(repo) is False
+    assert adapters_agents.worktree_changed(repo) is False
     (repo / "f.txt").write_text("x")
-    assert agents.worktree_changed(repo) is True
+    assert adapters_agents.worktree_changed(repo) is True
 
 
 def test_worktree_changed_subdir_and_plain_dir_are_not_changed(tmp_path):
     repo = _repo(tmp_path / "repo")
     (repo / "sub").mkdir()
     (repo / "sub" / "f.txt").write_text("x")
-    assert agents.worktree_changed(repo / "sub") is False
+    assert adapters_agents.worktree_changed(repo / "sub") is False
     plain = tmp_path / "plain"
     plain.mkdir()
-    assert agents.worktree_changed(plain) is False
+    assert adapters_agents.worktree_changed(plain) is False
 
 
 def _repo(path):
@@ -53,7 +54,7 @@ def _tool_script(tmp_path, name):
 
 
 def _agent_env(tmp_path, monkeypatch, tool):
-    from beads_orch import pool
+    from beads_orch.app import pool
 
     monkeypatch.setattr(agents.C, "tools", {"t": tool}, raising=False)
     monkeypatch.setattr(agents.C, "logs", tmp_path / "logs", raising=False)
@@ -96,7 +97,7 @@ def test_req265_agent_run_outside_orch_run_starts_at_once(tmp_path, monkeypatch)
 def test_req265_tool_limit_second_run_starts_after_first_ended(tmp_path, monkeypatch):
     import threading
 
-    from beads_orch import schedule
+    from beads_orch.platform import schedule
 
     pool = _agent_env(tmp_path, monkeypatch, {"cmd": ["x"], "max_parallel": 1})
     pool.install(pool.Admission(limits=lambda: schedule.Active(max_parallel=2, max_gates=2)))
@@ -134,7 +135,7 @@ def test_req265_tool_limit_applies_per_tool(tmp_path, monkeypatch):
     import threading
     import time
 
-    from beads_orch import schedule
+    from beads_orch.platform import schedule
 
     cfg = {"cmd": ["x"], "max_parallel": 1}
     pool = _agent_env(tmp_path, monkeypatch, cfg)
@@ -178,7 +179,7 @@ def _failing_run(kind, tmp_path, monkeypatch):
 def test_req265_failed_agent_run_releases_its_tool_slot(tmp_path, monkeypatch, kind):
     import threading
 
-    from beads_orch import schedule
+    from beads_orch.platform import schedule
 
     pool = _agent_env(tmp_path, monkeypatch, {"cmd": ["x"], "max_parallel": 1})
     adm = pool.Admission(limits=lambda: schedule.Active(max_parallel=2, max_gates=1))

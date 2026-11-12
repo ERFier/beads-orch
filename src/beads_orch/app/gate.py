@@ -13,20 +13,20 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .. import hooks, journal
 from ..adapters import gate as gate_adapter
-from ..beads import flaky_note, issue
-from ..config import C, base_of, key
-from ..gatebackends import RemoteBackend, StageResult, run_stage, stage_fingerprints
-from ..hooks import emit
-from ..notify import event as notify_event
-from ..notify import ticket_text
+from ..adapters.beads.bd import flaky_note, issue
+from ..adapters.gatebackends import RemoteBackend, StageResult, run_stage, stage_fingerprints
+from ..adapters.notify import event as notify_event
+from ..adapters.notify import ticket_text
+from ..platform import hooks, journal
+from ..platform.config import GATE_STAGES, C, base_of, key
+from ..platform.hooks import emit
+from ..platform.util import log
 from ..ports.gate_runner import GateOutcome, GateRequest
 from ..services import gate as gate_policy
 from ..services.gate import GatePlan
 from ..store.tickets import _thaw
 from ..store.tickets import tickets as ticket_repo
-from ..util import log
 
 
 def _test_line_entry(i: dict) -> str | None:
@@ -180,7 +180,7 @@ def journal_gate(*, cpus: int | None = None, **fields: Any) -> None:
     Adds `host`, `cpu_model` and `mem_mb` of `schedule.host_info()` (ADR-0064).
     """
     try:
-        from .. import schedule  # lazy: agentcli must not import it (REQ-255)
+        from ..platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
         info = gate_adapter.safe(schedule.host_info)
         journal.append_gate(
@@ -432,7 +432,7 @@ def run_gate(
             "with the same tree and command"
         )
         at = journal.now()
-        from .. import schedule  # lazy: agentcli must not import it (REQ-255)
+        from ..platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
         reused = schedule.current()
         journal_gate(
@@ -644,3 +644,43 @@ class TicketGate:
         )
         failure = None if ok else ("env" if kind == "env" else "code")
         return GateOutcome(ok, time.monotonic() - start, failure, why or "")
+
+
+def rule_components(cfg: Any, repo: str | None, paths: list[str]) -> list[dict]:
+    """For `orch config show`, per gate stage: the gate rules the paths match and the command a
+    change touching only them runs (the existing rule selection)."""
+    # lazily: layers imports schedule, which agentcli must not load (REQ-255)
+    from ..platform import layers
+
+    if repo is None or not paths:
+        return []
+    merged: layers.Merged = cfg.layers.merged
+    rules = layers._get(merged.data, f"repos.{repo}.gate_rules")
+    if not isinstance(rules, list):
+        return []
+    setting = layers.effective(merged, f"repos.{repo}.gate_rules")
+    out = []
+    for stage in GATE_STAGES:
+        eligible = [r for r in rules if stage in r.get("stages", GATE_STAGES)]
+        if not eligible:
+            continue
+        hit = [
+            {
+                "name": r["name"],
+                "paths": list(r["paths"]),
+                "source": setting.source,
+                "line": setting.line,
+            }
+            for r in eligible
+            if any(gate_policy.glob_match(g, p) for g in r["paths"] for p in paths)
+        ]
+        choice = gate_policy.choose_rules(rules, stage, tuple(paths))
+        out.append(
+            {
+                "stage": stage,
+                "rules": hit,
+                "command": choice.command or None,
+                "reason": choice.reason or None,
+            }
+        )
+    return out

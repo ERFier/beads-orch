@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import beads, decisions
-from beads_orch.config import C
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.app import decisions as app_decisions
+from beads_orch.core import decisions as core_decisions
+from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
 
@@ -20,7 +22,7 @@ def ws(workspace):
 
 def test_req357_record_fields(ws, monkeypatch):
     text = "Use one issue per decision " + "and keep it short " * 8
-    rid, sha = decisions.create(
+    rid, sha = app_decisions.create(
         DB,
         text,
         source="ticket x-1, ADR ADR-0074",
@@ -44,11 +46,11 @@ def test_req357_record_fields(ws, monkeypatch):
     assert body == f"{' '.join(text.split())}\n\nSource: ticket x-1, ADR ADR-0074"
     assert marker.startswith("orch-key: decision:")
     assert len(row["title"]) <= 80 and text.startswith(row["title"])
-    assert sha == decisions.digest(row["title"], row["description"])
+    assert sha == core_decisions.digest(row["title"], row["description"])
 
     def boom(*a, **k):
         raise AssertionError("bd called")
 
     monkeypatch.setattr(beads, "bd_create", boom)
     with pytest.raises(ValueError):
-        decisions.create(DB, "-rf is bad", source="x", adr=None, areas=[], change=None)
+        app_decisions.create(DB, "-rf is bad", source="x", adr=None, areas=[], change=None)

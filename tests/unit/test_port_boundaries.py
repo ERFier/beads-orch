@@ -14,7 +14,7 @@ Finding = tuple[int, str]
 
 def raw_bd_calls(module: str, source: str) -> list[Finding]:
     """Return (line, text) for every call of `bd` taken from beads, or of `beads.bd`."""
-    if module == "beads_orch.beads":
+    if module == "beads_orch.adapters.beads.bd":
         return []
     tree = ast.parse(source)
     names: set[str] = set()  # local names bound to beads.bd
@@ -29,7 +29,11 @@ def raw_bd_calls(module: str, source: str) -> list[Finding]:
         elif isinstance(node, ast.ImportFrom) and (node.module or "").endswith(".beads"):
             names.update(a.asname or a.name for a in node.names if a.name == "bd")
         elif isinstance(node, ast.Import):
-            mods.update(a.asname for a in node.names if a.name == "beads_orch.beads" and a.asname)
+            mods.update(
+                a.asname
+                for a in node.names
+                if a.name == "beads_orch.adapters.beads.bd" and a.asname
+            )
     found: list[Finding] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -39,12 +43,18 @@ def raw_bd_calls(module: str, source: str) -> list[Finding]:
             found.append((node.lineno, f"{f.id}(...)"))
         elif isinstance(f, ast.Attribute) and f.attr == "bd":
             base = ast.unparse(f.value)
-            if base in mods or base in ("beads", "beads_orch.beads"):
+            if base in mods or base in ("beads", "beads_orch.adapters.beads.bd"):
                 found.append((node.lineno, f"{base}.bd(...)"))
     return found
 
 
-GIT_ADAPTER = "beads_orch.adapters.git"
+GIT_ADAPTER = "beads_orch.adapters.git"  # a package (legacy-dissolution P2-7)
+
+
+def _in_git_adapter(module: str) -> bool:
+    return module == GIT_ADAPTER or module.startswith(GIT_ADAPTER + ".")
+
+
 REF_WRITERS = ("update-ref", "commit-tree")
 MOVERS = ("merge_into", "_move_branch")
 VCS_CLASSES = ("GitVcs", "Vcs", "MemoryVcs")
@@ -52,7 +62,7 @@ VCS_CLASSES = ("GitVcs", "Vcs", "MemoryVcs")
 
 def ref_writes(module: str, source: str) -> list[Finding]:
     """Return (line, text) for a ref-writing git verb passed to a call, or a mover def/import."""
-    if module == GIT_ADAPTER:
+    if _in_git_adapter(module):
         return []
     tree = ast.parse(source)
     methods = {
@@ -111,19 +121,19 @@ def tree_findings(check: Callable[[str, str], list[Finding]], root: Path = SOURC
         "from .beads import bd as raw\ndef f():\n    raw(db, 'reopen', tid)\n",
         "from . import beads\ndef f():\n    beads.bd(db, 'reopen', tid)\n",
         "from . import beads as b\ndef f():\n    b.bd(db, 'reopen', tid)\n",
-        "import beads_orch.beads\ndef f():\n    beads_orch.beads.bd(db, 'x')\n",
+        "import beads_orch.beads\ndef f():\n    beads_orch.adapters.beads.bd.bd(db, 'x')\n",
     ],
     ids=["from-import", "alias", "attribute", "aliased-module", "dotted"],
 )
 def test_req594_raw_bd_call_found(source):
-    found = raw_bd_calls("beads_orch.agents", source)
+    found = raw_bd_calls("beads_orch.app.agents", source)
     assert [line for line, _ in found] == [3]
-    assert raw_bd_calls("beads_orch.beads", source) == []
+    assert raw_bd_calls("beads_orch.adapters.beads.bd", source) == []
 
 
 def test_req594_unrelated_bd_names_pass():
     source = "def bd(x):\n    return x\nbd(1)\nother.bd(2)\n"
-    assert raw_bd_calls("beads_orch.cli", source) == []
+    assert raw_bd_calls("beads_orch.app.cli.common", source) == []
 
 
 @pytest.mark.parametrize("name", sorted(CHECKS))
@@ -140,7 +150,7 @@ def test_req594_recover_claim_argv_and_failure(monkeypatch, tmp_path):
         calls.append((args, kw))
         return None
 
-    monkeypatch.setattr("beads_orch.beads.bd", fake_bd)
+    monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", fake_bd)
     tracker("db").recover_claim("t-1")
     assert calls == [(("update", "t-1", "--status", "open", "--assignee", ""), {"check": False})]
 
@@ -149,7 +159,7 @@ def test_req594_recover_claim_argv_and_failure(monkeypatch, tmp_path):
     "source",
     [
         "from .beads import bd as run\ndef f():\n    run(db, 'x')\n",
-        "import beads_orch.beads as b\ndef f():\n    b.bd(db, 'x')\n",
+        "import beads_orch.adapters.beads.bd as b\ndef f():\n    b.bd(db, 'x')\n",
         "from . import beads\ndef outer():\n    def inner():\n        beads.bd(db, 'x')\n",
         "from . import beads\nclass K:\n    def m(self):\n        return beads.bd(db, 'x')\n",
     ],
@@ -191,7 +201,7 @@ def test_req594_findings_carry_module_and_line(tmp_path):
     ],
 )
 def test_req596_ref_write_outside_adapter(source):
-    found = ref_writes("beads_orch.gitops", source)
+    found = ref_writes("beads_orch.app.gitops", source)
     assert len(found) == 1
     assert found[0][0] == (2 if source.startswith(("def f", "class")) else 1)
     assert ref_writes(GIT_ADAPTER, source) == []
@@ -210,7 +220,7 @@ def test_req596_tree_clean():
 
 def test_req596_starred_list_literal_found():
     """`git(*["commit-tree", ...])` hides the verb in a starred list: found."""
-    found = ref_writes("beads_orch.gitops", "def f():\n    git(*['commit-tree', t, '-p', o])\n")
+    found = ref_writes("beads_orch.app.gitops", "def f():\n    git(*['commit-tree', t, '-p', o])\n")
     assert found == [(2, "git commit-tree")]
 
 
@@ -226,7 +236,7 @@ def test_req596_verb_in_module_constant_is_a_known_limitation(source):
     """KNOWN LIMITATION: `ref_writes` looks at the arguments of calls only, so a verb that sits in
     a module-level constant or list is not found there. `test_req596_verb_literal_only_in_adapter`
     closes that gap for the real tree by forbidding the verb string outside the adapter."""
-    assert ref_writes("beads_orch.gitops", source) == []
+    assert ref_writes("beads_orch.app.gitops", source) == []
 
 
 def test_req596_verb_literal_only_in_adapter():
@@ -234,7 +244,7 @@ def test_req596_verb_literal_only_in_adapter():
     found = []
     for path in sorted(SOURCE.rglob("*.py")):
         module = ".".join(path.relative_to(SOURCE.parent).with_suffix("").parts)
-        if module == GIT_ADAPTER:
+        if _in_git_adapter(module):
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
             if isinstance(node, ast.Constant) and node.value in REF_WRITERS:

@@ -124,7 +124,7 @@ A relation reads "`from` `rel` `to`". `orch graph` writes these `rel` values:
 | `asks` | question → the ticket it blocks |
 | `mirrors` | mirror row → question |
 
-Titles and dependency types pass through `flow.one_line` and the same escaping as every label.
+Titles and dependency types pass through `core.text.one_line` and the same escaping as every label.
 
 ## Validation rules
 

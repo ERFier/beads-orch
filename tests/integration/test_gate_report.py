@@ -7,10 +7,10 @@ import subprocess
 
 import pytest
 
-from beads_orch import journal
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import gate as gates
-from beads_orch.gitops import C
+from beads_orch.app.gitops import C
+from beads_orch.platform import journal
 
 JUNIT = (
     '<testsuite name="s" tests="2" failures="0" errors="0" skipped="0" time="0.5">'

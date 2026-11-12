@@ -7,10 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, hooks, pipeline
 from beads_orch.app import events
-from beads_orch.config import C
+from beads_orch.app.cli import pipeline as cli_pipeline
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core.units import ProposalRecord, RunRequest, RunState
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from beads_orch.store.runs import runs, stored
 
 STEPS = ["close-candidates", "release", "propose", "approve-proposal", "plan"]
@@ -46,10 +48,21 @@ def bd(monkeypatch):
             return {"id": tid, "status": "open"}
         return {"id": tid, "status": out.status} if out.status else {}
 
-    monkeypatch.setattr(pipeline, "issue", issue)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", issue)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", issue)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", issue)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", issue)
     monkeypatch.setattr(pipeline, "all_issues", lambda db: out.rows)
-    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: out.closed.append(tid))
-    monkeypatch.setattr(pipeline, "log", lambda line: None)
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.bd_close", lambda db, tid, reason: out.closed.append(tid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.bd_close", lambda db, tid, reason: out.closed.append(tid)
+    )
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda line: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda line: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda line: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda line: None)
     return out
 
 
@@ -94,14 +107,18 @@ def test_skip_propose_then_the_next_run_chooses_another_batch(bd, monkeypatch):
     why, e = pipeline._apply_one("sys", {"action": "skip", "step": "propose"}, _held_record(), NOW)
     assert why is None
     # A new run starts at propose (`_begin` needs a git repo, so it is stubbed here).
-    monkeypatch.setattr(pipeline, "C", SimpleNamespace(pipelines={"sys": {"steps": STEPS}}))
+    _patched = SimpleNamespace(pipelines={"sys": {"steps": STEPS}})
+    monkeypatch.setattr("beads_orch.app.pipeline.run.C", _patched)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.C", _patched)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.C", _patched)
 
     def begin(rec, db, change, at_index, now, **kw):
         return rec.evolve(
             run_state=RunState.RUNNING, index=at_index, steps=tuple(STEPS), batch=None
         )
 
-    monkeypatch.setattr(pipeline, "_begin", begin)
+    monkeypatch.setattr("beads_orch.app.pipeline.run._begin", begin)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose._begin", begin)
     why, e = pipeline._apply_one("sys", {"action": "start", "batch": "b-2"}, e, NOW)
     assert why is None
     assert e.batch == "b-2" and e.proposal is None
@@ -111,15 +128,15 @@ def test_cli_refusal_follows_the_proposal_status(bd):
     e = stored(_held_record())
     s = {"pipeline": {"sys": e}}
     skip = SimpleNamespace(action="skip", step="propose", repo="sys")
-    assert cli._pipeline_refusal(skip, s, "sys") is None  # closed: allowed
+    assert cli_pipeline._pipeline_refusal(skip, s, "sys") is None  # closed: allowed
     bd.status = "open"
-    assert cli._pipeline_refusal(skip, s, "sys") == (
+    assert cli_pipeline._pipeline_refusal(skip, s, "sys") == (
         "orch pipeline skip: close proposal ct-1.1 first"
     )
     approve = SimpleNamespace(action="skip", step="approve-proposal", repo="sys")
     e["index"] = 3  # the step is `approve-proposal`; its proposal is closed but still refused
     bd.status = "closed"
-    assert cli._pipeline_refusal(approve, s, "sys") == (
+    assert cli_pipeline._pipeline_refusal(approve, s, "sys") == (
         "orch pipeline skip: close proposal ct-1.1 first"
     )
 
@@ -133,10 +150,16 @@ AT = "2026-10-19T12:00:00Z"
 def tick_env(monkeypatch):
     """One repo `sys` with the steps `a` and `b`; logs are collected, nothing is saved."""
     out = SimpleNamespace(logs=[])
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
     monkeypatch.setattr(events, "publish", lambda *evs: None)
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     monkeypatch.setattr(C, "pipelines", {"sys": {"steps": ["a", "b"]}}, raising=False)
     return out

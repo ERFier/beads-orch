@@ -6,7 +6,8 @@ import copy
 
 import pytest
 
-from beads_orch import loop, state
+from beads_orch.app.loop import merges
+from beads_orch.store import state
 
 ENTRY = {"kind": "merge", "db": "d", "pid": 1, "started": "x", "merging": None}
 
@@ -14,7 +15,29 @@ ENTRY = {"kind": "merge", "db": "d", "pid": 1, "started": "x", "merging": None}
 @pytest.fixture
 def saves(monkeypatch):
     seen = {"saves": 0}
-    monkeypatch.setattr(loop, "save_state", lambda s: seen.__setitem__("saves", seen["saves"] + 1))
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.save_state",
+        lambda s: seen.__setitem__("saves", seen["saves"] + 1),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.save_state",
+        lambda s: seen.__setitem__("saves", seen["saves"] + 1),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.save_state",
+        lambda s: seen.__setitem__("saves", seen["saves"] + 1),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.save_state",
+        lambda s: seen.__setitem__("saves", seen["saves"] + 1),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.jobs.save_state",
+        lambda s: seen.__setitem__("saves", seen["saves"] + 1),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.save_state", lambda s: seen.__setitem__("saves", seen["saves"] + 1)
+    )
     return seen
 
 
@@ -31,7 +54,7 @@ def _state():
 
 def test_marker_set_during_merge_and_cleared(saves):
     s = _state()
-    with loop._merging(s, "t"):
+    with merges._merging(s, "t"):
         during = copy.deepcopy(s["runs"]["j-1"])
     assert during["step"] == "merge"
     assert during["merging"] == "t"
@@ -41,7 +64,7 @@ def test_marker_set_during_merge_and_cleared(saves):
 
 def test_marker_cleared_when_merge_raises(saves):
     s = _state()
-    with pytest.raises(RuntimeError), loop._merging(s, "t"):
+    with pytest.raises(RuntimeError), merges._merging(s, "t"):
         raise RuntimeError("x")
     assert s["runs"]["j-1"] == ENTRY
     assert saves["saves"] == 2
@@ -49,7 +72,7 @@ def test_marker_cleared_when_merge_raises(saves):
 
 def test_without_marker_nothing_added(saves):
     s = {}
-    with loop._merging(s, "t"):
+    with merges._merging(s, "t"):
         pass
     assert s == {}
     assert saves["saves"] == 0

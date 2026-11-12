@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
-from beads_orch.adapters.git import GitVcs
+from beads_orch.adapters.git import GitVcs, ops
+from beads_orch.app import gitops
 from beads_orch.ports.vcs import AutoMerge, SyncOutcome, Vcs, VcsError
 from tests.fakes.vcs import MemoryVcs
 
@@ -248,9 +248,14 @@ def test_req654_auto_merge_hostile_branch_name_runs_no_merge(automerge_repo, mon
     real = adapters_git.git
     monkeypatch.setattr(adapters_git, "git", lambda *a, **kw: (calls.append(a), real(*a, **kw))[1])
     merges = []
-    real_merge = gitops.merge_base_into
+    real_merge = ops.merge_base_into
     monkeypatch.setattr(
-        gitops, "merge_base_into", lambda *a, **kw: (merges.append(a), real_merge(*a, **kw))[1]
+        "beads_orch.adapters.git.ops.merge_base_into",
+        lambda *a, **kw: (merges.append(a), real_merge(*a, **kw))[1],
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.merge_base_into",
+        lambda *a, **kw: (merges.append(a), real_merge(*a, **kw))[1],
     )
     assert port.auto_merge("refs/heads/ours", name) is None
     assert port.auto_merge(name, "source") is None
@@ -409,7 +414,8 @@ def test_req598_same_case_both_implementations(repo):
 def test_req130_base_merge_on_accepts_only_orchs_own_base_merge(repo, monkeypatch):
     port, root, old, head = repo
     if isinstance(port, GitVcs):
-        monkeypatch.setattr(gitops, "ref_dir", lambda db: root)
+        monkeypatch.setattr("beads_orch.adapters.git.ops.ref_dir", lambda db: root)
+        monkeypatch.setattr("beads_orch.app.gitops.ref_dir", lambda db: root)
         g(root, "checkout", "-q", "-b", "work", "source")
         g(root, "checkout", "-q", "-b", "other", "target")
         (root / "other").write_text("o")

@@ -7,9 +7,10 @@ import subprocess
 
 import pytest
 
-from beads_orch import approval
-from beads_orch.approval import Unit
-from beads_orch.config import C, key
+from beads_orch.app import approval
+from beads_orch.app.approval import Unit
+from beads_orch.core import approval as core_approval
+from beads_orch.platform.config import C, key
 from beads_orch.store.tickets import tickets
 
 DB = "csaf-toolkit"
@@ -95,9 +96,9 @@ MALFORMED = ["security-sensitive", ["security-sensitive", 1], {"security-sensiti
 @pytest.mark.req("REQ-131")
 @pytest.mark.parametrize("bad", MALFORMED, ids=["str", "mixed-list", "dict", "none"])
 def test_req131_c_malformed_seen_reads_empty(bad):
-    assert approval._seen({"policy_labels_seen": bad}) == frozenset()
-    assert approval._seen("not a dict") == frozenset()
-    assert approval._seen(None) == frozenset()
+    assert core_approval._seen({"policy_labels_seen": bad}) == frozenset()
+    assert core_approval._seen("not a dict") == frozenset()
+    assert core_approval._seen(None) == frozenset()
 
 
 @pytest.mark.req("REQ-131")

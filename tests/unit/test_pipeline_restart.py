@@ -10,10 +10,17 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, hooks, loop, pipeline
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import admission as slots
 from beads_orch.app import events, reactions
-from beads_orch.config import C
+from beads_orch.app.loop import common as loop
+from beads_orch.app.loop import order, recovery
+from beads_orch.app.loop import run as loop_run
+from beads_orch.app.pipeline import propose
+from beads_orch.app.pipeline import run as pipeline
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
+from tests.loop_modules import patch_loop
 from tests.unit.test_loop_stalled_ticket import world  # noqa: F401 - the scheduler fixture
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -23,11 +30,20 @@ LATER = NOW + timedelta(minutes=5)
 @pytest.fixture
 def env(monkeypatch):
     out = SimpleNamespace(logs=[], journal=[], created=[], halts=[], cfg={"steps": []})
-    monkeypatch.setattr(pipeline, "C", SimpleNamespace(pipelines={"sys": out.cfg}))
+    _patched = SimpleNamespace(pipelines={"sys": out.cfg})
+    monkeypatch.setattr("beads_orch.app.pipeline.run.C", _patched)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.C", _patched)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.C", _patched)
     monkeypatch.setattr(slots, "C", pipeline.C)
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
     monkeypatch.setattr(
         reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
@@ -37,7 +53,7 @@ def env(monkeypatch):
     monkeypatch.setattr(
         hooks, "BUILTIN_STEP_KINDS", hooks.BUILTIN_STEP_KINDS | {"inst", "badinst", "slowinst"}
     )
-    hooks.step_kind("restart-self", builtin=True)(pipeline._restart_self)
+    hooks.step_kind("restart-self", builtin=True)(propose._restart_self)
 
     def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
         out.created.append((title, desc, lbls))
@@ -45,7 +61,10 @@ def env(monkeypatch):
 
     for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
         monkeypatch.setattr(beads, lookup, lambda db: [])
-    monkeypatch.setattr(pipeline, "bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.bd_create", bd_create)
 
     @hooks.step_kind("inst", builtin=True)
     def inst(ctx):
@@ -185,7 +204,9 @@ def test_h_a_failed_install_step_halts(env):
 
 @pytest.mark.req("REQ-154")
 def test_c_a_halted_tick_never_restarts(env, monkeypatch):
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys", "sys2"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys", "sys2"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys", "sys2"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys", "sys2"])
     env.cfg["steps"] = ["inst", "other"]
     pipeline.C.pipelines["sys2"] = {"steps": ["restart-self"]}
     s = {
@@ -270,12 +291,28 @@ def test_e_restart_failed_holds_at_restart_self(env):
 
 @pytest.fixture
 def lp(monkeypatch):
-    from beads_orch import loop
+    from beads_orch.app.loop import common as loop
 
     calls = []
-    monkeypatch.setattr(loop, "log", lambda m: calls.append(("log", m)))
-    monkeypatch.setattr(loop, "C", SimpleNamespace(data=__import__("pathlib").Path("/d")))
-    monkeypatch.setattr(loop, "_acquire_lock", lambda p: calls.append(("lock", str(p))) or "new")
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda m: calls.append(("log", m)))
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda m: calls.append(("log", m)))
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda m: calls.append(("log", m)))
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda m: calls.append(("log", m)))
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda m: calls.append(("log", m)))
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda m: calls.append(("log", m)))
+    _patched = SimpleNamespace(data=__import__("pathlib").Path("/d"))
+    monkeypatch.setattr("beads_orch.app.loop.order.C", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.C", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.C", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.C", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.run.C", _patched)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery._acquire_lock",
+        lambda p: calls.append(("lock", str(p))) or "new",
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run._acquire_lock", lambda p: calls.append(("lock", str(p))) or "new"
+    )
     monkeypatch.setattr(
         loop.pipeline, "restart_failed", lambda s, db, ex: calls.append(("fail", db))
     )
@@ -287,7 +324,7 @@ def test_e_release_runs_before_the_exec(lp, monkeypatch):
     loop, calls = lp
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(os, "execv", lambda p, a: calls.append(("execv", p, a)))
-    r = loop._exec_restart(
+    r = recovery._exec_restart(
         {}, pipeline.Restart(["py", "-P", "-m", "beads_orch"], "sys"), lambda: calls.append("rel")
     )
     assert calls == [
@@ -307,7 +344,7 @@ def test_e_a_failing_exec_takes_the_lock_again_and_holds(lp, monkeypatch):
 
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.setattr(os, "execv", refuse)
-    r = loop._exec_restart({}, pipeline.Restart(["py"], "sys"), lambda: calls.append("rel"))
+    r = recovery._exec_restart({}, pipeline.Restart(["py"], "sys"), lambda: calls.append("rel"))
     assert r == "new"
     assert [c if isinstance(c, str) else c[0] for c in calls] == ["log", "rel", "lock", "fail"]
 
@@ -320,7 +357,7 @@ def test_e_windows_starts_a_process_and_exits(lp, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     monkeypatch.setattr(subprocess, "Popen", lambda a: calls.append(("popen", a)))
     with pytest.raises(SystemExit) as ex:
-        loop._exec_restart({}, pipeline.Restart(["py"], "sys"), lambda: calls.append("rel"))
+        recovery._exec_restart({}, pipeline.Restart(["py"], "sys"), lambda: calls.append("rel"))
     assert ex.value.code == 0 and ("popen", ["py"]) in calls
     assert "rel" in calls
 
@@ -402,17 +439,16 @@ def test_req272_restart_after_a_release(two_slots, monkeypatch):
     behaviour["a-1"] = first
     behaviour["a-2"] = lambda i, s: None
     monkeypatch.setattr(loop.pipeline, "pipeline_repos", lambda: ["p"] if started.is_set() else [])
-    monkeypatch.setattr(
-        loop, "_run_pipeline_job", lambda *a: pipeline.Restart(["py"], "p"), raising=True
-    )
-    pick = loop.pick_ticket
+    patch_loop(monkeypatch, "_run_pipeline_job", lambda *a: pipeline.Restart(["py"], "p"))
+    pick = order.pick_ticket
 
     def pick_after_restart(paused, paused_until, s, ready_by_db, **k):
         if not seen.is_set():  # hold the second ticket back until the restart is known
             ready_by_db = {d: [r for r in rs if r["id"] != "a-2"] for d, rs in ready_by_db.items()}
         return pick(paused, paused_until, s, ready_by_db, **k)
 
-    monkeypatch.setattr(loop, "pick_ticket", pick_after_restart)
+    monkeypatch.setattr("beads_orch.app.loop.order.pick_ticket", pick_after_restart)
+    monkeypatch.setattr("beads_orch.app.loop.run.pick_ticket", pick_after_restart)
     wait = loop.pool.Pool.wait
 
     def wait_and_release(self, timeout):
@@ -428,9 +464,10 @@ def test_req272_restart_after_a_release(two_slots, monkeypatch):
         execs.append(rows["a-1"]["status"] == "closed")
         raise SystemExit(0)
 
-    monkeypatch.setattr(loop, "_exec_restart", fake_exec)
+    monkeypatch.setattr("beads_orch.app.loop.recovery._exec_restart", fake_exec)
+    monkeypatch.setattr("beads_orch.app.loop.run._exec_restart", fake_exec)
     with pytest.raises(SystemExit) as ex:
-        loop.run()
+        loop_run.run()
     assert ex.value.code == 0
     assert execs == [True]  # restarted once, after the running ticket ended
     assert runs == ["a-1"]  # nothing new started
@@ -442,8 +479,17 @@ def test_req272_one_job_crashes(two_slots, monkeypatch):
     rows, st, runs, logs, behaviour = two_slots
     crashed, b_started = threading.Event(), threading.Event()
     set_to = []
-    monkeypatch.setattr(loop, "set_status", lambda db, tid, status: set_to.append((tid, status)))
-    monkeypatch.setattr(loop, "labels", lambda i: [])
+    monkeypatch.setattr(
+        "beads_orch.app.loop.jobs.set_status", lambda db, tid, status: set_to.append((tid, status))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.set_status", lambda db, tid, status: set_to.append((tid, status))
+    )
+    monkeypatch.setattr("beads_orch.app.loop.order.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.merges.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.run.labels", lambda i: [])
 
     def a(i, s):
         rows["a-1"]["status"] = "in_progress"
@@ -458,7 +504,7 @@ def test_req272_one_job_crashes(two_slots, monkeypatch):
 
     behaviour["a-1"], behaviour["a-2"] = a, b
     with pytest.raises(SystemExit) as ex:
-        loop.run()
+        loop_run.run()
     assert ex.value.code == 1
     assert rows["a-2"]["status"] == "closed"  # the other job finished
     assert "a-1: job failed: RuntimeError" in logs
@@ -467,7 +513,7 @@ def test_req272_one_job_crashes(two_slots, monkeypatch):
     assert runs == ["a-1", "a-2"]
 
     behaviour["a-1"] = lambda i, s: rows["a-1"].update(status="closed")
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert ("a-1", "open") in set_to
     assert "recovered interrupted run: a-1" in logs
     assert not st.get("runs")
@@ -480,7 +526,12 @@ def test_req272_failed_jobs_entries_of_closed_or_held_tickets_are_not_reopened(
     rows, st, runs, logs, behaviour = two_slots
     both_started, closed = threading.Event(), threading.Event()
     set_to = []
-    monkeypatch.setattr(loop, "set_status", lambda db, tid, status: set_to.append((tid, status)))
+    monkeypatch.setattr(
+        "beads_orch.app.loop.jobs.set_status", lambda db, tid, status: set_to.append((tid, status))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.set_status", lambda db, tid, status: set_to.append((tid, status))
+    )
 
     def a(i, s):  # the agent's work was done and closed; the job then fails
         rows["a-1"]["status"] = "in_progress"
@@ -497,12 +548,12 @@ def test_req272_failed_jobs_entries_of_closed_or_held_tickets_are_not_reopened(
 
     behaviour["a-1"], behaviour["a-2"] = a, b
     with pytest.raises(SystemExit) as ex:
-        loop.run()
+        loop_run.run()
     assert ex.value.code == 1
     assert {e["tid"] for e in st["runs"].values()} == {"a-1", "a-2"}  # both entries kept
     assert "a-1: job failed: RuntimeError" in logs and "a-2: job failed: ValueError" in logs
 
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert set_to == []  # neither the closed nor the held ticket is reopened
     assert not [x for x in logs if x.startswith("recovered interrupted run")]
     assert not st.get("runs")  # the entries are removed all the same
@@ -538,7 +589,7 @@ def test_req272_restart_waits_for_two_running_tickets(two_slots, monkeypatch, tm
         both.wait()  # offered while both tickets run
         return pipeline.Restart(["py"], "p")
 
-    monkeypatch.setattr(loop, "_run_pipeline_job", restart_job, raising=True)
+    patch_loop(monkeypatch, "_run_pipeline_job", restart_job)
     wait = loop.pool.Pool.wait
 
     def wait_and_release(self, timeout):
@@ -553,9 +604,10 @@ def test_req272_restart_waits_for_two_running_tickets(two_slots, monkeypatch, tm
         execs.append([t for t, r in rows.items() if r["status"] == "closed"])
         raise SystemExit(0)
 
-    monkeypatch.setattr(loop, "_exec_restart", fake_exec)
+    monkeypatch.setattr("beads_orch.app.loop.recovery._exec_restart", fake_exec)
+    monkeypatch.setattr("beads_orch.app.loop.run._exec_restart", fake_exec)
     with pytest.raises(SystemExit) as ex:
-        loop.run()
+        loop_run.run()
     assert ex.value.code == 0
     assert execs == [["a-1", "a-2"]]  # once, after both ended
     assert runs == ["a-1", "a-2"]

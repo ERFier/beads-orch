@@ -6,16 +6,17 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import candidates
-from beads_orch.candidates import (
-    RANK_DIR,
-    RankInput,
+from beads_orch.app import candidates
+from beads_orch.app import candidates as beads_orch_candidates
+from beads_orch.app.candidates import (
     build_bug_input,
     combine,
     trim_bugs,
     validate_bugs,
     validate_final,
 )
+from beads_orch.core import candidates as core_candidates
+from beads_orch.core.candidates import RANK_DIR, RankInput
 
 CANDS = [
     {"id": "x-3", "db": "x"},
@@ -125,7 +126,7 @@ def _rows(n_bugs, n_cands=2):
                 "title": "t" * 100,
                 "priority": 2,
                 "status": "open",
-                "labels": [candidates.LABEL],
+                "labels": [beads_orch_candidates.LABEL],
             },
         )
         for i in range(n_cands)
@@ -165,15 +166,21 @@ def test_bug_step_index_rows_and_same_text_twice():
     }
     again = build_bug_input({}, [("x", "x-c1")], rows=_rows(1))
     assert [c["detail"] for c in again.doc["candidates"]] == [None, f"{RANK_DIR}/c0.json"]
-    assert candidates.input_text(inp) == candidates.input_text(build_bug_input({}, rows=_rows(1)))
+    assert core_candidates.input_text(inp) == core_candidates.input_text(
+        build_bug_input({}, rows=_rows(1))
+    )
 
 
 def test_bug_index_detail_names_follow_the_written_detail_files(monkeypatch, tmp_path):
     rows = [
-        ("x", {"id": f"x-{i}", "title": "t", "priority": 1, "labels": [candidates.LABEL]})
+        (
+            "x",
+            {"id": f"x-{i}", "title": "t", "priority": 1, "labels": [beads_orch_candidates.LABEL]},
+        )
         for i in range(3)
     ]
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     monkeypatch.setattr(candidates, "_rows_of", lambda dbs: rows)
 
     def detail(db, r):
@@ -217,20 +224,21 @@ def test_req500_over_budget_bug_rows_go_before_any_index_row():
             "omitted_bugs": [candidates._omit(b["db"], b) for b in inp.doc["bugs"]],
         }
     )
-    limit = len(candidates.input_text(moved).encode()) + 10  # every index row fits, no bug row
-    assert len(candidates.input_text(inp).encode()) > limit
+    limit = len(core_candidates.input_text(moved).encode()) + 10  # every index row fits, no bug row
+    assert len(core_candidates.input_text(inp).encode()) > limit
     trim_bugs(inp, limit + 20, 20)
     assert len(inp.doc["candidates"]) == 5
     assert inp.doc["bugs"] == [] and len(inp.doc["omitted_bugs"]) == 40
     trim_bugs(inp, 400, 0)  # then index rows go, and last the omitted list
     assert len(inp.doc["candidates"]) < 5
-    assert len(candidates.input_text(inp).encode()) <= 400
+    assert len(core_candidates.input_text(inp).encode()) <= 400
 
 
 def test_req500_eighty_bugs_leave_the_final_input_without_bug_rows(monkeypatch):
     rows = _rows(80)
     assert len(build_bug_input({}, rows=rows).doc["bugs"]) == 80
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     monkeypatch.setattr(candidates, "_rows_of", lambda dbs: rows)
     monkeypatch.setattr(
         candidates,
@@ -337,12 +345,12 @@ def test_bug_fields_of_the_final_result_are_ignored_with_one_line():
 
 
 def test_shortlist_rest_name_is_reserved_and_the_fallback_keeps_unplaced_ids():
-    short = candidates.ShortlistPart(["x-3", "x-1"], where={"x-3": "x", "x-1": "x"})
+    short = core_candidates.ShortlistPart(["x-3", "x-1"], where={"x-3": "x", "x-1": "x"})
     res = {"status": "done", "batches": [batch("shortlist-rest", ("x-3",))]}
-    fp, msgs = validate_final(res, INP, reserved=frozenset({candidates.SHORTLIST_REST}))
+    fp, msgs = validate_final(res, INP, reserved=frozenset({core_candidates.SHORTLIST_REST}))
     assert fp is None and any("reserved name" in m for m in msgs)
     res["batches"].append(batch("doctor", ("x-3",)))
-    fp, _ = validate_final(res, INP, reserved=frozenset({candidates.SHORTLIST_REST}))
+    fp, _ = validate_final(res, INP, reserved=frozenset({core_candidates.SHORTLIST_REST}))
     ranking, _ = combine(None, fp, short)
     last = ranking.batches[-1]
-    assert last["name"] == candidates.SHORTLIST_REST and last["candidates"] == ["x-1"]
+    assert last["name"] == core_candidates.SHORTLIST_REST and last["candidates"] == ["x-1"]

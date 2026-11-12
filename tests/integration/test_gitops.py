@@ -9,11 +9,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, pool
+import beads_orch
 from beads_orch.adapters import git as adapters_git
-from beads_orch.agents import result_path
+from beads_orch.adapters.git import ops
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.app import gitops, pool
+from beads_orch.app.agents import result_path
+from beads_orch.platform.config import C
 from beads_orch.ports.vcs import MoveOutcome
 from beads_orch.store import tickets as tickets_store
 from beads_orch.store.changes import changes as change_repo
@@ -37,7 +39,9 @@ def patch_vcs(monkeypatch, **over):
                 return lambda *a, **kw: over[name](self.real, *a, **kw)
             return getattr(self.real, name)
 
-    monkeypatch.setattr(gitops, "vcs", lambda db: Over(db))
+    monkeypatch.setattr("beads_orch.app.gitops.vcs", lambda db: Over(db))
+    monkeypatch.setattr("beads_orch.adapters.git.ops.vcs", lambda db: Over(db))
+    monkeypatch.setattr("beads_orch.app.gitops.vcs", lambda db: Over(db))
 
 
 def _unit(key: str, rec: dict):
@@ -74,7 +78,9 @@ def repo(tmp_path, monkeypatch):
     g(r, "config", "commit.gpgsign", "false")
     commit(r, "README.md", "one\n", "init")
     g(r, "checkout", "-q", "-b", "feature/x")
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     return r
 
 
@@ -99,9 +105,9 @@ def is_ancestor(repo: Path, rev: str = "develop") -> bool:
 
 def test_sync_leave_conflict(repo):
     conflict_setup(repo)
-    assert gitops.sync_with_base("db", str(repo), leave_conflict=True) == "conflict"
+    assert ops.sync_with_base("db", str(repo), leave_conflict=True) == "conflict"
     assert has_merge_head(repo)
-    assert gitops.unmerged_paths(str(repo)) == ["README.md"]
+    assert ops.unmerged_paths(str(repo)) == ["README.md"]
 
 
 @pytest.mark.parametrize("name", ["\u00e4.py", "a b.py", "\u00f6 x.py", "cr\rx.py"])
@@ -110,11 +116,11 @@ def test_unmerged_paths_returns_raw_names(repo, name):
     commit(repo, name, "base\n")
     advance_develop(repo, name, "develop\n")
     commit(repo, name, "feature\n")
-    assert gitops.sync_with_base("db", str(repo), leave_conflict=True) == "conflict"
-    assert gitops.unmerged_paths(str(repo)) == [name]
-    assert gitops.unresolved_merge(str(repo))[0] == name
+    assert ops.sync_with_base("db", str(repo), leave_conflict=True) == "conflict"
+    assert ops.unmerged_paths(str(repo)) == [name]
+    assert ops.unresolved_merge(str(repo))[0] == name
     if "\r" not in name:  # paths_text cleans control characters on purpose
-        assert gitops.paths_text(gitops.unmerged_paths(str(repo))) == name
+        assert gitops.paths_text(ops.unmerged_paths(str(repo))) == name
 
 
 def test_paths_text_cleans_untrusted_names():
@@ -123,7 +129,7 @@ def test_paths_text_cleans_untrusted_names():
 
 def test_sync_conflict_aborts_by_default(repo):
     conflict_setup(repo)
-    assert gitops.sync_with_base("db", str(repo)) is False
+    assert ops.sync_with_base("db", str(repo)) is False
     assert not has_merge_head(repo)
     assert g(repo, "status", "--porcelain").stdout == ""
 
@@ -131,28 +137,28 @@ def test_sync_conflict_aborts_by_default(repo):
 def test_sync_merges_clean(repo):
     commit(repo, "a.txt", "a\n")
     advance_develop(repo, "b.txt", "b\n")
-    assert gitops.sync_with_base("db", str(repo)) is True
+    assert ops.sync_with_base("db", str(repo)) is True
     assert is_ancestor(repo)
 
 
 def test_sync_dirty_worktree_does_nothing(repo):
     advance_develop(repo, "b.txt", "b\n")
     (repo / "README.md").write_text("dirty\n")
-    assert gitops.sync_with_base("db", str(repo)) is True
+    assert ops.sync_with_base("db", str(repo)) is True
     assert not is_ancestor(repo)
 
 
 def test_unmerged_paths_failure(tmp_path):
-    assert gitops.unmerged_paths(str(tmp_path)) == []
+    assert ops.unmerged_paths(str(tmp_path)) == []
 
 
 def test_ensure_base_ok(repo):
-    assert gitops.ensure_base("db", str(repo)) == ("ok", [])
+    assert ops.ensure_base("db", str(repo)) == ("ok", [])
 
 
 def test_ensure_base_merged(repo):
     advance_develop(repo, "b.txt", "b\n")
-    assert gitops.ensure_base("db", str(repo)) == ("merged", [])
+    assert ops.ensure_base("db", str(repo)) == ("merged", [])
     assert is_ancestor(repo)
 
 
@@ -171,10 +177,12 @@ def test_merge_base_into_dirty_checkout_merges_nothing(repo, monkeypatch, staged
         calls.append(args)
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", spy)
-    assert gitops.merge_base_into(repo, "refs/heads/develop") == ("dirty", ["README.md"])
-    assert gitops.ensure_base("db", str(repo)) == ("conflict", ["README.md"])
-    assert gitops.sync_with_base("db", str(repo)) is True
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    assert ops.merge_base_into(repo, "refs/heads/develop") == ("dirty", ["README.md"])
+    assert ops.ensure_base("db", str(repo)) == ("conflict", ["README.md"])
+    assert ops.sync_with_base("db", str(repo)) is True
     assert not any("merge" in a for a in calls)
     assert g(repo, "status", "--porcelain").stdout == status
     assert g(repo, "rev-parse", "HEAD").stdout == head
@@ -183,13 +191,15 @@ def test_merge_base_into_dirty_checkout_merges_nothing(repo, monkeypatch, staged
 
 def test_ensure_base_conflict(repo):
     conflict_setup(repo)
-    assert gitops.ensure_base("db", str(repo)) == ("conflict", ["README.md"])
+    assert ops.ensure_base("db", str(repo)) == ("conflict", ["README.md"])
     assert not has_merge_head(repo)
     assert g(repo, "status", "--porcelain").stdout == ""
 
 
 def test_ensure_base_failed_merge_without_paths(repo, monkeypatch):
-    monkeypatch.setattr(gitops, "base_of", lambda db: "nope")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "nope")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "nope")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "nope")
     calls: list[tuple] = []
     real = gitops.git
 
@@ -197,8 +207,10 @@ def test_ensure_base_failed_merge_without_paths(repo, monkeypatch):
         calls.append(args)
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", spy)
-    assert gitops.ensure_base("db", str(repo)) == ("conflict", [])
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    assert ops.ensure_base("db", str(repo)) == ("conflict", [])
     assert ("merge", "--abort") not in calls
 
 
@@ -212,8 +224,10 @@ def test_ensure_base_is_ancestor_error_leads_to_merge(repo, monkeypatch):
             return subprocess.CompletedProcess(args, 128, "", "boom")
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", fake)
-    result = gitops.ensure_base("db", str(repo))
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", fake)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
+    result = ops.ensure_base("db", str(repo))
     assert result[0] != "ok"
     assert any("merge" in a for a in seen)
 
@@ -224,14 +238,14 @@ def test_ensure_base_uses_branch_not_tag(repo):
     g(repo, "tag", "develop")
     g(repo, "checkout", "-q", "feature/x")
     advance_develop(repo, "b.txt", "b\n")
-    assert gitops.ensure_base("db", str(repo)) == ("merged", [])
+    assert ops.ensure_base("db", str(repo)) == ("merged", [])
     assert is_ancestor(repo, "refs/heads/develop")
     assert not is_ancestor(repo, "refs/tags/develop")
 
 
 def start_conflict(repo: Path) -> None:
     conflict_setup(repo)
-    assert gitops.sync_with_base("db", str(repo), leave_conflict=True) == "conflict"
+    assert ops.sync_with_base("db", str(repo), leave_conflict=True) == "conflict"
 
 
 def parents(repo: Path) -> list[str]:
@@ -240,40 +254,40 @@ def parents(repo: Path) -> list[str]:
 
 def test_unresolved_merge_conflict_in_progress(repo):
     start_conflict(repo)
-    assert gitops.unresolved_merge(str(repo)) == ["README.md"]
+    assert ops.unresolved_merge(str(repo)) == ["README.md"]
 
 
 def test_unresolved_merge_staged_with_markers(repo):
     start_conflict(repo)
     g(repo, "add", "README.md")
-    assert gitops.unresolved_merge(str(repo)) == ["README.md"]
+    assert ops.unresolved_merge(str(repo)) == ["README.md"]
 
 
 @pytest.mark.parametrize("name", ["plain.py", "a:b.py", "x:y:z.py", "n\nl.py"])
 def test_unresolved_merge_marker_name_with_colon(repo, name):
     (repo / name).write_text("a\n<<<<<<< HEAD\nb\n")
     g(repo, "add", "--", name)
-    assert gitops.unresolved_merge(str(repo)) == [name]
+    assert ops.unresolved_merge(str(repo)) == [name]
 
 
 def test_unresolved_merge_prefix_names(repo):
     for name in ("a", "a:1.py"):
         (repo / name).write_text("<<<<<<< HEAD\nb\n")
         g(repo, "add", "--", name)
-    assert gitops.unresolved_merge(str(repo)) == ["a", "a:1.py"]
+    assert ops.unresolved_merge(str(repo)) == ["a", "a:1.py"]
 
 
 def test_unresolved_merge_newline_name_beside_plain_name(repo):
     (repo / "b.py").write_text("ok\n")
     (repo / "zz\nb.py").write_text("<<<<<<< HEAD\nb\n")
     g(repo, "add", "--", "b.py", "zz\nb.py")
-    assert gitops.unresolved_merge(str(repo)) == ["zz\nb.py"]
+    assert ops.unresolved_merge(str(repo)) == ["zz\nb.py"]
 
 
 def test_unresolved_merge_content_line_with_phrase_is_not_a_marker(repo):
     (repo / "w.py").write_text("evil: leftover conflict marker   \n")
     g(repo, "add", "w.py")
-    assert gitops.unresolved_merge(str(repo)) == []
+    assert ops.unresolved_merge(str(repo)) == []
 
 
 def test_unresolved_merge_colon_name_in_conflicted_merge(repo):
@@ -284,17 +298,17 @@ def test_unresolved_merge_colon_name_in_conflicted_merge(repo):
     g(repo, "checkout", "-q", "-")
     commit(repo, name, "main\n", "main")
     assert g(repo, "merge", "--no-edit", "side").returncode != 0
-    assert gitops.unresolved_merge(str(repo)) == [name]
+    assert ops.unresolved_merge(str(repo)) == [name]
     g(repo, "add", "--", name)
-    assert gitops.unresolved_merge(str(repo)) == [name]
+    assert ops.unresolved_merge(str(repo)) == [name]
 
 
 def test_commit_all_concludes_merge_resolved_to_ours(repo):
     start_conflict(repo)
     (repo / "README.md").write_text("feature\n")
     g(repo, "add", "README.md")
-    assert gitops.unresolved_merge(str(repo)) == []
-    gitops.commit_all(str(repo), "merge", "body")
+    assert ops.unresolved_merge(str(repo)) == []
+    ops.commit_all(str(repo), "merge", "body")
     assert len(parents(repo)) == 2
     assert not has_merge_head(repo)
 
@@ -303,15 +317,15 @@ def test_commit_all_concludes_merge_with_changes(repo):
     start_conflict(repo)
     (repo / "README.md").write_text("both\n")
     g(repo, "add", "README.md")
-    assert gitops.unresolved_merge(str(repo)) == []
-    gitops.commit_all(str(repo), "merge", "body")
+    assert ops.unresolved_merge(str(repo)) == []
+    ops.commit_all(str(repo), "merge", "body")
     assert len(parents(repo)) == 2
 
 
 def test_unresolved_merge_whitespace_only(repo):
     (repo / "a.py").write_text("x = 1 \n")
     g(repo, "add", "a.py")
-    assert gitops.unresolved_merge(str(repo)) == []
+    assert ops.unresolved_merge(str(repo)) == []
 
 
 def test_unresolved_merge_check_raises(repo, monkeypatch):
@@ -323,13 +337,15 @@ def test_unresolved_merge_check_raises(repo, monkeypatch):
             raise OSError("boom")
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", fake)
-    assert gitops.unresolved_merge(str(repo)) == ["README.md"]
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", fake)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
+    assert ops.unresolved_merge(str(repo)) == ["README.md"]
 
 
 def test_commit_all_nothing_staged_no_merge(repo):
     before = g(repo, "rev-parse", "HEAD").stdout
-    gitops.commit_all(str(repo), "s", "b")
+    ops.commit_all(str(repo), "s", "b")
     assert g(repo, "rev-parse", "HEAD").stdout == before
 
 
@@ -351,8 +367,12 @@ def sb(repo, monkeypatch):
     monkeypatch.setattr(gitops, "set_status", lambda db, t, v: calls["status"].append(v))
     monkeypatch.setattr(gitops, "set_role", lambda db, t, a, b: calls["role"].append((a, b)))
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}))
-    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: str(repo))
+    _patched = SimpleNamespace(general={})
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.wt_path", lambda db, tid: str(repo))
+    monkeypatch.setattr("beads_orch.app.gitops.wt_path", lambda db, tid: str(repo))
     s = {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
     return s, calls
 
@@ -421,7 +441,8 @@ def test_send_back_without_head_drops_snapshot(sb, monkeypatch):
     s, _ = sb
     repo = ticket_repo(s)
     repo.put(repo.ticket("db", "t-1").evolve(sent_back={"tree": "a", "base": "b"}))
-    monkeypatch.setattr(gitops, "_head", lambda *a, **k: "")
+    monkeypatch.setattr("beads_orch.adapters.git.ops._head", lambda *a, **k: "")
+    monkeypatch.setattr("beads_orch.app.gitops._head", lambda *a, **k: "")
     assert gitops.send_back("db", ISSUE, s, "a", path="/nowhere") is True
     assert repo.ticket("db", "t-1").sent_back is None  # stored as a cleared field
 
@@ -583,7 +604,9 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
     wt = repo.parent / "wt"
     assert g(repo, "worktree", "add", "-q", str(wt), "feature/x").returncode == 0
     before = g(repo, "rev-parse", "develop").stdout
-    monkeypatch.setattr(gitops, "repo_path", lambda db: str(repo))
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: str(repo))
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: str(repo))
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: str(repo))
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: str(repo))
     monkeypatch.setattr(gitops, "movable", lambda db, t, s: True)
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
@@ -592,7 +615,7 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
     monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
     monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: (str(wt), "feature/x"))
-    monkeypatch.setattr(gitops, "ensure_base", lambda db, path, base=None: ("ok", []))
+    monkeypatch.setattr(ops, "ensure_base", lambda db, path, base=None: ("ok", []))
 
     def gate(*a, **k):
         commit(wt, "late.txt", "late\n", "late")
@@ -608,13 +631,20 @@ def test_do_merge_commit_during_gate_in_real_worktree_is_moved(repo, monkeypatch
 
 @pytest.fixture
 def integration(repo, tmp_path, monkeypatch):
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "worktrees"))
+    _patched = SimpleNamespace(wt_root=tmp_path / "worktrees")
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
     calls = {"human": [], "remove": [], "log": []}
     monkeypatch.setattr(gitops, "needs_human", lambda *a: calls["human"].append(a))
     monkeypatch.setattr(gitops, "label_rm", lambda *a: calls["remove"].append(a))
-    monkeypatch.setattr(gitops, "log", calls["log"].append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", calls["log"].append)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", calls["log"].append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", calls["log"].append)
     # Keep the main checkout on an unrelated branch, including tracked dirt.
     g(repo, "checkout", "-q", "-b", "human")
     rec = {"integration_branch": "feature/x", "epic": "epic", "integration": True}
@@ -629,7 +659,7 @@ def integration_advance(repo):
 
 
 def assert_integration_cleanup(repo):
-    path = gitops._change_worktree("db", "feature/x")
+    path = ops._change_worktree("db", "feature/x")
     assert not path.exists()
     assert not has_merge_head(repo)
     assert not list((repo / ".git").rglob("MERGE_HEAD"))
@@ -662,17 +692,19 @@ def test_sync_integration_merges_in_detached_worktree(repo, integration, monkeyp
 
     def spy(*args, **kw):
         if "merge" in args:
-            path = gitops._change_worktree("db", "feature/x")
+            path = ops._change_worktree("db", "feature/x")
             assert kw["cwd"] == path
             assert g(path, "symbolic-ref", "-q", "HEAD").returncode != 0
             merges.append(args)
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
     assert sync("db:change", rec) == ("merged", [])
     assert merges == [
         (
-            *gitops._MERGE_C,
+            *ops._MERGE_C,
             "merge",
             "--no-edit",
             "-m",
@@ -705,11 +737,13 @@ def test_sync_integration_conflict_deduplicates(repo, integration, monkeypatch):
 
     def spy(*args, **kw):
         if args[0] == "merge":
-            assert kw["cwd"] == gitops._change_worktree("db", "feature/x")
+            assert kw["cwd"] == ops._change_worktree("db", "feature/x")
             merges.append(args)
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
     for _ in range(2):
         assert sync("db:change", rec) == ("conflict", ["a.py"])
         assert rec["conflict"] == ["a.py"]
@@ -781,7 +815,7 @@ def test_sync_integration_dirty_target_checkout_retries(repo, integration):
 def test_sync_integration_removes_leftover(repo, integration, monkeypatch):
     rec, _ = integration
     integration_advance(repo)
-    path = gitops._change_worktree("db", "feature/x")
+    path = ops._change_worktree("db", "feature/x")
     path.parent.mkdir(parents=True)
     assert g(repo, "worktree", "add", "--detach", str(path), "feature/x").returncode == 0
     (path / "crash.txt").write_text("left over")
@@ -794,7 +828,9 @@ def test_sync_integration_removes_leftover(repo, integration, monkeypatch):
             assert not path.exists()
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
     assert sync("db:change", rec) == ("merged", [])
     assert (
         commands.index(("worktree", "remove", "--force", str(path)))
@@ -815,11 +851,15 @@ def test_sync_integration_cleanup_failure_logged(repo, integration, monkeypatch,
             raise error
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", fail_remove)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fail_remove)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", fail_remove)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fail_remove)
     assert sync("db:change", rec) == ("merged", [])
     assert "not removed" in calls["log"][0]
     # The next pass can remove this registered leftover and merge a newer base.
-    monkeypatch.setattr(gitops, "git", real)
+    monkeypatch.setattr("beads_orch.app.gitops.git", real)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", real)
+    monkeypatch.setattr("beads_orch.app.gitops.git", real)
     g(repo, "checkout", "-q", "develop")
     commit(repo, "later.py", "later\n")
     g(repo, "checkout", "-q", "human")
@@ -843,7 +883,9 @@ def test_sync_integration_rejects_unowned_record(repo, integration, monkeypatch,
                 rec["integration_branch"] = "foreign"
             return result
 
-        monkeypatch.setattr(gitops, "git", mutate)
+        monkeypatch.setattr("beads_orch.app.gitops.git", mutate)
+        monkeypatch.setattr("beads_orch.adapters.git.ops.git", mutate)
+        monkeypatch.setattr("beads_orch.app.gitops.git", mutate)
     old = g(repo, "rev-parse", "feature/x").stdout
     patch_vcs(monkeypatch, move_branch=lambda *a, **kw: pytest.fail("published"))
     with pytest.raises(ValueError, match="not movable"):
@@ -857,16 +899,16 @@ def test_change_worktree_confines_symlinks(tmp_path, integration):
     root = gitops.C.wt_root / "db"
     root.mkdir(parents=True)
     path = root / "_change-feature-x"
-    assert gitops._change_worktree("db", "feature/x") == path
+    assert ops._change_worktree("db", "feature/x") == path
     path.symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(ValueError, match="escapes"):
-        gitops._change_worktree("db", "feature/x")
+        ops._change_worktree("db", "feature/x")
 
 
 def test_sync_integration_rejects_escaped_worktree(repo, integration, tmp_path, monkeypatch):
     rec, _ = integration
     integration_advance(repo)
-    path = gitops._change_worktree("db", "feature/x")
+    path = ops._change_worktree("db", "feature/x")
     path.parent.mkdir(parents=True)
     path.symlink_to(tmp_path, target_is_directory=True)
     real = gitops.git
@@ -875,7 +917,9 @@ def test_sync_integration_rejects_escaped_worktree(repo, integration, tmp_path, 
         assert args[0] != "worktree"
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
     with pytest.raises(ValueError, match="escapes"):
         sync("db:change", rec)
     assert path.is_symlink()
@@ -896,11 +940,20 @@ def ei(repo, monkeypatch):
             return subprocess.CompletedProcess(args, 1, "", "boom")
         return real(*args, cwd=cwd, check=check, timeout=timeout)
 
-    monkeypatch.setattr(gitops, "git", rec_git)
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}))
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.git", rec_git)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", rec_git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", rec_git)
+    _patched = SimpleNamespace(general={})
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "needs_human", lambda db, tid, why: humans.append((tid, why)))
-    monkeypatch.setattr(gitops, "log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a, **k: None)
     return repo, calls, humans, state
 
 
@@ -998,29 +1051,34 @@ def make_int(repo: Path, name: str = "int.txt") -> str:
 
 def test_ensure_base_keyword_merges_integration_branch(repo):
     make_int(repo)
-    assert gitops.ensure_base("db", str(repo), base="feature/int") == ("merged", [])
+    assert ops.ensure_base("db", str(repo), base="feature/int") == ("merged", [])
     assert is_ancestor(repo, "feature/int")
 
 
 def test_ensure_base_keyword_ignores_advanced_develop(repo):
     g(repo, "branch", "feature/int", "develop")
     advance_develop(repo, "b.txt", "b\n")
-    assert gitops.ensure_base("db", str(repo), base="feature/int") == ("ok", [])
+    assert ops.ensure_base("db", str(repo), base="feature/int") == ("ok", [])
     assert not is_ancestor(repo, "develop")
 
 
 def test_sync_with_base_keyword_merges_integration_branch(repo):
     make_int(repo)
     advance_develop(repo, "b.txt", "b\n")
-    assert gitops.sync_with_base("db", str(repo), base="feature/int") is True
+    assert ops.sync_with_base("db", str(repo), base="feature/int") is True
     assert is_ancestor(repo, "feature/int")
     assert not is_ancestor(repo, "develop")
 
 
 def test_worktree_keyword_starts_at_integration_branch(repo, tmp_path, monkeypatch):
     tip = make_int(repo)
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}, wt_root=tmp_path / "wt"))
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    _patched = SimpleNamespace(general={}, wt_root=tmp_path / "wt")
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     i = {"id": "t-1", "title": "T", "labels": []}
     st: dict = {}
@@ -1037,8 +1095,13 @@ def test_worktree_keyword_starts_at_integration_branch(repo, tmp_path, monkeypat
 
 def test_worktree_default_base_is_base_of(repo, tmp_path, monkeypatch):
     make_int(repo)
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}, wt_root=tmp_path / "wt"))
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    _patched = SimpleNamespace(general={}, wt_root=tmp_path / "wt")
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     path, _ = gitops.worktree("db", {"id": "t-2", "title": "T"}, {})
     assert g(path, "rev-parse", "HEAD").stdout == g(repo, "rev-parse", "develop").stdout
@@ -1057,11 +1120,11 @@ def test_req211_commit_subject_carries_no_verdict(repo, monkeypatch, state, reas
     g(repo, "checkout", "-q", "-B", "feature/y", "feature/int")
     i = {"id": "t-1", "title": "The title"}
     kwargs = {"base": base} if base is not None else {}
-    assert gitops.commit_subject("db", str(repo), i, state, reason, **kwargs) == expected
+    assert ops.commit_subject("db", str(repo), i, state, reason, **kwargs) == expected
 
 
 def test_req211_b_no_review_verdict_in_the_sources():
-    package = Path(gitops.__file__).parent
+    package = Path(beads_orch.__file__).parent
     assert all(
         "Address review findings" not in path.read_text(encoding="utf-8")
         for pattern in ("**/*.py", "**/*.md")
@@ -1103,11 +1166,17 @@ TW_KEY = "db:openspec/changes/x"
 def cc(repo, monkeypatch):
     """A real repo with feature/x as integration branch; labels and logs recorded."""
     out = {"removed": [], "labels": [], "logs": [], "ensure": True}
-    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.adapters.git.ops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "label_rm", lambda db, tid, lab: out["removed"].append((tid, lab)))
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "labels": out["labels"]})
-    monkeypatch.setattr(gitops, "log", out["logs"].append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", out["logs"].append)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", out["logs"].append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", out["logs"].append)
 
     def ensure_mock(db, rec, s):
         if not out["ensure"]:
@@ -1219,9 +1288,14 @@ def test_record_flaky_restarts_from_zero_for_a_bool_counter():
 
 
 def test_summary_worktree_leaves_concurrent_ref_changes_alone(repo, tmp_path, monkeypatch):
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}, wt_root=tmp_path / "wt"))
+    _patched = SimpleNamespace(general={}, wt_root=tmp_path / "wt")
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
     tip = g(repo, "rev-parse", "HEAD").stdout.strip()
     g(repo, "branch", "feature/x", tip)
     develop = g(repo, "rev-parse", "develop").stdout.strip()
@@ -1249,7 +1323,9 @@ def test_summary_worktree_leaves_concurrent_ref_changes_alone(repo, tmp_path, mo
 @pytest.fixture
 def snap_repo(repo, tmp_path, monkeypatch):
     monkeypatch.setattr(C, "snap", tmp_path / "snap", raising=False)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     return repo
 
 
@@ -1260,7 +1336,7 @@ def test_req269_two_readers_at_once(snap_repo, monkeypatch):
         assert second == C.snap / ".slot-1"
         assert (first / "repo").is_dir() and (second / "repo").is_dir()
         (first / "repo" / "stray.txt").write_text("x")
-        gitops.refresh_snapshot(["repo"], second)
+        ops.refresh_snapshot(["repo"], second)
         assert (first / "repo" / "stray.txt").exists()
         assert not (second / "repo" / "stray.txt").exists()
         assert result_path(first) != result_path(second)
@@ -1303,13 +1379,14 @@ def test_req269_third_lease_waits_for_a_free_slot():
 
 
 def test_req269_plan_reads_its_own_slot(snap_repo, monkeypatch):
-    from beads_orch import specs
+    from beads_orch.adapters import specs as adapters_specs
+    from beads_orch.app import specs
 
     monkeypatch.setattr(gitops, "_max_slots", lambda: 2)
-    ref = specs.Ref("repo", "openspec/changes/x")
+    ref = adapters_specs.Ref("repo", "openspec/changes/x")
 
     def put(root: Path, task: str) -> None:
-        folder = specs.snapshot_dir(ref, root)
+        folder = adapters_specs.snapshot_dir(ref, root)
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "proposal.md").write_text("p")
         (folder / "tasks.md").write_text(f"- [ ] {task} work\n")
@@ -1317,13 +1394,14 @@ def test_req269_plan_reads_its_own_slot(snap_repo, monkeypatch):
     with gitops.snapshot_lease(["repo"]) as first, gitops.snapshot_lease(["repo"]) as second:
         put(first, "1.1")  # slot 0, held by another run, has other tasks
         put(second, "2.1")
-        view = specs.folder_view(ref, second)
+        view = adapters_specs.folder_view(ref, second)
     assert set(view[1]) == {"2.1"}
     acc = {"x.1": {"description": "Spec tasks: 2.1", "labels": ["role:impl-simple"]}}
     gap = specs.coverage(ref, "repo", {}, {}, acc, view)
     assert gap.bad == [] and gap.missing == []
     s: dict = {}
-    monkeypatch.setattr(specs, "integration_branches", lambda db: False)
-    monkeypatch.setattr(specs, "base_commit", lambda repo: "c0ffee")
+    monkeypatch.setattr("beads_orch.app.specs.integration_branches", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.specs.base_commit", lambda repo: "c0ffee")
+    monkeypatch.setattr("beads_orch.adapters.specs.base_commit", lambda repo: "c0ffee")
     specs.record_plan(s, ref, "repo", "p", {}, view)
     assert set(s["specs"][ref.key]["tasks"]) == {"2.1"}

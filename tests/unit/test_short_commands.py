@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import cli
+from beads_orch.app.cli import parser as cli_parser
 
 
 def _imports(nodes, package: str, base: str = "") -> dict[str, str]:
@@ -18,10 +18,12 @@ def _imports(nodes, package: str, base: str = "") -> dict[str, str]:
     for node in nodes:
         if not isinstance(node, ast.ImportFrom):
             continue
-        if node.level == 1:
-            module = (f"{base}." if base and node.module else base) + (node.module or "")
-        elif node.level == 2 and base:
-            module = node.module or ""
+        if node.level:  # any depth: app/kinds/work.py imports `from ...app import gate`
+            parts = base.split(".") if base else []
+            if node.level - 1 > len(parts):
+                continue
+            keep = parts[: len(parts) - (node.level - 1)]
+            module = ".".join([*keep, *([node.module] if node.module else [])])
         elif node.level == 0 and node.module == package:
             module = ""
         elif node.level == 0 and (node.module or "").startswith(package + "."):
@@ -35,13 +37,13 @@ def _imports(nodes, package: str, base: str = "") -> dict[str, str]:
 
 def call_graph(root: Path, package: str) -> dict[str, set[str]]:
     """Resolve module-level functions and package imports using the ADR-0030 rules."""
-    modules = {path.stem: ast.parse(path.read_text(encoding="utf-8")) for path in root.glob("*.py")}
-    modules.update(  # the composition root: app/gate.py is module "app.gate"
-        {
-            f"app.{path.stem}": ast.parse(path.read_text(encoding="utf-8"))
-            for path in root.glob("app/*.py")
-        }
-    )
+    modules = {  # every layer folder: app/gate.py is module "app.gate" (ADR-0168)
+        ".".join(path.relative_to(root).with_suffix("").parts): ast.parse(
+            path.read_text(encoding="utf-8")
+        )
+        for path in root.rglob("*.py")
+        if "__pycache__" not in path.parts and path.name != "__init__.py"
+    }
     functions = {
         f"{module}.{node.name}": (module, node)
         for module, tree in modules.items()
@@ -51,7 +53,7 @@ def call_graph(root: Path, package: str) -> dict[str, set[str]]:
     graph = {name: set() for name in functions}
     for name, (module, function) in functions.items():
         body = [node for statement in function.body for node in ast.walk(statement)]
-        base = "app" if module.startswith("app.") else ""
+        base = module.rpartition(".")[0]
         aliases = _imports(modules[module].body, package, base)
         aliases.update(_imports(body, package, base))
 
@@ -119,16 +121,19 @@ def test_req186_short_commands_guard(case, tmp_path):
     if case == "real":
         graph = call_graph(Path(beads_orch.__file__).parent, "beads_orch")
         targets = frozenset(
-            {"gitops.do_merge", "app.gate.run_gate", "agents.run_agent", "loop.run"}
+            {"app.gitops.do_merge", "app.gate.run_gate", "app.agents.run_agent", "app.loop.run.run"}
         )
         failures = [
             f"{handler} reaches {target}: {' -> '.join(path)}"
-            for handler in sorted(_handlers(cli.build_parser()) - {"cli.cmd_run", "cli.cmd_doctor"})
+            for handler in sorted(
+                _handlers(cli_parser.build_parser())
+                - {"app.cli.work.cmd_run", "app.cli.checks.cmd_doctor"}
+            )
             for target, path in sorted(paths_to(graph, handler, targets).items())
         ]
         assert not failures, "\n".join(failures)
-        assert "loop.run" in paths_to(graph, "cli.cmd_run", targets)
-        assert "app.gate.run_gate" in paths_to(graph, "kinds._process_work", targets)
+        assert "app.loop.run.run" in paths_to(graph, "app.cli.work.cmd_run", targets)
+        assert "app.gate.run_gate" in paths_to(graph, "app.kinds.work._process_work", targets)
     else:
         root = tmp_path / "pkg"
         root.mkdir()
@@ -146,9 +151,9 @@ def test_req186_short_commands_guard(case, tmp_path):
         def handler():
             pass
 
-        handler.__module__ = "beads_orch.cli"
+        handler.__module__ = "beads_orch.app.cli.common"
         handler.__qualname__ = "cmd_x"
         parser = argparse.ArgumentParser()
         outer = parser.add_subparsers().add_parser("outer")
         outer.add_subparsers().add_parser("inner").set_defaults(f=handler)
-        assert _handlers(parser) == {"cli.cmd_x"}
+        assert _handlers(parser) == {"app.cli.common.cmd_x"}

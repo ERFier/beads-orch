@@ -9,7 +9,7 @@ import pytest
 
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.integration.test_req_gate_reuse import _git, _issue
 
 

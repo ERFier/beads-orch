@@ -11,18 +11,20 @@ import subprocess
 
 import pytest
 
-from beads_orch import gitops, hooks, pool, specs
-from beads_orch import state as state_mod
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
+from beads_orch.adapters.git import ops
 from beads_orch.app import events as app_events
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops, pool, specs
 from beads_orch.app import merge as app_merge
-from beads_orch.config import C
 from beads_orch.core.merge import MergeKind, MergeStep
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from beads_orch.ports.vcs import MergeOutcome
 from beads_orch.store import merges as merge_store
+from beads_orch.store import state as state_mod
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_change_merge import commit, replan, rev  # noqa: F401
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
@@ -205,7 +207,9 @@ def test_req641_change_merge_starts(change_env, monkeypatch):  # noqa: F811
     k = _folder(e)
     del e.rec["change_merge"]
     started = []
-    monkeypatch.setattr(gitops, "merge_or_hold", lambda db, i, s: started.append(i["id"]))
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.merge_or_hold", lambda db, i, s: started.append(i["id"])
+    )
     app_merge.change_ready(e.s, "db", k)
     assert e.rec["change_merge"] == "pending" and started == ["epic"]
     assert ticket_repo(e.s).ticket("db", "epic").branch == "feature/x"
@@ -240,7 +244,9 @@ def test_req656_merged_change_left_alone_while_its_step_waits(
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
     assert e.rec["change_merge"] == "merged"
     started = []
-    monkeypatch.setattr(gitops, "merge_or_hold", lambda db, i, s: started.append(i["id"]))
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.merge_or_hold", lambda db, i, s: started.append(i["id"])
+    )
     assert app_merge.resume_all(e.s, busy={pool.target_key("db", "develop")}) == set()  # busy
     app_merge.change_ready(e.s, "db", k)
     assert e.rec["change_merge"] == "merged" and started == [] and e.closed == []
@@ -260,7 +266,9 @@ def test_req641_epic_closed_by_hand(change_env, published, monkeypatch):  # noqa
         e, rev(e, "feature/x"), unit=UnitRef(UnitKind.TICKET, "db", "epic"),
         kind=MergeKind.CHANGE_MERGE,
     )  # fmt: skip
-    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "status": "closed"})
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.issue", lambda db, tid: {"id": tid, "status": "closed"}
+    )
     app_merge.resume_all(e.s, busy=set())
     assert e.rec["done"] is True and e.closed == []
     assert gitops.git("branch", "--list", "feature/x", cwd=e.repo).stdout.strip() == ""
@@ -274,9 +282,14 @@ def test_req641_repo_without_integration_branches(change_env, published, monkeyp
     e = change_env
     k = _folder(e)
     del e.rec["integration_branch"], e.rec["change_merge"]
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: False)
-    monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "status": "open"})
-    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: e.closed.append((tid, why)))
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: False)
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda db, tid: {"id": tid, "status": "open"})
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.issue", lambda db, tid: {"id": tid, "status": "open"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.specs.bd_close", lambda db, tid, why: e.closed.append((tid, why))
+    )
     merged = []
     monkeypatch.setattr(gitops, "merge_into", lambda *a, **kw: merged.append(a), raising=False)
     specs._finish(e.s, "db", k, "All tickets of the spec folder are merged")
@@ -437,7 +450,7 @@ def test_req639_detached_checkout_confined(change_env, tmp_path, monkeypatch):  
     assert adds == [] and list(outside.iterdir()) == []
     # `../` segments are flattened into the directory name, never a path outside the root
     for name in ("../../escape", "..", "../.."):
-        p = gitops._change_worktree("db", name)
+        p = ops._change_worktree("db", name)
         assert p.parent == root and p.resolve().is_relative_to(root.resolve())
     assert not (tmp_path / "escape").exists() and _tags(e) == ""
 
@@ -456,7 +469,7 @@ def test_req639_failed_merge_keeps_integration_branch(
     if failure == "gate":
         e.gate = (False, "FAILED t", "code")
     elif failure == "conflict":
-        monkeypatch.setattr(gitops, "sync_integration", lambda *a: ("conflict", []))
+        monkeypatch.setattr("beads_orch.app.gitops.sync_integration", lambda *a: ("conflict", []))
     else:
         patch_vcs(
             monkeypatch,
@@ -465,7 +478,7 @@ def test_req639_failed_merge_keeps_integration_branch(
     assert gitops.do_merge("db", "epic", e.s)[0] is False
     assert rev(e, "feature/x") == tip and rev(e, "develop") == base
     assert e.rec.get("done") is None and e.rec["change_merge"] != "merged"
-    assert not gitops._change_worktree("db", "feature/x").exists()
+    assert not ops._change_worktree("db", "feature/x").exists()
     assert "_change-" not in gitops.git("worktree", "list", "--porcelain", cwd=e.repo).stdout
     assert _tags(e) == "" and remote() == refs and e.closed == []
 
@@ -502,7 +515,9 @@ def test_req640_branch_delete_failure_logged(change_env, monkeypatch):  # noqa: 
             return subprocess.CompletedProcess(args, 1, "", "ref is locked")
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
     assert gitops.do_merge("db", "epic", e.s)[0] is True
     assert "db:x: could not delete feature/x: ref is locked" in e.logs
     assert e.rec["done"] is True and rev(e, "feature/x")
@@ -596,7 +611,9 @@ def test_req655_step_dropped_after_the_merge(name, request, monkeypatch):
 def test_req655_failing_step_save_is_logged_and_the_merge_goes_on(merge_env, monkeypatch):
     e = merge_env
     logs: list = []
-    monkeypatch.setattr(gitops, "log", lambda *a: logs.append(a[0]))
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: logs.append(a[0]))
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda *a: logs.append(a[0]))
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: logs.append(a[0]))
 
     def boom(self, step):
         raise OSError("disk full")
@@ -616,7 +633,9 @@ def _unit_merged(e):
 def test_req656_crash_after_the_merge(merge_env, monkeypatch):
     e = merge_env
     logs: list = []
-    monkeypatch.setattr(gitops, "log", lambda *a: logs.append(a[0]))
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: logs.append(a[0]))
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda *a: logs.append(a[0]))
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: logs.append(a[0]))
     out = gitops.vcs("db").merge_into("feature/x", "develop", allowed=lambda b: True)
     put_step(e)
     app_merge.resume_all(e.s, busy=set())
@@ -637,18 +656,18 @@ def test_req656_crash_before_the_merge(merge_env, monkeypatch):
 def test_req656_failed_close_retried_at_the_next_pass(merge_env, monkeypatch, tmp_path):
     e = merge_env
     e.s = _loaded(e.s, monkeypatch, tmp_path)
-    monkeypatch.setattr(gitops, "branch_name", lambda i: "feature/x")  # the unit's own branch
+    monkeypatch.setattr("beads_orch.app.gitops.branch_name", lambda i: "feature/x")
     ok = gitops.bd_close
 
     def broken(db, tid, why):
         raise OSError("bd is down")
 
-    monkeypatch.setattr(gitops, "bd_close", broken)
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", broken)
     assert run_merge(e) == (True, "", "")
     assert len(merge_store.steps(e.s).all()) == 1  # kept: the close did not happen
     app_merge.resume_all(e.s, busy=set())  # still down: the step stays
     assert len(merge_store.steps(e.s).all()) == 1
-    monkeypatch.setattr(gitops, "bd_close", ok)
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", ok)
     app_merge.resume_all(e.s, busy=set())
     assert merge_store.steps(e.s).all() == () and e.log.closes == ["Merged into develop"]
     assert len(_unit_merged(e)) == 1

@@ -9,8 +9,8 @@ import subprocess
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 
 REPO = "csaf-toolkit"
 FOLDER = "openspec/changes/x"
@@ -18,7 +18,8 @@ KEY = f"{REPO}:{FOLDER}"
 
 PLUGIN = """
 import json, os
-from beads_orch import hooks, pipeline
+from beads_orch.app.pipeline import run as pipeline
+from beads_orch.platform import hooks
 
 
 @hooks.on("needs_human")

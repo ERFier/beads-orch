@@ -13,10 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import gate as gates
-from beads_orch.gitops import C
+from beads_orch.app import gitops
+from beads_orch.app.gitops import C
 from beads_orch.services import gate as gate_policy
 from beads_orch.store.tickets import tickets as ticket_repo
 
@@ -59,16 +59,25 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
     monkeypatch.setenv("MARK", str(marker))
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.wt_path", lambda db, tid: tmp_path / "wt" / db / tid
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.wt_path", lambda db, tid: tmp_path / "wt" / db / tid)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(
         gitops, "issue", lambda db, tid: {"id": tid, "labels": [], "description": ""}
     )
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
-    monkeypatch.setattr(gitops, "log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "bd_close", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "label_add", lambda *a, **k: None)
@@ -210,8 +219,10 @@ def test_merge_gate_with_unknown_scope_raises_before_any_process(env, monkeypatc
     def boom(*a, **k):
         raise AssertionError("process started")
 
-    monkeypatch.setattr(gitops, "sh", boom)
-    monkeypatch.setattr(gitops, "git", boom)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.sh", boom)
+    monkeypatch.setattr("beads_orch.app.gitops.git", boom)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", boom)
+    monkeypatch.setattr("beads_orch.app.gitops.git", boom)
     monkeypatch.setattr(adapters_git, "git", boom)
     with pytest.raises(ValueError):
         gates.run_gate("db", {"id": "t"}, env.repo, merge=True, scope=scope)

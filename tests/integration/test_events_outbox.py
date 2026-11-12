@@ -9,11 +9,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, hooks, specs, state
+from beads_orch.adapters.git import ops
 from beads_orch.app import events as app_events
 from beads_orch.app import merge as app_merge
-from beads_orch.config import C
+from beads_orch.app import specs
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
+from beads_orch.platform import hooks, statelock
+from beads_orch.platform.config import C
 from beads_orch.services.events import EventBus
 from beads_orch.store.outbox import StateOutbox
 
@@ -53,15 +55,25 @@ def env(tmp_path, monkeypatch):
             raise e.close_error
         e.order.append("close")
 
-    monkeypatch.setattr(gitops, "ref_dir", lambda db: str(repo))
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "main")
-    monkeypatch.setattr(gitops, "bd_close", bd_close)
-    monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
-    monkeypatch.setattr(gitops, "remove_worktree", lambda *a: None)
-    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "log", lambda *a: None)
-    monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: e.order.append("notify"))
+    monkeypatch.setattr("beads_orch.adapters.git.ops.ref_dir", lambda db: str(repo))
+    monkeypatch.setattr("beads_orch.app.gitops.ref_dir", lambda db: str(repo))
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", bd_close)
+    monkeypatch.setattr("beads_orch.app.gitops.label_rm", lambda *a: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.remove_worktree", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.remove_worktree", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: None)
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.notify_event", lambda *a, **k: e.order.append("notify")
+    )
     yield e
     hooks.HOOKS.clear()
     hooks.HOOKS.update(saved)
@@ -70,7 +82,7 @@ def env(tmp_path, monkeypatch):
 
 def stored():
     box = StateOutbox(log=lambda *a: None)
-    found = box._entries(state._read_state_doc("test"))
+    found = box._entries(statelock._read_state_doc("test"))
     return {entry.event.key: entry.event for _, entry in found}
 
 
@@ -83,7 +95,7 @@ def after_merge(s=None, change_key=None, change_merge=False):
     """The service epilogue (what `gitops._after_merge` was) over the patched `gitops`."""
     s = s or {"specs": {}, "tickets": {}, "index": {}}
     unit = UnitRef(UnitKind.TICKET, "r", "t-1")
-    tip = gitops._head(gitops.ref_dir("r"), "refs/heads/main")
+    tip = ops._head(ops.ref_dir("r"), "refs/heads/main")
     if change_merge:
         rec = ChangeRecord(UnitRef(UnitKind.CHANGE, "r", "c"), integration_branch="feature/c")
         spec = replace(
@@ -148,9 +160,13 @@ def test_req584_merged_hook_after_ticket_merge(env):
 
 def test_req585_change_closed_without_a_change_merge(env, monkeypatch):
     row = {"id": "epic-1", "title": "c"}
-    monkeypatch.setattr(specs, "issue", lambda db, tid: dict(row))
-    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: env.order.append("close"))
-    monkeypatch.setattr(specs, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.specs.issue", lambda db, tid: dict(row))
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", lambda db, tid: dict(row))
+    monkeypatch.setattr(
+        "beads_orch.app.specs.bd_close", lambda db, tid, why: env.order.append("close")
+    )
+    monkeypatch.setattr("beads_orch.app.specs.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", lambda *a: None)
     monkeypatch.setattr(EventBus, "drain", lambda self: 0)  # keep the entry, and its row, stored
     s = {"specs": {"r:openspec/changes/c": {"epic": "epic-1"}}}
     specs._finish(s, "r", "r:openspec/changes/c", "done")

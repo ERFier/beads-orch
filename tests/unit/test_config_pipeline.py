@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.config import PIPELINE_PLACEHOLDERS, ConfigError, _check_placeholders
+from beads_orch.platform.config import PIPELINE_PLACEHOLDERS, ConfigError, _check_placeholders
 
 W = "orch.toml: [pipeline]"
 COMMANDS = PIPELINE_PLACEHOLDERS["commands"]
@@ -66,7 +66,7 @@ def test_bad_syntax(template):
 
 import os  # noqa: E402
 
-from beads_orch.config import PIPELINE_DEFAULTS, Config  # noqa: E402
+from beads_orch.platform.config import PIPELINE_DEFAULTS, Config  # noqa: E402
 
 PW = "orch.toml: [repos.sys.pipeline]"
 ROLES = '[roles.propose]\nkind = "work"\nlevel = "repo"\ntool = "t"\n'
@@ -265,7 +265,7 @@ REL_KW = {"repo_extra": 'base_branch = "develop"'}
 
 @pytest.fixture
 def fresh_deprecation():
-    from beads_orch import config
+    from beads_orch.platform import config
 
     config._DEPRECATION_WARNED.clear()
     yield
@@ -285,7 +285,7 @@ def test_req579_release_after_plan(tmp_path):
 
 @pytest.mark.req("REQ-579")
 def test_req579_release_before_propose(tmp_path, capsys, fresh_deprecation):
-    from beads_orch import config
+    from beads_orch.platform import config
 
     load(tmp_path, table('steps = ["close-candidates", "release", "propose", "plan"]'), **REL_KW)
     err = capsys.readouterr().err
@@ -313,14 +313,14 @@ def test_command_install_requires_immediate_restart_self(tmp_path):
 
 
 def test_doctor_config_reports_command_install_without_restart(tmp_path, capsys):
-    from beads_orch import cli
+    from beads_orch.app.cli import main
 
     path = write(
         tmp_path,
         table('steps = ["command:install"]\ncommands = {install = "echo install"}'),
     )
     with pytest.raises(SystemExit) as exit_info:
-        cli.main(["--config", str(path), "doctor", "--only", "config"])
+        main.main(["--config", str(path), "doctor", "--only", "config"])
     assert exit_info.value.code == 1
     output = capsys.readouterr()
     assert "step 'command:install' must be directly followed by 'restart-self'" in output.out

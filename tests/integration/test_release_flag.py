@@ -10,14 +10,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, hooks, pipeline, specs, state
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops, reactions, specs
 from beads_orch.app import merge as app_merge
-from beads_orch.app import reactions
-from beads_orch.config import C
+from beads_orch.app.pipeline import run as pipeline
+from beads_orch.platform import hooks, statelock
+from beads_orch.platform.config import C
 from beads_orch.services.events import EventBus
+from beads_orch.store import state
 from beads_orch.store.tickets import tickets
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
@@ -59,29 +61,53 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "repos", {"app": {"base_branch": "develop"}}, raising=False)
     app_events.reset()
     e.s = {"specs": {}, "index": {}, "tickets": {}}
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "wt", repos=C.repos))
+    _patched = SimpleNamespace(wt_root=tmp_path / "wt", repos=C.repos)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
     monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (True, "", "code"))
-    monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: e.events.append(("close", tid)))
     monkeypatch.setattr(
-        gitops, "issue", lambda db, tid: {"id": tid, "title": "t", "metadata": e.meta}
+        "beads_orch.app.gitops.bd_close", lambda db, tid, why: e.events.append(("close", tid))
     )
-    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
-    monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
-    monkeypatch.setattr(gitops, "label_add", lambda *a: None)
-    monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
-    monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
-    monkeypatch.setattr(gitops, "log", e.logs.append)
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.issue", lambda db, tid: {"id": tid, "title": "t", "metadata": e.meta}
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.open_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.app.gitops.label_rm", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.label_add", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.gitops.emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", e.logs.append)
     # the release tick
-    monkeypatch.setattr(pipeline, "log", e.logs.append)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
     monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["app"])
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
-    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.notify_event", lambda *a, **k: None)
     monkeypatch.setattr(pipeline, "_agent_hold", set())
     monkeypatch.setattr(pipeline, "_agent_step", set())
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
@@ -102,18 +128,18 @@ SECTIONS = ("release_triggers", "release_requested", "release_pipeline", "releas
 
 def pull(e):
     """What the pass's `save_state` does: adopt the sections the subscriber wrote to disk."""
-    disk = state._read_state_doc("test")
+    disk = statelock._read_state_doc("test")
     for sec in SECTIONS:
         e.s[sec] = dict(disk.get(sec) or {})
 
 
 def push(e):
     """What the pass's `save_state` does: write the sections of the pass to disk."""
-    state._rewrite_state(lambda d: {**d, **{k: e.s.get(k, {}) for k in SECTIONS}}, "test")
+    statelock._rewrite_state(lambda d: {**d, **{k: e.s.get(k, {}) for k in SECTIONS}}, "test")
 
 
 def seed(e, **sections):
-    state._rewrite_state(lambda d: {**d, **sections}, "test")
+    statelock._rewrite_state(lambda d: {**d, **sections}, "test")
 
 
 def triggers(e):
@@ -190,7 +216,7 @@ def test_req515_flagged_change_epic_merged_through_its_integration_branch(env, m
     def close(db, tid, why):
         closed.append((tid, "app:app-9" in triggers(env)))
 
-    monkeypatch.setattr(gitops, "bd_close", close)
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", close)
     assert gitops.do_merge("app", "app-9", env.s) == (True, "", "")
     assert closed == [("app-9", False)]  # the subscriber writes it after the close
     assert triggers(env)["app:app-9"]["after"] is None
@@ -209,7 +235,9 @@ def test_req671_release_after_the_change_merge(env, monkeypatch):
     g(env.repo, "worktree", "add", "-q", str(wt), "feature/x")
     commit(wt, "app-9.2.py")
     g(env.repo, "worktree", "remove", "--force", str(wt))
-    monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: env.events.append(tid))
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.bd_close", lambda db, tid, why: env.events.append(tid)
+    )
     assert gitops.do_merge("app", "app-9", env.s) == (True, "", "")
     assert env.events == ["app-9"]
     assert triggers(env)["app:app-9"]["after"] is None
@@ -220,13 +248,19 @@ def test_req671_release_after_the_change_merge(env, monkeypatch):
 @pytest.mark.req("REQ-515")
 def test_req515_change_ticket(env, monkeypatch):
     env.meta.update(FLAG)
-    monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "metadata": env.meta})
-    monkeypatch.setattr(specs, "log", env.logs.append)
+    monkeypatch.setattr(
+        "beads_orch.app.specs.issue", lambda db, tid: {"id": tid, "metadata": env.meta}
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.issue", lambda db, tid: {"id": tid, "metadata": env.meta}
+    )
+    monkeypatch.setattr("beads_orch.app.specs.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", env.logs.append)
 
     def close(db, tid, why):
         env.events.append(("close", tid, "app:app-9" in triggers(env)))
 
-    monkeypatch.setattr(specs, "bd_close", close)
+    monkeypatch.setattr("beads_orch.app.specs.bd_close", close)
     rec = {"epic": "app-9"}
     env.s["specs"][CHANGE_KEY] = rec
     specs._finish(env.s, "app", CHANGE_KEY, "done")
@@ -436,9 +470,17 @@ def test_req599_every_merge_kind_writes_one_trigger(env, kind):
 @pytest.mark.req("REQ-599")
 def test_req599_change_closed_without_a_change_merge(env, monkeypatch):
     env.meta.update(FLAG)
-    monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "metadata": env.meta})
-    monkeypatch.setattr(specs, "log", env.logs.append)
-    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: env.events.append(("close", tid)))
+    monkeypatch.setattr(
+        "beads_orch.app.specs.issue", lambda db, tid: {"id": tid, "metadata": env.meta}
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.issue", lambda db, tid: {"id": tid, "metadata": env.meta}
+    )
+    monkeypatch.setattr("beads_orch.app.specs.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", env.logs.append)
+    monkeypatch.setattr(
+        "beads_orch.app.specs.bd_close", lambda db, tid, why: env.events.append(("close", tid))
+    )
     rec = {"epic": "app-9"}
     env.s["specs"][CHANGE_KEY] = rec
     specs._finish(env.s, "app", CHANGE_KEY, "done")
@@ -455,12 +497,13 @@ def test_req599_close_fails(env, monkeypatch):
     def broken(db, tid, why):
         raise OSError("bd is down")
 
-    monkeypatch.setattr(gitops, "bd_close", broken)
-    monkeypatch.setattr(gitops, "remove_worktree", lambda *a: None)  # the branch stays
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", broken)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.remove_worktree", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.remove_worktree", lambda *a: None)
     ticket_branch(env, "app-7", "develop")
     assert gitops.do_merge("app", "app-7", env.s)[0] is True
     assert triggers(env) == {}  # a merge whose ticket stays open writes no trigger
-    monkeypatch.setattr(gitops, "bd_close", ok)
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", ok)
     app_merge.resume_all(env.s, busy=set())  # the step the failed close left
     assert list(triggers(env)) == ["app:app-7"]
 
@@ -489,12 +532,12 @@ def test_req599_a_failed_state_rewrite_is_caught_by_the_bus_and_the_merge_stays(
         raise RuntimeError("state: cannot read state.json")
 
     with monkeypatch.context() as m:
-        m.setattr(state, "_rewrite_state", broken)
+        m.setattr(statelock, "_rewrite_state", broken)
         assert gitops.do_merge("app", "app-7", env.s)[0] is True  # no exception out of the merge
     assert ("close", "app-7") in env.events
     assert any("release-trigger failed" in x for x in env.logs)
     assert "app-7.py" in g(env.repo, "ls-tree", "--name-only", "develop")
-    assert state._read_state_doc("test").get("release_triggers", {}) == {}
+    assert statelock._read_state_doc("test").get("release_triggers", {}) == {}
 
 
 @pytest.mark.req("REQ-599")
@@ -503,8 +546,8 @@ def test_req599_the_passes_save_state_keeps_the_trigger_the_subscriber_wrote(env
     ticket_branch(env, "app-7", "develop")
     s = env.s
     assert gitops.do_merge("app", "app-7", s)[0] is True
-    assert list(state._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
+    assert list(statelock._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
     state.save_state(s)  # the pass's in-memory state never saw the trigger
-    assert list(state._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
+    assert list(statelock._read_state_doc("test")["release_triggers"]) == ["app:app-7"]
     assert list(s["release_triggers"]) == ["app:app-7"]
     assert release_tick(env)["by"] == ["app-7"] and env.calls == ["release"]

@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import doctor, preflight
+from beads_orch.app import doctor, preflight
 
 _SRC = str(Path(__file__).parents[2] / "src")
 

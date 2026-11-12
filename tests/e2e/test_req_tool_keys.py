@@ -48,8 +48,8 @@ SAMPLE_KEYS = [p for p in BAD_KEYS if p.id in ("unknown-strategy", "provider-lis
 # A stand-in for the claude-code strategy, so a `claude-code` tool loads whether or not the
 # bundled strategy is registered yet (a second registration replaces the first).
 CLAUDE_PLUGIN = """
-from beads_orch import hooks
-from beads_orch.strategies import Strategy
+from beads_orch.platform import hooks
+from beads_orch.adapters.strategies import Strategy
 
 @hooks.strategy("claude-code")
 class Stub(Strategy):
@@ -57,8 +57,8 @@ class Stub(Strategy):
 """
 
 MY_AGENT_PLUGIN = """
-from beads_orch import hooks
-from beads_orch.strategies import Strategy
+from beads_orch.platform import hooks
+from beads_orch.adapters.strategies import Strategy
 
 @hooks.strategy("my-agent")
 class Mine(Strategy):

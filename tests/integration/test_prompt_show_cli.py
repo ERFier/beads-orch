@@ -8,10 +8,13 @@ import sys
 
 import pytest
 
-from beads_orch import cli, kinds
-from beads_orch.beads import issue
-from beads_orch.config import Config
-from beads_orch.state import _acquire_lock, _release_lock, load_state
+from beads_orch.adapters.beads.bd import issue
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.kinds import plan, work
+from beads_orch.core import text
+from beads_orch.platform.config import Config
+from beads_orch.platform.statelock import _acquire_lock, _release_lock
+from beads_orch.store.state import load_state
 
 REPO = "csaf-toolkit"
 EXTRA_ROLES = """
@@ -155,10 +158,16 @@ def test_req332_same_as_run(ws, inproc, monkeypatch):
         sent.update(prompt=prompt, path=path)
         raise _Stop
 
-    monkeypatch.setattr(kinds, "run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", run_agent)
     with pytest.raises(_Stop):
-        kinds.process_work(REPO, issue(REPO, tid), "noter", inproc.roles["noter"], load_state())
-    from beads_orch.agents import result_path
+        work.process_work(REPO, issue(REPO, tid), "noter", inproc.roles["noter"], load_state())
+    from beads_orch.app.agents import result_path
 
     branch = subprocess.run(
         ["git", "-C", sent["path"], "branch", "--show-current"],
@@ -294,10 +303,10 @@ def test_req332_replan_with_change_section_equals_run_parts(ws, inproc):
     section = [p for p in parts if p["kind"] == "change-tickets"]
     assert len(section) == 1 and first["id"] in section[0]["text"]
     state = load_state()
-    from beads_orch import specs
+    from beads_orch.adapters import specs as adapters_specs
 
     i = issue(REPO, tid)
-    expect = kinds.meta_prompt_parts(
+    expect = plan.meta_prompt_parts(
         REPO,
         i,
         kinds._Work(state, REPO, tid).st,
@@ -305,8 +314,8 @@ def test_req332_replan_with_change_section_equals_run_parts(ws, inproc):
         state,
         "replan",
         snap=inproc.snap,
-        ref=specs.spec_ref(i, REPO),
-        run_time=frozenset(cli.PROMPT_RUN_TIME),
+        ref=adapters_specs.spec_ref(i, REPO),
+        run_time=frozenset(text.PROMPT_RUN_TIME),
         TICKET=tid,
         DB=REPO,
     )
@@ -316,7 +325,7 @@ def test_req332_replan_with_change_section_equals_run_parts(ws, inproc):
 
 
 def test_req332_work_with_kept_ancestor_refs_equals_run_parts(ws, inproc):
-    from beads_orch import gitops as g
+    from beads_orch.app import gitops as g
 
     parent = _ticket(ws, "noter")
     kid = ws.bd(
@@ -342,7 +351,7 @@ def test_req332_work_with_kept_ancestor_refs_equals_run_parts(ws, inproc):
         inproc.roles["noter"],
         refs=(),
         snap=inproc.snap,
-        run_time=frozenset(cli.PROMPT_RUN_TIME),
+        run_time=frozenset(text.PROMPT_RUN_TIME),
         TICKET=tid,
         BASE=g.ticket_base(REPO, i, state),
     )

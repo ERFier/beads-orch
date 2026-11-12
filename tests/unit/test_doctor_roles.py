@@ -9,8 +9,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, config, doctor, preflight, state
-from beads_orch.doctor import Context
+from beads_orch.app import doctor, preflight
+from beads_orch.app.cli import checks
+from beads_orch.app.doctor import Context
+from beads_orch.platform import config
+from beads_orch.store import state
 
 
 def _ctx(roles, repos=None, tools=None):
@@ -147,11 +150,24 @@ def test_req167_a_checks_are_host_scoped_and_return_only_ok_or_warn():
 @pytest.mark.req("REQ-167")
 def test_req167_a_three_warnings_exit_zero(role_checks_only, monkeypatch, capsys):
     ctx = _ctx(_warning_roles())
-    monkeypatch.setattr(cli, "_load_for_doctor", lambda path: None)
-    monkeypatch.setattr(cli, "C", ctx.cfg)
+    monkeypatch.setattr(checks, "_load_for_doctor", lambda path: None)
+    monkeypatch.setattr("beads_orch.app.cli.main.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.parser.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.checks.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.show.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.control.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.metrics.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.status.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.approve.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.questions.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.work.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.setup.C", ctx.cfg)
+    monkeypatch.setattr("beads_orch.app.cli.agent.C", ctx.cfg)
     monkeypatch.setattr(doctor, "make_context", lambda cfg, error=None: ctx)
     args = SimpleNamespace(config=None, gate=False, live=False, list=False, only=None)
-    cli.cmd_doctor(args)  # a SystemExit(1) would fail the test
+    checks.cmd_doctor(args)  # a SystemExit(1) would fail the test
     out = capsys.readouterr().out
     assert out.count("warn ") == 3
     assert "doctor: 0 ok, 3 warn, 0 fail" in out

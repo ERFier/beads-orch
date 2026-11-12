@@ -12,9 +12,8 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .. import decisions, gitops, pool
 from ..adapters.beads import BeadsTracker
-from ..config import C
+from ..adapters.git import ops
 from ..core.events import ChangeArchived, Event
 from ..core.merge import (
     AfterEffects,
@@ -25,20 +24,23 @@ from ..core.merge import (
     MergeSpec,
     MergeStep,
 )
+from ..core.text import one_line
 from ..core.units import BugBatchRecord, ChangeRecord, TicketRecord, UnitKind, UnitRef
-from ..flow import one_line
+from ..platform.config import C
+from ..platform.util import utc_z
 from ..ports.merge import MergeSteps
 from ..ports.tracker import Issue
 from ..ports.units import ChangeUnit, TicketRepository
 from ..ports.vcs import AutoMerge, SyncOutcome
 from ..services.merge import MergeService
-from ..state import load_state, save_state
+from ..store import decisions
 from ..store.changes import changes as change_repo
 from ..store.merges import steps as merge_steps
 from ..store.runs import set_release_commit
+from ..store.state import load_state, save_state
 from ..store.tickets import tickets
-from ..util import utc_z
-from . import changeflow, ticketflow
+from . import changeflow, gitops, pool, ticketflow
+from . import decisions as app_decisions
 from . import events as app_events
 from . import gate as gates
 
@@ -255,10 +257,10 @@ class GitMergeEffects:
         )
         if on_branch.returncode != 0:
             return None  # archived on the branch (or never there)
-        from .. import specs  # inside: specs imports app.changeflow
+        from ..adapters import specs as adapters_specs
 
         name = folder.rpartition("/")[2]
-        if specs._existing_archive_ticket(self.db, rec.epic, name):
+        if adapters_specs._existing_archive_ticket(self.db, rec.epic, name):
             return None
         return (
             f"Change {name} is still unarchived on {spec.source} and has no archive ticket. "
@@ -352,7 +354,7 @@ class GitMergeEffects:
     def _register_decision(self, spec: MergeSpec) -> None:
         rec = gitops.ticket_repo(self.s).ticket(self.db, self.tid)
         if rec.decision:  # register_merged skips a record that is registered already
-            decisions.register_merged(
+            app_decisions.register_merged(
                 self.s, self.db, self.tid, rec, spec.after.decision_scope, spec.target
             )
 
@@ -367,7 +369,7 @@ class GitMergeEffects:
             found = gitops.replan_record_of(db, self.tid, s, held=True)
             if found is not None:
                 _report(s, found, "merged", "tickets", _fx_mini_merged)
-        gitops.remove_worktree(db, self.tid, spec.source)
+        ops.remove_worktree(db, self.tid, spec.source)
 
     def extra_events(self, spec: MergeSpec, commit: str) -> tuple[Event, ...]:
         key = spec.after.change_key
@@ -593,10 +595,10 @@ def release_spec(ctx: Any, rel: dict, kind: MergeKind, source: str, target: str)
 
 
 def _needs_sync(db: str, rel: dict, base: str) -> bool:
-    from .. import pipeline
+    from .pipeline import release
 
     back = rel.get("back")
-    return back is None or not pipeline._is_ancestor(db, f"refs/heads/{base}", back)
+    return back is None or not release._is_ancestor(db, f"refs/heads/{base}", back)
 
 
 class ReleaseMergeEffects:
@@ -608,14 +610,15 @@ class ReleaseMergeEffects:
         self.merged: str | None = None  # the merge commit the service published
 
     def _towncrier(self) -> tuple[str, str]:
-        from .. import pipeline
+        from .pipeline import release
 
         if self._paths is None:
-            self._paths = pipeline._towncrier_paths(self.ctx.db, self.ctx.record.commit)
+            self._paths = release._towncrier_paths(self.ctx.db, self.ctx.record.commit)
         return self._paths
 
     def check(self, spec: MergeSpec) -> MergeResult | None:
-        from .. import pipeline
+        from .pipeline import release
+        from .pipeline import run as pipeline
 
         out: Any = None
         try:
@@ -624,71 +627,70 @@ class ReleaseMergeEffects:
             else:
                 out = self._check_back(spec)
         except ValueError as ex:
-            out = pipeline._fail(pipeline.one_line(pipeline.clean(str(ex)), 200))
+            out = release._fail(pipeline.one_line(pipeline.clean(str(ex)), 200))
         return MergeResult(False, out.message, "check") if out is not None else None
 
     def _check_main(self, spec: MergeSpec, directory: str, filename: str) -> Any:
-        from .. import pipeline
+        from .pipeline import release
+        from .pipeline import run as pipeline
 
         ctx, rel, db = self.ctx, self.rel, self.ctx.db
         run_commit, branch, commit = ctx.record.commit, rel["branch"], rel["commit"]
         tip = pipeline._rev(db, f"refs/heads/{branch}")
         if tip != commit:
-            return pipeline._moved(f"refs/heads/{branch}", commit, tip)
+            return release._moved(f"refs/heads/{branch}", commit, tip)
         r = pipeline.git(
             "rev-list", "--parents", "-n", "1", commit, cwd=pipeline.ref_dir(db), check=False
         )
         parents = (r.stdout or "").split()[1:]
         if parents != [run_commit]:
-            return pipeline._moved(
-                f"parent of {commit}", str(run_commit), " ".join(parents) or None
-            )
-        bad = pipeline._diff_violation(db, str(run_commit), commit, directory, filename)
+            return release._moved(f"parent of {commit}", str(run_commit), " ".join(parents) or None)
+        bad = release._diff_violation(db, str(run_commit), commit, directory, filename)
         if bad is not None:
-            return pipeline._fail(
+            return release._fail(
                 bad[1:]
                 if bad.startswith("!")
                 else f"release commit changes {bad} outside the changelog"
             )
-        if not pipeline._rb_movable(ctx, spec.target):
-            return pipeline._fail(f"{spec.target} is not a branch orch may move")
+        if not release._rb_movable(ctx, spec.target):
+            return release._fail(f"{spec.target} is not a branch orch may move")
         return None
 
     def _check_back(self, spec: MergeSpec) -> Any:
-        from .. import pipeline
+        from .pipeline import release
+        from .pipeline import run as pipeline
 
         ctx, rel, db, base = self.ctx, self.rel, self.ctx.db, spec.target
         rb = ctx.cfg.get("release_branch")
         tip = pipeline._rev(db, f"refs/heads/{rb}")
         if tip != rel["main_merge"]:
-            return pipeline._moved(f"refs/heads/{rb}", rel["main_merge"], tip)
+            return release._moved(f"refs/heads/{rb}", rel["main_merge"], tip)
         if not gitops.movable(db, base, ctx.s):
-            return pipeline._fail(f"{base} is not a branch orch may move")
+            return release._fail(f"{base} is not a branch orch may move")
         if spec.sync != "release" and spec.source != rb:
             branch = rel["branch"]
             tip = pipeline._rev(db, f"refs/heads/{branch}")
             if tip != rel["back"]:
-                return pipeline._moved(f"refs/heads/{branch}", rel["back"], tip)
+                return release._moved(f"refs/heads/{branch}", rel["back"], tip)
         return None
 
     def sync(self, spec: MergeSpec) -> SyncOutcome:
-        from .. import pipeline
+        from .pipeline import release
+        from .pipeline import run as pipeline
 
         try:
             directory, filename = self._towncrier()
         except ValueError as ex:
             self.failure = pipeline.one_line(pipeline.clean(str(ex)), 200)
             return SyncOutcome("conflict")
-        out = pipeline._merge_base_into_release(
-            self.ctx, self.rel, spec.target, directory, filename
-        )
+        out = release._merge_base_into_release(self.ctx, self.rel, spec.target, directory, filename)
         if out is not None:
             self.failure = out.message
             return SyncOutcome("conflict")
         branch = self.rel["branch"]
         tip = pipeline._rev(self.ctx.db, f"refs/heads/{branch}")
         if tip != self.rel.get("back"):  # only the release commit and its sync may go back
-            moved = pipeline._moved(f"refs/heads/{branch}", str(self.rel.get("back")), tip)
+            moved = release._moved(f"refs/heads/{branch}", str(self.rel.get("back")), tip)
             self.failure = moved.message
             return SyncOutcome("conflict")
         return SyncOutcome("merged")
@@ -720,12 +722,12 @@ class _NoGate:
 def _release_service(
     ctx: Any, rel: dict, kind: MergeKind, paths: tuple[str, str] | None = None
 ) -> tuple[MergeService, ReleaseMergeEffects]:
-    from .. import pipeline
+    from .pipeline import release
 
     db = ctx.db
     effects = ReleaseMergeEffects(ctx, rel, paths)
     if kind is MergeKind.RELEASE_INTO_RELEASE_BRANCH:
-        allowed = lambda b: pipeline._rb_movable(ctx, b)  # noqa: E731
+        allowed = lambda b: release._rb_movable(ctx, b)  # noqa: E731
     else:
         allowed = lambda b: gitops.movable(db, b, ctx.s)  # noqa: E731
 
@@ -859,8 +861,8 @@ def _resume_ticket(s: dict, step: MergeStep) -> bool | None:
 
 def _release_context(s: dict, step: MergeStep) -> tuple[Any, dict] | None:
     """The step context and recorded release of the run a release step belongs to."""
-    from .. import pipeline
     from ..store.runs import runs as run_repo
+    from .pipeline import run as pipeline
 
     db = step.unit.db
     for kind in pipeline.KINDS:
@@ -879,7 +881,8 @@ def _release_context(s: dict, step: MergeStep) -> tuple[Any, dict] | None:
 
 
 def _resume_release(s: dict, step: MergeStep) -> bool | None:
-    from .. import pipeline
+    from .pipeline import release
+    from .pipeline import run as pipeline
 
     found = _release_context(s, step)
     if found is None:
@@ -898,7 +901,7 @@ def _resume_release(s: dict, step: MergeStep) -> bool | None:
     spec = release_spec(ctx, rel, step.kind, step.source, step.target)
     service, _ = _release_service(ctx, rel, step.kind)
     done = service.resume(step, spec)
-    pipeline._keep_release(ctx, rel)
+    release._keep_release(ctx, rel)
     pipeline._save(s, ctx.record)
     return done
 

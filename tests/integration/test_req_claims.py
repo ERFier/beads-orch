@@ -7,8 +7,10 @@ import subprocess
 
 import pytest
 
-from beads_orch import beads, kinds, state
-from beads_orch.config import C
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.app.kinds import delegate, work
+from beads_orch.platform.config import C
+from beads_orch.store import state
 
 DB = "csaf-toolkit"
 HOOK = """import json, os, subprocess
@@ -76,10 +78,10 @@ def test_req413_refused_claim_counts_no_attempt_over_several_passes(
     C.__init__()
     C.load(ws.sys / "orch.toml")
     beads._claim_logged.clear()
-    monkeypatch.setattr(beads, "claim", lambda db, t: "alice")  # a person claimed it first
+    monkeypatch.setattr(beads, "claim", lambda db, t: "alice")
     s = state.load_state()
     for _ in range(3):  # three passes, each reads the ticket again
-        kinds.process_work(DB, beads.issue(DB, tid), "impl-simple", C.roles["impl-simple"], s)
+        work.process_work(DB, beads.issue(DB, tid), "impl-simple", C.roles["impl-simple"], s)
     st = s["tickets"].get(f"{DB}:{tid}", {})
     assert st.get("attempts", 0) == 0 and not st.get("history")
     i = ws.issues(DB)[tid]
@@ -129,7 +131,7 @@ def test_req413_held_work_package_is_not_delegated(workspace, tmp_path, capfd):
     C.__init__()
     C.load(ws.sys / "orch.toml")
     state = {"wps": {}}
-    kinds.process_delegate("sys", ws.issues("sys")[wp], "delegate", {}, state)
+    delegate.process_delegate("sys", ws.issues("sys")[wp], "delegate", {}, state)
     assert f"{wp}: claimed by alice, skipped" in capfd.readouterr().out
     assert not ws.issues(DB), "no epic or plan ticket was created in the target repo"
     assert "awaiting-repo" not in ws.issues("sys")[wp]["labels"] and not state["wps"]

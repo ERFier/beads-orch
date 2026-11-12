@@ -9,9 +9,12 @@ import sys
 
 import pytest
 
-from beads_orch import beads, cli, util
-from beads_orch.cli import _journal_row
-from beads_orch.config import Config
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.app.cli import main
+from beads_orch.app.cli import parser as cli_parser
+from beads_orch.app.cli.status import _journal_row
+from beads_orch.platform import util
+from beads_orch.platform.config import Config
 
 TOML = """
 [workspace]
@@ -52,7 +55,7 @@ def ws(tmp_path, monkeypatch):
 
 def _show(capsys, ws, *args):
     try:
-        cli.main(["--config", str(ws.path), "flow", "show", *args])
+        main.main(["--config", str(ws.path), "flow", "show", *args])
         rc = 0
     except SystemExit as e:
         rc = e.code
@@ -141,12 +144,14 @@ def test_req405_fixed_choices_complete(monkeypatch, safe_argcomplete_debug_strea
         raise SystemExit(code)
 
     with pytest.raises(SystemExit):
-        argcomplete.CompletionFinder()(cli.build_parser(), exit_method=stop, output_stream=out)
+        argcomplete.CompletionFinder()(
+            cli_parser.build_parser(), exit_method=stop, output_stream=out
+        )
     assert out.getvalue().split() == ["ticket"]
 
 
 def test_req405_format_choices_keep_argcompletes_completer():
-    parser = cli.build_parser()
+    parser = cli_parser.build_parser()
     flow = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     show = flow.choices["flow"]._subparsers._group_actions[0].choices["show"]
     fmt = next(a for a in show._actions if a.dest == "format")

@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import approval, doctor, hooks
-from beads_orch.approval import FileStat, Inputs, Policy, decide
-from beads_orch.config import Config
-from beads_orch.doctor import Context
+from beads_orch.app import approval, doctor
+from beads_orch.app.approval import Inputs, Policy, decide
+from beads_orch.app.doctor import Context
+from beads_orch.core import approval as core_approval
+from beads_orch.core.approval import FileStat
+from beads_orch.platform import hooks
+from beads_orch.platform.config import Config
 
 DIRS = (("adr-dir", "docs/adr"), ("security-dir", "docs/security"), ("schemas-dir", "schemas"))
 
@@ -60,7 +63,7 @@ def test_req397_deleted_and_renamed_definition_files_match():
 
 @pytest.mark.req("REQ-397")
 def test_req397_numstat_deleted_definition_is_parsed_and_matches():
-    stats = approval._numstat("0\t5\tMakefile\0")
+    stats = core_approval._numstat("0\t5\tMakefile\0")
     d = decide(
         Inputs("t", "m", frozenset(), stats, 0, 0, False), pol(gate_definitions=("Makefile",))
     )
@@ -106,7 +109,7 @@ def _policy(tmp_path, monkeypatch, mode, body):
         encoding="utf-8",
     )
     cfg = Config().load(path)
-    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr("beads_orch.platform.config.C", cfg)
     monkeypatch.setattr(approval, "C", cfg)
     return approval.policy("sys")
 
@@ -141,7 +144,7 @@ def _doctor(tmp_path, monkeypatch, repos):
     path.write_text("".join(parts) + "[roles]\n", encoding="utf-8")
     monkeypatch.setitem(hooks.GATE_BACKENDS, "fake-local", _Def)
     cfg = Config().load(path)
-    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr("beads_orch.platform.config.C", cfg)
     monkeypatch.setattr(approval, "C", cfg)
     out = {}
     for name in repos:

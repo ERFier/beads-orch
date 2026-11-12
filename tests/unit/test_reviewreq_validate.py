@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import reviewreq as rr
+from beads_orch.adapters import reviewreq
 
 HEAD = "a" * 40
 API = "https://api.github.com"
@@ -15,32 +15,34 @@ def raw(**kw):
 
 
 def test_valid_request_keeps_every_field():
-    assert rr.validate_request(raw(), API) == rr.Request(7, "https://github.com/o/r/pull/7", HEAD)
+    assert reviewreq.validate_request(raw(), API) == reviewreq.Request(
+        7, "https://github.com/o/r/pull/7", HEAD
+    )
 
 
 @pytest.mark.parametrize("bad", [0, 10**9 + 1, "7", 7.0, True, None, -1], ids=repr)
 def test_req466_number_out_of_bounds(bad):
-    assert rr.validate_request(raw(number=bad), API) is None
+    assert reviewreq.validate_request(raw(number=bad), API) is None
 
 
 def test_number_bounds_are_inclusive():
-    assert rr.validate_request(raw(number=1), API) is not None
-    assert rr.validate_request(raw(number=10**9), API) is not None
+    assert reviewreq.validate_request(raw(number=1), API) is not None
+    assert reviewreq.validate_request(raw(number=10**9), API) is not None
 
 
 @pytest.mark.parametrize("bad", ["abc123", "A" * 40, "a" * 39, "a" * 41, "", None, 5], ids=repr)
 def test_req466_head_must_be_a_full_object_id(bad):
-    assert rr.validate_request(raw(head=bad), API) is None
-    assert rr.validate_approval({"head": bad}) is None
+    assert reviewreq.validate_request(raw(head=bad), API) is None
+    assert reviewreq.validate_approval({"head": bad}) is None
 
 
 def test_sha256_head_is_accepted():
-    assert rr.validate_request(raw(head="b" * 64), API) is not None
+    assert reviewreq.validate_request(raw(head="b" * 64), API) is not None
 
 
 def test_not_a_dict_is_none():
-    assert rr.validate_request([1], API) is None
-    assert rr.validate_approval("x") is None
+    assert reviewreq.validate_request([1], API) is None
+    assert reviewreq.validate_approval("x") is None
 
 
 @pytest.mark.parametrize(
@@ -61,14 +63,14 @@ def test_not_a_dict_is_none():
     ids=repr,
 )
 def test_req466_url_dropped_but_request_kept(url, capsys):
-    req = rr.validate_request(raw(url=url), API)
-    assert req == rr.Request(7, None, HEAD)
+    req = reviewreq.validate_request(raw(url=url), API)
+    assert req == reviewreq.Request(7, None, HEAD)
     assert "provider field url dropped" in capsys.readouterr().out
 
 
 def test_url_length_limit_is_300():
     ok = "https://github.com/" + "x" * (300 - len("https://github.com/"))
-    assert rr.validate_request(raw(url=ok), API).url == ok
+    assert reviewreq.validate_request(raw(url=ok), API).url == ok
 
 
 @pytest.mark.parametrize(
@@ -83,27 +85,27 @@ def test_url_length_limit_is_300():
     ],
 )
 def test_url_host_is_the_api_host_or_without_api_prefix(api, url, kept):
-    assert (rr.validate_request(raw(url=url), api).url == url) is kept
+    assert (reviewreq.validate_request(raw(url=url), api).url == url) is kept
 
 
 def test_missing_url_is_not_logged(capsys):
-    assert rr.validate_request(raw(url=None), API) == rr.Request(7, None, HEAD)
+    assert reviewreq.validate_request(raw(url=None), API) == reviewreq.Request(7, None, HEAD)
     assert "dropped" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("bad", ["", "-x", ".x", "a b", "a/b", "é", "a" * 101, 5, None])
 def test_req466_bad_login_is_dropped(bad, capsys):
-    got = rr.validate_approval({"head": HEAD, "approved_by": ["alice", bad]})
-    assert got == rr.Approval(HEAD, frozenset({"alice"}), frozenset())
+    got = reviewreq.validate_approval({"head": HEAD, "approved_by": ["alice", bad]})
+    assert got == reviewreq.Approval(HEAD, frozenset({"alice"}), frozenset())
     assert "approved_by" in capsys.readouterr().out
 
 
 def test_good_logins_are_kept():
     names = ["a", "Bob_x.y-z", "a" * 100]
-    got = rr.validate_approval(
+    got = reviewreq.validate_approval(
         {"head": HEAD, "approved_by": names, "changes_requested_by": ["carol"]}
     )
-    assert got == rr.Approval(HEAD, frozenset(names), frozenset({"carol"}))
+    assert got == reviewreq.Approval(HEAD, frozenset(names), frozenset({"carol"}))
 
 
 @pytest.mark.parametrize(
@@ -117,26 +119,26 @@ def test_good_logins_are_kept():
     ],
 )
 def test_req462_origin_comparison(a, b, same):
-    assert (rr._origin(a) == rr._origin(b)) is same
+    assert (reviewreq._origin(a) == reviewreq._origin(b)) is same
 
 
 @pytest.mark.parametrize("url", ["https://u:p@h/x", "ftp://h", "https:///x", "https://h:99999"])
 def test_req462_origin_rejects(url):
-    with pytest.raises(rr.ReviewError) as e:
-        rr._origin(url)
-    assert e.value.reason == rr.REQUEST_FAILED
+    with pytest.raises(reviewreq.ReviewError) as e:
+        reviewreq._origin(url)
+    assert e.value.reason == reviewreq.REQUEST_FAILED
 
 
 @pytest.mark.parametrize("path", ["//evil.example/x", "https://evil.example/x", "x"])
 def test_req462_path_cannot_change_the_target(path, monkeypatch):
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
     from tests.fakes.review_host import ReviewHost
 
     monkeypatch.setenv("ORCH_SECRET_REVIEW_TOKEN", "t")
     with ReviewHost("github") as h:
         table = {"provider": "github", "api_url": h.url, "token": {"secret": "review-token"}}
         monkeypatch.setattr(C, "repos", {"app": {"review_requests": table}}, raising=False)
-        with pytest.raises(rr.ReviewError) as e:
-            rr.make_ctx("app", "o/r", h.url).call("GET", path)
-        assert e.value.reason == rr.REQUEST_FAILED
+        with pytest.raises(reviewreq.ReviewError) as e:
+            reviewreq.make_ctx("app", "o/r", h.url).call("GET", path)
+        assert e.value.reason == reviewreq.REQUEST_FAILED
         assert h.requests == []

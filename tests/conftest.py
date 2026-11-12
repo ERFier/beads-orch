@@ -660,12 +660,12 @@ def _scrub_orch_env(monkeypatch, tmp_path_factory):
 
 @pytest.fixture(autouse=True)
 def _isolate_global_config():
-    """Reset the global `beads_orch.config.C` to an unloaded Config around every test.
+    """Reset the global `beads_orch.platform.config.C` to an unloaded Config around every test.
 
     A test that reads `C` must load a config itself; otherwise it would pass or fail by
     whatever an earlier test in the same xdist worker loaded (beads-orch-218b).
     """
-    from beads_orch import config
+    from beads_orch.platform import config
 
     config.C.__dict__.clear()
     yield
@@ -675,7 +675,7 @@ def _isolate_global_config():
 @pytest.fixture(autouse=True)
 def _isolate_pipeline_agent_hold(monkeypatch):
     """Reset the pipeline's process-global agent hold around every test (beads-orch-78uk.1.1)."""
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import run as pipeline
 
     monkeypatch.setattr(pipeline, "_install_changed", False)
     monkeypatch.setattr(pipeline, "_agent_hold", set())
@@ -690,7 +690,7 @@ def _isolate_beads_claims():
     every test, so a claim left by an earlier test in the same xdist worker made `set_status`
     add `--assignee ""` to a later test's write.
     """
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     beads._held.clear()
     beads._no_claim_flag.clear()
@@ -788,7 +788,7 @@ def orch_agent_on_path(tmp_path, monkeypatch):
     result` would otherwise find whatever orch-agent the ambient PATH holds. Opt-in only: not
     autouse, so other tests keep their PATH.
     """
-    from beads_orch.agents import write_agent_wrapper
+    from beads_orch.adapters.agents import write_agent_wrapper
 
     bin_dir = tmp_path / "orch-agent-bin"
     write_agent_wrapper(bin_dir)

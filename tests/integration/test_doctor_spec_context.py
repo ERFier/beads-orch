@@ -6,8 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, doctor
-from beads_orch.doctor import Context
+from beads_orch.app import doctor
+from beads_orch.app.cli import checks
+from beads_orch.app.doctor import Context
 from tests.conftest import git
 
 CONTEXT = b"schema: spec-driven\ncontext: |\n  Python project\n"
@@ -90,11 +91,11 @@ def test_req472_doctor_exits_zero_when_spec_context_warns(tmp_path, monkeypatch,
     repo = _repo(tmp_path, monkeypatch)
     _commit(repo, {"openspec/config.yaml": b"schema: spec-driven\n"})
     ctx = Context(cfg=SimpleNamespace(), config_error=None, repos=("app",), tools=())
-    monkeypatch.setattr(cli, "_load_for_doctor", lambda config: None)
+    monkeypatch.setattr(checks, "_load_for_doctor", lambda config: None)
     monkeypatch.setattr(doctor, "make_context", lambda cfg, error=None: ctx)
     args = SimpleNamespace(config=None, gate=False, live=False, list=False, only="spec-context")
     try:
-        cli.cmd_doctor(args)
+        checks.cmd_doctor(args)
     except SystemExit as exc:  # pragma: no cover - the assertion below reports it
         pytest.fail(f"doctor exited {exc.code}")
     out = capsys.readouterr().out

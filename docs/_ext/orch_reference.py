@@ -8,7 +8,7 @@ from importlib import resources
 from pathlib import Path
 from typing import Any
 
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 def _page_title(page: str) -> str:
@@ -42,7 +42,7 @@ def cli_markdown(
     parser: argparse.ArgumentParser, *, features: list[hooks.Feature] | None = None
 ) -> str:
     """Describe global arguments followed by sorted public command paths."""
-    from beads_orch.cli import HIDDEN_COMMANDS
+    from beads_orch.app.cli.common import HIDDEN_COMMANDS
 
     if features is None:
         features = hooks.builtin_features()
@@ -126,7 +126,7 @@ def config_markdown(
 
     The "Scopes" column comes from the key catalog (ADR-0086); `-` marks an undeclared key.
     """
-    from beads_orch import confkeys
+    from beads_orch.platform import confkeys
 
     if features is None:
         features = hooks.builtin_features()
@@ -207,7 +207,7 @@ def prompts_markdown(
 
 def write_generated(out_dir: Path) -> None:
     """Read bundled sources and update only includes whose content has changed."""
-    from beads_orch import cli
+    from beads_orch.app.cli import parser as cli_parser
 
     package = resources.files("beads_orch")
     templates = {
@@ -220,7 +220,7 @@ def write_generated(out_dir: Path) -> None:
         if p.name.endswith(".md")
     }
     output = {
-        "cli.md": cli_markdown(cli.build_parser()),
+        "cli.md": cli_markdown(cli_parser.build_parser()),
         "configuration.md": config_markdown(templates),
         "prompts.md": prompts_markdown(prompts),
     }

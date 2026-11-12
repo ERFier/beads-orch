@@ -8,8 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates, pipeline
-from beads_orch.config import C
+from beads_orch.app import candidates
+from beads_orch.app.pipeline import propose
+from beads_orch.app.pipeline import run as pipeline
+from beads_orch.platform.config import C
 from beads_orch.store.runs import runs, stored
 
 from .entry_ctx import EntryContext
@@ -40,14 +42,21 @@ def env(monkeypatch):
     out = SimpleNamespace(issues={}, calls=[], logs=[])
     monkeypatch.setattr(C, "candidates", {"autonomy": 3}, raising=False)
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys", "app"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys", "app"])
     monkeypatch.setattr(pipeline, "_batch_skips", set())
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
 
     def issue(db, tid):
         out.calls.append((db, tid))
         return out.issues.get(tid, {"status": "open"})
 
-    monkeypatch.setattr(pipeline, "issue", issue)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", issue)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", issue)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", issue)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", issue)
     monkeypatch.setattr(candidates, "issue", issue)
     return out
 
@@ -329,8 +338,9 @@ def test_propose_waits_when_next_batch_cannot_check_eligibility(monkeypatch, exc
     def failed_check(*args, **kwargs):
         raise exc
 
-    monkeypatch.setattr(pipeline, "next_batch", failed_check)
-    out = pipeline._propose(ctx)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.next_batch", failed_check)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.next_batch", failed_check)
+    out = propose._propose(ctx)
 
     assert out.state == "wait"
     assert out.message == f"waiting for batch eligibility check ({type(exc).__name__})"
@@ -348,23 +358,39 @@ def bugs_env(monkeypatch):
         "batches": [{"name": "doctor", "candidates": [], "bugs": ["x-7"]}],
         "bug_where": {"x-7": "sys"},
     }
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
     monkeypatch.setattr(
-        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: record(ranking))
+        "beads_orch.app.pipeline.run.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: record(ranking)),
     )
-    monkeypatch.setattr(pipeline, "integration_branches", lambda db: out.integration)
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: record(ranking)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.integration_branches", lambda db: out.integration
+    )
     monkeypatch.setattr(candidates, "issue", lambda db, tid: out.rows[tid])
-    monkeypatch.setattr(pipeline, "set_parent", lambda db, t, p: out.parents.append((t, p)))
-    monkeypatch.setattr(pipeline, "labels", lambda row: row.get("labels", []))
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.set_parent", lambda db, t, p: out.parents.append((t, p))
+    )
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.labels", lambda row: row.get("labels", []))
 
     def plan_change(s, db, folder, intro="", change_ticket=None):
         s.setdefault("specs", {})[f"{db}:{folder}"] = {"tickets": {}, "integration": True}
         return "p-1"
 
-    monkeypatch.setattr(pipeline, "plan_change", plan_change)
-    monkeypatch.setattr(pipeline, "_record_in_flight", lambda *a: None)
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.plan_change", plan_change)
+    monkeypatch.setattr(propose, "_record_in_flight", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", lambda db, tid: {})
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"])
 
     def run():
         e = entry(
@@ -388,7 +414,7 @@ def bugs_env(monkeypatch):
         ctx = EntryContext(
             db="sys", step="plan", arg="", index=0, entry=e, data={}, cfg={}, s=s, now=None
         )
-        res = pipeline._plan(ctx)
+        res = propose._plan(ctx)
         assert res.state == "done"
         return s
 
@@ -397,7 +423,7 @@ def bugs_env(monkeypatch):
 
 
 def test_req507_bug_planned_into_the_change(bugs_env, monkeypatch):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     s = bugs_env.run()
     assert bugs_env.parents == [("x-7", "ct-1")]

@@ -11,12 +11,18 @@ import argparse
 
 import pytest
 
-from beads_orch import beads, cli, gitops, kinds, loop, pipeline, shared
-from beads_orch.agents import run_agent as real_run_agent
-from beads_orch.app import events, ticketflow
-from beads_orch.config import C
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.git import ops as adapters_git_ops
+from beads_orch.app import events, gitops, ticketflow
+from beads_orch.app.agents import run_agent as real_run_agent
+from beads_orch.app.cli import approve
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.loop import run as loop_run
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core.events import UnitClosed, UnitTransitioned
-from beads_orch.state import load_state
+from beads_orch.platform.config import C
+from beads_orch.store import shared
+from beads_orch.store.state import load_state
 from beads_orch.store.tickets import tickets
 
 # the replan fixtures of the change-merge tests: a replanned ticket whose epic closes
@@ -53,8 +59,13 @@ def _prepare(ws, monkeypatch, role="impl-simple", test="true"):
     C.__init__()
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
-    monkeypatch.setattr(loop, "all_dbs", lambda: [DB])
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: [DB])
     monkeypatch.setattr(pipeline, "prune_agent_holds", lambda: None)
     beads._held.clear()
     return ws.bd(DB, "create", "Work", "-t", "task", "-l", f"role:{role}", "-d", f"TEST: {test}")[
@@ -73,7 +84,7 @@ def _set(ws, old, new):
 
 
 def _approve(tid):
-    cli.cmd_approve(argparse.Namespace(ids=[tid]))
+    approve.cmd_approve(argparse.Namespace(ids=[tid]))
 
 
 def _unique_runs(ws, tid, tmp_path):
@@ -146,7 +157,7 @@ def _contiguous(seen, tid):
 def test_green_gate_takes_each_work_path_edge_once(workspace, monkeypatch, seen, role, last, node):
     ws = workspace(extra_roles=PLAIN)
     tid = _prepare(ws, monkeypatch, role=role)
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert _moves(seen, tid)[:5] == [*CHAIN, last]
     _contiguous(seen, tid)
     assert _record(tid).node == node
@@ -168,7 +179,7 @@ def test_req663_red_gate_below_the_bound(workspace, monkeypatch, seen):
 def test_req663_failure_before_the_gate(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch)
     ws.bd(DB, "update", tid, "-d", "FAKE_FAIL_ALWAYS: unfinished\nTEST: true")
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert _moves(seen, tid)[:4] == [
         "start>dispatch",
         "dispatch>implement",
@@ -184,7 +195,7 @@ def test_failure_after_the_agent_returned_is_a_failed_check(workspace, monkeypat
     hook = tmp_path / "hook.py"
     hook.write_text(MARKERS)
     ws.bd(DB, "update", tid, "-d", f"TEST: true\nFAKE_HOOK: {hook}")
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert _moves(seen, tid)[:5] == [
         "start>dispatch",
         "dispatch>implement",
@@ -197,7 +208,7 @@ def test_failure_after_the_agent_returned_is_a_failed_check(workspace, monkeypat
 
 def test_req663_retry_is_no_new_dispatch(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch, test="false")
-    loop.run(once=True)  # every attempt, the escalation and the replan run in this pass
+    loop_run.run(once=True)  # every attempt, the escalation and the replan run in this pass
     moves = _moves(seen, tid)
     assert moves.count("start>dispatch") == 1 and moves.count("dispatch>implement") == 1
     assert moves.count("attempt-gate>implement") >= 3
@@ -278,14 +289,14 @@ def test_env_failure_holds_the_ticket_and_a_human_release_redispatches(
     workspace, monkeypatch, seen
 ):
     ws, tid = _start(workspace, monkeypatch, test="exit 127")
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert _moves(seen, tid)[-1] == "attempt-gate>needs-human"
     rec = _record(tid)
     assert (rec.node, rec.attempts) == ("needs-human", 0)  # an environment fault counts no attempt
     assert "needs-human" in ws.issues(DB)[tid]["labels"]
     ws.bd(DB, "label", "remove", tid, "needs-human")
     first = len(_moves(seen, tid))
-    loop.run(once=True)
+    loop_run.run(once=True)
     after = _moves(seen, tid)[first:]
     assert after[0] == "needs-human>dispatch"
 
@@ -293,7 +304,7 @@ def test_env_failure_holds_the_ticket_and_a_human_release_redispatches(
 def test_req663_no_change_over_the_base(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch)
     ws.bd(DB, "update", tid, "-d", "TEST: true\nFAKE_NO_CHANGE")
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert _moves(seen, tid) == [*CHAIN, "attempt-gate>closed"]
     (closed,) = [e for e in seen if isinstance(e, UnitClosed)]
     assert closed.outcome == "unchanged" and closed.unit.key == tid
@@ -311,8 +322,9 @@ def test_the_effect_of_an_edge_runs_before_the_node_is_saved(workspace, monkeypa
         nodes.append((label, _record(tid).node))
         return real(db, t, label)
 
-    monkeypatch.setattr(kinds, "label_add", spy)
-    loop.run(once=True)
+    monkeypatch.setattr("beads_orch.app.kinds.work.label_add", spy)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.label_add", spy)
+    loop_run.run(once=True)
     assert ("awaiting-review", "attempt-gate") in nodes  # the label is set before `review` is saved
     assert _moves(seen, tid)[4] == "attempt-gate>review"
 
@@ -337,7 +349,7 @@ def test_fire_writes_the_ticket_record_before_it_returns(workspace, monkeypatch,
         return result
 
     monkeypatch.setattr(ticketflow, "fire", spy)
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert after_fire
     assert all(after == stored for after, stored, _ in after_fire)  # node saved on return
     reviewed = [m for after, _, m in after_fire if after in ("review", "approval")]
@@ -351,8 +363,8 @@ def test_req663_refusal_before_the_claim_is_cannot_run(workspace, monkeypatch, s
     def broken(*a, **k):
         raise ValueError("no size")
 
-    monkeypatch.setattr(kinds.budget, "core_tokens", broken)
-    loop.run(once=True)
+    monkeypatch.setattr(kinds.core_budget, "core_tokens", broken)
+    loop_run.run(once=True)
     assert _moves(seen, tid) == ["start>dispatch", "dispatch>needs-human"]
     assert _record(tid).node == "needs-human"
     assert "needs-human" in ws.issues(DB)[tid]["labels"]
@@ -365,7 +377,7 @@ def test_a_unit_left_mid_attempt_reaches_the_gate_when_picked_again(
     ws, tid = _start(workspace, monkeypatch)
     repo = tickets(load_state())
     repo.commit(repo.ticket(DB, tid).evolve(node=node, branch="x"))
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert "needs-human" not in ws.issues(DB)[tid]["labels"]
     assert _moves(seen, tid)[-3:] == [
         "attempt-gate>review",
@@ -378,11 +390,11 @@ def test_a_unit_left_mid_attempt_reaches_the_gate_when_picked_again(
 def test_req663_reopened_after_no_change_is_dispatched(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch)
     ws.bd(DB, "update", tid, "-d", "TEST: true\nFAKE_NO_CHANGE")
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert _record(tid).node == "closed"
     ws.bd(DB, "reopen", tid)
     first = len(_moves(seen, tid))
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert _moves(seen, tid)[first] == "start>dispatch"
     assert "needs-human" not in ws.issues(DB)[tid]["labels"]
 
@@ -391,7 +403,7 @@ def test_req663_unexpected_node_is_held(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch)
     repo = tickets(load_state())
     repo.commit(repo.ticket(DB, tid).evolve(node="merged"))
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert "needs-human" in ws.issues(DB)[tid]["labels"]
     assert _moves(seen, tid) == []
 
@@ -412,12 +424,18 @@ def _reviewer(monkeypatch, result, meta_kind="ok"):
             return real_run_agent(db, tool, *args, **kw)
         return result is not None, result, {"kind": meta_kind, "tool": tool, "detail": "no result"}
 
-    monkeypatch.setattr(kinds, "run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", run)
 
 
 def test_req664_approved_review(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch)
-    loop.run(once=True)
+    loop_run.run(once=True)
     rid = _rid(ws, tid)
     assert _moves(seen, rid) == ["start>run", "run>approved"]
     assert _moves(seen, tid)[-2:] == ["review>approval", "approval>human-approval"]
@@ -429,7 +447,7 @@ def test_req664_approved_review(workspace, monkeypatch, seen):
 def test_req664_reviewer_keeps_failing(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch)
     _reviewer(monkeypatch, None, "unfinished")
-    loop.run(once=True)
+    loop_run.run(once=True)
     rid = _rid(ws, tid)
     assert _moves(seen, rid) == ["start>run", "run>run", "run>needs-human"]  # max_attempts is 2
     assert "needs-human" in ws.issues(DB)[rid]["labels"]
@@ -439,16 +457,17 @@ def test_req664_reviewer_keeps_failing(workspace, monkeypatch, seen):
 
 def test_req664_conflict_before_the_review(workspace, monkeypatch, seen, tmp_path):
     ws, tid = _start(workspace, monkeypatch)
-    real = kinds.ensure_base
+    real = adapters_git_ops.ensure_base
     script = iter(["real", "conflict"])  # the work path's check, then the review's
 
     def ensure_base(db, path, **kw):
         step = next(script, "real")
         return ("conflict", ["a.py"]) if step == "conflict" else real(db, path, **kw)
 
-    monkeypatch.setattr(kinds, "ensure_base", ensure_base)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ensure_base", ensure_base)
+    monkeypatch.setattr("beads_orch.app.kinds.review.ensure_base", ensure_base)
     ws.bd(DB, "update", tid, "-d", "TEST: true\nFAKE_HOOK: " + str(_unique(tmp_path)))
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert _moves(seen, _rid(ws, tid)) == ["start>closed"]  # by base-conflict, never run
     moves = _moves(seen, tid)
     assert moves[moves.index("attempt-gate>review") + 1] == "review>implement"
@@ -465,7 +484,7 @@ def _unique(tmp_path):
 def test_req664_rounds_used_up_with_a_replan_role(workspace, monkeypatch, seen):
     ws, tid = _start(workspace, monkeypatch, role="impl-complex")  # escalate_to = replan
     ws.bd(DB, "update", tid, "-d", "TEST: true\nREVIEW: changes_requested")
-    loop.run(once=True)
+    loop_run.run(once=True)
     moves = _moves(seen, tid)
     first = moves.index("review>replan")
     assert moves[:first].count("review>implement") == 2  # max_review_rounds = 2, then the replan
@@ -478,7 +497,7 @@ def test_req663_bound_parity_review_rounds(workspace, monkeypatch, seen, bound):
     monkeypatch.setitem(C.general, "max_review_rounds", bound)
     monkeypatch.setitem(C.roles["impl-simple"], "escalate_to", "")  # the rounds end at the hold
     ws.bd(DB, "update", tid, "-d", "TEST: true\nREVIEW: changes_requested")
-    loop.run(once=True)
+    loop_run.run(once=True)
     moves = _moves(seen, tid)
     assert moves.count("review>implement") == bound  # as many rounds as 0.57.0 allowed
     assert moves[-1] == "review>needs-human"
@@ -490,7 +509,7 @@ def test_a_review_text_naming_approved_does_not_approve(workspace, monkeypatch, 
     ws, tid = _start(workspace, monkeypatch)
     verdict = {"status": "changes_requested", "summary": "approved", "findings": ["approved"]}
     _reviewer(monkeypatch, verdict)
-    loop.run(once=True)
+    loop_run.run(once=True)
     moves = _moves(seen, _rid(ws, tid))
     assert moves[:2] == ["start>run", "run>changes-requested"]
     assert "run>approved" not in moves
@@ -516,14 +535,14 @@ def test_approval_with_a_human_takes_each_edge_once_and_orch_approve_fires_nothi
     workspace, monkeypatch, seen
 ):
     ws, tid = _start(workspace, monkeypatch)
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert _moves(seen, tid)[-2:] == ["review>approval", "approval>human-approval"]
     version = _record(tid).version
     first = len(seen)
     _approve(tid)  # runs outside the dispatcher: it stores the approval and writes no node
     assert (_record(tid).node, _record(tid).version) == ("human-approval", version)
     assert not [e for e in seen[first:] if isinstance(e, UnitTransitioned)]
-    loop.run(once=True)
+    loop_run.run(once=True)
     after = _moves(seen, tid)
     assert after[-2:] == ["human-approval>merge", "merge>merged"]
     assert after.count("human-approval>merge") == after.count("merge>merged") == 1
@@ -536,7 +555,7 @@ def test_approval_without_a_human_goes_to_merge(workspace, monkeypatch, seen):
     ws = workspace(extra_roles=PLAIN)
     _set(ws, *NO_APPROVAL)
     tid = _prepare(ws, monkeypatch)
-    loop.run(once=True)
+    loop_run.run(once=True)
     moves = _moves(seen, tid)
     assert moves[-3:] == ["review>approval", "approval>merge", "merge>merged"]
     assert "approval>human-approval" not in moves
@@ -545,10 +564,10 @@ def test_approval_without_a_human_goes_to_merge(workspace, monkeypatch, seen):
 
 def test_a_held_unit_rechecked_in_the_merge_queue_makes_no_transition(workspace, monkeypatch, seen):
     _ws, tid = _start(workspace, monkeypatch)
-    loop.run(once=True)
+    loop_run.run(once=True)
     held = _moves(seen, tid)
-    loop.run(once=True)  # no approval yet: the queue re-checks the unit
-    loop.run(once=True)
+    loop_run.run(once=True)  # no approval yet: the queue re-checks the unit
+    loop_run.run(once=True)
     assert _moves(seen, tid) == held
     assert _record(tid).node == "human-approval"
 
@@ -557,8 +576,10 @@ def test_a_target_red_or_moved_wait_makes_no_transition(workspace, monkeypatch, 
     ws = workspace(extra_roles=PLAIN)
     _set(ws, *NO_APPROVAL)
     tid = _prepare(ws, monkeypatch)
-    monkeypatch.setattr(loop, "do_merge", lambda *a, **k: (False, "target moved", "moved"))
-    loop.run(once=True)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.do_merge", lambda *a, **k: (False, "target moved", "moved")
+    )
+    loop_run.run(once=True)
     assert _moves(seen, tid)[-1] == "approval>merge"  # the wait keeps the unit at merge
     assert _record(tid).node == "merge"
     assert "ready-to-merge" in ws.issues(DB)[tid]["labels"]
@@ -571,8 +592,10 @@ def test_req663_bound_parity_sendbacks(workspace, monkeypatch, seen, tmp_path, b
     tid = _prepare(ws, monkeypatch, role="impl-plain")
     monkeypatch.setitem(C.general, "max_sendbacks", bound)
     _unique_runs(ws, tid, tmp_path)
-    monkeypatch.setattr(loop, "do_merge", lambda *a, **k: (False, "boom", "gate"))
-    loop.run(once=True)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.do_merge", lambda *a, **k: (False, "boom", "gate")
+    )
+    loop_run.run(once=True)
     moves = _moves(seen, tid)
     assert moves.count("merge>implement") == bound  # as many send-backs as 0.57.0 allowed
     assert moves[-1] == "merge>needs-human"
@@ -587,15 +610,16 @@ def test_base_conflict_after_checks_takes_the_send_back_edge_once(
 ):
     ws, tid = _start(workspace, monkeypatch)
     _unique_runs(ws, tid, tmp_path)
-    real = kinds.ensure_base
+    real = adapters_git_ops.ensure_base
     script = iter(["conflict"])  # after the run; the conflict at review is the flow engine's
 
     def ensure_base(db, path, **kw):
         step = next(script, "real")
         return ("conflict", ["a.py"]) if step == "conflict" else real(db, path, **kw)
 
-    monkeypatch.setattr(kinds, "ensure_base", ensure_base)
-    loop.run(once=True)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ensure_base", ensure_base)
+    monkeypatch.setattr("beads_orch.app.kinds.review.ensure_base", ensure_base)
+    loop_run.run(once=True)
     assert _moves(seen, tid)[:4] == [*CHAIN[:3], "post-run-checks>implement"]
     assert _record(tid).conflict_sendbacks == 1
     _contiguous(seen, tid)

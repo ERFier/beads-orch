@@ -7,9 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import config as config_module
-from beads_orch import gitops, loop
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gitops
+from beads_orch.app.loop import order
+from beads_orch.platform import config as config_module
 from beads_orch.services import gate as gate_policy
 
 RED = 'echo "FAILED tests/other.py::test_a"; test ! -f bad.txt'
@@ -46,12 +47,18 @@ def env(tmp_path, monkeypatch):
         gate_shell=["bash", "-c"],
         tmp_root=None,
     )
-    monkeypatch.setattr(gitops, "C", config)
+    monkeypatch.setattr("beads_orch.app.gitops.C", config)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", config)
+    monkeypatch.setattr("beads_orch.app.gitops.C", config)
     monkeypatch.setattr(gate_adapter, "C", config)
     # gatebackends reads config.C, the real object
     monkeypatch.setattr(config_module.C, "gate_shell", config.gate_shell, raising=False)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "change_of", lambda db, tid, s: None)
     monkeypatch.setattr(gate_adapter, "run_root", lambda: tmp_path / "run")
     return repo
@@ -158,27 +165,46 @@ def test_target_red_must_cover_every_named_test(env):
 def test_dispatchable_skips_a_held_ticket_and_dispatches_it_after_the_target_moves(
     env, monkeypatch
 ):
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "roles", {"r": {"level": "repo", "kind": "work"}}, raising=False)
     monkeypatch.setattr(C, "general", {"wip_limit": 1}, raising=False)
-    monkeypatch.setattr(loop, "level_of", lambda db: "repo")
-    monkeypatch.setattr(loop, "role_of", lambda i: "r")
-    monkeypatch.setattr(loop, "is_epic", lambda i: False)
-    monkeypatch.setattr(loop, "held_change", lambda db, tid, s: None)
-    monkeypatch.setattr(loop, "log", lambda m: None)
-    monkeypatch.setattr(loop, "_HELD", {})
-    monkeypatch.setattr(loop, "_CHANGE_HELD", {})
-    monkeypatch.setattr(loop, "_WAITING", {})
-    monkeypatch.setattr(loop, "_TARGET_RED", {})
-    monkeypatch.setattr(loop, "_WIP", None)
-    monkeypatch.setattr(loop, "open_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.app.loop.order.level_of", lambda db: "repo")
+    monkeypatch.setattr("beads_orch.app.loop.order.role_of", lambda i: "r")
+    monkeypatch.setattr("beads_orch.app.loop.recovery.role_of", lambda i: "r")
+    monkeypatch.setattr("beads_orch.app.loop.order.is_epic", lambda i: False)
+    monkeypatch.setattr("beads_orch.app.loop.order.held_change", lambda db, tid, s: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.held_change", lambda db, tid, s: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda m: None)
+    _patched = {}
+    monkeypatch.setattr("beads_orch.app.loop.common._HELD", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.order._HELD", _patched)
+    _patched = {}
+    monkeypatch.setattr("beads_orch.app.loop.common._CHANGE_HELD", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.order._CHANGE_HELD", _patched)
+    _patched = {}
+    monkeypatch.setattr("beads_orch.app.loop.common._WAITING", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.order._WAITING", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping._WAITING", _patched)
+    _patched = {}
+    monkeypatch.setattr("beads_orch.app.loop.common._TARGET_RED", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.order._TARGET_RED", _patched)
+    monkeypatch.setattr(order, "_WIP", None)
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.open_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.open_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.app.loop.merges.open_issues", lambda db: [])
     s = _state(_findings(RED, NAMED))
     assert gitops.target_red("db", ITEM, s, str(env)) is True
     rows = [{"id": "t-1", "status": "open", "labels": [], "issue_type": "task"}]
 
     def dispatch(skipped):
-        return loop.dispatchable(
+        return order.dispatchable(
             "db", rows, frozenset(), None, s, lambda: [], quiet=True, skipped=skipped
         )
 

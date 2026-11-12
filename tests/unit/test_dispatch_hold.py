@@ -6,12 +6,16 @@ import copy
 
 import pytest
 
-from beads_orch import flow, loop
 from beads_orch.app import admission
-from beads_orch.config import C
+from beads_orch.app import dispatch as app_dispatch
+from beads_orch.app.loop import jobs, order
+from beads_orch.app.loop import jobs as app_loop_jobs
+from beads_orch.core import dispatch
+from beads_orch.platform.config import C
+from beads_orch.platform.config import key as config_key
 from beads_orch.services.admission import AdmissionFacts
-from beads_orch.state import is_new
-from beads_orch.state import runs as state_runs
+from beads_orch.store.state import is_new
+from beads_orch.store.state import runs as state_runs
 
 DB = "db"
 HOLD_LINE = "new work waits: {} in review, 0 queued for merge, {} new running, wip_limit {}"
@@ -32,7 +36,7 @@ class World:
         rows = {DB: [{"id": t} for t in ready]}
         return [
             c.issue["id"]
-            for _, c in loop.dispatch_order(
+            for _, c in order.dispatch_order(
                 frozenset(), None, s, rows, open_by_db={}, started=started
             )
         ]
@@ -42,11 +46,44 @@ class World:
 def world(monkeypatch):
     w = World()
     monkeypatch.setattr(C, "general", {"wip_limit": 2}, raising=False)
-    monkeypatch.setattr(loop, "_WIP", None)
-    monkeypatch.setattr(loop, "all_dbs", lambda: [DB])
-    monkeypatch.setattr(loop, "open_issues", lambda db: [{"id": t} for t in w.labels])
-    monkeypatch.setattr(loop, "log", w.logs.append)
-    monkeypatch.setattr(loop, "load_state", lambda: {"runs": copy.deepcopy(w.state_runs)})
+    monkeypatch.setattr(order, "_WIP", None)
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: [DB])
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.open_issues", lambda db: [{"id": t} for t in w.labels]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.open_issues", lambda db: [{"id": t} for t in w.labels]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.open_issues", lambda db: [{"id": t} for t in w.labels]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.open_issues", lambda db: [{"id": t} for t in w.labels]
+    )
+    monkeypatch.setattr("beads_orch.app.loop.order.log", w.logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", w.logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", w.logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", w.logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", w.logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", w.logs.append)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.load_state", lambda: {"runs": copy.deepcopy(w.state_runs)}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.load_state", lambda: {"runs": copy.deepcopy(w.state_runs)}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.load_state", lambda: {"runs": copy.deepcopy(w.state_runs)}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.jobs.load_state", lambda: {"runs": copy.deepcopy(w.state_runs)}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.load_state", lambda: {"runs": copy.deepcopy(w.state_runs)}
+    )
     monkeypatch.setattr(
         admission, "has_label", lambda db, x, lb: lb in w.labels.get(x["id"], set())
     )
@@ -59,16 +96,18 @@ def world(monkeypatch):
             wip=lambda: admission.count_wip(rows, copy.deepcopy(w.state_runs)),
         )
 
-    monkeypatch.setattr(loop, "admission_facts", facts)
+    monkeypatch.setattr("beads_orch.app.loop.order.admission_facts", facts)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.admission_facts", facts)
+    monkeypatch.setattr("beads_orch.app.loop.run.admission_facts", facts)
 
     def dispatchable(db, rows, *a, **k):
         return [
-            flow.Candidate(db, {"id": r["id"]}, "r", w.kinds[r["id"]], n, None)
+            dispatch.Candidate(db, {"id": r["id"]}, "r", w.kinds[r["id"]], n, None)
             for n, r in enumerate(rows)
         ]
 
-    monkeypatch.setattr(loop, "dispatchable", dispatchable)
-    monkeypatch.setattr(loop, "is_epic", lambda i: False)
+    monkeypatch.setattr(order, "dispatchable", dispatchable)
+    monkeypatch.setattr("beads_orch.app.loop.order.is_epic", lambda i: False)
     return w
 
 
@@ -103,7 +142,7 @@ def test_req109_burst_after_a_merge_starts_one_per_pass(world):
         if not got:
             break
         picked.append(got[0])
-        started.add(flow.key(DB, got[0]))
+        started.add(config_key(DB, got[0]))
         assert len(picked) < 5
     assert len(picked) == 1
     # the next pass: the started ticket runs with new set, so nothing else starts
@@ -163,15 +202,24 @@ def test_req548_older_state_entry_is_not_new(world):
 def job(monkeypatch):
     seen: list[dict] = []
     st: dict = {}
-    monkeypatch.setattr(loop, "load_state", lambda: st)
-    monkeypatch.setattr(loop, "save_state", lambda s: None)
-    monkeypatch.setattr(loop, "adopt", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.load_state", lambda: st)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.load_state", lambda: st)
+    monkeypatch.setattr("beads_orch.app.loop.merges.load_state", lambda: st)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.load_state", lambda: st)
+    monkeypatch.setattr("beads_orch.app.loop.run.load_state", lambda: st)
+    monkeypatch.setattr("beads_orch.app.loop.order.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.adopt", lambda *a: None)
     monkeypatch.setattr(C, "roles", {"r": {"kind": "k"}}, raising=False)
 
     def proc(db, i, role, rc, s):
         seen.append(copy.deepcopy(s["runs"]["j1"]))
 
-    monkeypatch.setitem(loop.KINDS, "k", proc)
+    monkeypatch.setitem(app_loop_jobs.KINDS, "k", proc)
     return seen, st
 
 
@@ -187,9 +235,9 @@ def job(monkeypatch):
 def test_req548_job_marks_only_stage_four_starts(job, kind, rework, expect_new):
     seen, st = job
     s = {"tickets": {f"{DB}:t1": {"sendbacks": 1}}} if rework else {}
-    cand = flow.Candidate(DB, {"id": "t1"}, "r", kind, 0, None)
-    new = flow.stage(cand, s, []) == 4
-    loop._run_ticket_job(DB, {"id": "t1"}, "r", "j1", new=new)
+    cand = dispatch.Candidate(DB, {"id": "t1"}, "r", kind, 0, None)
+    new = app_dispatch.stage(cand, s, []) == 4
+    jobs._run_ticket_job(DB, {"id": "t1"}, "r", "j1", new=new)
     assert ("new" in seen[0]) is expect_new
     assert (seen[0].get("new") is True) is expect_new
     assert "j1" not in st["runs"]  # removed at the end
@@ -200,9 +248,24 @@ def test_req548_expedited_new_work_counts(world, job, monkeypatch):
     world.add("e1")
     world.add("n1")
     s = {"expedited": [{"db": DB, "kind": "ticket", "id": "e1", "since": "now"}]}
-    monkeypatch.setattr(loop, "load_state", lambda: {"runs": copy.deepcopy(world.state_runs)})
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.load_state", lambda: {"runs": copy.deepcopy(world.state_runs)}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.load_state",
+        lambda: {"runs": copy.deepcopy(world.state_runs)},
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.load_state", lambda: {"runs": copy.deepcopy(world.state_runs)}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.jobs.load_state", lambda: {"runs": copy.deepcopy(world.state_runs)}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.load_state", lambda: {"runs": copy.deepcopy(world.state_runs)}
+    )
     rows = {DB: [{"id": "e1"}]}
-    db, issue, role, new = loop.pick_ticket(None, None, s, rows, open_by_db={})
+    db, issue, role, new = order.pick_ticket(None, None, s, rows, open_by_db={})
     assert (db, issue["id"], new) == (DB, "e1", True)  # expedited start is marked
     live: dict = {}
     run_state = {"runs": {}}
@@ -210,13 +273,32 @@ def test_req548_expedited_new_work_counts(world, job, monkeypatch):
     def proc(db, i, role, rc, st):
         live.update(copy.deepcopy(st["runs"]["j1"]))
 
-    monkeypatch.setitem(loop.KINDS, "k", proc)
-    monkeypatch.setattr(loop, "load_state", lambda: run_state)
-    loop._run_ticket_job(db, issue, role, "j1", new=new)
+    monkeypatch.setitem(app_loop_jobs.KINDS, "k", proc)
+    monkeypatch.setattr("beads_orch.app.loop.order.load_state", lambda: run_state)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.load_state", lambda: run_state)
+    monkeypatch.setattr("beads_orch.app.loop.merges.load_state", lambda: run_state)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.load_state", lambda: run_state)
+    monkeypatch.setattr("beads_orch.app.loop.run.load_state", lambda: run_state)
+    jobs._run_ticket_job(db, issue, role, "j1", new=new)
     assert live["new"] is True
     # while e1 runs: 1 waiting + 1 running new = limit 2, an unrelated new ticket waits
     world.state_runs = {"j1": live}
-    monkeypatch.setattr(loop, "load_state", lambda: {"runs": copy.deepcopy(world.state_runs)})
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.load_state", lambda: {"runs": copy.deepcopy(world.state_runs)}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.load_state",
+        lambda: {"runs": copy.deepcopy(world.state_runs)},
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.load_state", lambda: {"runs": copy.deepcopy(world.state_runs)}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.jobs.load_state", lambda: {"runs": copy.deepcopy(world.state_runs)}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.load_state", lambda: {"runs": copy.deepcopy(world.state_runs)}
+    )
     assert world.order(["n1"]) == []
     assert world.logs[-1] == HOLD_LINE.format(1, 1, 2)
 

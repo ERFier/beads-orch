@@ -3,7 +3,7 @@
 `project_graph` turns gathered `GraphFacts` into one immutable `GraphView`. Nothing here reads
 Beads, git, config, state or files; the builder in `app` gathers the facts and has checked
 every id. Titles, names and relation types stay data: no cut and no escape here (the renderer
-in `graph` cuts with `flow.one_line`).
+in `graph` cuts with `core.text.one_line`).
 """
 
 from __future__ import annotations

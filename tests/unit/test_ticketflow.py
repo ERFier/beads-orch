@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, journal, state
 from beads_orch.app import events, ticketflow
-from beads_orch.config import C
 from beads_orch.core.events import UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
+from beads_orch.store import state
 from beads_orch.store.tickets import tickets
 
 GREEN = "attempt-gate>review:green"
@@ -21,7 +22,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "general", {}, raising=False)
     ticketflow.reset()
     monkeypatch.setattr(events, "publish", lambda *e: published.extend(e))
-    monkeypatch.setattr(gitops, "hold_human", lambda *a, **k: held.append(a))
+    monkeypatch.setattr("beads_orch.app.gitops.hold_human", lambda *a, **k: held.append(a))
     published.clear()
     held.clear()
     yield tmp_path
@@ -185,19 +186,21 @@ def test_effect_on_unknown_or_taken_edge_raises(monkeypatch):
 def test_req663_every_edge_has_an_effect():
     import importlib
 
-    from beads_orch import flowdef
+    from beads_orch.core import flowdef as core_flowdef
 
-    importlib.import_module("beads_orch.kinds")  # effects register when their module is imported
-    importlib.import_module("beads_orch.gitops")
+    importlib.import_module(
+        "beads_orch.app.kinds.common"
+    )  # effects register when their module is imported
+    importlib.import_module("beads_orch.app.gitops")
     ids = {
         f"{e.frm}>{e.to}:{e.label}"
-        for level in (flowdef.TICKET, flowdef.REVIEW)
+        for level in (core_flowdef.TICKET, core_flowdef.REVIEW)
         for e in level.edges
     }
     assert set(ticketflow.EFFECTS) == ids
     for edge_id, fn in ticketflow.EFFECTS.items():
         assert fn is ticketflow.NONE or callable(fn), edge_id
-    for level in (flowdef.TICKET, flowdef.REVIEW):
+    for level in (core_flowdef.TICKET, core_flowdef.REVIEW):
         for node in level.nodes:
             if node.code is not None:
                 module, _, name = node.code.rpartition(".")
@@ -206,7 +209,7 @@ def test_req663_every_edge_has_an_effect():
 
 
 def test_feature_registered():
-    from beads_orch import hooks
+    from beads_orch.platform import hooks
 
     f = next(f for f in hooks.features() if f.name == "flow-engine")
     assert f.default_on and f.keys == ()

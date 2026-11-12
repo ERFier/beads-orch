@@ -11,13 +11,23 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, gitops, kinds, loop, pipeline, schedule
-from beads_orch import notify as notify_module
+from beads_orch.adapters import notify as notify_module
+from beads_orch.adapters.notify import Notification
+from beads_orch.app import candidates as app_candidates
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.app import gitops
+from beads_orch.app.cli import approve
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.kinds import rank
+from beads_orch.app.loop import housekeeping, merges
+from beads_orch.app.pipeline import propose, release
+from beads_orch.app.pipeline import propose as app_pipeline_propose
+from beads_orch.app.pipeline import run as pipeline
+from beads_orch.core import candidates as core_candidates
 from beads_orch.core.units import PipelineRunRecord
-from beads_orch.notify import Notification
-from beads_orch.schedule import Active
+from beads_orch.platform import schedule
+from beads_orch.platform.config import C
+from beads_orch.platform.schedule import Active
 from beads_orch.store.questions import question_from
 
 from .ranking_view import record
@@ -55,7 +65,9 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[Notification]:
     monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
     monkeypatch.setattr(gitops, "set_status", lambda *a: None)
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
-    monkeypatch.setattr(gitops, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: None)
     monkeypatch.setattr(gitops, "send_back", lambda *a, **k: True)
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "title": "Fix login"})
     return out
@@ -75,7 +87,7 @@ def _env_fault():
 
 def _human_task():
     row = {"id": "app-7", "title": "Fix login", "labels": ["human-task"]}
-    loop.notify_human_tasks({"notified": []}, {"app": [row]})
+    housekeeping.notify_human_tasks({"notified": []}, {"app": [row]})
 
 
 def _question():
@@ -83,7 +95,7 @@ def _question():
 
 
 def _cmd_notify():
-    cli.cmd_notify(Namespace())
+    approve.cmd_notify(Namespace())
 
 
 def _ready_without_summary():
@@ -91,30 +103,63 @@ def _ready_without_summary():
 
 
 def _approval_void(monkeypatch):
-    monkeypatch.setattr(loop, "held_change", lambda *a: None)
-    monkeypatch.setattr(loop, "_merge_blocked", lambda *a: False)
-    monkeypatch.setattr(loop, "ticket_base", lambda *a: "develop")
-    monkeypatch.setattr(loop, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(loop, "do_merge", lambda *a, **k: (False, "moved", "approval-moved"))
-    monkeypatch.setattr(loop, "route_merge_failure", lambda *a: "waiting")
-    monkeypatch.setattr(loop, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.held_change", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.held_change", lambda *a: None)
+    monkeypatch.setattr(merges, "_merge_blocked", lambda *a: False)
+    monkeypatch.setattr("beads_orch.app.loop.merges.ticket_base", lambda *a: "develop")
+    monkeypatch.setattr("beads_orch.app.loop.order.issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.loop.recovery.issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.loop.merges.issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.loop.run.issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.do_merge", lambda *a, **k: (False, "moved", "approval-moved")
+    )
+    monkeypatch.setattr("beads_orch.app.loop.merges.route_merge_failure", lambda *a: "waiting")
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda *a: None)
     x = {"id": "app-7", "title": "Fix login"}
     s = {"approvals": {"app:app-7": {"tip": "abc"}}}
-    loop._merge_approved(s, "app", x, s["approvals"]["app:app-7"], set())
+    merges._merge_approved(s, "app", x, s["approvals"]["app:app-7"], set())
 
 
 def _provider_paused(monkeypatch):
-    monkeypatch.setattr(kinds, "set_status", lambda *a: None)
-    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
-    monkeypatch.setattr(kinds, "emit", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.set_status", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.set_status", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.set_status", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.set_status", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.set_status", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.common.emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", lambda *a: None)
     meta = {"provider": "claude", "kind": "quota", "detail": "limit"}
     kinds.handle_unavailable("app", "app-7", 1, {"paused": {}}, meta)
 
 
 def _close_check(monkeypatch):
     monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: True)
-    monkeypatch.setattr(pipeline, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda *a: None)
     pipeline._close_needs_confirm("app", PipelineRunRecord(db="app"), "app-7", datetime.now(UTC))
 
 
@@ -130,11 +175,11 @@ def _release_started(monkeypatch):
         raise Stop
 
     monkeypatch.setattr(gates, "test_cmd", lambda *a, **k: "true")
-    monkeypatch.setattr(pipeline, "release_worktree", worktree)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.release_worktree", worktree)
     monkeypatch.setattr(gates, "release_gate", stop)
     ctx = SimpleNamespace(record=PipelineRunRecord(db="app", commit="c", change="add-x"), db="app")
     with pytest.raises(Stop):
-        pipeline._release_commit(ctx, {"version": "1.2.3", "branch": "release/1.2.3"}, ".", "f")
+        release._release_commit(ctx, {"version": "1.2.3", "branch": "release/1.2.3"}, ".", "f")
 
 
 @pytest.mark.req("REQ-342")
@@ -167,10 +212,17 @@ def _release_started(monkeypatch):
 )
 def test_req342_events_of_callers(sent, monkeypatch, call, event, db, subject, named):
     monkeypatch.setattr(
-        loop, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+        "beads_orch.app.loop.housekeeping.question_repo",
+        lambda: SimpleNamespace(questions=lambda *a: iter(())),
     )
-    monkeypatch.setattr(cli, "question_repo", lambda: _question_repo([_question()]))
-    monkeypatch.setattr(cli, "q_display", lambda q: "Which?")
+    monkeypatch.setattr(
+        "beads_orch.app.cli.parser.question_repo", lambda: _question_repo([_question()])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.question_repo", lambda: _question_repo([_question()])
+    )
+    monkeypatch.setattr("beads_orch.app.cli.approve.q_display", lambda q: "Which?")
+    monkeypatch.setattr("beads_orch.app.cli.questions.q_display", lambda q: "Which?")
     call(monkeypatch)
     assert [(n.event, n.db, n.subject) for n in sent] == [(event, db, subject)]
     if named:
@@ -185,8 +237,14 @@ def test_req342_release_started_names_the_change(sent, monkeypatch):
 
 @pytest.mark.req("REQ-343")
 def test_req343_orch_notify_keeps_the_fixed_title_and_counts(sent, monkeypatch):
-    monkeypatch.setattr(cli, "question_repo", lambda: _question_repo([_question()]))
-    monkeypatch.setattr(cli, "q_display", lambda q: "Which?")
+    monkeypatch.setattr(
+        "beads_orch.app.cli.parser.question_repo", lambda: _question_repo([_question()])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.question_repo", lambda: _question_repo([_question()])
+    )
+    monkeypatch.setattr("beads_orch.app.cli.approve.q_display", lambda q: "Which?")
+    monkeypatch.setattr("beads_orch.app.cli.questions.q_display", lambda q: "Which?")
     _cmd_notify()
     (n,) = sent
     assert n.title == "New question for you" and n.text.startswith("1 open question(s)")
@@ -229,7 +287,7 @@ def test_req343_needs_human_leaves_out_title_when_read_fails(sent, monkeypatch):
 @pytest.mark.req("REQ-342")
 def test_req342_no_untyped_callers():
     offenders = []
-    for path in sorted(SRC.glob("*.py")):
+    for path in sorted(SRC.rglob("*.py")):
         if path.name == "notify.py":
             continue
         for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
@@ -255,15 +313,39 @@ def _ctx(entry=None):
 
 @pytest.mark.req("REQ-352")
 def test_req352_batch_chosen(sent, monkeypatch):
-    monkeypatch.setattr(pipeline, "log", lambda *a: None)
-    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, run, live: ("login", []))
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"id": tid, "title": "Add login"})
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda *a: None)
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.next_batch", lambda s, db, run, live: ("login", [])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.next_batch", lambda s, db, run, live: ("login", [])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.issue", lambda db, tid: {"id": tid, "title": "Add login"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.issue", lambda db, tid: {"id": tid, "title": "Add login"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.issue", lambda db, tid: {"id": tid, "title": "Add login"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.issue", lambda db, tid: {"id": tid, "title": "Add login"}
+    )
     ranking = record({"batches": [{"name": "login", "candidates": ["app-3"]}]})
     monkeypatch.setattr(
-        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: ranking)
+        "beads_orch.app.pipeline.run.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: ranking),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: ranking),
     )
     ctx = SimpleNamespace(s={}, db="app", record=PipelineRunRecord(db="app"), kind=pipeline.CHANGE)
-    assert pipeline._chosen_batch(ctx) == ("login", None)
+    assert propose._chosen_batch(ctx) == ("login", None)
     (n,) = sent
     assert (n.event, n.db, n.subject) == ("batch-chosen", "app", "app")
     assert "login" in n.text and "app-3 Add login" in n.text
@@ -272,41 +354,102 @@ def test_req352_batch_chosen(sent, monkeypatch):
 @pytest.mark.req("REQ-352")
 def test_req352_ranking_sent_once(sent, monkeypatch):
     ranking = SimpleNamespace(batches=[{"name": "login"}, {"name": "docs"}], housekeeping=[])
-    monkeypatch.setattr(kinds, "_select_tool", lambda *a: "claude")
-    monkeypatch.setattr(kinds, "log", lambda *a: None)
-    monkeypatch.setattr(kinds, "set_status", lambda *a: None)
-    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
-    monkeypatch.setattr(kinds, "bd_close", lambda *a: None)
-    monkeypatch.setattr(kinds, "save_state", lambda s: None)
-    monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: _lease())
-    monkeypatch.setattr(kinds, "all_dbs", lambda: ["app"])
-    monkeypatch.setattr(kinds, "render", lambda *a, **k: "prompt")
-    monkeypatch.setattr(kinds, "result_path", lambda snap: Path("/nowhere/r"))
+    monkeypatch.setattr("beads_orch.app.kinds.common._select_tool", lambda *a: "claude")
+    monkeypatch.setattr("beads_orch.app.kinds.rank._select_tool", lambda *a: "claude")
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.set_status", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.set_status", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.set_status", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.set_status", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.set_status", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.work.bd_close", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.bd_close", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.bd_close", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.bd_close", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.snapshot_lease", lambda dbs: _lease())
+    monkeypatch.setattr("beads_orch.app.kinds.answer.snapshot_lease", lambda dbs: _lease())
+    monkeypatch.setattr("beads_orch.app.kinds.rank.snapshot_lease", lambda dbs: _lease())
+    monkeypatch.setattr("beads_orch.app.kinds.plan.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.kinds.answer.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.kinds.rank.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.kinds.common.render", lambda *a, **k: "prompt")
+    monkeypatch.setattr("beads_orch.app.kinds.rank.render", lambda *a, **k: "prompt")
+    monkeypatch.setattr("beads_orch.app.kinds.summary.render", lambda *a, **k: "prompt")
+    monkeypatch.setattr("beads_orch.app.kinds.common.result_path", lambda snap: Path("/nowhere/r"))
+    monkeypatch.setattr("beads_orch.app.kinds.work.result_path", lambda snap: Path("/nowhere/r"))
+    monkeypatch.setattr("beads_orch.app.kinds.review.result_path", lambda snap: Path("/nowhere/r"))
+    monkeypatch.setattr("beads_orch.app.kinds.plan.result_path", lambda snap: Path("/nowhere/r"))
+    monkeypatch.setattr("beads_orch.app.kinds.answer.result_path", lambda snap: Path("/nowhere/r"))
+    monkeypatch.setattr("beads_orch.app.kinds.rank.result_path", lambda snap: Path("/nowhere/r"))
+    monkeypatch.setattr("beads_orch.app.kinds.summary.result_path", lambda snap: Path("/nowhere/r"))
     monkeypatch.setattr(kinds, "note_run", lambda rec, meta: rec)
-    monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr("beads_orch.app.kinds.common.handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr("beads_orch.app.kinds.work.handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr("beads_orch.app.kinds.review.handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.handle_unavailable", lambda *a, **k: False)
     monkeypatch.setattr(
-        kinds, "run_agent", lambda *a, **k: (True, {"status": "done"}, {"kind": "ok"})
+        "beads_orch.app.kinds.common.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok"}),
     )
-    monkeypatch.setattr(kinds.candidates, "open_ticket", lambda s: None)
-    monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
     monkeypatch.setattr(
-        kinds.candidates,
+        "beads_orch.app.kinds.work.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok"}),
+    )
+    monkeypatch.setattr(app_candidates, "open_ticket", lambda s: None)
+    monkeypatch.setattr(app_candidates, "gather_rows", lambda: [])
+    monkeypatch.setattr(
+        app_candidates,
         "build_final_input",
         lambda *a, **k: SimpleNamespace(spent=[], doc={"candidates": [{}]}, details=[], rest=[]),
     )
-    monkeypatch.setattr(
-        kinds.candidates, "build_bug_input", lambda *a, **k: SimpleNamespace(doc={})
-    )
-    monkeypatch.setattr(kinds.candidates, "drop_pins", lambda s, spent: [])
-    monkeypatch.setattr(kinds.candidates, "input_text", lambda inp: "")
-    monkeypatch.setattr(kinds.candidates, "write_details", lambda *a: [])
-    monkeypatch.setattr(kinds.candidates, "clear_details", lambda *a: None)
-    monkeypatch.setattr(kinds.candidates, "validate_final", lambda res, inp, **_kw: ("part", []))
-    monkeypatch.setattr(kinds.candidates, "combine", lambda bug, final, short=None: (ranking, []))
-    monkeypatch.setattr(kinds.candidates, "bug_origins", lambda inp: {})
-    monkeypatch.setattr(kinds.candidates, "store", lambda *a: [])
+    monkeypatch.setattr(app_candidates, "build_bug_input", lambda *a, **k: SimpleNamespace(doc={}))
+    monkeypatch.setattr(app_candidates, "drop_pins", lambda s, spent: [])
+    monkeypatch.setattr(core_candidates, "input_text", lambda inp: "")
+    monkeypatch.setattr(app_candidates, "write_details", lambda *a: [])
+    monkeypatch.setattr(app_candidates, "clear_details", lambda *a: None)
+    monkeypatch.setattr(app_candidates, "validate_final", lambda res, inp, **_kw: ("part", []))
+    monkeypatch.setattr(app_candidates, "combine", lambda bug, final, short=None: (ranking, []))
+    monkeypatch.setattr(core_candidates, "bug_origins", lambda inp: {})
+    monkeypatch.setattr(app_candidates, "store", lambda *a: [])
     monkeypatch.setattr(C, "candidates", {"autonomy": 1}, raising=False)
-    kinds.process_rank("app", {"id": "app-9"}, "rank", {}, {"candidates": {}})
+    rank.process_rank("app", {"id": "app-9"}, "rank", {}, {"candidates": {}})
     (n,) = sent
     assert (n.event, n.db, n.subject) == ("ranking", "app", "app:app-9")
     assert "app-9" in n.text and "2 batches" in n.text and "login" in n.text
@@ -319,29 +462,40 @@ def _lease():
 
 @pytest.mark.req("REQ-352")
 def test_req352_restarted_sent_once(sent, monkeypatch):
-    monkeypatch.setattr(pipeline, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda *a: None)
     ctx = SimpleNamespace(
         stopping=lambda: False,
         record=PipelineRunRecord(db="app", since="2026-10-19T12:00:00+00:00"),
         db="app",
         started_at=datetime(2026, 10, 19, 13, 0, tzinfo=UTC),
     )
-    assert pipeline._restart_self(ctx).message == "already running the new process"
+    assert propose._restart_self(ctx).message == "already running the new process"
     (n,) = sent
-    assert n.event == "restarted" and pipeline.__version__ in n.text
+    assert n.event == "restarted" and app_pipeline_propose.__version__ in n.text
 
 
 @pytest.mark.req("REQ-352")
 def test_req352_provider_resumed_sent_once(sent, monkeypatch):
     until = datetime(2026, 1, 1, tzinfo=UTC)
-    monkeypatch.setattr(loop, "log", lambda *a: None)
-    monkeypatch.setattr(loop, "emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.emit", lambda *a, **k: None)
     monkeypatch.setattr(
-        loop,
-        "pause_entries",
+        "beads_orch.app.loop.housekeeping.pause_entries",
         lambda s, now, covered=(): {"claude": {"expired": False, "until": until, "cls": "quota"}},
     )
-    loop._expire_pauses({"paused": {"claude": {}}}, datetime(2026, 2, 1, tzinfo=UTC))
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.pause_entries",
+        lambda s, now, covered=(): {"claude": {"expired": False, "until": until, "cls": "quota"}},
+    )
+    housekeeping._expire_pauses({"paused": {"claude": {}}}, datetime(2026, 2, 1, tzinfo=UTC))
     (n,) = sent
     assert (n.event, n.db, n.subject) == ("provider-resumed", None, "claude")
     assert "claude" in n.text

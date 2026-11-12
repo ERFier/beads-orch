@@ -14,11 +14,15 @@ import stat
 
 import pytest
 
-from beads_orch import gitops, hooks, loop, reviewreq
-from beads_orch.beads import label_add
-from beads_orch.config import C
-from beads_orch.reviewreq import Approval, Provider, Request
-from beads_orch.state import approval_of, load_state, save_state
+from beads_orch.adapters import reviewreq as adapters_reviewreq
+from beads_orch.adapters.beads.bd import label_add
+from beads_orch.adapters.git import ops
+from beads_orch.adapters.reviewreq import Approval, Provider, Request
+from beads_orch.app import gitops, reviewreq
+from beads_orch.app.loop import merges
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
+from beads_orch.store.state import approval_of, load_state, save_state
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.fakes.review_host import ReviewHost
 from tests.integration.test_req_approval_head import (  # noqa: F401
@@ -77,11 +81,11 @@ def test_req465_push_failed_after_local_send_back_records_nothing(rr, monkeypatc
         assert new_tip != tip
         # the push of the new tip fails; the host still shows a head and an approval at new_tip
         monkeypatch.setattr(
-            gitops, "push_review_branch", lambda *a, **k: gitops.PushResult(False, "push failed")
+            ops, "push_review_branch", lambda *a, **k: ops.PushResult(False, "push failed")
         )
         host.set_head(1, new_tip)
         review(host, "alice", new_tip)
-        loop._sync_review_requests(rr.s)
+        merges._sync_review_requests(rr.s)
         assert stored(tid) is None
         assert rr.record(tid)["pushed_tip"] == tip and rr.record(tid)["error"] == "push failed"
         # defence in depth: read-back alone refuses too, and does not even ask the provider
@@ -97,16 +101,16 @@ def test_req465_changes_requested_after_a_recorded_approval_keeps_it(rr):
         rr.table("github", host.url)
         tid, tip = start(rr, host, approvers=["alice", "bob"])
         review(host, "alice", tip)
-        assert loop._sync_review_requests(rr.s) is True
+        assert merges._sync_review_requests(rr.s) is True
         assert stored(tid)["tip"] == tip
         review(host, "bob", tip, "CHANGES_REQUESTED")
-        loop._sync_review_requests(rr.s)
+        merges._sync_review_requests(rr.s)
         kept = stored(tid)
         assert kept is not None and kept["by"] == "github:alice" and kept["tip"] == tip
         save_state(rr.s)
         assert stored(tid) is not None
         # the merge is still local and still happens: the recorded approval is the decision
-        loop._merge_pending_ready(rr.s)
+        merges._merge_pending_ready(rr.s)
         assert gitops.issue(DB, tid)["status"] == "closed"
 
 
@@ -115,9 +119,9 @@ def test_req465_changes_requested_after_a_recorded_approval_shows_in_pending(rr)
         rr.table("github", host.url)
         tid, tip = start(rr, host, approvers=["alice", "bob"])
         review(host, "alice", tip)
-        loop._sync_review_requests(rr.s)
+        merges._sync_review_requests(rr.s)
         review(host, "bob", tip, "CHANGES_REQUESTED")
-        loop._sync_review_requests(rr.s)
+        merges._sync_review_requests(rr.s)
         save_state(rr.s)
         out = rr.ws.orch("pending")
         assert "approved by github:alice" in out
@@ -130,12 +134,12 @@ def test_req465_changes_requested_by_a_listed_approver_shows_in_pending(rr):
         tid, tip = start(rr, host, approvers=["alice", "bob"])
         review(host, "alice", tip)
         review(host, "bob", tip, "CHANGES_REQUESTED")
-        loop._sync_review_requests(rr.s)
+        merges._sync_review_requests(rr.s)
         assert stored(tid) is None
         assert rr.record(tid)["changes_requested_by"] == ["bob"]
         # a later approval by the same login supersedes the request for changes
         review(host, "bob", tip)
-        loop._sync_review_requests(rr.s)
+        merges._sync_review_requests(rr.s)
         assert stored(tid) is not None
         assert "changes_requested_by" not in rr.record(tid)
 
@@ -171,7 +175,7 @@ def test_req465_forged_approval_for_another_request_is_not_recorded(rr, host):
     else:
         host.approve(2, "alice")
     host.requests.clear()
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid) is None
     assert rr.record(tid)["number"] == 1
     # the record never wandered to the foreign request and the host was never asked about it
@@ -185,7 +189,7 @@ def test_req465_approval_of_another_head_than_the_request_is_not_recorded(rr, ho
     other_head = "e" * 40
     host.set_head(1, other_head)
     review(host, "alice", other_head)
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid) is None
 
 
@@ -199,7 +203,7 @@ def test_req464_hostile_title_and_summary_reach_the_host_cleaned(rr, host):
         "tip": tip,
         "text": summary,
     }
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     item = host.items[1]
     body = item["body"] if host.kind == "github" else item["description"]
     sent = item["title"] + body
@@ -242,11 +246,11 @@ def test_req464_nothing_from_the_provider_reaches_a_git_argument(rr, monkeypatch
     rr.table("evil", "https://api.example.test")
     C.repos[DB]["review_requests"]["approvers"] = [login]
     tid, tip = rr.unit()
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert rr.record(tid)["number"] == number
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid)["by"] == f"evil:{login}"
-    loop._merge_pending_ready(rr.s)
+    merges._merge_pending_ready(rr.s)
     assert gitops.issue(DB, tid)["status"] == "closed" and seen
     calls = gitlog()
     assert [c for c in calls if "push" in c]  # the push and the merge are in the log
@@ -271,15 +275,15 @@ def test_req462_token_stays_out_of_state_notifications_hooks_and_output(
         tid, tip = rr.unit()
         gitlog.reset()
         C.repos[DB]["review_requests"]["approvers"] = ["alice"]
-        loop._sync_review_requests(rr.s)  # opens the request
+        merges._sync_review_requests(rr.s)  # opens the request
         host.set_head(1, tip)
         host.fail(500)
-        loop._sync_review_requests(rr.s)  # a failure: logged, notified, stored
+        merges._sync_review_requests(rr.s)  # a failure: logged, notified, stored
         host.reset_failures()
         review(host, "alice", tip)
-        loop._sync_review_requests(rr.s)
+        merges._sync_review_requests(rr.s)
         assert stored(tid) is not None
-        loop._merge_pending_ready(rr.s)
+        merges._merge_pending_ready(rr.s)
         save_state(rr.s)
         out = capsys.readouterr()
         label_add(DB, tid, "ready-to-merge")  # a unit that still shows in the listings
@@ -314,16 +318,16 @@ def test_req467_failure_is_notified_once_per_unit_and_reason(rr):
         t2, _ = rr.unit(branch="feature/u")
         host.fail(500)
         for _ in range(3):
-            loop._sync_review_requests(rr.s)
+            merges._sync_review_requests(rr.s)
         assert (_notes_of(rr, t1), _notes_of(rr, t2)) == (1, 1)
         host.reset_failures()
         host.malformed()  # another reason is notified once more
         for _ in range(2):
-            loop._sync_review_requests(rr.s)
+            merges._sync_review_requests(rr.s)
         assert (_notes_of(rr, t1), _notes_of(rr, t2)) == (2, 2)
-        assert rr.record(t1)["error"] == reviewreq.NOT_UNDERSTOOD
+        assert rr.record(t1)["error"] == adapters_reviewreq.NOT_UNDERSTOOD
         host.reset_failures()
-        loop._sync_review_requests(rr.s)  # a success clears the stored error
+        merges._sync_review_requests(rr.s)  # a success clears the stored error
         assert "error" not in rr.record(t1) and "error" not in rr.record(t2)
         assert (_notes_of(rr, t1), _notes_of(rr, t2)) == (2, 2)
         for tid in (t1, t2):  # a new summary makes the next pass update the request
@@ -334,7 +338,7 @@ def test_req467_failure_is_notified_once_per_unit_and_reason(rr):
         save_state(rr.s)
         host.fail(500)
         for _ in range(2):
-            loop._sync_review_requests(rr.s)
+            merges._sync_review_requests(rr.s)
         assert (_notes_of(rr, t1), _notes_of(rr, t2)) == (3, 3)
         assert "ready-to-merge" in (gitops.issue(DB, t1).get("labels") or [])
 
@@ -346,8 +350,8 @@ def test_req467_failing_approval_read_is_notified_once(rr):
         rr.notes.clear()
         host.fail(500)
         for _ in range(3):
-            loop._sync_review_requests(rr.s)
-        assert rr.record(tid)["error"] == reviewreq.REQUEST_FAILED
+            merges._sync_review_requests(rr.s)
+        assert rr.record(tid)["error"] == adapters_reviewreq.REQUEST_FAILED
         assert _notes_of(rr, tid) == 1
 
 
@@ -358,8 +362,8 @@ def test_req467_finished_unit_gets_no_further_provider_call(rr, how):
         tid, tip = start(rr, host, approvers=["alice"])
         if how == "merged":
             review(host, "alice", tip)
-            loop._sync_review_requests(rr.s)
-            loop._merge_pending_ready(rr.s)
+            merges._sync_review_requests(rr.s)
+            merges._merge_pending_ready(rr.s)
             assert gitops.issue(DB, tid)["status"] == "closed"
         else:
             gitops.reopen_after_merge_failure(DB, gitops.issue(DB, tid), rr.s, "conflict")
@@ -368,7 +372,7 @@ def test_req467_finished_unit_gets_no_further_provider_call(rr, how):
         before = len(host.requests)
         pushes = [c for c in rr.cmds if "push" in c]
         for _ in range(3):
-            loop._sync_review_requests(rr.s)
+            merges._sync_review_requests(rr.s)
         assert len(host.requests) == before
         assert [c for c in rr.cmds if "push" in c] == pushes
         # orch never closed, merged, deleted or changed the request itself on the host
@@ -391,7 +395,7 @@ def test_req460_req467_repo_without_the_table_gets_no_request_and_no_push(rr, ho
     label_add(other, oid, "ready-to-merge")
     tid, tip = rr.unit()
     save_state(rr.s)
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     assert len(host.items) == 1 and host.items[1]["title"].startswith(f"{tid}:")
     assert "review_request" not in rr.s["tickets"].get(f"{other}:{oid}", {})
     workdirs = [c[1] for c in gitlog() if any(a in ("push", "ls-remote") for a in c[2:])]

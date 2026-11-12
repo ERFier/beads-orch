@@ -11,7 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates, kinds
+from beads_orch.app import candidates
+from beads_orch.app import candidates as app_candidates
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.kinds import rank
+from beads_orch.core import candidates as core_candidates
 from tests.unit.test_candidates_input import bug, row, world  # noqa: F401 - the fixture
 
 OK = {"kind": "ok", "tool": "tool"}
@@ -40,23 +44,87 @@ class Run:
             "final": (True, FINAL_RES, OK),
         }
         mp = monkeypatch
-        mp.setattr(kinds, "_select_tool", lambda *a, **k: "tool")
-        mp.setattr(kinds, "claimed", lambda *a: True)
-        mp.setattr(kinds, "save_state", lambda s: None)
-        mp.setattr(kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext(self.snap))
-        mp.setattr(kinds, "all_dbs", lambda: ["x"])
-        mp.setattr(kinds, "result_path", lambda snap: self.snap / ".orch-result.json")
-        mp.setattr(kinds, "render", self.render)
+        mp.setattr("beads_orch.app.kinds.common._select_tool", lambda *a, **k: "tool")
+        mp.setattr("beads_orch.app.kinds.rank._select_tool", lambda *a, **k: "tool")
+        mp.setattr("beads_orch.app.kinds.work.claimed", lambda *a: True)
+        mp.setattr("beads_orch.app.kinds.review.claimed", lambda *a: True)
+        mp.setattr("beads_orch.app.kinds.plan.claimed", lambda *a: True)
+        mp.setattr("beads_orch.app.kinds.answer.claimed", lambda *a: True)
+        mp.setattr("beads_orch.app.kinds.rank.claimed", lambda *a: True)
+        mp.setattr("beads_orch.app.kinds.delegate.claimed", lambda *a: True)
+        mp.setattr("beads_orch.app.kinds.work.save_state", lambda s: None)
+        mp.setattr("beads_orch.app.kinds.rank.save_state", lambda s: None)
+        mp.setattr(
+            "beads_orch.app.kinds.plan.snapshot_lease",
+            lambda dbs: contextlib.nullcontext(self.snap),
+        )
+        mp.setattr(
+            "beads_orch.app.kinds.answer.snapshot_lease",
+            lambda dbs: contextlib.nullcontext(self.snap),
+        )
+        mp.setattr(
+            "beads_orch.app.kinds.rank.snapshot_lease",
+            lambda dbs: contextlib.nullcontext(self.snap),
+        )
+        mp.setattr("beads_orch.app.kinds.plan.all_dbs", lambda: ["x"])
+        mp.setattr("beads_orch.app.kinds.answer.all_dbs", lambda: ["x"])
+        mp.setattr("beads_orch.app.kinds.rank.all_dbs", lambda: ["x"])
+        mp.setattr(
+            "beads_orch.app.kinds.common.result_path", lambda snap: self.snap / ".orch-result.json"
+        )
+        mp.setattr(
+            "beads_orch.app.kinds.work.result_path", lambda snap: self.snap / ".orch-result.json"
+        )
+        mp.setattr(
+            "beads_orch.app.kinds.review.result_path", lambda snap: self.snap / ".orch-result.json"
+        )
+        mp.setattr(
+            "beads_orch.app.kinds.plan.result_path", lambda snap: self.snap / ".orch-result.json"
+        )
+        mp.setattr(
+            "beads_orch.app.kinds.answer.result_path", lambda snap: self.snap / ".orch-result.json"
+        )
+        mp.setattr(
+            "beads_orch.app.kinds.rank.result_path", lambda snap: self.snap / ".orch-result.json"
+        )
+        mp.setattr(
+            "beads_orch.app.kinds.summary.result_path", lambda snap: self.snap / ".orch-result.json"
+        )
+        mp.setattr("beads_orch.app.kinds.common.render", self.render)
+        mp.setattr("beads_orch.app.kinds.rank.render", self.render)
+        mp.setattr("beads_orch.app.kinds.summary.render", self.render)
         mp.setattr(kinds, "note_run", lambda rec, meta: rec)
-        mp.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
-        mp.setattr(kinds, "_rank_fail", lambda db, tid, why: self.fails.append(why))
-        mp.setattr(kinds, "bd_close", lambda *a: None)
-        mp.setattr(kinds, "notify_event", lambda *a, **k: None)
-        mp.setattr(kinds, "ticket_text", lambda db, tid: tid)
-        mp.setattr(kinds, "log", self.logs.append)
-        mp.setattr(kinds, "run_agent", self.run_agent)
-        mp.setattr(kinds.candidates, "open_ticket", lambda s: None)
-        mp.setattr(kinds.candidates, "log", self.logs.append)
+        mp.setattr("beads_orch.app.kinds.common.handle_unavailable", lambda *a, **k: False)
+        mp.setattr("beads_orch.app.kinds.work.handle_unavailable", lambda *a, **k: False)
+        mp.setattr("beads_orch.app.kinds.review.handle_unavailable", lambda *a, **k: False)
+        mp.setattr("beads_orch.app.kinds.plan.handle_unavailable", lambda *a, **k: False)
+        mp.setattr("beads_orch.app.kinds.answer.handle_unavailable", lambda *a, **k: False)
+        mp.setattr("beads_orch.app.kinds.rank.handle_unavailable", lambda *a, **k: False)
+        mp.setattr(rank, "_rank_fail", lambda db, tid, why: self.fails.append(why))
+        mp.setattr("beads_orch.app.kinds.work.bd_close", lambda *a: None)
+        mp.setattr("beads_orch.app.kinds.review.bd_close", lambda *a: None)
+        mp.setattr("beads_orch.app.kinds.plan.bd_close", lambda *a: None)
+        mp.setattr("beads_orch.app.kinds.rank.bd_close", lambda *a: None)
+        mp.setattr("beads_orch.app.kinds.common.notify_event", lambda *a, **k: None)
+        mp.setattr("beads_orch.app.kinds.rank.notify_event", lambda *a, **k: None)
+        mp.setattr("beads_orch.app.kinds.rank.ticket_text", lambda db, tid: tid)
+        mp.setattr("beads_orch.app.kinds.common.log", self.logs.append)
+        mp.setattr("beads_orch.app.kinds.work.log", self.logs.append)
+        mp.setattr("beads_orch.app.kinds.review.log", self.logs.append)
+        mp.setattr("beads_orch.app.kinds.plan.log", self.logs.append)
+        mp.setattr("beads_orch.app.kinds.answer.log", self.logs.append)
+        mp.setattr("beads_orch.app.kinds.rank.log", self.logs.append)
+        mp.setattr("beads_orch.app.kinds.delegate.log", self.logs.append)
+        mp.setattr("beads_orch.app.kinds.summary.log", self.logs.append)
+        mp.setattr("beads_orch.app.kinds.common.run_agent", self.run_agent)
+        mp.setattr("beads_orch.app.kinds.work.run_agent", self.run_agent)
+        mp.setattr("beads_orch.app.kinds.review.run_agent", self.run_agent)
+        mp.setattr("beads_orch.app.kinds.plan.run_agent", self.run_agent)
+        mp.setattr("beads_orch.app.kinds.answer.run_agent", self.run_agent)
+        mp.setattr("beads_orch.app.kinds.rank.run_agent", self.run_agent)
+        mp.setattr("beads_orch.app.kinds.summary.run_agent", self.run_agent)
+        mp.setattr(app_candidates, "open_ticket", lambda s: None)
+        mp.setattr(app_candidates, "log", self.logs.append)
         mp.setattr(kinds.C, "candidates", {"autonomy": 0}, raising=False)
         self.template = 100
 
@@ -88,7 +156,7 @@ class Run:
 
     def go(self, s=None):
         s = {"candidates": {"v": 1}} if s is None else s
-        kinds.process_rank("x", {"id": "x-9"}, "ranker", {"prompt": "ranker.md"}, s)
+        rank.process_rank("x", {"id": "x-9"}, "ranker", {"prompt": "ranker.md"}, s)
         return s
 
     @property
@@ -154,7 +222,7 @@ def test_req541_bug_step_without_valid_entry_still_runs_the_final_step(run):
     assert stored["bug_batches"] == [] and stored["triage"] == [] and stored["overlaps"] == []
 
 
-@pytest.mark.parametrize("size", [candidates.RANK_STEP_MAX + 10, 48_000])
+@pytest.mark.parametrize("size", [core_candidates.RANK_STEP_MAX + 10, 48_000])
 def test_req542_oversized_custom_template_starts_no_agent(run, size):
     _rows(run, row(1))
     run.template = size
@@ -237,7 +305,7 @@ def test_req544_unwritable_detail_files_start_no_agent(run, monkeypatch):
     def broken(root, details):
         raise PermissionError("read-only slot")
 
-    monkeypatch.setattr(kinds.candidates, "write_details", broken)
+    monkeypatch.setattr(app_candidates, "write_details", broken)
     run.go()
     assert run.calls == []
     assert run.fails == ["rank input unavailable: detail files"]
@@ -252,7 +320,7 @@ def test_req544_undeletable_rank_folder_ends_the_ticket_without_a_next_step(run,
             raise PermissionError("locked")
         real(root)
 
-    monkeypatch.setattr(kinds.candidates, "clear_details", clear)
+    monkeypatch.setattr(app_candidates, "clear_details", clear)
     run.go()
     assert run.steps == ["bugs"]
     assert run.fails == ["rank input unavailable: detail files"]
@@ -290,14 +358,14 @@ def test_shortlist_step_gives_the_final_step_full_summaries_of_a_few(run):
     assert len(short_rows) == n and next(r for r in short_rows if r["id"] == "x-7")["blocked"]
     final = _input_of(run.calls[1])
     shown = final["candidates"]
-    assert len(shown) <= candidates.SHORTLIST_MAX
+    assert len(shown) <= core_candidates.SHORTLIST_MAX
     assert [c["id"] for c in shown][:5] == pins + ["x-5", "x-6"]
     assert all(c["title"] == f"Full title of candidate {c['id'][2:]}" for c in shown)
     omitted = {o["id"] for o in final["omitted"]}
     assert "x-7" not in omitted and "x-8" in omitted and "x-5" not in omitted
     assert any("dropped shortlist entry #2 x-404: not an open candidate" in m for m in run.logs)
     assert any("dropped shortlist entry #3 x-7: blocked" in m for m in run.logs)
-    assert all(len(c.prompt.encode()) <= candidates.RANK_STEP_MAX for c in run.calls)
+    assert all(len(c.prompt.encode()) <= core_candidates.RANK_STEP_MAX for c in run.calls)
     stored = s["candidates"]["batches"]
     assert [b["name"] for b in stored] == ["a", "shortlist-rest"]
     assert stored[1]["candidates"] == pins + ["x-6"]
@@ -308,14 +376,14 @@ def test_shortlist_step_failure_falls_back_to_priority_order(run):
     run.results["shortlist"] = (False, None, {"kind": "agent", "tool": "tool"})
     run.go()
     assert run.steps == ["shortlist", "final"]
-    assert len(_input_of(run.calls[1])["candidates"]) == candidates.SHORTLIST_MAX
+    assert len(_input_of(run.calls[1])["candidates"]) == core_candidates.SHORTLIST_MAX
     assert any("shortlist step failed: agent" in m for m in run.logs)
     assert any("priority order used" in m for m in run.logs)
 
 
 def test_shortlist_step_sees_candidates_beyond_the_final_detail_cap(run):
     """Candidate 101 and later get shortlist rows; a blocked one there never reaches `omitted`."""
-    n = candidates.CANDIDATES_MAX + 5
+    n = core_candidates.CANDIDATES_MAX + 5
     _rows(run, *[row(i, priority=1) for i in range(1, n + 1)])
     run.w.details = {f"x-{i}": {"title": f"Title {i}"} for i in range(1, n + 1)}
     late, blocked = f"x-{n}", f"x-{n - 1}"

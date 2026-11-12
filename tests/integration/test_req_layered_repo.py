@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import layers
-from beads_orch.config import Config, ConfigError
-from beads_orch.layers import effective
+from beads_orch.platform import layers
+from beads_orch.platform.config import Config, ConfigError
+from beads_orch.platform.layers import effective
 
 WORKSPACE = """[workspace]
 root = "."
@@ -103,7 +103,8 @@ def test_req445_not_named_is_not_read(tmp_path, monkeypatch):
     path, _ = _setup(tmp_path, 'test_command = "make check"\n', "")
     cfg = _load(path)
     assert "test_command" not in cfg.repos["app"]
-    from beads_orch import doctor, hooks
+    from beads_orch.app import doctor
+    from beads_orch.platform import hooks
 
     ctx = doctor.Context(cfg=cfg, config_error=None, repos=(), tools=())
     lines = doctor.run(ctx, only=["config-coverage"])

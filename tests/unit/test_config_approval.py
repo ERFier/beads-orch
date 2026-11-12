@@ -6,8 +6,8 @@ import os
 
 import pytest
 
-from beads_orch import approval
-from beads_orch.config import APPROVAL_DEFAULTS, Config, ConfigError
+from beads_orch.app import approval
+from beads_orch.platform.config import APPROVAL_DEFAULTS, Config, ConfigError
 
 
 def write(tmp_path, repo="", roles=""):
@@ -141,7 +141,7 @@ def test_req275_policy_loaded_entries(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     cfg = Config().load(path)
-    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr("beads_orch.platform.config.C", cfg)
     monkeypatch.setattr(approval, "C", cfg)
     assert approval.policy("sys").loaded == (
         ("file", "plugins/notify_team.py"),
@@ -155,7 +155,7 @@ def test_req275_policy_loaded_entries(tmp_path, monkeypatch):
         encoding="utf-8",
     )
     cfg = Config().load(path)
-    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr("beads_orch.platform.config.C", cfg)
     monkeypatch.setattr(approval, "C", cfg)
     assert approval.policy("sys").loaded == ()
 
@@ -172,7 +172,7 @@ def _policy(tmp_path, monkeypatch, plugins=(), prompts=None):
         encoding="utf-8",
     )
     cfg = Config().load(path)
-    monkeypatch.setattr("beads_orch.config.C", cfg)
+    monkeypatch.setattr("beads_orch.platform.config.C", cfg)
     monkeypatch.setattr(approval, "C", cfg)
     return approval.policy("sys").loaded
 

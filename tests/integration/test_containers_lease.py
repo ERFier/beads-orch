@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import containers
-from beads_orch.config import C
+from beads_orch.adapters import containers
+from beads_orch.platform.config import C
 from tests.fakes.engine_bin import engine_bin, engine_env
 
 COMPOSE = "compose.json"

@@ -26,7 +26,7 @@ def test_plugin_strategy_is_accepted(workspace):
     ws = workspace(plugin_files=["plugins/s.py"])
     (ws.sys / "plugins").mkdir()
     (ws.sys / "plugins" / "s.py").write_text(
-        "from beads_orch import hooks\nfrom beads_orch.strategies import Strategy\n\n\n"
+        "from beads_orch.platform import hooks\nfrom beads_orch.adapters.strategies import Strategy\n\n\n"
         '@hooks.strategy("my-agent")\nclass My(Strategy):\n    name = "my-agent"\n',
         encoding="utf-8",
     )

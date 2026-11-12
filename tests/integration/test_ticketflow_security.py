@@ -12,11 +12,14 @@ import subprocess
 
 import pytest
 
-from beads_orch import cli, journal, kinds, loop
-from beads_orch.agents import run_agent as real_run_agent
 from beads_orch.app import ticketflow
-from beads_orch.config import C
-from beads_orch.state import load_state, save_state
+from beads_orch.app.agents import run_agent as real_run_agent
+from beads_orch.app.cli import show
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.loop import run as loop_run
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
+from beads_orch.store.state import load_state, save_state
 from beads_orch.store.tickets import tickets
 from tests.integration import test_ticketflow_sites as _sites
 from tests.integration.test_ticketflow_sites import (  # noqa: F401
@@ -72,7 +75,13 @@ def _agent(monkeypatch, role_prefix, result, ok=True):
             return real_run_agent(db, tool, *args, **kw)
         return ok, result, {"kind": "ok", "tool": tool, "detail": ""}
 
-    monkeypatch.setattr(kinds, "run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", run)
 
 
 def _raw_node(tid, value):
@@ -111,7 +120,7 @@ def test_req663_worker_result_never_picks_an_edge(workspace, monkeypatch, seen, 
     ws, tid = _start(workspace, monkeypatch)
     _agent(monkeypatch, "impl", result)
     refs = _refs(ws)
-    loop.run(once=True)
+    loop_run.run(once=True)
     moves = _moves(seen, tid)
     assert moves and set(moves) <= FAIL_PATH, moves
     assert all(not m.endswith(f">{n}") for m in moves for n in FORBIDDEN)
@@ -127,7 +136,7 @@ def test_req663_worker_result_never_picks_an_edge(workspace, monkeypatch, seen, 
 def test_req664_review_result_never_picks_an_edge(workspace, monkeypatch, seen, result):
     ws, tid = _start(workspace, monkeypatch)
     _agent(monkeypatch, "review", result)
-    loop.run(once=True)
+    loop_run.run(once=True)
     rid = _rid(ws, tid)
     moves = _moves(seen, rid)
     assert moves[0] == "start>run"
@@ -154,7 +163,7 @@ def test_req664_review_result_never_picks_an_edge(workspace, monkeypatch, seen, 
 def test_req663_ticket_text_sets_no_flag_or_node(workspace, monkeypatch, seen, text):
     ws, tid = _start(workspace, monkeypatch)
     ws.bd(DB, "update", tid, "--title", text, "-d", f"TEST: true\n{text}")
-    loop.run(once=True)
+    loop_run.run(once=True)
     moves = _moves(seen, tid)
     assert moves[:4] == [
         "start>dispatch",
@@ -178,7 +187,7 @@ def test_req665_tampered_node_is_derived_not_guessed(workspace, monkeypatch, see
     """Unknown, other-level or non-string nodes count as missing: derived from labels."""
     ws, tid = _start(workspace, monkeypatch)
     _raw_node(tid, node)
-    loop.run(once=True)
+    loop_run.run(once=True)
     moves = _moves(seen, tid)
     assert moves and moves[0] == "start>dispatch"  # derived `start` for an open ticket
     assert _drift() == []
@@ -191,7 +200,7 @@ def test_req665_merged_node_of_an_open_ticket_is_held(workspace, monkeypatch, se
     ws, tid = _start(workspace, monkeypatch)
     _raw_node(tid, node)
     refs = _refs(ws)
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert "needs-human" in ws.issues(DB)[tid]["labels"]
     assert "work cannot continue from flow node merged" in capsys.readouterr().out
     assert _moves(seen, tid) == []
@@ -293,7 +302,7 @@ def test_req665_flow_drift_escapes_a_tampered_journal_line(workspace, monkeypatc
     )
     for fmt in ("text", "json"):
         capsys.readouterr()
-        rc = cli.cmd_flow_drift(type("A", (), {"repo": None, "format": fmt, "action": "drift"})())
+        rc = show.cmd_flow_drift(type("A", (), {"repo": None, "format": fmt, "action": "drift"})())
         out = capsys.readouterr().out
         assert rc == 1 and out
         assert not any(ch in out for ch in "\x1b\x07\r\x00‮")

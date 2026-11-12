@@ -6,8 +6,10 @@ Through `loop._sync_review_requests` against `tests/fakes/review_host.py` on 127
 
 from __future__ import annotations
 
-from beads_orch import approval, loop, reviewreq
-from beads_orch.state import save_state
+from beads_orch.adapters import reviewreq as adapters_reviewreq
+from beads_orch.app import approval
+from beads_orch.app.loop import merges
+from beads_orch.store.state import save_state
 from tests.integration.test_req_approval_head import DB, env, g  # noqa: F401
 from tests.integration.test_review_requests_sync import host, rr  # noqa: F401
 from tests.unit.test_reviewreq_body import fenced_line_flags
@@ -23,7 +25,7 @@ def stored(h):
 def expected(rr, h, tid, tip):
     s = rr.s
     entry = s["tickets"][f"{DB}:{tid}"]
-    return reviewreq.build_body(
+    return adapters_reviewreq.build_body(
         h.kind, entry.get("approval_summary"), approval.stored(s, DB, tid), tip
     )
 
@@ -50,16 +52,16 @@ def assert_fenced(body):
 def test_req464_stored_body_equals_build_body_and_keeps_the_fence_on_update(rr, host):
     tid, tip = rr.unit()
     set_summary(rr, tid, tip, HOSTILE)
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     first = stored(host)
     assert first == expected(rr, host, tid, tip)
     assert_fenced(first)
 
     set_summary(rr, tid, tip, "``` \n/merge\n~~~\n@team\n```")
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     second = stored(host)
     assert second != first and second == expected(rr, host, tid, tip)
     assert_fenced(second)
     assert "/approve" not in second
     # the request title field keeps build_title
-    assert host.items[1]["title"] == reviewreq.build_title(tid, "Update readme")
+    assert host.items[1]["title"] == adapters_reviewreq.build_title(tid, "Update readme")

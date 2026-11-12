@@ -15,15 +15,18 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import candidates as cand
-from beads_orch import pipeline
+import beads_orch
+from beads_orch.app import candidates as cand
+from beads_orch.app.pipeline import run as pipeline
+from beads_orch.core import candidates
+from beads_orch.core.dispatch import check_change_name
 from beads_orch.core.units import (
     PARKED_MAX,
     PROPOSED_MAX,
     RankingRecord,
     StaleRecord,
 )
-from beads_orch.flow import check_change_name
+from beads_orch.store import ranking as store_ranking
 from beads_orch.store import runs as runs_mod
 from beads_orch.store._fields import _LOGGED
 from beads_orch.store.ranking import ranking
@@ -45,13 +48,14 @@ HOSTILE = [
     "",
 ]
 HOSTILE_IDS = ["x-1; rm", "$(id)", "-rf", "a\nb", "a b", "", "x-1\n", "a|b", "a`id`", 5, ["x-1"]]
-SRC = Path(pipeline.__file__).parent
+SRC = Path(beads_orch.__file__).parent
 
 
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     monkeypatch.setattr(cand, "all_dbs", lambda: ["x", "y"])
-    cand._warned_versions.clear()
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
+    store_ranking._warned_versions.clear()
     _LOGGED.clear()
     runs_mod._WARNED_VERSION.clear()
 
@@ -79,7 +83,9 @@ def _ctx(record):
 @pytest.mark.req("REQ-625")
 @pytest.mark.parametrize("bad", HOSTILE)
 def test_req625_hostile_version_tag_name_read_but_render_refuses(bad, monkeypatch):
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: Path("/srv/repo"))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: Path("/srv/repo"))
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: Path("/srv/repo"))
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: Path("/srv/repo"))
     s = {"pipeline": {DB: _entry(version=bad, tag=bad, name=bad)}}
     rec = runs(s).run("pipeline", DB)
     assert (rec.release_version, rec.tag, rec.name) == (bad, bad, bad)
@@ -144,7 +150,7 @@ def test_req625_hostile_change_names_are_refused_and_not_kept_as_work(bad):
     assert [u["name"] for u in rec.unreleased] == ["good"]
     assert rec.in_flight == ()
     # a parked batch name has its own rule, NAME_RE; "archive" is a valid batch name
-    assert (rec.parked_proposals == ()) == (cand.NAME_RE.fullmatch(bad) is None)
+    assert (rec.parked_proposals == ()) == (candidates.NAME_RE.fullmatch(bad) is None)
     assert rec.proposal is not None and rec.proposal.change == bad
     with pytest.raises(ValueError):
         check_change_name(rec.proposal.change)
@@ -179,7 +185,7 @@ def test_req628_repo_outside_configured_databases_is_dropped():
 def test_req628_hostile_candidate_key_fails_key_re_and_hostile_ids_drop():
     bad_keys = ["batch:Bad Name", "batch:a;b", "hk:01", "tr:99999", "--all", "batch:", "x\n"]
     for k in bad_keys:
-        assert cand.KEY_RE.fullmatch(k) is None
+        assert candidates.KEY_RE.fullmatch(k) is None
     s = {
         "candidates": {
             "v": 1,
@@ -252,7 +258,7 @@ def test_req627_no_caller_swallows_stale_record():
             reraises = [n for n in ast.walk(body) if isinstance(n, ast.Raise)]
             assert puts or reraises, f"{path.relative_to(SRC)}:{node.lineno} swallows StaleRecord"
             found.append(path.name)
-    assert sorted(found) == ["candidates.py", "pipeline.py"]
+    assert sorted(found) == ["candidates.py", "run.py"]
 
 
 @pytest.mark.req("REQ-625")
@@ -295,9 +301,11 @@ def test_req625_oversized_lists_are_cut_at_their_caps():
 
 @pytest.mark.req("REQ-628")
 def test_req628_oversized_asked_is_cut():
-    s = {"candidates": {"v": 1, "asked": [f"x-{i}" for i in range(cand.ASKED_MAX + 100)]}}
+    s = {"candidates": {"v": 1, "asked": [f"x-{i}" for i in range(candidates.ASKED_MAX + 100)]}}
     rec = ranking(s).ranking()
-    assert len(rec.asked) == cand.ASKED_MAX and rec.asked[-1] == f"x-{cand.ASKED_MAX + 99}"
+    assert (
+        len(rec.asked) == candidates.ASKED_MAX and rec.asked[-1] == f"x-{candidates.ASKED_MAX + 99}"
+    )
 
 
 @pytest.mark.req("REQ-629")
@@ -311,7 +319,9 @@ def test_req629_message_is_cleaned_and_cut():
 
 @pytest.mark.req("REQ-630")
 def test_req630_extra_fields_are_data_never_step_commands(monkeypatch):
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: Path("/srv/repo"))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: Path("/srv/repo"))
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: Path("/srv/repo"))
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: Path("/srv/repo"))
     payload = "$(touch pwned); {version}"
     s = {
         "pipeline": {

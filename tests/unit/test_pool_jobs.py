@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pool
+from beads_orch.app import pool
 
 
 @pytest.fixture
@@ -183,7 +183,7 @@ class _Parking:
     def __init__(
         self, max_parallel: int, max_gates: int, gate_cpu: int | None = None, waiting_path=None
     ) -> None:
-        from beads_orch import schedule
+        from beads_orch.platform import schedule
 
         self.limits = schedule.Active(
             max_parallel=max_parallel, max_gates=max_gates, gate_cpu_target=gate_cpu

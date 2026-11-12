@@ -7,8 +7,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, budget, config, journal, kinds, specs
-from beads_orch.config import Config
+from beads_orch.adapters import agents as adapters_agents
+from beads_orch.app import agents
+from beads_orch.app import candidates as app_candidates
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.kinds import rank
+from beads_orch.app.kinds import work as kinds_work
+from beads_orch.core import budget as core_budget
+from beads_orch.platform import config, journal
+from beads_orch.platform.config import Config
+from tests.kinds_modules import patch_kinds
 
 TOML = """
 [workspace]
@@ -63,7 +71,8 @@ def cfg(tmp_path, monkeypatch):
     (tmp_path / "orch.toml").write_text(TOML)
     (tmp_path / "p").mkdir()
     c = Config().load(tmp_path / "orch.toml")
-    monkeypatch.setattr(agents, "C", c)
+    monkeypatch.setattr("beads_orch.app.agents.C", c)
+    monkeypatch.setattr("beads_orch.adapters.agents.C", c)
     monkeypatch.setattr(config, "C", c)
     return c
 
@@ -73,9 +82,11 @@ def lines(cfg, monkeypatch):
     got, logged = Lines(), []
     monkeypatch.setattr(agents.journal, "append_agent", lambda **kw: got.append(kw) or True)
     monkeypatch.setattr(agents.journal, "enabled", lambda: True)
-    monkeypatch.setattr(agents, "tool_model", lambda tool: "m")
+    monkeypatch.setattr("beads_orch.app.agents.tool_model", lambda tool: "m")
+    monkeypatch.setattr("beads_orch.adapters.agents.tool_model", lambda tool: "m")
     monkeypatch.setattr(agents.strategies, "provider_of", lambda tool: "prov")
-    monkeypatch.setattr(agents, "log", logged.append)
+    monkeypatch.setattr("beads_orch.app.agents.log", logged.append)
+    monkeypatch.setattr("beads_orch.adapters.agents.log", logged.append)
     got.logged = logged
     return got
 
@@ -90,7 +101,9 @@ def _run(**kw):
 
 
 def _journal(strat, tmp_path=None):
-    agents._journal_run("r", "r-1", "t", strat, "impl", 1, "sess", tmp_path, _run(), "agent", False)
+    adapters_agents._journal_run(
+        "r", "r-1", "t", strat, "impl", 1, "sess", tmp_path, _run(), "agent", False
+    )
 
 
 def _file(tmp_path):
@@ -197,7 +210,7 @@ def test_req113_c_unknown_keys_never_reach_the_line():
 def _fitted(body_lines):
     notes = agents.Part("synthetic", "ticket-notes", "\n\n## Ticket notes\n" + body_lines)
     head = agents.Part("synthetic", "ticket", "# Role\nwork \u754c\n")
-    return budget.fit([head, notes], 12800, config.PROMPT_CAP_DEFAULTS, "app-24")
+    return core_budget.fit([head, notes], 12800, config.PROMPT_CAP_DEFAULTS, "app-24")
 
 
 def test_req532_run_without_cuts_has_an_empty_cut_list(lines, monkeypatch):
@@ -206,7 +219,7 @@ def test_req532_run_without_cuts_has_an_empty_cut_list(lines, monkeypatch):
     prompt = "".join(p.text for p in fitted.parts)
     info = kinds._prompt_info("claude-haiku", prompt, fitted)
     assert info["cut"] == []
-    agents._journal_run(
+    adapters_agents._journal_run(
         "r", "app-24", "claude-haiku", Strat(), "impl", 1, "s", None, _run(), "agent", False, info
     )
     assert lines[0]["prompt"] == info
@@ -218,7 +231,7 @@ def test_req532_run_with_cut_notes(lines, monkeypatch):
     fitted = _fitted(big)
     prompt = "".join(p.text for p in fitted.parts)
     info = kinds._prompt_info("claude-haiku", prompt, fitted)
-    agents._journal_run(
+    adapters_agents._journal_run(
         "r", "app-24", "claude-haiku", Strat(), "impl", 1, "s", None, _run(), "agent", False, info
     )
     got = lines[0]["prompt"]
@@ -226,7 +239,7 @@ def test_req532_run_with_cut_notes(lines, monkeypatch):
     assert got["context_tokens"] == 128000
     assert got["budget"] == 12800
     assert got["bytes"] == len(prompt.encode("utf-8"))
-    assert got["tokens"] == budget.estimate(prompt)
+    assert got["tokens"] == core_budget.estimate(prompt)
 
 
 def test_req532_line_carries_prompt_only_when_given(cfg, monkeypatch):
@@ -301,8 +314,8 @@ def work_run(cfg, monkeypatch, tmp_path):
         "_issue_snapshot": lambda *a: set(),
         "issue": lambda db, tid: {"id": tid, "title": "T", "notes": h.notes},
     }.items():
-        monkeypatch.setattr(kinds, name, val, raising=False)
-    monkeypatch.setattr(specs, "spec_ref", lambda i, db: None)
+        patch_kinds(monkeypatch, name, val, raising=False)
+    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)
     monkeypatch.setattr(
         agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
     )
@@ -315,9 +328,10 @@ def work_run(cfg, monkeypatch, tmp_path):
     monkeypatch.setattr(agents, "_run_once", run_once)
     seq = iter(h.kinds)
     monkeypatch.setattr(agents, "_classify_run", lambda *a: (next(seq), None, None))
-    monkeypatch.setattr(agents, "_starting", lambda *a: "")
+    monkeypatch.setattr("beads_orch.adapters.agents._starting", lambda *a: "")
+    monkeypatch.setattr("beads_orch.app.agents._starting", lambda *a: "")
     h.notes = ""
-    h.go = lambda: kinds.process_work(
+    h.go = lambda: kinds_work.process_work(
         "r", {"id": "app-24", "title": "T", "notes": h.notes}, "dev",
         {"kind": "work", "prompt": "role.md"},
         {"index": {}, "tickets": {}, "reviews": {}},
@@ -337,7 +351,7 @@ def test_req532_work_run_and_its_continuation_carry_the_prompt(lines, work_run, 
     assert got["bytes"] == len(work_run.sent[0].encode("utf-8"))
     assert got["context_tokens"] == 128000
     assert got["budget"] == 12800
-    assert got["tokens"] == budget.estimate(work_run.sent[0])
+    assert got["tokens"] == core_budget.estimate(work_run.sent[0])
 
 
 def test_req532_rank_run_passes_no_prompt_info(monkeypatch):
@@ -355,25 +369,66 @@ def test_req532_rank_run_passes_no_prompt_info(monkeypatch):
         seen.append(k)
         raise Stop
 
-    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "tool")
-    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
-    monkeypatch.setattr(kinds, "save_state", lambda s: None)
-    monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext("snap"))
-    monkeypatch.setattr(kinds, "all_dbs", lambda: ["x"])
-    monkeypatch.setattr(kinds, "result_path", lambda snap: pathlib.Path("/nowhere/r.json"))
-    monkeypatch.setattr(kinds, "_rank_prompt", lambda *a, **k: "ranker prompt")
-    monkeypatch.setattr(kinds, "run_agent", run_agent)
-    final = SimpleNamespace(spent=[], details=[], rest=[], doc={"candidates": [{"id": "x-1"}]})
-    monkeypatch.setattr(kinds.candidates, "gather_rows", lambda: [])
-    monkeypatch.setattr(kinds.candidates, "build_final_input", lambda *a, **k: final)
+    monkeypatch.setattr("beads_orch.app.kinds.common._select_tool", lambda *a, **k: "tool")
+    monkeypatch.setattr("beads_orch.app.kinds.rank._select_tool", lambda *a, **k: "tool")
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.work.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.save_state", lambda s: None)
     monkeypatch.setattr(
-        kinds.candidates, "build_bug_input", lambda *a, **k: SimpleNamespace(doc={})
+        "beads_orch.app.kinds.plan.snapshot_lease", lambda dbs: contextlib.nullcontext("snap")
     )
-    monkeypatch.setattr(kinds.candidates, "write_details", lambda root, details: None)
-    monkeypatch.setattr(kinds.candidates, "clear_details", lambda root: None)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.snapshot_lease", lambda dbs: contextlib.nullcontext("snap")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.snapshot_lease", lambda dbs: contextlib.nullcontext("snap")
+    )
+    monkeypatch.setattr("beads_orch.app.kinds.plan.all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.app.kinds.answer.all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.app.kinds.rank.all_dbs", lambda: ["x"])
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.result_path", lambda snap: pathlib.Path("/nowhere/r.json")
+    )
+    monkeypatch.setattr(rank, "_rank_prompt", lambda *a, **k: "ranker prompt")
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", run_agent)
+    final = SimpleNamespace(spent=[], details=[], rest=[], doc={"candidates": [{"id": "x-1"}]})
+    monkeypatch.setattr(app_candidates, "gather_rows", lambda: [])
+    monkeypatch.setattr(app_candidates, "build_final_input", lambda *a, **k: final)
+    monkeypatch.setattr(app_candidates, "build_bug_input", lambda *a, **k: SimpleNamespace(doc={}))
+    monkeypatch.setattr(app_candidates, "write_details", lambda root, details: None)
+    monkeypatch.setattr(app_candidates, "clear_details", lambda root: None)
     s = {"index": {}, "tickets": {}, "candidates": {"v": 1}}
     with pytest.raises(Stop):
-        kinds.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
+        rank.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
     assert seen
     assert not seen[0].get("prompt_info")
 
@@ -382,7 +437,7 @@ def test_req547_rank_runs_journal_step_and_prompt_bytes_other_kinds_do_not(lines
     cfg.roles = {"ranker": {"kind": "rank"}, "impl": {"kind": "work"}}
     prompt = "rank é prompt"
     for role, step in (("ranker", "bugs"), ("ranker", "final"), ("impl", "bugs")):
-        agents._journal_run(
+        adapters_agents._journal_run(
             "r",
             "r-1",
             "t",
@@ -421,7 +476,8 @@ def test_req547_rank_rerun_without_sessions_journals_the_full_rerun_prompt(lines
     monkeypatch.setattr(agents.hooks, "STRATEGIES", {"ns": strat})
     monkeypatch.setattr(agents, "guarded_state", lambda *a, **k: None)
     monkeypatch.setattr(agents, "issue", lambda *a, **k: {})
-    monkeypatch.setattr(agents, "_starting", lambda *a: "start")
+    monkeypatch.setattr("beads_orch.adapters.agents._starting", lambda *a: "start")
+    monkeypatch.setattr("beads_orch.app.agents._starting", lambda *a: "start")
     sent = []
     runs = iter(
         [
@@ -449,8 +505,8 @@ def test_req532_older_agent_lines_give_the_same_metrics_totals(tmp_path, monkeyp
     import json
     from argparse import Namespace
 
-    from beads_orch import cli
-    from beads_orch.config import C
+    from beads_orch.app.cli import metrics
+    from beads_orch.platform.config import C
 
     def agent_line(i, prompt):
         e = {"v": 1, "type": "agent", "ticket": f"a.{i}", "repo": "r", "kind": "work",
@@ -463,11 +519,21 @@ def test_req532_older_agent_lines_give_the_same_metrics_totals(tmp_path, monkeyp
     def totals(with_prompt):
         p = tmp_path / "runs.jsonl"
         monkeypatch.setattr(journal, "path", lambda: p)
-        monkeypatch.setattr(cli, "load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.parser.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.checks.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.show.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.control.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.status.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.approve.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.questions.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.work.load_state", lambda: {})
         monkeypatch.setattr(C, "repos", {"r": {}}, raising=False)
         lines = [agent_line(i, with_prompt) for i in (1, 2, 3)]
         p.write_text("".join(json.dumps(e) + "\n" for e in lines), encoding="utf-8")
-        cli.cmd_metrics(Namespace(since=None, csv=None, tests=False))
+        metrics.cmd_metrics(Namespace(since=None, csv=None, tests=False))
         return capsys.readouterr().out
 
     old = totals(False)

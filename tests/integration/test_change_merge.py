@@ -8,13 +8,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, hooks
 from beads_orch.adapters import git as adapters_git
+from beads_orch.adapters.git import ops
 from beads_orch.app import events as app_events
 from beads_orch.app import gate as gates
-from beads_orch.app import reactions
-from beads_orch.config import C
+from beads_orch.app import gitops, reactions
 from beads_orch.core.units import ChangeState
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from beads_orch.ports.vcs import MergeOutcome
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -46,12 +47,17 @@ def env(tmp_path, monkeypatch):
     g(repo, "checkout", "-q", "-b", "feature/x")
     commit(repo, "a.py", "feature\n")
     g(repo, "checkout", "-q", "-b", "human")
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
-    monkeypatch.setattr(
-        gitops, "C", SimpleNamespace(wt_root=tmp_path / "worktrees", repos={"db": {}})
-    )
+    _patched = SimpleNamespace(wt_root=tmp_path / "worktrees", repos={"db": {}})
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
     monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
     e = SimpleNamespace(repo=repo, gates=[], gate=(True, "", "code"), closed=[], labels=[], logs=[])
@@ -70,15 +76,21 @@ def env(tmp_path, monkeypatch):
         e.closed.append((tid, reason))
 
     monkeypatch.setattr(gates, "run_gate", run_gate)
-    monkeypatch.setattr(gitops, "bd_close", bd_close)
-    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
-    monkeypatch.setattr(gitops, "open_issues", lambda db: [])
-    monkeypatch.setattr(gitops, "label_rm", lambda db, tid, lab: e.labels.append(("rm", lab)))
-    monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: e.labels.append(("add", lab)))
-    monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
-    monkeypatch.setattr(gitops, "log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", bd_close)
+    monkeypatch.setattr("beads_orch.app.gitops.issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.gitops.open_issues", lambda db: [])
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.label_rm", lambda db, tid, lab: e.labels.append(("rm", lab))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.label_add", lambda db, tid, lab: e.labels.append(("add", lab))
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", e.logs.append)
     rec_emit = lambda *a, **k: e.logs.append(("emit", a, k))  # noqa: E731
-    monkeypatch.setattr(gitops, "emit", rec_emit)
+    monkeypatch.setattr("beads_orch.app.gitops.emit", rec_emit)
     monkeypatch.setattr(hooks, "emit", rec_emit)  # the plugin-hooks subscriber's emit
     monkeypatch.setattr(C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(C, "state_file", tmp_path / "data" / "state.json", raising=False)
@@ -99,7 +111,7 @@ def env(tmp_path, monkeypatch):
 
 
 def assert_no_worktree(e):
-    assert not gitops._change_worktree("db", "feature/x").exists()
+    assert not ops._change_worktree("db", "feature/x").exists()
     assert "_change-" not in g(e.repo, "worktree", "list", "--porcelain")
 
 
@@ -111,7 +123,9 @@ def rev(e, name):
 def test_req601_change_merged(env, monkeypatch):
     e = env
     monkeypatch.setattr(reactions, "notify_event", lambda *a, **k: e.logs.append(("notify", a, k)))
-    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "title": "Add login"})
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.issue", lambda db, tid: {"id": tid, "title": "Add login"}
+    )
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
     marks = [x[0] if x[0] == "notify" else x[1][0] for x in e.logs if isinstance(x, tuple)]
     assert marks == ["merged", "notify"]
@@ -168,7 +182,9 @@ def test_failing_gate_holds_epic(env, monkeypatch):
     assert (ok, kind) == (False, "gate") and why.startswith("After merging develop: ")
     assert "FAILED tests/t.py::a" in why  # the finding names the failing tests
     reopened = []
-    monkeypatch.setattr(gitops, "reopen_after_merge_failure", lambda *a: reopened.append(a))
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.reopen_after_merge_failure", lambda *a: reopened.append(a)
+    )
     assert gitops.route_merge_failure("db", {"id": "epic"}, e.s, why, kind) == "held"
     assert not reopened and ("add", "ready-to-merge") in e.labels
     assert ("add", "needs-human") in e.labels
@@ -202,7 +218,7 @@ def test_branch_moved_after_gate(env):
 
 @pytest.mark.parametrize(("state", "kind"), [("conflict", "change"), ("retry", "moved")])
 def test_sync_integration_outcomes(env, monkeypatch, state, kind):
-    monkeypatch.setattr(gitops, "sync_integration", lambda *a: (state, []))
+    monkeypatch.setattr("beads_orch.app.gitops.sync_integration", lambda *a: (state, []))
     ok, why, got = gitops.do_merge("db", "epic", env.s)
     assert (ok, got) == (False, kind) and env.gates == []
 
@@ -229,10 +245,11 @@ def test_change_merge_registers_the_epic_decision(env, monkeypatch, gate_ok):
     ticket_repo(e.s).put(ticket_repo(e.s).ticket("db", "epic").evolve(decision={"text": "d"}))
     seen = []
     monkeypatch.setattr(
-        gitops.decisions, "ensure_record", lambda *a: seen.append(("ensure", a[1])) or a[2]
+        "beads_orch.app.decisions.ensure_record", lambda *a: seen.append(("ensure", a[1])) or a[2]
     )
     monkeypatch.setattr(
-        gitops.decisions, "register_merged", lambda s, db, tid, st, scope, tgt: seen.append(scope)
+        "beads_orch.app.decisions.register_merged",
+        lambda s, db, tid, st, scope, tgt: seen.append(scope),
     )
     assert gitops.do_merge("db", "epic", e.s)[0] is gate_ok
     assert seen == ([("ensure", "epic"), "base"] if gate_ok else [("ensure", "epic")])
@@ -260,7 +277,9 @@ def test_branch_delete_failure_is_logged(env, monkeypatch):
             return subprocess.CompletedProcess(args, 1, "", "nope")
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
     assert gitops.do_merge("db", "epic", env.s)[0] is True
     assert any(isinstance(x, str) and "could not delete feature/x" in x for x in env.logs)
     assert env.closed and env.rec["done"] is True
@@ -279,7 +298,7 @@ def test_close_failure_is_logged_and_not_repeated(env):
 
 def test_stale_worktree_is_replaced(env):
     e = env
-    p = gitops._change_worktree("db", "feature/x")
+    p = ops._change_worktree("db", "feature/x")
     p.mkdir(parents=True)
     (p / "junk").write_text("x")
     assert gitops.do_merge("db", "epic", e.s)[0] is True
@@ -287,7 +306,7 @@ def test_stale_worktree_is_replaced(env):
 
 
 def test_open_children(env, monkeypatch):
-    monkeypatch.setattr(gitops, "open_descendants", lambda *a: ["epic.1"])
+    monkeypatch.setattr("beads_orch.app.gitops.open_descendants", lambda *a: ["epic.1"])
     assert gitops.do_merge("db", "epic", env.s)[2] == "children"
 
 

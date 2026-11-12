@@ -5,7 +5,7 @@ import stat
 
 import pytest
 
-from beads_orch import util
+from beads_orch.platform import util
 
 
 @pytest.mark.parametrize("data", ["héllo\n", b"\x00\x01bytes"])

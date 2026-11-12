@@ -12,9 +12,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import config as config_module
-from beads_orch import gitops, util
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.adapters.git import ops
+from beads_orch.app import gitops
+from beads_orch.platform import config as config_module
+from beads_orch.platform import util
 
 pytestmark = pytest.mark.req("REQ-151")
 
@@ -38,10 +40,14 @@ def clone_env(tmp_path, monkeypatch):
     git(repo, "commit", "--allow-empty", "-qm", "second")
     tip = git(repo, "rev-parse", "HEAD")
     config = SimpleNamespace(wt_root=tmp_path / "wt", repos={"db": {}}, gate_shell=["bash", "-c"])
-    monkeypatch.setattr(gitops, "C", config)
+    monkeypatch.setattr("beads_orch.app.gitops.C", config)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", config)
+    monkeypatch.setattr("beads_orch.app.gitops.C", config)
     monkeypatch.setattr(gate_adapter, "C", config)
     monkeypatch.setattr(config_module.C, "gate_shell", config.gate_shell, raising=False)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     # Clones do not inherit the source repository's local identity configuration.
     monkeypatch.setenv("GIT_AUTHOR_NAME", "Test")
     monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.invalid")
@@ -59,9 +65,11 @@ def test_slugged_name_and_clone_contract(clone_env, monkeypatch):
         calls.append(args)
         return real_git(*args, **kwargs)
 
-    monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
     name = "_pipeline-" + gitops.slug("../x")
-    with gitops.throwaway_clone("db", name, tip) as path:
+    with ops.throwaway_clone("db", name, tip) as path:
         assert path == config.wt_root / "db" / "_pipeline-x"
         assert path.parent.resolve() == (config.wt_root / "db").resolve()
         assert (path / ".git").is_dir()  # a clone, not a linked worktree
@@ -85,9 +93,13 @@ def test_slugged_name_and_clone_contract(clone_env, monkeypatch):
 def test_escape_rejected_before_git(clone_env, monkeypatch, name):
     _, tip, _ = clone_env
     calls = []
-    monkeypatch.setattr(gitops, "git", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr("beads_orch.app.gitops.git", lambda *args, **kwargs: calls.append(args))
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.git", lambda *args, **kwargs: calls.append(args)
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.git", lambda *args, **kwargs: calls.append(args))
     with pytest.raises(ValueError, match="escapes"):
-        with gitops.throwaway_clone("db", name, tip):
+        with ops.throwaway_clone("db", name, tip):
             pytest.fail("escaped clone yielded")
     assert calls == []
 
@@ -106,7 +118,7 @@ def test_leftover_removed_without_following_symlink(clone_env, tmp_path, leftove
             target.mkdir()
             (target / "marker").write_text("safe")
         path.symlink_to(target, target_is_directory=True)
-    with gitops.throwaway_clone("db", "_pipeline-x", tip) as clone:
+    with ops.throwaway_clone("db", "_pipeline-x", tip) as clone:
         assert not clone.is_symlink()
         assert not (clone / "stale").exists()
     assert not path.exists()
@@ -118,7 +130,7 @@ def test_leftover_removed_without_following_symlink(clone_env, tmp_path, leftove
 def test_command_changes_only_clone_refs(clone_env, capsys):
     repo, tip, _ = clone_env
     before = git(repo, "show-ref")
-    with gitops.throwaway_clone("db", "_pipeline-refs", tip) as path:
+    with ops.throwaway_clone("db", "_pipeline-refs", tip) as path:
         result = gate_adapter.run_command(
             "db",
             path,
@@ -157,7 +169,7 @@ def test_command_outcomes_cleanup(clone_env, monkeypatch, setup, command, rc, se
     if setup is not None:
         config.repos["db"]["gate_setup"] = setup
     monkeypatch.setenv("OPERATOR_VALUE", "inherited")
-    with gitops.throwaway_clone("db", "_pipeline-outcome", tip) as path:
+    with ops.throwaway_clone("db", "_pipeline-outcome", tip) as path:
         result = gate_adapter.run_command("db", path, command, 30)
         assert result.rc == rc
         assert result.setup_failed is setup_failed
@@ -173,7 +185,7 @@ def test_command_outcomes_cleanup(clone_env, monkeypatch, setup, command, rc, se
 def test_timeout_kills_child_and_removes_clone(clone_env, tmp_path):
     _, tip, _ = clone_env
     pidfile = tmp_path / "child.pid"
-    with gitops.throwaway_clone("db", "_pipeline-timeout", tip) as path:
+    with ops.throwaway_clone("db", "_pipeline-timeout", tip) as path:
         result = gate_adapter.run_command(
             "db", path, f"sleep 30 & echo $! > {shlex.quote(str(pidfile))}; wait", 1
         )
@@ -207,7 +219,7 @@ def test_timeout_kills_child_and_removes_clone(clone_env, tmp_path):
 def test_exception_in_body_removes_clone(clone_env):
     _, tip, _ = clone_env
     with pytest.raises(RuntimeError, match="body failed"):
-        with gitops.throwaway_clone("db", "_pipeline-exception", tip) as path:
+        with ops.throwaway_clone("db", "_pipeline-exception", tip) as path:
             raise RuntimeError("body failed")
     assert not path.exists()
 
@@ -227,9 +239,11 @@ def test_git_failure_removes_partial_clone(clone_env, monkeypatch, failure):
             raise RuntimeError("git failed")
         return real_git(*args, **kwargs)
 
-    monkeypatch.setattr(gitops, "git", fail)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fail)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", fail)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fail)
     with pytest.raises(RuntimeError, match="git failed"):
-        with gitops.throwaway_clone("db", "_pipeline-git-failure", tip):
+        with ops.throwaway_clone("db", "_pipeline-git-failure", tip):
             pytest.fail("failed clone yielded")
     assert not (config.wt_root / "db" / "_pipeline-git-failure").exists()
 
@@ -247,7 +261,7 @@ def test_raising_gate_setup_removes_clone(clone_env, monkeypatch):
 
     monkeypatch.setattr(util, "sh", fail)
     with pytest.raises(OSError, match="shell could not start"):
-        with gitops.throwaway_clone("db", "_pipeline-setup-exception", tip) as path:
+        with ops.throwaway_clone("db", "_pipeline-setup-exception", tip) as path:
             gate_adapter.run_command("db", path, "true", 30)
     assert not path.exists()
 
@@ -258,7 +272,7 @@ def test_body_removes_or_replaces_clone(clone_env, tmp_path, replacement):
     target = tmp_path / "safe"
     target.mkdir()
     (target / "marker").write_text("safe")
-    with gitops.throwaway_clone("db", "_pipeline-replaced", tip) as path:
+    with ops.throwaway_clone("db", "_pipeline-replaced", tip) as path:
         gitops.shutil.rmtree(path)
         if replacement == "symlink":
             path.symlink_to(target, target_is_directory=True)

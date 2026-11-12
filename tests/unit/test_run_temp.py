@@ -9,8 +9,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import doctor, util
-from beads_orch.config import Config
+from beads_orch.app import doctor
+from beads_orch.platform import util
+from beads_orch.platform.config import Config
 
 POSIX = pytest.mark.skipif(sys.platform == "win32", reason="POSIX permissions and symlinks")
 DEAD = 4194305  # above Linux's PID_MAX_LIMIT (2**22): never a live process

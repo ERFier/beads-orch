@@ -10,10 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import kinds
-from beads_orch.config import C
+from beads_orch.app.kinds import answer, plan, review, work
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.kinds.common import choose_tool, paused_providers, pick_tool
+from beads_orch.app.loop import housekeeping, order
 from beads_orch.core.units import QuestionRecord
-from beads_orch.kinds import choose_tool, paused_providers, pick_tool
+from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets
 
 TOOLS = {
@@ -113,34 +115,82 @@ def test_note_run_stores_the_tool_even_without_a_session_id():
 @pytest.mark.parametrize("name", ["work", "review", "answer", "meta"])
 def test_processors_open_the_ticket_when_every_tool_is_paused(monkeypatch, capsys, name):
     calls = []
-    monkeypatch.setattr(kinds, "set_status", lambda db, tid, status: calls.append((tid, status)))
     monkeypatch.setattr(
-        kinds, "run_agent", lambda *a, **k: pytest.fail("a run started with every tool paused")
+        "beads_orch.app.kinds.common.set_status",
+        lambda db, tid, status: calls.append((tid, status)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.set_status", lambda db, tid, status: calls.append((tid, status))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.set_status",
+        lambda db, tid, status: calls.append((tid, status)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.set_status", lambda db, tid, status: calls.append((tid, status))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.set_status", lambda db, tid, status: calls.append((tid, status))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.run_agent",
+        lambda *a, **k: pytest.fail("a run started with every tool paused"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.run_agent",
+        lambda *a, **k: pytest.fail("a run started with every tool paused"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.run_agent",
+        lambda *a, **k: pytest.fail("a run started with every tool paused"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.run_agent",
+        lambda *a, **k: pytest.fail("a run started with every tool paused"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.run_agent",
+        lambda *a, **k: pytest.fail("a run started with every tool paused"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.run_agent",
+        lambda *a, **k: pytest.fail("a run started with every tool paused"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.run_agent",
+        lambda *a, **k: pytest.fail("a run started with every tool paused"),
     )
     s = {"paused": _paused("pa", "pb"), "tickets": {}, "reviews": {}, "index": {}}
     rc = {"tools": ["a", "b"], "kind": name}
     i = {"id": "t1"}
     if name == "work":
-        kinds.process_work("db", i, "r", rc, s)
+        work.process_work("db", i, "r", rc, s)
     elif name == "review":
         s["reviews"]["db:t1"] = "t0"
-        monkeypatch.setattr(kinds, "issue", lambda db, tid: {"id": tid})
-        monkeypatch.setattr(kinds, "ticket_base", lambda *a: "main")
-        monkeypatch.setattr(kinds, "worktree", lambda *a, **k: ("/nonexistent", "b"))
-        kinds.process_review("db", i, "r", rc, s)
+        monkeypatch.setattr("beads_orch.app.kinds.common.issue", lambda db, tid: {"id": tid})
+        monkeypatch.setattr("beads_orch.app.kinds.review.issue", lambda db, tid: {"id": tid})
+        monkeypatch.setattr("beads_orch.app.kinds.plan.issue", lambda db, tid: {"id": tid})
+        monkeypatch.setattr("beads_orch.app.kinds.answer.issue", lambda db, tid: {"id": tid})
+        monkeypatch.setattr("beads_orch.app.kinds.summary.issue", lambda db, tid: {"id": tid})
+        monkeypatch.setattr("beads_orch.app.kinds.work.ticket_base", lambda *a: "main")
+        monkeypatch.setattr("beads_orch.app.kinds.review.ticket_base", lambda *a: "main")
+        monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_base", lambda *a: "main")
+        monkeypatch.setattr(
+            "beads_orch.app.kinds.review.worktree", lambda *a, **k: ("/nonexistent", "b")
+        )
+        review.process_review("db", i, "r", rc, s)
     elif name == "answer":
         monkeypatch.setattr(
-            kinds,
-            "question_repo",
+            "beads_orch.app.kinds.answer.question_repo",
             lambda: SimpleNamespace(
                 of_ticket=lambda db, tid: QuestionRecord(
                     db="db", id="q-1", blocks="t0", question="?"
                 )
             ),
         )
-        kinds.process_answer("db", i, "r", rc, s)
+        answer.process_answer("db", i, "r", rc, s)
     else:
-        kinds._process_meta("db", i, "r", rc, s, "plan")
+        plan._process_meta("db", i, "r", rc, s, "plan")
     assert calls == [("t1", "open")]
     seen = capsys.readouterr()
     assert "t1: no available tool for role r" in seen.out + seen.err
@@ -151,21 +201,50 @@ def test_processors_open_the_ticket_when_every_tool_is_paused(monkeypatch, capsy
 @pytest.fixture
 def _loop(monkeypatch):
     """`loop.next_ticket` over one ready ticket of role `r`, with no bd and no config file."""
-    from beads_orch import loop
+    from beads_orch.app.loop import common as loop
 
     role = {"level": "repo", "kind": "work", "tools": ["a", "b"]}
     monkeypatch.setattr(C, "roles", {"r": role}, raising=False)
-    monkeypatch.setattr(loop, "all_dbs", lambda: ["db"])
-    monkeypatch.setattr(loop, "ready", lambda db: [{"id": "t1"}])
-    monkeypatch.setattr(loop, "issue", lambda db, tid: {"id": tid, "status": "open"})
-    monkeypatch.setattr(loop, "role_of", lambda i: "r")
-    monkeypatch.setattr(loop, "labels", lambda i: [])
-    monkeypatch.setattr(loop, "level_of", lambda db: "repo")
-    monkeypatch.setattr(loop, "is_epic", lambda i: True)  # skip the open-descendant hold
-    monkeypatch.setattr(loop, "provider_of", lambda name: TOOLS[name]["provider"])
-    monkeypatch.setattr(loop, "_WAITING", {})
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.loop.order.ready", lambda db: [{"id": "t1"}])
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.issue", lambda db, tid: {"id": tid, "status": "open"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.issue", lambda db, tid: {"id": tid, "status": "open"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.issue", lambda db, tid: {"id": tid, "status": "open"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.issue", lambda db, tid: {"id": tid, "status": "open"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.issue", lambda db, tid: {"id": tid, "status": "open"}
+    )
+    monkeypatch.setattr("beads_orch.app.loop.order.role_of", lambda i: "r")
+    monkeypatch.setattr("beads_orch.app.loop.recovery.role_of", lambda i: "r")
+    monkeypatch.setattr("beads_orch.app.loop.order.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.merges.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.run.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.order.level_of", lambda db: "repo")
+    monkeypatch.setattr("beads_orch.app.loop.order.is_epic", lambda i: True)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.provider_of", lambda name: TOOLS[name]["provider"]
+    )
+    _patched = {}
+    monkeypatch.setattr("beads_orch.app.loop.common._WAITING", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.order._WAITING", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping._WAITING", _patched)
     # The notifications of _expire_pauses depend on C.notify, which other test files set.
-    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.notify_event", lambda *a, **k: None)
     return loop, role
 
 
@@ -174,7 +253,7 @@ def test_an_agentless_ticket_dispatches_with_every_provider_paused(_loop, kind):
     loop, role = _loop
     role["kind"] = kind
     paused = frozenset({"pa", "pb"})
-    db, i, name = loop.next_ticket(paused, {"pa": "10:00", "pb": "11:00"})
+    db, i, name = order.next_ticket(paused, {"pa": "10:00", "pb": "11:00"})
     assert (db, i["id"], name) == ("db", "t1", "r")
     assert loop._WAITING == {}
 
@@ -187,15 +266,15 @@ def test_the_waiting_line_is_logged_again_only_after_the_provider_set_changes(_l
     def lines():
         return (capsys.readouterr().out).count(line)
 
-    assert loop.next_ticket(both, untils)[1] is None
+    assert order.next_ticket(both, untils)[1] is None
     assert lines() == 1
-    assert loop.next_ticket(both, untils)[1] is None
+    assert order.next_ticket(both, untils)[1] is None
     assert lines() == 0  # same set, same times: silent
 
     # `pa` expires: the entry for the pair is dropped, the ticket can run on `a`
     now = datetime.now(UTC)
     s = {"paused": {"pa": {"until": (now - timedelta(minutes=1)).isoformat(), "expired": False}}}
-    loop._expire_pauses(s, now)
+    housekeeping._expire_pauses(s, now)
     assert s["paused"]["pa"]["expired"] is True and loop._WAITING == {}
     resumed_output = capsys.readouterr().out
     assert (
@@ -205,28 +284,28 @@ def test_the_waiting_line_is_logged_again_only_after_the_provider_set_changes(_l
         )
         == 1
     )
-    assert loop.next_ticket(frozenset({"pb"}), {"pb": "11:00"})[1]["id"] == "t1"
+    assert order.next_ticket(frozenset({"pb"}), {"pb": "11:00"})[1]["id"] == "t1"
     assert lines() == 0
 
     # `pa` is paused again: the set changed in between, so the line comes back once
-    assert loop.next_ticket(both, untils)[1] is None
+    assert order.next_ticket(both, untils)[1] is None
     assert lines() == 1
-    assert loop.next_ticket(both, untils)[1] is None
+    assert order.next_ticket(both, untils)[1] is None
     assert lines() == 0
     # a different end time of one provider is a change as well
-    loop.next_ticket(both, {"pa": "10:00", "pb": "12:00"})
+    order.next_ticket(both, {"pa": "10:00", "pb": "12:00"})
     assert capsys.readouterr().out.count("pa until 10:00, pb until 12:00") == 1
 
 
 def test_an_unrelated_expiry_keeps_the_waiting_line_quiet(_loop, capsys):
     loop, _ = _loop
     both, untils = frozenset({"pa", "pb"}), {"pa": "10:00", "pb": "11:00"}
-    loop.next_ticket(both, untils)
+    order.next_ticket(both, untils)
     capsys.readouterr()
     now = datetime.now(UTC)
     s = {"paused": {"pz": {"until": (now - timedelta(minutes=1)).isoformat(), "expired": False}}}
-    loop._expire_pauses(s, now)
-    loop.next_ticket(both, untils)
+    housekeeping._expire_pauses(s, now)
+    order.next_ticket(both, untils)
     assert "waiting for" not in capsys.readouterr().out
 
 
@@ -248,7 +327,7 @@ TIER_TOOLS = {
 
 @pytest.fixture
 def _tiers(monkeypatch):
-    from beads_orch import util
+    from beads_orch.platform import util
 
     monkeypatch.setattr(C, "tools", TIER_TOOLS, raising=False)
     monkeypatch.setattr(kinds, "provider_of", lambda name: TIER_TOOLS[name]["provider"])
@@ -316,37 +395,40 @@ def test_a_listed_tool_with_a_missing_program_is_still_returned(_tiers):
 
 
 def test_req456_tier_in_the_start_line(_tiers, monkeypatch):
-    from beads_orch import agents, strategies
+    from beads_orch.adapters import agents as adapters_agents
+    from beads_orch.adapters import strategies
 
     monkeypatch.setattr(strategies, "family_of", lambda t: TIER_TOOLS[t].get("family"))
 
     class S:
         sessions = False
 
-    text = agents._starting("claude-haiku", S, "")
+    text = adapters_agents._starting("claude-haiku", S, "")
     assert "claude-haiku" in text and "haiku" in text and "tier small" in text
-    assert agents._starting("codex-luna", S, "") == "starting codex-luna tier small"
+    assert adapters_agents._starting("codex-luna", S, "") == "starting codex-luna tier small"
 
 
 def test_req456_a_role_with_no_usable_tool_waits_until_the_program_appears(
     _loop, monkeypatch, capsys
 ):
-    from beads_orch import util
+    from beads_orch.platform import util
 
     loop, role = _loop
     present: set[str] = set()
     only = {"a": {"cmd": ["opencode"], "provider": "pa", "tier": "small"}}
     monkeypatch.setattr(C, "tools", {**TOOLS, **only}, raising=False)
     monkeypatch.setattr(util, "program_path", lambda p: f"/bin/{p}" if p in present else None)
-    monkeypatch.setattr(loop, "_NO_PROGRAM", set())
+    _patched = set()
+    monkeypatch.setattr("beads_orch.app.loop.common._NO_PROGRAM", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.order._NO_PROGRAM", _patched)
     role.pop("tools", None)
     role.update({"kind": "work", "tier": "small"})
-    assert loop.next_ticket(frozenset(), {})[1] is None
+    assert order.next_ticket(frozenset(), {})[1] is None
     assert capsys.readouterr().out.count("waiting for a program of role r: opencode") == 1
-    assert loop.next_ticket(frozenset(), {})[1] is None
+    assert order.next_ticket(frozenset(), {})[1] is None
     assert "waiting for a program" not in capsys.readouterr().out
     present.add("opencode")  # installed now, no reload
-    assert loop.next_ticket(frozenset(), {})[1]["id"] == "t1"
+    assert order.next_ticket(frozenset(), {})[1]["id"] == "t1"
 
 
 # ---- budget in the tool choice (ADR-0107 Decision 6) ----
@@ -364,8 +446,55 @@ def _windows(_tiers, monkeypatch):
     ):
         monkeypatch.setitem(TIER_TOOLS[name], "context_tokens", window)
     calls: list = []
-    monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: calls.append(("nh", tid, why)))
-    monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: calls.append(("status", tid, st)))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.needs_human",
+        lambda db, tid, why: calls.append(("nh", tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.needs_human", lambda db, tid, why: calls.append(("nh", tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.needs_human",
+        lambda db, tid, why: calls.append(("nh", tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.needs_human", lambda db, tid, why: calls.append(("nh", tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.needs_human",
+        lambda db, tid, why: calls.append(("nh", tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.needs_human", lambda db, tid, why: calls.append(("nh", tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.needs_human",
+        lambda db, tid, why: calls.append(("nh", tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.needs_human",
+        lambda db, tid, why: calls.append(("nh", tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.set_status",
+        lambda db, tid, st: calls.append(("status", tid, st)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.set_status",
+        lambda db, tid, st: calls.append(("status", tid, st)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.set_status",
+        lambda db, tid, st: calls.append(("status", tid, st)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.set_status",
+        lambda db, tid, st: calls.append(("status", tid, st)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.set_status",
+        lambda db, tid, st: calls.append(("status", tid, st)),
+    )
     yield calls
     for name in TIER_TOOLS:
         TIER_TOOLS[name].pop("context_tokens", None)
@@ -425,13 +554,22 @@ def test_req529_estimation_failure_selects_and_claims_nothing(_windows, monkeypa
         raise ValueError("no prompt")
 
     monkeypatch.setattr(C, "snap", "/snap", raising=False)
-    monkeypatch.setattr(kinds, "work_prompt_parts", broken)
-    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
-    monkeypatch.setattr(kinds, "_select_tool", _boom)
-    monkeypatch.setattr(kinds, "claimed", _boom)
-    monkeypatch.setattr(kinds, "ticket_worktree", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.common.work_prompt_parts", broken)
+    monkeypatch.setattr("beads_orch.app.kinds.work.work_prompt_parts", broken)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.review.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.common._select_tool", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.rank._select_tool", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_worktree", _boom)
     rc = {"kind": "work", "tools": ["claude-haiku", "claude-sonnet"]}
-    kinds.process_work("db", {"id": "t1"}, "impl-x", rc, {})
+    work.process_work("db", {"id": "t1"}, "impl-x", rc, {})
     assert [c[:2] for c in _windows] == [("nh", "t1"), ("status", "t1")]
     assert "could not be estimated" in _windows[0][2]
 
@@ -444,14 +582,23 @@ def test_req529_replan_core_includes_the_kept_ref(_windows, monkeypatch):
         raise ValueError("stop here")
 
     monkeypatch.setattr(C, "snap", "/snap", raising=False)
-    monkeypatch.setattr(kinds, "meta_prompt_parts", parts)
-    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
-    monkeypatch.setattr(kinds, "keep_replanned", lambda *a, **k: "refs/orch/replanned/t1/1")
-    monkeypatch.setattr(kinds.specs, "spec_ref", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "claimed", _boom)
+    monkeypatch.setattr(plan, "meta_prompt_parts", parts)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.review.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.keep_replanned", lambda *a, **k: "refs/orch/replanned/t1/1"
+    )
+    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", _boom)
     s: dict = {}
     tickets(s).put(tickets(s).ticket("db", "t1").evolve(branch="b"))
-    kinds._process_meta("db", {"id": "t1"}, "planner", {"tools": ["claude-sonnet"]}, s, "replan")
+    plan._process_meta("db", {"id": "t1"}, "planner", {"tools": ["claude-sonnet"]}, s, "replan")
     assert seen["kept"] == "refs/orch/replanned/t1/1"
     assert _windows[0][0] == "nh"  # refused before any claim
 
@@ -465,40 +612,61 @@ def test_req529_review_core_includes_the_merge_resolution(_windows, monkeypatch)
 
     impl = {"id": "t1"}
     monkeypatch.setattr(C, "snap", "/snap", raising=False)
-    monkeypatch.setattr(kinds, "_review_parts", parts)
-    monkeypatch.setattr(kinds, "merge_resolution_section", lambda *a, **k: "## Merge resolution\n")
-    monkeypatch.setattr(kinds.shared, "adopt", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "issue", lambda db, tid: impl)
-    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
-    monkeypatch.setattr(kinds, "worktree", lambda *a, **k: ("/wt", "br"))
-    monkeypatch.setattr(kinds, "ensure_base", lambda *a, **k: ("ok", []))
-    monkeypatch.setattr(kinds, "foreign_commits", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "_reset_checkout", lambda p: None)
-    monkeypatch.setattr(kinds, "claimed", _boom)
+    monkeypatch.setattr(review, "_review_parts", parts)
+    monkeypatch.setattr(review, "merge_resolution_section", lambda *a, **k: "## Merge resolution\n")
+    monkeypatch.setattr("beads_orch.app.shared.adopt", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", lambda db, tid: impl)
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", lambda db, tid: impl)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", lambda db, tid: impl)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", lambda db, tid: impl)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", lambda db, tid: impl)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.review.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.review.worktree", lambda *a, **k: ("/wt", "br"))
+    monkeypatch.setattr("beads_orch.app.kinds.work.ensure_base", lambda *a, **k: ("ok", []))
+    monkeypatch.setattr("beads_orch.app.kinds.review.ensure_base", lambda *a, **k: ("ok", []))
+    monkeypatch.setattr("beads_orch.app.kinds.review.foreign_commits", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common._reset_checkout", lambda p: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review._reset_checkout", lambda p: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", _boom)
     s = {"reviews": {"db:r1": "t1"}}
-    kinds.process_review("db", {"id": "r1"}, "rev", {"tools": ["claude-sonnet"]}, s)
+    review.process_review("db", {"id": "r1"}, "rev", {"tools": ["claude-sonnet"]}, s)
     assert seen["resolution"] == "## Merge resolution\n"
     assert _windows[0][0] == "nh"
 
 
 def _all_paused_work(monkeypatch, parts):
     monkeypatch.setattr(C, "snap", "/snap", raising=False)
-    monkeypatch.setattr(kinds, "work_prompt_parts", parts)
-    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
-    monkeypatch.setattr(kinds, "claimed", _boom)
-    monkeypatch.setattr(kinds, "ticket_worktree", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.common.work_prompt_parts", parts)
+    monkeypatch.setattr("beads_orch.app.kinds.work.work_prompt_parts", parts)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.review.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_worktree", _boom)
     s = {"paused": {**_paused("anthropic"), **_paused("openai")}}
     rc = {"kind": "work", "tools": ["claude-haiku", "codex-luna"]}
     return s, rc
 
 
 def test_req529_all_paused_and_none_fits_needs_human(_windows, monkeypatch, capsys):
-    from beads_orch import budget
+    from beads_orch.core import budget as core_budget
 
-    monkeypatch.setattr(budget, "core_tokens", lambda parts, tid: CORE)
+    monkeypatch.setattr(core_budget, "core_tokens", lambda parts, tid: CORE)
     s, rc = _all_paused_work(monkeypatch, lambda *a, **k: [])
     before = dict(s["paused"])
-    kinds.process_work("db", {"id": "t1"}, "impl-x", rc, s)
+    work.process_work("db", {"id": "t1"}, "impl-x", rc, s)
     assert [c[:2] for c in _windows] == [("nh", "t1"), ("status", "t1")]
     assert _windows[0][2] == (
         "ticket context 58.6 KiB over the budget 50 KiB of tool claude-haiku; "
@@ -514,6 +682,6 @@ def test_req529_all_paused_estimation_failure_waits(_windows, monkeypatch, capsy
         raise ValueError("no prompt")
 
     s, rc = _all_paused_work(monkeypatch, broken)
-    kinds.process_work("db", {"id": "t1"}, "impl-x", rc, s)
+    work.process_work("db", {"id": "t1"}, "impl-x", rc, s)
     assert _windows == [("status", "t1", "open")]
     assert "no available tool for role impl-x" in capsys.readouterr().out

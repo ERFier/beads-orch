@@ -9,15 +9,18 @@ import threading
 
 import pytest
 
-from beads_orch import gitops, hooks, pool, state
+from beads_orch.adapters.git import ops
 from beads_orch.app import events as app_events
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops, pool
 from beads_orch.app import merge as app_merge
-from beads_orch.config import C
 from beads_orch.core.merge import MergeKind
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from beads_orch.ports.vcs import MergeOutcome
 from beads_orch.store import merges as merge_store
+from beads_orch.store import state
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_events_outbox import stored
 from tests.integration.test_gitops import patch_vcs
@@ -34,7 +37,7 @@ def test_req620_unmovable_target_raises_before_anything_runs(merge_env, monkeypa
     e = merge_env
     calls: list[str] = []
     monkeypatch.setattr(gates, "run_gate", lambda *a, **k: calls.append("gate") or (True, "", ""))
-    monkeypatch.setattr(gitops, "ensure_base", lambda *a, **k: calls.append("sync"))
+    monkeypatch.setattr(ops, "ensure_base", lambda *a, **k: calls.append("sync"))
     before = refs(e.repo)
     with pytest.raises(ValueError, match="not a branch orch may move"):
         gitops.do_merge("db", "t-1", e.s, "release/9")
@@ -151,7 +154,11 @@ def test_req623_two_state_copies_around_a_merge_keep_versions_unique(merge_env):
 
 def _logs(monkeypatch) -> list[str]:
     seen: list[str] = []
-    monkeypatch.setattr(gitops, "log", lambda *a: seen.append(" ".join(map(str, a))))
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: seen.append(" ".join(map(str, a))))
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.log", lambda *a: seen.append(" ".join(map(str, a)))
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: seen.append(" ".join(map(str, a))))
     return seen
 
 
@@ -241,7 +248,7 @@ def test_req656_step_of_a_unit_without_row_or_run_record_is_dropped(merge_env, m
     e = merge_env
     monkeypatch.setattr(C, "pipelines", {}, raising=False)
     monkeypatch.setattr(C, "releases", {}, raising=False)
-    monkeypatch.setattr(gitops, "issue", lambda db, tid: {})  # no ticket row anywhere
+    monkeypatch.setattr(gitops, "issue", lambda db, tid: {})
     logs = _logs(monkeypatch)
     put_step(e)
     put_step(e, unit=UnitRef(UnitKind.TICKET, "other", "t-2"))  # a db without such a row

@@ -13,10 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import util
-from beads_orch.agents import run_agent
-from beads_orch.config import C
-from beads_orch.util import cmdline_of, end_leftovers, find_marked
+from beads_orch.app.agents import run_agent
+from beads_orch.platform import util
+from beads_orch.platform.config import C
+from beads_orch.platform.util import cmdline_of, end_leftovers, find_marked
 
 WINDOWS = sys.platform == "win32"
 LINUX = sys.platform.startswith("linux")
@@ -327,7 +327,7 @@ def test_req22_summary_lists_20_and_counts_the_rest(workspace, tmp_path, monkeyp
         ended = end_leftovers(NO_PROC, rid, kw["label"], proc_root=root)
         return SimpleNamespace(returncode=0, stdout="", stderr="", leftovers=ended)
 
-    monkeypatch.setattr("beads_orch.agents.sh", fake_sh)
+    monkeypatch.setattr("beads_orch.app.agents.sh", fake_sh)
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     ok, res, meta = run_agent("csaf-toolkit", "fake", "prompt", cwd, "t-1")
@@ -353,7 +353,7 @@ def test_req22_each_run_gets_a_fresh_run_id(workspace, tmp_path, monkeypatch):
         (kw["cwd"] / ".orch-result.json").write_text('{"status": "done"}')  # no free rerun
         return SimpleNamespace(returncode=0, stdout="", stderr="", leftovers=[])
 
-    monkeypatch.setattr("beads_orch.agents.sh", fake_sh)
+    monkeypatch.setattr("beads_orch.app.agents.sh", fake_sh)
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     for _ in range(2):

@@ -7,8 +7,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import strategies
-from beads_orch.strategies import ClaudeCode, Generic, parse_reset, sanitise
+from beads_orch.adapters import strategies
+from beads_orch.adapters.strategies import ClaudeCode, Generic, parse_reset, sanitise
 from tests.linearity import assert_linear, assert_not_slower
 
 SESSION = "You've hit your session limit · resets 4:20pm (Europe/Berlin)"

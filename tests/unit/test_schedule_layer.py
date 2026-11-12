@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import schedule
-from beads_orch.config import Config
-from beads_orch.layers import load_layers
+from beads_orch.platform import schedule
+from beads_orch.platform.config import Config
+from beads_orch.platform.layers import load_layers
 from tests.conftest import CONFIG, roles_toml
 from tests.unit.test_schedule import EXAMPLE
 
@@ -84,14 +84,14 @@ def test_req448_absent_machine_file_gives_no_schedule(tmp_path: Path, monkeypatc
 )
 def test_user_and_machine_files_share_a_directory(env, windows, base, monkeypatch) -> None:
     monkeypatch.setattr(Path, "home", lambda: Path("/home-dir"))
-    from beads_orch.layers import user_path
+    from beads_orch.platform.layers import user_path
 
     assert user_path(env, windows=windows) == base / "user.toml"
     assert schedule.settings_path(env, windows=windows) == base / "machine.toml"
 
 
 def test_empty_override_counts_as_unset_for_both_files() -> None:
-    from beads_orch.layers import user_path
+    from beads_orch.platform.layers import user_path
 
     env = {"ORCH_USER_CONFIG": "", "ORCH_MACHINE_CONFIG": "", "XDG_CONFIG_HOME": "/xdg"}
     assert user_path(env, windows=False) == Path("/xdg/orch/user.toml")

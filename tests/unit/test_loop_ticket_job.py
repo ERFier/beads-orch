@@ -6,8 +6,12 @@ import subprocess
 
 import pytest
 
-from beads_orch import kinds, loop, pipeline
-from beads_orch.config import C
+from beads_orch.app.loop import common as loop
+from beads_orch.app.loop import housekeeping as app_loop_housekeeping
+from beads_orch.app.loop import jobs
+from beads_orch.app.loop import order as app_loop_order
+from beads_orch.app.pipeline import run as pipeline
+from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets
 
 TICKET = {"id": "a-1"}
@@ -19,16 +23,55 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(C, "state_file", tmp_path / "state.json", raising=False)
     calls: list[tuple] = []
     monkeypatch.setattr(C, "roles", {"r": {"kind": "k"}}, raising=False)
-    monkeypatch.setattr(loop, "log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda m: None)
     monkeypatch.setattr(
-        loop, "set_status", lambda db, tid, status: calls.append(("status", status))
+        "beads_orch.app.loop.jobs.set_status",
+        lambda db, tid, status: calls.append(("status", status)),
     )
     monkeypatch.setattr(
-        kinds, "needs_human", lambda db, tid, why, title=None: calls.append(("nh", why))
+        "beads_orch.app.loop.run.set_status",
+        lambda db, tid, status: calls.append(("status", status)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
     )
 
     def register(proc):
-        monkeypatch.setattr(loop, "KINDS", {"k": proc})
+        monkeypatch.setattr("beads_orch.app.loop.jobs.KINDS", {"k": proc})
 
     return calls, register
 
@@ -36,12 +79,14 @@ def world(monkeypatch, tmp_path):
 def test_req264_ticket_job_writes_and_removes_runs_entry(world):
     _, register = world
     seen: list[dict] = []
-    register(lambda db, i, role, rc, s: seen.append(dict(loop.load_state().get("runs", {}))))
-    assert loop._run_ticket_job("a", TICKET, "r", "9-1") is None
+    register(
+        lambda db, i, role, rc, s: seen.append(dict(app_loop_order.load_state().get("runs", {})))
+    )
+    assert jobs._run_ticket_job("a", TICKET, "r", "9-1") is None
     entry = seen[0]["9-1"]
     assert entry["kind"] == "ticket" and entry["tid"] == "a-1" and entry["merging"] is None
     assert entry["db"] == "a"
-    assert not loop.load_state().get("runs")
+    assert not app_loop_order.load_state().get("runs")
 
 
 def test_ticket_job_called_process_error_needs_human(world):
@@ -51,21 +96,21 @@ def test_ticket_job_called_process_error_needs_human(world):
         raise subprocess.CalledProcessError(1, ["bd"], stderr="x")
 
     register(boom)
-    assert loop._run_ticket_job("a", TICKET, "r", "9-1") is None
+    assert jobs._run_ticket_job("a", TICKET, "r", "9-1") is None
     assert calls == [("nh", "dispatcher error, see log")]
-    assert not loop.load_state().get("runs")
+    assert not app_loop_order.load_state().get("runs")
 
 
 def test_ticket_job_install_changed_reopens_and_stops(world):
     calls, register = world
 
     def changed(db, i, role, rc, s):
-        raise loop.InstallChanged("a-1", "d")
+        raise app_loop_housekeeping.InstallChanged("a-1", "d")
 
     register(changed)
-    assert loop._run_ticket_job("a", TICKET, "r", "9-1") == "install-changed"
+    assert jobs._run_ticket_job("a", TICKET, "r", "9-1") == "install-changed"
     assert calls == [("status", "open"), ("nh", "installation changed during run of a-1: d")]
-    assert not loop.load_state().get("runs")
+    assert not app_loop_order.load_state().get("runs")
 
 
 def test_ticket_job_keyboard_interrupt_propagates_and_entry_removed(world):
@@ -76,8 +121,8 @@ def test_ticket_job_keyboard_interrupt_propagates_and_entry_removed(world):
 
     register(interrupted)
     with pytest.raises(KeyboardInterrupt):
-        loop._run_ticket_job("a", TICKET, "r", "9-1")
-    assert not loop.load_state().get("runs")
+        jobs._run_ticket_job("a", TICKET, "r", "9-1")
+    assert not app_loop_order.load_state().get("runs")
     assert calls == []
 
 
@@ -93,7 +138,7 @@ def _bump_then_called_process_error(db, i, role, rc, s):
 
 def _bump_then_install_changed(db, i, role, rc, s):
     _bump_attempts(db, i, role, rc, s)
-    raise loop.InstallChanged("a-1", "d")
+    raise app_loop_housekeeping.InstallChanged("a-1", "d")
 
 
 @pytest.mark.parametrize(
@@ -103,15 +148,15 @@ def _bump_then_install_changed(db, i, role, rc, s):
 def test_ticket_job_persists_processor_state_changes(world, proc):
     _, register = world
     register(proc)
-    loop._run_ticket_job("a", TICKET, "r", "9-1")
-    assert tickets(loop.load_state()).ticket("a", "a-1").attempts == 3
+    jobs._run_ticket_job("a", TICKET, "r", "9-1")
+    assert tickets(app_loop_order.load_state()).ticket("a", "a-1").attempts == 3
 
 
 def test_ticket_job_install_changed_is_never_excused_by_a_pipeline_step(world, monkeypatch):
     calls, register = world
     monkeypatch.setattr(pipeline, "_install_changed", True)  # a command step changed the install
     register(_bump_then_install_changed)
-    assert loop._run_ticket_job("a", TICKET, "r", "9-1") == "install-changed"
+    assert jobs._run_ticket_job("a", TICKET, "r", "9-1") == "install-changed"
     assert calls == [("status", "open"), ("nh", "installation changed during run of a-1: d")]
 
 
@@ -122,8 +167,8 @@ def test_req663_refused_selected_skips_work(world, monkeypatch):
     monkeypatch.setattr(
         loop.ticketflow, "fire", lambda db, tid, outcome, **k: fired.append(outcome) or None
     )
-    monkeypatch.setattr(loop, "adopt", lambda s, db, i: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.adopt", lambda s, db, i: None)
     called: list[int] = []
-    monkeypatch.setattr(loop, "KINDS", {"work": lambda *a: called.append(1)})
-    assert loop._run_ticket_job("a", TICKET, "r", "9-1") is None
+    monkeypatch.setattr("beads_orch.app.loop.jobs.KINDS", {"work": lambda *a: called.append(1)})
+    assert jobs._run_ticket_job("a", TICKET, "r", "9-1") is None
     assert fired == ["selected"] and called == []

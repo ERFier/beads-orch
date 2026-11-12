@@ -7,9 +7,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import cli, loop
 from beads_orch.app import readmodel
-from beads_orch.config import C
+from beads_orch.app.cli import status
+from beads_orch.platform.config import C
 from beads_orch.services.readmodel import Need
 
 REPO = "csaf-toolkit"
@@ -170,8 +170,10 @@ def _lines(ws, ready, opened, s=None, limit=None):
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(readmodel, "open_issues", lambda db: opened if db == REPO else [])
         mp.setattr(readmodel, "datetime", _Now)
-        mp.setattr(loop, "read_ready", lambda: {REPO: ready})
-        return cli._pipeline_lines(readmodel.build(s or {}, Need.FLOW))
+        mp.setattr("beads_orch.app.loop.order.read_ready", lambda: {REPO: ready})
+        mp.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {REPO: ready})
+        mp.setattr("beads_orch.app.loop.run.read_ready", lambda: {REPO: ready})
+        return status._pipeline_lines(readmodel.build(s or {}, Need.FLOW))
 
 
 def _flow_rows():

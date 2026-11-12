@@ -9,8 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, journal
-from beads_orch.config import C
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
 
 
 @pytest.fixture

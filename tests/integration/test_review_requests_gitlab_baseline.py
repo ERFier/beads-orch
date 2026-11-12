@@ -11,10 +11,12 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, hooks, loop
-from beads_orch.config import C
-from beads_orch.reviewreq import LOGIN_RE, Approval, Provider, Request
-from beads_orch.state import load_state, save_state
+from beads_orch.adapters.reviewreq import LOGIN_RE, Approval, Provider, Request
+from beads_orch.app import gitops
+from beads_orch.app.loop import merges
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
+from beads_orch.store.state import load_state, save_state
 from tests.fakes.review_host import ReviewHost
 from tests.integration.test_req_approval_head import DB, env, g  # noqa: F401
 from tests.integration.test_review_requests_approval import (  # noqa: F401
@@ -39,7 +41,7 @@ def opened_unit(rr, host, approvers=APPROVERS):
     """A unit whose request is open; the fake still shows the placeholder head."""
     tid, tip = rr.unit()
     C.repos[DB]["review_requests"]["approvers"] = list(approvers)
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert host.items[1]["sha"] != tip if host.kind == "gitlab" else True
     return tid, tip
 
@@ -47,13 +49,13 @@ def opened_unit(rr, host, approvers=APPROVERS):
 def test_req465_b_lagging_head_stores_no_baseline(rr, gitlab):
     tid, tip = opened_unit(rr, gitlab)
     gitlab.approve(1, "alice")
-    loop._sync_review_requests(rr.s)  # the request still shows the old tip
+    merges._sync_review_requests(rr.s)  # the request still shows the old tip
     assert "baseline" not in rr.record(tid) and stored(tid) is None
     gitlab.set_head(1, tip)
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     assert rr.record(tid)["baseline"] == {"tip": tip, "logins": ["alice"]}
     assert stored(tid) is None
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid) is None
 
 
@@ -62,13 +64,13 @@ def test_req465_b_second_push_replaces_the_baseline(rr, gitlab):
     tid, tip_b = opened_unit(rr, gitlab)
     gitlab.set_head(1, tip_b)
     gitlab.approve(1, "alice")
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert rr.record(tid)["baseline"] == {"tip": tip_b, "logins": ["alice"]}
     tip_c = send_back(rr, tid, gitlab)
     assert tip_c != tip_b
-    loop._sync_review_requests(rr.s)  # pushes c, replaces the baseline
+    merges._sync_review_requests(rr.s)  # pushes c, replaces the baseline
     assert rr.record(tid)["baseline"] == {"tip": tip_c, "logins": ["alice"]}
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid) is None
 
 
@@ -76,10 +78,10 @@ def test_req465_b_unlisted_login_in_baseline_is_not_counted_after_listing(rr, gi
     tid, tip = opened_unit(rr, gitlab, approvers=["alice"])
     gitlab.approve(1, "bob")
     gitlab.set_head(1, tip)
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert rr.record(tid)["baseline"] == {"tip": tip, "logins": ["bob"]}
     C.repos[DB]["review_requests"]["approvers"] = ["alice", "bob"]  # the operator reloads
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid) is None
     assert rr.record(tid)["baseline"]["logins"] == ["bob"]
 
@@ -97,10 +99,10 @@ def test_req465_b_corrupt_baseline_is_treated_as_absent(rr, gitlab, corrupt):
     tid, tip = start(rr, gitlab)
     gitlab.approve(1, "alice")
     rr.record(tid)["baseline"] = corrupt(tip)
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     assert rr.record(tid)["baseline"] == {"tip": tip, "logins": ["alice"]}
     assert stored(tid) is None
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid) is None
 
 
@@ -112,7 +114,7 @@ def test_req465_b_orch_approve_without_a_baseline(rr, gitlab):
     rr.s.update(load_state())
     assert stored(tid) is not None and stored(tid)["tip"] == tip
     assert "baseline" not in rr.record(tid)
-    loop._merge_pending_ready(rr.s)
+    merges._merge_pending_ready(rr.s)
     assert g(rr.repo, "merge-base", "--is-ancestor", tip, "develop") == ""
     assert gitops.issue(DB, tid)["status"] == "closed"
 
@@ -123,7 +125,7 @@ def test_req465_b_github_has_no_baseline(rr):
         tid, tip = opened_unit(rr, host)
         host.set_head(1, tip)
         review(host, "alice", tip)
-        assert loop._sync_review_requests(rr.s) is True
+        assert merges._sync_review_requests(rr.s) is True
         assert "baseline" not in rr.record(tid)
         e = stored(tid)
         assert e is not None and e["by"] == "github:alice" and e["tip"] == tip
@@ -152,16 +154,16 @@ def test_req465_b_provider_plugin_with_approvals_at_head_false(rr, monkeypatch):
     rr.table("nocommit", "https://api.example.test")
     C.repos[DB]["review_requests"]["approvers"] = ["alice", "bob"]
     tid, tip = rr.unit()
-    loop._sync_review_requests(rr.s)  # opens the request
+    merges._sync_review_requests(rr.s)  # opens the request
     state["approved"] = frozenset({"alice"})
-    loop._sync_review_requests(rr.s)  # the head lags
+    merges._sync_review_requests(rr.s)  # the head lags
     assert "baseline" not in rr.record(tid) and stored(tid) is None
     state["head"] = tip
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert rr.record(tid)["baseline"] == {"tip": tip, "logins": ["alice"]}
     assert stored(tid) is None
     state["approved"] = frozenset({"alice", "bob"})
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     e = stored(tid)
     assert e is not None and e["by"] == "nocommit:bob" and e["tip"] == tip
 
@@ -172,8 +174,8 @@ def test_req465_b_baseline_logins_stay_out_of_git_and_are_valid(rr, gitlab, gitl
     gitlab.approve(1, "alice")
     gitlab.approve(1, "bad name; rm -rf")  # an invalid username from the host
     gitlog.reset()
-    loop._sync_review_requests(rr.s)
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     logins = rr.record(tid)["baseline"]["logins"]
     assert logins == ["alice"]
     assert all(LOGIN_RE.fullmatch(x) for x in logins)

@@ -10,12 +10,19 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, gitops, hooks, pipeline
-from beads_orch.app import events, reactions
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import events, gitops, reactions
 from beads_orch.app import gate as gates
+from beads_orch.app.pipeline import propose
+from beads_orch.app.pipeline import release as app_pipeline_release
+from beads_orch.app.pipeline import release as pipeline_release
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core.events import ChangeArchived, UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform import hooks
 from tests.conftest import install_fakes
+from tests.pipeline_modules import having as pipeline_having
 
 NOW = datetime(2026, 10, 29, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
@@ -67,18 +74,24 @@ def env(tmp_path, monkeypatch):
         releases={},
     )
     out.config = config
-    for mod in (gitops, pipeline, gates):
+    for mod in (gitops, git_ops, *pipeline_having("C"), gates):
         monkeypatch.setattr(mod, "C", config)
-    for mod in (gitops, pipeline, beads):
+    for mod in (gitops, git_ops, *pipeline_having("repo_path"), beads):
         monkeypatch.setattr(mod, "repo_path", lambda db: repo)
-    import beads_orch.specs as specs
+    import beads_orch.app.specs as specs
 
-    monkeypatch.setattr(specs, "repo_path", lambda db: repo)
-    for mod in (gitops, pipeline, specs):
+    monkeypatch.setattr("beads_orch.adapters.specs.repo_path", lambda db: repo)
+    for mod in (gitops, git_ops, *pipeline_having("base_of"), specs):
         monkeypatch.setattr(mod, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
     monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
     monkeypatch.setattr(reactions, "C", config)
@@ -86,14 +99,20 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(reactions, "repo_format", lambda db: "openspec")
     out.doc = {"follow_ups": {}}
     monkeypatch.setattr(
-        reactions.state, "_rewrite_state", lambda fn, who: out.doc.update(fn(out.doc))
+        "beads_orch.store.state._rewrite_state", lambda fn, who: out.doc.update(fn(out.doc))
     )
-    monkeypatch.setattr(pipeline, "_rewrite_state", lambda fn, who: out.doc.update(fn(out.doc)))
+    monkeypatch.setattr(
+        "beads_orch.platform.statelock._rewrite_state", lambda fn, who: out.doc.update(fn(out.doc))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release._rewrite_state",
+        lambda fn, who: out.doc.update(fn(out.doc)),
+    )
     monkeypatch.setattr(pipeline, "_read_state_doc", lambda who: out.doc)
     monkeypatch.setattr(reactions, "log", out.logs.append)
     out.state = {"specs": {}, "follow_ups": out.doc["follow_ups"]}
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
-    hooks.step_kind("follow-up", builtin=True)(pipeline._follow_up)
+    hooks.step_kind("follow-up", builtin=True)(pipeline_release._follow_up)
     return out
 
 
@@ -155,7 +174,7 @@ def release(tag, run=RUN):
 
 
 def one_pass(env):
-    pipeline.follow_ups(env.state)
+    pipeline_release.follow_ups(env.state)
 
 
 def add_change(env, name):
@@ -302,13 +321,19 @@ def test_req604_ticket_not_created(env, monkeypatch):
     def boom(*a, **kw):
         raise RuntimeError("bd down")
 
-    monkeypatch.setattr(pipeline, "bd_create", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.bd_create", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.bd_create", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.bd_create", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.bd_create", boom)
     request(env)
     one_pass(env)
     assert f"pipeline sys: follow-up: {NAME} not filed: RuntimeError; retried next pass" in env.logs
     assert list(records(env)) == [key(env.tip)] and records(env)[key(env.tip)]["ticket"] is None
     assert tickets(env) == []
-    monkeypatch.setattr(pipeline, "bd_create", real)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.bd_create", real)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.bd_create", real)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.bd_create", real)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.bd_create", real)
     one_pass(env)
     assert len(tickets(env)) == 1
 
@@ -343,7 +368,8 @@ def test_req604_refused_link_only_logs(env, monkeypatch, how):
             raise RuntimeError("refused")
         return False
 
-    monkeypatch.setattr(pipeline, "dep_add", refuse)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.dep_add", refuse)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.dep_add", refuse)
     request(env, change_ticket=chg)
     one_pass(env)
     [raw] = [t for t in tickets(env) if t["id"] != chg]
@@ -388,7 +414,9 @@ def _git_calls(monkeypatch):
         calls.append(args)
         return real(*args, **kw)
 
-    monkeypatch.setattr(pipeline, "git", record)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.git", record)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.git", record)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.git", record)
     return calls
 
 
@@ -472,7 +500,7 @@ def test_req605_already_released_earlier(env):
     request(env, z1, "zz")
     one_pass(env)
     x, y, z = [t["id"] for t in sorted(tickets(env), key=lambda t: t["title"])]
-    pipeline.title_set("sys", y, "Workflow follow-up of yy (v0.48.0) — completed", "n")
+    app_pipeline_release.title_set("sys", y, "Workflow follow-up of yy (v0.48.0) — completed", "n")
     tag(env, "v0.49.0")
     release("v0.49.0")
     one_pass(env)
@@ -490,7 +518,7 @@ def test_req605_versioned_title_released_earlier(env):
     one_pass(env)
     [x] = [t["id"] for t in tickets(env)]
     tag(env, "v0.48.0")  # contains the commit of x: the earlier release
-    pipeline.title_set("sys", x, f"Workflow follow-up of {NAME} (v0.47.0)", "n")
+    app_pipeline_release.title_set("sys", x, f"Workflow follow-up of {NAME} (v0.47.0)", "n")
     tag(env, "v0.49.0")
     release("v0.49.0")
     one_pass(env)
@@ -508,19 +536,19 @@ def test_req605_update_fails(env, monkeypatch):
     one_pass(env)
     tag(env, "v0.41.0")
     release("v0.41.0")
-    real = pipeline.title_set
+    real = app_pipeline_release.title_set
 
     def flaky(db, tid, title, note):
         if "other-change" in title:
             raise RuntimeError("bd down")
         real(db, tid, title, note)
 
-    monkeypatch.setattr(pipeline, "title_set", flaky)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.title_set", flaky)
     one_pass(env)
     assert list(records(env)) == [key(second, "other-change")]
     assert records(env)[key(second, "other-change")]["due"] is True
     assert "not versioned: RuntimeError; retried next pass" in "\n".join(env.logs)
-    monkeypatch.setattr(pipeline, "title_set", real)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.title_set", real)
     one_pass(env)
     assert records(env) == {}
     for t in tickets(env):
@@ -608,7 +636,7 @@ def test_req605_a_record_never_stops_the_pass(env, monkeypatch):
     def boom(*a, **kw):
         raise RuntimeError("x")
 
-    monkeypatch.setattr(pipeline, "_follow_up_record", boom)
+    monkeypatch.setattr(pipeline_release, "_follow_up_record", boom)
     one_pass(env)  # no record: nothing to do
     request(env)
     one_pass(env)  # raises inside the record: logged, kept
@@ -656,7 +684,7 @@ def _change_and_release(env, change_steps):
             return pipeline.Outcome("done", "ok")
 
         hooks.step_kind(name, builtin=True)(fn)
-    hooks.step_kind("trigger-release", builtin=True)(pipeline._trigger_release)
+    hooks.step_kind("trigger-release", builtin=True)(propose._trigger_release)
     env.config.pipelines["sys"] = {"steps": change_steps}
     env.config.releases["sys"] = {"steps": ["noop"]}
     return {
@@ -714,7 +742,7 @@ def test_req518_release_held(env):
 )
 def test_req520_a_tag_not_matching_the_version_form_is_never_chosen(env, bad):
     tag(env, bad)
-    assert pipeline._lowest_containing_tag("sys", env.tip) is None
+    assert pipeline_release._lowest_containing_tag("sys", env.tip) is None
     request(env)
     one_pass(env)
     [raw] = tickets(env)
@@ -727,7 +755,9 @@ def test_req520_a_lower_looking_odd_tag_does_not_beat_a_real_release_tag(env):
         tag(env, odd)
     tag(env, "v0.10.0")
     tag(env, "v0.9.9")
-    assert pipeline._lowest_containing_tag("sys", env.tip) == "v0.9.9"  # numeric, not textual
+    assert (
+        pipeline_release._lowest_containing_tag("sys", env.tip) == "v0.9.9"
+    )  # numeric, not textual
 
 
 @pytest.mark.req("REQ-520")
@@ -752,13 +782,19 @@ def test_req605_release_between_the_tag_lookup_and_the_save_misses_nothing(env, 
         release("v0.41.0")  # ... and marks the requests; this one has no ticket yet
         return tid
 
-    monkeypatch.setattr(pipeline, "ensure_ticket", release_meanwhile)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.ensure_ticket", release_meanwhile)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.ensure_ticket", release_meanwhile)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.ensure_ticket", release_meanwhile)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.ensure_ticket", release_meanwhile)
     one_pass(env)
     [raw] = tickets(env)
     assert _title(raw["id"]).endswith("(unreleased)")
     assert records(env)[key(env.tip)]["ticket"] == raw["id"]
     assert records(env)[key(env.tip)]["due"] is True  # the mark survived the ticket write
-    monkeypatch.setattr(pipeline, "ensure_ticket", real)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.ensure_ticket", real)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.ensure_ticket", real)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.ensure_ticket", real)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.ensure_ticket", real)
     one_pass(env)
     assert _title(raw["id"]) == f"Workflow follow-up of {NAME} (v0.41.0)"
     assert records(env) == {}
@@ -786,7 +822,7 @@ def _old_record(name, ticket, commit=None):
 def test_req606_records_moved(env):
     second = add_change(env, "other-change")
     _old(env, [_old_record(NAME, "t-1", env.tip), _old_record("other-change", "t-2", second)])
-    assert pipeline.migrate_follow_ups() == 2
+    assert pipeline_release.migrate_follow_ups() == 2
     assert records(env) == {
         key(env.tip): records(env)[key(env.tip)],
         key(second, "other-change"): records(env)[key(second, "other-change")],
@@ -812,7 +848,7 @@ def test_req606_released_before_the_upgrade(env):
     [raw] = tickets(env)
     tag(env, "v0.55.0")  # the release ran under the old code: no event reached the subscriber
     _old(env, [_old_record(NAME, raw["id"], env.tip)])
-    assert pipeline.migrate_follow_ups() == 1
+    assert pipeline_release.migrate_follow_ups() == 1
     one_pass(env)
     assert _title(raw["id"]) == f"Workflow follow-up of {NAME} (v0.55.0)"
     assert records(env) == {}
@@ -829,7 +865,7 @@ def test_req606_run_before_its_step(env):
         "commit": env.tip,
     }
     _old(env, runs=run)
-    assert pipeline.migrate_follow_ups() == 1
+    assert pipeline_release.migrate_follow_ups() == 1
     assert records(env)[key(env.tip)]["ticket"] is None
     one_pass(env)
     [raw] = tickets(env)
@@ -845,17 +881,17 @@ def test_req606_run_past_its_step_is_not_requested(env):
         "commit": env.tip,
     }
     _old(env, runs=run)
-    assert pipeline.migrate_follow_ups() == 0
+    assert pipeline_release.migrate_follow_ups() == 0
     assert records(env) == {}
 
 
 @pytest.mark.req("REQ-606")
 def test_req606_second_start(env):
     _old(env, [_old_record(NAME, "t-1", env.tip)])
-    assert pipeline.migrate_follow_ups() == 1
+    assert pipeline_release.migrate_follow_ups() == 1
     env.doc["pipeline"]["sys"]["unreleased"] = [_old_record("other-change", "t-2", env.tip)]
     env.logs.clear()
-    assert pipeline.migrate_follow_ups() == 0
+    assert pipeline_release.migrate_follow_ups() == 0
     assert list(records(env)) == [key(env.tip)]
     assert env.doc["pipeline"]["sys"]["unreleased"] != []
     assert not any("migrated" in x for x in env.logs)
@@ -868,7 +904,7 @@ def test_req606_record_without_commit_is_versioned_by_the_next_release(env):
     [raw] = tickets(env)
     records(env).clear()
     _old(env, [_old_record(NAME, raw["id"])])
-    assert pipeline.migrate_follow_ups() == 1
+    assert pipeline_release.migrate_follow_ups() == 1
     assert list(records(env)) == [f"sys:{NAME}@ticket:{raw['id']}"]
     assert records(env)[f"sys:{NAME}@ticket:{raw['id']}"]["due"] is False
     tag(env, "v0.41.0")

@@ -11,10 +11,11 @@ import subprocess
 
 import pytest
 
-from beads_orch import approval, gitops, loop
+from beads_orch.adapters.beads.bd import label_add
+from beads_orch.app import approval, gitops
 from beads_orch.app import gate as gates
-from beads_orch.beads import label_add
-from beads_orch.config import C
+from beads_orch.app.loop import merges
+from beads_orch.platform.config import C
 from beads_orch.ports.vcs import MergeOutcome
 from tests.integration.test_approval_merge_head import side_commit
 from tests.integration.test_gitops import patch_vcs
@@ -36,12 +37,16 @@ def run(env, monkeypatch, capsys):  # noqa: F811
     """One `_merge_pending_ready` pass over a ready-to-merge ticket that holds an approval."""
     C.repos[DB]["require_approval"] = True
     notes = []
-    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: notes.append(a))
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.notify_event", lambda *a, **k: notes.append(a)
+    )
+    monkeypatch.setattr("beads_orch.app.loop.merges.notify_event", lambda *a, **k: notes.append(a))
+    monkeypatch.setattr("beads_orch.app.loop.jobs.notify_event", lambda *a, **k: notes.append(a))
     tid, tip = _ticket(env)
     label_add(DB, tid, "ready-to-merge")
     env.s["approvals"] = {f"{DB}:{tid}": {"by": BY, "at": "2026-10-21T00:00:00Z", "tip": tip}}
     env.tid, env.tip, env.notes = tid, tip, notes
-    env.pass_ = lambda: (loop._merge_pending_ready(env.s), capsys.readouterr().out)[1]
+    env.pass_ = lambda: (merges._merge_pending_ready(env.s), capsys.readouterr().out)[1]
     env.develop = lambda: g(env.repo, "rev-parse", "develop")
     env.labels = lambda: gitops.issue(DB, tid).get("labels") or []
     return env
@@ -114,13 +119,17 @@ def test_approved_merge_without_the_tip_is_a_value_error(run):
 def test_req185_a_member_merge_after_the_approval_voids_an_epic_approval(env, monkeypatch, capsys):  # noqa: F811
     C.repos[DB]["require_approval"] = True
     notes = []
-    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: notes.append(a))
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.notify_event", lambda *a, **k: notes.append(a)
+    )
+    monkeypatch.setattr("beads_orch.app.loop.merges.notify_event", lambda *a, **k: notes.append(a))
+    monkeypatch.setattr("beads_orch.app.loop.jobs.notify_event", lambda *a, **k: notes.append(a))
     eid, branch, tip = _change(env)
     label_add(DB, eid, "ready-to-merge")
     env.s["approvals"] = {f"{DB}:{eid}": {"by": BY, "at": "2026-10-21T00:00:00Z", "tip": tip}}
     side_commit(env.repo, branch, "member")
     before = g(env.repo, "rev-parse", "develop")
-    loop._merge_pending_ready(env.s)
+    merges._merge_pending_ready(env.s)
     out = capsys.readouterr().out
     assert g(env.repo, "rev-parse", "develop") == before and env.merges == []
     assert f"{eid}: approval void, the branch moved after the approval;" in out
@@ -299,7 +308,9 @@ def test_req617_build_and_the_merge_agree_whether_a_human_must_approve(
     from beads_orch.services.readmodel import Need
 
     C.repos[DB]["require_approval"] = mode
-    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.notify_event", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
     tid = setup(env)
     label_add(DB, tid, "ready-to-merge")

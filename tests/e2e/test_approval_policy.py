@@ -17,7 +17,7 @@ from tests.e2e.test_flow_change_integration import (
 
 NOTIFY_PLUGIN = """
 import json
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 @hooks.on("notify")

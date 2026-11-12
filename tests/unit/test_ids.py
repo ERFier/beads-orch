@@ -10,10 +10,13 @@ from contextlib import contextmanager
 
 import pytest
 
-from beads_orch import cli, gitops, state
-from beads_orch.config import C
-from beads_orch.gitops import adr_file_number, parse_id_lines
-from beads_orch.state import IdNumber, counted_top, load_state, reserve_ids, save_state
+from beads_orch.app import gitops
+from beads_orch.app.cli import questions
+from beads_orch.app.gitops import adr_file_number, parse_id_lines
+from beads_orch.platform import statelock
+from beads_orch.platform.config import C
+from beads_orch.store import state
+from beads_orch.store.state import IdNumber, counted_top, load_state, reserve_ids, save_state
 
 
 def test_parse_id_lines_per_ref_numbers():
@@ -190,7 +193,7 @@ def test_reservation_changes_only_ids_under_one_lock(st, monkeypatch):
     original = {name: {"untouched": [1, None]} for name in state._DICT_SECTIONS if name != "ids"}
     original.update({"unknown": [1, 2], "running": "marker", "notified": ["x"]})
     write(st, original)
-    real_lock = state.state_lock
+    real_lock = statelock.state_lock
     holds = []
 
     @contextmanager
@@ -203,7 +206,7 @@ def test_reservation_changes_only_ids_under_one_lock(st, monkeypatch):
     def forbidden(*args):
         pytest.fail("save_state must not run during reservation")
 
-    monkeypatch.setattr(state, "state_lock", lock)
+    monkeypatch.setattr("beads_orch.platform.statelock.state_lock", lock)
     monkeypatch.setattr(state, "save_state", forbidden)
     reserve_ids("db", "REQ-", 1, "human", (), (), "now")
     result = disk(st)
@@ -243,7 +246,9 @@ def test_req290_invalid_input_exits_2_before_scan(
         pytest.fail("id_scan must not run")
 
     monkeypatch.setattr(gitops, "id_scan", forbidden)
-    monkeypatch.setattr(gitops, "git", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr("beads_orch.app.gitops.git", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr("beads_orch.app.gitops.git", lambda *a, **k: calls.append(a))
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: calls.append(a))
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: calls.append(a))
     if seeded:
@@ -251,7 +256,7 @@ def test_req290_invalid_input_exits_2_before_scan(
     before = st.read_bytes() if seeded else None
     args = argparse.Namespace(prefix=prefix, count=count, repo="db", owner=None)
     with pytest.raises(SystemExit) as exit_:
-        cli.cmd_ids(args)
+        questions.cmd_ids(args)
     assert exit_.value.code == 2
     err = capsys.readouterr().err
     assert err.startswith("orch ids: ")
@@ -291,7 +296,7 @@ def test_req290_scan_runs_outside_the_state_lock(st, monkeypatch):
 
     monkeypatch.setattr(gitops, "id_scan", scan)
     monkeypatch.setattr(C, "repos", {"db": {"base_branch": "develop"}}, raising=False)
-    cli.cmd_ids(argparse.Namespace(prefix="REQ-", count="1", repo="db", owner=None))
+    questions.cmd_ids(argparse.Namespace(prefix="REQ-", count="1", repo="db", owner=None))
     assert seen == [False]
 
 
@@ -304,10 +309,14 @@ def test_req290_git_stderr_control_characters_become_one_clean_line(st, monkeypa
     monkeypatch.setattr(
         C, "repos", {"db": {"adr_dir": "docs/adr", "base_branch": "develop"}}, raising=False
     )
-    monkeypatch.setattr(gitops, "repo_path", lambda db: st.parent)
-    monkeypatch.setattr(gitops, "git", lambda *a, **k: Failed())
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: st.parent)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: st.parent)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: st.parent)
+    monkeypatch.setattr("beads_orch.app.gitops.git", lambda *a, **k: Failed())
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", lambda *a, **k: Failed())
+    monkeypatch.setattr("beads_orch.app.gitops.git", lambda *a, **k: Failed())
     with pytest.raises(SystemExit) as exit_:
-        cli.cmd_ids(argparse.Namespace(prefix="REQ-", count="1", repo="db", owner=None))
+        questions.cmd_ids(argparse.Namespace(prefix="REQ-", count="1", repo="db", owner=None))
     assert exit_.value.code == 1
     err = capsys.readouterr().err
     assert len(err.splitlines()) == 1

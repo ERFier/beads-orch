@@ -6,8 +6,8 @@ import re
 
 import pytest
 
-from beads_orch.agents import render
-from beads_orch.config import C
+from beads_orch.app.agents import render
+from beads_orch.platform.config import C
 from tests.unit.test_req_prompt_rules import RESULT_PATH, RULES, _raw, _writers
 
 

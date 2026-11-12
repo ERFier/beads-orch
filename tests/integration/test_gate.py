@@ -48,7 +48,8 @@ def test_trailing_backslash_setup(tmp_path):
 
 import tempfile  # noqa: E402
 
-from beads_orch import gitops, util  # noqa: E402
+from beads_orch.app import gitops  # noqa: E402
+from beads_orch.platform import util  # noqa: E402
 
 
 def test_run_gate_setup_composes_and_passes(monkeypatch, tmp_path):
@@ -107,7 +108,7 @@ def test_run_gate_uses_configured_gate_shell(monkeypatch, tmp_path):
 
 # ---- gate reuse (ADR-0013 Decisions 2 and 6)
 
-from beads_orch.config import C  # noqa: E402
+from beads_orch.platform.config import C  # noqa: E402
 
 
 @pytest.fixture
@@ -315,7 +316,7 @@ def _gate_calls(monkeypatch):
 
 # --- gate log lines and journal lines (ADR-0022 Decision 5) ---
 
-from beads_orch import journal  # noqa: E402
+from beads_orch.platform import journal  # noqa: E402
 
 
 @pytest.fixture
@@ -511,7 +512,7 @@ def _gate_script(tmp_path, name):
 
 
 def test_req265_gate_outside_orch_run_starts_without_waiting(monkeypatch, tmp_path):
-    from beads_orch import pool
+    from beads_orch.app import pool
 
     _gate_env(monkeypatch, "")
     pool.uninstall()
@@ -527,7 +528,8 @@ def test_req265_second_gate_waits_for_the_first(monkeypatch, tmp_path):
     import threading
     import time
 
-    from beads_orch import pool, schedule
+    from beads_orch.app import pool
+    from beads_orch.platform import schedule
 
     _gate_env(monkeypatch, "")
     monkeypatch.setattr(pool.journal, "path", lambda: tmp_path / "journal.jsonl")
@@ -574,7 +576,8 @@ def test_req267_waiting_gate_duration_excludes_the_wait(monkeypatch, tmp_path):
     import threading
     import time
 
-    from beads_orch import pool, schedule
+    from beads_orch.app import pool
+    from beads_orch.platform import schedule
 
     _gate_env(monkeypatch, "")
     monkeypatch.setattr(pool.journal, "path", lambda: tmp_path / "journal.jsonl")
@@ -619,7 +622,8 @@ def test_req267_waiting_gate_duration_excludes_the_wait(monkeypatch, tmp_path):
 
 
 def _install_pool(monkeypatch, tmp_path, max_gates=1):
-    from beads_orch import pool, schedule
+    from beads_orch.app import pool
+    from beads_orch.platform import schedule
 
     _gate_env(monkeypatch, "")
     monkeypatch.setattr(pool.journal, "path", lambda: tmp_path / "journal.jsonl")
@@ -682,7 +686,7 @@ def _events(tmp_path):
 
 
 def test_req265_probe_gate_never_waits_at_max_gates(monkeypatch, tmp_path):
-    from beads_orch import pool
+    from beads_orch.app import pool
 
     adm = _install_pool(monkeypatch, tmp_path)
     first = _hold_first_gate(adm, tmp_path)
@@ -708,7 +712,7 @@ def _second_gate(kind, tmp_path):
 
 @pytest.mark.parametrize("kind", ["attempt", "rerun", "merge", "release", "pipeline"])
 def test_req265_every_gate_kind_counts_against_max_gates(monkeypatch, tmp_path, kind):
-    from beads_orch import pool
+    from beads_orch.app import pool
 
     adm = _install_pool(monkeypatch, tmp_path)
     first = _hold_first_gate(adm, tmp_path)
@@ -742,7 +746,7 @@ def _assert_next_gate_runs(adm, tmp_path):
 
 
 def test_req265_timed_out_gate_releases_its_admission(monkeypatch, tmp_path):
-    from beads_orch import pool
+    from beads_orch.app import pool
 
     adm = _install_pool(monkeypatch, tmp_path)
     try:
@@ -756,7 +760,7 @@ def test_req265_timed_out_gate_releases_its_admission(monkeypatch, tmp_path):
 
 
 def test_req265_raising_gate_releases_its_admission(monkeypatch, tmp_path):
-    from beads_orch import pool
+    from beads_orch.app import pool
 
     adm = _install_pool(monkeypatch, tmp_path)
     real = util.sh
@@ -775,7 +779,7 @@ def test_req265_raising_gate_releases_its_admission(monkeypatch, tmp_path):
 
 
 def test_req265_recorded_command_and_fingerprint_do_not_depend_on_admission(monkeypatch, tmp_path):
-    from beads_orch import pool
+    from beads_orch.app import pool
 
     real = util.sh
 

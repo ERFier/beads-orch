@@ -49,13 +49,19 @@ def test_broad_except_cannot_swallow_the_refusal():
 
 
 def _guard_calls(monkeypatch):
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     calls: list[tuple] = []
     logs: list[str] = []
     monkeypatch.setattr(agents, "set_metadata", lambda *a: calls.append(("set", *a)))
     monkeypatch.setattr(agents, "unset_metadata", lambda *a: calls.append(("unset", *a)))
-    monkeypatch.setattr(agents, "log", lambda *a: logs.append(" ".join(map(str, a))))
+    monkeypatch.setattr("beads_orch.app.agents.log", lambda *a: logs.append(" ".join(map(str, a))))
+    monkeypatch.setattr(
+        "beads_orch.adapters.agents.log", lambda *a: logs.append(" ".join(map(str, a)))
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.agents.log", lambda *a: logs.append(" ".join(map(str, a)))
+    )
     monkeypatch.setattr(agents.approval, "mode", lambda db: True)
     return agents, calls, logs
 
@@ -69,7 +75,7 @@ def _guard_calls(monkeypatch):
     ],
 )
 def test_guarded_state_records_the_test_field_or_its_absence(issue, expected):
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     assert agents.guarded_state(issue, True)[4] == expected
 

@@ -6,7 +6,8 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from beads_orch import journal, progress
+from beads_orch.core import text as core_text
+from beads_orch.platform import journal, progress
 
 
 @pytest.fixture(autouse=True)
@@ -35,7 +36,7 @@ def test_req294_phase_announces(isolated, expect, announce):
     with pytest.raises(ValueError), progress.phase("s", "w", expect=expect, announce=announce):
         assert len(progress._phases) == 1
         raise ValueError("body failed")
-    suffix = f" (usually {journal.duration_text(expect)})" if expect is not None else ""
+    suffix = f" (usually {core_text.duration_text(expect)})" if expect is not None else ""
     assert isolated == ([f"s: w started{suffix}"] if announce else [])
     assert progress._phases == {}
 
@@ -53,8 +54,8 @@ def test_req295_heartbeat(isolated):
                 elapsed = 300 if now < 600 else 600
                 assert isolated[-1] == (
                     "release-0.19.0: release gate still running after "
-                    f"{journal.duration_text(elapsed)} (since {entry.since:%H:%M:%S}, "
-                    f"usually {journal.duration_text(720)})"
+                    f"{core_text.duration_text(elapsed)} (since {entry.since:%H:%M:%S}, "
+                    f"usually {core_text.duration_text(720)})"
                 )
     isolated.clear()
     with progress.phase("s", "w", announce=False):

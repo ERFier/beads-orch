@@ -12,9 +12,9 @@ import sys
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.app import gate as gates
-from beads_orch.config import Config
+from beads_orch.app import gitops
+from beads_orch.platform.config import Config
 
 OLD = 'require_approval = true\ntest_command = "true"'
 

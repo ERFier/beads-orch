@@ -10,7 +10,36 @@ import pytest
 import beads_orch
 
 SRC = Path(beads_orch.__file__).parent
-FILES = ("kinds.py", "gitops.py", "loop.py", "cli.py", "app/merge.py")
+FILES = (
+    *(
+        f"app/kinds/{m}.py"
+        for m in ("common", "work", "review", "plan", "answer", "rank", "delegate", "summary")
+    ),
+    "app/gitops.py",
+    "app/loop/common.py",
+    "app/loop/order.py",
+    "app/loop/housekeeping.py",
+    "app/loop/recovery.py",
+    "app/loop/merges.py",
+    "app/loop/jobs.py",
+    "app/loop/run.py",
+    "app/cli/common.py",
+    "app/cli/main.py",
+    "app/cli/parser.py",
+    "app/cli/checks.py",
+    "app/cli/show.py",
+    "app/cli/pipeline.py",
+    "app/cli/candidates.py",
+    "app/cli/control.py",
+    "app/cli/metrics.py",
+    "app/cli/status.py",
+    "app/cli/approve.py",
+    "app/cli/questions.py",
+    "app/cli/work.py",
+    "app/cli/setup.py",
+    "app/cli/agent.py",
+    "app/merge.py",
+)
 LABELS = ("awaiting-review", "ready-to-merge", "needs-human")
 
 
@@ -21,14 +50,14 @@ HOLDS = frozenset({"hold_human", "needs_human", "hold_after_env_fault", "cmd_app
 #: a flow step the engine does not run yet; the list may only shrink.
 REMAINING = frozenset(
     {
-        ("kinds.py", "_process_review"),
-        ("gitops.py", "merge_or_hold"),
-        ("gitops.py", "route_merge_failure"),
-        ("gitops.py", "apply_send_back"),
-        ("gitops.py", "reopen_after_merge_failure"),
-        ("gitops.py", "sync_integration"),
-        ("gitops.py", "check_changes"),
-        ("loop.py", "_recover_review"),
+        ("app/kinds/review.py", "_process_review"),
+        ("app/gitops.py", "merge_or_hold"),
+        ("app/gitops.py", "route_merge_failure"),
+        ("app/gitops.py", "apply_send_back"),
+        ("app/gitops.py", "reopen_after_merge_failure"),
+        ("app/gitops.py", "sync_integration"),
+        ("app/gitops.py", "check_changes"),
+        ("app/loop/recovery.py", "_recover_review"),
     }
 )
 

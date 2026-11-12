@@ -12,8 +12,10 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import beads, kinds, state
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import archreview, reactions
+from beads_orch.app.kinds import common as kinds
+from beads_orch.platform import statelock
 from beads_orch.services import archreview as review
 from tests.integration.test_archreview import (  # noqa: F401  (gd is a fixture)
     DB,
@@ -147,7 +149,8 @@ def test_req702_structural_debt_that_is_no_list_is_ignored(raw):
 
 @pytest.mark.req("REQ-702")
 def test_req702_only_structural_debt_is_read_from_the_result(monkeypatch):
-    monkeypatch.setattr(kinds, "notes_append", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.notes_append", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.notes_append", lambda *a: None)
     st: dict = {}
     res = {
         "status": "done",
@@ -285,7 +288,7 @@ def _due(gd):  # noqa: F811
 
 @pytest.mark.req("REQ-703")
 def test_req703_journal_unreadable_still_files_the_review_with_empty_gate_data(gd):  # noqa: F811
-    from beads_orch import journal
+    from beads_orch.platform import journal
 
     journal.path().parent.mkdir(parents=True, exist_ok=True)
     journal.path().unlink(missing_ok=True)
@@ -350,7 +353,7 @@ def test_req703_candidate_filing_failure_is_logged_and_keeps_the_findings(gd, mo
     monkeypatch.setenv("FAKE_BD_FAIL", "create")
     reactions.architecture_review(merged_review())  # does not raise
     assert candidates(gd) == []
-    kept = state._read_state_doc("test")["tickets"][f"{DB}:{RID}"]["structural_debt"]
+    kept = statelock._read_state_doc("test")["tickets"][f"{DB}:{RID}"]["structural_debt"]
     assert kept == [finding("Split cli.py")]
     assert any("candidate failed" in x or "filing failed" in x for x in gd.logs)
     monkeypatch.delenv("FAKE_BD_FAIL")

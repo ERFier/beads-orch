@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from beads_orch import agents
+from beads_orch.app import agents
 from tests.e2e.test_req_free_rerun import _prompt, _runs, _setup, _state, _ticket
 
 OTHER = "0f8c1a2b-1111-4222-8333-444455556666"
@@ -41,8 +41,9 @@ def test_req90_c_codex_rerun_never_resumes_nor_reads_stdout(workspace, tmp_path)
 
 def test_codex_agent_key_generic_keeps_generic_and_own_provider(workspace, tmp_path):
     """Edge: `agent = "generic"` on a codex tool opts out of the migration (provider = name)."""
-    from beads_orch import config, strategies
-    from beads_orch.config import Config
+    from beads_orch.adapters import strategies
+    from beads_orch.platform import config
+    from beads_orch.platform.config import Config
 
     ws, hook, dump = _setup(workspace, tmp_path, "generic")
     cfg = Config().load(ws.sys / "orch.toml")

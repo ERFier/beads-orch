@@ -10,10 +10,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import state as state_mod
 from beads_orch.app import gate as gates
-from beads_orch.config import C
-from beads_orch.state import load_state, save_state
+from beads_orch.core import text as core_text
+from beads_orch.platform import statelock
+from beads_orch.platform.config import C
+from beads_orch.store import state as state_mod
+from beads_orch.store.state import load_state, save_state
+from tests.kinds_modules import patch_kinds
 
 from .entry_ctx import EntryContext
 
@@ -477,23 +480,23 @@ def test_pause_end(for_, until, expected, monkeypatch):
     ],
 )
 def test_req187_clean_reason(text, expected):
-    got = state_mod.clean_reason(text)
+    got = core_text.clean_reason(text)
     assert got == expected
     assert not any(unicodedata.category(c).startswith("C") for c in got)
 
 
 def test_until_text_open_end():
-    from beads_orch.loop import _until_text
+    from beads_orch.app.loop.order import _until_text
 
     assert _until_text(None) == "orch unpause"
 
 
 def test_dispatch_pause_log_names_the_end_date_when_not_today(monkeypatch, capsys):
-    from beads_orch import loop
+    from beads_orch.app.loop import housekeeping
 
-    monkeypatch.setattr(loop, "_DISPATCH_HELD", False)
+    monkeypatch.setattr(housekeeping, "_DISPATCH_HELD", False)
     end = datetime.now(UTC) + timedelta(days=2)
-    loop._log_dispatch_hold({"by": "me", "since": "x", "until": end, "reason": ""})
+    housekeeping._log_dispatch_hold({"by": "me", "since": "x", "until": end, "reason": ""})
     assert f"until {end.astimezone():%Y-%m-%d %H:%M}" in capsys.readouterr().out
 
 
@@ -581,7 +584,7 @@ def test_req108_malformed_expedited_loads(st, value):
 @pytest.mark.parametrize("keep_other", [True, False], ids=["keeps-other", "prunes-last"])
 @pytest.mark.parametrize("cli_first", [True, False], ids=["cli-first", "job-first"])
 def test_expedited_concurrent_cli_add_and_job_prune_both_kept(st, capsys, keep_other, cli_first):
-    from beads_orch import loop
+    from beads_orch.app.loop import order as loop_order
 
     other = {"db": "a", "kind": "ticket", "id": "a-2", "since": "2026-10-17T10:03:00+00:00"}
     _write(st, {"expedited": [dict(_M2), other] if keep_other else [dict(_M2)]})
@@ -591,7 +594,7 @@ def test_expedited_concurrent_cli_add_and_job_prune_both_kept(st, capsys, keep_o
     open_by_db = {"a": [{"id": "a-2"}] if keep_other else []}
     if cli_first:
         save_state(cli)
-    loop._prune_expedited(job, open_by_db)  # the real prune path; saves job
+    loop_order._prune_expedited(job, open_by_db)  # the real prune path; saves job
     if not cli_first:
         save_state(cli)
     assert [m["id"] for m in _disk(st)["expedited"]][-1] == "b-7"
@@ -647,11 +650,18 @@ def test_stale_pause_removal_keeps_newer_manual_pause(st):
 
 @pytest.mark.parametrize("cls", ["quota", "network"])
 def test_stale_automatic_pause_keeps_concurrent_manual_pause(st, cls, monkeypatch):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import common as kinds
 
-    monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.emit", lambda *a, **k: None)
 
     _write(st, {"paused": {}})
     job = load_state()
@@ -667,7 +677,7 @@ def test_stale_automatic_pause_keeps_concurrent_manual_pause(st, cls, monkeypatc
 
 
 def test_concurrent_pin_added_while_old_pin_consumed(st):
-    from beads_orch import candidates
+    from beads_orch.app import candidates
 
     _write(st, {"candidates": {"v": 1, "pins": ["old"]}})
     job = load_state()
@@ -682,7 +692,7 @@ def test_concurrent_pin_added_while_old_pin_consumed(st):
 
 @pytest.mark.parametrize("cli_first", [True, False])
 def test_concurrent_pin_reorder_survives_job_consuming_a_pin(st, capsys, cli_first):
-    from beads_orch import candidates
+    from beads_orch.app import candidates
 
     _write(st, {"candidates": {"v": 1, "pins": ["a", "b", "c"]}})
     job = load_state()
@@ -767,7 +777,7 @@ def test_old_running_marker_is_kept_by_a_save(st):
 
 
 def test_req264_runs_entries_of_two_state_copies_are_both_kept(st):
-    from beads_orch.state import add_run, remove_run, runs
+    from beads_orch.store.state import add_run, remove_run, runs
 
     s1, s2 = load_state(), load_state()
     add_run(s1, "1-1", {"kind": "ticket", "db": "a", "tid": "a-1", "pid": 1, "merging": None})
@@ -783,7 +793,7 @@ def test_req264_runs_entries_of_two_state_copies_are_both_kept(st):
 
 
 def test_runs_skips_malformed_entries():
-    from beads_orch.state import runs
+    from beads_orch.store.state import runs
 
     s = {"runs": {"a": {"tid": "x", "db": "d"}, "b": "junk", "c": {"tid": 5}}}
     assert set(runs(s)) == {"a"}
@@ -916,7 +926,7 @@ def test_req14_e_questions_since_replan(st, monkeypatch, at, want):
 def test_req264_tickets_entries_of_two_state_copies_are_both_kept_and_runs_end_empty(st):
     import threading
 
-    from beads_orch.state import add_run, remove_run
+    from beads_orch.store.state import add_run, remove_run
 
     s1, s2 = load_state(), load_state()
     for s, n in ((s1, 1), (s2, 2)):
@@ -962,7 +972,7 @@ def test_req264_tickets_entries_of_two_state_copies_are_both_kept_and_runs_end_e
         lambda: load_state(),
         lambda: save_state({"tickets": {}}),
         lambda: state_mod.reserve_ids("db", "ADR-", 1, "t", [], [], "now"),
-        lambda: state_mod.take_remote_run("db", "b", 1, "2026-11-01"),
+        lambda: statelock.take_remote_run("db", "b", 1, "2026-11-01"),
     ],
     ids=["load", "save", "ids", "remote"],
 )
@@ -976,7 +986,7 @@ def test_every_state_path_refuses_an_unreadable_document_alike(st, content, call
 
 @pytest.fixture
 def store(monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     out = SimpleNamespace(created=[], rows=[], fail=False, links=[])
 
@@ -1009,7 +1019,7 @@ def store(monkeypatch):
 
 
 def test_ensure_ticket_reuses_the_ticket_of_a_key_after_lost_state(store):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     first = beads.ensure_ticket("db", "human:r1:0", "Held", "text", ["human-task"])
     store.rows[0]["status"] = "closed"  # a human closed it while orch was down
@@ -1020,16 +1030,36 @@ def test_ensure_ticket_reuses_the_ticket_of_a_key_after_lost_state(store):
 
 
 def test_backlog_and_flaky_tickets_are_found_again_with_and_without_a_marker(store, monkeypatch):
-    from beads_orch import beads, cli
+    from beads_orch.adapters.beads import bd as beads
+    from beads_orch.app.cli import questions
 
-    monkeypatch.setattr(cli, "agent_db", lambda a: "db")
-    monkeypatch.setattr(cli, "bd_create", beads.bd_create)
-    monkeypatch.setattr(cli, "dep_add", beads.dep_add)
-    monkeypatch.setattr(cli, "issue", lambda db, tid: {"id": tid, "dependencies": []})
+    monkeypatch.setattr("beads_orch.app.cli.questions.agent_db", lambda a: "db")
+    monkeypatch.setattr("beads_orch.app.cli.setup.agent_db", lambda a: "db")
+    monkeypatch.setattr("beads_orch.app.cli.questions.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.cli.work.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.cli.questions.dep_add", beads.dep_add)
+    monkeypatch.setattr(
+        "beads_orch.app.cli.checks.issue", lambda db, tid: {"id": tid, "dependencies": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.show.issue", lambda db, tid: {"id": tid, "dependencies": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.pipeline.issue", lambda db, tid: {"id": tid, "dependencies": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.candidates.issue", lambda db, tid: {"id": tid, "dependencies": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.approve.issue", lambda db, tid: {"id": tid, "dependencies": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.issue", lambda db, tid: {"id": tid, "dependencies": []}
+    )
     monkeypatch.setattr(beads, "bd", lambda *a, **k: None)
     args = SimpleNamespace(title="Find", details="more", from_="x-1", type="task")
-    cli.cmd_backlog(args)
-    cli.cmd_backlog(args)
+    questions.cmd_backlog(args)
+    questions.cmd_backlog(args)
     assert [r["title"] for r in store.rows] == ["Find"]  # the replay reused the marked ticket
     store.rows.append(  # a finding of an older orch: title and backlog label, no marker
         {"id": "old", "title": "Flaky tests in the db gate", "labels": ["backlog"],
@@ -1046,23 +1076,43 @@ def test_backlog_and_flaky_tickets_are_found_again_with_and_without_a_marker(sto
 def test_backlog_reuses_a_pre_marker_finding_and_repairs_only_a_missing_link(
     store, monkeypatch, capsys, linked
 ):
-    from beads_orch import cli
+    from beads_orch.app.cli import questions
 
     deps = [{"id": "x-1", "dependency_type": "discovered-from"}] if linked else []
-    monkeypatch.setattr(cli, "agent_db", lambda a: "db")
-    monkeypatch.setattr(cli, "dep_add", lambda *a: store.links.append(a) or True)
-    monkeypatch.setattr(cli, "issue", lambda db, tid: {"id": tid, "dependencies": deps})
+    monkeypatch.setattr("beads_orch.app.cli.questions.agent_db", lambda a: "db")
+    monkeypatch.setattr("beads_orch.app.cli.setup.agent_db", lambda a: "db")
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.dep_add", lambda *a: store.links.append(a) or True
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.checks.issue", lambda db, tid: {"id": tid, "dependencies": deps}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.show.issue", lambda db, tid: {"id": tid, "dependencies": deps}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.pipeline.issue", lambda db, tid: {"id": tid, "dependencies": deps}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.candidates.issue", lambda db, tid: {"id": tid, "dependencies": deps}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.approve.issue", lambda db, tid: {"id": tid, "dependencies": deps}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.issue", lambda db, tid: {"id": tid, "dependencies": deps}
+    )
     store.rows.append(
         {"id": "old", "title": "Find", "labels": ["backlog"], "status": "open", "parent": None,
          "description": "more\n\nFound while working on x-1."}
     )  # fmt: skip
-    cli.cmd_backlog(SimpleNamespace(title="Find", details="more", from_="x-1", type="task"))
+    questions.cmd_backlog(SimpleNamespace(title="Find", details="more", from_="x-1", type="task"))
     assert capsys.readouterr().out.strip() == "old" and store.created == []
     assert store.links == ([] if linked else [("db", "old", "x-1", "discovered-from")])
 
 
 def test_ensure_ticket_with_closed_ok_false_creates_a_new_ticket_for_a_new_episode(store):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     beads.ensure_ticket("db", "hold:r1", "Held", "text", [], closed_ok=False)
     store.rows[0]["status"] = "closed"
@@ -1070,7 +1120,7 @@ def test_ensure_ticket_with_closed_ok_false_creates_a_new_ticket_for_a_new_episo
 
 
 def test_a_failed_lookup_creates_nothing(store):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     store.fail = True
     with pytest.raises(RuntimeError):
@@ -1081,7 +1131,7 @@ def test_a_failed_lookup_creates_nothing(store):
 
 
 def test_create_child_with_a_key_reuses_the_ticket_and_keeps_the_fallback(store, monkeypatch):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k") == ("t1", True)
     assert beads.create_child("db", "T", "d", [], 2, "p", "task", "f", key="k") == ("t1", True)
@@ -1101,7 +1151,7 @@ def test_create_child_with_a_key_reuses_the_ticket_and_keeps_the_fallback(store,
 def test_create_child_replay_after_a_fallback_creation_reports_it_and_repairs_the_link(
     store, monkeypatch
 ):
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     def no_parent(db, title, desc, lbls, prio=2, parent=None, itype="task", **kw):
         if parent == "p":
@@ -1131,7 +1181,7 @@ def replay(store, monkeypatch):
 
     Returns the orch-key line of the ticket; a key with closed_ok=True is reused after the
     close, one with closed_ok=False only while the ticket is open."""
-    from beads_orch import beads
+    from beads_orch.adapters.beads import bd as beads
 
     def run(modules, site, closed_ok):
         for mod in modules:
@@ -1149,7 +1199,7 @@ def replay(store, monkeypatch):
 
 
 def test_hold_ticket_replay_reuses_an_open_ticket_only(replay):
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import run as pipeline
     from beads_orch.core.units import PipelineRunRecord
 
     e = PipelineRunRecord(db="db", run="r1", name="x", index=3)
@@ -1158,45 +1208,67 @@ def test_hold_ticket_replay_reuses_an_open_ticket_only(replay):
 
 
 def test_human_task_replay_reuses_the_ticket_even_when_closed(replay):
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import human
     from beads_orch.core.units import PipelineRunRecord
 
     def site():
         rec = PipelineRunRecord(db="db", run="r1", name="x", index=1)  # state lost: no ticket
         ctx = SimpleNamespace(db="db", step="human:check", arg="check", record=rec, cfg={})
-        pipeline._human(ctx)
+        human._human(ctx)
         return ctx.record.ticket
 
-    assert replay([pipeline], site, True) == "orch-key: human:r1:1:human:check"
+    assert replay([human], site, True) == "orch-key: human:r1:1:human:check"
 
 
 def test_follow_up_replay_reuses_the_ticket_even_when_closed(replay, monkeypatch):
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import release
 
-    monkeypatch.setattr(pipeline, "_follow_up_dir", lambda *a: "2026-x")
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: ".")
-    monkeypatch.setattr(pipeline, "follow_up_section", lambda text: "section")
-    monkeypatch.setattr(pipeline, "_lowest_containing_tag", lambda db, commit: "v1.0.0")
+    monkeypatch.setattr(release, "_follow_up_dir", lambda *a: "2026-x")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: ".")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: ".")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: ".")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.follow_up_section", lambda text: "section")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.follow_up_section", lambda text: "section")
+    monkeypatch.setattr(release, "_lowest_containing_tag", lambda db, commit: "v1.0.0")
     monkeypatch.setattr(
-        pipeline, "git", lambda *a, **k: SimpleNamespace(stdout="tasks.md\n", returncode=0)
+        "beads_orch.app.pipeline.run.git",
+        lambda *a, **k: SimpleNamespace(stdout="tasks.md\n", returncode=0),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.git",
+        lambda *a, **k: SimpleNamespace(stdout="tasks.md\n", returncode=0),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.git",
+        lambda *a, **k: SimpleNamespace(stdout="tasks.md\n", returncode=0),
     )
 
     def site():
-        from beads_orch import beads
+        from beads_orch.adapters.beads import bd as beads
 
         rec = {"db": "db", "name": "x", "commit": "a" * 40, "change": None}
-        monkeypatch.setattr(pipeline, "_update_record", lambda *a: None)
-        pipeline._file_follow_up({}, "k", rec)
+        monkeypatch.setattr(release, "_update_record", lambda *a: None)
+        release._file_follow_up({}, "k", rec)
         return beads.all_issues("db")[-1]["id"]  # the ticket the pass filed or reused
 
-    assert replay([pipeline], site, True) == f"orch-key: follow-up:x:{'a' * 40}"
+    assert replay([release], site, True) == f"orch-key: follow-up:x:{'a' * 40}"
 
 
 def test_conflict_resolution_replay_reuses_an_open_ticket_only(replay, monkeypatch):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
-    monkeypatch.setattr(gitops, "repo_path", lambda db: ".")
-    monkeypatch.setattr(gitops, "git", lambda *a, **k: SimpleNamespace(stdout="abc\n"))
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: ".")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: ".")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: ".")
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git", lambda *a, **k: SimpleNamespace(stdout="abc\n")
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.git", lambda *a, **k: SimpleNamespace(stdout="abc\n")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git", lambda *a, **k: SimpleNamespace(stdout="abc\n")
+    )
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"labels": [], "priority": 2})
 
     def site():
@@ -1214,7 +1286,10 @@ def test_conflict_resolution_replay_reuses_an_open_ticket_only(replay, monkeypat
 def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, monkeypatch):
     from contextlib import contextmanager
 
-    from beads_orch import beads, config, kinds
+    from beads_orch.adapters.beads import bd as beads
+    from beads_orch.app.kinds import common as kinds
+    from beads_orch.app.kinds import work
+    from beads_orch.platform import config
 
     @contextmanager
     def lease(rc, db):
@@ -1246,23 +1321,64 @@ def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, mo
     for key, value in (("tools", {}), ("general", {}), ("repos", {"db": {}})):
         monkeypatch.setattr(config.C, key, value, raising=False)
     for name, value in quiet.items():
-        monkeypatch.setattr(kinds, name, lambda *a, _v=value, **k: _v)
+        patch_kinds(monkeypatch, name, lambda *a, _v=value, **k: _v)
     monkeypatch.setattr(kinds, "note_run", lambda rec, meta: rec)
     monkeypatch.setattr(gates, "note_gate_commit", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "create_child", beads.create_child)
-    monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: ("/w", "b"))
-    monkeypatch.setattr(kinds, "reference_lease", lease)
+    monkeypatch.setattr("beads_orch.app.kinds.work.create_child", beads.create_child)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_worktree", lambda *a: ("/w", "b"))
+    monkeypatch.setattr("beads_orch.app.kinds.work.reference_lease", lease)
+    monkeypatch.setattr("beads_orch.app.kinds.review.reference_lease", lease)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.reference_lease", lease)
     monkeypatch.setattr(
-        kinds, "run_agent", lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"})
+        "beads_orch.app.kinds.common.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
     )
-    monkeypatch.setattr(kinds.decisions, "check", lambda *a: None)
-    monkeypatch.setattr(kinds, "git", lambda *a, **k: SimpleNamespace(returncode=1))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
+    )
+    monkeypatch.setattr("beads_orch.app.decisions.check", lambda *a: None)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.git", lambda *a, **k: SimpleNamespace(returncode=1)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.git", lambda *a, **k: SimpleNamespace(returncode=1)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.git", lambda *a, **k: SimpleNamespace(returncode=1)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.git", lambda *a, **k: SimpleNamespace(returncode=1)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.git", lambda *a, **k: SimpleNamespace(returncode=1)
+    )
 
     def site():
         s = {"tickets": {}, "reviews": {}, "index": {}}
         i = {"id": "t0", "title": "Work", "labels": []}
         rc = {"run_tests": False, "review_role": "review"}
-        kinds.process_work("db", i, "impl", rc, s)
+        work.process_work("db", i, "impl", rc, s)
         return list(s["reviews"])[0]
 
     first = site()
@@ -1292,7 +1408,7 @@ class _Saved:
 
 @pytest.fixture
 def asks(store, monkeypatch, tmp_path):
-    from beads_orch import beads, cli
+    from beads_orch.adapters.beads import bd as beads
 
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
     monkeypatch.setattr(C, "qdir", tmp_path / "questions", raising=False)
@@ -1300,17 +1416,25 @@ def asks(store, monkeypatch, tmp_path):
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(C, "repos", {"sys": {}, "db": {}}, raising=False)
     monkeypatch.setattr(C, "system", "sys", raising=False)
-    monkeypatch.setattr(cli, "agent_db", lambda a: "db")
-    monkeypatch.setattr(cli, "issue", lambda db, tid: {"priority": 2})
-    monkeypatch.setattr(cli, "role_of", lambda b: None)
+    monkeypatch.setattr("beads_orch.app.cli.questions.agent_db", lambda a: "db")
+    monkeypatch.setattr("beads_orch.app.cli.setup.agent_db", lambda a: "db")
+    monkeypatch.setattr("beads_orch.app.cli.checks.issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr("beads_orch.app.cli.show.issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr("beads_orch.app.cli.candidates.issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr("beads_orch.app.cli.approve.issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr("beads_orch.app.cli.questions.issue", lambda db, tid: {"priority": 2})
+    monkeypatch.setattr("beads_orch.app.cli.parser.role_of", lambda b: None)
+    monkeypatch.setattr("beads_orch.app.cli.show.role_of", lambda b: None)
+    monkeypatch.setattr("beads_orch.app.cli.questions.role_of", lambda b: None)
     monkeypatch.setattr(beads, "dep_add", lambda *a: True)
     return SimpleNamespace(saved=_Saved(), store=store)
 
 
 def _ask(answerer="opus", options=("A=x", "B=y")):
-    from beads_orch import cli
+    from beads_orch.app.cli import questions
 
-    cli.cmd_ask(
+    questions.cmd_ask(
         SimpleNamespace(
             blocks="b-1", question="Q?", context="c", option=list(options),
             suggest="A", answerer=answerer,
@@ -1359,18 +1483,23 @@ def test_ask_reuse_replay_after_lost_question_state_reuses_the_ticket(asks, monk
 
 @pytest.fixture
 def keyed(store, monkeypatch):
-    from beads_orch import beads, kinds, pipeline
+    from beads_orch.adapters.beads import bd as beads
 
-    monkeypatch.setattr(kinds, "bd_create", beads.bd_create)
-    monkeypatch.setattr(pipeline, "bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.kinds.work.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.kinds.review.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.bd_create", beads.bd_create)
     return store
 
 
 def test_replayed_mirror_and_threat_requests_reuse_their_ticket(keyed, monkeypatch, tmp_path):
-    from beads_orch import kinds
     from beads_orch.app import questions as app_questions
-    from beads_orch.config import C
+    from beads_orch.app.kinds import review
     from beads_orch.core.units import QuestionRecord
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "system", "sys", raising=False)
     monkeypatch.setattr(C, "roles", {}, raising=False)
@@ -1389,20 +1518,26 @@ def test_replayed_mirror_and_threat_requests_reuse_their_ticket(keyed, monkeypat
     router.complete(q, blocked)
     assert [r["description"].splitlines()[-1] for r in keyed.rows] == ["orch-key: mirror:a:a-9"]
 
-    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
-    monkeypatch.setattr(kinds, "label_value", lambda i, p: None)
-    monkeypatch.setattr(kinds, "_threat_change", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.review.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.work.label_value", lambda i, p: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.label_value", lambda i, p: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.label_value", lambda i, p: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.label_value", lambda i, p: None)
+    monkeypatch.setattr(review, "_threat_change", lambda *a: None)
     keyed.rows.clear()
     res = {"new_threats": ["spoofing of X", "tampering of Y", "spoofing of X"]}
     for _ in range(2):
-        kinds._file_new_threats("a", "a-5", "a-1", {"priority": 2}, res)
+        review._file_new_threats("a", "a-5", "a-1", {"priority": 2}, res)
     keys = [r["description"].splitlines()[-1] for r in keyed.rows]
     assert len(keys) == 2 and len(set(keys)) == 2  # one ticket per distinct threat text
     assert all(k.startswith("orch-key: threat:a:a-5:") for k in keys)
 
 
 def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkeypatch):
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import propose
 
     ranking = {"batches": [{"name": "b-1", "candidates": []}], "where": {}}
     from types import SimpleNamespace
@@ -1410,15 +1545,23 @@ def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkey
     from tests.unit.ranking_view import record
 
     monkeypatch.setattr(
-        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: record(ranking))
+        "beads_orch.app.pipeline.run.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: record(ranking)),
     )
     monkeypatch.setattr(
-        pipeline, "_proposal_target", lambda ctx, b: ("openspec", "openspec/changes/b-1", "true")
+        "beads_orch.app.pipeline.propose.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: record(ranking)),
     )
-    monkeypatch.setattr(pipeline, "metadata_support", lambda db: False)
-    monkeypatch.setattr(pipeline, "write_gate_command", lambda *a: None)
-    monkeypatch.setattr(pipeline, "dep_add", lambda *a, **k: True)
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(
+        propose, "_proposal_target", lambda ctx, b: ("openspec", "openspec/changes/b-1", "true")
+    )
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.metadata_support", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.write_gate_command", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.dep_add", lambda *a, **k: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.dep_add", lambda *a, **k: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
 
     def entry():
         return {
@@ -1444,14 +1587,14 @@ def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkey
             now=None,
         )
 
-    assert pipeline._create_proposal(ctx(entry()), "b-1") is None
-    assert pipeline._create_proposal(ctx(entry()), "b-1") is None  # state lost: replay
+    assert propose._create_proposal(ctx(entry()), "b-1") is None
+    assert propose._create_proposal(ctx(entry()), "b-1") is None  # state lost: replay
     keys = [r["description"].splitlines()[-1] for r in keyed.rows]
     assert keys == ["orch-key: change:r1:b-1", "orch-key: propose:r1:0:b-1"]
 
 
 def _unkeyed_creations(source: str, fname: str) -> list[str]:
-    """Direct `bd_create` calls (except `cli.py:cmd_plan`) and `create_child` without key=."""
+    """Direct `bd_create` calls (except `app/cli/work.py:cmd_plan`) and `create_child` without key=."""
     import ast
 
     found: list[str] = []
@@ -1463,7 +1606,7 @@ def _unkeyed_creations(source: str, fname: str) -> list[str]:
                 f = child.func
                 name = f.id if isinstance(f, ast.Name) else getattr(f, "attr", None)
                 # `orch plan` files the ticket a person asked for
-                if name == "bd_create" and (fname, fn) != ("cli.py", "cmd_plan"):
+                if name == "bd_create" and (fname, fn) != ("app/cli/work.py", "cmd_plan"):
                     found.append(f"{fname}:{child.lineno} bd_create in {fn}")
                 if name == "create_child" and not any(k.arg == "key" for k in child.keywords):
                     found.append(f"{fname}:{child.lineno} create_child without key")
@@ -1478,9 +1621,10 @@ def test_every_orch_created_ticket_goes_through_a_key():
 
     src = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
     unkeyed: list[str] = []
-    for path in sorted(src.glob("*.py")):
-        if path.name != "beads.py":
-            unkeyed += _unkeyed_creations(path.read_text(encoding="utf-8"), path.name)
+    for path in sorted(src.rglob("*.py")):
+        if path.relative_to(src).parts[:2] != ("adapters", "beads"):  # the Beads adapter itself
+            name = path.relative_to(src).as_posix()
+            unkeyed += _unkeyed_creations(path.read_text(encoding="utf-8"), name)
     assert unkeyed == []
 
     # a callback handed to ensure_ticket is no exception: its direct bd_create is rejected
@@ -1516,19 +1660,24 @@ def test_two_concurrent_saves_both_merge_steps_remain(st):
 
 
 def test_pre_existing_threat_is_filed_below_one_epic_found_by_the_review(keyed, monkeypatch):
-    from beads_orch import kinds
-    from beads_orch.config import C
+    from beads_orch.app.kinds import review
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "system", "sys", raising=False)
     monkeypatch.setattr(C, "roles", {}, raising=False)
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(C, "repos", {"sys": {}, "a": {}}, raising=False)
-    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.work.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.review.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.is_system_level", lambda db: False)
     links: list[tuple] = []
-    monkeypatch.setattr(kinds, "dep_add", lambda *a: links.append(a) or True)
+    monkeypatch.setattr("beads_orch.app.kinds.work.dep_add", lambda *a: links.append(a) or True)
+    monkeypatch.setattr("beads_orch.app.kinds.review.dep_add", lambda *a: links.append(a) or True)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.dep_add", lambda *a: links.append(a) or True)
     res = {"new_threats": [{"threat": "spoofing of X", "pre_existing": True}]}
     for _ in range(2):  # a replay reuses the epic and the threat ticket
-        kinds._file_new_threats("a", "a-5", "a-1", {"priority": 2}, res, {"specs": {}})
+        review._file_new_threats("a", "a-5", "a-1", {"priority": 2}, res, {"specs": {}})
     assert [(t, p) for t, p in keyed.created] == [
         ("Threat mitigation from review a-5", None),
         ("Update threat model: spoofing of X", "t1"),

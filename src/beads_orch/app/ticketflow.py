@@ -17,15 +17,16 @@ import threading
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any, Final
 
-from .. import flowdef, journal
-from ..config import C
+from ..core import flowdef as core_flowdef
 from ..core.events import UnitTransitioned
 from ..core.flow import DriftKind, FlowEdge, FlowMachine, FlowState, Refusal, Transition
+from ..core.text import one_line
 from ..core.units import UnitKind, UnitRef
-from ..flow import one_line
-from ..hooks import Feature, register_feature
+from ..platform import journal
+from ..platform.config import C
+from ..platform.hooks import Feature, register_feature
+from ..platform.util import log, utc_z
 from ..services.flowengine import FLAGS, FlowEngine
-from ..util import log, utc_z
 
 #: An effect gets the database, the unit, the decided transition and the working copy (or None).
 Effect = Callable[[str, str, Transition, Any], None]
@@ -41,7 +42,7 @@ class _NoEffect:
 NONE: Final = _NoEffect()
 
 MAX_SIGNATURES = 20
-_LEVELS = {"ticket": flowdef.TICKET, "review": flowdef.REVIEW}
+_LEVELS = {"ticket": core_flowdef.TICKET, "review": core_flowdef.REVIEW}
 #: The unit kinds `orch flow drift` reports; any other prefix is a ticket (a bare Beads id).
 _UNIT_KINDS = ("ticket", "review", "change", "bug-batch", "mini-change", "archive")
 _COUNTERS = (
@@ -113,7 +114,7 @@ def _bounds() -> dict[str, int]:
     """The bound values: the configured keys, and for `escalations` the number of roles."""
     out: dict[str, int] = {}
     general = getattr(C, "general", None) or {}
-    for b in flowdef.BOUNDS:
+    for b in core_flowdef.BOUNDS:
         if b.key is not None:
             out[b.id] = int(general.get(b.key.removeprefix("general."), b.default))
         elif b.id == "escalations":
@@ -133,7 +134,7 @@ def _engine(level: str) -> FlowEngine:
         engine = _engines.get(key)
         if engine is None:
             edges = tuple(
-                FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.engine_edges(level)
+                FlowEdge(e.frm, e.to, e.label, e.bound) for e in core_flowdef.engine_edges(level)
             )
             engine = _engines[key] = FlowEngine(FlowMachine(level, edges, bounds))
         return engine
@@ -173,7 +174,7 @@ def refuse(db: str, kind: UnitKind, key: str, node: str, outcome: str, *, hold: 
 
     The signature set and the limit of 20 are shared by all levels (`app/changeflow` too).
     """
-    from .. import gitops  # lazy: app.ticketflow imports no legacy effect module
+    from . import gitops  # lazy: app.ticketflow imports no legacy effect module
 
     unit = f"{kind.value}:{db}:{key}"
     signature = (kind.value, node, outcome)
@@ -247,7 +248,7 @@ def fire(
         work.flush()
         repo, record = work.repo, work.rec
     else:
-        from ..state import load_state  # lazy: state is legacy
+        from ..store.state import load_state  # lazy: state is legacy
         from ..store.tickets import tickets
 
         repo = tickets(state if state is not None else load_state())
@@ -285,7 +286,7 @@ def fire(
     else:
         repo.put(nxt)
         if state is None:
-            from ..state import save_state  # lazy: state is legacy
+            from ..store.state import save_state  # lazy: state is legacy
 
             save_state(repo._s)
             repo = tickets(load_state())

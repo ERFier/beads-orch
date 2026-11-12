@@ -11,8 +11,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import cli, loop, pool, schedule, state
-from beads_orch.config import C
+from beads_orch.app import pool
+from beads_orch.app.cli import main
+from beads_orch.app.loop import common as loop
+from beads_orch.app.loop import jobs
+from beads_orch.platform import schedule
+from beads_orch.platform.config import C
+from beads_orch.store import state
 
 REPO = "csaf-toolkit"
 BAD = re.compile(r"[\x00-\x09\x0b-\x1f\x7f]")
@@ -441,7 +446,7 @@ def test_req262_status_inside_a_window(ws, monkeypatch, tmp_path, capsys):
     # in this process: the injected clock does not reach a spawned `orch status`
     saved = dict(C.__dict__)
     try:
-        cli.main(["--config", str(ws.sys / "orch.toml"), "status"])
+        main.main(["--config", str(ws.sys / "orch.toml"), "status"])
     finally:
         C.__dict__.clear()
         C.__dict__.update(saved)
@@ -633,8 +638,17 @@ def test_req274_status_lists_summary_and_pipeline_jobs(ws):
 def test_req274_loop_summary_and_pipeline_jobs_write_and_remove_run(ws, monkeypatch, kind, raises):
     runs = {}
     snapshots = []
-    monkeypatch.setattr(loop, "load_state", lambda: {"runs": runs})
-    monkeypatch.setattr(loop, "save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.load_state", lambda: {"runs": runs})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.load_state", lambda: {"runs": runs})
+    monkeypatch.setattr("beads_orch.app.loop.merges.load_state", lambda: {"runs": runs})
+    monkeypatch.setattr("beads_orch.app.loop.jobs.load_state", lambda: {"runs": runs})
+    monkeypatch.setattr("beads_orch.app.loop.run.load_state", lambda: {"runs": runs})
+    monkeypatch.setattr("beads_orch.app.loop.order.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.save_state", lambda s: None)
 
     def inspect(s, *args, **kwargs):
         snapshots.append(dict(state.runs(s)))
@@ -643,11 +657,12 @@ def test_req274_loop_summary_and_pipeline_jobs_write_and_remove_run(ws, monkeypa
 
     job = pool.Job("job-1", kind, frozenset(), None, None, None)
     if kind == "summary":
-        monkeypatch.setattr(loop, "_summarize_waiting", inspect)
-        run = lambda: loop._run_summary_job(lambda: False, lambda: None, False, job)
+        monkeypatch.setattr("beads_orch.app.loop.housekeeping._summarize_waiting", inspect)
+        monkeypatch.setattr("beads_orch.app.loop.jobs._summarize_waiting", inspect)
+        run = lambda: jobs._run_summary_job(lambda: False, lambda: None, False, job)
     else:
         monkeypatch.setattr(loop.pipeline, "tick_repo", inspect)
-        run = lambda: loop._run_pipeline_job(
+        run = lambda: jobs._run_pipeline_job(
             REPO, datetime.now(UTC), datetime.now(UTC), lambda: None, lambda: False, job
         )
 

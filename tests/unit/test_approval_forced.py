@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import approval, flow, gitops, loop
-from beads_orch.flow import Candidate
+from beads_orch.app import approval, gitops
+from beads_orch.app import dispatch as app_dispatch
+from beads_orch.app.loop import merges
+from beads_orch.core.dispatch import Candidate
 
 pytestmark = pytest.mark.req("REQ-156")
 
@@ -51,7 +53,9 @@ def held(monkeypatch):
     monkeypatch.setattr(approval, "evaluate", boom)
     monkeypatch.setattr(gitops, "label_add", lambda db, tid, lab: out["labels"].append(lab))
     monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: out["notes"].append(a[1]))
-    monkeypatch.setattr(gitops, "log", out["logs"].append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", out["logs"].append)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", out["logs"].append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", out["logs"].append)
     monkeypatch.setattr(gitops, "change_epic", lambda *a: None)
     return out
 
@@ -78,17 +82,24 @@ def test_unforced_ticket_unchanged(held, monkeypatch):
 
 def test_merge_pending_ready_skips_forced(monkeypatch):
     row = {"id": "t-1", "labels": ["ready-to-merge"]}
-    monkeypatch.setattr(loop, "all_dbs", lambda: [DB])
-    monkeypatch.setattr(loop, "open_issues", lambda db: [row])
-    monkeypatch.setattr(loop, "has_label", lambda db, x, lab: True)
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", lambda db: [row])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.open_issues", lambda db: [row])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.open_issues", lambda db: [row])
+    monkeypatch.setattr("beads_orch.app.loop.merges.open_issues", lambda db: [row])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.has_label", lambda db, x, lab: True)
+    monkeypatch.setattr("beads_orch.app.loop.merges.has_label", lambda db, x, lab: True)
     monkeypatch.setattr(approval, "mode", lambda db: False)
 
     def boom(*a, **k):
         raise AssertionError("must not merge")
 
-    monkeypatch.setattr(loop, "do_merge", boom)
-    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "main")
-    loop._merge_pending_ready(state())
+    monkeypatch.setattr("beads_orch.app.loop.merges.do_merge", boom)
+    monkeypatch.setattr("beads_orch.app.loop.merges.ticket_base", lambda db, x, s: "main")
+    merges._merge_pending_ready(state())
 
 
 def cand(tid):
@@ -96,19 +107,19 @@ def cand(tid):
 
 
 def test_stage_of_active_proposal():
-    assert flow.stage(cand("t-1"), state(), []) == 3
-    assert flow.stage(cand("t-1")._replace(kind="review"), state(), []) == 1
+    assert app_dispatch.stage(cand("t-1"), state(), []) == 3
+    assert app_dispatch.stage(cand("t-1")._replace(kind="review"), state(), []) == 1
 
 
 @pytest.mark.parametrize("bad", ["--all", "", "a b", 5, None])
 def test_stage_ignores_malformed_proposal_id(bad):
-    assert flow.stage(cand("--all"), state(ticket=bad), []) == 4
+    assert app_dispatch.stage(cand("--all"), state(ticket=bad), []) == 4
 
 
 def test_stage_ignores_done_run_and_other_shapes():
-    assert flow.stage(cand("t-1"), state(run="done"), []) == 4
+    assert app_dispatch.stage(cand("t-1"), state(run="done"), []) == 4
     for pipe in ({}, {DB: []}, {DB: {"proposal": "x"}}, []):
-        assert flow.stage(cand("t-1"), {"pipeline": pipe}, []) == 4
+        assert app_dispatch.stage(cand("t-1"), {"pipeline": pipe}, []) == 4
 
 
 def test_planted_ticket_by_title_is_not_the_proposal():
@@ -120,4 +131,4 @@ def test_planted_ticket_by_title_is_not_the_proposal():
         0,
         None,
     )
-    assert flow.stage(c, state(), []) == 4
+    assert app_dispatch.stage(c, state(), []) == 4

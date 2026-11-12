@@ -7,9 +7,10 @@ import json
 
 import pytest
 
-from beads_orch import hooks
-from beads_orch.config import Config
-from beads_orch.flowdef import build, validate
+from beads_orch.app.flowdef import build
+from beads_orch.core.flowdef import validate
+from beads_orch.platform import hooks
+from beads_orch.platform.config import Config
 
 
 def config(tmp_path, steps=None):

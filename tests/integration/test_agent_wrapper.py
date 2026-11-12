@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from beads_orch.agents import agent_wrapper_files
+from beads_orch.adapters.agents import agent_wrapper_files
 from tests.unit.test_agent_wrapper import SRC, WINDOWS
 
 

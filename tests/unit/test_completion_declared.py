@@ -8,9 +8,8 @@ from collections.abc import Iterator
 
 import pytest
 
-from beads_orch.cli import (
-    COMPLETE_MAX_TITLE,
-    PATH_ARGUMENTS,
+from beads_orch.app.cli.common import COMPLETE_MAX_TITLE, PATH_ARGUMENTS
+from beads_orch.app.cli.parser import (
     _complete_title,
     _complete_titled,
     _complete_word,

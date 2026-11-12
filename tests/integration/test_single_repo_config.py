@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 
-from beads_orch.config import C
+from beads_orch.platform.config import C
 from tests.unit.test_single_repo_config import EXTRA_REPO
 
 

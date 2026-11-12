@@ -9,7 +9,9 @@ import threading
 
 import pytest
 
-from beads_orch import journal, pool
+from beads_orch.app import pool
+from beads_orch.platform import estimates, journal
+from beads_orch.platform import estimates as platform_estimates
 
 
 def _gate(**overrides):
@@ -42,13 +44,13 @@ def test_req266_estimate_from_history(tmp_path, agent):
     ]
     path = _write(tmp_path, lines)
     work, tool = ("implement", "codex") if agent else ("merge", "")
-    assert pool.estimate(journal.read(path), work, "app", tool) == (1500, 2.5, "")
+    assert platform_estimates.estimate(journal.read(path), work, "app", tool) == (1500, 2.5, "")
 
 
 def test_req266_window_of_ten(tmp_path):
     lines = [_gate(peak_rss_mb=n * 100, cpu_s=n * 2) for n in range(1, 13)]
     path = _write(tmp_path, lines)
-    assert pool.estimate(journal.read(path), "merge", "app", "") == (937.5, 9.375, "")
+    assert platform_estimates.estimate(journal.read(path), "merge", "app", "") == (937.5, 9.375, "")
 
 
 def test_req266_other_keys_ignored(tmp_path):
@@ -68,17 +70,21 @@ def test_req266_other_keys_ignored(tmp_path):
     invalid.append({**bad, "duration_s": 0})
     path = _write(tmp_path, [valid, _gate(), *invalid])
     lines = journal.read(path)
-    assert pool.estimate(lines, "implement", "app", "codex") == (1250, 2.5, "")
-    assert pool.estimate(lines, "merge", "app", "") == (1250, 2.5, "")
+    assert platform_estimates.estimate(lines, "implement", "app", "codex") == (1250, 2.5, "")
+    assert platform_estimates.estimate(lines, "merge", "app", "") == (1250, 2.5, "")
     # no own or same-work line: only the agent type of this repo is used, as a fallback
-    assert pool.estimate(lines, "merge", "app", "codex")[2] == "type"
+    assert platform_estimates.estimate(lines, "merge", "app", "codex")[2] == "type"
 
 
 def test_req266_no_history(tmp_path):
     path = _write(
         tmp_path, [{"type": "agent", "repo": "app", "kind": "implement", "tool": "codex"}]
     )
-    assert pool.estimate(journal.read(path), "implement", "app", "codex") == (None, None, "")
+    assert platform_estimates.estimate(journal.read(path), "implement", "app", "codex") == (
+        None,
+        None,
+        "",
+    )
 
 
 def test_req266_gate_estimate_prefers_active_profile(tmp_path):
@@ -93,10 +99,10 @@ def test_req266_gate_estimate_prefers_active_profile(tmp_path):
         _gate(peak_rss_mb=1200, cpu_s=12, duration_s=2),
     ]
     lines = journal.read(_write(tmp_path, other + active))
-    assert pool.estimate(lines, "merge", "app", "", (None, 4, 10)) == (1375, 2.5, "")
-    assert pool.estimate(lines, "merge", "app", "", (None, 2, 5)) == pool.estimate(
-        lines, "merge", "app", ""
-    )
+    assert platform_estimates.estimate(lines, "merge", "app", "", (None, 4, 10)) == (1375, 2.5, "")
+    assert platform_estimates.estimate(
+        lines, "merge", "app", "", (None, 2, 5)
+    ) == platform_estimates.estimate(lines, "merge", "app", "")
 
 
 def test_req266_agent_estimate_ignores_profile(tmp_path):
@@ -110,9 +116,9 @@ def test_req266_agent_estimate_ignores_profile(tmp_path):
         "duration_s": 2,
     }
     lines = journal.read(_write(tmp_path, [valid]))
-    expected = pool.estimate(lines, "implement", "app", "codex")
+    expected = platform_estimates.estimate(lines, "implement", "app", "codex")
     assert expected == (1250, 2.5, "")
-    assert pool.estimate(lines, "implement", "app", "codex", (4, 10)) == expected
+    assert platform_estimates.estimate(lines, "implement", "app", "codex", (4, 10)) == expected
 
 
 def test_req266_gate_estimate_skips_invalid_cpu_samples(tmp_path):
@@ -122,7 +128,7 @@ def test_req266_gate_estimate_skips_invalid_cpu_samples(tmp_path):
         _gate(gate_workers=4, nice=10, cpu_s="4"),
     ]
     lines = journal.read(_write(tmp_path, [active, *invalid]))
-    assert pool.estimate(lines, "merge", "app", "", (None, 4, 10)) == (1250, 2.5, "")
+    assert platform_estimates.estimate(lines, "merge", "app", "", (None, 4, 10)) == (1250, 2.5, "")
 
 
 @pytest.mark.parametrize("change", ["size", "mtime"])
@@ -136,7 +142,7 @@ def test_req266_cache_reads_once(tmp_path, monkeypatch, change):
         return read(path)
 
     monkeypatch.setattr(journal, "read", counted_read)
-    cache = pool.Estimates(path)
+    cache = estimates.Estimates(path)
     assert cache.estimate("merge", "app", "") == (1250, 2.5, "")
     assert cache.estimate("implement", "app", "codex") == (None, None, "")
     assert cache.lines() == read(path)
@@ -163,7 +169,7 @@ class _Harness:
     def __init__(self, monkeypatch, tmp_path, **limits):
         import threading
 
-        from beads_orch import schedule
+        from beads_orch.platform import schedule
 
         self.threading = threading
         self.limits = schedule.Active(max_parallel=2, **limits)
@@ -231,7 +237,7 @@ class _Harness:
 
     def close(self):
         # Unblock every waiter even when an assertion failed.
-        from beads_orch import schedule
+        from beads_orch.platform import schedule
 
         with self.adm.condition:
             self.limits = schedule.Active(max_parallel=2, max_gates=100)
@@ -798,7 +804,7 @@ def test_req267_checks_disabled(harness):
 
 
 def test_req263_job_slots(harness):
-    from beads_orch import schedule
+    from beads_orch.platform import schedule
 
     h = harness()
     assert h.adm.slots_free(1)
@@ -990,14 +996,26 @@ def test_req283_admission_ignores_forged_lines(field, value):
         _run_line(**{field: value}, peak_rss_mb=9000, cpu_s=90),
         _run_line(gate_workers=2, nice=10, peak_rss_mb=5000, cpu_s=50),
     ]
-    assert pool.estimate(lines, "merge", "app", "", profile=(None, 4, 10)) == (1000.0, 1.25, "")
+    assert platform_estimates.estimate(lines, "merge", "app", "", profile=(None, 4, 10)) == (
+        1000.0,
+        1.25,
+        "",
+    )
 
 
 @pytest.mark.parametrize(("field", "value"), FIELDS, ids=IDS)
 def test_req283_admission_falls_back_when_only_forged_lines_claim_the_profile(field, value):
     lines = [_run_line(**{field: value}, peak_rss_mb=800, cpu_s=10)]
-    assert pool.estimate(lines, "merge", "app", "", profile=(None, 4, 10)) == (1000.0, 1.25, "")
-    assert pool.estimate(lines, "merge", "app", "", profile=(None, None, 0)) == (1000.0, 1.25, "")
+    assert platform_estimates.estimate(lines, "merge", "app", "", profile=(None, 4, 10)) == (
+        1000.0,
+        1.25,
+        "",
+    )
+    assert platform_estimates.estimate(lines, "merge", "app", "", profile=(None, None, 0)) == (
+        1000.0,
+        1.25,
+        "",
+    )
 
 
 def _hold(p, keys, release):
@@ -1218,11 +1236,19 @@ def test_req292_on_wait_runs_outside_the_pools_condition():
 def test_req335_estimate_host():
     on_a = _gate(host="a", cpus=6, peak_rss_mb=2000, cpu_s=4, duration_s=2)
     on_b = _gate(host="b", cpus=6, peak_rss_mb=1000, cpu_s=4, duration_s=2)
-    assert pool.estimate([on_a, on_b], "merge", "app", "", ("b", 6, 0)) == (1250.0, 2.5, "")
+    assert platform_estimates.estimate([on_a, on_b], "merge", "app", "", ("b", 6, 0)) == (
+        1250.0,
+        2.5,
+        "",
+    )
     # no like line on host b: the last ten of any profile (ADR-0049 Decision 6)
-    assert pool.estimate([on_a], "merge", "app", "", ("b", 6, 0)) == (2500.0, 2.5, "")
-    assert pool.estimate([on_a], "merge", "app", "", ("a", 6, 0)) == (2500.0, 2.5, "")
-    assert pool.estimate([on_a, on_b], "merge", "app", "", ("a", 8, 0)) == (1875.0, 2.5, "")
+    assert platform_estimates.estimate([on_a], "merge", "app", "", ("b", 6, 0)) == (2500.0, 2.5, "")
+    assert platform_estimates.estimate([on_a], "merge", "app", "", ("a", 6, 0)) == (2500.0, 2.5, "")
+    assert platform_estimates.estimate([on_a, on_b], "merge", "app", "", ("a", 8, 0)) == (
+        1875.0,
+        2.5,
+        "",
+    )
 
 
 def _agent(kind="review", tool="codex", repo="app", mem=500, **overrides):
@@ -1240,34 +1266,34 @@ def _agent(kind="review", tool="codex", repo="app", mem=500, **overrides):
 
 def test_req550_same_work_other_tool():
     lines = [_agent(mem=400), _agent(mem=600)]
-    assert pool.estimate(lines, "review", "app", "claude") == (625.0, 2.5, "work")
+    assert platform_estimates.estimate(lines, "review", "app", "claude") == (625.0, 2.5, "work")
 
 
 def test_req550_same_type_other_work():
     lines = [_gate(stage="attempt", peak_rss_mb=800), _agent(kind="implement", mem=100)]
-    assert pool.estimate(lines, "merge", "app", "") == (1000.0, 2.5, "type")
+    assert platform_estimates.estimate(lines, "merge", "app", "") == (1000.0, 2.5, "type")
     # agent type: same work is empty, any agent run of the repo counts
-    assert pool.estimate(lines, "review", "app", "claude") == (125.0, 2.5, "type")
+    assert platform_estimates.estimate(lines, "review", "app", "claude") == (125.0, 2.5, "type")
 
 
 def test_req550_own_key_wins():
     lines = [_agent(tool="claude", mem=200), _agent(tool="codex", mem=2000), _gate()]
-    assert pool.estimate(lines, "review", "app", "claude") == (250.0, 2.5, "")
+    assert platform_estimates.estimate(lines, "review", "app", "claude") == (250.0, 2.5, "")
 
 
 def test_req550_other_repos_do_not_count():
     lines = [_agent(repo="other"), _gate(repo="other")]
-    assert pool.estimate(lines, "review", "app", "claude") == (None, None, "")
-    assert pool.estimate(lines, "merge", "app", "") == (None, None, "")
+    assert platform_estimates.estimate(lines, "review", "app", "claude") == (None, None, "")
+    assert platform_estimates.estimate(lines, "merge", "app", "") == (None, None, "")
 
 
 def test_req550_no_history():
     lines = [{"type": "agent", "repo": "app", "kind": "review", "tool": "codex"}]
-    assert pool.estimate(lines, "review", "app", "claude") == (None, None, "")
+    assert platform_estimates.estimate(lines, "review", "app", "claude") == (None, None, "")
 
 
 def test_req550_gate_type_ignores_agents():
-    assert pool.estimate([_agent()], "merge", "app", "") == (None, None, "")
+    assert platform_estimates.estimate([_agent()], "merge", "app", "") == (None, None, "")
 
 
 def _noted(source, work="implement", gate=False, mem=625, cores=1.0):
@@ -1320,7 +1346,7 @@ def test_req551_admitted_fallback_logs_nothing(harness):
 def test_req550_new_tool_key_under_load(harness):
     h = harness(memory_reserve_mb=512)
     h.reading = pool.Readings(3000, 0, 0, 12)
-    mem, cores, source = pool.estimate([_agent(mem=100)], "review", "app", "claude")
+    mem, cores, source = platform_estimates.estimate([_agent(mem=100)], "review", "app", "claude")
     need = pool.Need("review", "app", "claude", False, mem, cores, source)
     with h.adm.admit(_need(mem=500, gate=False), "A: agent run"):
         with h.adm.admit(_need(mem=500, gate=False), "B: agent run"):

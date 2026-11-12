@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, hooks, pipeline, schedule
-from beads_orch import notify as notify_module
-from beads_orch.config import C
-from beads_orch.notify import Notification
-from beads_orch.schedule import Active
+from beads_orch.adapters import notify as notify_module
+from beads_orch.adapters.notify import Notification
+from beads_orch.app import gitops
+from beads_orch.app.pipeline import run as pipeline
+from beads_orch.platform import hooks, schedule
+from beads_orch.platform.config import C
+from beads_orch.platform.schedule import Active
 from tests.integration.test_change_merge import env as merge_env  # noqa: F401
 from tests.integration.test_pipeline_release import NOW, start, tick
 from tests.integration.test_pipeline_release import env as release_env  # noqa: F401
@@ -98,7 +100,7 @@ def test_req601_sub_command(release_env, recorded, monkeypatch):  # noqa: F811
 
 BOOM_PLUGIN = """
 from pathlib import Path
-from beads_orch.hooks import channel
+from beads_orch.platform.hooks import channel
 
 @channel("boom")
 def boom(n):

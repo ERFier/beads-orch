@@ -12,9 +12,10 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch.agents import render, write_agent_wrapper
-from beads_orch.beads import key_part
-from beads_orch.config import C
+from beads_orch.adapters.agents import write_agent_wrapper
+from beads_orch.adapters.beads.bd import key_part
+from beads_orch.app.agents import render
+from beads_orch.platform.config import C
 from tests.conftest import PROC_DEADLINE
 
 SRC = str(Path(beads_orch.__file__).parent.parent)
@@ -38,7 +39,7 @@ def agent_env(ws, log=None):
 
 def run_agent(ws, *args, data=b"", log=None, cwd=None):
     return subprocess.run(
-        [sys.executable, "-m", "beads_orch.agentcli", *args],
+        [sys.executable, "-m", "beads_orch.app.cli.agent", *args],
         cwd=cwd or ws.root,
         env=agent_env(ws, log),
         input=data,
@@ -170,7 +171,7 @@ def test_req24_c_prime_open_pipe_ignored(workspace, tmp_path):
         [
             sys.executable,
             "-m",
-            "beads_orch.agentcli",
+            "beads_orch.app.cli.agent",
             "ask",
             "--blocks",
             tid,
@@ -200,7 +201,16 @@ def test_req24_c_prime_open_pipe_ignored_for_backlog(workspace, tmp_path):
     ws = workspace()
     tid = ws.bd(DB, "create", "Worker task")["id"]
     proc = subprocess.Popen(
-        [sys.executable, "-m", "beads_orch.agentcli", "backlog", "--from", tid, "--title", "t"],
+        [
+            sys.executable,
+            "-m",
+            "beads_orch.app.cli.agent",
+            "backlog",
+            "--from",
+            tid,
+            "--title",
+            "t",
+        ],
         cwd=ws.root,
         env=agent_env(ws),
         stdin=subprocess.PIPE,

@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from beads_orch.specs import SPEC_LINE, check_path
+from beads_orch.adapters.specs import SPEC_LINE, check_path
 
 SPEC = "# Feature Specification: Export advisories\n\n## User Scenarios\n- P1: export as JSON\n"
 TASKS = """# Tasks: Export advisories

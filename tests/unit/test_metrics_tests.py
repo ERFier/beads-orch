@@ -8,7 +8,9 @@ from datetime import date
 
 import pytest
 
-from beads_orch import cli, journal
+from beads_orch.app.cli import main as app_cli_main
+from beads_orch.app.cli import metrics
+from beads_orch.platform import journal
 
 
 def g(start="2026-10-17T12:00:00+00:00", dur=10, stage="merge", **kw):
@@ -124,14 +126,24 @@ def _args(tmp_path, since=None, csv_dir=None):
 def run(tmp_path, monkeypatch, capsys):
     p = tmp_path / "runs.jsonl"
     monkeypatch.setattr(journal, "path", lambda: p)
-    monkeypatch.setattr(cli, "load_state", lambda: {})
-    monkeypatch.setattr(cli.C, "repos", {"r": {}}, raising=False)
+    monkeypatch.setattr("beads_orch.app.cli.parser.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.checks.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.show.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.control.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.status.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.approve.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.questions.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.work.load_state", lambda: {})
+    monkeypatch.setattr(app_cli_main.C, "repos", {"r": {}}, raising=False)
 
     def go(lines, **kw):
         import json
 
         p.write_text("".join(json.dumps(e) + "\n" for e in lines), encoding="utf-8")
-        cli.cmd_metrics(Namespace(since=kw.get("since"), csv=kw.get("csv"), tests=True))
+        metrics.cmd_metrics(Namespace(since=kw.get("since"), csv=kw.get("csv"), tests=True))
         return capsys.readouterr().out
 
     return go

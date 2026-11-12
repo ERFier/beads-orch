@@ -20,8 +20,10 @@ from __future__ import annotations
 import json
 from contextlib import ExitStack
 
-from beads_orch import loop, pipeline, pool
-from beads_orch.config import C
+from beads_orch.app import pool
+from beads_orch.app.loop import run
+from beads_orch.app.pipeline import run as pipeline
+from beads_orch.platform.config import C
 from tests.e2e.test_pipeline_parallel import REPO, _entry, _git, _setup
 from tests.e2e.test_pipeline_propose import _edit
 
@@ -83,8 +85,13 @@ def test_dispatch_stale_hold_of_a_plan_step_does_not_stop_a_ready_ticket(
     C.__init__()
     C.load(toml)
     monkeypatch.chdir(ws.sys)
-    monkeypatch.setattr(loop, "all_dbs", lambda: [REPO])
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: [REPO])
     pipeline.release_agent_hold()
     blocked, _ = tickets = _changes(ws)
     tid = ws.bd(
@@ -95,7 +102,7 @@ def test_dispatch_stale_hold_of_a_plan_step_does_not_stop_a_ready_ticket(
     # pass 1: the command step must wait for a running agent run, so it sets the hold
     with monkeypatch.context() as m:
         m.setattr(pool, "agent_jobs_running", lambda: 1)
-        loop.run(once=True)
+        run.run(once=True)
     assert (REPO, pipeline.CHANGE) in pipeline._agent_hold
     assert _entry(ws)["state"] == "waiting"
     assert ws.issues(REPO)[tid]["status"] == "open"
@@ -110,7 +117,7 @@ def test_dispatch_stale_hold_of_a_plan_step_does_not_stop_a_ready_ticket(
 
     # pass 2: the sweep drops the hold before the pipeline tick; the ready ticket starts
     capsys.readouterr()
-    loop.run(once=True)
+    run.run(once=True)
     out = capsys.readouterr().out
     assert "dispatch: dropped a stale agent block: hold of csaf-toolkit" in out
     assert ws.issues(REPO)[tid]["status"] != "open"  # it was started
@@ -140,7 +147,10 @@ def test_held_key_merge_refusal_is_published_and_shown(workspace, monkeypatch, c
     C.__init__()
     C.load(toml)
     monkeypatch.chdir(ws.sys)
-    monkeypatch.setattr(loop, "all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: [REPO])
     tid = ws.bd(
         REPO, "create", "Update readme", "-t", "docs", "-l", "role:arch", "-d", "TEST: true"
     )["id"]
@@ -160,7 +170,7 @@ def test_held_key_merge_refusal_is_published_and_shown(workspace, monkeypatch, c
     capsys.readouterr()
     with claims, monkeypatch.context() as m:
         m.setattr(pool.Pool, "__init__", seeded)
-        loop.run(once=True)
+        run.run(once=True)
     out = capsys.readouterr().out
     assert out.count("queue job waits") == 1
     assert f"merge {REPO} -> develop: queue job waits, key {key} owned by job ?" in out
@@ -172,7 +182,7 @@ def test_held_key_merge_refusal_is_published_and_shown(workspace, monkeypatch, c
     assert line in ws.orch("queue", "--all")
 
     # the key is free (the claim ended with the block): the next pass merges
-    loop.run(once=True)
+    run.run(once=True)
     assert ws.issues(REPO)[tid]["status"] == "closed"
     assert not refusal.exists()
     assert "Merge waiting:" not in ws.orch("status")

@@ -11,7 +11,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import candidates, hooks, journal, kinds
+from beads_orch.app.kinds import common as kinds
+from beads_orch.core import candidates as core_candidates
+from beads_orch.platform import hooks, journal
 from tests.unit.test_candidates_input import bug, row, world  # noqa: F401 - the fixture
 from tests.unit.test_rank_steps_run import OK
 from tests.unit.test_rank_steps_run import run as run  # noqa: F401 - the fixture
@@ -122,7 +124,13 @@ def test_req547_a_reused_bug_step_writes_no_agent_line_to_the_journal(run, monke
         )  # fmt: skip
         return out
 
-    monkeypatch.setattr(kinds, "run_agent", journaled)
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", journaled)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", journaled)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", journaled)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", journaled)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", journaled)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", journaled)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", journaled)
     _rows(run, row(1), bug(7))
     s = run.go()
     assert [ln["step"] for ln in lines] == ["bugs", "final"]  # both steps are journaled
@@ -150,7 +158,13 @@ def test_req544_result_file_of_the_bug_step_is_gone_before_the_final_step(run, m
         seen[step] = (result.exists(), (run.snap / ".orch-rank").exists())
         return inner(db, tool, prompt, cwd, tid, *a, step=step, **k)
 
-    monkeypatch.setattr(kinds, "run_agent", watch)
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", watch)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", watch)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", watch)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", watch)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", watch)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", watch)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", watch)
     run.go()
     assert seen == {"bugs": (False, True), "final": (False, True)}  # details only
     assert secret not in run.calls[1].prompt
@@ -216,7 +230,7 @@ def test_req542_every_prompt_stays_within_the_byte_budget_with_multibyte_text(ru
     run.go()
     assert run.steps == ["bugs", "shortlist", "final"]
     for c in run.calls:
-        assert len(c.prompt.encode("utf-8")) <= candidates.RANK_STEP_MAX
+        assert len(c.prompt.encode("utf-8")) <= core_candidates.RANK_STEP_MAX
 
 
 @pytest.mark.parametrize("name", sorted(hooks.STRATEGIES))

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import signal
 import sys
 import types
 import urllib.error
@@ -9,11 +10,11 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import hooks as hooks_module
-from beads_orch import loop
-from beads_orch import notify as notify_module
+from beads_orch.adapters import notify as notify_module
 from beads_orch.app import questions as app_questions
-from beads_orch.config import C
+from beads_orch.app.loop import run as loop_run
+from beads_orch.platform import hooks as hooks_module
+from beads_orch.platform.config import C
 from beads_orch.store.questions import FileQuestions, question_from
 
 
@@ -159,14 +160,20 @@ def test_req206_unresolved_reference_logged_at_start_of_run(
     lines: list[str] = []
     monkeypatch.setattr(C, "raw", {"notify": {"ntfy_url": {"secret": "ntfy-url"}}}, raising=False)
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
-    monkeypatch.setattr(loop, "log", lines.append)
-    monkeypatch.setattr(loop.signal, "signal", lambda *a: None)
-    monkeypatch.setattr(loop, "_acquire_lock", lambda path: lambda: None)
-    monkeypatch.setattr("beads_orch.preflight.check", lambda cfg: None)
-    monkeypatch.setattr(loop, "write_agent_wrapper", stop)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lines.append)
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery._acquire_lock", lambda path: lambda: None)
+    monkeypatch.setattr("beads_orch.app.loop.run._acquire_lock", lambda path: lambda: None)
+    monkeypatch.setattr("beads_orch.app.preflight.check", lambda cfg: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.write_agent_wrapper", stop)
 
     with pytest.raises(Sentinel):
-        loop.run(once=True)
+        loop_run.run(once=True)
 
     assert len(lines) == 1
     assert "ntfy-url" in lines[0] and "[notify] ntfy_url" in lines[0]
@@ -274,13 +281,16 @@ def _save_question(q: dict) -> None:
 def test_req270_notification_claimed_once(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
     import threading
 
-    from beads_orch import kinds
-
     _question_env(tmp_path, monkeypatch)
     q = {"id": "q1", "db": "r", "blocks": "t-1", "question": "Why?", "answer": None}
     _save_question({**q, "notify_deferred": True})
     sent: list[str] = []
-    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: sent.append(text))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.notify_event", lambda name, text, **k: sent.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.notify_event", lambda name, text, **k: sent.append(text)
+    )
     barrier = threading.Barrier(2)
 
     def run() -> None:
@@ -338,17 +348,17 @@ def test_emit_from_two_threads_never_interleaves_a_hook(monkeypatch: pytest.Monk
 def test_req270_claim_does_not_nest_the_state_lock(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from beads_orch import state
+    from beads_orch.platform import statelock
 
     _question_env(tmp_path, monkeypatch)
-    real = state._acquire_lock
+    real = statelock._acquire_lock
 
     def acquire(lock_path):  # a nested take fails at once instead of after 10 s
         if Path(lock_path).exists():
             raise TimeoutError(f"nested take of {lock_path}")
         return real(lock_path)
 
-    monkeypatch.setattr(state, "_acquire_lock", acquire)
+    monkeypatch.setattr(statelock, "_acquire_lock", acquire)
     q = {"id": "q1", "db": "r", "blocks": "t-1", "question": "Why?", "answer": None}
     _save_question(q)
     repo = FileQuestions()
@@ -364,7 +374,7 @@ def test_req270_log_lines_of_two_threads_stay_whole(monkeypatch: pytest.MonkeyPa
     import threading
     import time
 
-    from beads_orch import util
+    from beads_orch.platform import util
 
     chunks: list[str] = []
 

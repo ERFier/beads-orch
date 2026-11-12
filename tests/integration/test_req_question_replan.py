@@ -7,9 +7,10 @@ import re
 
 import pytest
 
-from beads_orch import kinds, loop
-from beads_orch.config import C
-from beads_orch.state import QUESTION_ROUTE_AT, load_state
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.loop import housekeeping
+from beads_orch.platform.config import C
+from beads_orch.store.state import QUESTION_ROUTE_AT, load_state
 from tests.e2e.test_flow import _state_ticket
 from tests.integration.test_agentcli import run_agentcli
 from tests.integration.test_req_question_triage import HEADER, TRIAGE
@@ -17,7 +18,7 @@ from tests.integration.test_req_question_triage import HEADER, TRIAGE
 DB = "csaf-toolkit"
 SPY = """
 import json
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 @hooks.on("notify")
@@ -134,7 +135,12 @@ def test_questions_to_an_agent_answerer_are_not_routed(env, tmp_path, monkeypatc
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
     calls = []
-    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: calls.append(text))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.notify_event", lambda name, text, **k: calls.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.notify_event", lambda name, text, **k: calls.append(text)
+    )
     s = load_state()
     item = ws.bd(DB, "show", tid)[0]
     assert not kinds.route_questions(DB, item, "impl-simple", C.roles["impl-simple"], s)
@@ -154,10 +160,15 @@ def test_deferred_question_of_an_interrupted_run_is_notified_once(env, monkeypat
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
     calls = []
-    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: calls.append(text))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.notify_event", lambda name, text, **k: calls.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.notify_event", lambda name, text, **k: calls.append(text)
+    )
     s = load_state()
-    loop.notify_human_tasks(s, {})
-    loop.notify_human_tasks(s, {})
+    housekeeping.notify_human_tasks(s, {})
+    housekeeping.notify_human_tasks(s, {})
     assert len(calls) == 1 and "deferred-1" in calls[0]
     assert not json.loads((qfile.parent / f"{DB}__deferred-1.json").read_text())["notify_deferred"]
 
@@ -194,7 +205,12 @@ def route(ws, tid, monkeypatch):
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
     calls = []
-    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: calls.append(text))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.notify_event", lambda name, text, **k: calls.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.notify_event", lambda name, text, **k: calls.append(text)
+    )
     s = load_state()
     item = ws.bd(DB, "show", tid)[0]
 
@@ -348,13 +364,18 @@ def test_deferred_triage_question_of_an_interrupted_run_is_triaged_once(env, tmp
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
     calls = []
-    monkeypatch.setattr(kinds, "notify_event", lambda name, text, **k: calls.append(text))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.notify_event", lambda name, text, **k: calls.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.notify_event", lambda name, text, **k: calls.append(text)
+    )
     s = load_state()
-    loop.notify_human_tasks(s, {})
+    housekeeping.notify_human_tasks(s, {})
     labels = ws.issues(DB)[third["id"]]["labels"]
     assert "role:answer-opus" in labels and "answer:human" not in labels
     q = next(q for q in questions(ws) if q["id"] == third["id"])
     assert q["answerer"] == "opus" and q["asked_for"] == "human" and not q["notify_deferred"]
-    loop.notify_human_tasks(s, {})
+    housekeeping.notify_human_tasks(s, {})
     assert calls == [] and sent(ws) == []
     assert ws.issues(DB)[third["id"]]["labels"] == labels

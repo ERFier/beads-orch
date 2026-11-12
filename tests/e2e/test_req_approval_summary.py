@@ -65,7 +65,8 @@ if "**change summarizer**" in p.splitlines()[0]:
 """
 
 SPY_PLUGIN = """
-from beads_orch import gitops
+from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import gitops
 
 _vcs = gitops.vcs
 
@@ -84,12 +85,25 @@ class _Spy:
 
 
 gitops.vcs = _Spy
+git_ops.vcs = _Spy
 """
 
 RAISE_PLUGIN = """
-from beads_orch import kinds
+import importlib as _importlib
 
-_run_agent = kinds.run_agent
+_KM = [_importlib.import_module("beads_orch.app.kinds." + _n)
+       for _n in ("common", "work", "review", "plan", "answer", "rank", "delegate", "summary")]
+
+
+def _kget(name):
+    return next(getattr(m, name) for m in _KM if hasattr(m, name))
+
+
+def _kset(name, value):
+    for m in [m for m in _KM if hasattr(m, name)] or _KM[:1]:
+        setattr(m, name, value)
+
+_run_agent = _kget("run_agent")
 
 
 def _raising(*a, **k):
@@ -98,13 +112,25 @@ def _raising(*a, **k):
     return _run_agent(*a, **k)
 
 
-kinds.run_agent = _raising
+_kset("run_agent", _raising)
 """
 
 RAISE_IN_WORKTREE_PLUGIN = """
-from beads_orch import kinds
+import importlib as _importlib
 
-_render = kinds.render
+_KM = [_importlib.import_module("beads_orch.app.kinds." + _n)
+       for _n in ("common", "work", "review", "plan", "answer", "rank", "delegate", "summary")]
+
+
+def _kget(name):
+    return next(getattr(m, name) for m in _KM if hasattr(m, name))
+
+
+def _kset(name, value):
+    for m in [m for m in _KM if hasattr(m, name)] or _KM[:1]:
+        setattr(m, name, value)
+
+_render = _kget("render")
 
 
 def _render_then_raise(*a, **k):
@@ -115,7 +141,7 @@ def _render_then_raise(*a, **k):
     return _render(*a, **k)
 
 
-kinds.render = _render_then_raise
+_kset("render", _render_then_raise)
 """
 
 
@@ -272,9 +298,23 @@ PLANT_PLUGIN = """
 import contextlib
 import os
 
-from beads_orch import config, gitops, kinds
+import importlib as _importlib
 
-_worktree = kinds.summary_worktree
+_KM = [_importlib.import_module("beads_orch.app.kinds." + _n)
+       for _n in ("common", "work", "review", "plan", "answer", "rank", "delegate", "summary")]
+
+
+def _kget(name):
+    return next(getattr(m, name) for m in _KM if hasattr(m, name))
+
+
+def _kset(name, value):
+    for m in [m for m in _KM if hasattr(m, name)] or _KM[:1]:
+        setattr(m, name, value)
+from beads_orch.app import gitops
+from beads_orch.platform import config
+
+_worktree = _kget("summary_worktree")
 
 
 @contextlib.contextmanager
@@ -286,7 +326,7 @@ def _planting(db, unit, tip):
         yield cwd
 
 
-kinds.summary_worktree = _planting
+_kset("summary_worktree", _planting)
 """
 
 
@@ -305,9 +345,23 @@ import contextlib
 import os
 from pathlib import Path
 
-from beads_orch import config, gitops, kinds
+import importlib as _importlib
 
-_worktree = kinds.summary_worktree
+_KM = [_importlib.import_module("beads_orch.app.kinds." + _n)
+       for _n in ("common", "work", "review", "plan", "answer", "rank", "delegate", "summary")]
+
+
+def _kget(name):
+    return next(getattr(m, name) for m in _KM if hasattr(m, name))
+
+
+def _kset(name, value):
+    for m in [m for m in _KM if hasattr(m, name)] or _KM[:1]:
+        setattr(m, name, value)
+from beads_orch.app import gitops
+from beads_orch.platform import config
+
+_worktree = _kget("summary_worktree")
 TARGET = Path({target!r})
 
 
@@ -324,7 +378,7 @@ def _planting(db, unit, tip):
         yield cwd
 
 
-kinds.summary_worktree = _planting
+_kset("summary_worktree", _planting)
 """
 
 

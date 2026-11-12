@@ -7,9 +7,10 @@ from dataclasses import replace
 
 import pytest
 
-from beads_orch import gatebackends, hooks
 from beads_orch.adapters import gate as gate_adapter
-from beads_orch.gatebackends import Result, Step, check_argv, read_result
+from beads_orch.adapters import gatebackends
+from beads_orch.adapters.gatebackends import Result, Step, check_argv, read_result
+from beads_orch.platform import hooks
 
 
 @pytest.fixture(autouse=True)
@@ -19,7 +20,7 @@ def registry(monkeypatch):
 
 def test_req383_plugin_registers_backend(tmp_path, monkeypatch):
     (tmp_path / "plugin.py").write_text(
-        "from beads_orch.hooks import gate_backend\n"
+        "from beads_orch.platform.hooks import gate_backend\n"
         '@gate_backend("fake-local")\nclass FakeLocal: pass\n',
         encoding="utf-8",
     )
@@ -208,13 +209,13 @@ def _request(tmp_path, **kw):
 
 
 def test_req386_shell_registered():
-    from beads_orch import gitops  # noqa: F401
+    from beads_orch.app import gitops  # noqa: F401
 
     assert hooks.GATE_BACKENDS["shell"] is gatebackends.ShellBackend
 
 
 def test_req386_shell_argv(tmp_path, monkeypatch):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     monkeypatch.setattr(
         gitops.C,
@@ -234,11 +235,13 @@ def test_req386_shell_argv(tmp_path, monkeypatch):
 def test_run_local_marks_an_expedited_gate(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from beads_orch import gitops, pool, state, util
+    from beads_orch.app import gitops, pool
+    from beads_orch.platform import util
 
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
     mark = {"db": "app", "kind": "ticket", "id": "app-1", "since": "2026-11-06T11:30:00Z"}
-    monkeypatch.setattr(state, "load_state", lambda: {"expedited": [mark]})
+    monkeypatch.setattr("beads_orch.store.state.load_state", lambda: {"expedited": [mark]})
+    monkeypatch.setattr("beads_orch.app.state_text.load_state", lambda: {"expedited": [mark]})
     calls: list[tuple[str, bool]] = []
     real_need = pool.pool_need
 
@@ -275,7 +278,7 @@ def test_run_local_marks_an_expedited_gate(tmp_path, monkeypatch):
     ],
 )
 def test_req386_shell_parse(tmp_path, monkeypatch, rc, word, output, status, step, step_status):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     monkeypatch.setattr(gitops.C, "gate_shell", ["bash", "-lc"], raising=False)
     flag = tmp_path / "status"

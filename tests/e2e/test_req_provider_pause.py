@@ -25,7 +25,7 @@ RECORD = (
 
 RECORDING = """
 import json
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 @hooks.on("provider_paused")
@@ -41,7 +41,7 @@ def record_notify(text, title):
 """
 
 RAISING = """
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 @hooks.on("provider_paused")
@@ -55,7 +55,7 @@ def cancel(**kw):
 """
 
 BAD_NOTIFY = """
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 @hooks.on("notify")

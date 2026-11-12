@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gatephases, util
+from beads_orch.adapters import gatephases
 from beads_orch.app import gate as gates
+from beads_orch.platform import util
 
 
 class World:
@@ -101,8 +102,8 @@ def _hung_gate(monkeypatch, tmp_path, *, hang=True):
     """Run an attempt gate of `app-7` whose process is reported hung by a stubbed `sh`."""
     import subprocess
 
-    from beads_orch import gitops
     from beads_orch.adapters import gate as gate_adapter
+    from beads_orch.app import gitops
 
     monkeypatch.setattr(gitops.C, "repos", {"app": {}}, raising=False)
     monkeypatch.setattr(gitops.C, "general", {"timeout_s": 1800}, raising=False)
@@ -119,7 +120,7 @@ def _hung_gate(monkeypatch, tmp_path, *, hang=True):
 
     monkeypatch.setattr(util, "sh", fake_sh)
     verdict = gates.run_gate("app", {"id": "app-7", "description": "TEST: true"}, str(tmp_path))
-    from beads_orch import journal
+    from beads_orch.platform import journal
 
     return verdict, logged, journal.read()
 
@@ -142,20 +143,31 @@ def test_req540_older_lines(monkeypatch, tmp_path, capsys):
     """A plain timeout has neither field; readers treat such lines as before."""
     from argparse import Namespace
 
-    from beads_orch import cli, journal, progress
+    from beads_orch.app.cli import metrics, status
+    from beads_orch.platform import journal, progress
 
     (ok, why, kind), _, lines = _hung_gate(monkeypatch, tmp_path, hang=False)
     assert why.startswith("Acceptance gate timed out (") and (ok, kind) == (False, "code")
     gate = [x for x in lines if x.get("type") == "gate"]
     assert gate[0]["outcome"] == "timeout"
     assert "hang" not in gate[0] and "idle_max_s" not in gate[0]
-    monkeypatch.setattr(cli, "load_state", lambda: {})
-    monkeypatch.setattr(cli.specs, "change_group", lambda repo, tid, cache, st: tid)
+    monkeypatch.setattr("beads_orch.app.cli.parser.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.checks.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.show.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.control.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.status.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.approve.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.questions.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.work.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.adapters.specs.change_group", lambda repo, tid, cache, st: tid)
     monkeypatch.setattr(progress, "_estimates", None)
     assert progress.estimate("gate", "app", {"stage": "attempt", "outcome": "passed"}) is None
-    cli.cmd_metrics(Namespace(since=None, csv=None, tests=False))
+    metrics.cmd_metrics(Namespace(since=None, csv=None, tests=False))
     assert "Traceback" not in capsys.readouterr().out
-    cli.cmd_logs(Namespace(ticket="app-7", repo=None, last=False, run=None))
+    status.cmd_logs(Namespace(ticket="app-7", repo=None, last=False, run=None))
     assert "timeout" in capsys.readouterr().out
     assert journal.path().exists()
 

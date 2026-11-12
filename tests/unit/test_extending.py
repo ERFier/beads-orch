@@ -6,13 +6,13 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch.config import Config, find_config
-from beads_orch.hooks import on
+from beads_orch.platform.config import Config, find_config
+from beads_orch.platform.hooks import on
 
 PLUGIN = """
 from pathlib import Path
-from beads_orch.beads import bd_close
-from beads_orch.hooks import kind, on
+from beads_orch.adapters.beads.bd import bd_close
+from beads_orch.platform.hooks import kind, on
 
 @kind("echo")
 def echo(db, issue, role, rc, state):
@@ -63,7 +63,7 @@ def test_provider_events_register(event):
 def test_extending_gate_backend_example_registers(monkeypatch):
     import re
 
-    from beads_orch import hooks
+    from beads_orch.platform import hooks
 
     text = (Path(__file__).resolve().parents[2] / "docs/extending.md").read_text(encoding="utf-8")
     section = text.split("#### A plugin backend", 1)[1]

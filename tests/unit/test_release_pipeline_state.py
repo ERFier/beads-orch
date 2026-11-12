@@ -7,10 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import hooks, pipeline
 from beads_orch.app import events, reactions
-from beads_orch.config import C
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core.units import PipelineRunRecord, ReleaseRunRecord
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
 from beads_orch.store.runs import stored
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
@@ -21,22 +22,42 @@ NEVER = {"started_at": NOW, "halt": lambda: None}
 @pytest.fixture
 def env(monkeypatch):
     out = SimpleNamespace(logs=[], journal=[], calls=[], saved=[])
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: out.saved.append(1))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: out.saved.append(1))
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: out.saved.append(1))
     monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
     monkeypatch.setattr(
         reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
     )
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["app"])
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
-    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.notify_event", lambda *a, **k: None)
     monkeypatch.setattr(pipeline, "_agent_hold", set())
     monkeypatch.setattr(pipeline, "_agent_step", set())
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     monkeypatch.setattr(
-        pipeline,
-        "git",
+        "beads_orch.app.pipeline.run.git",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=SHA + "\n"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.git",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout=SHA + "\n"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.git",
         lambda *a, **k: SimpleNamespace(returncode=0, stdout=SHA + "\n"),
     )
     monkeypatch.setattr(C, "pipelines", {}, raising=False)
@@ -266,7 +287,9 @@ def test_req511_trigger_with_unhashable_after_is_dropped_and_logged(env):
 
 @pytest.mark.req("REQ-511")
 def test_req511_foreign_db_trigger_key_is_never_taken_by_this_repo(env, monkeypatch):
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["app", "web"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["app", "web"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["app", "web"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["app", "web"])
     monkeypatch.setattr(C, "releases", {"app": {"steps": ["rel-a"]}})
     s = state(trigger("t-1"))
     s["release_triggers"]["web:t-9"] = {"db": "web", "source": "t-9", "after": None, "at": "x"}
@@ -417,6 +440,7 @@ def test_req516_held_release_keeps_pending_and_one_run_follows_the_resume(env):
 @pytest.mark.req("REQ-653")
 @pytest.mark.parametrize(("value", "ok"), [(SHA, True), ("nope", False)])
 def test_req653_merged_back_is_checked_like_back(monkeypatch, value, ok):
-    monkeypatch.setattr(pipeline, "_chore_prefix", lambda: "chore")
+    monkeypatch.setattr("beads_orch.app.pipeline.run._chore_prefix", lambda: "chore")
+    monkeypatch.setattr("beads_orch.app.pipeline.release._chore_prefix", lambda: "chore")
     rel = {"version": "1.2.0", "branch": "chore/release-1.2.0"}
     assert pipeline._release_state_ok({**rel, "merged_back": value}, None, None) is ok

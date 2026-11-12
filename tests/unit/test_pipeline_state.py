@@ -8,10 +8,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, config, gitops, hooks, pipeline
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import events, reactions
-from beads_orch.config import C, ConfigError
+from beads_orch.app.pipeline import human, propose
+from beads_orch.app.pipeline import human as app_pipeline_human
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core.units import PipelineRunRecord, ReleaseRunRecord
+from beads_orch.platform import config, hooks
+from beads_orch.platform.config import C, ConfigError
 from beads_orch.store import runs as run_store
 from beads_orch.store.runs import runs, stored
 
@@ -27,21 +31,40 @@ def env(monkeypatch):
     out = SimpleNamespace(
         logs=[], journal=[], saved=[], git_rc=0, created=[], closed=[], issues={}, notes=[]
     )
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: out.saved.append(1))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: out.saved.append(1))
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: out.saved.append(1))
     monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
     monkeypatch.setattr(
         reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
     )
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys", "app"])
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
-    monkeypatch.setattr(pipeline, "change_proposal_text", lambda db, e: "")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys", "app"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys", "app"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys", "app"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.change_proposal_text", lambda db, e: "")
     monkeypatch.setattr(run_store, "_WARNED_VERSION", set())
     monkeypatch.setattr(run_store, "log", out.logs.append)
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: False)
-    monkeypatch.setattr(pipeline, "notify_event", lambda n, text, **k: out.notes.append(text))
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.notify_event", lambda n, text, **k: out.notes.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.notify_event", lambda n, text, **k: out.notes.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.notify_event", lambda n, text, **k: out.notes.append(text)
+    )
 
     def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
         out.created.append((db, title, desc, lbls, prio, parent, itype))
@@ -49,16 +72,39 @@ def env(monkeypatch):
 
     for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
         monkeypatch.setattr(beads, lookup, lambda db: [])
-    monkeypatch.setattr(pipeline, "bd_create", bd_create)
-    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, why: out.closed.append((tid, why)))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.bd_create", bd_create)
     monkeypatch.setattr(
-        pipeline, "issue", lambda db, tid: out.issues.get(tid, {"id": tid, "status": "open"})
+        "beads_orch.app.pipeline.run.bd_close", lambda db, tid, why: out.closed.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.bd_close", lambda db, tid, why: out.closed.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.issue",
+        lambda db, tid: out.issues.get(tid, {"id": tid, "status": "open"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.issue",
+        lambda db, tid: out.issues.get(tid, {"id": tid, "status": "open"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.issue",
+        lambda db, tid: out.issues.get(tid, {"id": tid, "status": "open"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.issue",
+        lambda db, tid: out.issues.get(tid, {"id": tid, "status": "open"}),
     )
 
     def git(*a, **k):
         return SimpleNamespace(returncode=out.git_rc, stdout=SHA + "\n" if not out.git_rc else "")
 
-    monkeypatch.setattr(pipeline, "git", git)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.git", git)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.git", git)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.git", git)
     monkeypatch.setattr(C, "pipelines", {"sys": {"steps": ["a", "b"]}}, raising=False)
     return out
 
@@ -426,7 +472,18 @@ def test_req367_non_list_in_flight_loads_empty(env, in_flight):
 @pytest.mark.req("REQ-367")
 def test_req367_forged_change_ticket_never_reaches_issue(env, monkeypatch):
     calls = []
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: calls.append(tid) or {})
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.issue", lambda db, tid: calls.append(tid) or {}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.issue", lambda db, tid: calls.append(tid) or {}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.issue", lambda db, tid: calls.append(tid) or {}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.issue", lambda db, tid: calls.append(tid) or {}
+    )
     forged = {**IN_FLIGHT, "change_ticket": "--help"}
     s = {"specs": {IN_FLIGHT["key"]: {"done": False}}}
     rec = runs({"pipeline": {"sys": {"in_flight": [forged, IN_FLIGHT]}}}).run("pipeline", "sys")
@@ -455,7 +512,10 @@ def test_req367_prune(env, monkeypatch, record, read_tickets, raises, dropped):
             raise OSError("bd down")
         return {"status": "closed"}
 
-    monkeypatch.setattr(pipeline, "issue", show)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", show)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", show)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", show)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", show)
     s = {"specs": {} if record is None else {IN_FLIGHT["key"]: record}}
     rec = record_of({**blank(), "in_flight": [dict(IN_FLIGHT)]})
     rec = pipeline._prune_in_flight(s, "sys", rec, read_tickets=read_tickets)
@@ -470,7 +530,10 @@ def test_req367_tick_prunes_without_ticket_reads(env, monkeypatch, items):
     def no_tickets(*args):
         pytest.fail("tick pruning must not read tickets")
 
-    monkeypatch.setattr(pipeline, "issue", no_tickets)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", no_tickets)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", no_tickets)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", no_tickets)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", no_tickets)
     e = {**blank(), "seen": [], "in_flight": items}
     s = {"pipeline": {"sys": e}}
     before = json.dumps(s, sort_keys=True)
@@ -545,7 +608,9 @@ def test_git_oserror_counts_as_missing_base(env, monkeypatch):
     def boom(*a, **k):
         raise OSError("no git")
 
-    monkeypatch.setattr(pipeline, "git", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.git", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.git", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.git", boom)
     s = {}
     pipeline.start(s, "sys", None, at_index=2)
     e = s["pipeline"]["sys"]
@@ -1004,7 +1069,10 @@ def test_req158_c_a_failed_create_is_logged_and_retried_at_the_next_tick(env, mo
             raise OSError("bd down")
         return "h-9"
 
-    monkeypatch.setattr(pipeline, "bd_create", flaky)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.bd_create", flaky)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.bd_create", flaky)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.bd_create", flaky)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.bd_create", flaky)
     register("a", lambda ctx: pipeline.Outcome("fail", "boom"))
     s = running(steps=["a"])
     tick(s)
@@ -1037,10 +1105,16 @@ def test_an_open_hold_ticket_or_a_bd_failure_keeps_the_hold(env, monkeypatch):
     def down(db, tid):
         raise OSError("bd down")
 
-    monkeypatch.setattr(pipeline, "issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", down)
     tick(s)
     assert s["pipeline"]["sys"]["state"] == "held"
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: "odd")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", lambda db, tid: "odd")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", lambda db, tid: "odd")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", lambda db, tid: "odd")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", lambda db, tid: "odd")
     tick(s)
     assert s["pipeline"]["sys"]["state"] == "held"
 
@@ -1063,7 +1137,8 @@ def test_a_bd_failure_when_closing_is_logged_and_does_not_stop_the_request(env, 
     def down(db, tid, why):
         raise OSError("bd down")
 
-    monkeypatch.setattr(pipeline, "bd_close", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.bd_close", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.bd_close", down)
     register("a", fail_then_done())
     s = running(steps=["a"])
     tick(s)
@@ -1077,7 +1152,7 @@ def test_a_bd_failure_when_closing_is_logged_and_does_not_stop_the_request(env, 
 
 
 def human_run(env, name="check", change="chg", **cfg):
-    register("human:", pipeline._human)
+    register("human:", human._human)
     C.pipelines["sys"] = {"steps": [f"human:{name}"], "human": cfg}
     return running(steps=[f"human:{name}"], name=change)
 
@@ -1121,13 +1196,19 @@ def test_human_step_without_text_and_with_failures(env, monkeypatch):
     def down(*a):
         raise OSError("down")
 
-    monkeypatch.setattr(pipeline, "bd_create", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.bd_create", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.bd_create", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.bd_create", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.bd_create", down)
     s = human_run(env, change=None)
     tick(s)
     assert s["pipeline"]["sys"]["hold"]["reason"] == "human task not created: OSError"
     s = human_run(env)
     s["pipeline"]["sys"]["ticket"] = "t-5"
-    monkeypatch.setattr(pipeline, "issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", down)
     tick(s)
     assert s["pipeline"]["sys"]["state"] == "waiting"
 
@@ -1154,7 +1235,7 @@ def cand(*extra, **kw):
 
 
 def close_run(env, **kw):
-    register("close-candidates", pipeline._close_candidates)
+    register("close-candidates", human._close_candidates)
     C.pipelines["sys"] = {"steps": ["close-candidates"]}
     base = {"name": "chg", "commit": SHA, "proposed": []}
     base.update(kw)
@@ -1191,7 +1272,10 @@ def test_close_candidates_reports_no_candidates_and_bd_failures(env, monkeypatch
     def down(db, tid):
         raise OSError("down")
 
-    monkeypatch.setattr(pipeline, "issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", down)
     s = close_run(env, proposed=[{"change": "chg", "candidates": ["a-1"]}])
     tick(s)
     assert s["pipeline"]["sys"]["hold"]["reason"] == "bd failed for a-1"
@@ -1199,9 +1283,9 @@ def test_close_candidates_reports_no_candidates_and_bd_failures(env, monkeypatch
 
 def test_change_candidates_prefers_orchs_record_and_drops_bad_ids():
     e = {"name": "chg", "proposed": [{"change": "chg", "candidates": ["a-1", "-h", 3]}]}
-    assert pipeline.change_candidates({}, "sys", e) == ["a-1"]
+    assert app_pipeline_human.change_candidates({}, "sys", e) == ["a-1"]
     e = {"name": "chg", "proposed": [{"change": "chg", "candidates": []}], "change": "k"}
-    assert pipeline.change_candidates({"specs": {"k": {"commit": SHA}}}, "sys", e) == []
+    assert app_pipeline_human.change_candidates({"specs": {"k": {"commit": SHA}}}, "sys", e) == []
 
 
 @pytest.mark.parametrize(
@@ -1224,12 +1308,18 @@ def test_change_candidates_reads_the_candidates_line_at_the_record_commit(
             return SimpleNamespace(returncode=1, stdout="")
         return SimpleNamespace(returncode=0, stdout=shown)
 
-    monkeypatch.setattr(gitops, "git", git)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
-    monkeypatch.setattr(gitops, "log", env.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", env.logs.append)
     key = "sys:openspec/changes/chg"
     e = {"name": "chg", "proposed": [], "change": key}
-    assert pipeline.change_candidates({"specs": {key: rec}}, "sys", e) == want
+    assert app_pipeline_human.change_candidates({"specs": {key: rec}}, "sys", e) == want
     assert any("dropped from the Candidates line" in m for m in env.logs) is dropped
     if want:
         leaf = "spec.md" if rec.get("format") == "speckit" else "proposal.md"
@@ -1240,15 +1330,19 @@ def test_change_candidates_refuses_unsafe_folders_and_git_errors(env, monkeypatc
     rec = {"commit": SHA}
     for key in ("sys:../x", "sys:-x", "sys:/abs"):
         e = {"name": None, "change": key}
-        assert pipeline.change_candidates({"specs": {key: rec}}, "sys", e) == []
+        assert app_pipeline_human.change_candidates({"specs": {key: rec}}, "sys", e) == []
 
     def git(*a, **k):
         raise OSError("no git")
 
-    monkeypatch.setattr(gitops, "git", git)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
     e = {"name": None, "change": "sys:f"}
-    assert pipeline.change_candidates({"specs": {"sys:f": rec}}, "sys", e) == []
+    assert app_pipeline_human.change_candidates({"specs": {"sys:f": rec}}, "sys", e) == []
 
 
 @pytest.mark.req("REQ-160")
@@ -1256,7 +1350,7 @@ def test_req160_e_one_run_with_all_five_outcomes_has_five_journal_and_log_lines(
     outcomes = iter([pipeline.Outcome("fail", "bad"), pipeline.Outcome("done", "fine")])
     register("a", lambda ctx: next(outcomes))
     register("b", lambda ctx: pipeline.Outcome("wait", "later"))
-    register("restart-self", pipeline._restart_self)
+    register("restart-self", propose._restart_self)
     C.pipelines["sys"]["steps"] = ["a", "b", "restart-self"]
     s = running(steps=["a", "b", "restart-self"], since="2026-10-19T12:00:00Z")
     tick(s)  # a fails: held
@@ -1342,8 +1436,11 @@ def test_req243_c_a_new_run_resets_change_ticket_with_batch_and_proposal(env):
 @pytest.mark.req("REQ-250")
 def test_req250_b_an_entry_without_change_ticket_plans_with_none(env, monkeypatch):
     calls = []
-    monkeypatch.setattr(pipeline, "plan_change", lambda *a, **k: calls.append(k) or "pl-1")
-    monkeypatch.setattr(pipeline, "is_candidate", lambda i: False)
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.plan_change", lambda *a, **k: calls.append(k) or "pl-1"
+    )
+    monkeypatch.setattr("beads_orch.app.pipeline.human.is_candidate", lambda i: False)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.is_candidate", lambda i: False)
     raw = {
         "proposal": {
             "ticket": "p-1",
@@ -1358,7 +1455,7 @@ def test_req250_b_an_entry_without_change_ticket_plans_with_none(env, monkeypatc
     ctx = EntryContext(
         db="sys", step="plan", arg="", index=0, entry=e, data={}, cfg={}, s={}, now=NOW
     )
-    out = pipeline._plan(ctx)
+    out = propose._plan(ctx)
     assert out.state == "done" and len(calls) == 1 and calls[0]["change_ticket"] is None
 
 

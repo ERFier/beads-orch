@@ -11,12 +11,12 @@ import itertools
 
 import pytest
 
-from beads_orch import flowdef, gitops, specs
-from beads_orch.app import changeflow, ticketflow
+from beads_orch.app import changeflow, gitops, specs, ticketflow
 from beads_orch.app import propagation as flag_worker
-from beads_orch.config import C
+from beads_orch.core import flowdef as core_flowdef
 from beads_orch.core.flow import FlowState, Transition
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
+from beads_orch.platform.config import C
 from beads_orch.services import flowengine
 from beads_orch.store.changes import changes
 from tests.integration.test_change_merge import env, g, replan  # noqa: F401
@@ -46,20 +46,31 @@ def folder(change_env, published, monkeypatch):  # noqa: F811
     )
     prios = {"epic": 2, "epic.1": 1, "epic.2": 3}
     monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid not in ("epic", "epic.9"))
-    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
-    monkeypatch.setattr(specs, "all_issues", lambda repo: [])
-    monkeypatch.setattr(specs, "level_of", lambda repo: "repo")
-    monkeypatch.setattr(specs, "change_label", lambda ref: None)
     monkeypatch.setattr(
-        specs, "issue", lambda db, tid: {"id": tid, "status": "open", "priority": prios[tid]}
+        "beads_orch.app.specs._closed", lambda repo, tid: tid not in ("epic", "epic.9")
+    )
+    monkeypatch.setattr("beads_orch.app.specs._late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr("beads_orch.adapters.specs._late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", lambda repo: [])
+    monkeypatch.setattr("beads_orch.adapters.specs.all_issues", lambda repo: [])
+    monkeypatch.setattr("beads_orch.app.specs.level_of", lambda repo: "repo")
+    monkeypatch.setattr("beads_orch.app.specs.change_label", lambda ref: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.change_label", lambda ref: None)
+    monkeypatch.setattr(
+        "beads_orch.app.specs.issue",
+        lambda db, tid: {"id": tid, "status": "open", "priority": prios[tid]},
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.issue",
+        lambda db, tid: {"id": tid, "status": "open", "priority": prios[tid]},
     )
     monkeypatch.setattr(flag_worker, "issue", lambda db, tid: {"id": tid, "priority": prios[tid]})
     monkeypatch.setattr(flag_worker, "publish_created", lambda *a, **k: None)
-    monkeypatch.setattr(specs, "bd_close", lambda db, tid, why: e.closed.append((tid, why)))
     monkeypatch.setattr(
-        specs,
-        "ensure_ticket",
+        "beads_orch.app.specs.bd_close", lambda db, tid, why: e.closed.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.specs.ensure_ticket",
         lambda db, key, title, desc, lbls, prio, *a, **k: e.created.append(prio) or "epic.9",
     )
     e.s["specs"] = {K: e.rec}
@@ -99,9 +110,13 @@ def test_req688_archived_change_with_an_integration_branch(folder, monkeypatch):
     e = folder
     e.rec.update(format="openspec", node="archive", archive_ticket="a-1", integration=True)
     e.rec["integration_branch"] = "feature/x"
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: tid not in ("epic", "epic.9"))
+    monkeypatch.setattr(
+        "beads_orch.app.specs._closed", lambda repo, tid: tid not in ("epic", "epic.9")
+    )
     started = []
-    monkeypatch.setattr(gitops, "merge_or_hold", lambda db, i, s: started.append(i["id"]))
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.merge_or_hold", lambda db, i, s: started.append(i["id"])
+    )
     specs.sync_specs(e.s)
     assert started == ["epic"] and _moves(e.published) == ["archive>change-merge"]
     assert _unit(e).node == "change-merge" and e.rec["change_merge"] == "pending"
@@ -121,7 +136,10 @@ def test_req688_change_merge_done(folder):
 
 def test_req688_late_child(folder, monkeypatch):
     e = folder
-    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: ["epic.5"])
+    monkeypatch.setattr("beads_orch.app.specs._late_children", lambda repo, r, cache: ["epic.5"])
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs._late_children", lambda repo, r, cache: ["epic.5"]
+    )
     specs.sync_specs(e.s)
     unit = _unit(e)
     assert unit.node == "tickets" and unit.archive.waiting_for == ("epic.5",)
@@ -154,10 +172,12 @@ def _taking_flags(edge, rule):
     raise AssertionError(f"no flags take {edge.frm}>{edge.to}:{edge.label}")
 
 
-@pytest.mark.parametrize("edge", flowdef.engine_edges("change"), ids=lambda e: f"{e.frm}>{e.to}")
+@pytest.mark.parametrize(
+    "edge", core_flowdef.engine_edges("change"), ids=lambda e: f"{e.frm}>{e.to}"
+)
 def test_req688_every_change_edge_is_taken_once(edge, monkeypatch, tmp_path):
-    from beads_orch import state
     from beads_orch.app import events
+    from beads_orch.store import state
 
     seen: list = []
     monkeypatch.setattr(C, "data", tmp_path, raising=False)

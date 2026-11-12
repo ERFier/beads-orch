@@ -6,8 +6,9 @@ from contextlib import nullcontext
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch.adapters.git import ops
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from beads_orch.ports.vcs import MergeOutcome, SyncOutcome
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
@@ -25,7 +26,7 @@ def test_paths_text():
 
 
 def test_kinds_still_exports_needs_human():
-    from beads_orch.kinds import needs_human
+    from beads_orch.app.kinds.common import needs_human
 
     assert needs_human is gitops.needs_human
 
@@ -36,16 +37,22 @@ def dm(monkeypatch, tmp_path):
     monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(gitops.C, "state_file", tmp_path / "data" / "state.json", raising=False)
     calls = {"ensure": 0, "gate": 0, "merge_into": [], "close": [], "update-ref": 0}
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid})
     monkeypatch.setattr(gitops, "worktree", lambda db, i, st, base=None: ("/wt", "feature/x"))
-    monkeypatch.setattr(gitops, "repo_path", lambda db: "/repo")
-    monkeypatch.setattr(gitops, "_head", lambda path, rev="HEAD": "abc")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/repo")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: "/repo")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/repo")
+    monkeypatch.setattr("beads_orch.adapters.git.ops._head", lambda path, rev="HEAD": "abc")
+    monkeypatch.setattr("beads_orch.app.gitops._head", lambda path, rev="HEAD": "abc")
     monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
-    monkeypatch.setattr(gitops, "remove_worktree", lambda *a: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.remove_worktree", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.remove_worktree", lambda *a: None)
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: calls["close"].append(why))
 
@@ -57,7 +64,7 @@ def dm(monkeypatch, tmp_path):
         calls["gate"] += 1
         return True, "", "code"
 
-    monkeypatch.setattr(gitops, "ensure_base", ensure)
+    monkeypatch.setattr(ops, "ensure_base", ensure)
     monkeypatch.setattr(gates, "run_gate", gate)
     results = []
 
@@ -67,13 +74,15 @@ def dm(monkeypatch, tmp_path):
             return MergeOutcome(*results.pop(0))
 
         def sync(self, checkout, target):
-            state, paths = gitops.ensure_base("db", checkout, base=target)
+            state, paths = ops.ensure_base("db", checkout, base=target)
             return SyncOutcome(state, tuple(paths))
 
         def head(self, rev="HEAD", *, at=None):
-            return gitops._head(at or "/repo", rev)
+            return ops._head(at or "/repo", rev)
 
-    monkeypatch.setattr(gitops, "vcs", lambda db: Vcs())
+    monkeypatch.setattr("beads_orch.app.gitops.vcs", lambda db: Vcs())
+    monkeypatch.setattr("beads_orch.adapters.git.ops.vcs", lambda db: Vcs())
+    monkeypatch.setattr("beads_orch.app.gitops.vcs", lambda db: Vcs())
     monkeypatch.setattr(gitops.journal, "append_gate_discarded", lambda **e: True)
     return calls, results
 
@@ -85,7 +94,10 @@ MOVED_AGAIN = "t-1: merge gate passed, but develop moved to 0123456789ab again; 
 @pytest.fixture
 def discards(monkeypatch):
     """Capture the gate_discarded journal records; the moved target is always 0123456789abcdef."""
-    monkeypatch.setattr(gitops, "_head", lambda path, rev="HEAD": "0123456789abcdef")
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops._head", lambda path, rev="HEAD": "0123456789abcdef"
+    )
+    monkeypatch.setattr("beads_orch.app.gitops._head", lambda path, rev="HEAD": "0123456789abcdef")
     events = []
     monkeypatch.setattr(gitops.journal, "append_gate_discarded", lambda **e: events.append(e))
     return events
@@ -96,8 +108,12 @@ def mc(monkeypatch, tmp_path, discards):
     """app.merge.merge_change with git, the gate and the merge stubbed; merge_into is set per test."""
     monkeypatch.setattr(gitops.C, "data", tmp_path / "data", raising=False)
     monkeypatch.setattr(gitops.C, "state_file", tmp_path / "data" / "state.json", raising=False)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "repo_path", lambda db: str(tmp_path))
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: str(tmp_path))
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: str(tmp_path))
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: str(tmp_path))
     monkeypatch.setattr(gitops, "open_descendants", lambda *a: [])
     monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "open_issues", lambda db: [])
@@ -106,9 +122,23 @@ def mc(monkeypatch, tmp_path, discards):
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
     monkeypatch.setattr(gitops, "bd_close", lambda *a: None)
     monkeypatch.setattr(gitops, "sync_integration", lambda *a: ("merged", ""))
-    monkeypatch.setattr(gitops, "_change_worktree", lambda db, name: tmp_path / "worktree")
     monkeypatch.setattr(
-        gitops, "git", lambda *a, **k: type("Result", (), {"returncode": 0, "stderr": ""})()
+        "beads_orch.adapters.git.ops._change_worktree", lambda db, name: tmp_path / "worktree"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops._change_worktree", lambda db, name: tmp_path / "worktree"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git",
+        lambda *a, **k: type("Result", (), {"returncode": 0, "stderr": ""})(),
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.git",
+        lambda *a, **k: type("Result", (), {"returncode": 0, "stderr": ""})(),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git",
+        lambda *a, **k: type("Result", (), {"returncode": 0, "stderr": ""})(),
     )
     gate = []
     monkeypatch.setattr(gates, "run_gate", lambda *a, **k: gate.append(1) or (True, "", "code"))
@@ -122,10 +152,12 @@ def mc(monkeypatch, tmp_path, discards):
             return nullcontext(tmp_path / "worktree")
 
         def head(self, rev="HEAD", *, at=None):
-            return gitops._head(str(at or tmp_path), rev)
+            return ops._head(str(at or tmp_path), rev)
 
-    monkeypatch.setattr(gitops, "vcs", lambda db: Vcs())
-    monkeypatch.setattr(gitops.decisions, "promote_change", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.vcs", lambda db: Vcs())
+    monkeypatch.setattr("beads_orch.adapters.git.ops.vcs", lambda db: Vcs())
+    monkeypatch.setattr("beads_orch.app.gitops.vcs", lambda db: Vcs())
+    monkeypatch.setattr("beads_orch.store.decisions.promote_change", lambda *a: None)
     monkeypatch.setattr(gitops, "ticket_text", lambda *a: "text")
     return {"gate": gate, "results": results}
 
@@ -220,7 +252,13 @@ def test_do_merge_returns_other_merge_kinds_as_is(dm, kind):
 
 def test_do_merge_branch_moved_during_gate(dm, monkeypatch):
     calls, _ = dm
-    monkeypatch.setattr(gitops, "_head", lambda path, rev="HEAD": "abc" if path == "/wt" else "def")
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops._head",
+        lambda path, rev="HEAD": "abc" if path == "/wt" else "def",
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops._head", lambda path, rev="HEAD": "abc" if path == "/wt" else "def"
+    )
     ok, why, kind = gitops.do_merge("db", "t-1", _s())
     assert (ok, kind) == (False, "moved") and calls["merge_into"] == []
 
@@ -229,7 +267,7 @@ def test_do_merge_second_base_check_conflict(dm, monkeypatch):
     calls, results = dm
     results.append((False, "conflict", "target moved"))
     seen = iter([("ok", []), ("conflict", ["a.txt"])])
-    monkeypatch.setattr(gitops, "ensure_base", lambda db, path, base=None: next(seen))
+    monkeypatch.setattr(ops, "ensure_base", lambda db, path, base=None: next(seen))
     ok, why, kind = gitops.do_merge("db", "t-1", _s())
     assert (ok, kind) == (False, "conflict") and "a.txt" in why
 
@@ -264,7 +302,8 @@ def test_do_merge_non_movable_target_raises_before_update_ref(dm, monkeypatch):
 def tw(tmp_path, monkeypatch):
     """ticket_worktree with a recording `worktree` and a scripted `ensure_integration`."""
     out = {"worktrees": [], "ensured": [], "ensure_result": True, "sync_result": "ok", "synced": []}
-    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: tmp_path / db / tid)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.wt_path", lambda db, tid: tmp_path / db / tid)
+    monkeypatch.setattr("beads_orch.app.gitops.wt_path", lambda db, tid: tmp_path / db / tid)
     monkeypatch.setattr(
         gitops,
         "worktree",
@@ -281,7 +320,9 @@ def tw(tmp_path, monkeypatch):
 
     monkeypatch.setattr(gitops, "ensure_integration", ensure)
     monkeypatch.setattr(gitops, "sync_integration", sync)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     out["state"] = lambda **rec: {
         "tickets": {},
         "index": {},
@@ -348,9 +389,11 @@ def test_ticket_worktree_done_record_falls_back_to_base(tw):
 
 def test_member_merge_keys_leave_the_base_key_free(monkeypatch):
     """A member merge into its integration branch does not hold the base key (beads-orch-0gvgo)."""
-    from beads_orch import pool
+    from beads_orch.app import pool
 
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     epic = change_repo({"specs": {"db:specs/x": {"integration_branch": "change/x"}}}).get(
         "db", "specs/x"
     )

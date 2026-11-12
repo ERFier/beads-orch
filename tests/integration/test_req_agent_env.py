@@ -11,9 +11,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import doctor
-from beads_orch.agents import render
-from beads_orch.config import C
+from beads_orch.app import doctor
+from beads_orch.app.agents import render
+from beads_orch.platform.config import C
 from tests.conftest import path_behind_fakes, write_failing_bd
 from tests.fakes.engine_bin import engine_bin
 from tests.unit.test_req_agent_env import HOOK, PROMPTS, SRC
@@ -156,7 +156,7 @@ _PROBE = (
 
 
 def test_req205_d_shell_probe_drops_secret_vars(monkeypatch):
-    from beads_orch import secrets
+    from beads_orch.platform import secrets
 
     monkeypatch.setattr(secrets, "_provider", secrets._provider)
     secrets.bind(lambda: {"notify": {"ntfy_token": {"secret": "ntfy-token", "env": "NTFY_TOKEN"}}})

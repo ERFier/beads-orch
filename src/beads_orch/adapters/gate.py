@@ -22,18 +22,19 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from .. import confkeys, journal
-from ..config import C
-from ..failures import classify_gate
-from ..gatebackends import Request, ShellBackend, StageResult, finding, run_local, run_stage
-from ..util import log, make_run_temp, remove_run_temp, run_temp, sh
+from ..core import text
+from ..core.failures import classify_gate
+from ..platform import confkeys, journal
+from ..platform.config import C
+from ..platform.util import log, make_run_temp, remove_run_temp, run_temp, sh
+from .gatebackends import Request, ShellBackend, StageResult, finding, run_local, run_stage
 
 
 def head(path: str | Path, rev: str = "HEAD") -> str:
     """`git rev-parse <rev>` in path; "" on any failure (`gitops._head`, read at call time)."""
-    from .. import gitops  # module attribute at call time, so monkeypatches keep working
+    from .git import ops
 
-    return gitops._head(path, rev)
+    return ops._head(path, rev)
 
 
 def safe(fn: Callable[[], Any]) -> Any:
@@ -448,10 +449,10 @@ def hang_dict(hung: tuple[int, int] | None) -> dict | None:
 
 def hang_why(cmd: str, hung: tuple[int, int], db: str, stage: str, ticket: str, out: str) -> str:
     """Log the hang and return the finding of a hung gate (REQ-540)."""
-    from .. import progress  # lazy: progress imports the journal readers
+    from ..platform import progress  # lazy: progress imports the journal readers
 
     expect = progress.estimate("gate", db, {"stage": stage, "outcome": "passed"})
-    usually = "no estimate" if expect is None else f"usually {journal.duration_text(expect)}"
+    usually = "no estimate" if expect is None else f"usually {text.duration_text(expect)}"
     if hung[0] == 0:  # a real hang has idle_s >= gate_hang_idle_s (>= 60): 0 is the rerun bound
         what = f"rerun still running after {hung[1]} s, past its bound ({usually})"
     else:
@@ -475,7 +476,7 @@ def gate_request(
     """The `Request` of one gate stage for the backends (ADR-0079); shared by every gate path."""
     act = None
     if resources:
-        from .. import schedule  # lazy: agentcli must not import it (REQ-255)
+        from ..platform import schedule  # lazy: agentcli must not import it (REQ-255)
 
         act = schedule.current()
         cpus = safe(schedule.usable_cpus)

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from threading import RLock
 
-from .. import hooks
 from ..core.events import Event
+from ..platform import hooks
+from ..platform.util import log, utc_z
 from ..services.events import EventBus, SubscriberRegistry
 from ..store.outbox import StateOutbox
-from ..util import log, utc_z
 from . import propagation, reactions
 
 _lock = RLock()

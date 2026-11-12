@@ -9,7 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import approval, gitops
+from beads_orch.app import gitops
+from beads_orch.core import approval as core_approval
 
 DB = "app"
 
@@ -52,9 +53,16 @@ class World:
         self.changes: list = []
         self.open: dict[str, list[str]] = {DB: []}
         self.paths = {DB: root / "repo"}
-        monkeypatch.setattr(gitops, "C", SimpleNamespace(repos=self.paths, root=root))
-        monkeypatch.setattr(gitops, "repo_path", lambda db: self.paths[db])
-        monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+        _patched = SimpleNamespace(repos=self.paths, root=root)
+        monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+        monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+        monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+        monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: self.paths[db])
+        monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: self.paths[db])
+        monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: self.paths[db])
+        monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+        monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+        monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
         monkeypatch.setattr(gitops, "ticket_repo", lambda s: SimpleNamespace(tickets=self._t))
         monkeypatch.setattr(gitops, "change_repo", lambda s: SimpleNamespace(changes=self._c))
         monkeypatch.setattr(
@@ -189,7 +197,9 @@ def test_req106_j_failing_git_answer_refuses(world, monkeypatch):
             return subprocess.CompletedProcess(args, 128, "", "fatal")
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", fake)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", fake)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
     assert world.check("A", "feature/a") == "foreign commits not checked: git failed for feature/b"
 
 
@@ -205,9 +215,11 @@ def test_req106_j_branch_name_in_text_is_cleaned(world, monkeypatch):
             return subprocess.CompletedProcess(args, 128, "", "fatal")
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", fake)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", fake)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
     out = world.check("A", "feature/a")
-    assert out == f"foreign commits not checked: git failed for {approval.clean(bad)}"
+    assert out == f"foreign commits not checked: git failed for {core_approval.clean(bad)}"
     assert "\x1b" not in out
 
 
@@ -236,6 +248,8 @@ def test_req106_j_failing_common_dir_refuses(world, monkeypatch):
             return subprocess.CompletedProcess(args, 128, "", "fatal")
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", fake)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", fake)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
     out = world.check("A", "feature/a")
     assert out == "foreign commits not checked: git failed for develop"

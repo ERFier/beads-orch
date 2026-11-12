@@ -61,7 +61,7 @@ Trust-boundary crossing of interest: `BIN` is produced on a developer host, stor
 
 ### Data flow of an agent run
 
-`orch run` (P1) writes the wrapper (D1) from a fixed template at start, then for each ticket: snapshots the run's ticket in Beads (D2) and its install fingerprint (D5), starts the agent (E1) with the rendered prompt (`$ORCH` = `orch-agent`) and the scrubbed environment (`ORCH_AGENT_CONFIG`, `ORCH_DB`, `ORCH_TICKET`, `BEADS_DIR`, `ORCH_RUN_ID`, `<data_dir>/bin` first on `PATH`). The agent calls back through the wrapper into `beads_orch.agentcli` (P2), which reads the run's `orch.toml` (D7) and either files a question/finding in Beads (D2) or writes the result file (D3). If the agent starts `orch` itself, the refusal guard in `cli.main` (P3) decides. After the agent exits, orch scans `/proc/*/environ` (D6) for the run marker and signals matches, restores the ticket, re-checks the install, reads the result file, and appends failures to the ticket history (D4), which the next prompt contains. `orch pending`/`status` (P4) list closed tickets that still carry hold labels to the operator.
+`orch run` (P1) writes the wrapper (D1) from a fixed template at start, then for each ticket: snapshots the run's ticket in Beads (D2) and its install fingerprint (D5), starts the agent (E1) with the rendered prompt (`$ORCH` = `orch-agent`) and the scrubbed environment (`ORCH_AGENT_CONFIG`, `ORCH_DB`, `ORCH_TICKET`, `BEADS_DIR`, `ORCH_RUN_ID`, `<data_dir>/bin` first on `PATH`). The agent calls back through the wrapper into `beads_orch.app.cli.agent` (P2), which reads the run's `orch.toml` (D7) and either files a question/finding in Beads (D2) or writes the result file (D3). If the agent starts `orch` itself, the refusal guard in `cli.main` (P3) decides. After the agent exits, orch scans `/proc/*/environ` (D6) for the run marker and signals matches, restores the ticket, re-checks the install, reads the result file, and appends failures to the ticket history (D4), which the next prompt contains. `orch pending`/`status` (P4) list closed tickets that still carry hold labels to the operator.
 
 ```mermaid
 flowchart LR
@@ -80,7 +80,7 @@ flowchart LR
     D8[("D8 agent's cwd: worktree code and data (agent input)")]
   end
   subgraph AIZ["orch code on agent input (trusted code, untrusted arguments)"]
-    P2["P2 beads_orch.agentcli: ask, backlog, ids (ADR-0051), result"]
+    P2["P2 beads_orch.app.cli.agent: ask, backlog, ids (ADR-0051), result"]
     P3["P3 cli.main refusal guard (orch started by an agent)"]
   end
   D2[("D2 Beads DB of the run's repo (written by orch and by agents)")]
@@ -353,7 +353,7 @@ flowchart LR
   end
   subgraph AOZ["Agent zone (untrusted)"]
     E1[/"E1 Agent CLI (planner, security reviewer, answerer, any role)"/]
-    P2["P2 beads_orch.agentcli ask (runs cli.cmd_ask)"]
+    P2["P2 beads_orch.app.cli.agent ask (runs cli.cmd_ask)"]
     D3[(".orch-result.json = D3")]
   end
   D2[("D2 Beads DB of each repo in [repos]")]
@@ -408,7 +408,7 @@ flowchart LR
     D15[("D15 agent tool session store")]
   end
   subgraph AIZ["orch code on agent input (trusted code, untrusted arguments)"]
-    P2["P2 beads_orch.agentcli result"]
+    P2["P2 beads_orch.app.cli.agent result"]
   end
   E4[/"E4 Notification channel (ntfy URL or notify hook)"/]
 
@@ -527,7 +527,7 @@ flowchart LR
     D17[("D17 any other path the agent can write (/tmp copies, wrong dir)")]
   end
   subgraph AIZ["orch code on agent input (trusted code, untrusted arguments)"]
-    P2["P2 beads_orch.agentcli result"]
+    P2["P2 beads_orch.app.cli.agent result"]
   end
 
   P1 -->|"F114 RESULT_PATH = str(result_path(cwd)) · CLEAR"| P27
@@ -1646,7 +1646,7 @@ flowchart LR
   end
   subgraph AOZ["Agent zone (untrusted)"]
     E1[/"E1 Agent CLI and every descendant (any agent with bd)"/]
-    P2["P2 beads_orch.agentcli result (depends_on type check)"]
+    P2["P2 beads_orch.app.cli.agent result (depends_on type check)"]
     P125["P125 cli.cmd_ask deferral (runs in the agent's process via orch-agent ask)"]
     D2[("D2 Beads DB: TEST:/Files: text, titles, blocks dependencies, labels, close reasons")]
     D3[(".orch-result.json = D3: status, summary, depends_on")]
@@ -1884,7 +1884,7 @@ Four properties matter:
 - **The reuse fingerprint does not change.** `ORCH_GATE_WORKERS` reaches the gate only through the environment, like the temp dirs of ADR-0042, so a gate that passed with 12 workers is not repeated with 2, and the variable cannot make a failing tree count as passed.
 - **A broken file never stops a running loop.** On reload the last valid settings stay; at `orch run` start exit 2 is intended, like a `ConfigError` of `orch.toml`.
 
-**Implementation status (checked against the code on this branch, 2026-10-26).** Implemented. `src/beads_orch/schedule.py` is the one reader of D-MS (`settings_path`, `load`, `active`, `describe`, `start`, `reload_if_changed`, `update`, `current`, `now`); it imports only the standard library, `flow` and `util`. `loop.run` calls `schedule.start()` at startup (exit 2 on `ScheduleError`) and `schedule.reload_if_changed()` and `schedule.update(...)` right after `C.reload_if_changed()` in every pass, joins `tickets` to the dispatch hold and skips `_merge_pending_ready` and `pipeline.tick` for `merges` and `pipeline`. `adapters.gate.stage_run` adds `ORCH_GATE_WORKERS` and passes `nice` from `schedule.current()` unless called with `profile=False` (only `probe_gate`); `agents.run_agent` passes `nice` and no worker count; `util.sh(..., group=True, nice=...)` calls `os.setpriority(os.PRIO_PGRP, p.pid, nice)` after `Popen` and logs an `OSError`. `cli.cmd_status` and the doctor check `machine-settings` load the file read-only. `cli`, `doctor`, `gitops` and `agents` import `schedule` only inside functions, so `orch-agent` (`agentcli`) never loads it. The OH7 defect is fixed: `ScheduleError` replaces non-printable characters of the whole message (path, key and problem) with `?`, and `describe` cleans the path, the zone name and the error text, so the start error, the `schedule reload failed` line and the `orch status` block print no raw control character. The controls below are the design of ADR-0045 and the spec requirements REQ-255 to REQ-262 (class `spec`), with the tests listed in the mapping below. Their Requirement index lines are in the index; `tests/unit/test_req_index.py` resolves `spec` lines against living specs and the specs of open changes, so the `test_req255_…` … `test_req262_…` tests pass before the change is archived. No `security` REQ is derived here: no surface adds a new trust-boundary crossing or a new class of untrusted input (see "Trust zone of D-MS").
+**Implementation status (checked against the code on this branch, 2026-10-26).** Implemented. `src/beads_orch/platform/schedule.py` is the one reader of D-MS (`settings_path`, `load`, `active`, `describe`, `start`, `reload_if_changed`, `update`, `current`, `now`); it imports only the standard library, `flow` and `util`. `loop.run` calls `schedule.start()` at startup (exit 2 on `ScheduleError`) and `schedule.reload_if_changed()` and `schedule.update(...)` right after `C.reload_if_changed()` in every pass, joins `tickets` to the dispatch hold and skips `_merge_pending_ready` and `pipeline.tick` for `merges` and `pipeline`. `adapters.gate.stage_run` adds `ORCH_GATE_WORKERS` and passes `nice` from `schedule.current()` unless called with `profile=False` (only `probe_gate`); `agents.run_agent` passes `nice` and no worker count; `util.sh(..., group=True, nice=...)` calls `os.setpriority(os.PRIO_PGRP, p.pid, nice)` after `Popen` and logs an `OSError`. `cli.cmd_status` and the doctor check `machine-settings` load the file read-only. `cli`, `doctor`, `gitops` and `agents` import `schedule` only inside functions, so `orch-agent` (`agentcli`) never loads it. The OH7 defect is fixed: `ScheduleError` replaces non-printable characters of the whole message (path, key and problem) with `?`, and `describe` cleans the path, the zone name and the error text, so the start error, the `schedule reload failed` line and the `orch status` block print no raw control character. The controls below are the design of ADR-0045 and the spec requirements REQ-255 to REQ-262 (class `spec`), with the tests listed in the mapping below. Their Requirement index lines are in the index; `tests/unit/test_req_index.py` resolves `spec` lines against living specs and the specs of open changes, so the `test_req255_…` … `test_req262_…` tests pass before the change is archived. No `security` REQ is derived here: no surface adds a new trust-boundary crossing or a new class of untrusted input (see "Trust zone of D-MS").
 
 ## Parallel-dispatch surfaces (ADR-0046)
 
@@ -1951,7 +1951,7 @@ Three properties matter:
 
 - **`runs` is a per-entry section of `save_state`** (PD8): `runs` is in `state._DICT_SECTIONS`. Tests: `tests/unit/test_state.py::test_req264_runs_entries_of_two_state_copies_are_both_kept` and `::test_req264_tickets_entries_of_two_state_copies_are_both_kept_and_runs_end_empty`.
 - **Every reader run uses its slot, not `C.snap`** (PD4): the answerer, the ranker, the planner kinds and the system roles run in their leased slot with its result path, and `_run_once` deletes only its own result file. Tests: `tests/integration/test_gitops.py::test_req269_two_readers_at_once`, `::test_req269_plan_reads_its_own_slot`, `tests/integration/test_snapshot_slots.py::test_req269_answer_and_rank_at_once_use_their_own_slot` and `::test_req269_run_once_deletes_only_its_own_result`.
-- **The Jobs block cleans every printed field** (PD9): `cli._job_lines` prints every value from `runs`, an old `running` marker and `pool.json` through `flow.one_line`. Test: `tests/integration/test_req_status_text.py::test_req274_no_raw_control_characters`.
+- **The Jobs block cleans every printed field** (PD9): `cli._job_lines` prints every value from `runs`, an old `running` marker and `pool.json` through `core.text.one_line`. Test: `tests/integration/test_req_status_text.py::test_req274_no_raw_control_characters`.
 
 ## Id-allocation assessment (ADR-0051)
 
@@ -1969,7 +1969,7 @@ flowchart LR
     D22[("D22 ticket, docs/, release branches: agent commits, unreviewed")]
   end
   subgraph AIZ["orch code on agent input (trusted code, untrusted arguments)"]
-    P2["P2 beads_orch.agentcli: ask, backlog, ids, result"]
+    P2["P2 beads_orch.app.cli.agent: ask, backlog, ids, result"]
     P147["P147 cli.cmd_ids: check, scan, reserve"]
   end
 
@@ -2026,7 +2026,7 @@ flowchart LR
 
 ### Data flow of engine settings, classification, leases, start clean-up, snapshot and sweep
 
-The operator (E2) writes `[containers]` into D7; P128 checks it and hands the settings, with the endpoint resolved from a secret reference where one is used, to P150 (F583). P150 `containers.py` is the only process that starts engine or compose programs. It classifies the engine with `info --format json` through the endpoint (F584). A lease checks that `base_rev` is on the base branch and writes the compose file from `git show <base_rev>:<path>` of the main checkout into a fresh `0700` directory below orch's temporary directory (F585), creates the project without starting it (F586), inspects every container of the project and every named volume a container mounts (F587; the volume's `Driver` and `Options`, because a `local` volume with `driver_opts` `o: bind` is a host path that container `inspect` reports as `Type: volume`, REQ-423 (b)), starts it only when the check passes (F588) and tears it down on every exit (F589). At `orch run` start, after the instance lock, P40 has P150 remove this workspace's leftover objects (F590). Around every agent run P1 has P150 take a snapshot of the engine's object ids (F591) and sweep new ones afterwards (F592); the log and the ticket's history get one line per object and one summary line (F593). Doctor's `containers` check (P50) calls P150 and prints the variant (F594). P1 starts the agent without the seven engine variables (F595). A same-uid agent (E1) can still reach the engine directly, outside every designed flow (F596; the R-180 class, and R-181 for an opted-in rootful engine). (added by beads-orch-0uek.23) During F586 the compose program itself can read operator host files and orch's environment (D47) when the compose file names an absolute or `../` path in `env_file`, `label_file`, `build`, `extends` or `include`, or interpolates `${VAR}`; F597 is that threat path, not a designed flow (R-188), closed by the amended REQ-423. (beads-orch-0uek.47) A YAML tag (`!!binary` of the key name, decoded by docker compose) hides such a key from the word rule; REQ-423 (e) refuses any `!` in the compose text as well.
+The operator (E2) writes `[containers]` into D7; P128 checks it and hands the settings, with the endpoint resolved from a secret reference where one is used, to P150 (F583). P150 `adapters/containers.py` is the only process that starts engine or compose programs. It classifies the engine with `info --format json` through the endpoint (F584). A lease checks that `base_rev` is on the base branch and writes the compose file from `git show <base_rev>:<path>` of the main checkout into a fresh `0700` directory below orch's temporary directory (F585), creates the project without starting it (F586), inspects every container of the project and every named volume a container mounts (F587; the volume's `Driver` and `Options`, because a `local` volume with `driver_opts` `o: bind` is a host path that container `inspect` reports as `Type: volume`, REQ-423 (b)), starts it only when the check passes (F588) and tears it down on every exit (F589). At `orch run` start, after the instance lock, P40 has P150 remove this workspace's leftover objects (F590). Around every agent run P1 has P150 take a snapshot of the engine's object ids (F591) and sweep new ones afterwards (F592); the log and the ticket's history get one line per object and one summary line (F593). Doctor's `containers` check (P50) calls P150 and prints the variant (F594). P1 starts the agent without the seven engine variables (F595). A same-uid agent (E1) can still reach the engine directly, outside every designed flow (F596; the R-180 class, and R-181 for an opted-in rootful engine). (added by beads-orch-0uek.23) During F586 the compose program itself can read operator host files and orch's environment (D47) when the compose file names an absolute or `../` path in `env_file`, `label_file`, `build`, `extends` or `include`, or interpolates `${VAR}`; F597 is that threat path, not a designed flow (R-188), closed by the amended REQ-423. (beads-orch-0uek.47) A YAML tag (`!!binary` of the key name, decoded by docker compose) hides such a key from the word rule; REQ-423 (e) refuses any `!` in the compose text as well.
 
 ```mermaid
 flowchart LR
@@ -2100,7 +2100,7 @@ flowchart LR
     P129["P129 secrets.resolve (env, then keyring; no cache)"]
     P50["P50 doctor registry"]
     P64["P64 loop._merge_pending_ready (existing merge path)"]
-    P151["P151 reviewreq.py: sync_unit, read_approval, http_json, GitHub and GitLab providers (provider plugins run here, contained)"]
+    P151["P151 adapters/reviewreq.py: http_json, GitHub and GitLab providers; app/reviewreq.py: sync_unit, read_approval (provider plugins run here, contained)"]
     P152["P152 gitops.push_review_branch: branch rule, published-base check, the only git push"]
     P153["P153 doctor check review-requests (local; network only with --live)"]
   end

@@ -4,11 +4,11 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from beads_orch import agents
+from beads_orch.adapters.strategies import Strategy
+from beads_orch.app import agents
 from beads_orch.app import gate as gates
-from beads_orch.config import C
-from beads_orch.hooks import STRATEGIES
-from beads_orch.strategies import Strategy
+from beads_orch.platform.config import C
+from beads_orch.platform.hooks import STRATEGIES
 from tests.integration.test_req_gate_reuse import _git, _issue
 
 
@@ -54,8 +54,10 @@ def test_lu9q_agent_gets_fixed_terminal_size(monkeypatch, tmp_path):
     monkeypatch.setattr(C, "tmp_root", tmp_path / "temps", raising=False)
     monkeypatch.setattr(agents, "issue", lambda db, tid: {"id": tid, "labels": []})
     monkeypatch.setattr(agents, "bd_env", lambda db: {})
-    monkeypatch.setattr(agents, "install_fingerprint", lambda: "same")
-    monkeypatch.setattr(agents, "_check_install", lambda *args: None)
+    monkeypatch.setattr("beads_orch.adapters.agents.install_fingerprint", lambda: "same")
+    monkeypatch.setattr("beads_orch.app.agents.install_fingerprint", lambda: "same")
+    monkeypatch.setattr("beads_orch.adapters.agents._check_install", lambda *args: None)
+    monkeypatch.setattr("beads_orch.app.agents._check_install", lambda *args: None)
     monkeypatch.setattr(agents, "restore_ticket", lambda *args: None)
     monkeypatch.setattr(
         agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
@@ -70,8 +72,10 @@ def test_lu9q_agent_gets_fixed_terminal_size(monkeypatch, tmp_path):
     strategy = TestStrategy()
     monkeypatch.setitem(STRATEGIES, "test", strategy)
     monkeypatch.setattr(agents, "tool_strategy", lambda tool: "test")
-    monkeypatch.setattr(agents, "_engine_snapshot", lambda: None)
-    monkeypatch.setattr(agents, "_engine_sweep", lambda *args: [])
+    monkeypatch.setattr("beads_orch.adapters.agents._engine_snapshot", lambda: None)
+    monkeypatch.setattr("beads_orch.app.agents._engine_snapshot", lambda: None)
+    monkeypatch.setattr("beads_orch.adapters.agents._engine_sweep", lambda *args: [])
+    monkeypatch.setattr("beads_orch.app.agents._engine_sweep", lambda *args: [])
 
     agents.run_agent("db", "tool", "prompt", tmp_path, "ticket")
 

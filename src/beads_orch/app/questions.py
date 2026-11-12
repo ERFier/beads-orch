@@ -8,12 +8,16 @@ agent, its prompt and `depends_on`) stays in `kinds.process_answer`.
 
 from __future__ import annotations
 
-from .. import beads, kinds, state, util
 from ..adapters.beads import BeadsTracker
-from ..config import C, all_dbs, is_system_level, key, root_of
+from ..adapters.beads import bd as beads
 from ..core.units import QuestionRecord
+from ..platform import util
+from ..platform.config import C, all_dbs, is_system_level, key, root_of
 from ..services.questions import QuestionRouter, QuestionSettings
+from ..store import state
 from ..store.questions import FileQuestions
+from . import state_text
+from .kinds import common as kinds
 
 
 class LegacyQuestionEffects:
@@ -63,7 +67,7 @@ class LegacyQuestionEffects:
     def answered(self, question: QuestionRecord, by: str) -> None:
         stored = question.stored()
         if question.general:
-            state.add_pending_decision(stored, question.answer)
+            state_text.add_pending_decision(stored, question.answer)
         kinds.emit("answered", question=stored, by=by)
 
     def log(self, line: str) -> None:

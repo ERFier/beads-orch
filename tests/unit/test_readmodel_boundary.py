@@ -11,15 +11,16 @@ from pathlib import Path
 
 import pytest
 
-CLI = Path(__file__).resolve().parents[2] / "src" / "beads_orch" / "cli.py"
-GRAPH = CLI.parent / "graph.py"
-FLOW = CLI.parent / "flow.py"
+SRC = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
+CLI_FILES = sorted((SRC / "app" / "cli").glob("*.py"))  # cli.py until P2-13
+GRAPH = SRC / "app" / "graph.py"
+DISPATCH = (SRC / "app" / "dispatch.py", SRC / "core" / "dispatch.py")
 
 #: Functions that compute state; a view function must read the read model instead.
 COMPUTING = (
     "open_issues ready read_ready closed_with_labels approval_tip change_epic ticket_base "
     "approval.mode approval.stored approval.fingerprint dispatchable dispatch_order order_ready "
-    "flow.stage flow.wip_count flow.in_tree slots.units slots.waiting open_descendants "
+    "app_dispatch.stage app_dispatch.wip_count app_dispatch.in_tree slots.units slots.waiting open_descendants "
     "open_blockers kinds.pick_tool"
 ).split()
 VIEWS = "cmd_status _status cmd_pending cmd_queue _changes_lines _inflight_lines _pipeline_lines"
@@ -78,14 +79,14 @@ def _message(found: list[tuple[str, int, str]]) -> str:
 
 
 def test_req618_boundary_check_on_the_tree() -> None:
-    found = forbidden_calls(CLI.read_text(encoding="utf-8"))
+    found = [f for path in CLI_FILES for f in forbidden_calls(path.read_text(encoding="utf-8"))]
     assert not found, _message(found)
 
 
 def test_req618_old_computation_found() -> None:
-    found = forbidden_calls("def _status(s):\n    return flow.stage(s)\n")
-    assert [(v, n) for v, _, n in found] == [("_status", "flow.stage")]
-    assert "_status" in _message(found) and "flow.stage" in _message(found)
+    found = forbidden_calls("def _status(s):\n    return app_dispatch.stage(s)\n")
+    assert [(v, n) for v, _, n in found] == [("_status", "app_dispatch.stage")]
+    assert "_status" in _message(found) and "app_dispatch.stage" in _message(found)
 
     local = "def cmd_pending(s):\n    from .approval import stored\n    return stored(s)\n"
     assert [(v, n) for v, _, n in forbidden_calls(local)] == [("cmd_pending", "approval.stored")]
@@ -100,9 +101,10 @@ FORBIDDEN_MODULES = (
     "shared",
     "journal",
     "state",
-    "loop",
-    "cli",
-    "gitops",
+    "app.loop",
+    "app.cli",
+    "app.gitops",
+    "adapters.git.ops",
     "adapters.beads",
     "store",
 )
@@ -184,8 +186,11 @@ def graph_findings(source: str) -> list[str]:
 
 
 def removed_helpers() -> list[str]:
-    """The removed helpers still defined at the top level of cli.py or flow.py."""
-    gone = {CLI: "pause_inputs", FLOW: "waiting"}
+    """The removed helpers still defined at the top level of cli.py or the dispatch modules."""
+    gone = {
+        **{path: "pause_inputs" for path in CLI_FILES},
+        **{path: "waiting" for path in DISPATCH},
+    }
     found: list[str] = []
     for path, name in gone.items():
         tree = ast.parse(path.read_text(encoding="utf-8"))

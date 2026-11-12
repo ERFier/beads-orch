@@ -99,9 +99,9 @@ def test_keys_and_titles():
 
 
 def test_req709_byte_budget_pinned_below_argv_limit():
-    from beads_orch import budget
+    from beads_orch.core import budget as core_budget
 
-    assert cs.TEXT_MAX_BYTES < budget.ARGV_MAX_BYTES
+    assert cs.TEXT_MAX_BYTES < core_budget.ARGV_MAX_BYTES
 
 
 def test_req709_fixes_text_is_bounded_in_bytes():

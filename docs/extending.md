@@ -67,7 +67,7 @@ output does not depend on the terminal orch runs in.
 
 ## Container engine (`[containers]`, ADR-0083)
 
-Without a `[containers]` table orch never starts an engine program. With it, `containers.py` (the only module that does) reaches one engine for the workspace: `orch doctor` checks it (`container-engine`), `orch run` removes orch's leftover objects at start, and every agent run is bracketed by a snapshot and a sweep.
+Without a `[containers]` table orch never starts an engine program. With it, `adapters/containers.py` (the only module that does) reaches one engine for the workspace: `orch doctor` checks it (`container-engine`), `orch run` removes orch's leftover objects at start, and every agent run is bracketed by a snapshot and a sweep.
 
 ```toml
 [containers]
@@ -811,7 +811,7 @@ approvers = ["alice"]
 
 ### The push
 
-`gitops.push_review_branch` is the only code that runs `git push`. It pushes only a branch of the unit that matches the branch rules (a configured branch prefix; never a base branch, the release branch or a tag), only after the published-base check, and as `git push --porcelain --no-follow-tags --no-verify <remote> <tip>:refs/heads/<branch>`: fast-forward only, never with `+`, `--force`, `--tags`, `--mirror` or `--delete`. The published-base check runs `git ls-remote --heads <remote> refs/heads/<base>`; the remote base must exist locally and contain the merge base of the branch and the base branch, otherwise orch pushes nothing (`base not published`, or `remote base unknown`: fetch it first). So the push contains only the unit's own commits, never local base history you have not pushed. A rejected push (`review branch diverged`) is not retried with force. Credentials are your git configuration (credential helper or SSH key).
+`adapters.git.ops.push_review_branch` is the only code that runs `git push`. It pushes only a branch of the unit that matches the branch rules (a configured branch prefix; never a base branch, the release branch or a tag), only after the published-base check, and as `git push --porcelain --no-follow-tags --no-verify <remote> <tip>:refs/heads/<branch>`: fast-forward only, never with `+`, `--force`, `--tags`, `--mirror` or `--delete`. The published-base check runs `git ls-remote --heads <remote> refs/heads/<base>`; the remote base must exist locally and contain the merge base of the branch and the base branch, otherwise orch pushes nothing (`base not published`, or `remote base unknown`: fetch it first). So the push contains only the unit's own commits, never local base history you have not pushed. A rejected push (`review branch diverged`) is not retried with force. Credentials are your git configuration (credential helper or SSH key).
 
 ### The `Provider` interface
 
@@ -849,7 +849,8 @@ A failed push or request stores a fixed reason, logs one line, sends one notific
 A plugin registers a class with `hooks.review_provider`, under the rules of `gate_backend`: the name matches `[a-z][a-z0-9-]{0,39}`, `github` and `gitlab` are reserved, and a second plugin registration replaces the first with a log line.
 
 ```python
-from beads_orch import hooks, reviewreq
+from beads_orch.adapters import reviewreq
+from beads_orch.platform import hooks
 
 
 @hooks.review_provider("gitea")
@@ -1297,8 +1298,8 @@ orch pipeline skip STEP [--repo DB]
 A plugin adds a step kind in the module or file listed under `[plugins]`, the same way as a kind:
 
 ```python
-from beads_orch.hooks import step_kind
-from beads_orch.pipeline import Outcome
+from beads_orch.platform.hooks import step_kind
+from beads_orch.app.pipeline.run import Outcome
 
 
 @step_kind("deploy:")
@@ -1618,7 +1619,7 @@ enabled = false
 
 A secret key is an `orch.toml` key that takes either a literal string or a reference table such as `{ secret = "ntfy-url" }` or `{ secret = "ntfy-token", env = "NTFY_TOKEN" }`. The value comes from the environment first, then from the system keyring (service `[secrets] keyring_service`, default `beads-orch`; the optional extra `beads-orch[keyring]`). Today the keys are `[notify] ntfy_url` and `[notify] ntfy_token`.
 
-A later change adds a key by appending `(section, key)` to `SECRET_KEYS` in `secrets.py`. The load check, `orch secret list` and `check`, the doctor check and the child-environment drop then cover it. Read the value at use, never at load:
+A later change adds a key by appending `(section, key)` to `SECRET_KEYS` in `platform/secrets.py`. The load check, `orch secret list` and `check`, the doctor check and the child-environment drop then cover it. Read the value at use, never at load:
 
 ```python
 secrets.resolve(C.raw[section].get(key), (section, key), C.keyring_service)
@@ -1881,7 +1882,7 @@ Prompts are `string.Template` texts. Placeholders:
 | `$ROLES` | the roles a planner may use at the ticket's level, one line per role in the order of `[roles]`, joined by newlines: ``- `role:<name>` – <description> (tools: <tool> (<family>, <model>), …)``. Only roles with a description, kind `work` or `plan`, not `plannable = false`, not a pipeline's `propose_role`, and at least one available tool (no `cmd`, or its program resolves) are listed; family and model appear only when set. Without any such role: `- (no plannable roles configured)`. Computed only when the prompt uses it, never cached |
 | `$REFERENCE`, `$REPOS`, `$SNAPSHOT` | read-only directories, the repo overview, the snapshot root |
 
-The ticket section of every role's prompt (`agents.ticket_context`) holds the title and description, then, when the ticket's own notes field is not empty, `## Ticket notes` with that text, then answered questions, findings, earlier attempts, decisions and memories. Notes of the parent, epic or change ticket and `bd` comments are not added.
+The ticket section of every role's prompt (`app.agents.ticket_context`) holds the title and description, then, when the ticket's own notes field is not empty, `## Ticket notes` with that text, then answered questions, findings, earlier attempts, decisions and memories. Notes of the parent, epic or change ticket and `bd` comments are not added.
 
 **Prompt parts and the budget ([ADR-0107](adr/0107-prompt-budget.md)).** A prompt is a list of parts, each with a kind; a prompt override and a plugin see these kinds. The prompt sent is their concatenation, cut to the run's budget (see "Prompt budget" in [architecture.md](architecture.md#prompt-budget)). `orch prompts show` prints `<bytes> B, ~<tokens> tok` per part and, for a cut part, `cut from <orig> B`; its last line shows the budget, the tool, its `context_tokens` and the share. `--tool T` picks one of the role's tools and `--json` adds `bytes`, `tokens`, `cut` and `budget`. The journal line of an agent run carries `prompt` (`bytes`, `tokens`, `budget`, `context_tokens`, `cut`). The budget shown and journaled is the argv-clamped one for argv tools (REQ-657).
 
@@ -2045,8 +2046,8 @@ files   = ["orch-plugins/ci.py"]     # files relative to orch.toml
 A kind is a processor for every role with `kind = "<name>"`:
 
 ```python
-from beads_orch.beads import bd_close
-from beads_orch.hooks import kind
+from beads_orch.adapters.beads.bd import bd_close
+from beads_orch.platform.hooks import kind
 
 
 @kind("echo")
@@ -2056,15 +2057,15 @@ def echo(db, issue, role, rc, state):
     bd_close(db, issue["id"], "echoed")
 ```
 
-A processor must leave the ticket in a state where it is not picked up again forever. Close it, set it back to `open` with a dependency or hold label, or call `beads_orch.kinds.needs_human`. For agent work, reuse the helpers in `beads_orch.gitops`, `beads_orch.agents` and `beads_orch.kinds` (`worktree`, `render`, `run_agent`, `fail`, `merge_or_hold`) instead of re-implementing them.
+A processor must leave the ticket in a state where it is not picked up again forever. Close it, set it back to `open` with a dependency or hold label, or call `beads_orch.app.kinds.common.needs_human`. For agent work, reuse the helpers in `beads_orch.app.gitops`, `beads_orch.app.agents` and `beads_orch.app.kinds.common` (`worktree`, `render`, `run_agent`, `fail`, `merge_or_hold`) instead of re-implementing them.
 
 ### Plugin strategies
 
 A strategy is the CLI-specific part of an agent run. Register a `Strategy` subclass under the name that tools use in `agent = "<name>"`:
 
 ```python
-from beads_orch.hooks import strategy
-from beads_orch.strategies import Strategy
+from beads_orch.platform.hooks import strategy
+from beads_orch.adapters.strategies import Strategy
 
 
 @strategy("my-agent")
@@ -2124,7 +2125,7 @@ Probes run with a fixed argument list, a 10 s timeout, the user's environment pl
 `orch doctor` runs a registry of checks. A plugin adds its own in the module or file listed under `[plugins]`; registration happens at import time:
 
 ```python
-from beads_orch import doctor
+from beads_orch.app import doctor
 
 
 def remote_access(ctx: doctor.Context) -> list[doctor.Result]:
@@ -2143,11 +2144,11 @@ doctor.register(doctor.Check("remote-access", "repo", remote_access, doc="remote
 - **Containment.** A plugin check runs only in `orch doctor`, never in preflight (`orch run`) or the loop, so a plugin can still never stop the loop. An exception inside a check, or a return value that is not a list of `Result` with a valid status and string message and hint, becomes a `fail` line and the next check runs. Every message and hint has its non-printable characters replaced and is cut in length.
 - **Read-only and bounded.** A plugin check must be read-only: it writes nothing to Beads, git or orch's state. It must also bound its own run time (pass a timeout to every subprocess or request). orch cannot interrupt a check that hangs, and a `BaseException` such as `SystemExit` is not contained (R-83 in [security/risk-register.md](security/risk-register.md), accepted).
 - The built-in `prompts-dir` host check warns when a file in `prompts_dir` differs from its bundled prompt or cannot be read; it reports `ok` when copies match.
-- **Older versions.** A plugin that calls `doctor.register` fails to import on a version without `beads_orch.doctor`. A plugin that must also run there guards the import:
+- **Older versions.** A plugin that calls `doctor.register` fails to import on a version without `beads_orch.app.doctor`. A plugin that must also run there guards the import:
 
   ```python
   try:
-      from beads_orch import doctor
+      from beads_orch.app import doctor
   except ImportError:  # older orch without `orch doctor`
       doctor = None
 
@@ -2158,7 +2159,7 @@ doctor.register(doctor.Check("remote-access", "repo", remote_access, doc="remote
 ### Hooks
 
 ```python
-from beads_orch.hooks import on
+from beads_orch.platform.hooks import on
 
 
 @on("merged")
@@ -2198,8 +2199,8 @@ Hooks run in the dispatcher process with the operator's rights. An exception in 
 A channel delivers one notification. Register it with `hooks.channel`, then name it in `[notify] channels` or in the `channels` of an event:
 
 ```python
-from beads_orch import hooks, secrets
-from beads_orch.config import C
+from beads_orch.platform import hooks, secrets
+from beads_orch.platform.config import C
 
 
 @hooks.channel("chat")
@@ -2220,14 +2221,14 @@ def chat(n) -> bool:
 
 A gate backend is plugin code that runs a stage's gate in place of the built-in `shell` backend, which is today's gate (the gate shell, `gate_setup`, `ORCH_GATE_STATUS`, `classify_gate`) and the default of every stage. orch keeps the controller parts: the choice of the command (`TEST:` line, `gate_rules`), reuse, admission, the timeout, rerun, flaky counting, the journal line and the send-back. A backend only says how a gate is executed and what came out. Register it with `hooks.gate_backend(name)`; the name matches `[a-z][a-z0-9-]{0,39}`, `shell` is reserved, and a second registration of a name replaces the first with a log line. orch makes one instance per gate run and passes the backend's options table.
 
-Two kinds, set by `kind` (subclass `LocalBackend` or `RemoteBackend` from `beads_orch.gatebackends`). Both implement `available() -> str | None` (`None` when it can run, else a short reason for `orch doctor`) and `fingerprint(request) -> str` (a digest of what the backend runs, for [gate reuse](architecture.md#gate-reuse); it should only read files, and a raising `fingerprint` turns reuse off for that gate and never fails it).
+Two kinds, set by `kind` (subclass `LocalBackend` or `RemoteBackend` from `beads_orch.adapters.gatebackends`). Both implement `available() -> str | None` (`None` when it can run, else a short reason for `orch doctor`) and `fingerprint(request) -> str` (a digest of what the backend runs, for [gate reuse](architecture.md#gate-reuse); it should only read files, and a raising `fingerprint` turns reuse off for that gate and never fails it).
 
 - **Local:** `argv(request) -> list[str]` returns the argument list; orch starts the process itself, in the worktree, with admission, the process group, `nice`, the timeout and the resource readings. `parse(request, rc, output) -> dict` turns the exit code and output into a result. The backend never starts a process.
 - **Remote:** `submit(request) -> str` returns a handle for the request's `commit`; `poll(handle) -> dict | None` returns `None` while queued or running.
 
 A backend may set `definition`, a tuple of globs of the files that define what it runs (see below).
 
-**Adapter names.** A built-in backend in `gatebackends.py` uses only these public names of `adapters/gate.py`: `as_text`, `files_collection_failure`, `gate_hang`, `gate_hung_seen`, `gate_profile`, `gate_readings`, `gate_script`, `gate_started`, `gate_tree`, `GateRun`, `hang_dict`, `head`, `remove_status`, `run_root`, `safe`, `status_word`, `take_hang`, `take_profile`, `take_readings` and `take_started`. They are the adapter's contract (ADR-0163 Decision 3): a rename changes `gatebackends.py` in the same change. Names with a leading underscore are private. A plugin backend should not import `adapters.gate`; it uses the `Request`, `Result` and `LocalBackend`/`RemoteBackend` API described here.
+**Adapter names.** A built-in backend in `adapters/gatebackends.py` uses only these public names of `adapters/gate.py`: `as_text`, `files_collection_failure`, `gate_hang`, `gate_hung_seen`, `gate_profile`, `gate_readings`, `gate_script`, `gate_started`, `gate_tree`, `GateRun`, `hang_dict`, `head`, `remove_status`, `run_root`, `safe`, `status_word`, `take_hang`, `take_profile`, `take_readings` and `take_started`. They are the adapter's contract (ADR-0163 Decision 3): a rename changes `adapters/gatebackends.py` in the same change. Names with a leading underscore are private. A plugin backend should not import `adapters.gate`; it uses the `Request`, `Result` and `LocalBackend`/`RemoteBackend` API described here.
 
 #### Request and result
 
@@ -2308,8 +2309,8 @@ A backend is plugin code with the trust of `[plugins]`: it runs with the dispatc
 ```python
 import sys
 
-from beads_orch.gatebackends import LocalBackend
-from beads_orch.hooks import gate_backend
+from beads_orch.adapters.gatebackends import LocalBackend
+from beads_orch.platform.hooks import gate_backend
 
 
 @gate_backend("fake-local")
@@ -2338,7 +2339,7 @@ A plugin can register a feature for an opt-in `orch.toml` setting that leaves a 
 Use one of three patterns: rely on the default `configured` check, which considers the feature set up when any declared key exists; provide `applies` when the feature is relevant only to some configurations; or provide `configured` and `check` when setup or consistency needs custom logic. `check` runs only after the feature is applicable and configured.
 
 ```python
-from beads_orch import hooks
+from beads_orch.platform import hooks
 
 
 hooks.register_feature(
@@ -2375,12 +2376,12 @@ beads-orch is developed with its own workflow. Add it to your workspace like any
 
 Code inside orch reaches Beads and git through two ports in `src/beads_orch/ports/` ([Target architecture](architecture-target.md), ADR-0119). They are `typing.Protocol` classes marked `runtime_checkable`, so any object with the right methods satisfies them:
 
-- **`Tracker`** (`ports/tracker.py`) covers one Beads database. The adapter is `adapters.beads.BeadsTracker`, obtained with `tracker(db)`. Every method makes one call to a named function in `beads.py`, so the pass cache, the call counting and the per-database lock apply to it. No module other than `beads.py` calls `beads.bd`.
+- **`Tracker`** (`ports/tracker.py`) covers one Beads database. The adapter is `adapters.beads.BeadsTracker`, obtained with `tracker(db)`. Every method makes one call to a named function in `adapters/beads/bd.py`, so the pass cache, the call counting and the per-database lock apply to it. No module other than `adapters/beads/bd.py` calls `bd`.
 - **`Vcs`** (`ports/vcs.py`) covers one repo. The adapter is `adapters.git.GitVcs`, obtained with `vcs(db)`. It contains the single branch mover of ADR-0019: `merge_into(source, target, *, allowed, trailers=()) -> MergeOutcome` and `move_branch(target, new, old, *, allowed, message="") -> MoveOutcome`. The `allowed` predicate is required and stays policy in `gitops` (`movable`, `release_movable`). A target it rejects gets kind `refused` before anything is read or written. `adapters/git.py` is the only module that passes `update-ref` or `commit-tree` to git.
 
 `tests/unit/test_port_boundaries.py` checks both rules in the gate.
 
-**Fakes for tests.** `tests/fakes/tracker.py` has `MemoryTracker`, an in-memory issue database with no process or filesystem access. `tests/fakes/vcs.py` has `MemoryVcs`, with commits, refs and checkouts in memory under a given root. Use them in unit tests instead of patching `beads.bd` or `gitops.git` one attribute at a time. The fake `bd` binary in `tests/fakes/bd` stays: `BeadsTracker` runs against it.
+**Fakes for tests.** `tests/fakes/tracker.py` has `MemoryTracker`, an in-memory issue database with no process or filesystem access. `tests/fakes/vcs.py` has `MemoryVcs`, with commits, refs and checkouts in memory under a given root. Use them in unit tests instead of patching `bd.bd` or `ops.git` one attribute at a time. The fake `bd` binary in `tests/fakes/bd` stays: `BeadsTracker` runs against it.
 
 **Contract suites.** `tests/integration/test_contract_tracker.py` runs each case against `BeadsTracker` over the fake `bd` and against `MemoryTracker`. `tests/integration/test_contract_vcs.py` runs each case against `GitVcs` over a temporary git repo and against `MemoryVcs`. Each suite also checks that both implementations are instances of the Protocol and that each public method has the Protocol's signature. A new adapter or fake for either port is added as one more parameter of its suite and must pass every case. A change to a port changes its Protocol, both implementations and the suite together.
 

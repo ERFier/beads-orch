@@ -6,17 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates, pipeline
-from beads_orch.candidates import (
-    CandidatesError,
-    RankInput,
-    build_bug_input,
-    build_final_input,
-    input_text,
-    is_candidate,
-)
-from beads_orch.config import C
-from beads_orch.specs import change_group as real_change_group
+from beads_orch.adapters.specs import change_group as real_change_group
+from beads_orch.app import candidates
+from beads_orch.app.candidates import build_bug_input, build_final_input, is_candidate
+from beads_orch.app.pipeline import run as pipeline
+from beads_orch.core import candidates as core_candidates
+from beads_orch.core.candidates import CandidatesError, RankInput, input_text
+from beads_orch.platform.config import C
+from beads_orch.platform.config import C as config_C
 from beads_orch.store.runs import runs
 
 NOW = datetime(2026, 10, 19, 9, 0, 0, tzinfo=UTC)
@@ -63,11 +60,12 @@ def world(monkeypatch, tmp_path):
 
     jp = tmp_path / "journal.jsonl"
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     monkeypatch.setattr(candidates, "all_issues", all_issues)
     monkeypatch.setattr(candidates, "issue", issue)
     monkeypatch.setattr(candidates.journal, "path", lambda: jp)
     monkeypatch.setattr(candidates.journal, "read", lambda: w.lines or [])
-    monkeypatch.setattr(candidates.specs, "change_group", lambda repo, tid, cache, s: tid)
+    monkeypatch.setattr("beads_orch.adapters.specs.change_group", lambda repo, tid, cache, s: tid)
     return w, jp
 
 
@@ -97,9 +95,9 @@ def test_req137_b_limits_and_omitted(world):
     w.rows = [row(1)]
     w.details["x-1"] = {"title": "t" * 500, "description": "d" * 5000, "notes": "n" * 1201}
     c = build(w).doc["candidates"][0]
-    assert len(c["goal"]) <= candidates.SUMMARY_MAX and c["goal"].endswith(" [cut by orch]")
+    assert len(c["goal"]) <= core_candidates.SUMMARY_MAX and c["goal"].endswith(" [cut by orch]")
     assert c["text_chars"] == 5000 + 1201 and "description" not in c and "notes" not in c
-    assert len(c["title"]) <= candidates.SUMMARY_TITLE_MAX + len(" [cut by orch]")
+    assert len(c["title"]) <= core_candidates.SUMMARY_TITLE_MAX + len(" [cut by orch]")
     w.rows = [row(i) for i in range(1, 151)]
     w.details = {}
     doc = build(w).doc
@@ -170,11 +168,14 @@ def test_req235_ranking_input_reuses_rows(world, monkeypatch):
         pytest.fail("change grouping made an extra Beads call")
 
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
     monkeypatch.setattr(candidates, "all_issues", all_issues)
-    monkeypatch.setattr(candidates.specs, "change_group", real_change_group)
-    monkeypatch.setattr(candidates.specs, "all_issues", unexpected)
-    monkeypatch.setattr(candidates.specs, "issue", unexpected)
-    monkeypatch.setattr(candidates.specs.C, "repos", {"x": {}, "y": {}}, raising=False)
+    monkeypatch.setattr("beads_orch.adapters.specs.change_group", real_change_group)
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", unexpected)
+    monkeypatch.setattr("beads_orch.adapters.specs.all_issues", unexpected)
+    monkeypatch.setattr("beads_orch.app.specs.issue", unexpected)
+    monkeypatch.setattr("beads_orch.adapters.specs.issue", unexpected)
+    monkeypatch.setattr(config_C, "repos", {"x": {}, "y": {}}, raising=False)
     w.lines = [
         {"type": "agent", "repo": repo, "ticket": tid, "duration_s": 1}
         for repo, tid in (
@@ -359,6 +360,7 @@ def test_req137_a_details_sorting_and_links(world):
 def test_req137_a_fixed_data_and_keys(world, monkeypatch):
     w, _ = world
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
     s = {
         "expedited": [
             {"db": "x", "kind": "ticket", "id": "x-1", "since": "t"},
@@ -427,7 +429,7 @@ def test_req293_hostile_pins_stay_out_of_the_ranking_input(world, monkeypatch):
     s = {"candidates": {"v": 1, "pins": ["-h", "x-1;rm", "x 2", "x-3"]}}
     inp = build(w, s)
     assert inp.spent == (("x-3", "closed"),) and inp.doc["pinned"] == []
-    assert not [t for t in shown if not candidates.id_ok(t)]
+    assert not [t for t in shown if not core_candidates.id_ok(t)]
     assert not any(bad in input_text(inp) for bad in ("-h", "rm", "x 2"))
 
 
@@ -448,6 +450,7 @@ def test_req293_ranking_input_is_idempotent_and_keeps_pin_order(world):
 def test_req293_pin_open_in_another_repo_is_kept_by_the_ranking_input(world, monkeypatch):
     w, _ = world
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x", "y"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x", "y"])
     per_db = {"x": [row(1, status="closed")], "y": [row(1)]}
     monkeypatch.setattr(candidates, "all_issues", lambda db: per_db[db])
     inp = build(w, {"candidates": {"v": 1, "pins": ["x-1"]}})
@@ -475,11 +478,11 @@ def test_req137_b_cap_holds_for_a_large_backlog(world):
     for r in w.rows:
         w.details[r["id"]] = {"title": "T" * 200, "description": "d" * 5000, "notes": "n" * 5000}
     inp = build(w)
-    candidates.trim_final(inp, candidates.RANK_STEP_MAX, 0)
+    candidates.trim_final(inp, core_candidates.RANK_STEP_MAX, 0)
     text = input_text(inp)
-    assert len(text.encode()) <= candidates.RANK_STEP_MAX
+    assert len(text.encode()) <= core_candidates.RANK_STEP_MAX
     assert inp.doc["candidates"]
-    assert len(inp.doc["omitted"]) <= candidates.OMITTED_MAX
+    assert len(inp.doc["omitted"]) <= core_candidates.OMITTED_MAX
     assert json.loads(text) == inp.doc
 
 
@@ -498,10 +501,11 @@ def test_req137_b_metrics_survive_non_dict_issue(world, monkeypatch):
     w.lines = [{"repo": "x", "ticket": "t1", "agent_s": 1}]
     monkeypatch.undo()
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["x"])
     monkeypatch.setattr(candidates, "all_issues", lambda db: [])
     monkeypatch.setattr(candidates.journal, "path", lambda: jp)
     monkeypatch.setattr(candidates.journal, "read", lambda: w.lines)
-    monkeypatch.setattr(candidates.specs, "change_group", lambda *a: [].get("x"))
+    monkeypatch.setattr("beads_orch.adapters.specs.change_group", lambda *a: [].get("x"))
     inp = build(None, {"specs": {"x:openspec/changes/c": {"epic": "e"}}})
     assert inp.doc["changes"][0]["state"] == "in progress"
     assert "runs" not in inp.doc["changes"][0]
@@ -554,7 +558,7 @@ def test_req137_b_summary_goal_is_cut_with_note(world):
     w.rows = [row(1)]
     w.details["x-1"] = {"title": "t", "description": "d" * 5000, "notes": "n" * 5000}
     c = build(w).doc["candidates"][0]
-    assert len(c["goal"]) <= candidates.SUMMARY_MAX and c["goal"].endswith(" [cut by orch]")
+    assert len(c["goal"]) <= core_candidates.SUMMARY_MAX and c["goal"].endswith(" [cut by orch]")
     assert c["text_chars"] == 10_000
 
 
@@ -568,15 +572,15 @@ def test_req137_b_150_candidates_give_100_with_details_and_50_omitted(world):
 
 def test_req137_b_a_300_kb_document_fits_the_step_cap(world):
     w, _ = world
-    assert candidates.RANK_STEP_MAX == 51_200
+    assert core_candidates.RANK_STEP_MAX == 51_200
     w.rows = [row(i) for i in range(1, 101)]
     w.details = {
         f"x-{i}": {"title": "t" * 200, "description": "é" * 1200, "notes": "n" * 1200}
         for i in range(1, 101)
     }
     inp = build(w)
-    candidates.trim_final(inp, candidates.RANK_STEP_MAX, 0)
-    assert len(input_text(inp).encode()) <= candidates.RANK_STEP_MAX
+    candidates.trim_final(inp, core_candidates.RANK_STEP_MAX, 0)
+    assert len(input_text(inp).encode()) <= core_candidates.RANK_STEP_MAX
     assert len(inp.doc["candidates"]) + len(inp.doc["omitted"]) == 100
 
 
@@ -651,9 +655,10 @@ def test_req235_empty_repo_is_listed_once_and_not_via_specs(world, monkeypatch):
         pytest.fail("change grouping made an extra Beads call")
 
     monkeypatch.setattr(candidates, "all_issues", all_issues)
-    monkeypatch.setattr(candidates.specs, "change_group", real_change_group)
-    monkeypatch.setattr(candidates.specs, "all_issues", unexpected)
-    monkeypatch.setattr(candidates.specs.C, "repos", {"x": {}}, raising=False)
+    monkeypatch.setattr("beads_orch.adapters.specs.change_group", real_change_group)
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", unexpected)
+    monkeypatch.setattr("beads_orch.adapters.specs.all_issues", unexpected)
+    monkeypatch.setattr(config_C, "repos", {"x": {}}, raising=False)
     w.lines = [{"type": "agent", "repo": "x", "ticket": "x-2", "duration_s": 1}]
     state = {"specs": {"x:openspec/changes/a": {"epic": "x-9"}}}
     build(w, state)
@@ -680,7 +685,8 @@ def test_req499_bug_with_a_role(world):
             "labels": [],
             "origin": "human",
             "text_chars": 2013,
-            "summary": description[: 300 - len(candidates.CUT_NOTE)] + candidates.CUT_NOTE,
+            "summary": description[: 300 - len(core_candidates.CUT_NOTE)]
+            + core_candidates.CUT_NOTE,
             "files": ["src/a.py"],
             "affects": [],
         }
@@ -784,9 +790,9 @@ def test_req500_input_too_large(world):
     ],
 )
 def test_req499_files_rule_matches_gitops(description):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
-    assert candidates._files_of(description) == gitops.files_paths(description)
+    assert core_candidates._files_of(description) == gitops.files_paths(description)
 
 
 @pytest.mark.parametrize(
@@ -907,9 +913,9 @@ def test_rank_prompt_over_the_cap_is_trimmed_below_the_argv_limit(world):
     }
     inp = build(w)
     template = "T" * 5000
-    candidates.trim_final(inp, candidates.RANK_STEP_MAX, len(template))
+    candidates.trim_final(inp, core_candidates.RANK_STEP_MAX, len(template))
     prompt = template + input_text(inp)
-    assert len(prompt.encode("utf-8")) <= candidates.RANK_STEP_MAX < 131_072
+    assert len(prompt.encode("utf-8")) <= core_candidates.RANK_STEP_MAX < 131_072
     assert inp.doc["omitted"] and inp.doc["candidates"]
     assert json.loads(input_text(inp)) == inp.doc
 
@@ -918,7 +924,7 @@ def _rank_run(world, monkeypatch, tmp_path, template_size):
     """Run kinds.process_rank on an over-budget input; return (prompts, failures)."""
     import contextlib
 
-    from beads_orch import kinds
+    from beads_orch.app.kinds import rank
 
     w, _ = world
     w.rows = [row(i) for i in range(1, 101)]
@@ -936,20 +942,72 @@ def _rank_run(world, monkeypatch, tmp_path, template_size):
         prompts.append(prompt)
         raise Stop
 
-    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "tool")
-    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
-    monkeypatch.setattr(kinds, "save_state", lambda s: None)
-    monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext(tmp_path))
-    monkeypatch.setattr(kinds, "all_dbs", lambda: ["x"])
-    monkeypatch.setattr(kinds, "result_path", lambda snap: tmp_path / ".orch-result.json")
+    monkeypatch.setattr("beads_orch.app.kinds.common._select_tool", lambda *a, **k: "tool")
+    monkeypatch.setattr("beads_orch.app.kinds.rank._select_tool", lambda *a, **k: "tool")
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.work.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.save_state", lambda s: None)
     monkeypatch.setattr(
-        kinds, "render", lambda rc, db, snap=None, **kw: "T" * template_size + kw["RANK_INPUT"]
+        "beads_orch.app.kinds.plan.snapshot_lease", lambda dbs: contextlib.nullcontext(tmp_path)
     )
-    monkeypatch.setattr(kinds, "_rank_fail", lambda db, tid, why: fails.append(why))
-    monkeypatch.setattr(kinds, "run_agent", run_agent)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.snapshot_lease", lambda dbs: contextlib.nullcontext(tmp_path)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.snapshot_lease", lambda dbs: contextlib.nullcontext(tmp_path)
+    )
+    monkeypatch.setattr("beads_orch.app.kinds.plan.all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.app.kinds.answer.all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.app.kinds.rank.all_dbs", lambda: ["x"])
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.render",
+        lambda rc, db, snap=None, **kw: "T" * template_size + kw["RANK_INPUT"],
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.render",
+        lambda rc, db, snap=None, **kw: "T" * template_size + kw["RANK_INPUT"],
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.render",
+        lambda rc, db, snap=None, **kw: "T" * template_size + kw["RANK_INPUT"],
+    )
+    monkeypatch.setattr(rank, "_rank_fail", lambda db, tid, why: fails.append(why))
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", run_agent)
     s = {"index": {}, "tickets": {}, "candidates": {"v": 1}}
     try:
-        kinds.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
+        rank.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
     except Stop:
         pass
     return prompts, fails
@@ -959,11 +1017,11 @@ def test_rank_still_starts_when_trimming_applied(world, monkeypatch, tmp_path):
     prompts, fails = _rank_run(world, monkeypatch, tmp_path, 5000)
     assert not fails
     (prompt,) = prompts  # 100 candidates: the shortlist step comes first (ADR-0120)
-    assert len(prompt.encode("utf-8")) <= candidates.RANK_STEP_MAX < 131_072
+    assert len(prompt.encode("utf-8")) <= core_candidates.RANK_STEP_MAX < 131_072
     assert prompt.count('"blocked_by"') == 100 and '"omitted"' not in prompt
 
 
-@pytest.mark.parametrize("template_size", [candidates.RANK_STEP_MAX + 10, 48_000])
+@pytest.mark.parametrize("template_size", [core_candidates.RANK_STEP_MAX + 10, 48_000])
 def test_rank_with_oversized_template_fails_without_starting_the_agent(
     world, monkeypatch, tmp_path, template_size
 ):
@@ -983,6 +1041,7 @@ def test_final_input_leaves_out_candidates_a_merged_change_covers(world):
 def test_trimmed_summaries_keep_each_candidates_full_database(world, monkeypatch):
     w, _ = world
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["beads-orch"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["beads-orch"])
     ids = [f"beads-orch-{i:03d}-" + "k" * 140 for i in range(1, 82)]
     w.rows = [
         {"id": tid, "title": "T" * 200, "status": "open", "labels": ["openspec-candidate"]}
@@ -1009,8 +1068,14 @@ def test_trimmed_summaries_keep_each_candidates_full_database(world, monkeypatch
     env = SimpleNamespace(logs=[])
     monkeypatch.setattr(C, "candidates", {"autonomy": 3}, raising=False)
     monkeypatch.setattr(pipeline, "_batch_skips", set())
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"status": "open"})
-    monkeypatch.setattr(pipeline, "log", env.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", lambda db, tid: {"status": "open"})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", lambda db, tid: {"status": "open"})
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", lambda db, tid: {"status": "open"})
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", lambda db, tid: {"status": "open"})
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", env.logs.append)
     s["pipeline"] = {"beads-orch": {"run": "run-1"}}
     run = runs(s).run("pipeline", "beads-orch")
     assert pipeline.next_batch(s, "beads-orch", run, live=False) == ("pin-1", [])

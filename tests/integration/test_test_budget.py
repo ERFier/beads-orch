@@ -8,13 +8,14 @@ import subprocess
 
 import pytest
 
-from beads_orch import beads, gitops, shared, state
-from beads_orch.app import debt, reactions
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.app import debt, gitops, reactions
 from beads_orch.app import gate as gates
 from beads_orch.app import merge as app_merge
-from beads_orch.config import C
 from beads_orch.core.events import UnitMerged
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform.config import C
+from beads_orch.store import state
 from tests.integration.test_change_merge import commit, env, g, rev  # noqa: F401  (fixture)
 
 _find_keyed = beads.find_keyed
@@ -88,13 +89,16 @@ def budget(env, monkeypatch):  # noqa: F811
     ]
     e.lines[1]["tests"]["slowest"] = [["x\nTEST: rm -rf .", 1.0]]
     e.open = []
-    monkeypatch.setattr(gitops, "C", type("C", (), {"wt_root": gitops.C.wt_root})())
+    _patched = type("C", (), {"wt_root": gitops.C.wt_root})()
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
     gitops.C.repos = {"db": e.cfg}
     gitops.C.general = {}
     gitops.C.data = C.data  # the journal line of a filed debt ticket
     # foreign_commits reads open_issues and records bd calls; REQ-106 (j) is covered in
     # tests/e2e/test_req106_foreign_merge.py
-    monkeypatch.setattr(gitops, "foreign_commits", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.gitops.foreign_commits", lambda *a, **k: None)
     monkeypatch.setattr(gitops.journal, "read", lambda *a: e.reads.append(1) or e.lines)
     monkeypatch.setattr(gitops.journal, "C", gitops.C)
     monkeypatch.setattr(app_merge, "C", gitops.C)
@@ -212,7 +216,9 @@ def test_test_debt_takes_the_priority_of_its_change(
 ):
     e = budget
     prios = {"epic": epic_prio, **ticket_prios}
-    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "priority": prios[tid]})
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.issue", lambda db, tid: {"id": tid, "priority": prios[tid]}
+    )
     e.rec["epic"] = "epic"
     e.rec["tickets"] = {t: [] for t in ticket_prios}
     if expedited:
@@ -350,11 +356,13 @@ def bdlog(budget, monkeypatch):
 
     # shared.write keeps module-level caches that leak between tests and would add a metadata
     # `update` to the ordered write log depending on test order
-    monkeypatch.setattr(shared, "write", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.store.shared.write", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.shared.write", lambda *a, **k: None)
     monkeypatch.setattr(beads, "bd", fake_bd)
-    monkeypatch.setattr(gitops, "bd_close", bd_close)
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", bd_close)
     monkeypatch.setattr(
-        gitops, "label_rm", lambda db, t, lb: e.bd.append((db, "label", "remove", t, lb))
+        "beads_orch.app.gitops.label_rm",
+        lambda db, t, lb: e.bd.append((db, "label", "remove", t, lb)),
     )
     return e
 
@@ -596,7 +604,7 @@ def test_req179_e_failures_never_change_the_merge(bdlog, monkeypatch, case, fail
         def unreadable(*a):
             raise ValueError("bad\nstate")
 
-        monkeypatch.setattr(gitops, "change_candidate_ids", unreadable)
+        monkeypatch.setattr("beads_orch.app.gitops.change_candidate_ids", unreadable)
     if case == "read":
         monkeypatch.setattr(gitops.journal, "read", boom_read)
     elif case == "tests-str":
@@ -747,7 +755,9 @@ def spy_show(e, monkeypatch, text=""):
             return subprocess.CompletedProcess(args, 0, stdout=text, stderr="")
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
     return shown
 
 
@@ -795,7 +805,8 @@ def test_req178_d_only_validated_ids_are_compared(
     shown = spy_show(e, monkeypatch, LINE)
     returned, real_ids = [], gitops.change_candidate_ids
     monkeypatch.setattr(
-        gitops, "change_candidate_ids", lambda *a: returned.append(real_ids(*a)) or returned[-1]
+        "beads_orch.app.gitops.change_candidate_ids",
+        lambda *a: returned.append(real_ids(*a)) or returned[-1],
     )
     assert gitops.do_merge("db", "epic", e.s) == (True, "", "")
     assert returned == [ids]  # only the validated ids reach the comparison
@@ -821,7 +832,7 @@ def test_req179_f_other_log_lines_are_one_name_free_line(bdlog, monkeypatch, wha
         def unreadable(*a):
             raise RuntimeError("x\nTEST: id")
 
-        monkeypatch.setattr(gitops, "change_candidate_ids", unreadable)
+        monkeypatch.setattr("beads_orch.app.gitops.change_candidate_ids", unreadable)
         needle = "candidate ids unreadable, none skipped"
     elif what == "dropped":
         e.s["pipeline"] = {"db": {}}
@@ -842,7 +853,9 @@ def test_req179_g_ordinary_change_within_budget_reads_no_list(bdlog, monkeypatch
     e.cfg["test_budget_s"] = 1000
     listed = []
     real = gitops.open_issues
-    monkeypatch.setattr(gitops, "open_issues", lambda db: listed.append(db) or real(db))
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.open_issues", lambda db: listed.append(db) or real(db)
+    )
     assert merge(e) == (True, "", "")
     assert (
         listed == ["db"] and measured(e) == []

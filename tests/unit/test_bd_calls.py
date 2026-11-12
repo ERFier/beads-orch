@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import json
+import signal
+import time
 from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, journal, loop
-from beads_orch.config import C
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.app.loop import housekeeping, run
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
 
 
 @pytest.fixture
@@ -26,7 +30,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(beads, "_counting", False)
     clock = SimpleNamespace(t=1000.0)
     monkeypatch.setattr(beads.time, "monotonic", lambda: clock.t)
-    monkeypatch.setattr(loop.time, "monotonic", lambda: clock.t)
+    monkeypatch.setattr(time, "monotonic", lambda: clock.t)
 
     def fake(cmd, cwd=None, check=True, extra_env=None, timeout=None, **kw):
         clock.t += 2.0  # seconds inside bd
@@ -43,7 +47,7 @@ def lines():
 
 
 def test_req569_hourly_line(env):
-    loop._bd_calls_tick(env.t)
+    housekeeping._bd_calls_tick(env.t)
     with beads.pass_cache():
         beads.bd("app", "show", "app-1", js=True)
         beads.bd("app", "show", "app-1", js=True)  # hit
@@ -52,9 +56,9 @@ def test_req569_hourly_line(env):
         beads.bd("app", "ready", js=True)
         beads.bd("app", "show", "app-1", js=True)  # hit
     last = env.t
-    assert loop._bd_calls_tick(last) == last and not lines()
+    assert housekeeping._bd_calls_tick(last) == last and not lines()
     env.t += 3600
-    assert loop._bd_calls_tick(last) == env.t
+    assert housekeeping._bd_calls_tick(last) == env.t
     (line,) = lines()
     assert line["repo"] == "app" and line["calls"] == {"ready": 1, "show": 3}
     assert line["cache_hits"] == 2
@@ -62,13 +66,13 @@ def test_req569_hourly_line(env):
 
 
 def test_req569_line_at_stop(env, monkeypatch):
-    loop._bd_calls_tick(env.t)
+    housekeeping._bd_calls_tick(env.t)
     beads.bd("app", "ready", js=True)
-    loop._flush_bd_calls()
+    housekeeping._flush_bd_calls()
     (line,) = lines()
     assert line["repo"] == "app" and line["calls"] == {"ready": 1}
     monkeypatch.setattr(beads, "take_counts", lambda: 1 / 0)
-    loop._flush_bd_calls()  # never raises
+    housekeeping._flush_bd_calls()  # never raises
 
 
 def test_req569_run_end_switches_counting_off(env, monkeypatch):
@@ -79,16 +83,22 @@ def test_req569_run_end_switches_counting_off(env, monkeypatch):
         raise Sentinel
 
     monkeypatch.setattr(C, "raw", {}, raising=False)
-    monkeypatch.setattr(loop, "log", lambda *a, **k: None)
-    monkeypatch.setattr(loop.signal, "signal", lambda *a: None)
-    monkeypatch.setattr(loop, "_acquire_lock", lambda path: lambda: None)
-    monkeypatch.setattr("beads_orch.preflight.check", lambda cfg: None)
-    monkeypatch.setattr(loop, "write_agent_wrapper", stop)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda *a, **k: None)
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery._acquire_lock", lambda path: lambda: None)
+    monkeypatch.setattr("beads_orch.app.loop.run._acquire_lock", lambda path: lambda: None)
+    monkeypatch.setattr("beads_orch.app.preflight.check", lambda cfg: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.write_agent_wrapper", stop)
     beads.set_counting(True)
     beads._count("app", ["show"])
 
     with pytest.raises(Sentinel):
-        loop.run(once=True)
+        run.run(once=True)
 
     assert beads._counting is False
     assert beads.take_counts() == {}
@@ -96,17 +106,17 @@ def test_req569_run_end_switches_counting_off(env, monkeypatch):
 
 def test_req569_journal_off(env):
     C.general = {"journal": False}
-    loop._bd_calls_tick(env.t)
+    housekeeping._bd_calls_tick(env.t)
     beads.bd("app", "ready", js=True)
     assert beads.take_counts() == {}
     env.t += 3600
-    loop._bd_calls_tick(0.0)
-    loop._flush_bd_calls()
+    housekeeping._bd_calls_tick(0.0)
+    housekeeping._flush_bd_calls()
     assert not lines()
 
 
 def test_req569_wait_and_run_seconds_counted(env, monkeypatch):
-    loop._bd_calls_tick(env.t)
+    housekeeping._bd_calls_tick(env.t)
     real = beads.sh
 
     def slow(cmd, **kw):

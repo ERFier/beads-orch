@@ -15,6 +15,7 @@ from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime
 from typing import Any, TypeGuard
 
+from ..core.text import clean_text
 from ..core.units import (
     PARKED_MAX,
     PENDING_MAX,
@@ -35,8 +36,8 @@ from ..core.units import (
     SlotWait,
     StaleRecord,
 )
+from ..platform.util import log, parse_time, utc_z
 from ..ports.units import RunKind, RunRecord
-from ..util import clean_text, log, parse_time, utc_z
 from ._fields import malformed, read_fields, thaw
 
 MESSAGE_MAX = 300
@@ -225,7 +226,7 @@ def _proposed_of(v: object) -> tuple[ProposalRecord, ...]:
 
 
 def _parked_of(v: object) -> tuple[ParkedProposal, ...]:
-    from ..candidates import NAME_RE
+    from ..core.candidates import NAME_RE
 
     out = []
     for x in v if isinstance(v, list) else []:
@@ -243,7 +244,7 @@ def _parked_of(v: object) -> tuple[ParkedProposal, ...]:
 
 
 def _unreleased_of(v: object, db: str) -> tuple[dict[str, str], ...]:
-    from ..flow import check_change_name
+    from ..core.dispatch import check_change_name
 
     out = []
     for x in v if isinstance(v, list) else []:
@@ -290,7 +291,7 @@ def _list_field(entry_key: str, name: str, raw: Mapping[str, object]) -> object:
 
 def in_flight_of(v: object, db: str) -> list[dict]:
     """The valid `in_flight` entries of a pipeline state entry (the last IN_FLIGHT_MAX)."""
-    from ..flow import check_change_name
+    from ..core.dispatch import check_change_name
 
     out = []
     for x in v if isinstance(v, list) else []:
@@ -330,7 +331,7 @@ def slot_wait_of(v: object) -> dict | None:
 
 def _values(kind: RunKind, db: str, raw: dict) -> dict[str, Any]:
     """The constructor fields of the record of `kind` read from a stored entry of this schema."""
-    from ..flow import one_line
+    from ..core.text import one_line
 
     entry_key = f"{_SECTION[kind]}:{db}"
     # `version` is the release version here, `v` the schema and `record_version` the version.
@@ -375,7 +376,7 @@ def _values(kind: RunKind, db: str, raw: dict) -> dict[str, Any]:
     if bad:
         run_state = RunState.HELD
         if hold is None or not hold.reason.startswith("state entry malformed"):
-            from ..journal import iso
+            from ..platform.journal import iso
 
             hold = RunHold(
                 hold.ticket if hold else None,
@@ -449,7 +450,7 @@ def _ignored(kind: RunKind, db: str, raw: Mapping[str, object]) -> bool:
     """True for an entry of another schema; logs it once per process."""
     if "v" not in raw or raw["v"] == 1:
         return False
-    from ..flow import one_line
+    from ..core.text import one_line
 
     tag = (_PREFIX[kind], db, repr(raw["v"]))
     if tag not in _WARNED_VERSION:
@@ -745,7 +746,7 @@ def runs(s: dict) -> StateRuns:
 
 def _migrated_record(db: str, x: object) -> tuple[str, dict] | None:
     """The `follow_ups` record of one old `unreleased` record, or None when it is malformed."""
-    from ..flow import check_change_name
+    from ..core.dispatch import check_change_name
 
     if not isinstance(x, dict):
         return None
@@ -775,7 +776,7 @@ def _migrated_record(db: str, x: object) -> tuple[str, dict] | None:
 
 def _migrated_request(db: str, e: object) -> tuple[str, dict] | None:
     """The request of a change run that has not passed its `follow-up` step, or None."""
-    from ..flow import check_change_name
+    from ..core.dispatch import check_change_name
 
     if not isinstance(e, dict):
         return None
@@ -810,7 +811,7 @@ def migrate_unreleased(doc: dict) -> tuple[dict, int | None]:
     Runs not yet past `follow-up` get a request at their commit. A malformed record or run is
     skipped and logged.
     """
-    from ..flow import one_line
+    from ..core.text import one_line
 
     if "follow_ups_migrated" in doc:
         return doc, None

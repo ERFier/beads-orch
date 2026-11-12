@@ -7,9 +7,9 @@ import json
 import pytest
 
 from beads_orch.app import reactions
-from beads_orch.config import C
 from beads_orch.core.events import ChangeArchived, UnitClosed, UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform.config import C
 
 FLAGGED = {"id": "t-1", "metadata": {"release_after_merge": "true"}}
 CHANGE = "db:openspec/changes/c"

@@ -193,12 +193,25 @@ def test_req89_b_generic_tool_without_family_has_no_session_and_no_label(
 # ---------------------------------------------------------------- REQ-89 (c)
 
 NAMES = {"family", "model", "family_of", "tool_family", "tool_model"}
-ALLOWED = {"config.py", "strategies.py", "agents.py", "cli.py", "journal.py"}
+ALLOWED = {
+    "platform/config.py",
+    "adapters/strategies.py",
+    "adapters/agents.py",
+    "app/agents.py",  # with adapters/agents.py, the two halves of agents (P2-8)
+    "app/cli/approve.py",  # with app/cli/status.py, what was cli.py (P2-13)
+    "app/cli/status.py",
+    "platform/journal.py",
+}
+
+
+def _modules():
+    """Every module of the package, in any layer folder (ADR-0168)."""
+    return sorted(p for p in SRC.rglob("*.py") if "__pycache__" not in p.parts)
 
 
 def _exempt_lines(path, tree):
-    """Lines of the function `review_note` in kinds.py: the review note may name family/model."""
-    if path.name != "kinds.py":
+    """Lines of the function `review_note` in app/kinds/review.py: the note may name family/model."""
+    if path.as_posix().endswith("app/kinds/review.py") is False:
         return set()
     lines = set()
     for node in ast.walk(tree):
@@ -230,16 +243,23 @@ def _refs(path):
     return hits
 
 
-def test_req89_c_the_names_are_referenced_only_in_the_four_modules():
+def test_req89_c_the_names_are_referenced_only_in_the_allowed_modules():
     offenders = {
-        p.name: _refs(p) for p in sorted(SRC.glob("*.py")) if p.name not in ALLOWED and _refs(p)
+        p.relative_to(SRC).as_posix(): _refs(p)
+        for p in _modules()
+        if p.relative_to(SRC).as_posix() not in ALLOWED and _refs(p)
     }
     assert offenders == {}
 
 
 def test_req89_c_the_ast_walk_sees_the_allowed_modules():
     """Guards the walk itself: it must find the names where they are known to live."""
-    for name in ("config.py", "strategies.py", "agents.py", "cli.py"):
+    for name in (
+        "platform/config.py",
+        "adapters/strategies.py",
+        "adapters/agents.py",
+        "app/cli/status.py",
+    ):
         assert _refs(SRC / name), name
 
 
@@ -252,7 +272,8 @@ def test_req89_c_the_walk_detects_a_planted_reference(tmp_path):
 
 
 def test_req89_c_only_review_note_in_kinds_is_exempt(tmp_path):
-    f = tmp_path / "kinds.py"
+    f = tmp_path / "app" / "kinds" / "review.py"
+    f.parent.mkdir(parents=True)
     f.write_text(
         "def review_note(t):\n    return family_of(t)\n\n\ndef other(t):\n    return model\n"
     )

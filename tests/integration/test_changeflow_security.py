@@ -14,10 +14,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import archive, cli, gitops, journal, specs
-from beads_orch.app import changeflow, events, ticketflow
-from beads_orch.config import C
+from beads_orch.app import archive, changeflow, events, specs, ticketflow
+from beads_orch.app.cli import show
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
 from beads_orch.store.changes import changes
 from tests.integration.test_change_merge import env, g  # noqa: F401
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
@@ -42,7 +43,7 @@ def _refs(repo):
 def held(monkeypatch):
     """The holds `gitops.hold_human` would put on tickets (a `bd` stand-in)."""
     out: list = []
-    monkeypatch.setattr(gitops, "hold_human", lambda *a, **k: out.append(a))
+    monkeypatch.setattr("beads_orch.app.gitops.hold_human", lambda *a, **k: out.append(a))
     return out
 
 
@@ -79,8 +80,10 @@ def test_req665_change_merge_node_with_open_tickets_merges_nothing(folder, monke
     monkeypatch.setattr(C, "general", {}, raising=False)  # the journal is on
     e.rec.update(node="change-merge", integration=True, integration_branch="feature/x")
     e.rec["change_merge"] = "pending"
-    monkeypatch.setattr(specs, "_closed", lambda repo, tid: False)  # every ticket is still open
-    monkeypatch.setattr(gitops, "merge_or_hold", lambda *a: pytest.fail("a merge was started"))
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: False)
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.merge_or_hold", lambda *a: pytest.fail("a merge was started")
+    )
     base, refs = g(e.repo, "rev-parse", "develop"), _refs(e.repo)
     specs.sync_specs(e.s)  # waits: change-merge is not a node `sync_specs` advances
     assert _moves(e.published) == [] and _unit(e).node == "change-merge"
@@ -180,8 +183,15 @@ def test_req665_text_with_outcome_names_sets_no_flag_or_node(folder, monkeypatch
         "labels": ["archived", "integration", "tickets-done"],
         "metadata": {"node": "change-merge", "outcome": "archived", "flags": ["integration"]},
     }
-    monkeypatch.setattr(specs, "issue", lambda db, tid: {"id": tid, "priority": 1, **tricks})
-    monkeypatch.setattr(gitops, "merge_or_hold", lambda *a: pytest.fail("a merge was started"))
+    monkeypatch.setattr(
+        "beads_orch.app.specs.issue", lambda db, tid: {"id": tid, "priority": 1, **tricks}
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.issue", lambda db, tid: {"id": tid, "priority": 1, **tricks}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.merge_or_hold", lambda *a: pytest.fail("a merge was started")
+    )
     base = g(e.repo, "rev-parse", "develop")
     specs.sync_specs(e.s)
     assert _moves(e.published, key) == ["tickets>done"]
@@ -285,7 +295,7 @@ def test_req665_flow_drift_escapes_a_hostile_change_key(flow_env, capsys):
     for fmt in ("text", "json"):
         capsys.readouterr()
         args = SimpleNamespace(repo=None, format=fmt, action="drift")
-        rc = cli.cmd_flow_drift(args)
+        rc = show.cmd_flow_drift(args)
         out = capsys.readouterr().out
         assert rc == 1 and out
         assert not any(ch in out for ch in ESCAPES)

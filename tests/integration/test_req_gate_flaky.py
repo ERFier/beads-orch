@@ -15,10 +15,11 @@ import subprocess
 
 import pytest
 
-from beads_orch import beads, journal
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.beads.bd import bd_create, flaky_note
 from beads_orch.app import gate as gates
-from beads_orch.beads import bd_create, flaky_note
-from beads_orch.config import C
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
 from tests.e2e.test_req_gate_flaky import DB, TITLE, _note_calls
 
 
@@ -93,7 +94,7 @@ def _gate_lines():
 
 @pytest.mark.req("REQ-561")
 def test_req561_hostile_output_yields_only_bounded_checked_ids(tmp_path, monkeypatch):
-    from beads_orch import gatebackends
+    from beads_orch.adapters import gatebackends
 
     repo = _gate_env(tmp_path, monkeypatch)
     hostile = ["-rf", "--version", "a;b", "a$(id)", "a`id`", "a b", "x" * 201]

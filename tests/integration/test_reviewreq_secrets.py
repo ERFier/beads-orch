@@ -6,7 +6,7 @@ import os
 import subprocess
 import sys
 
-from beads_orch.config import C
+from beads_orch.platform.config import C
 
 RR = '\n[repos.csaf-toolkit.review_requests]\nprovider = "{provider}"\nproject = "acme/app"\n{token}\n'
 TOKEN_LINE = 'token = { secret = "gh", env = "GH_TOKEN" }'  # noqa: S105
@@ -85,7 +85,7 @@ def test_req461_plugin_file_registers_a_provider(workspace):
     ws = workspace(plugin_files=["plugins/forgejo.py"])
     (ws.sys / "plugins").mkdir()
     (ws.sys / "plugins" / "forgejo.py").write_text(
-        "from beads_orch import hooks, reviewreq\n\n\n"
+        "from beads_orch.adapters import reviewreq\nfrom beads_orch.platform import hooks\n\n\n"
         '@hooks.review_provider("forgejo")\n'
         "class Forgejo(reviewreq.Provider):\n"
         '    default_api_url = "https://codeberg.org/api/v1"\n',

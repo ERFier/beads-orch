@@ -55,15 +55,15 @@ def mentions(node: ast.AST, word: str = FORBIDDEN) -> list[str]:
 
 
 def test_req133_b_approval_py_never_mentions_the_summary():
-    assert mentions(_tree("approval")) == []
+    assert mentions(_tree("app/approval")) == []
 
 
 @pytest.mark.parametrize(
     ("module", "name"),
     [
-        ("gitops", "merge_or_hold"),
-        ("loop", "_merge_pending_ready"),
-        ("gitops", "hold_for_approval"),
+        ("app/gitops", "merge_or_hold"),
+        ("app/loop/merges", "_merge_pending_ready"),
+        ("app/gitops", "hold_for_approval"),
     ],
 )
 def test_req133_b_the_merge_decision_functions_never_mention_the_summary(module, name):
@@ -74,14 +74,14 @@ def test_req133_b_hold_for_approval_only_hands_the_summary_to_its_two_helpers():
     """The write of the pending/skipped entry lives in `_record_summary`; the call stays a call."""
     calls = {
         n.func.id
-        for n in ast.walk(_function("gitops", "hold_for_approval"))
+        for n in ast.walk(_function("app/gitops", "hold_for_approval"))
         if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)
     }
     assert {"_record_summary", "notify_ready"} <= calls
     # Whatever it names with "summary" is a local or a helper, never a stored-entry key.
     keys = [
         n
-        for n in ast.walk(_function("gitops", "hold_for_approval"))
+        for n in ast.walk(_function("app/gitops", "hold_for_approval"))
         if isinstance(n, ast.Subscript) or (isinstance(n, ast.Call) and _is_get(n))
     ]
     assert not [k for k in keys if mentions(k, "summary")]
@@ -94,11 +94,11 @@ def _is_get(call: ast.Call) -> bool:
 @pytest.mark.parametrize(
     ("module", "name"),
     [
-        ("gitops", "_record_summary"),
-        ("gitops", "notify_ready"),
-        ("kinds", "summarize"),
-        ("loop", "_summarize_waiting"),
-        ("cli", "_summary_lines"),
+        ("app/gitops", "_record_summary"),
+        ("app/gitops", "notify_ready"),
+        ("app/kinds/summary", "summarize"),
+        ("app/loop/housekeeping", "_summarize_waiting"),
+        ("app/cli/approve", "_summary_lines"),
     ],
 )
 def test_req133_b_the_walk_sees_the_places_that_do_use_the_summary(module, name):

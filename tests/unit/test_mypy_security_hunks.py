@@ -8,7 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, doctor, secrets
+from beads_orch.app import agents, doctor
+from beads_orch.platform import secrets
 
 
 @pytest.mark.parametrize("partial", [b"out\xff", "out�", None])
@@ -21,9 +22,12 @@ def test_agent_timeout_log_keeps_partial_output_as_text(partial, tmp_path, monke
         path=tmp_path / "orch.toml",
         tools={"tool": {}},
     )
-    monkeypatch.setattr(agents, "C", cfg)
-    monkeypatch.setattr(agents, "install_fingerprint", lambda: "fp")
-    monkeypatch.setattr(agents, "_check_install", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.agents.C", cfg)
+    monkeypatch.setattr("beads_orch.adapters.agents.C", cfg)
+    monkeypatch.setattr("beads_orch.adapters.agents.install_fingerprint", lambda: "fp")
+    monkeypatch.setattr("beads_orch.app.agents.install_fingerprint", lambda: "fp")
+    monkeypatch.setattr("beads_orch.adapters.agents._check_install", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.agents._check_install", lambda *a: None)
     monkeypatch.setattr(agents, "bd_env", lambda db: {})
 
     def timing_out(*a, **k):

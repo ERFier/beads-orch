@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import config, pipeline
-from beads_orch.config import Config, ConfigError
+from beads_orch.app.pipeline import propose
+from beads_orch.platform import config
+from beads_orch.platform.config import Config, ConfigError
 
 PIPE = '[repos.app.pipeline]\nsteps = {steps}\n[repos.app.pipeline.commands]\nx = "true"\n'
 REL = "[repos.app.release]\nsteps = {steps}\n{extra}\n[repos.app.release.commands]\n{cmds}\n"
@@ -84,7 +85,7 @@ def test_req519_old_configuration(tmp_path, capsys):
     load(tmp_path, pipe=pipe, steps=None)
     text = config.deprecated_release_text("app")
     assert capsys.readouterr().err.count(text) == 1
-    assert pipeline._release_check(cfg) == [text]
+    assert propose._release_check(cfg) == [text]
     assert "use trigger-release (ADR-0103)" in text
 
 
@@ -95,5 +96,5 @@ def test_req519_both_places(tmp_path):
 
 def test_req519_no_release_no_feature_line(tmp_path):
     cfg = load(tmp_path, pipe=PIPE.format(steps='["follow-up"]'), steps=None)
-    assert not pipeline._release_applies(cfg)
-    assert pipeline._release_check(cfg) == []
+    assert not propose._release_applies(cfg)
+    assert propose._release_check(cfg) == []

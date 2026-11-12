@@ -4,7 +4,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-from beads_orch import skills
+from beads_orch.adapters import skills
 
 NAMES = [s.name for s in skills.bundled()]
 

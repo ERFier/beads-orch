@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import os
 
-from beads_orch import beads
+from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import gate as gates
-from beads_orch.gitops import C
+from beads_orch.app.gitops import C
 from tests.conftest import install_fakes
 
 

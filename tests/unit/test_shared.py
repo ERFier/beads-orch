@@ -10,26 +10,29 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import config, shared, util
-from beads_orch.config import C
+from beads_orch.app import shared as app_shared
+from beads_orch.app.kinds import review
+from beads_orch.platform import config, instance, util
+from beads_orch.platform.config import C
+from beads_orch.store import shared
 
 PATTERN = re.compile(r"^orch-[0-9a-f]{12}$")
 
 
 def test_req413_instance_id(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
-    monkeypatch.setattr(shared, "_cache", {})
-    first = shared.instance_id()
+    monkeypatch.setattr(instance, "_cache", {})
+    first = instance.instance_id()
     assert PATTERN.match(first)
     assert (tmp_path / "instance").read_text().strip() == first
 
-    shared._cache.clear()  # a new process rereads the file and keeps the id
-    assert shared.instance_id() == first
+    instance._cache.clear()  # a new process rereads the file and keeps the id
+    assert instance.instance_id() == first
     assert "replaced" not in capsys.readouterr().out
 
     (tmp_path / "instance").write_text("not an id\n")
-    shared._cache.clear()
-    fresh = shared.instance_id()
+    instance._cache.clear()
+    fresh = instance.instance_id()
     assert PATTERN.match(fresh) and fresh != first
     assert (tmp_path / "instance").read_text().strip() == fresh
     assert "not an instance id, replaced by" in capsys.readouterr().out
@@ -49,9 +52,9 @@ def test_req413_instance_file_with_trailing_garbage_is_replaced(
     tmp_path, monkeypatch, capsys, content
 ):
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
-    monkeypatch.setattr(shared, "_cache", {})
+    monkeypatch.setattr(instance, "_cache", {})
     (tmp_path / "instance").write_text(content)
-    fresh = shared.instance_id()
+    fresh = instance.instance_id()
     assert PATTERN.match(fresh) and fresh not in content
     assert (tmp_path / "instance").read_text() == fresh + "\n"
     assert "not an instance id, replaced by" in capsys.readouterr().out
@@ -188,9 +191,11 @@ def _local(attempts=0, branch=None, history=()):
 def test_req411_adopt(monkeypatch, capsys, local, orch, want, logged):
     monkeypatch.setattr(util, "git", _fake_git)
     monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
-    monkeypatch.setattr(shared, "_logged", set())
+    _patched = set()
+    monkeypatch.setattr("beads_orch.store.shared._logged", _patched)
+    monkeypatch.setattr("beads_orch.app.shared._logged", _patched)
     s = {"index": {}, "tickets": {}} if local == "lost" else _local(local)
-    shared.adopt(s, "d", _row(orch))
+    app_shared.adopt(s, "d", _row(orch))
     st = s["tickets"]["d:t1"] if s["tickets"] else {"attempts": 0, "branch": None}
     assert (st["attempts"], st["branch"]) == want
     assert all(isinstance(h, str) for h in st.get("history", []))
@@ -240,9 +245,11 @@ def test_req411_adopt(monkeypatch, capsys, local, orch, want, logged):
 def test_req411_adopt_edge(monkeypatch, capsys, local, row, want, logged):
     monkeypatch.setattr(util, "git", _fake_git)
     monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
-    monkeypatch.setattr(shared, "_logged", set())
+    _patched = set()
+    monkeypatch.setattr("beads_orch.store.shared._logged", _patched)
+    monkeypatch.setattr("beads_orch.app.shared._logged", _patched)
     before = copy.deepcopy(local)
-    shared.adopt(local, "d", row)
+    app_shared.adopt(local, "d", row)
     st = local["tickets"]["d:t1"]
     assert (st["attempts"], st["branch"]) == want
     out = capsys.readouterr().out
@@ -262,7 +269,9 @@ def test_req411_adopt_edge(monkeypatch, capsys, local, row, want, logged):
 def test_req411_wrong_typed_counters_are_dropped_field_by_field(monkeypatch, capsys):
     monkeypatch.setattr(util, "git", _fake_git)
     monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
-    monkeypatch.setattr(shared, "_logged", set())
+    _patched = set()
+    monkeypatch.setattr("beads_orch.store.shared._logged", _patched)
+    monkeypatch.setattr("beads_orch.app.shared._logged", _patched)
     record = {
         "v": 1,
         "attempts": "9",
@@ -273,7 +282,7 @@ def test_req411_wrong_typed_counters_are_dropped_field_by_field(monkeypatch, cap
         "findings": "kept",
     }
     s: dict = {"index": {}, "tickets": {}}
-    shared.adopt(s, "d", _row(record))
+    app_shared.adopt(s, "d", _row(record))
     st = s["tickets"]["d:t1"]
     assert (st["attempts"], st["review_rounds"], st["sendbacks"]) == (0, 0, 0)
     assert st["replans"] == 2  # the valid fields of the same record still count
@@ -284,25 +293,29 @@ def test_req411_wrong_typed_counters_are_dropped_field_by_field(monkeypatch, cap
 def test_req681_conflict_sendbacks_are_shared_and_never_adopted_below_local(monkeypatch):
     monkeypatch.setattr(util, "git", _fake_git)
     monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
-    monkeypatch.setattr(shared, "_logged", set())
+    _patched = set()
+    monkeypatch.setattr("beads_orch.store.shared._logged", _patched)
+    monkeypatch.setattr("beads_orch.app.shared._logged", _patched)
     entry = {"attempts": 0, "conflict_sendbacks": 2, "history": [], "findings": None}
     assert json.loads(shared.record_of(entry))["conflict_sendbacks"] == 2
     s = _local(0)
     s["tickets"]["d:t1"]["conflict_sendbacks"] = 2
-    shared.adopt(s, "d", _row({"v": 1, "conflict_sendbacks": 1}))
+    app_shared.adopt(s, "d", _row({"v": 1, "conflict_sendbacks": 1}))
     assert s["tickets"]["d:t1"]["conflict_sendbacks"] == 2
-    shared.adopt(s, "d", _row({"v": 1, "conflict_sendbacks": 3}))
+    app_shared.adopt(s, "d", _row({"v": 1, "conflict_sendbacks": 3}))
     assert s["tickets"]["d:t1"]["conflict_sendbacks"] == 3
 
 
 def test_req411_below_local_logged_once(monkeypatch, capsys):
     monkeypatch.setattr(util, "git", _fake_git)
     monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
-    monkeypatch.setattr(shared, "_logged", set())
+    _patched = set()
+    monkeypatch.setattr("beads_orch.store.shared._logged", _patched)
+    monkeypatch.setattr("beads_orch.app.shared._logged", _patched)
     s = _local(3)
     row = _row({"v": 1, "attempts": 0})
-    shared.adopt(s, "d", row)
-    shared.adopt(s, "d", row)
+    app_shared.adopt(s, "d", row)
+    app_shared.adopt(s, "d", row)
     assert s["tickets"]["d:t1"]["attempts"] == 3
     out = capsys.readouterr().out
     assert out.count("attempts in Beads (0) below local (3)") == 1
@@ -363,7 +376,7 @@ def test_req412_review_of_parent(capsys, tid, parent, want):
     ],
 )
 def test_req412_review_of(monkeypatch, capsys, review_of, labels, role, mapped, processed, logged):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import review
 
     asked: list = []
 
@@ -378,21 +391,50 @@ def test_req412_review_of(monkeypatch, capsys, review_of, labels, role, mapped, 
         raise Stop
 
     flagged: list = []
-    monkeypatch.setattr(kinds, "issue", fake_issue)
-    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "main")
-    monkeypatch.setattr(kinds, "worktree", stop)
-    monkeypatch.setattr(kinds, "needs_human", lambda db, rid, why: flagged.append((rid, why)))
-    monkeypatch.setattr(shared, "adopt", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr("beads_orch.app.kinds.review.ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr("beads_orch.app.kinds.review.worktree", stop)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(app_shared, "adopt", lambda *a: None)
     monkeypatch.setattr(C, "roles", {"impl": {"review_role": "reviewer"}}, raising=False)
     monkeypatch.setattr(C, "general", {}, raising=False)
     s = {"index": {}, "tickets": {}, "reviews": {"d:t.3": "t"} if mapped else {}}
     row = _row(json.dumps({"v": 1, "review_of": review_of}), "t.3")
     if processed:
         with pytest.raises(Stop):
-            kinds.process_review("d", row, role, {}, s)
+            review.process_review("d", row, role, {}, s)
         assert asked == ["t"] and not flagged
     else:
-        kinds.process_review("d", row, role, {}, s)
+        review.process_review("d", row, role, {}, s)
         assert flagged == [("t.3", "review without a known ticket")]
         assert asked == ([] if review_of == "u" else ["t"])
         assert logged in capsys.readouterr().out
@@ -414,7 +456,7 @@ def test_req412_review_of_nested_id(capsys, review_of, want):
 
 
 def _review_harness(monkeypatch, labels):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import common as kinds
 
     class Stop(Exception):
         pass
@@ -429,11 +471,40 @@ def _review_harness(monkeypatch, labels):
         asked.append(tid)
         return {"id": tid, "labels": labels}
 
-    monkeypatch.setattr(kinds, "issue", fake_issue)
-    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "main")
-    monkeypatch.setattr(kinds, "worktree", stop)
-    monkeypatch.setattr(kinds, "needs_human", lambda db, rid, why: flagged.append((rid, why)))
-    monkeypatch.setattr(shared, "adopt", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr("beads_orch.app.kinds.review.ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr("beads_orch.app.kinds.review.worktree", stop)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(app_shared, "adopt", lambda *a: None)
     monkeypatch.setattr(C, "roles", {"impl": {"review_role": "reviewer"}}, raising=False)
     monkeypatch.setattr(C, "general", {}, raising=False)
     return kinds, Stop, asked, flagged
@@ -450,10 +521,10 @@ def test_req412_nested_review_needs_guard(monkeypatch, capsys, labels, processed
     row = _row(json.dumps({"v": 1, "review_of": "t.3"}), "t.3.1")
     if processed:
         with pytest.raises(Stop):
-            kinds.process_review("d", row, "reviewer", {}, s)
+            review.process_review("d", row, "reviewer", {}, s)
         assert asked == ["t.3"] and not flagged
     else:
-        kinds.process_review("d", row, "reviewer", {}, s)
+        review.process_review("d", row, "reviewer", {}, s)
         assert asked == ["t.3"]
         assert flagged == [("t.3.1", "review without a known ticket")]
         assert "is not a review orch requested" in capsys.readouterr().out
@@ -465,10 +536,10 @@ def test_req412_forged_review_of_change_member(monkeypatch):
     def reached(*a, **k):
         raise AssertionError("merge_or_hold reached")
 
-    monkeypatch.setattr(kinds, "merge_or_hold", reached)
+    monkeypatch.setattr("beads_orch.app.kinds.work.merge_or_hold", reached)
     s: dict = {"index": {}, "tickets": {}, "reviews": {}}
     row = _row(json.dumps({"v": 1, "review_of": "t"}), "t.3")
-    kinds.process_review("d", row, "reviewer", {}, s)
+    review.process_review("d", row, "reviewer", {}, s)
     assert asked == ["t"]
     assert flagged == [("t.3", "review without a known ticket")]
     assert s["reviews"] == {}

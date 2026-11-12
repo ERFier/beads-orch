@@ -5,8 +5,8 @@ from __future__ import annotations
 
 import re
 
-from beads_orch import loop
-from beads_orch.state import save_state
+from beads_orch.app.loop import merges
+from beads_orch.store.state import save_state
 from tests.integration.test_req_approval_head import DB, env, g  # noqa: F401
 from tests.integration.test_review_requests_sync import edited, host, opened, rr  # noqa: F401
 from tests.unit.test_reviewreq_body import fenced_line_flags
@@ -42,11 +42,11 @@ def summary(rr, tid, tip, text):
 def test_req464_c_open_and_update_keep_the_prefix(rr, host):
     tid, tip = rr.unit()
     summary(rr, tid, tip, FIRST)
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     check(description(host))
     first = description(host)
     summary(rr, tid, tip, SECOND)
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     assert len(opened(host)) == 1 and len(edited(host)) == 1
     assert description(host) != first and "| /label ~x" in description(host)
     check(description(host))
@@ -56,10 +56,10 @@ def test_req464_c_summary_arriving_later_is_prefixed(rr, host):
     tid, tip = rr.unit()
     rr.s["tickets"][f"{DB}:{tid}"]["approval_summary"] = {"status": "pending", "tip": tip}
     save_state(rr.s)
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert "No summary is available." in description(host)
     summary(rr, tid, tip, "```\n/merge")
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     assert len(edited(host)) == 1
     check(description(host))
     assert "| /merge" in description(host)

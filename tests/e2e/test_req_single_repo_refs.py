@@ -7,8 +7,8 @@ import subprocess
 
 import pytest
 
-from beads_orch import gitops
-from beads_orch.config import C
+from beads_orch.adapters.git import ops
+from beads_orch.platform.config import C
 
 
 def _load(ws):
@@ -103,7 +103,7 @@ def test_req62_a_single_repo_system_reference_is_empty(workspace, opts):
     _load(ws)
     rc = C.roles["refrole"]
     assert rc.get("reference", "system") == "system"
-    assert gitops.reference_dirs(rc, "app") == []
+    assert ops.reference_dirs(rc, "app") == []
     ws.bd("app", "create", "Impl", "-t", "task", "-l", "role:refrole", "-d", "TEST: true")
     ws.orch("run", "--once")
     assert not (ws.root / ".orch-snapshot" / "app").exists()

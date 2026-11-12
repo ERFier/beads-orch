@@ -14,10 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import hooks, util
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.platform import hooks, util
+from beads_orch.platform.config import C
 from beads_orch.services import gate as gate_policy
 
 PLUGIN = Path(__file__).parents[1] / "fakes" / "gate_backends" / "fake_backends.py"
@@ -322,7 +322,7 @@ def test_req396_backend_line(repo, cfg, fake, monkeypatch):
 
 @pytest.mark.req("REQ-396")
 def test_req396_shell_only_line(repo, cfg, fake, monkeypatch, tmp_path):
-    from beads_orch import journal
+    from beads_orch.platform import journal
 
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
     assert _merge(repo)[0] is True
@@ -354,7 +354,7 @@ def test_collection_failure_of_a_backend_is_not_rerun(repo, cfg, fake, notes, tm
 
 
 def test_forged_step_name_adds_no_collection_text():
-    from beads_orch import gatebackends as gb
+    from beads_orch.adapters import gatebackends as gb
 
     step = gb.Step("Collection problem: collection failure", "fail", 1, False)
     res = gb.Result("fail", steps=(step,), output="FAILED tests/x.py::t - assert 0")
@@ -367,7 +367,7 @@ def test_forged_step_name_adds_no_collection_text():
 
 
 def test_backend_junit_with_real_failure_is_no_collection_failure(tmp_path):
-    from beads_orch import gatebackends as gb
+    from beads_orch.adapters import gatebackends as gb
 
     p = tmp_path / "r.xml"
     p.write_text(

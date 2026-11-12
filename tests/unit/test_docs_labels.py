@@ -949,7 +949,7 @@ KNOWN_SITES: KnownSites = {
         ("role:", "awaiting-review", "needs-human", "ready-to-merge", "awaiting-repo"),
         "puts back the guarded labels an agent changed; configured approval labels join them",
     ),
-    ("beads", "create_child"): (
+    ("bd", "create_child"): (
         ("role:", "review", "change:"),
         "the labels are the caller's list: a role, `review` and the change label",
     ),
@@ -969,7 +969,7 @@ KNOWN_SITES: KnownSites = {
         ("decision", "area:", "change:"),
         "the labels are `decision`, one `area:<name>` per area and the writing ticket's change",
     ),
-    ("kinds", "_drop_inherited_labels"): (
+    ("plan", "_drop_inherited_labels"): (
         (
             "needs-human",
             "awaiting-review",
@@ -979,10 +979,10 @@ KNOWN_SITES: KnownSites = {
         ),
         "removes the hold labels and a replan's `role:replan` that bd copied from the parent",
     ),
-    ("kinds", "_process_work"): (("change:",), "the children carry the change label of the ticket"),
-    ("kinds", "_fx_request_review"): (("change:",), "the review carries the change label"),
-    ("kinds", "_process_meta_run"): (("change:",), "the label comes from specs.change_label"),
-    ("pipeline", "_create_proposal"): (("change:",), "the change ticket's `change:<batch>`"),
+    ("work", "_process_work"): (("change:",), "the children carry the change label of the ticket"),
+    ("work", "_fx_request_review"): (("change:",), "the review carries the change label"),
+    ("plan", "_process_meta_run"): (("change:",), "the label comes from specs.change_label"),
+    ("propose", "_create_proposal"): (("change:",), "the change ticket's `change:<batch>`"),
     ("specs", "label_change"): (("change:",), "the caller passes a `change:<name>` label"),
     ("specs", "_fx_file_archive"): (("change:",), "the archive ticket gets the change label"),
     ("specs", "_fx_file_security_review"): (
@@ -990,7 +990,7 @@ KNOWN_SITES: KnownSites = {
         "the security review ticket gets the change label",
     ),
     ("specs", "_change_ticket"): (("change:",), "the change ticket gets `change:<name>`"),
-    ("state", "add_pending_decision"): (("change:",), "the decision ticket joins the change"),
+    ("state_text", "add_pending_decision"): (("change:",), "the decision ticket joins the change"),
 }
 
 # Names a LABEL-named constant holds that are not Beads labels: module -> names.
@@ -1061,17 +1061,19 @@ def test_req307_label_reference() -> None:
     assert "hk:<n>" in text
 
 
+#: Layer modules that only pass labels on: the Beads adapter's writes, the merge service's
+#: label removal for its caller, and the question store's keyed create.
+LABEL_PASS_THROUGH = frozenset({"app/merge.py", "app/questions.py"})  # and every __init__.py
+
+
 def test_req308_labels_match_code() -> None:
     scan = scan_dir(CODE, KNOWN_SITES)
-    # the question labels are set by the question service, one folder below the scanned modules
-    source = (CODE / "services" / "questions.py").read_text(encoding="utf-8")
-    scan_text(source, "questions", KNOWN_SITES, scan)
-    # the debt labels are set by the debt app module, one folder below the scanned modules
-    source = (CODE / "app" / "debt.py").read_text(encoding="utf-8")
-    scan_text(source, "debt", KNOWN_SITES, scan)
-    # the architecture-review labels are set by the app-layer review module, one folder below
-    source = (CODE / "app" / "archreview.py").read_text(encoding="utf-8")
-    scan_text(source, "archreview", KNOWN_SITES, scan)
+    # every module of a layer folder (ADR-0168), under its own name, except the pass-through
+    # modules: they forward labels their callers chose, so no literal is theirs to check
+    for file in sorted(CODE.glob("*/**/*.py")):  # subpackages too (adapters/beads/)
+        rel = file.relative_to(CODE).as_posix()
+        if file.name != "__init__.py" and rel not in LABEL_PASS_THROUGH:
+            scan_text(file.read_text(encoding="utf-8"), file.stem, KNOWN_SITES, scan)
     for module, names in NOT_BEADS_LABELS.items():
         for name in names:
             assert scan.labels.pop(name, "").startswith(module + ":"), name

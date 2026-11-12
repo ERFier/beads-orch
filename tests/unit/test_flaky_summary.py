@@ -6,7 +6,7 @@ from datetime import date
 
 import pytest
 
-from beads_orch import beads
+from beads_orch.adapters.beads import bd as beads
 
 TODAY = date.today().isoformat()
 

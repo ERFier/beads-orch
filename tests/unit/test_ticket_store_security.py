@@ -11,11 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import config, shared, util
-from beads_orch.config import C
+from beads_orch.app import shared as app_shared
 from beads_orch.core.units import StaleRecord
-from beads_orch.state import load_state, save_state
+from beads_orch.platform import config, util
+from beads_orch.platform.config import C
 from beads_orch.store import tickets as store_mod
+from beads_orch.store.state import load_state, save_state
 from beads_orch.store.tickets import tickets
 
 DB = "db"
@@ -200,9 +201,11 @@ def _fake_git(*args, cwd, check=True, timeout=None):
 def test_req411_forged_beads_branch_is_not_stored(monkeypatch, capsys, branch):
     monkeypatch.setattr(util, "git", _fake_git)
     monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
-    monkeypatch.setattr(shared, "_logged", set())
+    _patched = set()
+    monkeypatch.setattr("beads_orch.store.shared._logged", _patched)
+    monkeypatch.setattr("beads_orch.app.shared._logged", _patched)
     s = {"index": {}, "tickets": {"db:t1": {"attempts": 0, "branch": None, "history": []}}}
-    shared.adopt(s, DB, {"id": "t1", "metadata": {"orch": {"v": 1, "branch": branch}}})
+    app_shared.adopt(s, DB, {"id": "t1", "metadata": {"orch": {"v": 1, "branch": branch}}})
     assert s["tickets"]["db:t1"]["branch"] is None
     out = capsys.readouterr().out
     assert out.count("branch") == 1 and "in Beads ignored" in out
@@ -308,15 +311,15 @@ def test_req589_merge_with_malformed_disk_version_counts_it_as_one(st):
 
 @pytest.mark.parametrize("bad", [-1, True, "3", 10**9], ids=repr)
 def test_req681_tampered_conflict_counter_fails_closed(bad):
-    from beads_orch import flowdef
+    from beads_orch.core import flowdef as core_flowdef
     from beads_orch.core.flow import FlowEdge, FlowMachine, FlowState, Transition
     from beads_orch.services.flowengine import FlowEngine
 
     s = {"tickets": {"db:t": {"conflict_sendbacks": bad, "version": 1}}}
     read = tickets(s).get(DB, "t").conflict_sendbacks  # never raises
     assert read == (bad if isinstance(bad, int) and not isinstance(bad, bool) else 0)
-    bounds = {b.id: b.default for b in flowdef.BOUNDS}
-    edges = tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in flowdef.TICKET.edges)
+    bounds = {b.id: b.default for b in core_flowdef.BOUNDS}
+    edges = tuple(FlowEdge(e.frm, e.to, e.label, e.bound) for e in core_flowdef.TICKET.edges)
     engine = FlowEngine(FlowMachine("ticket", edges, {**bounds, "escalations": 2}))
     limit = bounds["conflict-sendbacks"]
     counters = {"conflict_sendbacks": read}
@@ -333,11 +336,11 @@ def test_req681_tampered_conflict_counter_fails_closed(bad):
 
 
 def test_req681_shared_record_cannot_lower_local_conflict_counter(monkeypatch):
-    from beads_orch import config
+    from beads_orch.platform import config
 
     monkeypatch.setattr(util, "git", lambda *a, **k: subprocess.CompletedProcess(a, 0, "", ""))
     monkeypatch.setattr(config, "repo_path", lambda db: Path("."))
     s = {"tickets": {"db:t": {"conflict_sendbacks": 2, "history": [], "version": 1}}}
     row = {"id": "t", "metadata": {"orch": json.dumps({"v": 1, "conflict_sendbacks": 0})}}
-    shared.adopt(s, DB, row)
+    app_shared.adopt(s, DB, row)
     assert tickets(s).get(DB, "t").conflict_sendbacks == 2

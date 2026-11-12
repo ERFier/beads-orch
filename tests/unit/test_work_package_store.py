@@ -6,9 +6,10 @@ import copy
 
 import pytest
 
-from beads_orch import kinds, loop
-from beads_orch.config import C
+from beads_orch.app.kinds import delegate
+from beads_orch.app.loop import housekeeping
 from beads_orch.core.units import StaleRecord, WorkPackageRecord
+from beads_orch.platform.config import C
 from beads_orch.store import _fields
 from beads_orch.store.work_packages import StateWorkPackages
 
@@ -101,14 +102,40 @@ def test_req635_delegation_hook(monkeypatch):
     s: dict = {}
     events: list = []
     monkeypatch.setattr(C, "repos", {"sys": {}, "app": {}}, raising=False)
-    monkeypatch.setattr(kinds, "is_system_level", lambda r: r == "sys")
-    monkeypatch.setattr(kinds, "claimed", lambda db, tid: True)
-    monkeypatch.setattr(kinds, "ensure_ticket", lambda *a, **k: "app-7")
-    monkeypatch.setattr(kinds, "label_add", lambda *a: None)
-    monkeypatch.setattr(kinds, "log", lambda m: None)
-    monkeypatch.setattr(kinds, "emit", lambda name, **kw: events.append((name, kw)))
+    monkeypatch.setattr("beads_orch.app.kinds.work.is_system_level", lambda r: r == "sys")
+    monkeypatch.setattr("beads_orch.app.kinds.review.is_system_level", lambda r: r == "sys")
+    monkeypatch.setattr("beads_orch.app.kinds.answer.is_system_level", lambda r: r == "sys")
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.is_system_level", lambda r: r == "sys")
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ensure_ticket", lambda *a, **k: "app-7")
+    monkeypatch.setattr("beads_orch.app.kinds.review.ensure_ticket", lambda *a, **k: "app-7")
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.ensure_ticket", lambda *a, **k: "app-7")
+    monkeypatch.setattr("beads_orch.app.kinds.work.label_add", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.label_add", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", lambda m: None)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.emit", lambda name, **kw: events.append((name, kw))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.emit", lambda name, **kw: events.append((name, kw))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.emit", lambda name, **kw: events.append((name, kw))
+    )
     row = {"id": "sys-1", "title": "T", "labels": ["repo:app"]}
-    kinds.process_delegate("sys", row, "delegate", {}, s)
+    delegate.process_delegate("sys", row, "delegate", {}, s)
     assert s["wps"] == {"sys-1": {"db": "app", "epic": "app-7"}}
     assert events == [("delegated", {"db": "sys", "ticket": row, "target": "app", "epic": "app-7"})]
 
@@ -117,13 +144,34 @@ def test_req633_work_package_finished(monkeypatch):
     s = {"wps": {"sys-1": {"db": "app", "epic": "app-7"}, "sys-2": {"db": "app", "epic": "app-8"}}}
     calls: list = []
     logs: list = []
-    monkeypatch.setattr(loop, "open_issues", lambda db: [{"id": "app-8.1"}, {"id": "app-70"}])
     monkeypatch.setattr(
-        loop, "bd_close", lambda db, tid, why: calls.append(("close", db, tid, why))
+        "beads_orch.app.loop.order.open_issues", lambda db: [{"id": "app-8.1"}, {"id": "app-70"}]
     )
-    monkeypatch.setattr(loop, "label_rm", lambda db, tid, lab: calls.append(("rm", db, tid, lab)))
-    monkeypatch.setattr(loop, "log", logs.append)
-    loop.sync_work_packages(s)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.open_issues",
+        lambda db: [{"id": "app-8.1"}, {"id": "app-70"}],
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.open_issues", lambda db: [{"id": "app-8.1"}, {"id": "app-70"}]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.open_issues", lambda db: [{"id": "app-8.1"}, {"id": "app-70"}]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.bd_close",
+        lambda db, tid, why: calls.append(("close", db, tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.label_rm",
+        lambda db, tid, lab: calls.append(("rm", db, tid, lab)),
+    )
+    monkeypatch.setattr("beads_orch.app.loop.order.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", logs.append)
+    housekeeping.sync_work_packages(s)
     assert calls == [
         ("close", "app", "app-7", "All tickets done"),
         ("rm", "sys", "sys-1", "awaiting-repo"),

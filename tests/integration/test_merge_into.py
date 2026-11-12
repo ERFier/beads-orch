@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
+from beads_orch.app import gitops
 from tests.fakes.vcs import checkouts_of as _vcs_checkouts_of
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.fakes.vcs import move_branch as _vcs_move_branch
@@ -60,10 +60,14 @@ def setup(tmp_path, monkeypatch):
     head = commit(repo, "added", "feature\n")
     g(repo, "checkout", "-qb", "docs/x", "develop")
     # Plumbing also works from the common Git directory, outside any working copy.
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo / ".git")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo / ".git")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo / ".git")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo / ".git")
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo / ".git")
     recorder = Recorder(gitops.git)
-    monkeypatch.setattr(gitops, "git", recorder)
+    monkeypatch.setattr("beads_orch.app.gitops.git", recorder)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", recorder)
+    monkeypatch.setattr("beads_orch.app.gitops.git", recorder)
     monkeypatch.setattr(adapters_git, "git", recorder)
     yield repo, old, head, recorder
     for args, cwd in recorder.calls:
@@ -359,7 +363,9 @@ def test_move_branch_custom_message(setup):
 
 def test_main_repo_path(setup, monkeypatch):
     repo, _, _, rec = setup
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
     before = snapshot(repo)
     assert _vcs_merge_into("db", "feature/x", "develop", allowed=lambda _b: True) == (
@@ -388,7 +394,9 @@ def test_trailer_follows_one_blank_line(setup):
 def test_malformed_trailer_dropped(setup, monkeypatch):
     repo, old, _, rec = setup
     lines = []
-    monkeypatch.setattr(gitops, "log", lines.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lines.append)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lines.append)
     monkeypatch.setattr(adapters_git, "log", lines.append)
     assert _vcs_merge_into(
         "db", "feature/x", "develop", allowed=lambda _b: True, trailers=("a\nb",)

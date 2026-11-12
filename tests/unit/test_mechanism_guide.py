@@ -8,7 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import cli, confkeys, hooks
+from beads_orch.app.cli import common as cli
+from beads_orch.app.cli import parser as cli_parser
+from beads_orch.platform import confkeys, hooks
 
 ROOT = Path(__file__).resolve().parents[2]
 PAGE_DIR = ROOT / "docs" / "guide" / "how"
@@ -322,7 +324,7 @@ def test_req496_stale_exemption():
 
 
 def _public_commands() -> set[str]:
-    parser = cli.build_parser()
+    parser = cli_parser.build_parser()
     sub = next(a for a in parser._actions if isinstance(a, argparse._SubParsersAction))
     return set(sub.choices) - set(cli.HIDDEN_COMMANDS)
 

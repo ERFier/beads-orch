@@ -5,9 +5,10 @@ from __future__ import annotations
 import json
 from dataclasses import replace
 
-from beads_orch import hooks
-from beads_orch.config import Config
-from beads_orch.flowdef import DEFINITION, build, drift
+from beads_orch.app.flowdef import build, drift
+from beads_orch.core.flowdef import DEFINITION
+from beads_orch.platform import hooks
+from beads_orch.platform.config import Config
 
 
 def config(tmp_path, steps=None, general="", extra=""):
@@ -258,16 +259,19 @@ def test_req400_renamed_bound_key():
 
 
 def test_req400_missing_function():
-    bounds = (replace(DEFINITION.bounds[0], code="gitops.no_such_function"), *DEFINITION.bounds[1:])
+    bounds = (
+        replace(DEFINITION.bounds[0], code="app.gitops.no_such_function"),
+        *DEFINITION.bounds[1:],
+    )
     problems = drift(replace(DEFINITION, bounds=bounds))
-    assert any("gitops.no_such_function" in problem for problem in problems)
+    assert any("app.gitops.no_such_function" in problem for problem in problems)
 
 
 def test_req400_engine_run_levels_are_not_checked_here():
     ticket, change, review, archive = DEFINITION.levels
-    tnodes = (replace(ticket.nodes[0], code="gitops.no_such_function"), *ticket.nodes[1:])
+    tnodes = (replace(ticket.nodes[0], code="app.gitops.no_such_function"), *ticket.nodes[1:])
     rnodes = (replace(review.nodes[0], code="kinds.no_such_function"), *review.nodes[1:])
-    cnodes = (replace(change.nodes[0], code="gitops.no_such_function"), *change.nodes[1:])
+    cnodes = (replace(change.nodes[0], code="app.gitops.no_such_function"), *change.nodes[1:])
     definition = replace(
         DEFINITION,
         levels=(
@@ -309,4 +313,11 @@ def test_req399_only_the_shadow_reads_the_definition():
             if any(n.split(".")[-1] == "flowdef" for n in names):
                 importers.add(module)
     # app/changeflow joins app/ticketflow once it exists (spec task 4.1); it may not be there yet.
-    assert importers - {"app.changeflow"} == {"cli", "graph", "app.readmodel", "app.ticketflow"}
+    # app/flowdef builds the document from core/flowdef (ADR-0168: the definition is pure).
+    assert importers - {"app.changeflow"} == {
+        "app.cli.show",
+        "app.graph",
+        "app.flowdef",
+        "app.readmodel",
+        "app.ticketflow",
+    }

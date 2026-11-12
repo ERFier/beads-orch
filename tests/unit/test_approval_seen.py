@@ -4,8 +4,11 @@ import subprocess
 
 import pytest
 
-from beads_orch import approval, beads, config
-from beads_orch.config import Config
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.app import approval
+from beads_orch.core import approval as core_approval
+from beads_orch.platform import config
+from beads_orch.platform.config import Config
 from beads_orch.store.tickets import tickets as ticket_repo
 
 TOML = """
@@ -62,11 +65,11 @@ def _stored(s):
     ],
 )
 def test_seen_invalid_reads_empty(entry):
-    assert approval._seen(entry) == frozenset()
+    assert core_approval._seen(entry) == frozenset()
 
 
 def test_seen_valid():
-    assert approval._seen({"policy_labels_seen": ["a", "b"]}) == {"a", "b"}
+    assert core_approval._seen({"policy_labels_seen": ["a", "b"]}) == {"a", "b"}
 
 
 @pytest.mark.parametrize("value", ["false", "true"])

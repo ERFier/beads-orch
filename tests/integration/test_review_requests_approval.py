@@ -5,8 +5,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, loop
-from beads_orch.state import approval_of
+from beads_orch.app import gitops
+from beads_orch.app.loop import merges
+from beads_orch.store.state import approval_of
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.fakes.review_host import ReviewHost
 from tests.integration.test_req_approval_head import (  # noqa: F401
@@ -32,18 +33,18 @@ def review(h, login, commit, state="APPROVED"):
 
 
 def start(rr, host, approvers=APPROVERS):
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     tid, tip = rr.unit()
     C.repos[DB]["review_requests"]["approvers"] = list(approvers)
-    loop._sync_review_requests(rr.s)  # opens the request
+    merges._sync_review_requests(rr.s)  # opens the request
     host.set_head(1, tip)  # the fake opens it at a placeholder head
-    loop._sync_review_requests(rr.s)  # a GitLab baseline is stored before any approval
+    merges._sync_review_requests(rr.s)  # a GitLab baseline is stored before any approval
     return tid, tip
 
 
 def stored(tid):
-    from beads_orch.state import load_state
+    from beads_orch.store.state import load_state
 
     return approval_of(load_state(), DB, tid)
 
@@ -53,10 +54,10 @@ def test_req465_listed_approver(rr, host, tmp_path):
     assert stored(tid) is None
     review(host, "alice", tip)
     remote_before = g(tmp_path / "remote.git", "rev-parse", "develop")
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     e = stored(tid)
     assert e is not None and e["by"] == f"{host.kind}:alice" and e["tip"] == tip
-    loop._merge_pending_ready(rr.s)
+    merges._merge_pending_ready(rr.s)
     assert g(rr.repo, "merge-base", "--is-ancestor", tip, "develop") == ""
     assert gitops.issue(DB, tid)["status"] == "closed"
     assert g(tmp_path / "remote.git", "rev-parse", "develop") == remote_before
@@ -66,7 +67,7 @@ def test_req465_listed_approver(rr, host, tmp_path):
 def test_req465_unlisted_approver(rr, host):
     tid, tip = start(rr, host)
     review(host, "mallory", tip)
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid) is None
 
 
@@ -74,7 +75,7 @@ def test_req465_approval_of_an_older_head(rr, host):
     tid, tip = start(rr, host)
     review(host, "alice", tip)
     host.set_head(1, "d" * 40)
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid) is None
 
 
@@ -82,7 +83,7 @@ def test_req465_no_approvers_configured(rr, host):
     tid, tip = start(rr, host, approvers=[])
     review(host, "alice", tip)
     host.requests.clear()
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid) is None
     assert not [r for r in host.requests if "reviews" in r["path"] or "approvals" in r["path"]]
 
@@ -93,7 +94,7 @@ def test_req465_changes_requested_shows_in_pending(rr):
         tid, tip = start(rr, host)
         review(host, "alice", tip)
         review(host, "bob", tip, "CHANGES_REQUESTED")
-        loop._sync_review_requests(rr.s)
+        merges._sync_review_requests(rr.s)
         assert stored(tid) is None
         assert "   changes requested by bob" in rr.ws.orch("pending")
 
@@ -107,7 +108,7 @@ def gitlab(rr):
 
 def send_back(rr, tid, host):
     """A send-back: the branch gets a new tip, orch pushes it, the host shows it as head."""
-    from beads_orch.state import save_state
+    from beads_orch.store.state import save_state
 
     tip = _commit_on_branch(rr.repo, "feature/t", rr.tmp / "seed", "README", "again\n")
     repo = ticket_repo(rr.s)
@@ -120,20 +121,20 @@ def send_back(rr, tid, host):
 def test_req465_gitlab_stale_approval_not_counted(rr, gitlab):
     tid, tip = start(rr, gitlab)
     review(gitlab, "alice", tip)
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid) is not None  # alice approved after tip a's baseline
     tip_b = send_back(rr, tid, gitlab)
-    from beads_orch.state import load_state, save_state
+    from beads_orch.store.state import load_state, save_state
 
     s = load_state()
     s["approvals"].pop(f"{DB}:{tid}", None)
     save_state(s)
     rr.s.update(s)
-    assert loop._sync_review_requests(rr.s) is True  # pushes b, stores the baseline {alice}
+    assert merges._sync_review_requests(rr.s) is True  # pushes b, stores the baseline {alice}
     assert gitlab.items[1]["sha"] == tip_b
     assert rr.record(tid)["baseline"] == {"tip": tip_b, "logins": ["alice"]}
     assert stored(tid) is None
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid) is None
 
 
@@ -141,31 +142,31 @@ def test_req465_gitlab_reapproval_counts(rr, gitlab):
     tid, tip = start(rr, gitlab)
     tip_b = send_back(rr, tid, gitlab)
     review(gitlab, "alice", tip_b)
-    loop._sync_review_requests(rr.s)  # baseline {alice}
+    merges._sync_review_requests(rr.s)  # baseline {alice}
     assert stored(tid) is None
     gitlab.unapprove(1, "alice")
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert stored(tid) is None and rr.record(tid)["baseline"]["logins"] == []
     review(gitlab, "alice", tip_b)
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     e = stored(tid)
     assert e is not None and e["by"] == "gitlab:alice" and e["tip"] == tip_b
-    loop._merge_pending_ready(rr.s)
+    merges._merge_pending_ready(rr.s)
     assert g(rr.repo, "merge-base", "--is-ancestor", tip_b, "develop") == ""
 
 
 def test_req465_gitlab_failed_baseline_read(rr, gitlab):
     tid, tip = rr.unit()
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     C.repos[DB]["review_requests"]["approvers"] = list(APPROVERS)
-    loop._sync_review_requests(rr.s)  # opens the request and pushes the tip
+    merges._sync_review_requests(rr.s)  # opens the request and pushes the tip
     gitlab.set_head(1, tip)
     review(gitlab, "alice", tip)
     gitlab.fail(500)
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert "baseline" not in rr.record(tid) and stored(tid) is None
     gitlab.reset_failures()
-    loop._sync_review_requests(rr.s)
+    merges._sync_review_requests(rr.s)
     assert rr.record(tid)["baseline"] == {"tip": tip, "logins": ["alice"]}
     assert stored(tid) is None

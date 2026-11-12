@@ -14,10 +14,11 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 
-from .. import flow, hooks
-from ..beads import has_label, issue, open_issues
-from ..config import C, all_dbs, key
+from ..adapters.beads.bd import has_label, issue, open_issues
+from ..core import dispatch
 from ..core.admission import StartRequest
+from ..core.dispatch import check_change_name, valid_mark
+from ..core.text import clean_reason, one_line
 from ..core.units import (
     BugBatchRecord,
     MiniChangeRecord,
@@ -26,7 +27,9 @@ from ..core.units import (
     RunState,
     UnitKind,
 )
-from ..flow import check_change_name, one_line, valid_mark
+from ..platform import hooks
+from ..platform.config import C, all_dbs, key
+from ..platform.util import bug_batch_of, change_name_of, log, parse_time, replan_of, utc_z
 from ..services.admission import (
     AdmissionFacts,
     AdmissionManager,
@@ -38,11 +41,11 @@ from ..services.admission import (
     change_merge_priority,
     rank_key,
 )
-from ..state import clean_reason, dispatch_pause, pause_entries, runs
 from ..store.changes import changes as change_repo
 from ..store.runs import _ID_OK
 from ..store.runs import runs as run_repo
-from ..util import bug_batch_of, change_name_of, log, parse_time, replan_of, utc_z
+from ..store.state import dispatch_pause, pause_entries, runs
+from . import dispatch as app_dispatch
 
 _MALFORMED: set[str] = set()
 _LOGGED_FAILS: set[str] = set()
@@ -117,8 +120,8 @@ def started_left(s: dict, facts: AdmissionFacts, rows: Mapping[str, list[dict]])
             if has_label(db, x, "awaiting-review") or has_label(db, x, "ready-to-merge"):
                 left += 1
                 continue
-            cand = flow.Candidate(db, x, "", "work", 0, None)
-            if flow.stage(cand, s, db_rows) < 4:
+            cand = dispatch.Candidate(db, x, "", "work", 0, None)
+            if app_dispatch.stage(cand, s, db_rows) < 4:
                 left += 1
     return left
 
@@ -143,7 +146,7 @@ def drain_progress(
     try:
         rows = open_by_db if open_by_db is not None else _open_rows()
     except Exception as e:  # noqa: BLE001 - a bd failure never ends a drain
-        log(f"drain: open tickets unreadable: {type(e).__name__}: {flow.one_line(str(e), 200)}")
+        log(f"drain: open tickets unreadable: {type(e).__name__}: {one_line(str(e), 200)}")
         return 1
     left = started_left(s, facts, rows)
     done = left == 0 and jobs_running == 0
@@ -342,7 +345,10 @@ def gate_marked(s: dict, db: str, ticket: str) -> bool:
     if not ticket:
         return False
     marks = s.get("expedited") if isinstance(s, dict) else None
-    if any(flow.mark_covers(m, s, db, ticket) for m in (marks if isinstance(marks, list) else [])):
+    if any(
+        app_dispatch.mark_covers(m, s, db, ticket)
+        for m in (marks if isinstance(marks, list) else [])
+    ):
         return True
     for k, rec in _records(s, db, read_tickets=False):
         ids = _record_ids(rec)
@@ -571,7 +577,7 @@ def count_wip(
 
 def waiting_gates(s: dict) -> list[tuple[str, str, str]]:
     """The waiting gates as `(db, ticket, target branch)`, in queue order."""
-    from .. import pool  # lazy: the pool is not part of the facts of a read-only caller
+    from . import pool  # lazy: the pool is not part of the facts of a read-only caller
 
     return pool.gate_waits_with_targets(s)
 
@@ -619,10 +625,10 @@ def facts(
         except Exception as e:  # noqa: BLE001 - a failing read refuses new work this pass
             if db not in _LOGGED_FAILS:
                 _LOGGED_FAILS.add(db)
-                why = flow.one_line(str(e), 200)
+                why = one_line(str(e), 200)
                 log(f"{db}: admission facts unreadable: {type(e).__name__}: {why}")
             per_repo[db] = RepoSlots(lim, ("?",) * lim)  # full: nothing new, started work goes on
-    from .. import schedule  # lazy: agentcli imports gitops and must not load it (REQ-255)
+    from ..platform import schedule  # lazy: agentcli imports gitops and must not load it (REQ-255)
 
     return AdmissionFacts(
         paused=_pause_of(s, now),

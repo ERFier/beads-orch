@@ -8,7 +8,6 @@ import json
 
 import pytest
 
-from beads_orch.config import C
 from beads_orch.core.units import (
     BugBatchRecord,
     ChangeRecord,
@@ -17,9 +16,10 @@ from beads_orch.core.units import (
     UnitKind,
     UnitRef,
 )
-from beads_orch.state import load_state, save_state
+from beads_orch.platform.config import C
 from beads_orch.store._fields import _LOGGED
 from beads_orch.store.changes import changes
+from beads_orch.store.state import load_state, save_state
 
 DB = "db"
 CHANGE = "openspec/changes/x"
@@ -345,19 +345,24 @@ def test_req609_change_merge_finished(st):
 def test_req687_entry_nodes(monkeypatch):
     from types import SimpleNamespace
 
-    from beads_orch import beads, candidates, gitops, specs
+    from beads_orch.adapters.beads import bd as beads
+    from beads_orch.app import candidates, gitops, specs
     from beads_orch.app import events as app_events
     from beads_orch.core.units import RankingRecord
 
     published: list = []
     monkeypatch.setattr(app_events, "publish", lambda *evs: published.extend(evs))
     # plan_change
-    monkeypatch.setattr(specs, "git", lambda *a, **k: SimpleNamespace(returncode=0, stdout="x"))
-    monkeypatch.setattr(specs, "base_of", lambda db: "develop")
-    monkeypatch.setattr(specs, "repo_path", lambda db: "/nowhere")
-    monkeypatch.setattr(specs, "integration_branches", lambda db: False)
-    monkeypatch.setattr(specs, "is_system_level", lambda db: False)
-    monkeypatch.setattr(specs, "all_issues", lambda db: [])
+    monkeypatch.setattr(
+        "beads_orch.adapters.specs.git", lambda *a, **k: SimpleNamespace(returncode=0, stdout="x")
+    )
+    monkeypatch.setattr("beads_orch.app.specs.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.specs.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.specs.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.specs.integration_branches", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.specs.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.specs.all_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.adapters.specs.all_issues", lambda db: [])
     monkeypatch.setattr(
         beads,
         "bd",
@@ -373,6 +378,7 @@ def test_req687_entry_nodes(monkeypatch):
     ranking = RankingRecord(bug_where=dict.fromkeys(rows, "r"))
     monkeypatch.setattr(candidates, "integration_branches", lambda db: ["develop"])
     monkeypatch.setattr(candidates, "all_dbs", lambda: ["r"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["r"])
     monkeypatch.setattr(candidates, "all_issues", lambda db: [])
     monkeypatch.setattr(candidates, "_create_bug_batch_epic", lambda db, name, prio: "e-1")
     monkeypatch.setattr(candidates, "_live_bug_member", lambda s_, db, bid, rec: rows[bid])
@@ -393,8 +399,10 @@ def test_req687_entry_nodes(monkeypatch):
     monkeypatch.setattr(C, "general", {"branch_prefixes": {"bug": "fix"}}, raising=False)
     monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)
     subs = [{"id": f"p-1.{i}", "status": "open", "labels": ["role:impl"]} for i in (1, 2)]
-    monkeypatch.setattr(gitops, "open_issues", lambda db: subs)
-    monkeypatch.setattr(gitops, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.open_issues", lambda db: subs)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: None)
     parent = {"id": "p-1", "title": "P", "issue_type": "bug", "labels": []}
     assert gitops.open_replan_change("r", parent, s) == "r:replan/p-1"
     assert s["specs"]["r:replan/p-1"]["node"] == "tickets"

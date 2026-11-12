@@ -7,10 +7,16 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import cli, hooks, loop
-from beads_orch import notify as notify_module
-from beads_orch.config import C
-from beads_orch.state import load_state
+from beads_orch.adapters import notify as notify_module
+from beads_orch.app.cli import main
+from beads_orch.app.cli import parser as app_cli_parser
+from beads_orch.app.loop import common as loop
+from beads_orch.app.loop import order
+from beads_orch.app.loop import order as app_loop_order
+from beads_orch.platform import hooks
+from beads_orch.platform.config import C
+from beads_orch.store.state import load_state
+from tests.loop_modules import patch_loop
 
 REPO = "csaf-toolkit"
 READ_ONLY = {"list", "ready", "show", "memories", "comments"}
@@ -26,7 +32,7 @@ def ws(workspace, monkeypatch, tmp_path):
     w = workspace(plugin_files=["plugins/spy.py"])
     (w.sys / "plugins").mkdir()
     (w.sys / "plugins" / "spy.py").write_text(
-        "from beads_orch.hooks import EVENTS, on\n\n"
+        "from beads_orch.platform.hooks import EVENTS, on\n\n"
         "for _e in EVENTS:\n"
         f"    on(_e)(lambda **kw: open({str(tmp_path / 'hook-ran')!r}, 'a').write('x'))\n"
     )
@@ -97,10 +103,10 @@ def test_req300_queue_matches_loop(ws, monkeypatch):
     monkeypatch.chdir(ws.sys)
     C.load(ws.sys / "orch.toml")
     s = load_state()
-    rows = {REPO: loop.ready(REPO)}
+    rows = {REPO: app_loop_order.ready(REPO)}
     picks = []
     while True:
-        db, i, _role = loop.next_ticket(s=s, ready_by_db=rows, open_by_db={})
+        db, i, _role = order.next_ticket(s=s, ready_by_db=rows, open_by_db={})
         if not i:
             break
         picks.append(i["id"])
@@ -166,8 +172,8 @@ def run_with_skips(ws, monkeypatch, capsys, skips, *args):
         return []
 
     monkeypatch.chdir(ws.sys)
-    monkeypatch.setattr(loop, "dispatchable", fake)
-    cli.main(["queue", "--repo", REPO, *args])
+    monkeypatch.setattr(order, "dispatchable", fake)
+    main.main(["queue", "--repo", REPO, *args])
     return capsys.readouterr().out
 
 
@@ -272,7 +278,7 @@ def test_queue_unknown_repo_exits_2(ws):
 
 def test_req300_queue_leaves_pool_and_memos_alone(ws, monkeypatch, capsys):
     """Threat-model RV8/RV9: in-process, no memo moves, pool.json is untouched, bd only reads."""
-    from beads_orch.cli import REFUSED_IN_AGENT_RUN
+    from beads_orch.app.cli.common import REFUSED_IN_AGENT_RUN
 
     assert "queue" not in REFUSED_IN_AGENT_RUN
     for _ in range(3):
@@ -284,14 +290,14 @@ def test_req300_queue_leaves_pool_and_memos_alone(ws, monkeypatch, capsys):
     pool.write_text('[{"label": "x", "work": "gate", "reason": "r"}]')
     before = {p: p.read_bytes() for p in ws.sys.glob(".orchestra/**/*") if p.is_file()}
     monkeypatch.chdir(ws.sys)
-    monkeypatch.setattr(loop, "_WIP", ("keep",))
+    monkeypatch.setattr(order, "_WIP", ("keep",))
     for name in ("_HELD", "_CHANGE_HELD", "_WAITING"):
-        monkeypatch.setattr(loop, name, {("a", "b"): "memo"} if name != "_WAITING" else {})
-    memos = (loop._WIP, dict(loop._HELD), dict(loop._CHANGE_HELD), dict(loop._WAITING))
+        patch_loop(monkeypatch, name, {("a", "b"): "memo"} if name != "_WAITING" else {})
+    memos = (order._WIP, dict(loop._HELD), dict(loop._CHANGE_HELD), dict(loop._WAITING))
     ws.log.unlink(missing_ok=True)
-    cli.main(["queue", "--all"])
+    main.main(["queue", "--all"])
     capsys.readouterr()
-    assert (loop._WIP, loop._HELD, loop._CHANGE_HELD, loop._WAITING) == memos
+    assert (order._WIP, loop._HELD, loop._CHANGE_HELD, loop._WAITING) == memos
     assert {p: p.read_bytes() for p in ws.sys.glob(".orchestra/**/*") if p.is_file()} == before
     verbs = {json.loads(x)["argv"][0] for x in ws.log.read_text().splitlines()}
     assert verbs and verbs <= READ_ONLY
@@ -367,11 +373,11 @@ def test_req549_queue_same_count_as_the_loop(ws, monkeypatch, running_new):
     monkeypatch.chdir(ws.sys)
     C.load(ws.sys / "orch.toml")
     s = load_state()
-    rows = {REPO: loop.ready(REPO)}
-    opened = {REPO: cli.open_issues(REPO)}
+    rows = {REPO: app_loop_order.ready(REPO)}
+    opened = {REPO: app_cli_parser.open_issues(REPO)}
     picked = [
         c.issue["id"]
-        for _db, c in loop.dispatch_order(frozenset(), {}, s, rows, open_by_db=opened, quiet=True)
+        for _db, c in order.dispatch_order(frozenset(), {}, s, rows, open_by_db=opened, quiet=True)
     ]
     assert (t in held) == (t not in picked) == running_new
 

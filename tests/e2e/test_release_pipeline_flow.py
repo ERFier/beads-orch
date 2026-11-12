@@ -7,7 +7,7 @@ import subprocess
 
 import pytest
 
-from beads_orch import journal
+from beads_orch.platform import journal
 from tests.e2e.test_flow_change_integration import KEY as CHANGE_KEY
 from tests.e2e.test_flow_change_integration import _configure, _drive_to_epic, _plan
 from tests.e2e.test_pipeline_propose import ROLES, _candidate, _edit, _rank, _state

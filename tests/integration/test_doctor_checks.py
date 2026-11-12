@@ -11,10 +11,11 @@ import stat
 
 import pytest
 
-from beads_orch import doctor, schedule
-from beads_orch.config import C
-from beads_orch.doctor import make_context
-from beads_orch.util import git
+from beads_orch.app import doctor
+from beads_orch.app.doctor import make_context
+from beads_orch.platform import schedule
+from beads_orch.platform.config import C
+from beads_orch.platform.util import git
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="uses POSIX shell scripts")
 
@@ -345,7 +346,7 @@ def test_beads_db_failure(workspace, monkeypatch):
 )
 def test_beads_db_json_shapes(workspace, monkeypatch, data, status):
     ws, ctx = _ctx(workspace)
-    monkeypatch.setattr(doctor.beads, "bd", lambda *a, **k: data)
+    monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", lambda *a, **k: data)
     assert {x.status for x in _lines(ctx, "beads-db")} == {status}
 
 
@@ -355,19 +356,19 @@ def test_beads_db_bad_json_timeout_and_oserror(workspace, monkeypatch):
     def bad(*a, **k):
         raise doctor.json.JSONDecodeError("x", "", 0)
 
-    monkeypatch.setattr(doctor.beads, "bd", bad)
+    monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", bad)
     assert {x.message for x in _lines(ctx, "beads-db")} == {"bd list returned no JSON"}
 
     def slow(*a, **k):
         raise doctor.subprocess.TimeoutExpired("bd", 1)
 
-    monkeypatch.setattr(doctor.beads, "bd", slow)
+    monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", slow)
     assert all("timed out" in x.message for x in _lines(ctx, "beads-db"))
 
     def gone(*a, **k):
         raise FileNotFoundError("bd")
 
-    monkeypatch.setattr(doctor.beads, "bd", gone)
+    monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", gone)
     assert all(x.message == "bd not found on PATH" for x in _lines(ctx, "beads-db"))
 
 
@@ -659,7 +660,7 @@ def test_req366_doctor_warns(workspace):
 
 @pytest.fixture
 def engine_env(tmp_path, monkeypatch):
-    from beads_orch import containers
+    from beads_orch.adapters import containers
     from tests.fakes.engine_bin import engine_bin
     from tests.fakes.engine_bin import engine_env as write_engine_env
 
@@ -716,7 +717,7 @@ def test_req427_compose_version_failing(tmp_path, engine_env):
 
 def _info_engine(tmp_path, monkeypatch, body):
     """A `podman` that answers `info` with `body` (a shell snippet) ahead of the fake engine."""
-    from beads_orch import containers
+    from beads_orch.adapters import containers
 
     directory = tmp_path / "hostile-bin"
     directory.mkdir()
@@ -763,7 +764,7 @@ def test_req427_tcp_without_tls_dir_runs_no_engine(tmp_path, engine_env):
 
 
 def test_req427_secret_endpoint_with_user_is_not_printed(tmp_path, engine_env, monkeypatch):
-    from beads_orch import secrets
+    from beads_orch.platform import secrets
 
     monkeypatch.setenv(secrets.env_name("eng"), "ssh://alice@secret-host")
     table = 'engine = "podman"\nendpoint = { secret = "eng" }'
@@ -793,7 +794,7 @@ def layer_workspace(workspace, tmp_path, monkeypatch):
 def _layer_doctor(ws):
     import sys
 
-    from beads_orch.util import sh
+    from beads_orch.platform.util import sh
 
     return sh(
         [sys.executable, "-m", "beads_orch", "doctor", "--only", "config-layers"],

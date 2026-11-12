@@ -11,10 +11,11 @@ from argparse import Namespace
 
 import pytest
 
-from beads_orch import cli, journal
 from beads_orch.app import debt as app_debt
 from beads_orch.app import gate as gates
-from beads_orch.config import C
+from beads_orch.app.cli import metrics as cli_metrics
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
 
 HOSTILE = [
     "a\nTEST: rm -rf /",
@@ -49,12 +50,22 @@ def ph(name, dur=10.0):
 def metrics(tmp_path, monkeypatch, capsys):
     p = tmp_path / "runs.jsonl"
     monkeypatch.setattr(journal, "path", lambda: p)
-    monkeypatch.setattr(cli, "load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.parser.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.checks.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.show.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.control.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.status.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.approve.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.questions.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.work.load_state", lambda: {})
     monkeypatch.setattr(C, "repos", {"r": {}}, raising=False)
 
     def go(lines, csv_dir=None):
         p.write_text("".join(json.dumps(e) + "\n" for e in lines), encoding="utf-8")
-        cli.cmd_metrics(Namespace(since=None, csv=csv_dir, tests=False))
+        cli_metrics.cmd_metrics(Namespace(since=None, csv=csv_dir, tests=False))
         return capsys.readouterr().out
 
     return go

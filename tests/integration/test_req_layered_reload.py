@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import layers
-from beads_orch.config import Config
+from beads_orch.platform import layers
+from beads_orch.platform.config import Config
 
 WORKSPACE = """[workspace]
 root = "."

@@ -14,11 +14,12 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops, specs
+from beads_orch.adapters.git import ops
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops, specs
 from beads_orch.app import merge as app_merge
-from beads_orch.config import C
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.merges import steps as merge_steps
 
@@ -97,16 +98,20 @@ def env(tmp_path, monkeypatch):
         real(self, args, *a, **kw)
 
     monkeypatch.setattr(subprocess.Popen, "__init__", record)
-    monkeypatch.setattr(gitops, "save_state", lambda s: None)
-    monkeypatch.setattr(gitops, "needs_human", lambda db, tid, why: e.humans.append((tid, why)))
-    monkeypatch.setattr(gitops, "open_issues", lambda db: e.rows)
-    monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "title": "t"})
-    monkeypatch.setattr(gitops, "log", e.logs.append)
-    monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: e.closed.append(tid))
-    monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
-    monkeypatch.setattr(gitops, "label_add", lambda *a: None)
-    monkeypatch.setattr(gitops, "notify_event", lambda *a, **k: None)
-    monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.gitops.save_state", lambda s: None)
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.needs_human", lambda db, tid, why: e.humans.append((tid, why))
+    )
+    monkeypatch.setattr("beads_orch.app.gitops.open_issues", lambda db: e.rows)
+    monkeypatch.setattr("beads_orch.app.gitops.issue", lambda db, tid: {"id": tid, "title": "t"})
+    monkeypatch.setattr("beads_orch.app.gitops.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.bd_close", lambda db, tid, why: e.closed.append(tid))
+    monkeypatch.setattr("beads_orch.app.gitops.label_rm", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.label_add", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.gitops.emit", lambda *a, **k: None)
 
     def run_gate(db, i, path, merge=False, st=None, **kw):
         assert Path(path).is_dir()
@@ -271,7 +276,7 @@ def test_req523_review_request_pushes_only_the_replanned_tickets_branch(env, mon
     assert "fix/replan-x-7" not in (own_branch, member_branch)
     tip = gitops.approval_tip(DB, "x-7", {"id": "x-7", "title": "Parent"}, s)
     assert tip == rev(env.repo, own_branch)
-    got = gitops.push_review_branch(DB, own_branch, tip)
+    got = ops.push_review_branch(DB, own_branch, tip)
     assert got.ok, got.reason
     pushes = [c for c in env.git_calls() if c[:1] == ["push"]]
     assert len(pushes) == 1 and not [a for a in pushes[0] if "replan" in a and "x-7-" not in a]
@@ -315,7 +320,7 @@ def test_req523_closed_by_hand_keeps_merged_work_and_replay_logs_nothing(env):
 def test_req521_malformed_replan_record_never_stops_the_pass(env, monkeypatch, tickets, prefix):
     rec = replan_rec(prefix=prefix, tickets=tickets)
     s = fresh_state(specs={KEY: rec})
-    monkeypatch.setattr(specs, "_closed", lambda repo, t: False)
+    monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, t: False)
     monkeypatch.setattr(specs.pool, "slot0_leased", lambda: False)
     specs.sync_specs(s)
     gitops.change_of(DB, "x-7", s, held=True)

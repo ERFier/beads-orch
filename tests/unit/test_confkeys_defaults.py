@@ -7,10 +7,30 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import confkeys, hooks
+import beads_orch
+from beads_orch.platform import confkeys, hooks
 
-PACKAGE = Path(confkeys.__file__).parent
-MODULES = ("agents", "archive", "gitops", "doctor", "pipeline", "kinds")
+PACKAGE = Path(beads_orch.__file__).parent
+MODULES = (
+    "app/agents",
+    "adapters/agents",
+    "app/archive",
+    "app/gitops",
+    "adapters/git/ops",
+    "app/doctor",
+    "app/pipeline/run",
+    "app/pipeline/human",
+    "app/pipeline/propose",
+    "app/pipeline/release",
+    "app/kinds/common",
+    "app/kinds/work",
+    "app/kinds/review",
+    "app/kinds/plan",
+    "app/kinds/answer",
+    "app/kinds/rank",
+    "app/kinds/delegate",
+    "app/kinds/summary",
+)
 LITERAL_FALLBACK = re.compile(
     r"""\.get\(\s*["'](timeout_s|max_sendbacks|security_review_role)["']\s*,\s*["'0-9]"""
 )

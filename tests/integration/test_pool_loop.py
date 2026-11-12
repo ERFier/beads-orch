@@ -836,8 +836,8 @@ def test_req295_loop_beats_and_publishes(workspace, tmp_path, monkeypatch, _no_l
         "1",
     )["id"]
     code = (
-        "import beads_orch.progress as p; p.HEARTBEAT_S = 0; "
-        "from beads_orch.cli import main; main()"
+        "import beads_orch.platform.progress as p; p.HEARTBEAT_S = 0; "
+        "from beads_orch.app.cli.main import main; main()"
     )
     p = subprocess.Popen(
         [sys.executable, "-c", code, "run", "--once"],
@@ -891,8 +891,8 @@ def test_req294_log_and_activity_never_carry_ticket_title(
         "1",
     )["id"]
     code = (
-        "import beads_orch.progress as p; p.HEARTBEAT_S = 0; "
-        "from beads_orch.cli import main; main()"
+        "import beads_orch.platform.progress as p; p.HEARTBEAT_S = 0; "
+        "from beads_orch.app.cli.main import main; main()"
     )
     p = subprocess.Popen(
         [sys.executable, "-c", code, "run", "--once"],

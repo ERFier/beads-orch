@@ -10,9 +10,9 @@ from __future__ import annotations
 from collections.abc import Iterator
 from typing import Any
 
-from ..config import C
-from ..config import key as state_key
 from ..core.units import StaleRecord, WorkPackageRecord
+from ..platform.config import C
+from ..platform.config import key as state_key
 from ._fields import malformed, thaw
 
 

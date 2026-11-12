@@ -14,8 +14,8 @@ from pathlib import Path
 import pytest
 
 from beads_orch.app import gate as gates
-from beads_orch.config import C
 from beads_orch.core.units import UnitKind, UnitRef
+from beads_orch.platform.config import C
 from beads_orch.ports.gate_runner import GateOutcome, GateRequest
 from tests.fakes.gate import ScriptedGate
 

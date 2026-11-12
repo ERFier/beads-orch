@@ -8,10 +8,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, kinds, specs
-from beads_orch.agents import Part
-from beads_orch.config import C
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.app.agents import Part
+from beads_orch.app.kinds import answer as kinds_answer
+from beads_orch.app.kinds import plan
 from beads_orch.core.units import QuestionRecord
+from beads_orch.platform.config import C
 from beads_orch.services.questions import QuestionRouter
 
 DB = "csaf-toolkit"
@@ -30,8 +32,16 @@ def env(workspace, monkeypatch, tmp_path):
     log = tmp_path / "bd.log"
     monkeypatch.setenv("FAKE_BD_LOG", str(log))
     logs: list[str] = []
-    monkeypatch.setattr(kinds, "log", logs.append)
-    monkeypatch.setattr(specs, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.specs.log", logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", logs.append)
     ws.bdlog, ws.logs = log, logs
     return ws
 
@@ -46,7 +56,7 @@ def dep_adds(ws):
 def answer(ws, tid, res, db=DB):
     s = {"index": {}, "tickets": {}}
     q = {"id": "q-1", "db": db, "blocks": tid}
-    kinds._answer_depends_on(q, res, s)
+    plan._answer_depends_on(q, res, s)
     return s["tickets"].get(f"{db}:{tid}", {}).get("history", [])
 
 
@@ -55,18 +65,71 @@ def run_answer(env, monkeypatch):
     """Run process_answer / _answer_stop in process with a stubbed agent result."""
     recorded: list[str] = []
     labels: list[tuple] = []
-    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "t")
-    monkeypatch.setattr(kinds, "claimed", lambda *a, **k: True)
-    monkeypatch.setattr(kinds, "snapshot_lease", lambda *a, **k: contextlib.nullcontext(None))
-    monkeypatch.setattr(kinds, "result_path", lambda snap: "r")
-    monkeypatch.setattr(kinds, "render", lambda *a, **k: "")
+    monkeypatch.setattr("beads_orch.app.kinds.common._select_tool", lambda *a, **k: "t")
+    monkeypatch.setattr("beads_orch.app.kinds.rank._select_tool", lambda *a, **k: "t")
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", lambda *a, **k: True)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", lambda *a, **k: True)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", lambda *a, **k: True)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", lambda *a, **k: True)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", lambda *a, **k: True)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", lambda *a, **k: True)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.snapshot_lease", lambda *a, **k: contextlib.nullcontext(None)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.snapshot_lease", lambda *a, **k: contextlib.nullcontext(None)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.snapshot_lease", lambda *a, **k: contextlib.nullcontext(None)
+    )
+    monkeypatch.setattr("beads_orch.app.kinds.common.result_path", lambda snap: "r")
+    monkeypatch.setattr("beads_orch.app.kinds.work.result_path", lambda snap: "r")
+    monkeypatch.setattr("beads_orch.app.kinds.review.result_path", lambda snap: "r")
+    monkeypatch.setattr("beads_orch.app.kinds.plan.result_path", lambda snap: "r")
+    monkeypatch.setattr("beads_orch.app.kinds.answer.result_path", lambda snap: "r")
+    monkeypatch.setattr("beads_orch.app.kinds.rank.result_path", lambda snap: "r")
+    monkeypatch.setattr("beads_orch.app.kinds.summary.result_path", lambda snap: "r")
+    monkeypatch.setattr("beads_orch.app.kinds.common.render", lambda *a, **k: "")
+    monkeypatch.setattr("beads_orch.app.kinds.rank.render", lambda *a, **k: "")
+    monkeypatch.setattr("beads_orch.app.kinds.summary.render", lambda *a, **k: "")
     # test-seam update required by Decision 7 of prompt-budget: the prompt is built from parts
-    monkeypatch.setattr(kinds, "render_parts", lambda *a, **k: [Part("", "role-prompt", "")])
-    monkeypatch.setattr(kinds, "handle_unavailable", lambda *a, **k: False)
-    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
-    monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "needs_human", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.render_parts", lambda *a, **k: [Part("", "role-prompt", "")]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.render_parts", lambda *a, **k: [Part("", "role-prompt", "")]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.render_parts", lambda *a, **k: [Part("", "role-prompt", "")]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.render_parts", lambda *a, **k: [Part("", "role-prompt", "")]
+    )
+    monkeypatch.setattr("beads_orch.app.kinds.common.handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr("beads_orch.app.kinds.work.handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr("beads_orch.app.kinds.review.handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.handle_unavailable", lambda *a, **k: False)
+    monkeypatch.setattr("beads_orch.app.kinds.work.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.review.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.common.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.needs_human", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.needs_human", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.needs_human", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.needs_human", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.needs_human", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.needs_human", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.needs_human", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.needs_human", lambda *a, **k: None)
     monkeypatch.setattr(beads, "set_status", lambda *a, **k: None)
     monkeypatch.setattr(beads, "label_add", lambda *a, **k: labels.append(("add", *a)))
     monkeypatch.setattr(beads, "label_rm", lambda *a, **k: labels.append(("rm", *a)))
@@ -80,11 +143,26 @@ def run_answer(env, monkeypatch):
     def run(tid, res, db=DB, stop=None):
         q = QuestionRecord(db=db, id="q-1", blocks=tid, question="?", stop=stop)
         monkeypatch.setattr(
-            kinds, "question_repo", lambda: SimpleNamespace(of_ticket=lambda d, t: q)
+            "beads_orch.app.kinds.answer.question_repo",
+            lambda: SimpleNamespace(of_ticket=lambda d, t: q),
         )
-        monkeypatch.setattr(kinds, "run_agent", lambda *a, **k: (True, res, {}))
+        monkeypatch.setattr(
+            "beads_orch.app.kinds.common.run_agent", lambda *a, **k: (True, res, {})
+        )
+        monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", lambda *a, **k: (True, res, {}))
+        monkeypatch.setattr(
+            "beads_orch.app.kinds.review.run_agent", lambda *a, **k: (True, res, {})
+        )
+        monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", lambda *a, **k: (True, res, {}))
+        monkeypatch.setattr(
+            "beads_orch.app.kinds.answer.run_agent", lambda *a, **k: (True, res, {})
+        )
+        monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", lambda *a, **k: (True, res, {}))
+        monkeypatch.setattr(
+            "beads_orch.app.kinds.summary.run_agent", lambda *a, **k: (True, res, {})
+        )
         s = {"index": {}, "tickets": {}, "reviews": {}}
-        kinds.process_answer(db, {"id": "ans-1"}, "answerer", {"kind": "answer"}, s)
+        kinds_answer.process_answer(db, {"id": "ans-1"}, "answerer", {"kind": "answer"}, s)
         return s, q, recorded, labels
 
     return run
@@ -164,7 +242,7 @@ def test_the_limit_stop_path_applies_the_field(env, monkeypatch):
     monkeypatch.setattr(QuestionRouter, "answer", lambda self, q, *a, **k: q)
     s = {"index": {}, "tickets": {}}
     q = QuestionRecord(db=DB, id="q-1", blocks=tid, question="?", stop="attempts")
-    kinds._answer_stop(q, {"option": "A", "answer": "rerun", "depends_on": [other]}, s)
+    kinds_answer._answer_stop(q, {"option": "A", "answer": "rerun", "depends_on": [other]}, s)
     assert ws.issues(DB)[tid]["deps"] == [other]
     assert s["tickets"][f"{DB}:{tid}"]["attempts"] == 0
 

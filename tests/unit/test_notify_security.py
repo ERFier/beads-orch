@@ -7,12 +7,12 @@ import urllib.request
 
 import pytest
 
-from beads_orch import hooks, schedule
-from beads_orch import notify as notify_module
-from beads_orch.config import C
-from beads_orch.hooks import channel
-from beads_orch.notify import Notification
-from beads_orch.schedule import Active
+from beads_orch.adapters import notify as notify_module
+from beads_orch.adapters.notify import Notification
+from beads_orch.platform import hooks, schedule
+from beads_orch.platform.config import C
+from beads_orch.platform.hooks import channel
+from beads_orch.platform.schedule import Active
 
 CUT = " [cut by orch]"
 HOSTILE = "a\rb\nc\x00d\x1b[31me‮f⁦g​h" + "x" * 10_000

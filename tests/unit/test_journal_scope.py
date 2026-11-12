@@ -6,8 +6,9 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import gitops, journal
-from beads_orch.config import C
+from beads_orch.app import gitops
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
 
 T0 = datetime(2026, 1, 1, tzinfo=UTC)
 

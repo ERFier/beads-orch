@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from beads_orch.config import GATE_STAGES, Config, ConfigError, glob_problem
+from beads_orch.platform.config import GATE_STAGES, Config, ConfigError, glob_problem
 from tests.unit.test_config import write
 
 

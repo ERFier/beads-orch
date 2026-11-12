@@ -6,12 +6,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pipeline
 from beads_orch.app import admission as slots
 from beads_orch.app import events, reactions
-from beads_orch.config import C
+from beads_orch.app.pipeline import propose, release
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core.events import UnitClosed
 from beads_orch.core.units import PipelineRunRecord
+from beads_orch.platform.config import C
 from beads_orch.store.runs import runs, stored
 
 from .entry_ctx import EntryContext
@@ -24,7 +25,10 @@ WAIT_Y = "waiting for a change slot: 1 of 1 in flight (y)"
 @pytest.fixture
 def env(monkeypatch):
     out = SimpleNamespace(logs=[], plans=[], issues={}, rows=[])
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
     monkeypatch.setattr(slots, "log", out.logs.append)
     monkeypatch.setattr(slots, "open_issues", lambda db: out.rows)
     monkeypatch.setattr(
@@ -35,9 +39,22 @@ def env(monkeypatch):
         out.plans.append(folder)
         return "p-9"
 
-    monkeypatch.setattr(pipeline, "plan_change", plan_change)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.plan_change", plan_change)
     monkeypatch.setattr(
-        pipeline, "issue", lambda db, tid: out.issues.get(tid, {"id": tid, "status": "open"})
+        "beads_orch.app.pipeline.run.issue",
+        lambda db, tid: out.issues.get(tid, {"id": tid, "status": "open"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.issue",
+        lambda db, tid: out.issues.get(tid, {"id": tid, "status": "open"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.issue",
+        lambda db, tid: out.issues.get(tid, {"id": tid, "status": "open"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.issue",
+        lambda db, tid: out.issues.get(tid, {"id": tid, "status": "open"}),
     )
     monkeypatch.setattr(C, "pipelines", {"sys": {"steps": ["plan"]}}, raising=False)
     return out
@@ -130,7 +147,7 @@ def test_req367_slot(env, case, limit, in_flight, specs, closed, change, waits, 
     for tid in closed:
         env.issues[tid] = {"id": tid, "status": "closed"}
     c = ctx(in_flight=in_flight, specs=specs, change=change)
-    out = pipeline._plan(c)
+    out = propose._plan(c)
     if waits:
         assert (out.state, out.message) == ("wait", WAIT_Y)
         assert env.plans == [] and c.entry["in_flight"] == in_flight
@@ -147,12 +164,13 @@ def test_slot_wait_message_is_cut_and_names_are_listed(env):
     C.pipelines["sys"]["max_changes"] = 2
     two = [long, {**y_entry(), "name": "y", "key": "sys:openspec/changes/y"}]
     specs = {long["key"]: {}, "sys:openspec/changes/y": {}}
-    out = pipeline._plan(ctx(in_flight=two, specs=specs))
+    out = propose._plan(ctx(in_flight=two, specs=specs))
     assert out.message == f"waiting for a change slot: 2 of 2 in flight ({'n' * 100}, y)"
 
 
 def test_slot_wait_is_logged_once_over_three_ticks(env, monkeypatch):
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
     monkeypatch.setattr(
         events,
         "publish",
@@ -164,8 +182,11 @@ def test_slot_wait_is_logged_once_over_three_ticks(env, monkeypatch):
     e.update(in_flight=[y_entry()], proposal={"ticket": "t", "change": "z", "folder": FOLDER})
     e["proposal"]["candidates"] = []
     s = {"pipeline": {"sys": e}, "specs": LIVE}
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(pipeline.candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"])
     from datetime import UTC, datetime
 
     now = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -185,18 +206,58 @@ STEPS = ["close-candidates", "propose", "approve-proposal", "plan"]
 @pytest.fixture
 def early_env(env, monkeypatch):
     env.notes, env.shown, env.batch = [], [], ("b1", [])
-    monkeypatch.setattr(pipeline, "notify_event", lambda n, text, **k: env.notes.append((n, text)))
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.notify_event", lambda n, text, **k: env.notes.append((n, text))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.notify_event",
+        lambda n, text, **k: env.notes.append((n, text)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.notify_event",
+        lambda n, text, **k: env.notes.append((n, text)),
+    )
     monkeypatch.setattr(reactions, "notify_event", lambda n, text, **k: env.notes.append((n, text)))
     monkeypatch.setattr(events, "publish", lambda *evs: [reactions.notifications(x) for x in evs])
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: "/nowhere")
     monkeypatch.setattr(
-        pipeline, "git", lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n")
+        "beads_orch.app.pipeline.run.git",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
     )
-    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, run, live: env.batch)
     monkeypatch.setattr(
-        pipeline,
-        "issue",
+        "beads_orch.app.pipeline.propose.git",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.git",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.next_batch", lambda s, db, run, live: env.batch
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.next_batch", lambda s, db, run, live: env.batch
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.issue",
+        lambda db, tid: env.shown.append(tid) or env.issues.get(tid, {"status": "open"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.issue",
+        lambda db, tid: env.shown.append(tid) or env.issues.get(tid, {"status": "open"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.issue",
+        lambda db, tid: env.shown.append(tid) or env.issues.get(tid, {"status": "open"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.issue",
         lambda db, tid: env.shown.append(tid) or env.issues.get(tid, {"status": "open"}),
     )
     monkeypatch.setattr(C, "candidates", {"autonomy": 3}, raising=False)
@@ -294,8 +355,13 @@ def test_early_start_prunes_with_tickets_after_the_cheap_conditions(early_env):
 
 def test_early_start_ignores_the_finished_runs_batch(early_env, monkeypatch):
     monkeypatch.undo()  # drop the next_batch stub: the real function reads the entry
-    monkeypatch.setattr(pipeline, "log", early_env.logs.append)
-    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", early_env.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", early_env.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", early_env.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", early_env.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.notify_event", lambda *a, **k: None)
     monkeypatch.setattr(C, "candidates", {"autonomy": 3, "ranking": None}, raising=False)
     monkeypatch.setattr(
         C, "pipelines", {"sys": {"steps": list(STEPS), "max_changes": 2}}, raising=False
@@ -368,7 +434,12 @@ def test_req368_start_request_keeps_the_early_run(early_env):
 def tick_env(early_env, monkeypatch):
     early_env.saved, early_env.ran, early_env.real = [], [], set()
     real_run_step = pipeline.run_step
-    monkeypatch.setattr(pipeline, "save_state", lambda s: early_env.saved.append(1))
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.save_state", lambda s: early_env.saved.append(1)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.save_state", lambda s: early_env.saved.append(1)
+    )
     monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
     monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
 
@@ -391,7 +462,10 @@ def test_req367_issue_failures_never_raise_out_of_the_tick(tick_env, monkeypatch
     def down(db, tid):
         raise OSError("bd down")
 
-    monkeypatch.setattr(pipeline, "issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", down)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", down)
     tick_env.real.add("plan")
     # the slot rule: a running plan step with the slot taken keeps the entry and waits
     e = blank()
@@ -420,7 +494,8 @@ def test_req367_prune_failure_inside_a_raising_tick_is_contained(tick_env, monke
     def boom(*a, **k):
         raise RuntimeError("x")
 
-    monkeypatch.setattr(pipeline, "_prune_in_flight", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.run._prune_in_flight", boom)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose._prune_in_flight", boom)
     s = {"pipeline": {"sys": done_entry()}, "specs": LIVE}
     assert tick_once(s) is None
     assert "pipeline sys: tick failed: RuntimeError" in tick_env.logs
@@ -473,7 +548,13 @@ def test_req368_two_queued_changes_end_the_early_run_once(tick_env):
 
 def test_req523_start_condition_queues_a_folder_but_not_a_replan_record(monkeypatch):
     begun = []
-    monkeypatch.setattr(pipeline, "_begin", lambda rec, db, key, i, now: begun.append(key) or rec)
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run._begin", lambda rec, db, key, i, now: begun.append(key) or rec
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose._begin",
+        lambda rec, db, key, i, now: begun.append(key) or rec,
+    )
     e = done_entry()
     e.update(seen=[], queue=[])
     specs = {
@@ -501,14 +582,33 @@ def _ranking(*batches):
 
 
 def _park_ctx(monkeypatch, *, ranking, marks, own=("p", ["p-1"]), change="sys:p", early=False):
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(pipeline.candidates, "all_dbs", lambda: ["sys"])
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: "/nowhere")
     monkeypatch.setattr(
-        pipeline, "git", lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n")
+        "beads_orch.app.pipeline.run.git",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
     )
-    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.git",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.git",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
+    )
+    monkeypatch.setattr("beads_orch.app.pipeline.run.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.notify_event", lambda *a, **k: None)
     monkeypatch.setattr(C, "candidates", {"autonomy": 3}, raising=False)
     C.pipelines["sys"].update(steps=["close-candidates", "propose", "plan"], max_changes=1)
     c = ctx(in_flight=[y_entry()], specs=LIVE, change=change, early=early)
@@ -535,7 +635,7 @@ def test_req554_waiting_plan_yields(env, monkeypatch):
         monkeypatch, ranking=_ranking(("x", ["x-1"], []), ("p", ["p-1"], [])), marks=["x-1"]
     )
     old = c.entry["run"]
-    out = pipeline._plan(c)
+    out = propose._plan(c)
     e = c.entry
     assert isinstance(out, pipeline._Parked) and env.plans == []
     assert [(x["run"], x["batch"], x["change_ticket"]) for x in e["parked"]] == [(old, "p", "c-2")]
@@ -553,7 +653,7 @@ def test_req600_parked_run_publishes_finished(env, monkeypatch):
         monkeypatch, ranking=_ranking(("x", ["x-1"], []), ("p", ["p-1"], [])), marks=["x-1"]
     )
     old = c.entry["run"]
-    out = pipeline._plan(c)
+    out = propose._plan(c)
     assert isinstance(out, pipeline._Parked)
     closed = [x for x in published if isinstance(x, UnitClosed)]
     assert [(str(x.unit), x.outcome) for x in closed] == [(f"pipeline-run:sys:{old}", "finished")]
@@ -573,7 +673,8 @@ def test_req554_early_run_starts_propose_in_the_same_tick(env, monkeypatch):
         return real(cx) if cx.step == "plan" else pipeline.Outcome("wait", "w")
 
     monkeypatch.setattr(pipeline, "run_step", run_step)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
     monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
     monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
     c.entry.update(state="running")
@@ -611,7 +712,7 @@ def test_req554_expedited_batch_takes_the_slot(env, monkeypatch, y_merged):
     c.entry["parked"] = [parked]
     if y_merged:
         c.entry["in_flight"] = []
-    out = pipeline._plan(c)  # without the merge: planned over the limit
+    out = propose._plan(c)  # without the merge: planned over the limit
     assert out.state == "done" and env.plans == [FOLDER]
     assert c.entry["parked"] == [parked]
     assert len(c.entry["in_flight"]) == (1 if y_merged else 2)
@@ -634,7 +735,7 @@ def test_req554_earlier_mark_wins_over_an_older_parked_proposal(env, monkeypatch
             "at": "t",
         }
     ]
-    pipeline._plan(c)
+    propose._plan(c)
     assert f"pipeline sys: run {RUN} parked: batch o yields to expedited batch x" in env.logs
 
 
@@ -646,7 +747,7 @@ def test_req554_expedited_batch_does_not_yield(env, monkeypatch):
         marks=["y-1", "x-1"],
         own=("y", ["y-1"]),
     )
-    out = pipeline._plan(c)
+    out = propose._plan(c)
     assert out.state == "done" and env.plans == [FOLDER]  # over the limit, nothing parked
     assert c.entry["parked"] == [] and not any("parked" in x for x in env.logs)
 
@@ -664,7 +765,7 @@ def test_req554_no_eligible_expedited_batch(env, monkeypatch, case):
         ("p", ["p-1"], []), *([("x", ["x-1"], [])] if case == "batch blocked" else [])
     )
     c = _park_ctx(monkeypatch, ranking=ranking, marks=["x-1"])
-    out = pipeline._plan(c)
+    out = propose._plan(c)
     assert (out.state, out.message) == ("wait", WAIT_Y)
     assert c.entry["parked"] == [] and c.entry["run"] == RUN
 
@@ -677,7 +778,7 @@ def test_req554_started_by_a_human_does_not_yield(env, monkeypatch):
         marks=["x-1"],
         change=None,
     )
-    out = pipeline._plan(c)  # a human-started run never waits for a slot, so it never yields
+    out = propose._plan(c)  # a human-started run never waits for a slot, so it never yields
     assert out.state == "done" and env.plans == [FOLDER]
     assert c.entry["parked"] == []
 
@@ -760,7 +861,7 @@ def test_req575_expedited_batch_plans_over_the_limit(env):
     c.s["expedited"] = [
         {"db": "sys", "kind": "ticket", "id": "c-1", "since": "2026-11-01T00:00:00Z"}
     ]
-    out = pipeline._plan(c)
+    out = propose._plan(c)
     assert out.state == "done" and env.plans == [FOLDER]
     assert slots.count({"pipeline": {"sys": c.entry}}, "sys") == 2
     assert slots.limit("sys") == 1
@@ -776,7 +877,7 @@ def test_req575_change_mark_on_proposed_change_plans_over_the_limit(env):
         c.s["expedited"] = [
             {"db": "sys", "kind": "change", "id": mark_id, "since": "2026-11-01T00:00:00Z"}
         ]
-        return c, pipeline._plan(c)
+        return c, propose._plan(c)
 
     c, out = run("first")
     assert out.state == "wait"
@@ -788,14 +889,14 @@ def test_req575_change_mark_on_proposed_change_plans_over_the_limit(env):
 @pytest.mark.req("REQ-575")
 def test_req575_expedited_unit_counts_for_later_units(env):
     specs = {"sys:openspec/changes/x": {"done": False}}
-    out = pipeline._plan(ctx(in_flight=[X_ENTRY], specs=specs))
+    out = propose._plan(ctx(in_flight=[X_ENTRY], specs=specs))
     assert (out.state, out.message) == ("wait", "waiting for a change slot: 1 of 1 in flight (x)")
 
 
 @pytest.mark.req("REQ-367")
 def test_req367_bug_batch_takes_the_slot(env):
     specs = {BUG_KEY: _bug(None, slot=None)}
-    out = pipeline._plan(ctx(in_flight=[], specs=specs))
+    out = propose._plan(ctx(in_flight=[], specs=specs))
     assert (out.state, out.message) == (
         "wait",
         "waiting for a change slot: 1 of 1 in flight (bugs-gate-output)",
@@ -819,7 +920,7 @@ def _mixed_specs(*extra):
 @pytest.mark.req("REQ-571")
 def test_req571_plan_waits_with_a_change_a_bug_batch_and_a_mini_change(env):
     C.pipelines["sys"]["max_changes"] = 3
-    out = pipeline._plan(ctx(in_flight=[y_entry()], specs=_mixed_specs()))
+    out = propose._plan(ctx(in_flight=[y_entry()], specs=_mixed_specs()))
     assert (out.state, out.message) == ("wait", MIXED)
     assert env.plans == []
 
@@ -829,10 +930,10 @@ def test_req574_plan_over_the_limit_waits_until_below_it(env):
     C.pipelines["sys"]["max_changes"] = 3
     specs = _mixed_specs("extra")
     c = ctx(in_flight=[y_entry()], specs=specs)
-    out = pipeline._plan(c)
+    out = propose._plan(c)
     assert out.state == "wait" and "4 of 3 in flight" in out.message
     specs["sys:bug-batch/extra"]["done"] = True
-    out = pipeline._plan(c)
+    out = propose._plan(c)
     assert (out.state, out.message) == ("wait", MIXED)
     assert env.plans == []
 
@@ -868,8 +969,8 @@ def _propose_ctx(monkeypatch, *, parked, ranking=None):
 def test_req555_parked_proposal_resumed(env, monkeypatch):
     c = _propose_ctx(monkeypatch, parked=[_parked()])
     created = []
-    monkeypatch.setattr(pipeline, "_create_proposal", lambda *a, **k: created.append(a))
-    out = pipeline._propose(c)
+    monkeypatch.setattr(propose, "_create_proposal", lambda *a, **k: created.append(a))
+    out = propose._propose(c)
     e = c.entry
     assert (out.state, out.message) == ("done", "resumed parked proposal t-0")
     assert (e["batch"], e["proposal"]["ticket"], e["change_ticket"]) == ("p", "t-0", "c-5")
@@ -887,19 +988,22 @@ def test_req555_early_run_for_a_parked_proposal(early_env, monkeypatch):
     e = stored(pipeline._early_start(s, "sys", rec_of(e), NOW))
     assert (e["state"], e["early"], e["index"]) == ("running", True, 1)
     # the early run resumes the parked proposal at propose and plans it
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(pipeline.candidates, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.store.ranking.all_dbs", lambda: ["sys"])
     created = []
-    monkeypatch.setattr(pipeline, "_create_proposal", lambda *a, **k: created.append(a))
+    monkeypatch.setattr(propose, "_create_proposal", lambda *a, **k: created.append(a))
     c = EntryContext("sys", "propose", "", 1, e, {}, {}, s, None)  # type: ignore[arg-type]
     c.now = NOW
-    out = pipeline._propose(c)
+    out = propose._propose(c)
     assert (out.state, out.message) == ("done", "resumed parked proposal t-0")
     assert e["parked"] == [] and created == []
     assert (e["batch"], e["proposal"]["ticket"], e["change_ticket"]) == ("p", "t-0", "c-5")
     c = EntryContext("sys", "plan", "", 3, e, {}, {}, s, None)  # type: ignore[arg-type]
     c.now = NOW
-    out = pipeline._plan(c)
+    out = propose._plan(c)
     assert out.state == "done" and early_env.plans == ["openspec/changes/p"]
 
 
@@ -915,7 +1019,7 @@ def test_req555_early_run_for_a_parked_proposal(early_env, monkeypatch):
 def test_req555_abandoned_parked_proposal_is_dropped(env, monkeypatch, issues, reason):
     env.issues.update(issues)
     c = _propose_ctx(monkeypatch, parked=[_parked(ids=() if not issues else ("p-1",))])
-    out = pipeline._propose(c)
+    out = propose._propose(c)
     assert c.entry["parked"] == [] and c.entry["proposal"] is None
     assert out.state != "done"
     assert f"pipeline sys: parked proposal t-0 dropped: {reason}" in env.logs
@@ -1024,15 +1128,15 @@ def proposals(monkeypatch):
         ctx.entry["proposal"] = {"ticket": "t-7", "change": batch, "folder": "f", "candidates": []}
         return None
 
-    monkeypatch.setattr(pipeline, "_create_proposal", create)
-    monkeypatch.setattr(pipeline, "_proposal_target", lambda ctx, batch: ("f", "f", "c"))
+    monkeypatch.setattr(propose, "_create_proposal", create)
+    monkeypatch.setattr(propose, "_proposal_target", lambda ctx, batch: ("f", "f", "c"))
     return made
 
 
 @pytest.mark.req("REQ-577")
 def test_req577_slots_full_at_the_change_merge(env, monkeypatch, proposals):
     c = _full_ctx(monkeypatch, in_flight=_flight(3))
-    out = pipeline._propose(c)
+    out = propose._propose(c)
     assert out.state == "done" and out.message == "skipped: 3 of 3 changes in flight"
     assert proposals == [] and c.entry["proposal"] is None
     assert f"pipeline sys: run {RUN} skips propose: 3 of 3 changes in flight (y0, y1, y2)" in (
@@ -1044,7 +1148,7 @@ def test_req577_slots_full_at_the_change_merge(env, monkeypatch, proposals):
 @pytest.mark.req("REQ-577")
 def test_req577_free_slot_at_the_change_merge(env, monkeypatch, proposals):
     c = _full_ctx(monkeypatch, in_flight=_flight(2))
-    out = pipeline._propose(c)
+    out = propose._propose(c)
     assert out.state == "wait" and proposals == ["x"]
     assert not any("skips propose" in x for x in env.logs)
 
@@ -1076,7 +1180,7 @@ def test_req577_expedited_batch_at_full_slots(env, monkeypatch, proposals, what)
                 "at": "t",
             }
         ]
-    out = pipeline._propose(c)
+    out = propose._propose(c)
     assert not any("skips propose" in x for x in env.logs)
     assert c.entry["skipped_propose"] is False
     if what == "parked":
@@ -1092,7 +1196,7 @@ def test_req577_full_slots_without_a_plan_step(env, monkeypatch, proposals):
     steps = ["close-candidates", "propose", "human:check"]
     C.pipelines["sys"]["steps"] = steps
     c.entry["steps"] = steps
-    out = pipeline._propose(c)
+    out = propose._propose(c)
     assert out.state == "done" and out.message == "skipped: 1 of 1 changes in flight"
     assert proposals == [] and c.entry["index"] == 1 and c.entry["skipped_propose"] is True
 
@@ -1101,18 +1205,18 @@ def test_req577_full_slots_without_a_plan_step(env, monkeypatch, proposals):
 def test_req577_started_by_a_human(env, monkeypatch, proposals):
     c = _full_ctx(monkeypatch, in_flight=_flight(3), change=None)
     c.entry["batch"] = "z"
-    pipeline._propose(c)
+    propose._propose(c)
     assert proposals == ["z"] and not any("skips propose" in x for x in env.logs)
 
 
 @pytest.mark.req("REQ-577")
 def test_req577_skipped_propose_flag(env, monkeypatch, proposals):
     c = _full_ctx(monkeypatch, in_flight=_flight(3))
-    pipeline._propose(c)
+    propose._propose(c)
     assert c.entry["skipped_propose"] is True
     c.entry["in_flight"] = _flight(1)
     c.entry["proposal"] = None
-    pipeline._propose(c)
+    propose._propose(c)
     assert c.entry["skipped_propose"] is False
 
 
@@ -1125,7 +1229,7 @@ def test_req577_dead_expedited_parked_proposal_does_not_open_the_gate(env, monke
         _parked("live", ("p-1",), "c-9"),
     ]
     c.entry["parked"][0]["proposal"]["ticket"] = "t-8"
-    out = pipeline._propose(c)
+    out = propose._propose(c)
     assert out.state == "done" and out.message == "skipped: 3 of 3 changes in flight"
     assert proposals == [] and c.entry["proposal"] is None
     assert "pipeline sys: parked proposal t-8 dropped: all candidates closed" in env.logs
@@ -1141,9 +1245,11 @@ def _release_ctx(*, change, early):
 
 def _no_git(monkeypatch):
     calls = []
-    monkeypatch.setattr(pipeline, "git", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.git", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.git", lambda *a, **k: calls.append(a))
+    monkeypatch.setattr("beads_orch.app.pipeline.release.git", lambda *a, **k: calls.append(a))
     monkeypatch.setattr(
-        pipeline, "_release_steps", lambda c: calls.append("release_steps") or pipeline._fail("x")
+        release, "_release_steps", lambda c: calls.append("release_steps") or release._fail("x")
     )
     return calls
 
@@ -1155,7 +1261,7 @@ def _no_git(monkeypatch):
 )
 def test_req580_run_without_a_change_merge_skips_release(env, monkeypatch, early, name):
     calls = _no_git(monkeypatch)
-    out = pipeline._release(_release_ctx(change=None, early=early))
+    out = release._release(_release_ctx(change=None, early=early))
     assert (out.state, out.message) == ("done", "skipped: no change merge in this run")
     assert f"pipeline sys: run {RUN} skips release: no change merge in this run" in env.logs
     assert calls == []
@@ -1180,7 +1286,7 @@ def test_req580_stored_run_keeps_its_steps(env, monkeypatch) -> None:
 @pytest.mark.req("REQ-580")
 def test_req580_change_merge_run(env, monkeypatch):
     calls = _no_git(monkeypatch)
-    out = pipeline._release(_release_ctx(change="sys:x", early=False))
+    out = release._release(_release_ctx(change="sys:x", early=False))
     assert calls == ["release_steps"] and out.state == "fail"
     assert not any("skips release" in x for x in env.logs)
 
@@ -1190,7 +1296,7 @@ def test_req580_release_only_steps_still_release(env, monkeypatch):
     calls = _no_git(monkeypatch)
     ctx = _release_ctx(change=None, early=False)
     ctx.entry.update(steps=["release"], index=0)
-    pipeline._release(ctx)
+    release._release(ctx)
     assert calls == ["release_steps"]
 
 
@@ -1202,6 +1308,6 @@ def test_req578_pipeline_check_never_names_propose_early(monkeypatch, ranked):
     monkeypatch.setattr(C, "pipelines", {"sys": {"steps": ["propose", "release"]}}, raising=False)
     monkeypatch.setattr(C, "candidates", {"role": "r"}, raising=False)
     monkeypatch.setattr(C, "roles", {"r": {"kind": "rank" if ranked else "worker"}}, raising=False)
-    found = pipeline._pipeline_check(C)
+    found = propose._pipeline_check(C)
     assert not any("propose_early" in m or "ADR-0118" in m for m in found)
     assert any("no rank role" in m for m in found) is (not ranked)

@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, journal, state
 from beads_orch.app import changeflow, events, ticketflow
-from beads_orch.config import C
 from beads_orch.core.events import UnitTransitioned
 from beads_orch.core.units import ArchiveRecord, ChangeRecord, UnitKind, UnitRef
+from beads_orch.platform import journal
+from beads_orch.platform.config import C
+from beads_orch.store import state
 from beads_orch.store.changes import changes
 
 KEY = "openspec/changes/x"
@@ -27,7 +28,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "general", {}, raising=False)
     ticketflow.reset()
     monkeypatch.setattr(events, "publish", lambda *e: published.extend(e))
-    monkeypatch.setattr(gitops, "hold_human", lambda *a, **k: held.append(a))
+    monkeypatch.setattr("beads_orch.app.gitops.hold_human", lambda *a, **k: held.append(a))
     published.clear()
     held.clear()
     yield tmp_path
@@ -178,19 +179,19 @@ def test_changeflow_imports_no_effect_module():
 def test_req688_every_edge_has_an_effect():
     import importlib
 
-    from beads_orch import flowdef
+    from beads_orch.core import flowdef as core_flowdef
 
-    for module in ("specs", "gitops", "archive", "app.merge"):
+    for module in ("app.specs", "app.gitops", "app.archive", "app.merge"):
         importlib.import_module(f"beads_orch.{module}")  # effects register on import
     ids = {
         (level, f"{e.frm}>{e.to}:{e.label}")
         for level in ("change", "archive")
-        for e in flowdef.engine_edges(level)
+        for e in core_flowdef.engine_edges(level)
     }
     assert set(changeflow.EFFECTS) == ids
     for key, fn in changeflow.EFFECTS.items():
         assert fn is changeflow.NONE or callable(fn), key
-    for node in flowdef.CHANGE.nodes:
+    for node in core_flowdef.CHANGE.nodes:
         if node.code is not None:
             module, _, name = node.code.rpartition(".")
             mod = importlib.import_module(f"beads_orch.{module}")

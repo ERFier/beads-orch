@@ -154,10 +154,10 @@ def test_req647_reason_is_clean_and_cut_to_200(workspace):
 def test_req646_undrain_between_load_and_save_stays_ended(workspace, monkeypatch):
     from datetime import datetime
 
-    from beads_orch import loop
     from beads_orch.app.admission import AdmissionFacts, Drain
-    from beads_orch.config import C
-    from beads_orch.state import load_state
+    from beads_orch.app.loop import housekeeping
+    from beads_orch.platform.config import C
+    from beads_orch.store.state import load_state
 
     ws = workspace()
     C.__init__()
@@ -171,9 +171,9 @@ def test_req646_undrain_between_load_and_save_stays_ended(workspace, monkeypatch
         st["drain"] = {**entry, "complete": "2026-11-07T00:00:00Z"}
         return 0
 
-    monkeypatch.setattr(loop, "drain_progress", finish)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.drain_progress", finish)
     facts = AdmissionFacts(drain=Drain(entry["by"], entry["since"], entry["reason"]))
-    loop._drain_pass(s, datetime.now(UTC), facts, 0)
+    housekeeping._drain_pass(s, datetime.now(UTC), facts, 0)
     assert "drain" not in _read(ws)
     assert "drain" not in s
 

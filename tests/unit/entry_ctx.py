@@ -7,7 +7,7 @@ Here `record` is the record of `entry` on every read, and an assigned record is 
 
 from __future__ import annotations
 
-from beads_orch import pipeline
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.store.runs import stored
 
 

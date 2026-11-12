@@ -11,7 +11,6 @@ from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import replace
 from typing import Any
 
-from ..config import key
 from ..core.units import (
     PendingReview,
     ReviewRecord,
@@ -20,6 +19,7 @@ from ..core.units import (
     UnitKind,
     UnitRef,
 )
+from ..platform.config import key
 from ._fields import _LOGGED as _LOGGED  # one log-once set shared by the stores
 from ._fields import META as _META
 from ._fields import read_fields
@@ -232,7 +232,7 @@ class StateTickets:
 
     def commit(self, record: TicketRecord) -> TicketRecord:
         """Write the record, save the state and return what the save stored (its version)."""
-        from ..state import save_state  # lazy: state imports this module's layer
+        from .state import save_state  # lazy: state imports this module's layer
 
         self.put(record)
         save_state(self._s)

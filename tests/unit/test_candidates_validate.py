@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import candidates
-from beads_orch.candidates import RankInput, combine, validate_bugs, validate_final
+from beads_orch.app.candidates import combine, validate_bugs, validate_final
+from beads_orch.core import candidates as core_candidates
+from beads_orch.core.candidates import RankInput
 
 _BUG_KEYS = ("fold", "bug_batches", "triage", "overlaps")
 
@@ -776,7 +777,7 @@ def test_req501_reason_over_the_limit_is_cut_and_cleaned():
     )
     assert r is not None
     for reason in (r.bug_batches[0]["reason"], r.triage[0]["reason"]):
-        assert len(reason) <= candidates.REASON_MAX
+        assert len(reason) <= core_candidates.REASON_MAX
         assert "\x1b" not in reason and "\n" not in reason
 
 

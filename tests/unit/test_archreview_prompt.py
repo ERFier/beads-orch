@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import kinds
-from beads_orch.agents import Part
-from beads_orch.config import C
+from beads_orch.app.agents import Part
+from beads_orch.app.kinds import common as kinds
+from beads_orch.platform.config import C
 from tests.integration.test_prompts import FIRST_LINES
 from tests.unit.test_prompts import _render_in_process
 
@@ -18,9 +18,22 @@ def test_req700_review_ticket_renders_its_own_prompt(tmp_path: Path, monkeypatch
     _render_in_process(tmp_path, "architect.md")  # loads a config under tmp_path
     C.repos["csaf-toolkit"]["architecture_review"] = {"every": 3, "target": "docs/arch.md"}
     ctx = [Part("ticket", "ticket", "# Ticket x-1: Review\n")]
-    monkeypatch.setattr(kinds, "ticket_context_parts", lambda *a, **k: list(ctx))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.ticket_context_parts", lambda *a, **k: list(ctx)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.ticket_context_parts", lambda *a, **k: list(ctx)
+    )
+    monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_context_parts", lambda *a, **k: list(ctx))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.ticket_context_parts", lambda *a, **k: list(ctx)
+    )
     monkeypatch.setattr(kinds, "_earlier_attempt", lambda db, tid: None)
-    monkeypatch.setattr(kinds, "_fit", lambda db, tid, tool, parts: parts)
+    monkeypatch.setattr("beads_orch.app.kinds.common._fit", lambda db, tid, tool, parts: parts)
+    monkeypatch.setattr("beads_orch.app.kinds.work._fit", lambda db, tid, tool, parts: parts)
+    monkeypatch.setattr("beads_orch.app.kinds.review._fit", lambda db, tid, tool, parts: parts)
+    monkeypatch.setattr("beads_orch.app.kinds.plan._fit", lambda db, tid, tool, parts: parts)
+    monkeypatch.setattr("beads_orch.app.kinds.answer._fit", lambda db, tid, tool, parts: parts)
     rc = {"prompt": "architect.md", "kind": "work"}
     issue = {"id": "x-1", "title": "Review", "description": "d", "labels": ["architecture-review"]}
     parts = kinds.work_prompt_parts(

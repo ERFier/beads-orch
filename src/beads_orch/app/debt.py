@@ -20,8 +20,7 @@ from datetime import datetime
 from pathlib import PurePosixPath
 from typing import Any
 
-from .. import flakydebt, gitops, hooks, journal, state
-from ..beads import (
+from ..adapters.beads.bd import (
     bd_create,
     ensure_ticket,
     find_keyed,
@@ -31,19 +30,20 @@ from ..beads import (
     notes_append,
     open_issues,
 )
-from ..config import C, all_dbs, key
+from ..adapters.notify import event as notify_event
+from ..adapters.notify import ticket_text as notify_text
 from ..core.events import Event
-from ..flow import one_line
-from ..kinds import NO_CHANGE_REASON
-from ..notify import event as notify_event
-from ..notify import ticket_text as notify_text
+from ..core.text import one_line
+from ..platform import hooks, journal, statelock
+from ..platform.config import C, all_dbs, key
+from ..platform.util import log, parse_time, utc_z
 from ..services import debt as service
 from ..services import propagation as carry_policy
 from ..services.debt import Detector, Finding
 from ..store.changes import changes as change_repo
-from ..util import log, parse_time, utc_z
-from . import archreview
+from . import archreview, flakydebt, gitops
 from . import propagation as flags
+from .kinds.common import NO_CHANGE_REASON
 
 #: The group of a finding about the whole repo (gate debt).
 REPO_GROUP = "-"
@@ -784,7 +784,7 @@ def _store(db: str, change: str, fields: dict[str, Any], debt: dict, name: str) 
             _writable_groups(doc, name, db).update(copy.deepcopy(debt))
         return doc
 
-    state._rewrite_state(apply, "debt")
+    statelock._rewrite_state(apply, "debt")
 
 
 def on_change_merged(event: Event) -> None:
@@ -800,7 +800,7 @@ def on_change_merged(event: Event) -> None:
         change = getattr(event, "change", "")
         if not found or not journal.enabled() or not isinstance(epic, str) or not epic:
             return
-        doc = state._read_state_doc("debt")
+        doc = statelock._read_state_doc("debt")
         folder = change.partition(":")[2] if isinstance(change, str) else ""
         rec = change_repo(doc).get(db, folder) if folder else None
         if rec is None:

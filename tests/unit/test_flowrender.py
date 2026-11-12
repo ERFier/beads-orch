@@ -6,7 +6,7 @@ from copy import deepcopy
 
 import pytest
 
-from beads_orch.flowrender import render
+from beads_orch.core.flowrender import render
 
 # A hand-built document, independent of flowdef and its code references.
 DOCUMENT_JSON = r"""{
@@ -124,7 +124,7 @@ DOCUMENT_JSON = r"""{
         {
           "id": "approval",
           "label": "approval",
-          "code": "gitops.hold_for_approval"
+          "code": "app.gitops.hold_for_approval"
         }
       ]
     }
@@ -239,8 +239,9 @@ def test_req405_unknown_format(doc):
 
 @pytest.mark.parametrize("fmt", ["text", "mermaid", "dot", "bpmn", "json"])
 def test_req405_pipeline_command_and_human_steps_render(tmp_path, fmt):
-    from beads_orch.config import Config
-    from beads_orch.flowdef import build, validate
+    from beads_orch.app.flowdef import build
+    from beads_orch.core.flowdef import validate
+    from beads_orch.platform.config import Config
 
     (tmp_path / "orch.toml").write_text(
         "[workspace]\nsystem_repo = 'sys'\n[repos.sys]\npath = 'sys'\nbase_branch = 'develop'\n"

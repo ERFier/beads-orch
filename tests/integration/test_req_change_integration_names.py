@@ -14,8 +14,8 @@ import sys
 
 import pytest
 
-from beads_orch import gitops
-from beads_orch.config import C
+from beads_orch.app import gitops
+from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 from tests.conftest import PROC_DEADLINE
 from tests.e2e.test_flow_change_integration import REPO, _state
@@ -58,7 +58,9 @@ def env(tmp_path, monkeypatch):
         calls.append(args)
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", rec)
+    monkeypatch.setattr("beads_orch.app.gitops.git", rec)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", rec)
+    monkeypatch.setattr("beads_orch.app.gitops.git", rec)
     humans: list[tuple[str, str]] = []
     monkeypatch.setattr(gitops, "save_state", lambda s: None)
     monkeypatch.setattr(gitops, "needs_human", lambda db, tid, why: humans.append((tid, why)))

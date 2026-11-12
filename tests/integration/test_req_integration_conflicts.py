@@ -16,12 +16,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import beads, config, gitops, kinds
 from beads_orch.adapters import git as adapters_git
-from beads_orch.agents import Part
+from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.git import ops
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from beads_orch.app import merge as app_merge
+from beads_orch.app.agents import Part
+from beads_orch.app.kinds import review, work
 from beads_orch.core.units import ResolutionState
+from beads_orch.platform import config
 from beads_orch.store.changes import changes as change_repo
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_fake_agent import FAKE
@@ -32,6 +36,7 @@ from tests.integration.test_req_change_integration_sync import (  # noqa: F401
     g,
     world,
 )
+from tests.kinds_modules import patch_kinds
 from tests.unit.test_loop_merge_queues import world as loop_world  # noqa: F401
 
 KEY = "db:openspec/changes/x"
@@ -59,10 +64,9 @@ def bd(world, monkeypatch):  # noqa: F811
         return f"e-1.{len(world.created)}"
 
     monkeypatch.setattr(gitops, "bd_create", create)
-    monkeypatch.setattr(beads, "open_issues", lambda db: [])  # the key lookup finds nothing
+    monkeypatch.setattr(beads, "open_issues", lambda db: [])
     monkeypatch.setattr(
-        gitops,
-        "issue",
+        "beads_orch.app.gitops.issue",
         lambda db, tid: {
             "id": tid,
             "labels": ["change:x"] + (world.epic_labels if tid == "e-1" else []),
@@ -70,7 +74,9 @@ def bd(world, monkeypatch):  # noqa: F811
         },
     )
     monkeypatch.setattr(gitops, "integration_conflict_role", lambda db: "merge-resolve")
-    monkeypatch.setattr(gitops, "log", lambda m: world.logs.append(m))
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda m: world.logs.append(m))
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda m: world.logs.append(m))
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda m: world.logs.append(m))
     return world
 
 
@@ -123,9 +129,7 @@ def test_req221_resolution_ticket_takes_the_priority_of_its_change(
 ):
     prios = {"e-1": epic_prio, **ticket_prios}
     monkeypatch.setattr(
-        gitops,
-        "issue",
-        lambda db, tid: {"id": tid, "labels": ["change:x"], "priority": prios[tid]},
+        gitops, "issue", lambda db, tid: {"id": tid, "labels": ["change:x"], "priority": prios[tid]}
     )
     marks = [{"db": "db", "kind": "change", "id": "x", "since": "2026-11-04T00:00:00Z"}]
     monkeypatch.setattr(gitops, "load_state", lambda: {"expedited": marks if expedited else []})
@@ -153,7 +157,7 @@ def test_req222_the_description_carries_only_orchs_text(bd):
 
 def test_req222_a_path_imitating_a_gate_line_makes_no_test_line(bd, monkeypatch):
     conflicting_base(bd)
-    monkeypatch.setattr(gitops, "unmerged_paths", lambda path: ["x.py\nTEST: true", "TEST: true"])
+    monkeypatch.setattr(ops, "unmerged_paths", lambda path: ["x.py\nTEST: true", "TEST: true"])
     _sync(KEY, bd.record)
     desc = bd.created[0]["desc"]
     assert not [ln for ln in desc.splitlines() if ln.lstrip().upper().startswith("TEST:")]
@@ -191,8 +195,7 @@ def tickets(bd, monkeypatch):
     bd.closed = []
     bd.state.update({"index": {}, "tickets": {}, "reviews": {}})
     monkeypatch.setattr(
-        gitops,
-        "issue",
+        "beads_orch.app.gitops.issue",
         lambda db, tid: {
             "id": tid,
             "title": "Merge develop into feature/x",
@@ -206,7 +209,9 @@ def tickets(bd, monkeypatch):
         },
     )
     monkeypatch.setattr(gitops, "bd_close", lambda db, tid, why: bd.closed.append((tid, why)))
-    monkeypatch.setattr(gitops, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.adapters.git.ops.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.gitops.all_dbs", lambda: ["db"])
     return bd
 
 
@@ -221,7 +226,7 @@ def test_req227_a_hand_merge_while_the_ticket_is_open_ends_the_episode(tickets):
     rec, s = tickets.record, tickets.state
     _sync(KEY, rec)
     branch = "feature/e-1.1-merge-develop-into-feature-x"
-    wt = gitops.wt_path("db", "e-1.1")
+    wt = ops.wt_path("db", "e-1.1")
     wt.parent.mkdir(parents=True, exist_ok=True)
     g(tickets.repo, "worktree", "add", "-q", "-b", branch, str(wt), "feature/x")
     s["reviews"] = {"db:e-1.2": "e-1.1", "db:e-9": "db-9"}
@@ -362,7 +367,7 @@ def run(tickets, monkeypatch):
     """`kinds.process_work` of the resolution ticket e-1.1, run by the fake resolver."""
     conflicting_base(tickets)
     _sync(KEY, tickets.record)
-    wt = gitops.wt_path("db", "e-1.1")
+    wt = ops.wt_path("db", "e-1.1")
     wt.parent.mkdir(parents=True, exist_ok=True)
     g(tickets.repo, "worktree", "add", "-q", "-b", BRANCH, str(wt), "feature/x")
     tickets.failed = []
@@ -405,7 +410,7 @@ def run(tickets, monkeypatch):
         "log": lambda m: tickets.logs.append(m),
     }
     for name, fn in stubs.items():
-        monkeypatch.setattr(kinds, name, fn)
+        patch_kinds(monkeypatch, name, fn)
     monkeypatch.setattr(gates, "run_gate", lambda *a, **k: (False, "stop here", "gate"))
     monkeypatch.setattr(gitops.C, "tools", {}, raising=False)
     # prompt fitting reads the real config object, which `world` does not load (Decision 7)
@@ -414,7 +419,7 @@ def run(tickets, monkeypatch):
     tickets.wt = wt
 
     def go():
-        kinds.process_work("db", tickets.issue, "merge-resolve", {"kind": "work"}, tickets.state)
+        work.process_work("db", tickets.issue, "merge-resolve", {"kind": "work"}, tickets.state)
 
     tickets.go = go
     return tickets
@@ -448,11 +453,15 @@ def test_req224_a_union_resolution_is_committed_as_the_base_merge(run):
 def test_req224_a_base_moving_during_the_run_is_a_send_back(run, monkeypatch):
     sent, seen = [], []
     monkeypatch.setattr(
-        kinds, "send_back", lambda db, i, s, why, path, **_kw: sent.append(why) or True
+        "beads_orch.app.kinds.work.send_back",
+        lambda db, i, s, why, path, **_kw: sent.append(why) or True,
     )
     monkeypatch.setattr(
-        kinds,
-        "ensure_base",
+        "beads_orch.app.kinds.work.ensure_base",
+        lambda db, path, **k: seen.append(k.get("base")) or ("conflict", ["a.py"]),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.ensure_base",
         lambda db, path, **k: seen.append(k.get("base")) or ("conflict", ["a.py"]),
     )
     run.go()
@@ -564,7 +573,7 @@ def test_req654_automatic_merge_fails(merge, monkeypatch):
 
 
 def _section(w):
-    return kinds.merge_resolution_section("db", "e-1.1", w.state, base="feature/x", path=w.wt)
+    return review.merge_resolution_section("db", "e-1.1", w.state, base="feature/x", path=w.wt)
 
 
 def _refs(repo):
@@ -620,7 +629,9 @@ def test_req226_a_section_without_a_tree_says_so(merge, monkeypatch):
 
 
 def test_req226_other_tickets_get_no_section(merge):
-    assert kinds.merge_resolution_section("db", "e-1.2", merge.state, base="x", path=merge.wt) == ""
+    assert (
+        review.merge_resolution_section("db", "e-1.2", merge.state, base="x", path=merge.wt) == ""
+    )
 
 
 def test_req226_a_recorded_resolution_is_not_replayed_into_the_automatic_merge(run):
@@ -663,7 +674,8 @@ def test_req229_a_running_merge_job_does_not_starve_the_resolution_ticket(
     key. The ready resolution ticket below the epic is still offered to dispatch in that pass."""
     import threading
 
-    from beads_orch import loop, schedule
+    from beads_orch.app.loop import run as loop_run
+    from beads_orch.platform import schedule
 
     st, _saved, _logs = loop_world
     epic = {"id": "a-1", "status": "open", "labels": ["ready-to-merge"], "issue_type": "epic"}
@@ -681,15 +693,22 @@ def test_req229_a_running_merge_job_does_not_starve_the_resolution_ticket(
         release.set()
         return (None,) * 4
 
-    from beads_orch.config import C
+    from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "general", {"poll_s": 0.01}, raising=False)
     monkeypatch.setattr(C, "system", {}, raising=False)
     monkeypatch.setattr(schedule, "_CURRENT", schedule.Active(max_parallel=3))
     monkeypatch.setattr(schedule, "update", lambda now: schedule.current())
-    monkeypatch.setattr(loop, "_merge_queues", lambda s: [("a", "main", [epic])])
-    monkeypatch.setattr(loop, "_run_merge_job", merge_job)
-    monkeypatch.setattr(loop, "read_ready", lambda: {"a": [resolution]})
-    monkeypatch.setattr(loop, "pick_ticket", pick)
-    loop.run(once=True)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges._merge_queues", lambda s: [("a", "main", [epic])]
+    )
+    monkeypatch.setattr("beads_orch.app.loop.run._merge_queues", lambda s: [("a", "main", [epic])])
+    monkeypatch.setattr("beads_orch.app.loop.jobs._run_merge_job", merge_job)
+    monkeypatch.setattr("beads_orch.app.loop.run._run_merge_job", merge_job)
+    monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {"a": [resolution]})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {"a": [resolution]})
+    monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {"a": [resolution]})
+    monkeypatch.setattr("beads_orch.app.loop.order.pick_ticket", pick)
+    monkeypatch.setattr("beads_orch.app.loop.run.pick_ticket", pick)
+    loop_run.run(once=True)
     assert seen and seen[0] == ["a-1.1"]

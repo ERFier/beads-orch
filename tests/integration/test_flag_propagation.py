@@ -7,12 +7,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import candidates, gitops, pipeline, specs
-from beads_orch.app import debt, propagation
+from beads_orch.adapters import specs as adapters_specs
+from beads_orch.app import candidates, debt, gitops, propagation, specs
 from beads_orch.app import events as app_events
-from beads_orch.config import C
+from beads_orch.app.pipeline import propose as pipeline_propose
 from beads_orch.core.events import ChangePlanned, UnitCreated, UnitMerged
 from beads_orch.core.units import ChangeRecord, RankingRecord, UnitKind, UnitRef
+from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 from tests.unit.entry_ctx import EntryContext
 
@@ -177,13 +178,20 @@ def _propose(ws, monkeypatch, prios):
         batches=({"name": "x", "candidates": cands},), where=dict.fromkeys(cands, "app")
     )
     monkeypatch.setattr(
-        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: ranking)
+        "beads_orch.app.pipeline.run.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: ranking),
     )
     monkeypatch.setattr(
-        pipeline, "_proposal_target", lambda c, b: ("openspec", "openspec/changes/x", "true")
+        "beads_orch.app.pipeline.propose.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: ranking),
     )
-    monkeypatch.setattr(pipeline, "metadata_support", lambda db: False)
-    monkeypatch.setattr(pipeline, "write_gate_command", lambda *a: None)
+    monkeypatch.setattr(
+        pipeline_propose,
+        "_proposal_target",
+        lambda c, b: ("openspec", "openspec/changes/x", "true"),
+    )
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.metadata_support", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.write_gate_command", lambda *a: None)
     entry = {
         "batch": "x",
         "run": "r1",
@@ -204,7 +212,7 @@ def _propose(ws, monkeypatch, prios):
         s={},
         now=None,
     )
-    assert pipeline._create_proposal(ctx, "x") is None
+    assert pipeline_propose._create_proposal(ctx, "x") is None
     return cands, entry["change_ticket"], entry["ticket"]
 
 
@@ -230,11 +238,14 @@ def test_req669_p1_candidate(ws, seen, monkeypatch):
 def test_req669_never_lowered(ws, seen, monkeypatch):
     epic = _ticket(ws, 3)
     s: dict = {}
-    ref = specs.Ref("app", "openspec/changes/x")
-    monkeypatch.setattr(specs, "on_base", lambda r: None)
-    monkeypatch.setattr(specs, "title_of", lambda r: "X")
-    monkeypatch.setattr(specs, "format_on_base", lambda r: "openspec")
-    monkeypatch.setattr(specs, "integration_branches", lambda db: False)
+    ref = adapters_specs.Ref("app", "openspec/changes/x")
+    monkeypatch.setattr("beads_orch.app.specs.on_base", lambda r: None)
+    monkeypatch.setattr("beads_orch.adapters.specs.on_base", lambda r: None)
+    monkeypatch.setattr("beads_orch.app.specs.title_of", lambda r: "X")
+    monkeypatch.setattr("beads_orch.adapters.specs.title_of", lambda r: "X")
+    monkeypatch.setattr("beads_orch.app.specs.format_on_base", lambda r: "openspec")
+    monkeypatch.setattr("beads_orch.adapters.specs.format_on_base", lambda r: "openspec")
+    monkeypatch.setattr("beads_orch.app.specs.integration_branches", lambda db: False)
     tid = specs.plan_change(s, "app", ref.path, change_ticket=epic)
     assert (_prio(ws, epic), _prio(ws, tid)) == (3, 1)  # the plan ticket never takes the 3
     plan = next(e for e in _named(seen, "UnitCreated") if e.data["role"] == "plan")
@@ -242,9 +253,10 @@ def test_req669_never_lowered(ws, seen, monkeypatch):
 
 
 def test_req667_planned_tickets_recorded(ws, seen, monkeypatch):
-    ref = specs.Ref("app", "openspec/changes/x")
-    monkeypatch.setattr(specs, "integration_branches", lambda db: False)
-    monkeypatch.setattr(specs, "base_commit", lambda repo: "c0ffee")
+    ref = adapters_specs.Ref("app", "openspec/changes/x")
+    monkeypatch.setattr("beads_orch.app.specs.integration_branches", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.specs.base_commit", lambda repo: "c0ffee")
+    monkeypatch.setattr("beads_orch.adapters.specs.base_commit", lambda repo: "c0ffee")
     view = ("openspec", {"1.1": "a", "1.2": "b"})
     acc = {
         "app-9.1": {"description": "Spec tasks: 1.1", "labels": []},
@@ -270,7 +282,8 @@ def test_req667_publish_fails(ws, seen, monkeypatch):
         )
     )
     logs = []
-    monkeypatch.setattr(specs, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.specs.log", logs.append)
+    monkeypatch.setattr("beads_orch.adapters.specs.log", logs.append)
     monkeypatch.setattr(propagation, "log", logs.append)
 
     def broken(*events):
@@ -278,7 +291,8 @@ def test_req667_publish_fails(ws, seen, monkeypatch):
 
     monkeypatch.setattr(app_events, "publish", broken)
     monkeypatch.setattr(specs.pool, "slot0_leased", lambda: False)
-    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr("beads_orch.app.specs._late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr("beads_orch.adapters.specs._late_children", lambda repo, r, cache: [])
     specs.sync_specs(s)
     archive = change_repo(s).get("app", "openspec/changes/x").archive.ticket
     assert archive in ws.issues("app")
@@ -286,7 +300,7 @@ def test_req667_publish_fails(ws, seen, monkeypatch):
 
 
 def test_req667_change_ticket_of_a_folder(ws, seen):
-    tid = specs._change_ticket("app", specs.Ref("app", "openspec/changes/x"), None)
+    tid = specs._change_ticket("app", adapters_specs.Ref("app", "openspec/changes/x"), None)
     (created,) = _named(seen, "UnitCreated")
     assert dict(created.data) == {"ticket": tid, "role": "change-ticket", "sources": ""}
 
@@ -305,7 +319,8 @@ def test_req667_archive_ticket(ws, seen, monkeypatch):
         )
     )
     monkeypatch.setattr(specs.pool, "slot0_leased", lambda: False)
-    monkeypatch.setattr(specs, "_late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr("beads_orch.app.specs._late_children", lambda repo, r, cache: [])
+    monkeypatch.setattr("beads_orch.adapters.specs._late_children", lambda repo, r, cache: [])
     specs.sync_specs(s)
     (created,) = _named(seen, "UnitCreated")
     assert created.data["role"] == "archive" and created.parent.key == epic
@@ -367,8 +382,16 @@ def test_req667_resolution_ticket(ws, seen, monkeypatch):
             UnitRef(UnitKind.CHANGE, "app", "openspec/changes/x"), format="openspec", epic=epic
         )
     )
-    monkeypatch.setattr(gitops, "git", lambda *a, **k: SimpleNamespace(stdout="abc\n"))
-    monkeypatch.setattr(gitops, "_apply", lambda s_, r, f: None)
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git", lambda *a, **k: SimpleNamespace(stdout="abc\n")
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.git", lambda *a, **k: SimpleNamespace(stdout="abc\n")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git", lambda *a, **k: SimpleNamespace(stdout="abc\n")
+    )
+    monkeypatch.setattr("beads_orch.app.gitops._apply", lambda s_, r, f: None)
     assert gitops._create_resolution(
         "app", rec, s, "merge-resolve", "develop", "feature/x", ["a.py"]
     )

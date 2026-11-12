@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from beads_orch.config import CANDIDATES_DEFAULTS, Config, ConfigError
+from beads_orch.platform.config import CANDIDATES_DEFAULTS, Config, ConfigError
 
 RANK = '[roles.rank]\nkind = "rank"\ntool = "t"\n'
 
