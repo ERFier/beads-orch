@@ -121,6 +121,10 @@ class HangWatch:
             # a failed scan turns the check off for the run (ADR-0108 D7): timeout_s decides
             self._off = True
             return
+        if not cpu:
+            # no live process in the group: the gate has ended (util.sh checks once more after
+            # the exit), and a group that is gone is not idle
+            return
         now = self.clock()
         if self._prev is not None:
             for pid, value in cpu.items():
