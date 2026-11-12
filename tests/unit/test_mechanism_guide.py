@@ -41,6 +41,8 @@ EXEMPT: dict[str, str] = {
     "host.name": "basic layout key, covered by docs/guide/getting-started.md",
     "repos.*.path": "basic layout key, covered by docs/guide/getting-started.md",
     "repos.*.base_branch": "basic layout key, covered by docs/guide/getting-started.md",
+    "repos.*.size_budget": "size-debt key, covered by docs/reference/configuration.md (ADR-0169) until the size-debt feature registers it",
+    "repos.*.size_debt_target": "size-debt key, covered by docs/reference/configuration.md (ADR-0169) until the size-debt feature registers it",
 }
 
 
