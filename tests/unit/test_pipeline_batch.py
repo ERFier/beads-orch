@@ -202,6 +202,20 @@ def test_req156_g_batch_is_skipped_only_while_its_earlier_change_is_in_flight(
 
 
 @pytest.mark.parametrize("live", [False, True])
+def test_req156_g_finished_change_with_a_run_still_to_come_stays_skipped(env, monkeypatch, live):
+    monkeypatch.setattr(pipeline, "change_archived", lambda db, change: False)
+    env.issues["ct-1"] = {"status": "closed"}
+    proposed = [
+        propose.ProposalRecord(
+            batch="again", change="again", ticket="p-1", candidates=("c-1",), change_ticket="ct-1"
+        )
+    ]
+    args = ("sys", batch("again", "c-1"), {"c-1": "sys"}, proposed)
+    assert pipeline._batch_skip(*args, live=live) is None
+    assert pipeline._batch_skip(*args, pending={"again"}, live=live) == "already proposed in p-1"
+
+
+@pytest.mark.parametrize("live", [False, True])
 @pytest.mark.parametrize(("archived", "expected"), [(True, ("again", [])), (False, None)])
 def test_req156_g_legacy_proposal_without_change_ticket_finishes_by_its_archive(
     env, monkeypatch, live, archived, expected
