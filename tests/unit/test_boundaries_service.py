@@ -60,3 +60,32 @@ def test_req733_wrong_values(text, key):
 
 def test_req733_empty_reason_parses():
     assert b.parse(entry(reason='""')).allows[0].reason == ""
+
+
+def test_req734_new_stale_and_reason():
+    budget = b.parse(entry(names='["_a", "_b"]'))
+    used = [b.Crossing("a.b", "a.c", "_a"), b.Crossing("a.b", "a.c", "_c")]
+    got = b.check(used, budget)
+    assert [(v.kind, v.name) for v in got] == [("new", "_c"), ("stale", "_b")]
+    for v in got:
+        assert "a.b" in v.message and "a.c" in v.message and str(v.name) in v.message
+    empty = b.parse(entry(reason='""'))
+    assert [v.kind for v in b.check([b.Crossing("a.b", "a.c", "_x")], empty)] == ["reason"]
+
+
+def test_check_reports_a_duplicate_allowed_name_once():
+    budget = b.parse(entry(names='["_x", "_x"]'))
+    assert [(v.kind, v.name) for v in b.check([], budget)] == [("stale", "_x")]
+
+
+def test_by_owner_orders_most_crossed_first():
+    found = b.Found(
+        frozenset(
+            [b.Crossing("m1", "z", "_a"), b.Crossing("m2", "y", "_a"), b.Crossing("m2", "y", "_b")]
+        ),
+        (),
+    )
+    assert b.by_owner(found) == [
+        ("y", 2, [("m2", "_a"), ("m2", "_b")]),
+        ("z", 1, [("m1", "_a")]),
+    ]

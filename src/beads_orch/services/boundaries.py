@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 import tomllib
+from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -160,3 +161,63 @@ def parse(text: str) -> Budget:
         seen.add(pair)
         allows.append(entry)
     return Budget(parsed_roots, tuple(allows))
+
+
+def check(found: Iterable[Crossing], budget: Budget) -> list[Violation]:
+    """`new`, `stale` and `reason` violations of the budget (REQ-734), sorted."""
+    seen = set(found)
+    allowed = {(a.module, a.owner): set(a.names) for a in budget.allows}
+    out: list[Violation] = []
+    for c in sorted(seen):
+        if c.name not in allowed.get((c.module, c.owner), ()):
+            out.append(
+                Violation(
+                    "new",
+                    c.module,
+                    c.owner,
+                    c.name,
+                    f"{c.module} uses {c.name} of {c.owner}: use a public name, or add "
+                    f"{c.name} to an allow entry for module {c.module} and owner {c.owner} "
+                    "with a reason",
+                )
+            )
+    for a in budget.allows:
+        for name in dict.fromkeys(a.names):
+            if Crossing(a.module, a.owner, name) not in seen:
+                out.append(
+                    Violation(
+                        "stale",
+                        a.module,
+                        a.owner,
+                        name,
+                        f"{a.module} no longer uses {name} of {a.owner}: remove {name} "
+                        "from the allow entry",
+                    )
+                )
+        if not a.reason.strip():
+            out.append(
+                Violation(
+                    "reason",
+                    a.module,
+                    a.owner,
+                    None,
+                    f"the allow entry for module {a.module} and owner {a.owner} "
+                    f"({', '.join(a.names)}) has no reason: add a reason",
+                )
+            )
+    out.sort(key=lambda v: (v.module, v.owner, v.kind, v.name or ""))
+    return out
+
+
+def count(found: Found) -> int:
+    return len(found.crossings)
+
+
+def by_owner(found: Found) -> list[tuple[str, int, list[tuple[str, str]]]]:
+    """(owner, crossings, [(module, name)]) most crossed first, then by owner."""
+    groups: dict[str, list[tuple[str, str]]] = {}
+    for c in found.crossings:
+        groups.setdefault(c.owner, []).append((c.module, c.name))
+    rows = [(owner, len(uses), sorted(uses)) for owner, uses in groups.items()]
+    rows.sort(key=lambda row: (-row[1], row[0]))
+    return rows
