@@ -41,7 +41,7 @@ Every step group is one branch off develop. It ends with the full gate, a merge 
   Verified by the cut section in design.md listing every top-level name; open questions go to the user.
 - [x] 5.2 Break the `pool` edges: move `gate_waits_with_targets` into `app.admission`, and turn `gate_expedited` into a flag passed by the caller. Verified by the import check for platform and the admission and gate tests.
 - [x] 5.3 Move the modules with the codemod. Verified by the import check and the full suite.
-- [ ] 5.4 Update the docs (the `extending.md` doctor checks) and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.9` with the check named. Verified by the gate log and the identical tree.
+- [x] 5.4 Update the docs (the `extending.md` doctor checks) and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.9` with the check named. Verified by the gate log and the identical tree.
 
 ## 6. P2-10: kinds (beads-orch-gvnro.10)
 
