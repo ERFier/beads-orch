@@ -5,9 +5,9 @@ Moved from `loop` in legacy-dissolution P2-12.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 
 from ...adapters import specs as adapters_specs
@@ -35,11 +35,12 @@ from ...platform.config import (
     repo_path,
     role_tools,
 )
-from ...platform.util import log
+from ...platform.util import log, parse_time
 from ...services.admission import AdmissionFacts, Wip, gate_waits_text
 from ...store.changes import changes as change_repo
 from ...store.state import (
     load_state,
+    plan_holds,
     runs,
     save_state,
 )
@@ -101,6 +102,44 @@ def _until_text(until) -> str:
     return until.astimezone().strftime("%H:%M")
 
 
+def _before(made: datetime, since: datetime) -> bool:
+    """`made` is more than 1 s before `since`; safe at the datetime minimum."""
+    try:
+        return made < since - timedelta(seconds=1)
+    except OverflowError:
+        return False
+
+
+def held_by_plan_run(
+    row: dict,
+    db: str,
+    state: dict,
+    running_tids: Collection[str] = (),
+    open_ids: Callable[[], set[str]] | None = None,
+) -> str | None:
+    """Id of the plan or replan run still creating `row`, else None (beads-orch-psvkl).
+
+    A `plan_holds` entry holds `row` iff: same db; `row` is not the run ticket; its id starts
+    with `<anchor>.` for an anchor; and its `created_at` is not before `since` minus 1 s, or is
+    missing or unreadable (fail closed). Tickets outside the anchors are never held. A hold
+    lapses only when its run ticket is not in `running_tids` (a `runs` entry) and not in
+    `open_ids()` (read lazily, only when a hold matches)."""
+    tid = str(row.get("id", ""))
+    made = parse_time(row.get("created_at"))
+    for e in plan_holds(state):
+        rid = e["tid"]
+        if e["db"] != db or rid == tid:
+            continue
+        if not any(tid.startswith(a + ".") for a in e["anchors"]):
+            continue
+        since = parse_time(e["since"])
+        if made is not None and since is not None and _before(made, since):
+            continue
+        if rid in running_tids or (open_ids is not None and rid in open_ids()):
+            return rid
+    return None
+
+
 def dispatchable(
     db: str,
     rows: list[dict],
@@ -122,6 +161,29 @@ def dispatchable(
     """
     cands: list[dispatch.Candidate] = []
     fx = facts
+    ids: list[set[str]] = []
+
+    def open_ids() -> set[str]:
+        if not ids:
+            ids.append(
+                {
+                    str(x.get("id"))
+                    for x in opened()
+                    if x.get("status", "open") in ("open", "in_progress")
+                }
+            )
+        return ids[0]
+
+    # Holds and runs are read from disk after the ready rows: a plan that registered after the
+    # caller's snapshot is not missed (psvkl).
+    # With a state file only the disk state counts: a snapshot may hold a hold or run that was
+    # already removed. Without one, the caller's snapshot is all there is.
+    hold_state = load_state() if getattr(C, "state_file", None) else (s or {})
+    running_tids = {
+        e["tid"]
+        for e in runs(hold_state).values()
+        if e.get("db") == db and isinstance(e.get("tid"), str)
+    }
     for index, r in enumerate(rows):
         i = _full(db, r)
         status = i.get("status", "open")
@@ -210,6 +272,11 @@ def dispatchable(
                     continue
                 if not quiet:
                     _HELD.pop((db, i["id"]), None)
+            running = held_by_plan_run(i, db, hold_state, running_tids, open_ids)
+            if running is not None:
+                if skipped is not None:
+                    skipped.append((i["id"], "plan-running", running))
+                continue
             held = held_change(db, i["id"], s) if s is not None else None
             if held is not None:
                 if skipped is not None:

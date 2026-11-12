@@ -44,6 +44,7 @@ _DICT_SECTIONS = (
     "carries",
     "approvals",
     "runs",
+    "plan_holds",
     "ids",
     "decisions",
     "beads_migrated",
@@ -144,6 +145,41 @@ def remove_run(s, job_id: str) -> None:
     """Drop a job from s["runs"]; a missing entry is fine."""
     if isinstance(s.get("runs"), dict):
         s["runs"].pop(job_id, None)
+
+
+def add_plan_hold(s, db: str, tid: str, since: str, anchors: list[str]) -> None:
+    """Hold the tickets a plan or replan of `tid` creates until its result is applied (psvkl).
+
+    A well-formed existing hold keeps its `since` and anchors: a retry keeps the window of the
+    first attempt."""
+    if not isinstance(s.get("plan_holds"), dict):
+        s["plan_holds"] = {}
+    old = s["plan_holds"].get(key(db, tid))
+    if not any(e is old for e in plan_holds(s)):
+        s["plan_holds"][key(db, tid)] = {
+            "db": db,
+            "tid": tid,
+            "since": since,
+            "anchors": list(anchors),
+        }
+
+
+def remove_plan_hold(s, db: str, tid: str) -> None:
+    """Release the hold of a plan or replan whose result orch applied; a missing hold is fine."""
+    if isinstance(s.get("plan_holds"), dict):
+        s["plan_holds"].pop(key(db, tid), None)
+
+
+def plan_holds(s) -> list[dict]:
+    """The well-formed `plan_holds` entries: str db, tid, since and a list of str anchors."""
+    return [
+        e
+        for e in _section(s, "plan_holds").values()
+        if isinstance(e, dict)
+        and all(isinstance(e.get(f), str) for f in ("db", "tid", "since"))
+        and isinstance(e.get("anchors"), list)
+        and all(isinstance(a, str) for a in e["anchors"])
+    ]
 
 
 def is_new(entry: object) -> bool:
