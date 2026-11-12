@@ -58,9 +58,9 @@ GUARDS = (
 
 
 BOUNDS = (
-    Bound("attempts", "general.max_attempts", 2, "kinds.process_work"),
-    Bound("review-rounds", "general.max_review_rounds", 2, "kinds.process_review"),
-    Bound("replans", "general.max_replans", 1, "kinds.process_replan"),
+    Bound("attempts", "general.max_attempts", 2, "app.kinds.work.process_work"),
+    Bound("review-rounds", "general.max_review_rounds", 2, "app.kinds.review.process_review"),
+    Bound("replans", "general.max_replans", 1, "app.kinds.plan.process_replan"),
     Bound("sendbacks", "general.max_sendbacks", 3, "app.gitops.send_back"),
     Bound("conflict-sendbacks", "general.max_conflict_sendbacks", 3, "app.gitops.send_back"),
     # No orch.toml key: the value is the number of configured roles (ADR-0144 Decision 4).
@@ -95,15 +95,15 @@ TICKET = Level(
             "or a run was interrupted)",
             "app.agents.run_agent",
         ),
-        Node("post-run-checks", "task", "orch", "post-run checks", "kinds.process_work"),
+        Node("post-run-checks", "task", "orch", "post-run checks", "app.kinds.work.process_work"),
         Node("attempt-gate", "gate", "orch", "attempt gate", "app.gate.run_gate"),
-        Node("replan", "task", "agent", "replan", "kinds.process_replan"),
+        Node("replan", "task", "agent", "replan", "app.kinds.plan.process_replan"),
         Node(
             "review",
             "task",
             "agent",
             "review (stays when no tool is chosen or the provider is unavailable)",
-            "kinds.process_review",
+            "app.kinds.review.process_review",
             "review",
         ),
         Node("approval", "gate", "orch", "approval", "app.gitops.hold_for_approval"),
@@ -247,11 +247,17 @@ TICKET = Level(
 
 REVIEW = Level(
     nodes=(
-        Node("start", "start", "orch", "start", "kinds.process_review"),
-        Node("run", "task", "agent", "run", "kinds.process_review"),
+        Node("start", "start", "orch", "start", "app.kinds.review.process_review"),
+        Node("run", "task", "agent", "run", "app.kinds.review.process_review"),
         Node("needs-human", "wait", "human", "needs human", "app.gitops.needs_human"),
-        Node("approved", "end", "orch", "approved", "kinds.process_review"),
-        Node("changes-requested", "end", "orch", "changes requested", "kinds.process_review"),
+        Node("approved", "end", "orch", "approved", "app.kinds.review.process_review"),
+        Node(
+            "changes-requested",
+            "end",
+            "orch",
+            "changes requested",
+            "app.kinds.review.process_review",
+        ),
         Node("closed", "end", "human", "closed", None),
     ),
     edges=(
@@ -273,12 +279,12 @@ REVIEW = Level(
 CHANGE = Level(
     nodes=(
         Node("start", "start", "orch", "start", "pipeline._propose"),
-        Node("propose", "task", "agent", "propose", "kinds.process_work"),
+        Node("propose", "task", "agent", "propose", "app.kinds.work.process_work"),
         Node("approve-proposal", "wait", "human", "approve proposal", "pipeline._approve_proposal"),
         Node("proposal-merge", "task", "orch", "proposal merge", "app.gitops.do_merge"),
-        Node("plan", "task", "agent", "plan", "kinds.process_plan"),
-        Node("tickets", "task", "agent", "tickets", "kinds.process_work", "ticket"),
-        Node("replan", "task", "agent", "replan", "kinds.process_replan"),
+        Node("plan", "task", "agent", "plan", "app.kinds.plan.process_plan"),
+        Node("tickets", "task", "agent", "tickets", "app.kinds.work.process_work", "ticket"),
+        Node("replan", "task", "agent", "replan", "app.kinds.plan.process_replan"),
         Node("security-review", "task", "orch", "security review", "app.specs.sync_specs"),
         Node("archive", "task", "orch", "archive", "app.archive.process_archive", "archive"),
         Node("change-merge", "task", "orch", "change merge", "app.gitops.do_merge"),

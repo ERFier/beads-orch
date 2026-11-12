@@ -188,7 +188,9 @@ def test_req663_every_edge_has_an_effect():
 
     from beads_orch.core import flowdef as core_flowdef
 
-    importlib.import_module("beads_orch.kinds")  # effects register when their module is imported
+    importlib.import_module(
+        "beads_orch.app.kinds.common"
+    )  # effects register when their module is imported
     importlib.import_module("beads_orch.app.gitops")
     ids = {
         f"{e.frm}>{e.to}:{e.label}"

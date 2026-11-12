@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import kinds
 from beads_orch.app import agents
+from beads_orch.app.kinds import review
 from beads_orch.platform.config import C
 from tests.conftest import CONFIG, roles_toml
 
@@ -30,7 +30,7 @@ def make_review_prompt(tmp_path, monkeypatch):
     impl = {"id": "x-1", "title": "Fix the parser", "description": "Goal: fix it."}
 
     def build(name, state):
-        return kinds.review_prompt(
+        return review.review_prompt(
             {"prompt": name},
             "csaf-toolkit",
             (),
@@ -77,12 +77,25 @@ def test_req226_merge_resolution_section_is_appended_and_equal_in_every_round(
     section = "## Merge resolution\n\nConflicted: a.py\nBeyond the conflict: none\n"
     plain = make_review_prompt("reviewer.md", {})
     monkeypatch.setattr(
-        kinds, "ticket_context_parts", lambda *a, **k: [agents.Part("t", "ticket", "CTX")]
+        "beads_orch.app.kinds.common.ticket_context_parts",
+        lambda *a, **k: [agents.Part("t", "ticket", "CTX")],
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.ticket_context_parts",
+        lambda *a, **k: [agents.Part("t", "ticket", "CTX")],
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.ticket_context_parts",
+        lambda *a, **k: [agents.Part("t", "ticket", "CTX")],
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.ticket_context_parts",
+        lambda *a, **k: [agents.Part("t", "ticket", "CTX")],
     )
     with_none = make_review_prompt("reviewer.md", {})
 
     def build(state):
-        return kinds.review_prompt(
+        return review.review_prompt(
             {"prompt": "reviewer.md"},
             "csaf-toolkit",
             (),

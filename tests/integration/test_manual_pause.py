@@ -13,7 +13,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import kinds
+from beads_orch.app.kinds import common as kinds
 from beads_orch.core.text import clean_reason
 from beads_orch.platform.config import _strategy_name
 from beads_orch.platform.statelock import _acquire_lock, _release_lock
@@ -123,10 +123,34 @@ def test_pause_command(workspace, monkeypatch, case):
 
 def test_handle_unavailable_keeps_active_manual_pause(monkeypatch):
     logs, statuses, sent = [], [], []
-    monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: statuses.append((tid, st)))
-    monkeypatch.setattr(kinds, "log", logs.append)
-    monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: sent.append(a))
-    monkeypatch.setattr(kinds, "emit", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.set_status", lambda db, tid, st: statuses.append((tid, st))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.set_status", lambda db, tid, st: statuses.append((tid, st))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.set_status", lambda db, tid, st: statuses.append((tid, st))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.set_status", lambda db, tid, st: statuses.append((tid, st))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.set_status", lambda db, tid, st: statuses.append((tid, st))
+    )
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.common.notify_event", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.rank.notify_event", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.common.emit", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.work.emit", lambda *a, **k: sent.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.emit", lambda *a, **k: sent.append(a))
     until = (datetime.now(UTC) + timedelta(hours=1)).isoformat()
     entry = {
         "cls": "manual",
@@ -229,10 +253,22 @@ def test_req187_a_f_refusal_loads_no_plugin_and_pause_emits_nothing(
 
 # a manual pause created while a run of that provider is in flight, which then ends on a limit line
 INFLIGHT = """
-from beads_orch import kinds
+import importlib as _importlib
+
+_KM = [_importlib.import_module("beads_orch.app.kinds." + _n)
+       for _n in ("common", "work", "review", "plan", "answer", "rank", "delegate", "summary")]
+
+
+def _kget(name):
+    return next(getattr(m, name) for m in _KM if hasattr(m, name))
+
+
+def _kset(name, value):
+    for m in [m for m in _KM if hasattr(m, name)] or _KM[:1]:
+        setattr(m, name, value)
 
 ENTRY = {entry!r}
-_real = kinds.run_agent
+_real = _kget("run_agent")
 
 
 def run_agent(*args, **kw):
@@ -241,7 +277,7 @@ def run_agent(*args, **kw):
     return out
 
 
-kinds.run_agent = run_agent
+_kset("run_agent", run_agent)
 """
 RECORD_ALL = """
 import json

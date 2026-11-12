@@ -15,9 +15,11 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import kinds
 from beads_orch.adapters import specs as adapters_specs
+from beads_orch.adapters.beads import bd as adapters_beads_bd
 from beads_orch.app import specs
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.kinds import review as kinds_review
 from beads_orch.platform.config import C
 from tests.integration.test_changeflow_sites import (  # noqa: F401
     _moves,
@@ -348,7 +350,7 @@ def _scene(ws, *, fmt="openspec", named=True, rejected=0, round_=1, labels="chan
 
 def _run(ws, rid, s):
     i = kinds.issue(REPO, rid)
-    kinds.process_review(REPO, i, ROLE, C.roles[ROLE], s)
+    kinds_review.process_review(REPO, i, ROLE, C.roles[ROLE], s)
 
 
 def _state(s, key):
@@ -376,7 +378,13 @@ def result_of(monkeypatch):
         ok, res, meta = real(*a, **k)
         return True, box.get("res", res), meta
 
-    monkeypatch.setattr(kinds, "run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", run)
     return box
 
 
@@ -406,7 +414,13 @@ def test_req707_agent_changes_a_file(workspace, monkeypatch):
             subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
         return real(db, tool, prompt, cwd, *a, **k)
 
-    monkeypatch.setattr(kinds, "run_agent", committing)
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", committing)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", committing)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", committing)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", committing)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", committing)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", committing)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", committing)
     _run(ws, rid, s)
     assert _state(s, key)["status"] == "approved"
     assert _head(ws) == before
@@ -626,9 +640,29 @@ def test_req248_f_tampered_review_held(workspace, monkeypatch, capsys, tamper):
         ws.bd(REPO, "update", rid, "--parent", other)
     started = []
     monkeypatch.setattr(
-        kinds, "_change_review_worktree", lambda *a, **k: started.append("worktree")
+        kinds_review, "_change_review_worktree", lambda *a, **k: started.append("worktree")
     )
-    monkeypatch.setattr(kinds, "run_agent", lambda *a, **k: started.append("agent"))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.run_agent", lambda *a, **k: started.append("agent")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.run_agent", lambda *a, **k: started.append("agent")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.run_agent", lambda *a, **k: started.append("agent")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.run_agent", lambda *a, **k: started.append("agent")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.run_agent", lambda *a, **k: started.append("agent")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.run_agent", lambda *a, **k: started.append("agent")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.run_agent", lambda *a, **k: started.append("agent")
+    )
     _run(ws, rid, s)
     assert started == []
     assert "needs-human" in ws.issues(REPO)[epic]["labels"]
@@ -693,7 +727,31 @@ def test_req710_decided_round_is_not_run_again(workspace, monkeypatch, status):
     s["specs"][key]["security_review"]["status"] = status
     before = _state(s, key)
     calls = []
-    monkeypatch.setattr(kinds, "run_agent", lambda *a, **k: calls.append(a) or (False, None, {}))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.run_agent",
+        lambda *a, **k: calls.append(a) or (False, None, {}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.run_agent", lambda *a, **k: calls.append(a) or (False, None, {})
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.run_agent",
+        lambda *a, **k: calls.append(a) or (False, None, {}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.run_agent", lambda *a, **k: calls.append(a) or (False, None, {})
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.run_agent",
+        lambda *a, **k: calls.append(a) or (False, None, {}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.run_agent", lambda *a, **k: calls.append(a) or (False, None, {})
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.run_agent",
+        lambda *a, **k: calls.append(a) or (False, None, {}),
+    )
     _run(ws, rid, s)
     assert calls == []  # the fake agent is not run
     assert ws.issues(REPO)[rid]["status"] == "closed"
@@ -709,7 +767,7 @@ def test_req711_close_failure_counts_once(workspace, result_of, monkeypatch):
         "status": "changes_requested",
         "findings": [{"severity": "High", "title": "fake finding", "detail": "x"}],
     }
-    real_close = kinds.bd_close
+    real_close = adapters_beads_bd.bd_close
     failed = []
 
     def close_once_fails(db, tid, reason):
@@ -718,7 +776,10 @@ def test_req711_close_failure_counts_once(workspace, result_of, monkeypatch):
             raise RuntimeError("bd close failed")
         return real_close(db, tid, reason)
 
-    monkeypatch.setattr(kinds, "bd_close", close_once_fails)
+    monkeypatch.setattr("beads_orch.app.kinds.work.bd_close", close_once_fails)
+    monkeypatch.setattr("beads_orch.app.kinds.review.bd_close", close_once_fails)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.bd_close", close_once_fails)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.bd_close", close_once_fails)
     _run(ws, rid, s)  # the record is stored, the ticket stays open
     assert failed == [rid] and ws.issues(REPO)[rid]["status"] != "closed"
     assert _state(s, key)["status"] == "changes_requested" and _state(s, key)["rejected"] == 1
@@ -745,7 +806,11 @@ def _scene705(monkeypatch, *, tickets, branch="feature/x", member_labels=("secur
         "integration_branch": branch,
         "node": "tickets",
     }
-    monkeypatch.setattr(kinds, "issue", lambda db, tid: rows[tid])
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", lambda db, tid: rows[tid])
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", lambda db, tid: rows[tid])
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", lambda db, tid: rows[tid])
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", lambda db, tid: rows[tid])
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", lambda db, tid: rows[tid])
     monkeypatch.setattr(C, "general", {"security_review_role": "security-review"}, raising=False)
     return {"specs": {f"{REPO}:openspec/changes/x": rec}}
 
@@ -773,7 +838,11 @@ def test_req705_unlabelled_member_is_due_and_no_label_is_read(monkeypatch):
     def boom(*a, **k):
         raise AssertionError("a label source was read")
 
-    monkeypatch.setattr(kinds, "issue", boom)
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", boom)
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", boom)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", boom)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", boom)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", boom)
     assert kinds._change_review_due(REPO, "m.1", s) is True
 
 
@@ -829,13 +898,40 @@ def test_req705_fallback_check_expects_the_role(monkeypatch, tid, role, accepted
     }
     rid = "rev-1"
     review = {"id": rid, "labels": [f"role:{role}"], "description": f"Review of {tid}"}
-    monkeypatch.setattr(kinds, "issue", lambda db, t: impl)
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", lambda db, t: impl)
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", lambda db, t: impl)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", lambda db, t: impl)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", lambda db, t: impl)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", lambda db, t: impl)
     monkeypatch.setattr("beads_orch.store.shared.review_of", lambda i: tid)
     monkeypatch.setattr("beads_orch.app.shared.adopt", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "_process_review", lambda *a, **k: None)
+    monkeypatch.setattr(kinds_review, "_process_review", lambda *a, **k: None)
     linked: list = []
-    monkeypatch.setattr(kinds, "needs_human", lambda *a, **k: linked.append("human"))
-    monkeypatch.setattr(kinds, "_change_review_record", lambda *a: None)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.needs_human", lambda *a, **k: linked.append("human")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.needs_human", lambda *a, **k: linked.append("human")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.needs_human", lambda *a, **k: linked.append("human")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.needs_human", lambda *a, **k: linked.append("human")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.needs_human", lambda *a, **k: linked.append("human")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.needs_human", lambda *a, **k: linked.append("human")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.needs_human", lambda *a, **k: linked.append("human")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.needs_human", lambda *a, **k: linked.append("human")
+    )
+    monkeypatch.setattr(kinds_review, "_change_review_record", lambda *a: None)
 
     class Repo:
         def review(self, db, r):
@@ -844,12 +940,20 @@ def test_req705_fallback_check_expects_the_role(monkeypatch, tid, role, accepted
         def link_review(self, db, r, t):
             linked.append("linked")
 
-    monkeypatch.setattr(kinds, "ticket_repo", lambda s: Repo())
+    monkeypatch.setattr("beads_orch.app.kinds.common.ticket_repo", lambda s: Repo())
+    monkeypatch.setattr("beads_orch.app.kinds.review.ticket_repo", lambda s: Repo())
+    monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_repo", lambda s: Repo())
+    monkeypatch.setattr("beads_orch.app.kinds.answer.ticket_repo", lambda s: Repo())
+    monkeypatch.setattr("beads_orch.app.kinds.summary.ticket_repo", lambda s: Repo())
 
     @contextlib.contextmanager
     def work(*a, **k):
         yield None
 
-    monkeypatch.setattr(kinds, "_work", work)
-    kinds.process_review(REPO, review, role, {}, s)
+    monkeypatch.setattr("beads_orch.app.kinds.common._work", work)
+    monkeypatch.setattr("beads_orch.app.kinds.work._work", work)
+    monkeypatch.setattr("beads_orch.app.kinds.review._work", work)
+    monkeypatch.setattr("beads_orch.app.kinds.plan._work", work)
+    monkeypatch.setattr("beads_orch.app.kinds.rank._work", work)
+    kinds_review.process_review(REPO, review, role, {}, s)
     assert (linked == ["linked"]) is accepted

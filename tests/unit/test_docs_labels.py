@@ -969,7 +969,7 @@ KNOWN_SITES: KnownSites = {
         ("decision", "area:", "change:"),
         "the labels are `decision`, one `area:<name>` per area and the writing ticket's change",
     ),
-    ("kinds", "_drop_inherited_labels"): (
+    ("plan", "_drop_inherited_labels"): (
         (
             "needs-human",
             "awaiting-review",
@@ -979,9 +979,9 @@ KNOWN_SITES: KnownSites = {
         ),
         "removes the hold labels and a replan's `role:replan` that bd copied from the parent",
     ),
-    ("kinds", "_process_work"): (("change:",), "the children carry the change label of the ticket"),
-    ("kinds", "_fx_request_review"): (("change:",), "the review carries the change label"),
-    ("kinds", "_process_meta_run"): (("change:",), "the label comes from specs.change_label"),
+    ("work", "_process_work"): (("change:",), "the children carry the change label of the ticket"),
+    ("work", "_fx_request_review"): (("change:",), "the review carries the change label"),
+    ("plan", "_process_meta_run"): (("change:",), "the label comes from specs.change_label"),
     ("pipeline", "_create_proposal"): (("change:",), "the change ticket's `change:<batch>`"),
     ("specs", "label_change"): (("change:",), "the caller passes a `change:<name>` label"),
     ("specs", "_fx_file_archive"): (("change:",), "the archive ticket gets the change label"),

@@ -11,6 +11,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch.app import shared as app_shared
+from beads_orch.app.kinds import review
 from beads_orch.platform import config, instance, util
 from beads_orch.platform.config import C
 from beads_orch.store import shared
@@ -375,7 +376,7 @@ def test_req412_review_of_parent(capsys, tid, parent, want):
     ],
 )
 def test_req412_review_of(monkeypatch, capsys, review_of, labels, role, mapped, processed, logged):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import review
 
     asked: list = []
 
@@ -390,10 +391,39 @@ def test_req412_review_of(monkeypatch, capsys, review_of, labels, role, mapped, 
         raise Stop
 
     flagged: list = []
-    monkeypatch.setattr(kinds, "issue", fake_issue)
-    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "main")
-    monkeypatch.setattr(kinds, "worktree", stop)
-    monkeypatch.setattr(kinds, "needs_human", lambda db, rid, why: flagged.append((rid, why)))
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr("beads_orch.app.kinds.review.ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr("beads_orch.app.kinds.review.worktree", stop)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
     monkeypatch.setattr(app_shared, "adopt", lambda *a: None)
     monkeypatch.setattr(C, "roles", {"impl": {"review_role": "reviewer"}}, raising=False)
     monkeypatch.setattr(C, "general", {}, raising=False)
@@ -401,10 +431,10 @@ def test_req412_review_of(monkeypatch, capsys, review_of, labels, role, mapped, 
     row = _row(json.dumps({"v": 1, "review_of": review_of}), "t.3")
     if processed:
         with pytest.raises(Stop):
-            kinds.process_review("d", row, role, {}, s)
+            review.process_review("d", row, role, {}, s)
         assert asked == ["t"] and not flagged
     else:
-        kinds.process_review("d", row, role, {}, s)
+        review.process_review("d", row, role, {}, s)
         assert flagged == [("t.3", "review without a known ticket")]
         assert asked == ([] if review_of == "u" else ["t"])
         assert logged in capsys.readouterr().out
@@ -426,7 +456,7 @@ def test_req412_review_of_nested_id(capsys, review_of, want):
 
 
 def _review_harness(monkeypatch, labels):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import common as kinds
 
     class Stop(Exception):
         pass
@@ -441,10 +471,39 @@ def _review_harness(monkeypatch, labels):
         asked.append(tid)
         return {"id": tid, "labels": labels}
 
-    monkeypatch.setattr(kinds, "issue", fake_issue)
-    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "main")
-    monkeypatch.setattr(kinds, "worktree", stop)
-    monkeypatch.setattr(kinds, "needs_human", lambda db, rid, why: flagged.append((rid, why)))
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", fake_issue)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr("beads_orch.app.kinds.review.ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_base", lambda *a, **k: "main")
+    monkeypatch.setattr("beads_orch.app.kinds.review.worktree", stop)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.needs_human", lambda db, rid, why: flagged.append((rid, why))
+    )
     monkeypatch.setattr(app_shared, "adopt", lambda *a: None)
     monkeypatch.setattr(C, "roles", {"impl": {"review_role": "reviewer"}}, raising=False)
     monkeypatch.setattr(C, "general", {}, raising=False)
@@ -462,10 +521,10 @@ def test_req412_nested_review_needs_guard(monkeypatch, capsys, labels, processed
     row = _row(json.dumps({"v": 1, "review_of": "t.3"}), "t.3.1")
     if processed:
         with pytest.raises(Stop):
-            kinds.process_review("d", row, "reviewer", {}, s)
+            review.process_review("d", row, "reviewer", {}, s)
         assert asked == ["t.3"] and not flagged
     else:
-        kinds.process_review("d", row, "reviewer", {}, s)
+        review.process_review("d", row, "reviewer", {}, s)
         assert asked == ["t.3"]
         assert flagged == [("t.3.1", "review without a known ticket")]
         assert "is not a review orch requested" in capsys.readouterr().out
@@ -477,10 +536,10 @@ def test_req412_forged_review_of_change_member(monkeypatch):
     def reached(*a, **k):
         raise AssertionError("merge_or_hold reached")
 
-    monkeypatch.setattr(kinds, "merge_or_hold", reached)
+    monkeypatch.setattr("beads_orch.app.kinds.work.merge_or_hold", reached)
     s: dict = {"index": {}, "tickets": {}, "reviews": {}}
     row = _row(json.dumps({"v": 1, "review_of": "t"}), "t.3")
-    kinds.process_review("d", row, "reviewer", {}, s)
+    review.process_review("d", row, "reviewer", {}, s)
     assert asked == ["t"]
     assert flagged == [("t.3", "review without a known ticket")]
     assert s["reviews"] == {}

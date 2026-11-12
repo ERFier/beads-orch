@@ -209,8 +209,8 @@ def _modules():
 
 
 def _exempt_lines(path, tree):
-    """Lines of the function `review_note` in kinds.py: the review note may name family/model."""
-    if path.name != "kinds.py":
+    """Lines of the function `review_note` in app/kinds/review.py: the note may name family/model."""
+    if path.as_posix().endswith("app/kinds/review.py") is False:
         return set()
     lines = set()
     for node in ast.walk(tree):

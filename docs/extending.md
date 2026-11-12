@@ -2057,7 +2057,7 @@ def echo(db, issue, role, rc, state):
     bd_close(db, issue["id"], "echoed")
 ```
 
-A processor must leave the ticket in a state where it is not picked up again forever. Close it, set it back to `open` with a dependency or hold label, or call `beads_orch.kinds.needs_human`. For agent work, reuse the helpers in `beads_orch.app.gitops`, `beads_orch.app.agents` and `beads_orch.kinds` (`worktree`, `render`, `run_agent`, `fail`, `merge_or_hold`) instead of re-implementing them.
+A processor must leave the ticket in a state where it is not picked up again forever. Close it, set it back to `open` with a dependency or hold label, or call `beads_orch.app.kinds.common.needs_human`. For agent work, reuse the helpers in `beads_orch.app.gitops`, `beads_orch.app.agents` and `beads_orch.app.kinds.common` (`worktree`, `render`, `run_agent`, `fail`, `merge_or_hold`) instead of re-implementing them.
 
 ### Plugin strategies
 

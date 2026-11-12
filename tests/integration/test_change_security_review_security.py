@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import kinds
+from beads_orch.app.kinds import common as kinds
 from beads_orch.platform.config import C
 from tests.integration.test_change_security_review import (
     REPO,
@@ -160,7 +160,13 @@ def test_req707_review_cannot_move_branches(workspace, monkeypatch, moves):
             subprocess.run(["git", *args], cwd=cwd, capture_output=True)
         return real(db, tool, prompt, cwd, *a, **k)
 
-    monkeypatch.setattr(kinds, "run_agent", hostile)
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", hostile)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", hostile)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", hostile)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", hostile)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", hostile)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", hostile)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", hostile)
     _run(ws, rid, s)
     assert _head(ws) == feature
     assert _head(ws, "develop") == base
@@ -179,7 +185,13 @@ def test_req711_result_file_missing_or_invalid_json(workspace, monkeypatch, res)
         _ok, _res, meta = real(*a, **k)
         return res is not None, res, meta
 
-    monkeypatch.setattr(kinds, "run_agent", no_result)
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", no_result)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", no_result)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", no_result)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", no_result)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", no_result)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", no_result)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", no_result)
     _run(ws, rid, s)  # handled as a failed attempt, no crash
     assert s["specs"][key]["security_review"] == before
     assert ws.issues(REPO)[rid]["status"] != "closed"

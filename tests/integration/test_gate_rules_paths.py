@@ -7,14 +7,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import kinds
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters.git import ops as git_ops
 from beads_orch.app import gate as gates
 from beads_orch.app import gitops
 from beads_orch.app.agents import Part
 from beads_orch.app.gitops import C
+from beads_orch.app.kinds import work
 from beads_orch.platform import util
+from tests.kinds_modules import patch_kinds
 
 
 def g(repo, *args):
@@ -247,10 +248,10 @@ def test_req31_f_attempt_diff_uses_full_ref(env):
         "log": lambda *a, **k: None,
     }
     for n, v in stubs.items():
-        mp.setattr(kinds, n, v)
+        patch_kinds(mp, n, v)
     mp.setattr(gates, "note_gate_commit", lambda *a, **k: None)
     i = {"id": "t2", "title": "T", "description": "", "labels": []}
-    kinds.process_work("db", i, "impl", {"run_tests": True, "review_role": ""}, env.s)
+    work.process_work("db", i, "impl", {"run_tests": True, "review_role": ""}, env.s)
     assert seen.get("merged")
     assert any("refs/heads/develop...HEAD" in a for d in seen["diffs"] for a in d)
     assert not any(

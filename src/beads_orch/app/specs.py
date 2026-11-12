@@ -93,7 +93,9 @@ from ..ports.units import ChangeUnit
 from ..services import changesecurity
 from ..store import state as state_mod
 from ..store.changes import changes as change_repo
-from . import changeflow, gitops, pool
+from . import changeflow, gitops, merge, pool
+from . import events as app_events
+from . import propagation as flags
 
 # ------------------------------------------------------------------ delta
 
@@ -278,7 +280,6 @@ def record_plan(s, ref: Ref, db, plan_tid, acc: dict[str, dict], view=None):
 
 def _publish_planned(db, ref: Ref, epic, new_ids) -> None:
     """`ChangePlanned` for the tickets newly recorded for the folder (REQ-667)."""
-    from . import propagation as flags  # inside: a cycle through kinds (P2-10 resolves it)
 
     flags.publish_planned("specs", db, PurePosixPath(ref.path).name, epic, new_ids)
 
@@ -287,7 +288,6 @@ def _publish_finished(repo, k, why, row):
     """Publish `UnitClosed` (outcome `finished`) of a change closed without a change merge."""
     from ..core.events import UnitClosed
     from ..platform.util import utc_z
-    from . import events as app_events  # inside: a cycle through kinds (P2-10 resolves it)
 
     name = PurePosixPath(k.split(":", 1)[1]).name
     try:
@@ -361,7 +361,6 @@ def _clear_open_plan(s: dict, ref: UnitRef) -> None:
 def _archive_priority(repo: str, unit: ChangeUnit, name: str, s: dict) -> int:
     """The priority of the archive ticket and of the security review: the change merge's."""
     from ..services import propagation as carry_policy
-    from . import propagation as flags  # inside: a cycle through kinds (P2-10 resolves it)
 
     return flags.first_priority(
         carry_policy.ARCHIVE,
@@ -394,7 +393,6 @@ def _fx_file_archive(s: dict, ref: UnitRef, _t: object) -> None:
         return
     role = "system-spec-archive" if level_of(repo) == "system" else "spec-archive"
     from ..services import propagation as carry_policy
-    from . import propagation as flags  # inside: a cycle through kinds (P2-10 resolves it)
 
     aid = ensure_ticket(
         repo,
@@ -493,7 +491,6 @@ def _fx_file_security_review(s: dict, ref: UnitRef, _t: object) -> None:
 @changeflow.effect("change", "security-review>change-merge:approved")
 def _fx_security_approved_merge(s: dict, ref: UnitRef, t: Transition) -> None:
     """Edge `security-review>change-merge:approved`: the change merge starts."""
-    from . import merge  # inside: a cycle through kinds (P2-10 resolves it)
 
     merge._fx_change_ready(s, ref, t)
 
@@ -665,7 +662,6 @@ def _change_ticket(db: str, ref: Ref, given: str | None) -> str:
         return None
 
     from ..services import propagation as carry_policy
-    from . import propagation as flags  # inside: a cycle through kinds (P2-10 resolves it)
 
     tid = ensure_ticket(
         db,
@@ -761,7 +757,6 @@ def plan_change(
             None,
         )
     from ..services import propagation as carry_policy
-    from . import propagation as flags  # inside: a cycle through kinds (P2-10 resolves it)
 
     if tid:
         log(f"{ref.key}: adopting existing planning ticket {tid}")

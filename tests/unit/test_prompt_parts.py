@@ -8,13 +8,16 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import kinds
 from beads_orch.adapters import specs as adapters_specs
 from beads_orch.app import agents, specs
 from beads_orch.app import gate as gates
+from beads_orch.app.kinds import answer, plan, review, work
+from beads_orch.app.kinds import common as kinds
 from beads_orch.core.units import QuestionRecord
 from beads_orch.platform import config
 from beads_orch.platform.config import Config
+from beads_orch.store import state as store_state
+from tests.kinds_modules import MODULES as KINDS_MODULES
 
 TOML = """
 [workspace]
@@ -37,7 +40,7 @@ def cfg(tmp_path, monkeypatch):
     (tmp_path / "p").mkdir()
     (tmp_path / "p" / "role.md").write_text("Role $TICKET in $REPO")
     c = Config().load(tmp_path / "orch.toml")
-    for mod in (agents, config, kinds):
+    for mod in (agents, config, *KINDS_MODULES):
         monkeypatch.setattr(mod, "C", c, raising=False)
     monkeypatch.setattr(
         agents, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
@@ -82,7 +85,7 @@ def test_req332_kind_prompt_unchanged(cfg, monkeypatch, tmp_path, kind, ref, kep
         assert [p.kind for p in got].count("earlier-attempt") == kept
     else:
         ref_kept = "refs/orch/replanned/r-1.2" if kind == "replan" else None
-        got = kinds.meta_prompt_parts(
+        got = plan.meta_prompt_parts(
             db := "r", i, st, rc, {}, kind, snap=snap, ref=ref, kept=ref_kept, **kw
         )
         old = agents.render(rc, db, snap=snap, **kw)
@@ -146,7 +149,7 @@ def test_req525_review_parts_equal_todays_text(cfg, tmp_path):
     st = {"last_gate": {"command": "pytest", "commit": "abc1234def", "passed": True}}
     rc = {"prompt": "role.md"}
     for merge in ("", "## Merge resolution\n\nConflicted: a.py\n"):
-        got = kinds.review_prompt_parts(
+        got = review.review_prompt_parts(
             rc, "r", (), "r-1", impl, st, merge_resolution=merge, **_review_kw(tmp_path)
         )
         old = (
@@ -168,7 +171,7 @@ def test_req525_review_parts_equal_todays_text(cfg, tmp_path):
         )
         assert "".join(p.text for p in got) == old
         assert (
-            kinds.review_prompt(
+            review.review_prompt(
                 rc, "r", (), "r-1", impl, st, merge_resolution=merge, **_review_kw(tmp_path)
             )
             == old
@@ -179,13 +182,13 @@ def test_req525_review_parts_equal_todays_text(cfg, tmp_path):
 def test_req525_answer_parts_equal_todays_text(cfg, tmp_path):
     q = {"id": "q-1", "db": "r", "blocks": "r-1", "question": "Which?", "options": {"A": "a"}}
     blocked = {"id": "r-1", "title": "T", "description": "D", "notes": "N"}
-    got = kinds.answer_prompt_parts({"prompt": "role.md"}, "r", q, blocked, snap=tmp_path)
+    got = answer.answer_prompt_parts({"prompt": "role.md"}, "r", q, blocked, snap=tmp_path)
     old = (
         agents.render(
             {"prompt": "role.md"}, "r", snap=tmp_path, RESULT_PATH=str(agents.result_path(tmp_path))
         )
         + "\n\n## Question\n"
-        + kinds.q_format(q)
+        + store_state.q_format(q)
         + "\n\n## Ticket it blocks (r)\n"
         + agents.ticket_context("r", blocked, {})
     )
@@ -217,37 +220,129 @@ def run(cfg, monkeypatch, tmp_path):
     def snaplease(*a):
         yield tmp_path
 
-    monkeypatch.setattr(kinds, "run_agent", run_agent)
-    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "t1")
-    monkeypatch.setattr(kinds, "claimed", lambda db, tid: True)
-    monkeypatch.setattr(kinds, "reference_lease", lease)
-    monkeypatch.setattr(kinds, "snapshot_lease", snaplease)
-    monkeypatch.setattr(kinds, "all_dbs", lambda: ["r"])
-    monkeypatch.setattr(kinds, "ticket_base", lambda *a: "develop")
-    monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: h.humans.append((tid, why)))
-    monkeypatch.setattr(kinds, "set_status", lambda db, tid, status: h.statuses.append(status))
-    monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: (tmp_path, "feature/x"))
-    monkeypatch.setattr(kinds, "resolution_of", lambda *a: None)
-    monkeypatch.setattr(kinds, "sync_with_base", lambda *a, **k: True)
-    h.removed = []
-    monkeypatch.setattr(kinds, "remove_worktree", lambda db, tid, br: h.removed.append((tid, br)))
-    monkeypatch.setattr(kinds, "git", lambda *a, **k: h.calls.append(a))
-    monkeypatch.setattr(kinds, "keep_replanned", lambda *a: None)
-    monkeypatch.setattr(kinds, "_change_epic", lambda *a: "")
-    monkeypatch.setattr(kinds, "_issue_snapshot", lambda *a: set())
-    monkeypatch.setattr(kinds, "all_issues", lambda db: [])
-    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)
-    monkeypatch.setattr(kinds, "issue", lambda db, tid: {"id": tid, "title": "T", **h.ticket})
-    monkeypatch.setattr("beads_orch.app.shared.adopt", lambda *a: None)
-    monkeypatch.setattr(kinds, "worktree", lambda *a, **k: (tmp_path, "feature/x"))
-    monkeypatch.setattr(kinds, "ensure_base", lambda *a, **k: ("ok", []))
-    monkeypatch.setattr(kinds, "foreign_commits", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "review_avoid_family", lambda *a: None)
-    monkeypatch.setattr(kinds, "review_floor", lambda *a: None)
-    monkeypatch.setattr(kinds, "merge_resolution_section", lambda *a, **k: "")
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.common._select_tool", lambda *a, **k: "t1")
+    monkeypatch.setattr("beads_orch.app.kinds.rank._select_tool", lambda *a, **k: "t1")
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.work.reference_lease", lease)
+    monkeypatch.setattr("beads_orch.app.kinds.review.reference_lease", lease)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.reference_lease", lease)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.snapshot_lease", snaplease)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.snapshot_lease", snaplease)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.snapshot_lease", snaplease)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.all_dbs", lambda: ["r"])
+    monkeypatch.setattr("beads_orch.app.kinds.answer.all_dbs", lambda: ["r"])
+    monkeypatch.setattr("beads_orch.app.kinds.rank.all_dbs", lambda: ["r"])
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_base", lambda *a: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.review.ticket_base", lambda *a: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_base", lambda *a: "develop")
     monkeypatch.setattr(
-        kinds,
-        "question_repo",
+        "beads_orch.app.kinds.common.needs_human", lambda db, tid, why: h.humans.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.needs_human", lambda db, tid, why: h.humans.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.needs_human", lambda db, tid, why: h.humans.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.needs_human", lambda db, tid, why: h.humans.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.needs_human", lambda db, tid, why: h.humans.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.needs_human", lambda db, tid, why: h.humans.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.needs_human",
+        lambda db, tid, why: h.humans.append((tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.needs_human", lambda db, tid, why: h.humans.append((tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.set_status", lambda db, tid, status: h.statuses.append(status)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.set_status", lambda db, tid, status: h.statuses.append(status)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.set_status", lambda db, tid, status: h.statuses.append(status)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.set_status", lambda db, tid, status: h.statuses.append(status)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.set_status", lambda db, tid, status: h.statuses.append(status)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.ticket_worktree", lambda *a: (tmp_path, "feature/x")
+    )
+    monkeypatch.setattr("beads_orch.app.kinds.work.resolution_of", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.resolution_of", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.sync_with_base", lambda *a, **k: True)
+    h.removed = []
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.remove_worktree",
+        lambda db, tid, br: h.removed.append((tid, br)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.remove_worktree", lambda db, tid, br: h.removed.append((tid, br))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.remove_worktree", lambda db, tid, br: h.removed.append((tid, br))
+    )
+    monkeypatch.setattr("beads_orch.app.kinds.common.git", lambda *a, **k: h.calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.work.git", lambda *a, **k: h.calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.review.git", lambda *a, **k: h.calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.plan.git", lambda *a, **k: h.calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.summary.git", lambda *a, **k: h.calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.plan.keep_replanned", lambda *a: None)
+    monkeypatch.setattr(plan, "_change_epic", lambda *a: "")
+    monkeypatch.setattr(plan, "_issue_snapshot", lambda *a: set())
+    monkeypatch.setattr("beads_orch.app.kinds.plan.all_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.issue", lambda db, tid: {"id": tid, "title": "T", **h.ticket}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.issue", lambda db, tid: {"id": tid, "title": "T", **h.ticket}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.issue", lambda db, tid: {"id": tid, "title": "T", **h.ticket}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.issue", lambda db, tid: {"id": tid, "title": "T", **h.ticket}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.issue", lambda db, tid: {"id": tid, "title": "T", **h.ticket}
+    )
+    monkeypatch.setattr("beads_orch.app.shared.adopt", lambda *a: None)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.worktree", lambda *a, **k: (tmp_path, "feature/x")
+    )
+    monkeypatch.setattr("beads_orch.app.kinds.work.ensure_base", lambda *a, **k: ("ok", []))
+    monkeypatch.setattr("beads_orch.app.kinds.review.ensure_base", lambda *a, **k: ("ok", []))
+    monkeypatch.setattr("beads_orch.app.kinds.review.foreign_commits", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.review_avoid_family", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.review_avoid_family", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.review_floor", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.review_floor", lambda *a: None)
+    monkeypatch.setattr(review, "merge_resolution_section", lambda *a, **k: "")
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.question_repo",
         lambda: SimpleNamespace(
             of_ticket=lambda db, tid: QuestionRecord(db="r", id="q-1", blocks="r-9", question="?")
         ),
@@ -260,13 +355,13 @@ def run(cfg, monkeypatch, tmp_path):
         rc = {"prompt": "role.md"}
         s = h.state
         if kind_name in ("work", "answer"):
-            fn = {"work": kinds.process_work, "answer": kinds.process_answer}[kind_name]
+            fn = {"work": work.process_work, "answer": answer.process_answer}[kind_name]
             return fn("r", i, "dev", rc, s)
         if kind_name == "review":
             s["reviews"]["r:r-1.r"] = "r-1"
-            monkeypatch.setattr(kinds, "key", lambda db, tid: f"{db}:{tid}")
-            return kinds.process_review("r", {**i, "id": "r-1.r"}, "reviewer", rc, s)
-        return kinds._process_meta("r", i, "planner", rc, s, kind_name)
+            monkeypatch.setattr("beads_orch.app.kinds.rank.key", lambda db, tid: f"{db}:{tid}")
+            return review.process_review("r", {**i, "id": "r-1.r"}, "reviewer", rc, s)
+        return plan._process_meta("r", i, "planner", rc, s, kind_name)
 
     h.go = go
     return h

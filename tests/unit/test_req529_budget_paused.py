@@ -13,10 +13,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import kinds
+from beads_orch.app.kinds import answer, plan, review
+from beads_orch.app.kinds import common as kinds
 from beads_orch.core import budget as core_budget
 from beads_orch.core.units import QuestionRecord
 from beads_orch.platform.config import C
+from tests.kinds_modules import kind_attr, patch_kinds
 
 CORE = 15000  # tokens: above the budget of a 128000 window (12800), below that of 1000000
 WHY = "ticket context 58.6 KiB over the budget 50 KiB of tool {tool}; split or compact the ticket"
@@ -46,30 +48,88 @@ def probe(monkeypatch):
     monkeypatch.setattr(C, "snap", "/snap", raising=False)
     monkeypatch.setattr(kinds, "provider_of", lambda name: TOOLS[name]["provider"])
     monkeypatch.setattr(core_budget, "core_tokens", lambda parts, tid: CORE)
-    monkeypatch.setattr(kinds, "needs_human", lambda db, tid, why: calls.append(("nh", tid, why)))
-    monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: calls.append(("status", tid, st)))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.needs_human",
+        lambda db, tid, why: calls.append(("nh", tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.needs_human", lambda db, tid, why: calls.append(("nh", tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.needs_human",
+        lambda db, tid, why: calls.append(("nh", tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.needs_human", lambda db, tid, why: calls.append(("nh", tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.needs_human",
+        lambda db, tid, why: calls.append(("nh", tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.needs_human", lambda db, tid, why: calls.append(("nh", tid, why))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.needs_human",
+        lambda db, tid, why: calls.append(("nh", tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.needs_human",
+        lambda db, tid, why: calls.append(("nh", tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.set_status",
+        lambda db, tid, st: calls.append(("status", tid, st)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.set_status",
+        lambda db, tid, st: calls.append(("status", tid, st)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.set_status",
+        lambda db, tid, st: calls.append(("status", tid, st)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.set_status",
+        lambda db, tid, st: calls.append(("status", tid, st)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.set_status",
+        lambda db, tid, st: calls.append(("status", tid, st)),
+    )
     for name in ("claimed", "run_agent", "ticket_worktree", "ensure_base", "bd_close", "label_rm"):
-        monkeypatch.setattr(kinds, name, _boom)
-    monkeypatch.setattr(kinds, "ticket_base", lambda *a, **k: "develop")
-    monkeypatch.setattr(kinds, "work_prompt_parts", lambda *a, **k: [])
-    monkeypatch.setattr(kinds, "answer_prompt_parts", lambda *a, **k: [])
-    monkeypatch.setattr(kinds, "meta_prompt_parts", lambda *a, **k: [])
-    monkeypatch.setattr(kinds, "_review_parts", lambda *a, **k: [])
-    monkeypatch.setattr(kinds, "keep_replanned", lambda *a, **k: None)
+        patch_kinds(monkeypatch, name, _boom)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.review.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.plan.ticket_base", lambda *a, **k: "develop")
+    monkeypatch.setattr("beads_orch.app.kinds.common.work_prompt_parts", lambda *a, **k: [])
+    monkeypatch.setattr("beads_orch.app.kinds.work.work_prompt_parts", lambda *a, **k: [])
+    monkeypatch.setattr(answer, "answer_prompt_parts", lambda *a, **k: [])
+    monkeypatch.setattr(plan, "meta_prompt_parts", lambda *a, **k: [])
+    monkeypatch.setattr(review, "_review_parts", lambda *a, **k: [])
+    monkeypatch.setattr("beads_orch.app.kinds.plan.keep_replanned", lambda *a, **k: None)
     monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda *a, **k: None)
     monkeypatch.setattr(
-        kinds,
-        "question_repo",
+        "beads_orch.app.kinds.answer.question_repo",
         lambda: SimpleNamespace(
             of_ticket=lambda db, tid: QuestionRecord(db="db", id="q-1", blocks="b1", question="?")
         ),
     )
-    monkeypatch.setattr(kinds, "issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", lambda db, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", lambda db, tid: {"id": tid})
     monkeypatch.setattr("beads_orch.app.shared.adopt", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "key", lambda db, rid: rid)
-    monkeypatch.setattr(kinds, "worktree", lambda *a, **k: ("/wt", "br"))
-    monkeypatch.setattr(kinds, "merge_resolution_section", lambda *a, **k: "")
-    monkeypatch.setattr(kinds, "_reset_checkout", lambda p: calls.append(("reset", p)))
+    monkeypatch.setattr("beads_orch.app.kinds.rank.key", lambda db, rid: rid)
+    monkeypatch.setattr("beads_orch.app.kinds.review.worktree", lambda *a, **k: ("/wt", "br"))
+    monkeypatch.setattr(review, "merge_resolution_section", lambda *a, **k: "")
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common._reset_checkout", lambda p: calls.append(("reset", p))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review._reset_checkout", lambda p: calls.append(("reset", p))
+    )
     return calls
 
 
@@ -78,7 +138,7 @@ def _run(kind, tools):
     s = {"paused": _paused("pa", "pb", "pc"), "tickets": {}, "reviews": {"db:r1": "t1"}}
     rc = {"kind": kind, "tools": tools}
     tid = "r1" if kind == "review" else "t1"
-    proc = getattr(kinds, f"process_{kind}")
+    proc = kind_attr(f"process_{kind}")
     proc("db", {"id": tid}, "role", rc, s)
     return tid, s
 

@@ -924,7 +924,7 @@ def _rank_run(world, monkeypatch, tmp_path, template_size):
     """Run kinds.process_rank on an over-budget input; return (prompts, failures)."""
     import contextlib
 
-    from beads_orch import kinds
+    from beads_orch.app.kinds import rank
 
     w, _ = world
     w.rows = [row(i) for i in range(1, 101)]
@@ -942,20 +942,72 @@ def _rank_run(world, monkeypatch, tmp_path, template_size):
         prompts.append(prompt)
         raise Stop
 
-    monkeypatch.setattr(kinds, "_select_tool", lambda *a, **k: "tool")
-    monkeypatch.setattr(kinds, "claimed", lambda *a: True)
-    monkeypatch.setattr(kinds, "save_state", lambda s: None)
-    monkeypatch.setattr(kinds, "snapshot_lease", lambda dbs: contextlib.nullcontext(tmp_path))
-    monkeypatch.setattr(kinds, "all_dbs", lambda: ["x"])
-    monkeypatch.setattr(kinds, "result_path", lambda snap: tmp_path / ".orch-result.json")
+    monkeypatch.setattr("beads_orch.app.kinds.common._select_tool", lambda *a, **k: "tool")
+    monkeypatch.setattr("beads_orch.app.kinds.rank._select_tool", lambda *a, **k: "tool")
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", lambda *a: True)
+    monkeypatch.setattr("beads_orch.app.kinds.work.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.save_state", lambda s: None)
     monkeypatch.setattr(
-        kinds, "render", lambda rc, db, snap=None, **kw: "T" * template_size + kw["RANK_INPUT"]
+        "beads_orch.app.kinds.plan.snapshot_lease", lambda dbs: contextlib.nullcontext(tmp_path)
     )
-    monkeypatch.setattr(kinds, "_rank_fail", lambda db, tid, why: fails.append(why))
-    monkeypatch.setattr(kinds, "run_agent", run_agent)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.snapshot_lease", lambda dbs: contextlib.nullcontext(tmp_path)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.snapshot_lease", lambda dbs: contextlib.nullcontext(tmp_path)
+    )
+    monkeypatch.setattr("beads_orch.app.kinds.plan.all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.app.kinds.answer.all_dbs", lambda: ["x"])
+    monkeypatch.setattr("beads_orch.app.kinds.rank.all_dbs", lambda: ["x"])
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.result_path", lambda snap: tmp_path / ".orch-result.json"
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.render",
+        lambda rc, db, snap=None, **kw: "T" * template_size + kw["RANK_INPUT"],
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.render",
+        lambda rc, db, snap=None, **kw: "T" * template_size + kw["RANK_INPUT"],
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.render",
+        lambda rc, db, snap=None, **kw: "T" * template_size + kw["RANK_INPUT"],
+    )
+    monkeypatch.setattr(rank, "_rank_fail", lambda db, tid, why: fails.append(why))
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", run_agent)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", run_agent)
     s = {"index": {}, "tickets": {}, "candidates": {"v": 1}}
     try:
-        kinds.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
+        rank.process_rank("x", {"id": "x-9"}, "ranker", {}, s)
     except Stop:
         pass
     return prompts, fails

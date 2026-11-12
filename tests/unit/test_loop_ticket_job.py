@@ -6,7 +6,7 @@ import subprocess
 
 import pytest
 
-from beads_orch import kinds, loop, pipeline
+from beads_orch import loop, pipeline
 from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets
 
@@ -24,7 +24,36 @@ def world(monkeypatch, tmp_path):
         loop, "set_status", lambda db, tid, status: calls.append(("status", status))
     )
     monkeypatch.setattr(
-        kinds, "needs_human", lambda db, tid, why, title=None: calls.append(("nh", why))
+        "beads_orch.app.kinds.common.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.needs_human",
+        lambda db, tid, why, title=None: calls.append(("nh", why)),
     )
 
     def register(proc):

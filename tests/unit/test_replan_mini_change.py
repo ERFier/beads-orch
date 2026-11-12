@@ -234,20 +234,22 @@ def test_req574_replan_over_the_limit(env, monkeypatch):
 def test_req521_plan_opens_mini_change_for_two_tickets(
     env, monkeypatch, created, subs, epic_row, keys
 ):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import plan as kinds_plan
 
     epic = {"id": "e-1", "title": "Measures", "issue_type": "epic", "labels": []}
     env.rows = [row(t) for t in subs]
-    monkeypatch.setattr(kinds, "open_issues", lambda db: [epic] if epic_row else [])
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.open_issues", lambda db: [epic] if epic_row else []
+    )
     s = state()
     plan = {"id": "p-1", "title": "Plan", "issue_type": "task", "labels": []}
     w = SimpleNamespace(call=lambda f, *a: f(*a))
-    kinds._open_plan_changes("db", plan, s, created, w)
+    kinds_plan._open_plan_changes("db", plan, s, created, w)
     assert list(s["specs"]) == keys
 
 
 def test_req521_threat_epic_of_a_plan_carries_the_mini_change(env, monkeypatch):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import plan as kinds_plan
 
     epic = {
         "id": "e-1",
@@ -256,10 +258,10 @@ def test_req521_threat_epic_of_a_plan_carries_the_mini_change(env, monkeypatch):
         "description": "x\n\norch-key: threat-epic:db:r-1:spoof",
     }
     env.rows = [row("e-1.3"), row("e-1.4")]
-    monkeypatch.setattr(kinds, "open_issues", lambda db: [epic])
+    monkeypatch.setattr("beads_orch.app.kinds.plan.open_issues", lambda db: [epic])
     s = state()
     plan = {"id": "e-1.2", "title": "Plan", "issue_type": "task", "labels": []}
     w = SimpleNamespace(call=lambda f, *a: f(*a))
-    kinds._open_plan_changes("db", plan, s, ["e-1.3", "e-1.4"], w)
+    kinds_plan._open_plan_changes("db", plan, s, ["e-1.3", "e-1.4"], w)
     assert list(s["specs"]) == ["db:replan/e-1"]
     assert s["specs"]["db:replan/e-1"]["tickets"] == {"e-1.3": [], "e-1.4": []}

@@ -4,13 +4,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, kinds, pipeline
+from beads_orch import cli, pipeline
 from beads_orch.adapters import specs as adapters_specs
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import specs
+from beads_orch.app.kinds import plan as kinds_plan
 from beads_orch.core.units import PipelineRunRecord
 from beads_orch.platform.config import C
 from beads_orch.store.runs import runs, stored
+from tests.kinds_modules import patch_kinds
 
 
 def fake_git(tree=(), listing=()):
@@ -135,12 +137,23 @@ def test_req245_b_c_spec_gap_outside_finding_and_attempts(monkeypatch, before):
     outside = [f"x-o{n:02d}" for n in range(25)]
     status_calls = []
     human_calls = []
-    monkeypatch.setattr(kinds, "set_status", lambda *a: status_calls.append(a))
-    monkeypatch.setattr(kinds, "needs_human", lambda *a, **k: human_calls.append(a), raising=False)
-    monkeypatch.setattr(kinds, "log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.set_status", lambda *a: status_calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.work.set_status", lambda *a: status_calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.review.set_status", lambda *a: status_calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.plan.set_status", lambda *a: status_calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.rank.set_status", lambda *a: status_calls.append(a))
+    patch_kinds(monkeypatch, "needs_human", lambda *a, **k: human_calls.append(a), raising=False)
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", lambda *a, **k: None)
     monkeypatch.setattr(C, "general", {"max_attempts": 2}, raising=False)
 
-    kinds._spec_gap(
+    kinds_plan._spec_gap(
         "x", {"id": tid}, "plan", {}, s, {}, adapters_specs.Gap([], [], [], outside, "x-c"), []
     )
 

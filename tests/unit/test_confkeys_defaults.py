@@ -19,7 +19,14 @@ MODULES = (
     "adapters/git/ops",
     "app/doctor",
     "pipeline",
-    "kinds",
+    "app/kinds/common",
+    "app/kinds/work",
+    "app/kinds/review",
+    "app/kinds/plan",
+    "app/kinds/answer",
+    "app/kinds/rank",
+    "app/kinds/delegate",
+    "app/kinds/summary",
 )
 LITERAL_FALLBACK = re.compile(
     r"""\.get\(\s*["'](timeout_s|max_sendbacks|security_review_role)["']\s*,\s*["'0-9]"""

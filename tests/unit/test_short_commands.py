@@ -18,10 +18,12 @@ def _imports(nodes, package: str, base: str = "") -> dict[str, str]:
     for node in nodes:
         if not isinstance(node, ast.ImportFrom):
             continue
-        if node.level == 1:
-            module = (f"{base}." if base and node.module else base) + (node.module or "")
-        elif node.level == 2 and base:
-            module = node.module or ""
+        if node.level:  # any depth: app/kinds/work.py imports `from ...app import gate`
+            parts = base.split(".") if base else []
+            if node.level - 1 > len(parts):
+                continue
+            keep = parts[: len(parts) - (node.level - 1)]
+            module = ".".join([*keep, *([node.module] if node.module else [])])
         elif node.level == 0 and node.module == package:
             module = ""
         elif node.level == 0 and (node.module or "").startswith(package + "."):
@@ -128,7 +130,7 @@ def test_req186_short_commands_guard(case, tmp_path):
         ]
         assert not failures, "\n".join(failures)
         assert "loop.run" in paths_to(graph, "cli.cmd_run", targets)
-        assert "app.gate.run_gate" in paths_to(graph, "kinds._process_work", targets)
+        assert "app.gate.run_gate" in paths_to(graph, "app.kinds.work._process_work", targets)
     else:
         root = tmp_path / "pkg"
         root.mkdir()

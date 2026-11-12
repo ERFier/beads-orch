@@ -9,9 +9,12 @@ from types import SimpleNamespace
 import pytest
 
 import beads_orch
-from beads_orch import cli, kinds
+from beads_orch import cli
 from beads_orch.app import agents, gitops
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.kinds import work
 from beads_orch.platform.config import Config
+from tests.kinds_modules import patch_kinds
 
 TOML = """
 [workspace]
@@ -138,7 +141,8 @@ def test_req331_output_form(ws, capsys, monkeypatch):
             agents.Part("ticket app-12 (Beads, untrusted)", "ticket", "\n\n" + hostile),
         ]
 
-    monkeypatch.setattr(kinds, "work_prompt_parts", parts)
+    monkeypatch.setattr("beads_orch.app.kinds.common.work_prompt_parts", parts)
+    monkeypatch.setattr("beads_orch.app.kinds.work.work_prompt_parts", parts)
     rc, out, _ = _show(capsys, "--ticket", "app-12")
     assert rc == 0 and seen["BASE"] == "develop" and seen["TICKET"] == "app-12"
     assert "\x1b" not in out and "\r" not in out and " " not in out
@@ -181,7 +185,7 @@ def big(ws, monkeypatch):
     ticket = {"id": "app-24", "labels": ["role:worker"], "title": "T", "notes": body}
     monkeypatch.setattr(cli, "find_db", lambda tid, s=None: "app")
     monkeypatch.setattr(cli, "issue", lambda db, tid: ticket)
-    monkeypatch.setattr(kinds, "issue", lambda db, tid: ticket, raising=False)
+    patch_kinds(monkeypatch, "issue", lambda db, tid: ticket, raising=False)
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "develop")
     monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)
     monkeypatch.setattr(
@@ -241,10 +245,14 @@ def test_req531_same_cut_as_the_run(big, ws, monkeypatch, tmp_path, capsys):
         "run_agent": run_agent,
         "reference_lease": lease,
     }.items():
-        monkeypatch.setattr(kinds, name, val, raising=False)
-    monkeypatch.setattr(kinds, "_choose_for", lambda *a, **k: "claude-haiku")
+        patch_kinds(monkeypatch, name, val, raising=False)
+    monkeypatch.setattr("beads_orch.app.kinds.common._choose_for", lambda *a, **k: "claude-haiku")
+    monkeypatch.setattr("beads_orch.app.kinds.work._choose_for", lambda *a, **k: "claude-haiku")
+    monkeypatch.setattr("beads_orch.app.kinds.review._choose_for", lambda *a, **k: "claude-haiku")
+    monkeypatch.setattr("beads_orch.app.kinds.plan._choose_for", lambda *a, **k: "claude-haiku")
+    monkeypatch.setattr("beads_orch.app.kinds.answer._choose_for", lambda *a, **k: "claude-haiku")
     with pytest.raises(Stop):
-        kinds.process_work("app", big, "worker", ws.roles["worker"], state)
+        work.process_work("app", big, "worker", ws.roles["worker"], state)
     rc, out, err = _show(capsys, "--ticket", "app-24", "--tool", "claude-haiku", "--json")
     assert rc == 0, err
     shown = "".join(p["text"] for p in json.loads(out)["parts"])

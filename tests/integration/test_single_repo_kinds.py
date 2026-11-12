@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from beads_orch import kinds
+from beads_orch.app.kinds import review
 from beads_orch.platform.config import C
 
 RESULT = b'{"status": "done", "summary": "s", "new_mitigations": [{"id": "REQ-1", "measure": "m"}]}'
@@ -19,7 +19,7 @@ def _threats(ws, repo):
 def test_single_repo_system_threat_stays_in_own_repo(workspace):
     ws = workspace(single=True)
     _load(ws)
-    kinds._file_new_threats("app", "r1", "t1", {"priority": 2}, THREATS)
+    review._file_new_threats("app", "r1", "t1", {"priority": 2}, THREATS)
     found = _threats(ws, "app")
     assert len(found) == 2
     for x in found:
@@ -30,7 +30,7 @@ def test_single_repo_system_threat_stays_in_own_repo(workspace):
 def test_multi_repo_system_threat_goes_to_system(workspace):
     ws = workspace()
     _load(ws)
-    kinds._file_new_threats("csaf-toolkit", "r1", "t1", {"priority": 2}, THREATS)
+    review._file_new_threats("csaf-toolkit", "r1", "t1", {"priority": 2}, THREATS)
     in_sys = _threats(ws, "sys")
     in_repo = _threats(ws, "csaf-toolkit")
     assert len(in_sys) == 1 and "role:system-security-arch" in in_sys[0]["labels"]

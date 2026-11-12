@@ -5,8 +5,8 @@ from __future__ import annotations
 import pytest
 
 import beads_orch.adapters.beads.bd as beads  # noqa: F401  (register features before fixtures snapshot them)
+import beads_orch.app.kinds.common as kinds  # noqa: F401
 import beads_orch.app.reviewreq  # noqa: F401
-import beads_orch.kinds  # noqa: F401
 import beads_orch.platform.layers  # noqa: F401
 from beads_orch.app import doctor
 from beads_orch.app.doctor import Context, run
@@ -440,7 +440,6 @@ TIER_ROLE = '[roles.impl]\nkind = "work"\nlevel = "repo"\ntier = "small"\n'
 
 @pytest.mark.req("REQ-459")
 def test_req459_tiers_without_a_role_using_them(tmp_path):
-    import beads_orch.kinds  # noqa: F401
 
     got = coverage(load_context(tmp_path, body=TIER_TOOL))
     [line] = names(got, "model-tiers")
@@ -449,7 +448,6 @@ def test_req459_tiers_without_a_role_using_them(tmp_path):
 
 @pytest.mark.req("REQ-459")
 def test_req459_tiers_not_used(tmp_path):
-    import beads_orch.kinds  # noqa: F401
 
     got = coverage(load_context(tmp_path))
     assert not names(got, "model-tiers")

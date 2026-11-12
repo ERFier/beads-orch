@@ -96,7 +96,7 @@ def _is_get(call: ast.Call) -> bool:
     [
         ("app/gitops", "_record_summary"),
         ("app/gitops", "notify_ready"),
-        ("kinds", "summarize"),
+        ("app/kinds/summary", "summarize"),
         ("loop", "_summarize_waiting"),
         ("cli", "_summary_lines"),
     ],

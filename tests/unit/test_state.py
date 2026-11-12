@@ -16,6 +16,7 @@ from beads_orch.platform import statelock
 from beads_orch.platform.config import C
 from beads_orch.store import state as state_mod
 from beads_orch.store.state import load_state, save_state
+from tests.kinds_modules import patch_kinds
 
 from .entry_ctx import EntryContext
 
@@ -649,11 +650,18 @@ def test_stale_pause_removal_keeps_newer_manual_pause(st):
 
 @pytest.mark.parametrize("cls", ["quota", "network"])
 def test_stale_automatic_pause_keeps_concurrent_manual_pause(st, cls, monkeypatch):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import common as kinds
 
-    monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "notify_event", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.emit", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.emit", lambda *a, **k: None)
 
     _write(st, {"paused": {}})
     job = load_state()
@@ -1227,8 +1235,9 @@ def test_conflict_resolution_replay_reuses_an_open_ticket_only(replay, monkeypat
 def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, monkeypatch):
     from contextlib import contextmanager
 
-    from beads_orch import kinds
     from beads_orch.adapters.beads import bd as beads
+    from beads_orch.app.kinds import common as kinds
+    from beads_orch.app.kinds import work
     from beads_orch.platform import config
 
     @contextmanager
@@ -1261,23 +1270,64 @@ def test_review_ticket_replay_reuses_the_open_review_of_the_same_round(store, mo
     for key, value in (("tools", {}), ("general", {}), ("repos", {"db": {}})):
         monkeypatch.setattr(config.C, key, value, raising=False)
     for name, value in quiet.items():
-        monkeypatch.setattr(kinds, name, lambda *a, _v=value, **k: _v)
+        patch_kinds(monkeypatch, name, lambda *a, _v=value, **k: _v)
     monkeypatch.setattr(kinds, "note_run", lambda rec, meta: rec)
     monkeypatch.setattr(gates, "note_gate_commit", lambda *a, **k: None)
-    monkeypatch.setattr(kinds, "create_child", beads.create_child)
-    monkeypatch.setattr(kinds, "ticket_worktree", lambda *a: ("/w", "b"))
-    monkeypatch.setattr(kinds, "reference_lease", lease)
+    monkeypatch.setattr("beads_orch.app.kinds.work.create_child", beads.create_child)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ticket_worktree", lambda *a: ("/w", "b"))
+    monkeypatch.setattr("beads_orch.app.kinds.work.reference_lease", lease)
+    monkeypatch.setattr("beads_orch.app.kinds.review.reference_lease", lease)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.reference_lease", lease)
     monkeypatch.setattr(
-        kinds, "run_agent", lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"})
+        "beads_orch.app.kinds.common.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.answer.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.run_agent",
+        lambda *a, **k: (True, {"status": "done"}, {"kind": "ok", "tool": "t"}),
     )
     monkeypatch.setattr("beads_orch.app.decisions.check", lambda *a: None)
-    monkeypatch.setattr(kinds, "git", lambda *a, **k: SimpleNamespace(returncode=1))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.git", lambda *a, **k: SimpleNamespace(returncode=1)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.git", lambda *a, **k: SimpleNamespace(returncode=1)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.git", lambda *a, **k: SimpleNamespace(returncode=1)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.git", lambda *a, **k: SimpleNamespace(returncode=1)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.git", lambda *a, **k: SimpleNamespace(returncode=1)
+    )
 
     def site():
         s = {"tickets": {}, "reviews": {}, "index": {}}
         i = {"id": "t0", "title": "Work", "labels": []}
         rc = {"run_tests": False, "review_role": "review"}
-        kinds.process_work("db", i, "impl", rc, s)
+        work.process_work("db", i, "impl", rc, s)
         return list(s["reviews"])[0]
 
     first = site()
@@ -1375,17 +1425,19 @@ def test_ask_reuse_replay_after_lost_question_state_reuses_the_ticket(asks, monk
 
 @pytest.fixture
 def keyed(store, monkeypatch):
-    from beads_orch import kinds, pipeline
+    from beads_orch import pipeline
     from beads_orch.adapters.beads import bd as beads
 
-    monkeypatch.setattr(kinds, "bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.kinds.work.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.kinds.review.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.bd_create", beads.bd_create)
     monkeypatch.setattr(pipeline, "bd_create", beads.bd_create)
     return store
 
 
 def test_replayed_mirror_and_threat_requests_reuse_their_ticket(keyed, monkeypatch, tmp_path):
-    from beads_orch import kinds
     from beads_orch.app import questions as app_questions
+    from beads_orch.app.kinds import review
     from beads_orch.core.units import QuestionRecord
     from beads_orch.platform.config import C
 
@@ -1406,13 +1458,19 @@ def test_replayed_mirror_and_threat_requests_reuse_their_ticket(keyed, monkeypat
     router.complete(q, blocked)
     assert [r["description"].splitlines()[-1] for r in keyed.rows] == ["orch-key: mirror:a:a-9"]
 
-    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
-    monkeypatch.setattr(kinds, "label_value", lambda i, p: None)
-    monkeypatch.setattr(kinds, "_threat_change", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.review.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.work.label_value", lambda i, p: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.label_value", lambda i, p: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.label_value", lambda i, p: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.label_value", lambda i, p: None)
+    monkeypatch.setattr(review, "_threat_change", lambda *a: None)
     keyed.rows.clear()
     res = {"new_threats": ["spoofing of X", "tampering of Y", "spoofing of X"]}
     for _ in range(2):
-        kinds._file_new_threats("a", "a-5", "a-1", {"priority": 2}, res)
+        review._file_new_threats("a", "a-5", "a-1", {"priority": 2}, res)
     keys = [r["description"].splitlines()[-1] for r in keyed.rows]
     assert len(keys) == 2 and len(set(keys)) == 2  # one ticket per distinct threat text
     assert all(k.startswith("orch-key: threat:a:a-5:") for k in keys)
@@ -1534,19 +1592,24 @@ def test_two_concurrent_saves_both_merge_steps_remain(st):
 
 
 def test_pre_existing_threat_is_filed_below_one_epic_found_by_the_review(keyed, monkeypatch):
-    from beads_orch import kinds
+    from beads_orch.app.kinds import review
     from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "system", "sys", raising=False)
     monkeypatch.setattr(C, "roles", {}, raising=False)
     monkeypatch.setattr(C, "general", {}, raising=False)
     monkeypatch.setattr(C, "repos", {"sys": {}, "a": {}}, raising=False)
-    monkeypatch.setattr(kinds, "is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.work.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.review.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.is_system_level", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.is_system_level", lambda db: False)
     links: list[tuple] = []
-    monkeypatch.setattr(kinds, "dep_add", lambda *a: links.append(a) or True)
+    monkeypatch.setattr("beads_orch.app.kinds.work.dep_add", lambda *a: links.append(a) or True)
+    monkeypatch.setattr("beads_orch.app.kinds.review.dep_add", lambda *a: links.append(a) or True)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.dep_add", lambda *a: links.append(a) or True)
     res = {"new_threats": [{"threat": "spoofing of X", "pre_existing": True}]}
     for _ in range(2):  # a replay reuses the epic and the threat ticket
-        kinds._file_new_threats("a", "a-5", "a-1", {"priority": 2}, res, {"specs": {}})
+        review._file_new_threats("a", "a-5", "a-1", {"priority": 2}, res, {"specs": {}})
     assert [(t, p) for t, p in keyed.created] == [
         ("Threat mitigation from review a-5", None),
         ("Update threat model: spoofing of X", "t1"),

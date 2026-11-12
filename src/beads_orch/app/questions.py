@@ -8,7 +8,6 @@ agent, its prompt and `depends_on`) stays in `kinds.process_answer`.
 
 from __future__ import annotations
 
-from .. import kinds
 from ..adapters.beads import BeadsTracker
 from ..adapters.beads import bd as beads
 from ..core.units import QuestionRecord
@@ -18,6 +17,7 @@ from ..services.questions import QuestionRouter, QuestionSettings
 from ..store import state
 from ..store.questions import FileQuestions
 from . import state_text
+from .kinds import common as kinds
 
 
 class LegacyQuestionEffects:

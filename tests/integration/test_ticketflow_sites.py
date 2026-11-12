@@ -11,10 +11,12 @@ import argparse
 
 import pytest
 
-from beads_orch import cli, kinds, loop, pipeline
+from beads_orch import cli, loop, pipeline
 from beads_orch.adapters.beads import bd as beads
+from beads_orch.adapters.git import ops as adapters_git_ops
 from beads_orch.app import events, gitops, ticketflow
 from beads_orch.app.agents import run_agent as real_run_agent
+from beads_orch.app.kinds import common as kinds
 from beads_orch.core.events import UnitClosed, UnitTransitioned
 from beads_orch.platform.config import C
 from beads_orch.store import shared
@@ -313,7 +315,8 @@ def test_the_effect_of_an_edge_runs_before_the_node_is_saved(workspace, monkeypa
         nodes.append((label, _record(tid).node))
         return real(db, t, label)
 
-    monkeypatch.setattr(kinds, "label_add", spy)
+    monkeypatch.setattr("beads_orch.app.kinds.work.label_add", spy)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.label_add", spy)
     loop.run(once=True)
     assert ("awaiting-review", "attempt-gate") in nodes  # the label is set before `review` is saved
     assert _moves(seen, tid)[4] == "attempt-gate>review"
@@ -414,7 +417,13 @@ def _reviewer(monkeypatch, result, meta_kind="ok"):
             return real_run_agent(db, tool, *args, **kw)
         return result is not None, result, {"kind": meta_kind, "tool": tool, "detail": "no result"}
 
-    monkeypatch.setattr(kinds, "run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.common.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.work.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.review.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.run_agent", run)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.run_agent", run)
 
 
 def test_req664_approved_review(workspace, monkeypatch, seen):
@@ -441,14 +450,15 @@ def test_req664_reviewer_keeps_failing(workspace, monkeypatch, seen):
 
 def test_req664_conflict_before_the_review(workspace, monkeypatch, seen, tmp_path):
     ws, tid = _start(workspace, monkeypatch)
-    real = kinds.ensure_base
+    real = adapters_git_ops.ensure_base
     script = iter(["real", "conflict"])  # the work path's check, then the review's
 
     def ensure_base(db, path, **kw):
         step = next(script, "real")
         return ("conflict", ["a.py"]) if step == "conflict" else real(db, path, **kw)
 
-    monkeypatch.setattr(kinds, "ensure_base", ensure_base)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ensure_base", ensure_base)
+    monkeypatch.setattr("beads_orch.app.kinds.review.ensure_base", ensure_base)
     ws.bd(DB, "update", tid, "-d", "TEST: true\nFAKE_HOOK: " + str(_unique(tmp_path)))
     loop.run(once=True)
     assert _moves(seen, _rid(ws, tid)) == ["start>closed"]  # by base-conflict, never run
@@ -589,14 +599,15 @@ def test_base_conflict_after_checks_takes_the_send_back_edge_once(
 ):
     ws, tid = _start(workspace, monkeypatch)
     _unique_runs(ws, tid, tmp_path)
-    real = kinds.ensure_base
+    real = adapters_git_ops.ensure_base
     script = iter(["conflict"])  # after the run; the conflict at review is the flow engine's
 
     def ensure_base(db, path, **kw):
         step = next(script, "real")
         return ("conflict", ["a.py"]) if step == "conflict" else real(db, path, **kw)
 
-    monkeypatch.setattr(kinds, "ensure_base", ensure_base)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ensure_base", ensure_base)
+    monkeypatch.setattr("beads_orch.app.kinds.review.ensure_base", ensure_base)
     loop.run(once=True)
     assert _moves(seen, tid)[:4] == [*CHAIN[:3], "post-run-checks>implement"]
     assert _record(tid).conflict_sendbacks == 1

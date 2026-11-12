@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import kinds
 from beads_orch.adapters.beads import bd as beads
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.kinds import plan as kinds_plan
+from beads_orch.platform import config as platform_config
 from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
@@ -19,7 +21,14 @@ def env(workspace, monkeypatch):
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
     logs: list[str] = []
-    monkeypatch.setattr(kinds, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", logs.append)
     ws.logs = logs
     return ws
 
@@ -52,7 +61,7 @@ def test_snapshot_failed_keeps_listed_held_tickets(env):
     plan = _create(ws, "Plan", "--parent", epic)
     sibling = _create(ws, "Sibling", "--parent", epic, labels=["needs-human"])
     desc = _create(ws, "Desc", "--parent", plan, labels=["awaiting-review"])
-    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [sibling, desc]}, None, epic)
+    kinds_plan._drop_inherited_labels(DB, plan, "plan", {"created": [sibling, desc]}, None, epic)
     assert "needs-human" in _labels(ws, sibling)
     assert "awaiting-review" in _labels(ws, desc)
     note = f"{plan}: inherited hold labels not checked, pre-run ticket list unavailable"
@@ -64,7 +73,7 @@ def test_listed_id_in_snapshot_keeps_label(env):
     ws = env
     plan = _create(ws, "Plan")
     old = _create(ws, "Old", "--parent", plan, labels=["needs-human"])
-    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [old]}, _snapshot(ws))
+    kinds_plan._drop_inherited_labels(DB, plan, "plan", {"created": [old]}, _snapshot(ws))
     assert "needs-human" in _labels(ws, old)
     assert not _removed(ws)
 
@@ -77,7 +86,7 @@ def test_ids_outside_the_subtree_keep_labels(env):
     ws.bd(DB, "label", "add", epic, "needs-human")
     before = _snapshot(ws)
     res = {"created": [other, plan, epic]}
-    kinds._drop_inherited_labels(DB, plan, "plan", res, before, epic)
+    kinds_plan._drop_inherited_labels(DB, plan, "plan", res, before, epic)
     for x in (other, plan, epic):
         assert "needs-human" in _labels(ws, x)
     assert not _removed(ws)
@@ -88,7 +97,7 @@ def test_new_child_loses_hold_labels_but_keeps_human_task(env):
     plan = _create(ws, "Plan")
     before = _snapshot(ws)
     kid = _create(ws, "Kid", "--parent", plan, labels=[*HOLD, "human-task"])
-    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [kid]}, before)
+    kinds_plan._drop_inherited_labels(DB, plan, "plan", {"created": [kid]}, before)
     assert _labels(ws, kid) & set(HOLD) == set()
     assert "human-task" in _labels(ws, kid)
     lines = _removed(ws)
@@ -104,8 +113,8 @@ def test_hostile_created_values_change_nothing(env, bad):
     old = _create(ws, "Old", "--parent", plan, labels=["needs-human"])
     before = _snapshot(ws)
     state = {k: set(v.get("labels") or []) for k, v in ws.issues(DB).items()}
-    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [bad]}, before)
-    kinds._drop_inherited_labels(DB, plan, "plan", {"created": bad}, before)
+    kinds_plan._drop_inherited_labels(DB, plan, "plan", {"created": [bad]}, before)
+    kinds_plan._drop_inherited_labels(DB, plan, "plan", {"created": bad}, before)
     assert {k: set(v.get("labels") or []) for k, v in ws.issues(DB).items()} == state
     assert _labels(ws, old) == {"needs-human"}
     assert not _removed(ws)
@@ -116,7 +125,7 @@ def test_plan_keeps_role_replan_on_new_child(env):
     plan = _create(ws, "Plan")
     before = _snapshot(ws)
     kid = _create(ws, "Kid", "--parent", plan, labels=["role:replan", "role:test"])
-    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [kid]}, before)
+    kinds_plan._drop_inherited_labels(DB, plan, "plan", {"created": [kid]}, before)
     assert {"role:replan", "role:test"} <= _labels(ws, kid)
 
 
@@ -132,8 +141,9 @@ def test_label_rm_failure_is_logged_and_cleanup_continues(env, monkeypatch):
         seen.append(x)
         raise RuntimeError("bd failed")
 
-    monkeypatch.setattr(kinds, "label_rm", boom)
-    kinds._drop_inherited_labels(DB, plan, "plan", {"created": [a, b]}, before)
+    monkeypatch.setattr("beads_orch.app.kinds.review.label_rm", boom)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.label_rm", boom)
+    kinds_plan._drop_inherited_labels(DB, plan, "plan", {"created": [a, b]}, before)
     assert sorted(seen) == sorted([a, b])
     for x in (a, b):
         assert any(f"could not check labels of {x}" in line for line in ws.logs)
@@ -147,8 +157,8 @@ def test_new_ticket_orch_holds_itself_keeps_hold_label(env):
     held = {epic: {"needs-human"}}
     mine = _create(ws, "Mine", "--parent", epic, labels=["needs-human"])
     other = _create(ws, "Other", "--parent", epic, labels=["awaiting-review"])
-    s = {"tickets": {kinds.key(DB, mine): {}}, "reviews": {}}
-    kinds._drop_inherited_labels(DB, plan, "plan", {}, before, epic, held, s)
+    s = {"tickets": {platform_config.key(DB, mine): {}}, "reviews": {}}
+    kinds_plan._drop_inherited_labels(DB, plan, "plan", {}, before, epic, held, s)
     assert "needs-human" in _labels(ws, mine)  # orch has a record of it
     assert "awaiting-review" in _labels(ws, other)  # the epic did not carry it
 
@@ -160,8 +170,12 @@ def test_hold_label_kept_when_listed_id_resolves_to_another_ticket(env, monkeypa
     before = _snapshot(ws)
     other = _create(ws, "Other", "--parent", plan, labels=["needs-human"])
     real = kinds.issue
-    monkeypatch.setattr(kinds, "issue", lambda db, x: real(db, other))
-    kinds._drop_inherited_labels(
+    monkeypatch.setattr("beads_orch.app.kinds.common.issue", lambda db, x: real(db, other))
+    monkeypatch.setattr("beads_orch.app.kinds.review.issue", lambda db, x: real(db, other))
+    monkeypatch.setattr("beads_orch.app.kinds.plan.issue", lambda db, x: real(db, other))
+    monkeypatch.setattr("beads_orch.app.kinds.answer.issue", lambda db, x: real(db, other))
+    monkeypatch.setattr("beads_orch.app.kinds.summary.issue", lambda db, x: real(db, other))
+    kinds_plan._drop_inherited_labels(
         DB,
         plan,
         "plan",

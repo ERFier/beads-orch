@@ -7,9 +7,11 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import kinds
-from beads_orch.kinds import choose_tool, pick_tool, review_avoid_family
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.kinds.common import choose_tool, pick_tool, review_avoid_family
+from beads_orch.platform import config as platform_config
 from beads_orch.platform.config import C
+from tests.kinds_modules import patch_kinds
 
 TOOLS = {
     "claude-sonnet": {"cmd": ["x"], "provider": "anthropic", "family": "claude"},
@@ -25,7 +27,11 @@ ROLE = {"tools": ["claude-opus", "codex"], "cross_family": True}
 def _tools(monkeypatch):
     monkeypatch.setattr(C, "tools", TOOLS, raising=False)
     monkeypatch.setattr(kinds, "provider_of", lambda name: TOOLS[name]["provider"])
-    monkeypatch.setattr(kinds, "set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.set_status", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.set_status", lambda *a, **k: None)
 
 
 def _state(tool, tid="impl", paused=()):
@@ -37,7 +43,7 @@ def _state(tool, tid="impl", paused=()):
     }
     s = {"paused": {p: dict(entry) for p in paused}}
     if tool is not None:
-        s["tickets"] = {kinds.key(DB, tid): {"session": {"tool": tool}}}
+        s["tickets"] = {platform_config.key(DB, tid): {"session": {"tool": tool}}}
     return s
 
 
@@ -103,7 +109,7 @@ def test_missing_implementer_tool_means_no_avoidance(bad):
     if bad is None:
         s = {}
     else:
-        s["tickets"][kinds.key(DB, "impl")]["session"]["tool"] = bad
+        s["tickets"][platform_config.key(DB, "impl")]["session"]["tool"] = bad
     before = repr(s)
     assert review_avoid_family(s, DB, ROLE, "impl") is None
     assert pick_tool(s, DB, "rev", ROLE) == "claude-opus"
@@ -113,14 +119,14 @@ def test_missing_implementer_tool_means_no_avoidance(bad):
 @pytest.mark.req("REQ-164")
 def test_own_last_tool_kept_whatever_family():
     s = _state("claude-sonnet")
-    s["tickets"][kinds.key(DB, "rev")] = {"session": {"tool": "claude-opus"}}
+    s["tickets"][platform_config.key(DB, "rev")] = {"session": {"tool": "claude-opus"}}
     assert pick_tool(s, DB, "rev", ROLE, avoid_family="claude") == "claude-opus"
 
 
 @pytest.mark.req("REQ-164")
 def test_own_last_tool_paused_switches_family():
     s = _state("codex", paused=("anthropic",))
-    s["tickets"][kinds.key(DB, "rev")] = {"session": {"tool": "claude-opus"}}
+    s["tickets"][platform_config.key(DB, "rev")] = {"session": {"tool": "claude-opus"}}
     assert pick_tool(s, DB, "rev", ROLE, avoid_family="claude") == "codex"
 
 
@@ -147,7 +153,7 @@ def test_unlisted_tool_skipped_when_avoiding():
 @pytest.mark.parametrize("bad", [7, "gone", {"x": 1}, None, ["codex"]])
 def test_req164_b_forged_session_tool_gives_todays_choice_and_creates_nothing(bad):
     s = _state("codex")
-    s["tickets"][kinds.key(DB, "impl")]["session"]["tool"] = bad
+    s["tickets"][platform_config.key(DB, "impl")]["session"]["tool"] = bad
     before = repr(s)
     assert review_avoid_family(s, DB, ROLE, "impl") is None
     assert pick_tool(s, DB, "rev", ROLE) == choose_tool(ROLE["tools"], frozenset())
@@ -182,9 +188,9 @@ def test_req164_c_ticket_text_label_and_result_are_no_input():
         params = set(inspect.signature(fn).parameters)
         assert not params & {"issue", "i", "labels", "text", "res", "result", "description"}
     s = _state("claude-sonnet")
-    s["tickets"][kinds.key(DB, "impl")]["review"] = "review with qwen"
-    s["tickets"][kinds.key(DB, "impl")]["labels"] = ["family:gpt"]
-    s["tickets"][kinds.key(DB, "impl")]["result"] = {"tool": "qwen"}
+    s["tickets"][platform_config.key(DB, "impl")]["review"] = "review with qwen"
+    s["tickets"][platform_config.key(DB, "impl")]["labels"] = ["family:gpt"]
+    s["tickets"][platform_config.key(DB, "impl")]["result"] = {"tool": "qwen"}
     s["notes"] = "review with qwen"
     plain = _state("claude-sonnet")
     fam = review_avoid_family(s, DB, ROLE, "impl")
@@ -196,12 +202,12 @@ def test_req164_c_ticket_text_label_and_result_are_no_input():
 @pytest.mark.parametrize("forged", ["qwen", "claude-sonnet", "ghost", "--all"])
 def test_req164_c_forged_tool_outside_the_list_is_never_returned(forged):
     s = _state("codex", paused=("anthropic",))
-    s["tickets"][kinds.key(DB, "rev")] = {"session": {"tool": forged}}
+    s["tickets"][platform_config.key(DB, "rev")] = {"session": {"tool": forged}}
     for fam in (None, "gpt", "claude", "qwen", "nothing"):
         got = pick_tool(s, DB, "rev", ROLE, avoid_family=fam)
         assert got in ROLE["tools"]
     s = _state("codex")
-    s["tickets"][kinds.key(DB, "rev")] = {"session": {"tool": forged}}
+    s["tickets"][platform_config.key(DB, "rev")] = {"session": {"tool": forged}}
     assert pick_tool(s, DB, "rev", ROLE, avoid_family="gpt") == "claude-opus"
     # avoid_family only reorders: a family no listed tool has adds no candidate
     assert pick_tool(s, DB, "rev", ROLE, avoid_family="qwen") == "claude-opus"
@@ -210,9 +216,13 @@ def test_req164_c_forged_tool_outside_the_list_is_never_returned(forged):
 @pytest.mark.req("REQ-164")
 def test_req164_f_all_providers_paused_opens_and_never_holds(monkeypatch):
     calls = []
-    monkeypatch.setattr(kinds, "set_status", lambda *a: calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.common.set_status", lambda *a: calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.work.set_status", lambda *a: calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.review.set_status", lambda *a: calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.plan.set_status", lambda *a: calls.append(a))
+    monkeypatch.setattr("beads_orch.app.kinds.rank.set_status", lambda *a: calls.append(a))
     holds = []
-    monkeypatch.setattr(kinds, "needs_human", lambda *a, **k: holds.append(a), raising=False)
+    patch_kinds(monkeypatch, "needs_human", lambda *a, **k: holds.append(a), raising=False)
     s = _state("claude-sonnet", paused=("openai", "anthropic"))
     fam = review_avoid_family(s, DB, ROLE, "impl")
     assert kinds._select_tool(s, DB, "rev", "reviewer", ROLE, avoid_family=fam) is None
@@ -342,7 +352,7 @@ def test_req457_below_floor_fallback_logs_and_never_holds(tiered, monkeypatch, c
 @pytest.mark.parametrize("bad", [7, "gone", "qwen", None, {"x": 1}])
 def test_req457_forged_session_tool_gives_role_tier(tiered, bad):
     s = _state("codex")
-    s["tickets"][kinds.key(DB, "impl")]["session"]["tool"] = bad
+    s["tickets"][platform_config.key(DB, "impl")]["session"]["tool"] = bad
     before = repr(s)
     assert kinds.review_floor(s, DB, TIER_ROLE, "impl") == "standard"
     assert _choose(s) in TIER_ROLE["tools"]
@@ -391,7 +401,7 @@ def _tchoose(s, rc):
 def test_req164_tier_text_label_result_and_note_are_no_input(tprogs, rc):
     plain = _state("claude-sonnet")
     s = _state("claude-sonnet")
-    st = s["tickets"][kinds.key(DB, "impl")]
+    st = s["tickets"][platform_config.key(DB, "impl")]
     st["review"] = "review with qwen"
     st["labels"] = ["tier:frontier", "family:gpt"]
     st["result"] = {"tool": "qwen", "tier": "frontier"}
@@ -412,7 +422,7 @@ def test_req164_tier_forged_session_tool_is_never_returned(tprogs, rc, bad):
         assert "qwen" not in allowed
     for tid in ("impl", "rev"):  # a forged tool as the implementer's and as the ticket's own
         s = _state("codex")
-        s["tickets"][kinds.key(DB, tid)] = {"session": {"tool": bad}}
+        s["tickets"][platform_config.key(DB, tid)] = {"session": {"tool": bad}}
         before = repr(s)
         if tid == "impl":  # a forged implementer tool gives the role tier as the floor
             assert kinds.review_floor(s, DB, rc, "impl") == "standard"
@@ -474,7 +484,21 @@ def test_req164_tier_frontier_review_with_frontier_tools_paused_opens_not_held(
 ):
     rc = {**REVIEW_T, "tier": "frontier", "tools": ["claude-opus", "codex"]}
     opened = []
-    monkeypatch.setattr(kinds, "set_status", lambda db, tid, st: opened.append((tid, st)))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.set_status", lambda db, tid, st: opened.append((tid, st))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.set_status", lambda db, tid, st: opened.append((tid, st))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.set_status", lambda db, tid, st: opened.append((tid, st))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.plan.set_status", lambda db, tid, st: opened.append((tid, st))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.rank.set_status", lambda db, tid, st: opened.append((tid, st))
+    )
     s = _state("codex", paused=("anthropic", "openai"))
     floor = kinds.review_floor(s, DB, rc, "impl")
     assert floor == "frontier"

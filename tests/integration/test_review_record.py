@@ -11,11 +11,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import kinds, pipeline
+from beads_orch import pipeline
 from beads_orch.adapters import git as adapters_git
+from beads_orch.adapters import strategies as adapters_strategies
 from beads_orch.app import gate as gates
 from beads_orch.app import gitops
 from beads_orch.app.agents import Part
+from beads_orch.app.kinds import common as kinds
+from beads_orch.app.kinds import review as kinds_review
+from beads_orch.app.kinds import work
 from beads_orch.platform import config
 from beads_orch.platform.config import C
 from beads_orch.services import merge as merge_service
@@ -126,7 +130,7 @@ def test_only_ticket_and_change_merges_pass_trailers():
 
 def _cfg(monkeypatch, tools):
     monkeypatch.setattr(kinds._config, "C", SimpleNamespace(tools=tools, general={}))
-    monkeypatch.setattr(kinds._strategies.config, "C", kinds._config.C)
+    monkeypatch.setattr(adapters_strategies.config, "C", kinds._config.C)
     monkeypatch.setattr(gitops.C, "general", {}, raising=False)
 
 
@@ -143,12 +147,12 @@ def test_review_note_parts(monkeypatch):
             "co\x85dex": {"family": "f"},
         },
     )
-    assert kinds.review_note("codex") == "Reviewed with codex (family gpt, model gpt-6)"
-    assert kinds.review_note("fam") == "Reviewed with fam (family gpt)"
-    assert kinds.review_note("none") == "Reviewed with none"
-    assert kinds.review_note("badfam") == "Reviewed with badfam (model m)"
-    assert kinds.review_note("badmod") == "Reviewed with badmod (family f)"
-    assert kinds.review_note("co\x85dex") == ""
+    assert kinds_review.review_note("codex") == "Reviewed with codex (family gpt, model gpt-6)"
+    assert kinds_review.review_note("fam") == "Reviewed with fam (family gpt)"
+    assert kinds_review.review_note("none") == "Reviewed with none"
+    assert kinds_review.review_note("badfam") == "Reviewed with badfam (model m)"
+    assert kinds_review.review_note("badmod") == "Reviewed with badmod (family f)"
+    assert kinds_review.review_note("co\x85dex") == ""
 
 
 def _run_review(
@@ -229,7 +233,7 @@ def _run_review(
     monkeypatch.setitem(ns, "escalate", lambda *a, **k: None)
     monkeypatch.setitem(ns, "log", lambda m: calls.append(("log", m)))
     rc = {}
-    kinds.process_review(db, row or {"id": rid}, "review", rc, s)
+    kinds_review.process_review(db, row or {"id": rid}, "review", rc, s)
     return st_impl, calls, notes
 
 
@@ -286,7 +290,7 @@ def test_tool_name_with_a_bad_character_writes_no_note(monkeypatch):
 
 @pytest.mark.req("REQ-166")
 def test_creating_a_review_pops_review_tool(monkeypatch):
-    src = inspect.getsource(kinds._fx_request_review)  # the effect of the green gate
+    src = inspect.getsource(work._fx_request_review)  # the effect of the green gate
     assert 'st.pop("review_tool", None)' in src
 
 

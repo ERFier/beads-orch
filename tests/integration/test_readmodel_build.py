@@ -14,12 +14,12 @@ from collections import Counter
 
 import pytest
 
-from beads_orch import kinds
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.beads.bd import label_add
 from beads_orch.app import approval
 from beads_orch.app import readmodel as builder
 from beads_orch.app.admission import set_drain
+from beads_orch.app.kinds import common as kinds
 from beads_orch.platform.config import C
 from beads_orch.services.readmodel import Need, WaitReason
 from beads_orch.store.state import load_state
@@ -92,7 +92,18 @@ def test_req614_reads_each_repo_once_and_gathers_extras_only_when_asked(
     beads.dep_add(DB, blocked, blocker, "blocks")
     picked: list[str] = []
     real = kinds.pick_tool
-    monkeypatch.setattr(kinds, "pick_tool", lambda *a, **k: picked.append(a[2]) or real(*a, **k))
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.pick_tool",
+        lambda *a, **k: picked.append(a[2]) or real(*a, **k),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.review.pick_tool",
+        lambda *a, **k: picked.append(a[2]) or real(*a, **k),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.summary.pick_tool",
+        lambda *a, **k: picked.append(a[2]) or real(*a, **k),
+    )
     bd_calls.clear()
 
     model = builder.build(env.s, need)

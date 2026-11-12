@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import kinds
 from beads_orch.app import gitops, specs
+from beads_orch.app.kinds import review
 from beads_orch.platform.config import C, base_of
 from tests.e2e.test_flow_change_integration import _configure
 from tests.e2e.test_req_single_repo_followups import _threat_tickets
@@ -41,7 +41,7 @@ def test_req428_threat_routing(workspace, threat, member, merge, expect):
     if merge:
         rec["change_merge"] = merge
     s = {"specs": {KEY: rec}}
-    kinds._file_new_threats(REPO, "r1", tid, {"priority": 2}, {"new_threats": [threat]}, s)
+    review._file_new_threats(REPO, "r1", tid, {"priority": 2}, {"new_threats": [threat]}, s)
     if expect == "system":
         (found,) = _threat_tickets(ws, "sys")
         assert "role:system-security-arch" in found["labels"]
@@ -77,7 +77,7 @@ def _change(ws, *, labels="change:x", **extra):
 
 def _file(s, member, *entries):
     res = {"new_threats": list(entries)}
-    kinds._file_new_threats(REPO, "r1", member, {"priority": 2}, res, s)
+    review._file_new_threats(REPO, "r1", member, {"priority": 2}, res, s)
 
 
 def test_req428_change_merge_waits_for_threat_ticket(workspace, capsys):

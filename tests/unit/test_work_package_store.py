@@ -6,7 +6,8 @@ import copy
 
 import pytest
 
-from beads_orch import kinds, loop
+from beads_orch import loop
+from beads_orch.app.kinds import delegate
 from beads_orch.core.units import StaleRecord, WorkPackageRecord
 from beads_orch.platform.config import C
 from beads_orch.store import _fields
@@ -101,14 +102,40 @@ def test_req635_delegation_hook(monkeypatch):
     s: dict = {}
     events: list = []
     monkeypatch.setattr(C, "repos", {"sys": {}, "app": {}}, raising=False)
-    monkeypatch.setattr(kinds, "is_system_level", lambda r: r == "sys")
-    monkeypatch.setattr(kinds, "claimed", lambda db, tid: True)
-    monkeypatch.setattr(kinds, "ensure_ticket", lambda *a, **k: "app-7")
-    monkeypatch.setattr(kinds, "label_add", lambda *a: None)
-    monkeypatch.setattr(kinds, "log", lambda m: None)
-    monkeypatch.setattr(kinds, "emit", lambda name, **kw: events.append((name, kw)))
+    monkeypatch.setattr("beads_orch.app.kinds.work.is_system_level", lambda r: r == "sys")
+    monkeypatch.setattr("beads_orch.app.kinds.review.is_system_level", lambda r: r == "sys")
+    monkeypatch.setattr("beads_orch.app.kinds.answer.is_system_level", lambda r: r == "sys")
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.is_system_level", lambda r: r == "sys")
+    monkeypatch.setattr("beads_orch.app.kinds.work.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.review.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.claimed", lambda db, tid: True)
+    monkeypatch.setattr("beads_orch.app.kinds.work.ensure_ticket", lambda *a, **k: "app-7")
+    monkeypatch.setattr("beads_orch.app.kinds.review.ensure_ticket", lambda *a, **k: "app-7")
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.ensure_ticket", lambda *a, **k: "app-7")
+    monkeypatch.setattr("beads_orch.app.kinds.work.label_add", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.label_add", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.kinds.common.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.work.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.review.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.plan.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.answer.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.rank.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.delegate.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.kinds.summary.log", lambda m: None)
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.common.emit", lambda name, **kw: events.append((name, kw))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.work.emit", lambda name, **kw: events.append((name, kw))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.kinds.delegate.emit", lambda name, **kw: events.append((name, kw))
+    )
     row = {"id": "sys-1", "title": "T", "labels": ["repo:app"]}
-    kinds.process_delegate("sys", row, "delegate", {}, s)
+    delegate.process_delegate("sys", row, "delegate", {}, s)
     assert s["wps"] == {"sys-1": {"db": "app", "epic": "app-7"}}
     assert events == [("delegated", {"db": "sys", "ticket": row, "target": "app", "epic": "app-7"})]
 
