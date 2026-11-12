@@ -1135,11 +1135,15 @@ def _wait_path(path, p, timeout=60):
         assert p.poll() is None, f"orch exited {p.returncode} before {path.name} appeared"
         time.sleep(0.05)
     p.kill()
+    p.wait()
     raise TimeoutError(f"{path} not created within {timeout}s")
 
 
-def _wait_stopping(console_log, release, timeout=60):
-    """Wait until orch's console log shows the stop, then release the held fake agent."""
+def _wait_stopping(console_log, release, p, timeout=60):
+    """Wait until orch's console log shows the stop, then release the held fake agent.
+
+    On failure the agent is released and orch is killed and reaped, so nothing leaks.
+    """
     deadline = time.monotonic() + timeout
     try:
         while time.monotonic() < deadline:
@@ -1147,6 +1151,10 @@ def _wait_stopping(console_log, release, timeout=60):
                 return
             time.sleep(0.05)
         raise TimeoutError("orch did not log 'stopping' after the interrupt")
+    except BaseException:
+        p.kill()
+        p.wait()
+        raise
     finally:
         release.touch()  # also on failure: never leave the agent held
 
@@ -1201,7 +1209,7 @@ def test_sigint_one_finishes_ticket_exits_0(workspace, pipe_lost):
         else:
             os.killpg(p.pid, signal.SIGINT)
         stdout = stderr = ""
-        _wait_stopping(console_log, release)
+        _wait_stopping(console_log, release, p)
         p.wait(timeout=PROC_DEADLINE)
         console = console_log.read_text(encoding="utf-8")
         assert "] stopping" in console
@@ -1209,7 +1217,7 @@ def test_sigint_one_finishes_ticket_exits_0(workspace, pipe_lost):
         assert not state.get("runs")
     else:
         _send_interrupt(p)
-        _wait_stopping(console_log, release)
+        _wait_stopping(console_log, release, p)
         stdout, stderr = p.communicate(timeout=PROC_DEADLINE)
     assert p.returncode == 0, f"orch exited {p.returncode}:\n{stdout}\n{stderr}"
     # sleeping ticket was processed (awaiting-review label means the agent succeeded)
