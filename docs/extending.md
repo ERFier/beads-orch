@@ -1299,7 +1299,7 @@ A plugin adds a step kind in the module or file listed under `[plugins]`, the sa
 
 ```python
 from beads_orch.platform.hooks import step_kind
-from beads_orch.pipeline import Outcome
+from beads_orch.app.pipeline.run import Outcome
 
 
 @step_kind("deploy:")

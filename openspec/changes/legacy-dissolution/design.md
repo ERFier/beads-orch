@@ -250,6 +250,24 @@ Notes on the cut:
 - `PROMPT_RUN_TIME` moves from `cli` to `core.text`, which breaks the lazy edge `kinds` → `cli`.
 - The lazy imports in `app/specs.py` marked "P2-10 resolves it" lose their marker, because the cycle through `kinds` is gone. `propagation` moves to the top. `events` and `merge` stay inside their functions for another reason: importing them at module level loads `app.debt`, whose features would then register for every command. That changes what `orch doctor` reports, which REQ-726 rules out.
 
+## Cut of P2-11
+
+Written 2026-11-12 from the `# ---` sections of `pipeline.py` and `scripts/layer_cut.py` on develop 187f0b1c. `pipeline` (3,590 lines) becomes the package `app/pipeline/`:
+
+- `app/pipeline/run.py` (123 names): the run machinery.
+  - The descriptors `Kind`, `CHANGE`, `RELEASE` and `KINDS`, with `Outcome`, `StepContext` and `run_step`.
+  - Command values, the state entry, the run record, starting a run, calling a step, the requests (Decision 9), the loop step, validation and the hold ticket text.
+  - Nine step helpers that these sections call: the ranking choice, `next_batch`, `next_choice`, `parked_drop_reason`, `_mark_rank`, `_drop_proposal`, `proposal_closed`, `_kept_release_values` and `_drained`.
+- `app/pipeline/human.py`: the `command:`, `human:` and `close-candidates` steps, with the towncrier and tag helpers that release uses: `_FRAGMENT_SUFFIXES`, `_MINOR_TYPES`, `_RELEASE_TAG_RE`, `_bug_batch`, `_close_candidates`, `_command`, `_fingerprint`, `_has_comment`, `_human`, `_nothing_to_do`, `_towncrier_table`, `_write_log`, `fragment_dir`, `fragment_types`, `last_release`, `next_version`, `towncrier_filename`.
+- `app/pipeline/release.py`: the `release` and `follow-up` steps: `_VERSIONED_TITLE_RE`, `_changelog_violation`, `_contained`, `_diff_violation`, `_fail`, `_file_follow_up`, `_follow_up`, `_follow_up_dir`, `_follow_up_done`, `_follow_up_record`, `_is_ancestor`, `_keep_release`, `_lowest_containing_tag`, `_merge_base_into_release`, `_moved`, `_rb_movable`, `_release`, `_release_back`, `_release_commit`, `_release_flow`, `_release_merge`, `_release_steps`, `_release_tag`, `_release_version`, `_towncrier_paths`, `_update_record`, `_version_follow_up`, `follow_ups`, `migrate_follow_ups`.
+- `app/pipeline/propose.py`: the proposal ticket and the `propose`, `approve-proposal`, `plan`, `restart-self` and `trigger-release` steps: `_approve_proposal`, `_batch_text`, `_bug_short`, `_candidate`, `_chosen_batch`, `_create_proposal`, `_cut_text`, `_drop_dead_parked`, `_dumps`, `_expedited_ids`, `_folder_exists`, `_follow_up_applies`, `_follow_up_configured`, `_next_holds_expedited`, `_note_proposed`, `_open_priorities`, `_park_for_expedited`, `_pipeline_check`, `_pipeline_steps`, `_plan`, `_plan_bugs`, `_proposal_state`, `_proposal_target`, `_propose`, `_propose_gate`, `_record_in_flight`, `_release_applies`, `_release_check`, `_restart_self`, `_resume_parked`, `_slot_wait`, `_trigger_release`, `candidate_doc`, `expedited_batch`, `follow_up_section`, `follow_up_text`, `proposal_text`.
+
+Notes on the cut:
+
+- The imports go one way: `release → propose, human → run`.
+- Each `hooks.step_kind(...)` registration moves next to its step. `app/pipeline/__init__.py` imports the step modules, so the built-in steps register when the package is imported, as they did when `pipeline` was imported.
+- `app.merge` keeps importing the private release helpers (`_is_ancestor`, `_merge_base_into_release`, `_keep_release` and others) by name from `app.pipeline.release`. Renaming them is not part of phase 2.
+
 ## Risks / Trade-offs
 
 - **[Risk] A patch target misses after a split, and a test passes for the wrong reason.**

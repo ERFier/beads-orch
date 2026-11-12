@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pipeline
 from beads_orch.adapters import specs as adapters_specs
 from beads_orch.app import candidates, debt, gitops, propagation, specs
 from beads_orch.app import events as app_events
+from beads_orch.app.pipeline import propose as pipeline_propose
 from beads_orch.core.events import ChangePlanned, UnitCreated, UnitMerged
 from beads_orch.core.units import ChangeRecord, RankingRecord, UnitKind, UnitRef
 from beads_orch.platform.config import C
@@ -178,13 +178,20 @@ def _propose(ws, monkeypatch, prios):
         batches=({"name": "x", "candidates": cands},), where=dict.fromkeys(cands, "app")
     )
     monkeypatch.setattr(
-        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: ranking)
+        "beads_orch.app.pipeline.run.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: ranking),
     )
     monkeypatch.setattr(
-        pipeline, "_proposal_target", lambda c, b: ("openspec", "openspec/changes/x", "true")
+        "beads_orch.app.pipeline.propose.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: ranking),
     )
-    monkeypatch.setattr(pipeline, "metadata_support", lambda db: False)
-    monkeypatch.setattr(pipeline, "write_gate_command", lambda *a: None)
+    monkeypatch.setattr(
+        pipeline_propose,
+        "_proposal_target",
+        lambda c, b: ("openspec", "openspec/changes/x", "true"),
+    )
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.metadata_support", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.write_gate_command", lambda *a: None)
     entry = {
         "batch": "x",
         "run": "r1",
@@ -205,7 +212,7 @@ def _propose(ws, monkeypatch, prios):
         s={},
         now=None,
     )
-    assert pipeline._create_proposal(ctx, "x") is None
+    assert pipeline_propose._create_proposal(ctx, "x") is None
     return cands, entry["change_ticket"], entry["ticket"]
 
 

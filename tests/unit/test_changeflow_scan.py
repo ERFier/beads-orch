@@ -18,7 +18,10 @@ MODULES = (
     "app/merge.py",
     "app/admission.py",
     "app/candidates.py",
-    "pipeline.py",
+    "app/pipeline/run.py",
+    "app/pipeline/human.py",
+    "app/pipeline/propose.py",
+    "app/pipeline/release.py",
 )
 #: Record transitions of a change-level unit. Data writes of stays and holds are not listed.
 TRANSITIONS = frozenset({"finished", "merged", "merge_pending", "archive_filed", "reopened"})
@@ -33,8 +36,8 @@ ALLOWED = {
     # The change_merge budget marker written while the merge ticket closes; no node move.
     ("app/merge.py", "before_close"): "merged marks the budget measurement, not an edge",
     # Pipeline and release run records are the pipeline level, not an engine-run level.
-    ("pipeline.py", "_start_condition"): "pipeline run record",
-    ("pipeline.py", "_tick_repo"): "pipeline run record",
+    ("app/pipeline/run.py", "_start_condition"): "pipeline run record",
+    ("app/pipeline/run.py", "_tick_repo"): "pipeline run record",
 }
 
 

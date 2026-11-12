@@ -6,9 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pipeline
 from beads_orch.adapters.git import ops
 from beads_orch.app import gitops
+from beads_orch.app import gitops as app_gitops
+from beads_orch.app.pipeline import human
 from beads_orch.store.runs import runs, stored
 
 from .entry_ctx import EntryContext
@@ -17,18 +18,18 @@ from .entry_ctx import EntryContext
 @pytest.mark.req("REQ-157")
 def test_candidates_line_yields_both_ids():
     text = "Candidates: beads-orch-a1, beads-orch-b2\n"
-    assert pipeline.parse_candidates_line(text) == (["beads-orch-a1", "beads-orch-b2"], [])
+    assert app_gitops.parse_candidates_line(text) == (["beads-orch-a1", "beads-orch-b2"], [])
 
 
 @pytest.mark.req("REQ-157")
 def test_free_text_is_never_scanned():
     text = "Out of scope: beads-orch-b3d.\n\nCandidates: beads-orch-a1\n"
-    assert pipeline.parse_candidates_line(text) == (["beads-orch-a1"], [])
+    assert app_gitops.parse_candidates_line(text) == (["beads-orch-a1"], [])
 
 
 @pytest.mark.req("REQ-157")
 def test_malformed_ids_are_dropped():
-    ids, dropped = pipeline.parse_candidates_line("Candidates: --all, -h, a;b, x")
+    ids, dropped = app_gitops.parse_candidates_line("Candidates: --all, -h, a;b, x")
     assert ids == ["x"]
     assert dropped == ["--all", "-h", "a;b"]
 
@@ -36,39 +37,39 @@ def test_malformed_ids_are_dropped():
 @pytest.mark.req("REQ-157")
 def test_only_first_line_counts():
     text = "Candidates: a1\nCandidates: b2\n"
-    assert pipeline.parse_candidates_line(text) == (["a1"], [])
+    assert app_gitops.parse_candidates_line(text) == (["a1"], [])
 
 
 @pytest.mark.req("REQ-157")
 def test_at_most_fifty_ids_and_duplicates_once():
     line = "Candidates: " + " ".join(f"t{i}" for i in range(60)) + " t0 t1"
-    ids, dropped = pipeline.parse_candidates_line(line)
+    ids, dropped = app_gitops.parse_candidates_line(line)
     assert ids == [f"t{i}" for i in range(50)]
     assert dropped == [f"t{i}" for i in range(50, 60)]
 
 
 @pytest.mark.req("REQ-157")
 def test_long_dropped_part_is_cut():
-    ids, dropped = pipeline.parse_candidates_line("Candidates: " + "a;" * 100)
+    ids, dropped = app_gitops.parse_candidates_line("Candidates: " + "a;" * 100)
     assert ids == []
     assert dropped == ["a;" * 40]
 
 
 @pytest.mark.req("REQ-157")
 def test_no_line_is_empty():
-    assert pipeline.parse_candidates_line("nothing here\n") == ([], [])
+    assert app_gitops.parse_candidates_line("nothing here\n") == ([], [])
 
 
 @pytest.mark.req("REQ-157")
 def test_empty_line_does_not_capture_next_line():
     text = "Candidates:\nOut of scope: beads-orch-b3d\n"
-    assert pipeline.parse_candidates_line(text) == ([], [])
+    assert app_gitops.parse_candidates_line(text) == ([], [])
 
 
 @pytest.mark.req("REQ-157")
 def test_whitespace_only_value_does_not_capture_prose():
     text = "Candidates:   \n\nbeads-orch-b3d is out of scope\n"
-    assert pipeline.parse_candidates_line(text) == ([], [])
+    assert app_gitops.parse_candidates_line(text) == ([], [])
 
 
 def _ctx(key):
@@ -93,13 +94,16 @@ def _ctx(key):
 @pytest.mark.req("REQ-506")
 def test_req506_pipeline_after_the_batch(monkeypatch):
     logs = []
-    monkeypatch.setattr(pipeline, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", logs.append)
 
     def no_candidates(*a):
         raise AssertionError("looked for candidates")
 
-    monkeypatch.setattr(pipeline, "change_candidates", no_candidates)
-    out = pipeline._close_candidates(_ctx("db:bug-batch/gate-bugs"))
+    monkeypatch.setattr("beads_orch.app.pipeline.human.change_candidates", no_candidates)
+    out = human._close_candidates(_ctx("db:bug-batch/gate-bugs"))
     assert out.state == "done"
     assert logs == ["close-candidates: nothing to do for bug batch gate-bugs"]
 
@@ -113,9 +117,12 @@ def test_bug_batch_change_name():
 
 def test_change_named_bugs_x_is_not_a_bug_batch(monkeypatch):
     logs = []
-    monkeypatch.setattr(pipeline, "log", logs.append)
-    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: [])
-    out = pipeline._close_candidates(_ctx("db:openspec/changes/bugs-x"))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.change_candidates", lambda *a: [])
+    out = human._close_candidates(_ctx("db:openspec/changes/bugs-x"))
     assert out.message == "no candidates named"
     assert logs == []
 
@@ -189,15 +196,32 @@ def test_fenced_coverage_example_does_not_close_a_deferred_candidate(monkeypatch
     assert gitops.candidate_coverage(text, ["a1"]) == {"a1": ("partial", "")}
 
     closed, notes = [], []
-    monkeypatch.setattr(pipeline, "log", lambda m: None)
-    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["a1"])
-    monkeypatch.setattr(pipeline, "change_proposal_text", lambda *a: text)
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
-    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
-    monkeypatch.setattr(pipeline, "comment_add", lambda db, tid, text: notes.append((tid, text)))
-    out = pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.change_candidates", lambda *a: ["a1"])
+    monkeypatch.setattr("beads_orch.app.pipeline.human.change_proposal_text", lambda *a: text)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.is_candidate", lambda i: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.is_candidate", lambda i: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "develop")
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.bd_close", lambda db, tid, reason: closed.append(tid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.bd_close", lambda db, tid, reason: closed.append(tid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.comment_add", lambda db, tid, text: notes.append((tid, text))
+    )
+    out = human._close_candidates(_ctx("db:openspec/changes/x"))
     assert closed == []
     assert [t for t, _ in notes] == ["a1"]
     assert out.message == "closed 0 candidates, kept 1 open (partly covered)"
@@ -221,44 +245,89 @@ def test_coverage_of_an_unreadable_proposal_is_partial_for_every_id():
 
 def test_close_candidates_keeps_a_partly_covered_candidate_open(monkeypatch):
     closed, notes = [], []
-    monkeypatch.setattr(pipeline, "log", lambda m: None)
-    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["a1", "b2"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.change_candidates", lambda *a: ["a1", "b2"])
     monkeypatch.setattr(
-        pipeline,
-        "change_proposal_text",
+        "beads_orch.app.pipeline.human.change_proposal_text",
         lambda *a: "Coverage: a1 partial: step 2\nCoverage: b2 full\n",
     )
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
-    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
-    monkeypatch.setattr(pipeline, "comment_add", lambda db, tid, text: notes.append((tid, text)))
-    out = pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.is_candidate", lambda i: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.is_candidate", lambda i: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "develop")
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.bd_close", lambda db, tid, reason: closed.append(tid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.bd_close", lambda db, tid, reason: closed.append(tid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.comment_add", lambda db, tid, text: notes.append((tid, text))
+    )
+    out = human._close_candidates(_ctx("db:openspec/changes/x"))
     assert closed == ["b2"]
     assert [t for t, _ in notes] == ["a1"] and "Remaining: step 2" in notes[0][1]
     assert out.message == "closed 1 candidates, kept 1 open (partly covered)"
 
     # a resumed step finds its note on the candidate and adds nothing
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"comments": [{"text": notes[0][1]}]})
-    pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.issue", lambda db, tid: {"comments": [{"text": notes[0][1]}]}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.issue", lambda db, tid: {"comments": [{"text": notes[0][1]}]}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.issue",
+        lambda db, tid: {"comments": [{"text": notes[0][1]}]},
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.issue",
+        lambda db, tid: {"comments": [{"text": notes[0][1]}]},
+    )
+    human._close_candidates(_ctx("db:openspec/changes/x"))
     assert [t for t, _ in notes] == ["a1"]
 
 
 def test_close_candidates_keeps_an_undeclared_non_goal_candidate_open(monkeypatch):
     closed, notes = [], []
-    monkeypatch.setattr(pipeline, "log", lambda m: None)
-    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["a1"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.change_candidates", lambda *a: ["a1"])
     monkeypatch.setattr(
-        pipeline,
-        "change_proposal_text",
+        "beads_orch.app.pipeline.human.change_proposal_text",
         lambda *a: "Candidates: a1\n\n## Non-goals\n- a1: SQLite is a non-goal\n",
     )
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
-    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
-    monkeypatch.setattr(pipeline, "comment_add", lambda db, tid, text: notes.append((tid, text)))
-    out = pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.is_candidate", lambda i: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.is_candidate", lambda i: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "develop")
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.bd_close", lambda db, tid, reason: closed.append(tid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.bd_close", lambda db, tid, reason: closed.append(tid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.comment_add", lambda db, tid, text: notes.append((tid, text))
+    )
+    out = human._close_candidates(_ctx("db:openspec/changes/x"))
     assert closed == []
     assert "Remaining: not declared" in notes[0][1]
     assert out.message == "closed 0 candidates, kept 1 open (partly covered)"
@@ -308,16 +377,32 @@ def test_close_candidates_reads_the_proposal_from_the_archive_folder(monkeypatch
     assert ops.change_proposal_text("db", entry) == "Coverage: X full\n"
 
     closed = []
-    monkeypatch.setattr(pipeline, "log", lambda m: None)
-    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["X"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.change_candidates", lambda *a: ["X"])
     monkeypatch.setattr(
-        pipeline, "change_proposal_text", lambda *a: ops.change_proposal_text("db", entry)
+        "beads_orch.app.pipeline.human.change_proposal_text",
+        lambda *a: ops.change_proposal_text("db", entry),
     )
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
-    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
-    pipeline._close_candidates(_ctx("db:openspec/changes/z"))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.is_candidate", lambda i: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.is_candidate", lambda i: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "develop")
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.bd_close", lambda db, tid, reason: closed.append(tid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.bd_close", lambda db, tid, reason: closed.append(tid)
+    )
+    human._close_candidates(_ctx("db:openspec/changes/z"))
     assert closed == ["X"]
 
 
@@ -371,15 +456,32 @@ def test_coverage_case_variants_of_partial_and_of_the_id():
 
 def _close_with(monkeypatch, text, ids=("a1",)):
     closed, notes = [], []
-    monkeypatch.setattr(pipeline, "log", lambda m: None)
-    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: list(ids))
-    monkeypatch.setattr(pipeline, "change_proposal_text", lambda *a: text)
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
-    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
-    monkeypatch.setattr(pipeline, "comment_add", lambda db, tid, text: notes.append((tid, text)))
-    pipeline._close_candidates(_ctx("db:openspec/changes/x"))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.change_candidates", lambda *a: list(ids))
+    monkeypatch.setattr("beads_orch.app.pipeline.human.change_proposal_text", lambda *a: text)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.is_candidate", lambda i: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.is_candidate", lambda i: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "develop")
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.bd_close", lambda db, tid, reason: closed.append(tid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.bd_close", lambda db, tid, reason: closed.append(tid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.comment_add", lambda db, tid, text: notes.append((tid, text))
+    )
+    human._close_candidates(_ctx("db:openspec/changes/x"))
     return closed, notes
 
 
@@ -533,15 +635,31 @@ def test_req676_close_candidates_counts_partial(monkeypatch):
     assert listed == []
 
     closed = []
-    monkeypatch.setattr(pipeline, "log", lambda m: None)
-    monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["X"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.change_candidates", lambda *a: ["X"])
     monkeypatch.setattr(
-        pipeline, "change_proposal_text", lambda *a: ops.change_proposal_text("db", entry)
+        "beads_orch.app.pipeline.human.change_proposal_text",
+        lambda *a: ops.change_proposal_text("db", entry),
     )
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
-    monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, reason: closed.append(tid))
-    monkeypatch.setattr(pipeline, "comment_add", lambda db, tid, text: None)
-    pipeline._close_candidates(_ctx("db:openspec/changes/z"))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", lambda db, tid: {})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.is_candidate", lambda i: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.is_candidate", lambda i: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "develop")
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.bd_close", lambda db, tid, reason: closed.append(tid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.bd_close", lambda db, tid, reason: closed.append(tid)
+    )
+    monkeypatch.setattr("beads_orch.app.pipeline.human.comment_add", lambda db, tid, text: None)
+    human._close_candidates(_ctx("db:openspec/changes/z"))
     assert closed == []

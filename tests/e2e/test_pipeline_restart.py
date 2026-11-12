@@ -17,7 +17,8 @@ import json
 import os
 import subprocess
 
-from beads_orch import pipeline
+from beads_orch.app.pipeline import human as pipeline_human
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform import hooks
 
 _log = os.environ["RESTART_LOG"]
@@ -34,7 +35,7 @@ def _execv(path, argv):
 os.execv = _execv
 
 _calls = [0]
-_real = pipeline.install_fingerprint
+_real = pipeline_human.install_fingerprint
 
 
 def _fingerprint():
@@ -45,7 +46,7 @@ def _fingerprint():
     return fp
 
 
-pipeline.install_fingerprint = _fingerprint
+pipeline_human.install_fingerprint = _fingerprint
 
 
 @hooks.step_kind("other")

@@ -5,8 +5,9 @@ from __future__ import annotations
 import threading
 from types import SimpleNamespace
 
-from beads_orch import cli, loop, pipeline
+from beads_orch import cli, loop
 from beads_orch.app import pool, readmodel
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.services.readmodel import Facts, RepoFacts, project
 
 
@@ -62,8 +63,13 @@ def test_dispatch_pool_refusal_names_the_job_waiting_for_a_key():
 
 
 def test_agent_hold_names_the_reason_and_a_stale_hold_is_swept(monkeypatch):
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
-    monkeypatch.setattr(pipeline, "log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda *_: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda *_: None)
     assert pipeline.agent_block_reason() is None
     pipeline._agent_hold.add(("sys", pipeline.CHANGE))
     assert "agent hold of pipeline sys" in (pipeline.agent_block_reason() or "")
@@ -74,7 +80,9 @@ def test_agent_hold_names_the_reason_and_a_stale_hold_is_swept(monkeypatch):
 
 
 def test_agent_hold_sweep_keeps_a_live_hold_and_drops_an_orphaned_step(monkeypatch):
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
     key = ("sys", pipeline.CHANGE)
     pipeline._agent_hold.add(key)
     assert pipeline.sweep_agent_holds(_entry("command:x"), set()) == []

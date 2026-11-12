@@ -32,7 +32,7 @@ def drift(definition: Definition | None = None) -> list[str]:
     from importlib.resources import files
 
     # Register the built-ins only when checking drift, never when building a document.
-    importlib.import_module("beads_orch.pipeline")
+    importlib.import_module("beads_orch.app.pipeline.run")
     if definition is None:
         definition = DEFINITION
     problems: list[str] = []

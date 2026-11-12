@@ -74,8 +74,8 @@ BUGS_WAIT = {
 
 def _flight_lines(monkeypatch, state, limit):
     """`orch status` lines for the repo `app` with a pipeline of `max_changes = limit`."""
-    from beads_orch import pipeline
     from beads_orch.app import admission as slots
+    from beads_orch.app.pipeline import run as pipeline
 
     monkeypatch.setattr(C, "pipelines", {"app": {"max_changes": limit}}, raising=False)
     monkeypatch.setattr(C, "general", {"wip_limit": 2}, raising=False)
@@ -117,15 +117,20 @@ def test_changes_in_flight_line(monkeypatch, state, limit, expected):
 
 
 def test_pipeline_shows_every_kind_and_the_waiting_unit(monkeypatch):
-    from beads_orch import pipeline
     from beads_orch.app import admission as slots
+    from beads_orch.app.pipeline import run as pipeline
 
     monkeypatch.setattr(
         C, "pipelines", {"app": {"steps": ["plan"], "max_changes": 3}}, raising=False
     )
     monkeypatch.setattr(pipeline, "pipeline_repos", lambda: ["app"])
     monkeypatch.setattr(slots, "open_issues", lambda db: [])
-    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, run, live: (None, ["none"]))
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.next_batch", lambda s, db, run, live: (None, ["none"])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.next_batch", lambda s, db, run, live: (None, ["none"])
+    )
     state = {
         "pipeline": {"app": {"v": 1, "in_flight": [CHANGE_X]}},
         "specs": {

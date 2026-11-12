@@ -1160,7 +1160,7 @@ def replay(store, monkeypatch):
 
 
 def test_hold_ticket_replay_reuses_an_open_ticket_only(replay):
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import run as pipeline
     from beads_orch.core.units import PipelineRunRecord
 
     e = PipelineRunRecord(db="db", run="r1", name="x", index=3)
@@ -1169,38 +1169,50 @@ def test_hold_ticket_replay_reuses_an_open_ticket_only(replay):
 
 
 def test_human_task_replay_reuses_the_ticket_even_when_closed(replay):
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import human
     from beads_orch.core.units import PipelineRunRecord
 
     def site():
         rec = PipelineRunRecord(db="db", run="r1", name="x", index=1)  # state lost: no ticket
         ctx = SimpleNamespace(db="db", step="human:check", arg="check", record=rec, cfg={})
-        pipeline._human(ctx)
+        human._human(ctx)
         return ctx.record.ticket
 
-    assert replay([pipeline], site, True) == "orch-key: human:r1:1:human:check"
+    assert replay([human], site, True) == "orch-key: human:r1:1:human:check"
 
 
 def test_follow_up_replay_reuses_the_ticket_even_when_closed(replay, monkeypatch):
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import release
 
-    monkeypatch.setattr(pipeline, "_follow_up_dir", lambda *a: "2026-x")
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: ".")
-    monkeypatch.setattr(pipeline, "follow_up_section", lambda text: "section")
-    monkeypatch.setattr(pipeline, "_lowest_containing_tag", lambda db, commit: "v1.0.0")
+    monkeypatch.setattr(release, "_follow_up_dir", lambda *a: "2026-x")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: ".")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: ".")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: ".")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.follow_up_section", lambda text: "section")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.follow_up_section", lambda text: "section")
+    monkeypatch.setattr(release, "_lowest_containing_tag", lambda db, commit: "v1.0.0")
     monkeypatch.setattr(
-        pipeline, "git", lambda *a, **k: SimpleNamespace(stdout="tasks.md\n", returncode=0)
+        "beads_orch.app.pipeline.run.git",
+        lambda *a, **k: SimpleNamespace(stdout="tasks.md\n", returncode=0),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.git",
+        lambda *a, **k: SimpleNamespace(stdout="tasks.md\n", returncode=0),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.git",
+        lambda *a, **k: SimpleNamespace(stdout="tasks.md\n", returncode=0),
     )
 
     def site():
         from beads_orch.adapters.beads import bd as beads
 
         rec = {"db": "db", "name": "x", "commit": "a" * 40, "change": None}
-        monkeypatch.setattr(pipeline, "_update_record", lambda *a: None)
-        pipeline._file_follow_up({}, "k", rec)
+        monkeypatch.setattr(release, "_update_record", lambda *a: None)
+        release._file_follow_up({}, "k", rec)
         return beads.all_issues("db")[-1]["id"]  # the ticket the pass filed or reused
 
-    assert replay([pipeline], site, True) == f"orch-key: follow-up:x:{'a' * 40}"
+    assert replay([release], site, True) == f"orch-key: follow-up:x:{'a' * 40}"
 
 
 def test_conflict_resolution_replay_reuses_an_open_ticket_only(replay, monkeypatch):
@@ -1425,13 +1437,15 @@ def test_ask_reuse_replay_after_lost_question_state_reuses_the_ticket(asks, monk
 
 @pytest.fixture
 def keyed(store, monkeypatch):
-    from beads_orch import pipeline
     from beads_orch.adapters.beads import bd as beads
 
     monkeypatch.setattr("beads_orch.app.kinds.work.bd_create", beads.bd_create)
     monkeypatch.setattr("beads_orch.app.kinds.review.bd_create", beads.bd_create)
     monkeypatch.setattr("beads_orch.app.kinds.delegate.bd_create", beads.bd_create)
-    monkeypatch.setattr(pipeline, "bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.bd_create", beads.bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.bd_create", beads.bd_create)
     return store
 
 
@@ -1477,7 +1491,7 @@ def test_replayed_mirror_and_threat_requests_reuse_their_ticket(keyed, monkeypat
 
 
 def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkeypatch):
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import propose
 
     ranking = {"batches": [{"name": "b-1", "candidates": []}], "where": {}}
     from types import SimpleNamespace
@@ -1485,15 +1499,23 @@ def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkey
     from tests.unit.ranking_view import record
 
     monkeypatch.setattr(
-        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: record(ranking))
+        "beads_orch.app.pipeline.run.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: record(ranking)),
     )
     monkeypatch.setattr(
-        pipeline, "_proposal_target", lambda ctx, b: ("openspec", "openspec/changes/b-1", "true")
+        "beads_orch.app.pipeline.propose.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: record(ranking)),
     )
-    monkeypatch.setattr(pipeline, "metadata_support", lambda db: False)
-    monkeypatch.setattr(pipeline, "write_gate_command", lambda *a: None)
-    monkeypatch.setattr(pipeline, "dep_add", lambda *a, **k: True)
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr(
+        propose, "_proposal_target", lambda ctx, b: ("openspec", "openspec/changes/b-1", "true")
+    )
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.metadata_support", lambda db: False)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.write_gate_command", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.dep_add", lambda *a, **k: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.dep_add", lambda *a, **k: True)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
 
     def entry():
         return {
@@ -1519,8 +1541,8 @@ def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkey
             now=None,
         )
 
-    assert pipeline._create_proposal(ctx(entry()), "b-1") is None
-    assert pipeline._create_proposal(ctx(entry()), "b-1") is None  # state lost: replay
+    assert propose._create_proposal(ctx(entry()), "b-1") is None
+    assert propose._create_proposal(ctx(entry()), "b-1") is None  # state lost: replay
     keys = [r["description"].splitlines()[-1] for r in keyed.rows]
     assert keys == ["orch-key: change:r1:b-1", "orch-key: propose:r1:0:b-1"]
 

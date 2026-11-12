@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, loop, pipeline
+from beads_orch import cli, loop
 from beads_orch.adapters import notify as notify_module
 from beads_orch.adapters.notify import Notification
 from beads_orch.app import candidates as app_candidates
@@ -19,6 +19,9 @@ from beads_orch.app import gate as gates
 from beads_orch.app import gitops
 from beads_orch.app.kinds import common as kinds
 from beads_orch.app.kinds import rank
+from beads_orch.app.pipeline import propose, release
+from beads_orch.app.pipeline import propose as app_pipeline_propose
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core import candidates as core_candidates
 from beads_orch.core.units import PipelineRunRecord
 from beads_orch.platform import schedule
@@ -140,7 +143,10 @@ def _provider_paused(monkeypatch):
 
 def _close_check(monkeypatch):
     monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: True)
-    monkeypatch.setattr(pipeline, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda *a: None)
     pipeline._close_needs_confirm("app", PipelineRunRecord(db="app"), "app-7", datetime.now(UTC))
 
 
@@ -156,11 +162,11 @@ def _release_started(monkeypatch):
         raise Stop
 
     monkeypatch.setattr(gates, "test_cmd", lambda *a, **k: "true")
-    monkeypatch.setattr(pipeline, "release_worktree", worktree)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.release_worktree", worktree)
     monkeypatch.setattr(gates, "release_gate", stop)
     ctx = SimpleNamespace(record=PipelineRunRecord(db="app", commit="c", change="add-x"), db="app")
     with pytest.raises(Stop):
-        pipeline._release_commit(ctx, {"version": "1.2.3", "branch": "release/1.2.3"}, ".", "f")
+        release._release_commit(ctx, {"version": "1.2.3", "branch": "release/1.2.3"}, ".", "f")
 
 
 @pytest.mark.req("REQ-342")
@@ -281,15 +287,39 @@ def _ctx(entry=None):
 
 @pytest.mark.req("REQ-352")
 def test_req352_batch_chosen(sent, monkeypatch):
-    monkeypatch.setattr(pipeline, "log", lambda *a: None)
-    monkeypatch.setattr(pipeline, "next_batch", lambda s, db, run, live: ("login", []))
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"id": tid, "title": "Add login"})
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda *a: None)
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.next_batch", lambda s, db, run, live: ("login", [])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.next_batch", lambda s, db, run, live: ("login", [])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.issue", lambda db, tid: {"id": tid, "title": "Add login"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.issue", lambda db, tid: {"id": tid, "title": "Add login"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.issue", lambda db, tid: {"id": tid, "title": "Add login"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.issue", lambda db, tid: {"id": tid, "title": "Add login"}
+    )
     ranking = record({"batches": [{"name": "login", "candidates": ["app-3"]}]})
     monkeypatch.setattr(
-        pipeline, "ranking_repo", lambda s: SimpleNamespace(ranking=lambda: ranking)
+        "beads_orch.app.pipeline.run.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: ranking),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.ranking_repo",
+        lambda s: SimpleNamespace(ranking=lambda: ranking),
     )
     ctx = SimpleNamespace(s={}, db="app", record=PipelineRunRecord(db="app"), kind=pipeline.CHANGE)
-    assert pipeline._chosen_batch(ctx) == ("login", None)
+    assert propose._chosen_batch(ctx) == ("login", None)
     (n,) = sent
     assert (n.event, n.db, n.subject) == ("batch-chosen", "app", "app")
     assert "login" in n.text and "app-3 Add login" in n.text
@@ -406,16 +436,19 @@ def _lease():
 
 @pytest.mark.req("REQ-352")
 def test_req352_restarted_sent_once(sent, monkeypatch):
-    monkeypatch.setattr(pipeline, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda *a: None)
     ctx = SimpleNamespace(
         stopping=lambda: False,
         record=PipelineRunRecord(db="app", since="2026-10-19T12:00:00+00:00"),
         db="app",
         started_at=datetime(2026, 10, 19, 13, 0, tzinfo=UTC),
     )
-    assert pipeline._restart_self(ctx).message == "already running the new process"
+    assert propose._restart_self(ctx).message == "already running the new process"
     (n,) = sent
-    assert n.event == "restarted" and pipeline.__version__ in n.text
+    assert n.event == "restarted" and app_pipeline_propose.__version__ in n.text
 
 
 @pytest.mark.req("REQ-352")

@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pipeline
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters import strategies as adapters_strategies
 from beads_orch.app import gate as gates
@@ -20,6 +19,7 @@ from beads_orch.app.agents import Part
 from beads_orch.app.kinds import common as kinds
 from beads_orch.app.kinds import review as kinds_review
 from beads_orch.app.kinds import work
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform import config
 from beads_orch.platform.config import C
 from beads_orch.services import merge as merge_service

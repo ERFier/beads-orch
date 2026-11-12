@@ -278,9 +278,15 @@ REVIEW = Level(
 
 CHANGE = Level(
     nodes=(
-        Node("start", "start", "orch", "start", "pipeline._propose"),
+        Node("start", "start", "orch", "start", "app.pipeline.propose._propose"),
         Node("propose", "task", "agent", "propose", "app.kinds.work.process_work"),
-        Node("approve-proposal", "wait", "human", "approve proposal", "pipeline._approve_proposal"),
+        Node(
+            "approve-proposal",
+            "wait",
+            "human",
+            "approve proposal",
+            "app.pipeline.propose._approve_proposal",
+        ),
         Node("proposal-merge", "task", "orch", "proposal merge", "app.gitops.do_merge"),
         Node("plan", "task", "agent", "plan", "app.kinds.plan.process_plan"),
         Node("tickets", "task", "agent", "tickets", "app.kinds.work.process_work", "ticket"),
@@ -392,18 +398,30 @@ def engine_edges(name: str) -> tuple[Edge, ...]:
 
 STEP_TEMPLATES = {
     "close-candidates": Node(
-        "close-candidates", "task", "orch", "close candidates", "pipeline._close_candidates"
+        "close-candidates",
+        "task",
+        "orch",
+        "close candidates",
+        "app.pipeline.human._close_candidates",
     ),
-    "release": Node("release", "task", "orch", "release", "pipeline._release"),
-    "follow-up": Node("follow-up", "task", "orch", "follow up", "pipeline._follow_up"),
-    "restart-self": Node("restart-self", "task", "orch", "restart self", "pipeline._restart_self"),
-    "propose": Node("propose", "task", "orch", "propose", "pipeline._propose", "change"),
+    "release": Node("release", "task", "orch", "release", "app.pipeline.release._release"),
+    "follow-up": Node("follow-up", "task", "orch", "follow up", "app.pipeline.release._follow_up"),
+    "restart-self": Node(
+        "restart-self", "task", "orch", "restart self", "app.pipeline.propose._restart_self"
+    ),
+    "propose": Node(
+        "propose", "task", "orch", "propose", "app.pipeline.propose._propose", "change"
+    ),
     "approve-proposal": Node(
-        "approve-proposal", "wait", "human", "approve proposal", "pipeline._approve_proposal"
+        "approve-proposal",
+        "wait",
+        "human",
+        "approve proposal",
+        "app.pipeline.propose._approve_proposal",
     ),
-    "plan": Node("plan", "task", "orch", "plan", "pipeline._plan", "change"),
-    "command:": Node("command:", "task", "orch", "command", "pipeline._command"),
-    "human:": Node("human:", "wait", "human", "human", "pipeline._human"),
+    "plan": Node("plan", "task", "orch", "plan", "app.pipeline.propose._plan", "change"),
+    "command:": Node("command:", "task", "orch", "command", "app.pipeline.human._command"),
+    "human:": Node("human:", "wait", "human", "human", "app.pipeline.human._human"),
 }
 
 

@@ -8,8 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pipeline
 from beads_orch.app import events, pool, reactions
+from beads_orch.app.pipeline import propose
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform import hooks
 
 NOW = datetime(2026, 10, 19, 12, 0, tzinfo=UTC)
@@ -28,19 +29,31 @@ class FakePool:
 def env(monkeypatch):
     out = SimpleNamespace(logs=[], calls=[], halts=[], pool=FakePool(), changes=False)
     cfg = {"steps": ["command:x", "restart-self"]}
-    monkeypatch.setattr(pipeline, "C", SimpleNamespace(pipelines={"sys": cfg}))
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    _patched = SimpleNamespace(pipelines={"sys": cfg})
+    monkeypatch.setattr("beads_orch.app.pipeline.run.C", _patched)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.C", _patched)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.C", _patched)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
     monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
-    monkeypatch.setattr(pipeline, "bd_create", lambda *a, **k: "h-1")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.bd_create", lambda *a, **k: "h-1")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.bd_create", lambda *a, **k: "h-1")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.bd_create", lambda *a, **k: "h-1")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.bd_create", lambda *a, **k: "h-1")
     monkeypatch.setattr(pipeline, "_install_changed", False)
     monkeypatch.setattr(pipeline, "_agent_hold", set())
     monkeypatch.setattr(pipeline, "_agent_step", set())
     monkeypatch.setattr(pool, "_pool", out.pool)
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
-    hooks.step_kind("restart-self", builtin=True)(pipeline._restart_self)
+    hooks.step_kind("restart-self", builtin=True)(propose._restart_self)
 
     @hooks.step_kind("command:", builtin=True)
     def command(ctx):
@@ -193,7 +206,9 @@ def test_a_pending_hold_of_a_repo_without_a_pipeline_is_dropped(env, monkeypatch
     env.pool.kinds = ["ticket"]
     tick(env)
     assert may_start() is False
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: [])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: [])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: [])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: [])
     pipeline.prune_agent_holds()
     assert may_start() is True
 
@@ -213,7 +228,9 @@ def test_a_scheduler_release_and_start_around_the_check_never_overlaps_the_comma
 
 
 def test_release_command_hold_survives_the_change_tick_of_the_same_repo(env, monkeypatch):
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(
         pipeline.C,
         "releases",

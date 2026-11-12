@@ -16,8 +16,8 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import pipeline
 from beads_orch.app import candidates as cand
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core import candidates
 from beads_orch.core.dispatch import check_change_name
 from beads_orch.core.units import (
@@ -83,7 +83,9 @@ def _ctx(record):
 @pytest.mark.req("REQ-625")
 @pytest.mark.parametrize("bad", HOSTILE)
 def test_req625_hostile_version_tag_name_read_but_render_refuses(bad, monkeypatch):
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: Path("/srv/repo"))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: Path("/srv/repo"))
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: Path("/srv/repo"))
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: Path("/srv/repo"))
     s = {"pipeline": {DB: _entry(version=bad, tag=bad, name=bad)}}
     rec = runs(s).run("pipeline", DB)
     assert (rec.release_version, rec.tag, rec.name) == (bad, bad, bad)
@@ -256,7 +258,7 @@ def test_req627_no_caller_swallows_stale_record():
             reraises = [n for n in ast.walk(body) if isinstance(n, ast.Raise)]
             assert puts or reraises, f"{path.relative_to(SRC)}:{node.lineno} swallows StaleRecord"
             found.append(path.name)
-    assert sorted(found) == ["candidates.py", "pipeline.py"]
+    assert sorted(found) == ["candidates.py", "run.py"]
 
 
 @pytest.mark.req("REQ-625")
@@ -317,7 +319,9 @@ def test_req629_message_is_cleaned_and_cut():
 
 @pytest.mark.req("REQ-630")
 def test_req630_extra_fields_are_data_never_step_commands(monkeypatch):
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: Path("/srv/repo"))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: Path("/srv/repo"))
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: Path("/srv/repo"))
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: Path("/srv/repo"))
     payload = "$(touch pwned); {version}"
     s = {
         "pipeline": {

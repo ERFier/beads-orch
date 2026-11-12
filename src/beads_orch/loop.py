@@ -18,7 +18,6 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 
-from . import pipeline  # noqa: F401 - register the built-in kinds
 from .adapters import containers  # noqa: F401 - register the built-in kinds
 from .adapters import reviewreq as adapters_reviewreq
 from .adapters import specs as adapters_specs
@@ -82,6 +81,8 @@ from .app.gitops import (
 from .app.kinds import common as kinds  # noqa: F401 - register the built-in kinds
 from .app.kinds import summary
 from .app.kinds.common import usable_tools
+from .app.pipeline import release as pipeline_release
+from .app.pipeline import run as pipeline  # noqa: F401 - register the built-in kinds
 from .app.shared import adopt, migrate
 from .core import approval as core_approval
 from .core import dispatch
@@ -1700,7 +1701,7 @@ def _file_follow_ups(s) -> None:
     """File and version the follow-up requests of this pass; an error is logged, never raised."""
     try:
         save_state(s)  # adopt the requests the subscriber wrote
-        pipeline.follow_ups(s)
+        pipeline_release.follow_ups(s)
         save_state(s)
     except Exception as ex:  # noqa: BLE001 - follow-ups never stop the loop
         log(f"follow-up: pass failed: {type(ex).__name__}")
@@ -1841,7 +1842,7 @@ def run(once=False, max_tickets=None):
             raise SystemExit(2) from None
         load_plugins()
         try:
-            pipeline.migrate_follow_ups()
+            pipeline_release.migrate_follow_ups()
         except Exception as e:  # noqa: BLE001 - the migration never stops the start
             log(f"follow-up: migration failed: {e!r}")
         try:

@@ -333,7 +333,12 @@ def test_req694_tree_clean():
 SHELL_NOT_A_GATE_COMMAND = {"services.gate", "app.doctor"}
 SHELL_OWNERS = {"adapters.gate", "adapters.gatebackends"}
 # pipeline refuses a description with a second TEST: line; it never reads the command.
-TEST_LINE_NOT_A_READER = {"pipeline"}
+TEST_LINE_NOT_A_READER = {
+    "app.pipeline.run",
+    "app.pipeline.human",
+    "app.pipeline.propose",
+    "app.pipeline.release",
+}
 
 
 def _mentions_gate_shell(node: ast.AST) -> bool:

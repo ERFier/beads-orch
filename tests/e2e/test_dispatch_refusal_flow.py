@@ -20,8 +20,9 @@ from __future__ import annotations
 import json
 from contextlib import ExitStack
 
-from beads_orch import loop, pipeline
+from beads_orch import loop
 from beads_orch.app import pool
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform.config import C
 from tests.e2e.test_pipeline_parallel import REPO, _entry, _git, _setup
 from tests.e2e.test_pipeline_propose import _edit
@@ -85,7 +86,9 @@ def test_dispatch_stale_hold_of_a_plan_step_does_not_stop_a_ready_ticket(
     C.load(toml)
     monkeypatch.chdir(ws.sys)
     monkeypatch.setattr(loop, "all_dbs", lambda: [REPO])
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: [REPO])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: [REPO])
     pipeline.release_agent_hold()
     blocked, _ = tickets = _changes(ws)
     tid = ws.bd(

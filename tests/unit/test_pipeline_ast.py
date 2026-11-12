@@ -7,14 +7,18 @@ from pathlib import Path
 
 import pytest
 
-SRC = Path(__file__).resolve().parents[2] / "src" / "beads_orch" / "pipeline.py"
+PKG = Path(__file__).resolve().parents[2] / "src" / "beads_orch" / "app" / "pipeline"
 FORBIDDEN = {"label_add", "label_rm", "set_status"}
 HOLD = ["needs-human", "human-task"]
 HUMAN = ["human-task"]
 
 
 def _tree() -> ast.Module:
-    return ast.parse(SRC.read_text(encoding="utf-8"))
+    """The whole pipeline package as one tree (it was one module until P2-11)."""
+    body = []
+    for f in sorted(PKG.glob("*.py")):
+        body += ast.parse(f.read_text(encoding="utf-8")).body
+    return ast.Module(body=body, type_ignores=[])
 
 
 def _name(call: ast.Call) -> str | None:

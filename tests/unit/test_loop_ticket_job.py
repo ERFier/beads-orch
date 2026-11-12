@@ -6,7 +6,8 @@ import subprocess
 
 import pytest
 
-from beads_orch import loop, pipeline
+from beads_orch import loop
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets
 

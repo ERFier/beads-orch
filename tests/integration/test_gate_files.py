@@ -350,9 +350,9 @@ def test_req170_f_removed_after_pass(env, tmp_path):
 
 @pytest.mark.req("REQ-170")
 def test_req170_g_pipeline_command_step_gets_no_gate_variable(env, tmp_path, monkeypatch):
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import human as app_pipeline_human
 
-    assert pipeline.run_command is gate_adapter.run_command
+    assert app_pipeline_human.run_command is gate_adapter.run_command
     seen = []
     real = util.sh
 

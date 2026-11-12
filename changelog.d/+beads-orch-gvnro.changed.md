@@ -7,6 +7,7 @@ Plugins import orch's modules from their new layer packages (ADR-0168, phase 2).
 - `beads_orch.agents` → `beads_orch.app.agents` (`run_agent`, prompts, ticket context) and `beads_orch.adapters.agents` (the process side of a run); `beads_orch.agentcli` → `beads_orch.app.agentcli`.
 - `beads_orch.doctor` (custom checks: `register`, `Check`, `Result`) → `beads_orch.app.doctor`; `beads_orch.approval`, `candidates`, `archive`, `pool`, `preflight`, `graph` → `beads_orch.app.<name>`; `beads_orch.progress` → `beads_orch.platform.progress`.
 - `beads_orch.kinds` → the package `beads_orch.app.kinds`, one module per kind; shared helpers such as `needs_human` are in `beads_orch.app.kinds.common`.
+- `beads_orch.pipeline` (step plugins: `Outcome`, `StepContext`) → `beads_orch.app.pipeline.run`; the built-in steps are in `beads_orch.app.pipeline.human`, `.release` and `.propose`.
 - `beads_orch.gitops` → `beads_orch.app.gitops` (holds, merges, `needs_human`) and `beads_orch.adapters.git.ops` (git mechanics such as `push_review_branch`).
 
 docs/extending.md shows the new imports. orch.toml and the result file do not change.
