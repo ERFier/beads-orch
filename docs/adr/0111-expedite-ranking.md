@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-04 · Candidate `beads-orch-so52` · Spec `openspec/changes/expedite-ranking` · Amends [ADR-0025](0025-candidate-ranking.md) Decision 9 (an expedite mark or pin on an unranked open candidate requests a ranking once per id), [ADR-0021](0021-dispatch-order-wip-limit-and-expedite.md) Decision 3 (a ticket of a `rank` role is never held or counted by the WIP limit) and [ADR-0075](0075-parallel-changes.md) Decision 4 (a waiting plan of a non-expedited batch parks for an expedited batch; parked proposals go before the rest of the ranking) · Builds on [ADR-0026](0026-change-pipeline.md) (one run at a time per repo), [ADR-0110](0110-dispatch-hold.md) (the WIP count and its budget) and [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency) · Amended by [ADR-0118](0118-propose-free-slot.md) (Decisions 4 and 7: the run after a park and the run for a parked proposal are runs for a free slot)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0117](0117-work-limits.md) (D4): expedited batch plans at once over the limit instead of waiting at its plan; [ADR-0118](0118-propose-free-slot.md) (D4, D7): run after a park and run for a parked proposal are runs for a free slot; [ADR-0145](0145-flag-propagation.md): Context: _carry_expedite moved to app/propagation.apply worker.
+
 ## Context
 
 An expedited candidate lost a whole change cycle on 2026-11-02 (UTC) (`beads-orch-so52`, proposal "Why"):

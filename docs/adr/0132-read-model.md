@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-06 · Candidate `beads-orch-gdpg` (coverage: full) · Ticket `beads-orch-wn88v.3` · Spec `openspec/changes/read-model` · Capabilities `read-model` (REQ-614 to REQ-618) and `status-report` (REQ-619) · Implements the read-model part of [ADR-0119](0119-target-architecture.md) Decision 5 for `status`, `pending` and `queue` (step E1) · Builds on ADR-0131 (C2, `unit-records-changes`: typed change-level records and their derived state) and [ADR-0024](0024-approval-policy-and-risk-score.md) (the approval decision)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0138](0138-admission-manager.md) (D4): waiting reasons come from the admission manager; change-slot listed before sub-tickets.
+
 ## Context
 
 This is step E1 of the architecture rework the user approved on 2026-11-05 (ADR-0119). ADR-0119 Decision 5 asks for one read model per pass that feeds every status view. `docs/architecture-target.md` names the problem: `orch status`, `pending`, `queue`, `graph` and `flow show` each classify Beads rows themselves, so they can disagree. E1 covers `status`, `pending` and `queue`. E2 (`beads-orch-elp4`) covers `graph` and `flow show` and stays open.

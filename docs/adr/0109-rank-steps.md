@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-03 · Candidate `beads-orch-jjce` · Spec `openspec/changes/rank-steps` · Amends [ADR-0025](0025-candidate-ranking.md) Decision 3 (the input is split into a bug step and a final step; the final step sees per-candidate summaries; `RANK_PROMPT_MAX` and `INPUT_MAX` go away) and Decision 4 (the run makes up to two agent runs; the final result's bug fields are ignored) · Amends [ADR-0097](0097-bug-batches.md) Decision 2 (bug rows are budgeted in the bug step only), Decision 4 (`bug_batches`, `triage` and `overlaps` come from the bug step, plus the new `fold`) and Decision 9 (a change batch's `bugs` come from folds) · Builds on [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency), [ADR-0017](0017-result-path-in-the-prompt.md) (`$RESULT_PATH`) and [ADR-0022](0022-run-journal-and-usage.md) (run journal)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0120](0120-rank-shortlist.md) (D1, D2, D3, D5): third shortlist step; final summaries cover the shortlist only; shortlist budget rule; [ADR-0128](0128-rank-final-title-priority.md) (D5): final step trims context and previous before shortening summary titles.
+
 ## Context
 
 The candidate ranking of [ADR-0025](0025-candidate-ranking.md) puts every open candidate and, since [ADR-0097](0097-bug-batches.md), every bug row into one prompt. `kinds.process_rank` trims that prompt to `candidates.RANK_PROMPT_MAX` (120 000 bytes, hotfix `beads-orch-9arn`) with `candidates.trim_input`, which moves bug rows out first (ADR-0097 Decision 2), then candidates.

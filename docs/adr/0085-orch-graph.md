@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-31 · Candidate `beads-orch-fep` · Spec `openspec/changes/orch-graph` · Builds on [ADR-0080](0080-flow-show.md) (the `orch-flow` v1 document, its renderers and its compatibility rule), [ADR-0081](0081-state-in-beads.md) (the shared `orch` record in Beads), [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency), [ADR-0012](0012-change-label-and-ticket-hierarchy.md) (dotted ids, the `change:` label), [ADR-0022](0022-run-journal-and-usage.md) (the run journal) and [ADR-0041](0041-change-ticket-tree.md) (the change ticket tree); ADR-0044 Decision 5 (functional rules go to OpenSpec specs)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0143](0143-read-model-graph.md) (D4, D6): graph renders from the read model; ready-to-merge step and queue positions changed.
+
 ## Context
 
 - **The user asked on 2026-10-07 to see how tickets relate** (`beads-orch-fep`). The relations are spread over Beads and orch's state: parent and child ids, `blocks` dependencies, `discovered-from` links of `orch backlog` findings, the review ticket and the ticket it reviews (`state.json` `reviews`, and since ADR-0081 the `review_of` field of the Beads metadata `orch`), a plan's tickets (`specs.record_plan`, the `tickets` of a spec record), a work package and the repo epic it was delegated to (`state.json` `wps`), and a question and the ticket it blocks (the question files' `blocks`). No command shows them together, and nothing machine-readable gives them to orch-ui (`beads-orch-izs`).

@@ -3,6 +3,8 @@
 Status: Accepted · Date: 2026-10-05
 Clarified by ADR-0004 (stdlib-only scope applies to the runtime package).
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (D1): no runtime dependencies scoped to the installed package; Go allowed for test fakes; [ADR-0035](0035-secrets.md) (D1): optional runtime extra keyring (via ADR-0004 D1); [ADR-0077](0077-completion-ids.md) (D1): second optional extra completion/argcomplete (via ADR-0035); [ADR-0168](0168-legacy-dissolution.md) (D4): module split replaced by layer packages core/ports/services/platform/store/adapters/app.
+
 ## Context
 
 The dispatcher started as `orchestra/orch.py` inside a workspace's system repo: one file, with its configuration and prompts next to it. Several workspaces would each carry a copy that drifts. Changing it with its own workflow is hard when one file holds everything. And a small local model can only work on tickets that touch a few files.

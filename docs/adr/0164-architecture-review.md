@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-09 · Candidate `beads-orch-uavf1` (coverage: partial) · Ticket `beads-orch-e3ky7.3` · Spec `openspec/changes/architecture-review` · Capability `architecture-review` (ADDED REQ-696 to REQ-703) · Builds on [ADR-0028](0028-gate-scope-and-test-debt.md) (gate debt), [ADR-0029](0029-test-budget.md) (test debt), [ADR-0113](0113-flaky-debt.md) (flaky debt), [ADR-0026](0026-change-pipeline.md) (`human_approval`), [ADR-0095](0095-mechanism-guide.md) (feature registration) and [ADR-0119](0119-target-architecture.md) (layers, domain events)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0166](0166-debt-framework.md) (D2): request_review called once from the debt filing function, not from three checks.
+
 ## Context
 
 Candidate `beads-orch-uavf1` (user input 2026-11-06) asks for a periodic, read-only review of a whole repo's architecture. orch starts it on deterministic triggers. The user wants to review its result personally, so by default it waits for a human.

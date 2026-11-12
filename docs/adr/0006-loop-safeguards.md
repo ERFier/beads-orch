@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-07 · Builds on ADR-0001, ADR-0004
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0011](0011-gate-setup-and-gate-shell.md) (D3, D4): classifier and preflight use the configured gate_shell; setup failure is env; [ADR-0015](0015-agent-strategies-and-failure-classes.md) (D3): agent failure classes extended: protocol, unfinished, quota, network; [ADR-0018](0018-send-back-integrity.md) (D2): fourth bound max_sendbacks with a sendbacks counter; [ADR-0046](0046-parallel-dispatch.md) (D5): running marker no longer written; job records in runs; [ADR-0168](0168-legacy-dissolution.md) (D1): failures/preflight placement and dependency line replaced by layer map. Edited in place: 2026-10 os-instance-lock (D5): presence lock orch.lock replaced by an OS file lock; 2026-10 loop-safeguards task 4.5 (D5): util.sh(group=True) polls with drain threads instead of communicate.
+
 ## Context
 
 Running `orch` on its own repo over two days (proposal.md) showed three ways the loop cannot yet be left alone:

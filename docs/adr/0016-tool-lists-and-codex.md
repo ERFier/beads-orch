@@ -2,6 +2,8 @@
 
 Status: Accepted (Decision 4's "no message patterns" amended by ADR-0100) · Date: 2026-10-14 · Amends ADR-0015 Decision 4 (the loop's waiting rule for "a role's single tool") · Builds on ADR-0001 (extension points), ADR-0004 (stdlib only), ADR-0007 (agent confinement), ADR-0015 (strategies, providers, pauses)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0027](0027-role-catalog-and-cross-family-review.md) (D1, D4): reviews avoid implementer's family, may pick a tool outside the role list; [ADR-0088](0088-model-tiers.md) (D1, D4): tier floor in tool selection; family/model no longer only informational; [ADR-0100](0100-codex-out-of-credits-is-quota.md) (D4): codex out-of-credits literal classifies as quota.
+
 ## Context
 
 After ADR-0015 every tool has a strategy and a provider, a `quota` or `network` run pauses its provider in `s["paused"]` without an attempt, and `st["session"] = {"tool", "id"}` records the last run's tool and session per ticket. A role still names exactly one tool:

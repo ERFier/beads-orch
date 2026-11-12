@@ -1,0 +1,934 @@
+# Links between the ADRs written before ADR-0174, and the old flat module names.
+# Source of docs/adr/index.md and of the generated status lines (python scripts/adr_index.py).
+# The links were recorded by the ADR review of 2026-11-12: every later ADR that changes an
+# earlier one, declared or not. `by` is the later ADR, `decisions` the changed decisions of `id`.
+# From ADR-0174 on, an ADR declares its links in its own Amends:/Supersedes: lines instead.
+
+[modules]
+agent_env = "platform/agent_env.py"
+agentcli = "app/cli/agent.py"
+agents = "adapters/agents.py, app/agents.py"
+approval = "core/approval.py, app/approval.py"
+archive = "app/archive.py"
+beads = "adapters/beads/"
+budget = "core/budget.py, app/budget.py"
+candidates = "core/candidates.py, app/candidates.py, app/cli/candidates.py"
+cli = "app/cli/"
+config = "platform/config.py"
+confkeys = "platform/confkeys.py"
+containers = "adapters/containers.py"
+decisions = "core/decisions.py, store/decisions.py, app/decisions.py"
+doctor = "app/doctor.py"
+failures = "core/failures.py"
+feature_registry = "platform/feature_registry.py"
+flakydebt = "app/flakydebt.py"
+flow = "core/flow.py"
+flowdef = "core/flowdef.py, app/flowdef.py"
+flowrender = "core/flowrender.py"
+gatebackends = "adapters/gatebackends.py"
+gatephases = "adapters/gatephases.py"
+gitops = "adapters/git/ops.py, app/gitops.py"
+graph = "app/graph.py"
+hooks = "platform/hooks.py"
+journal = "platform/journal.py"
+kinds = "app/kinds/"
+layers = "platform/layers.py"
+loop = "app/loop/"
+notify = "adapters/notify.py"
+openspec = "adapters/openspec.py"
+pipeline = "app/pipeline/, app/cli/pipeline.py"
+pool = "app/pool.py"
+preflight = "app/preflight.py"
+progress = "platform/progress.py"
+reviewreq = "adapters/reviewreq.py, app/reviewreq.py"
+schedule = "platform/schedule.py"
+secrets = "platform/secrets.py"
+shared = "store/shared.py, app/shared.py"
+skills = "adapters/skills.py"
+slots = "app/admission.py, store/runs.py"
+speckit = "adapters/speckit.py"
+specs = "adapters/specs.py, app/specs.py"
+state = "store/state.py"
+strategies = "adapters/strategies.py"
+util = "platform/util.py"
+
+[[adr]]
+id = "0001"
+links = [
+  { by = "0004", kind = "amends", decisions = ["D1"], declared = true, note = "no runtime dependencies scoped to the installed package; Go allowed for test fakes" },
+  { by = "0035", kind = "amends", decisions = ["D1"], declared = false, note = "optional runtime extra keyring (via ADR-0004 D1)" },
+  { by = "0077", kind = "amends", decisions = ["D1"], declared = false, note = "second optional extra completion/argcomplete (via ADR-0035)" },
+  { by = "0168", kind = "amends", decisions = ["D4"], declared = false, note = "module split replaced by layer packages core/ports/services/platform/store/adapters/app" },
+]
+
+[[adr]]
+id = "0002"
+links = [
+  { by = "0012", kind = "amends", decisions = ["D3"], declared = false, note = "coverage now from `Spec tasks:` lines on tickets (plan-integrity), not result covered/skipped" },
+]
+
+[[adr]]
+id = "0003"
+links = [
+  { by = "0012", kind = "amends", decisions = ["D4"], declared = false, note = "folder finishes only when no descendant of its epic is open" },
+  { by = "0019", kind = "amends", decisions = ["D4"], declared = false, note = "with integration branches the epic closes after the change merge" },
+]
+
+[[adr]]
+id = "0004"
+links = [
+  { by = "0035", kind = "amends", decisions = ["D1"], declared = true, note = "optional runtime extras allowed (keyring)" },
+  { by = "0077", kind = "amends", decisions = ["D1"], declared = true, note = "argcomplete is the second optional extra, completion" },
+]
+
+[[adr]]
+id = "0005"
+links = []
+
+[[adr]]
+id = "0006"
+in_place = ["2026-10 os-instance-lock (D5): presence lock orch.lock replaced by an OS file lock", "2026-10 loop-safeguards task 4.5 (D5): util.sh(group=True) polls with drain threads instead of communicate"]
+links = [
+  { by = "0011", kind = "amends", decisions = ["D3", "D4"], declared = false, note = "classifier and preflight use the configured gate_shell; setup failure is env" },
+  { by = "0015", kind = "amends", decisions = ["D3"], declared = false, note = "agent failure classes extended: protocol, unfinished, quota, network" },
+  { by = "0018", kind = "amends", decisions = ["D2"], declared = true, note = "fourth bound max_sendbacks with a sendbacks counter" },
+  { by = "0046", kind = "amends", decisions = ["D5"], declared = false, note = "running marker no longer written; job records in runs" },
+  { by = "0168", kind = "amends", decisions = ["D1"], declared = false, note = "failures/preflight placement and dependency line replaced by layer map" },
+]
+
+[[adr]]
+id = "0007"
+links = [
+  { by = "0008", kind = "amends", decisions = ["D1"], declared = true, note = "ask/backlog free text as a JSON object on stdin" },
+  { by = "0009", kind = "amends", decisions = ["D1"], declared = true, note = "wrapper template gets a second variable part, pinned PYTHONPATH" },
+  { by = "0010", kind = "amends", decisions = ["D1"], declared = false, note = "wrapper runs python -P (via ADR-0009 D2)" },
+  { by = "0015", kind = "amends", decisions = ["D2", "D3", "D4"], declared = true, note = "result writes to ORCH_RESULT_FILE; env gains it; unpause refused" },
+  { by = "0017", kind = "amends", decisions = ["D2"], declared = true, note = "hand-written result file at $RESULT_PATH named in bundled prompts" },
+  { by = "0051", kind = "amends", decisions = ["D1"], declared = false, note = "new orch-agent subcommand ids" },
+]
+
+[[adr]]
+id = "0008"
+links = []
+
+[[adr]]
+id = "0009"
+links = [
+  { by = "0010", kind = "amends", decisions = ["D2"], declared = true, note = "-P inserted before -m in both templates" },
+  { by = "0168", kind = "amends", decisions = ["D2"], declared = false, note = "module in template bytes now beads_orch.app.cli.agent" },
+]
+
+[[adr]]
+id = "0010"
+links = [
+  { by = "0168", kind = "amends", decisions = ["D1"], declared = false, note = "exact bytes now name beads_orch.app.cli.agent, not agentcli" },
+]
+
+[[adr]]
+id = "0011"
+links = [
+  { by = "0013", kind = "amends", decisions = ["D4"], declared = true, note = "merge gate may be skipped when gate_ok matches tree and fingerprint" },
+  { by = "0028", kind = "amends", decisions = ["D4"], declared = false, note = "merges into integration branches use integration_test_command" },
+  { by = "0040", kind = "amends", decisions = ["D2"], declared = true, note = "ORCH_GATE_STATUS also set for attempt_check_command, value check" },
+  { by = "0042", kind = "amends", decisions = ["D2"], declared = false, note = "status file in the gate's run dir, not the system temp dir (REQ-27 only)" },
+  { by = "0061", kind = "amends", decisions = ["D4"], declared = false, note = "gate_rules may replace the base merge gate command by changed paths" },
+  { by = "0082", kind = "amends", decisions = ["D4"], declared = false, note = "ticket gate command from Beads metadata `test`, TEST: line legacy" },
+]
+
+[[adr]]
+id = "0012"
+links = [
+  { by = "0019", kind = "amends", decisions = ["D4"], declared = true, note = "with integration branches the epic closes after the change merge" },
+  { by = "0041", kind = "amends", decisions = ["D5"], declared = false, note = "plan and epic go below a change ticket; epic-related-to-plan link moot (unverified)" },
+  { by = "0062", kind = "amends", decisions = [], declared = true, note = "coverage check (design D1/D2, not a numbered decision): bad line for follow-up ticket" },
+]
+
+[[adr]]
+id = "0013"
+links = [
+  { by = "0018", kind = "amends", decisions = ["D2", "D4"], declared = true, note = "unchanged tree after send-back neither gated nor reused; flaky entries name test ids" },
+  { by = "0040", kind = "amends", decisions = ["D1"], declared = false, note = "attempt check command prefixed to every attempt gate" },
+  { by = "0061", kind = "amends", decisions = ["D1"], declared = false, note = "gate_rules choose the attempt command by changed paths" },
+  { by = "0082", kind = "amends", decisions = ["D1"], declared = false, note = "first attempt source is metadata `test`, not the TEST: line" },
+  { by = "0108", kind = "amends", decisions = ["D3"], declared = false, note = "in-place amendment of ADR-0108: rerun stopped past a time bound" },
+]
+
+[[adr]]
+id = "0014"
+links = [
+  { by = "0074", kind = "amends", decisions = [], declared = true, note = "text of the decision-documentation ticket only; routing unchanged" },
+]
+
+[[adr]]
+id = "0015"
+links = [
+  { by = "0016", kind = "amends", decisions = ["D4"], declared = true, note = "ticket waits only when every listed tool's provider is paused" },
+  { by = "0017", kind = "amends", decisions = ["D3", "D5"], declared = true, note = "result path is also $RESULT_PATH and {path} in rerun messages" },
+]
+
+[[adr]]
+id = "0016"
+links = [
+  { by = "0027", kind = "amends", decisions = ["D1", "D4"], declared = false, note = "reviews avoid implementer's family, may pick a tool outside the role list" },
+  { by = "0088", kind = "amends", decisions = ["D1", "D4"], declared = false, note = "tier floor in tool selection; family/model no longer only informational" },
+  { by = "0100", kind = "amends", decisions = ["D4"], declared = true, note = "codex out-of-credits literal classifies as quota" },
+]
+
+[[adr]]
+id = "0017"
+links = []
+
+[[adr]]
+id = "0018"
+links = [
+  { by = "0019", kind = "amends", decisions = [], declared = false, note = "consequence 'base moves only via --no-ff merge in do_merge' replaced by merge_into" },
+  { by = "0157", kind = "amends", decisions = ["D5"], declared = true, note = "base conflicts use max_conflict_sendbacks; human release renews budget" },
+]
+
+[[adr]]
+id = "0019"
+links = [
+  { by = "0026", kind = "amends", decisions = ["D7"], declared = false, note = "security rule widened: release step moves release branch and tags" },
+  { by = "0038", kind = "amends", decisions = [], declared = true, note = "out-of-scope item: agent resolves integration base conflict" },
+  { by = "0125", kind = "amends", decisions = ["D1"], declared = true, note = "single mover lives in adapters/git (GitVcs.merge_into)" },
+  { by = "0133", kind = "amends", decisions = ["D4"], declared = false, note = "ticket merges run through the merge service (MergeSpec)" },
+  { by = "0137", kind = "amends", decisions = ["D4"], declared = false, note = "change merge runs through the merge service" },
+]
+
+[[adr]]
+id = "0020"
+in_place = ["2026-10-29 (beads-orch-cbds, test-harness-hygiene): integration tests may run single loop passes"]
+links = []
+
+[[adr]]
+id = "0021"
+links = [
+  { by = "0046", kind = "amends", decisions = ["D6"], declared = false, note = "running marker no longer written; merging read from runs entries" },
+  { by = "0110", kind = "amends", decisions = ["D3"], declared = true, note = "running new work counts; new work starts only below the limit" },
+  { by = "0111", kind = "amends", decisions = ["D3"], declared = true, note = "rank-role ticket never held or counted by WIP" },
+  { by = "0117", kind = "amends", decisions = ["D3"], declared = true, note = "ticket being merged does not count; hold line splits review/queued/merging" },
+  { by = "0138", kind = "amends", decisions = ["D3"], declared = false, note = "WIP moved to admission manager; in-place amendment of ADR-0138: stage-3 held" },
+]
+
+[[adr]]
+id = "0022"
+links = [
+  { by = "0026", kind = "amends", decisions = ["D1", "D2"], declared = false, note = "new journal line type pipeline; stage release on gate lines" },
+  { by = "0028", kind = "amends", decisions = ["D2", "D6"], declared = false, note = "gate lines gain scope and tests; orch metrics gains scope table and --tests" },
+  { by = "0049", kind = "amends", decisions = ["D2"], declared = false, note = "gate lines gain profile and resource fields (peak_rss_mb, cpu_s)" },
+  { by = "0064", kind = "amends", decisions = ["D2"], declared = true, note = "journal fields host and effective workers" },
+  { by = "0079", kind = "amends", decisions = ["D2"], declared = false, note = "gate lines gain backend, steps, fallback_of" },
+  { by = "0113", kind = "amends", decisions = ["D1"], declared = false, note = "journal accepts a debt line type beside agent/gate" },
+]
+
+[[adr]]
+id = "0023"
+links = [
+  { by = "0027", kind = "amends", decisions = ["D1"], declared = false, note = "built-in checks role-catalog, role-escalation; resolve_program body moves to util" },
+  { by = "0042", kind = "amends", decisions = ["D10"], declared = true, note = "--gate probe temp dir under [workspace] temp_root, not only system temp" },
+  { by = "0065", kind = "amends", decisions = ["D1"], declared = true, note = "built-in check config-coverage and a feature registry for plugins" },
+  { by = "0068", kind = "amends", decisions = ["D6"], declared = true, note = "bash completion loads through a static loader in the wheel" },
+  { by = "0077", kind = "amends", decisions = ["D6", "D10"], declared = true, note = "completion via argcomplete, no orch __complete, one cache file per kind" },
+]
+
+[[adr]]
+id = "0024"
+in_place = ["2026-10-18 (beads-orch-aauo.50.1): summary run uses a throwaway clone, not a linked worktree (D4 step 2)", "2026-10-18 (beads-orch-aauo.4): amendment A1-A8, sticky policy labels and the decided head (REQ-130/131)", "2026-11-04 (beads-orch-zyob): skipped summaries (no role, paused provider) are retried (D4)"]
+links = [
+  { by = "0026", kind = "amends", decisions = ["D3"], declared = false, note = "human_approval forces a hold whatever the mode; merge pass skips forced tickets" },
+  { by = "0030", kind = "amends", decisions = ["D3"], declared = true, note = "orch approve records the approval; orch run merges it" },
+  { by = "0047", kind = "amends", decisions = ["D2"], declared = true, note = "rule list gains loaded-file" },
+  { by = "0079", kind = "amends", decisions = ["D2"], declared = false, note = "rule list gains gate-definition:<glob>" },
+]
+
+[[adr]]
+id = "0025"
+in_place = ["2026-11-02: overall cap applies to the rendered prompt, RANK_PROMPT_MAX 120000 (E2BIG) (D3)"]
+links = [
+  { by = "0026", kind = "amends", decisions = ["D7", "D10"], declared = true, note = "autonomy 3 allowed with a propose step; apply at autonomy >= 2" },
+  { by = "0097", kind = "amends", decisions = ["D3", "D4", "D7"], declared = true, note = "bug rows in input, bug batches and triage in result, writes to bugs" },
+  { by = "0109", kind = "amends", decisions = ["D3", "D4"], declared = true, note = "bug step + final step within 51200 bytes; RANK_PROMPT_MAX and INPUT_MAX gone" },
+  { by = "0111", kind = "amends", decisions = ["D9"], declared = true, note = "expedite mark or pin on unranked candidate requests a ranking once per id" },
+]
+
+[[adr]]
+id = "0026"
+in_place = ["undated: D7 cites REQ-154 (i), command steps wait for running agent jobs (parallel dispatch)", "2026-11-03 (ADR-0102): D6 step 1 text rewritten to check the release branch against entry.commit", "2026-11-08 (ADR-0150): D10 amendment note on the coverage blob read"]
+links = [
+  { by = "0030", kind = "amends", decisions = ["D8"], declared = true, note = "orch approve records; orch run merges the held proposal" },
+  { by = "0041", kind = "amends", decisions = ["D8"], declared = true, note = "change ticket created first; proposal and plan below it" },
+  { by = "0046", kind = "amends", decisions = ["D1", "D7"], declared = false, note = "parallel dispatch: steps are pool jobs; restart waits for running jobs" },
+  { by = "0050", kind = "amends", decisions = ["D6"], declared = true, note = "merge back of moved base in release worktree; no fragment = done; skip keeps tag" },
+  { by = "0052", kind = "amends", decisions = ["D6"], declared = false, note = "release steps 3-5 run under the merge-queue claim" },
+  { by = "0062", kind = "amends", decisions = ["D2"], declared = true, note = "new built-in step kind follow-up" },
+  { by = "0075", kind = "amends", decisions = ["D1", "D8"], declared = true, note = "plan step slot limit; early runs start at propose" },
+  { by = "0102", kind = "amends", decisions = ["D6"], declared = true, note = "release branch checked against the run's commit, not the base tip" },
+  { by = "0103", kind = "amends", decisions = ["D1", "D6", "D7", "D9"], declared = true, note = "second pipeline kind (release); release step in change pipeline deprecated" },
+  { by = "0150", kind = "amends", decisions = ["D10"], declared = true, note = "coverage read via ls-tree + cat-file blob, regular files only" },
+]
+
+[[adr]]
+id = "0027"
+in_place = ["undated (beads-orch-o7qw): change merge also carries the epic's Reviewed-by trailer (D6); contradicts own rejected alternative"]
+links = [
+  { by = "0088", kind = "amends", decisions = ["D5"], declared = false, note = "roles with tier pick tools by tier; D5 holds only for roles without tier" },
+  { by = "0158", kind = "amends", decisions = ["D1", "D3"], declared = true, note = "planner aims for smallest-scope role again; impl-simple default names files" },
+  { by = "0165", kind = "amends", decisions = ["D5"], declared = true, note = "no per-ticket security swap in a change with one change security review" },
+]
+
+[[adr]]
+id = "0028"
+in_place = ["2026-10-21 (beads-orch-g2f5): selector keeps CLI-driving tests when the CLI import closure changes (D8)", "v0.23.0 (docs-only-gate, beads-orch-cjnm): documentation paths select only their readers (D8)", "undated (beads-orch-h4ie): debt text opens with ## Gate debt, no measured gate times, tester mode (D6)", "2026-11-09: notes on ADR-0163 code move, ADR-0166 debt framework, ADR-0164 review request"]
+links = [
+  { by = "0042", kind = "amends", decisions = ["D2"], declared = false, note = "changed-paths file and report dir in per-run files-* dir under temp_root" },
+  { by = "0049", kind = "amends", decisions = ["D6"], declared = true, note = "debt window holds only gates with the newest counted gate's profile" },
+  { by = "0061", kind = "amends", decisions = ["D1"], declared = false, note = "path gate rules choose the merge command from changed paths" },
+  { by = "0164", kind = "amends", decisions = ["D6"], declared = true, note = "a new debt ticket also requests an architecture review" },
+  { by = "0166", kind = "amends", decisions = ["D6", "D7"], declared = true, note = "debt filed as P1 openspec-candidate; gate_debt_role ignored, doctor warns" },
+]
+
+[[adr]]
+id = "0029"
+in_place = ["2026-11-09: new test-debt ticket calls app.archreview.request_review (ADR-0164); note pointing at ADR-0166"]
+links = [
+  { by = "0034", kind = "amends", decisions = ["D5", "D6", "D7", "D9"], declared = true, note = "exceed rule uses est_s; noise_s; candidate choice and text; two budget columns" },
+  { by = "0049", kind = "amends", decisions = ["D5"], declared = true, note = "added_s and noise from like gates (same gate profile) only" },
+  { by = "0164", kind = "amends", decisions = ["D7"], declared = true, note = "a newly filed test-debt ticket also requests an architecture review" },
+  { by = "0166", kind = "amends", decisions = ["D6", "D7"], declared = true, note = "check is a debt-framework detector on UnitMerged; candidate frame, priority 1" },
+]
+
+[[adr]]
+id = "0030"
+in_place = ["2026-11-06: D5 note on the drain of ADR-0138"]
+links = [
+  { by = "0045", kind = "amends", decisions = ["D3"], declared = false, note = "a schedule hold skips the merge pass, approved merges included" },
+  { by = "0047", kind = "amends", decisions = ["D2", "D6"], declared = true, note = "approve and pending output show the bound tip" },
+  { by = "0090", kind = "amends", decisions = ["D2"], declared = false, note = "a provider approval of a review request also writes the approvals record" },
+  { by = "0138", kind = "amends", decisions = ["D5"], declared = true, note = "drain beside pause --all; pauses answered by AdmissionManager.hold" },
+]
+
+[[adr]]
+id = "0031"
+withdrawn = "one-off test edits paying one change's test debt; no lasting decision"
+in_place = ["2026-10-22 (beads-orch-5qhn.13/.14): Workspace.cycle keeps approve_all(merge=True); D2 narrowed"]
+links = []
+
+[[adr]]
+id = "0032"
+links = [
+  { by = "0037", kind = "amends", decisions = ["D2", "D3"], declared = true, note = "missing-tool and environment-limit questions go to --answerer opus, not the human" },
+  { by = "0071", kind = "amends", decisions = ["D1"], declared = false, note = "worker runs the TEST: command after the repo's $GATE_SETUP, like the gate" },
+]
+
+[[adr]]
+id = "0033"
+links = [
+  { by = "0037", kind = "amends", decisions = ["D5"], declared = false, note = "replay, repeat, deferral, triage order; deferred question records triage_role" },
+  { by = "0046", kind = "amends", decisions = ["D5"], declared = false, note = "one-at-a-time premise gone; deferred notification claimed under the state lock" },
+  { by = "0048", kind = "amends", decisions = ["D5"], declared = false, note = "question_total skips limit-stop questions" },
+  { by = "0082", kind = "amends", decisions = ["D2"], declared = false, note = "fix matching reads the metadata test field first, TEST: line as fallback" },
+]
+
+[[adr]]
+id = "0034"
+in_place = ["Measurements row filled by task 2.2 of the same change (allowed by D6)"]
+links = [
+  { by = "0049", kind = "amends", decisions = ["D2", "D4"], declared = true, note = "noise and wall reference from like gates only" },
+  { by = "0166", kind = "amends", decisions = ["D3", "D4", "D5"], declared = false, note = "filing via debt framework: ensure_ticket per epic key, candidate frame, P1" },
+]
+
+[[adr]]
+id = "0035"
+links = [
+  { by = "0067", kind = "amends", decisions = ["D1"], declared = true, note = "[notify] events may hold tables of event settings" },
+  { by = "0077", kind = "amends", decisions = ["D3"], declared = true, note = "argcomplete is a second optional extra, completion" },
+  { by = "0083", kind = "amends", decisions = ["D1"], declared = false, note = "containers.endpoint is a new secret-capable key" },
+  { by = "0090", kind = "amends", decisions = ["D1"], declared = false, note = "[repos.<db>.review_requests] token is a new secret-capable key" },
+]
+
+[[adr]]
+id = "0036"
+links = []
+
+[[adr]]
+id = "0037"
+links = [
+  { by = "0048", kind = "amends", decisions = ["D8"], declared = true, note = "needs-human triage decided: limit stop goes to the triage answer role first" },
+  { by = "0071", kind = "amends", decisions = [], declared = false, note = "rejected alternative (b), a $GATE_SETUP placeholder, adopted" },
+]
+
+[[adr]]
+id = "0038"
+in_place = ["2026-11-06: D4 note on ADR-0140"]
+links = [
+  { by = "0140", kind = "amends", decisions = ["D4"], declared = true, note = "auto merge is Vcs.auto_merge via MergeService.preview; merge kind resolution" },
+]
+
+[[adr]]
+id = "0039"
+links = []
+
+[[adr]]
+id = "0040"
+links = []
+
+[[adr]]
+id = "0041"
+links = []
+
+[[adr]]
+id = "0042"
+links = []
+
+[[adr]]
+id = "0043"
+withdrawn = "one-off test edits paying one change's test debt; no lasting decision"
+links = []
+
+[[adr]]
+id = "0044"
+links = [
+  { by = "0069", kind = "amends", decisions = ["D8", "D11"], declared = true, note = "model split into four files; index in security-requirements.md" },
+  { by = "0084", kind = "amends", decisions = ["D6"], declared = false, note = "security review marks pre-existing threats; change threats filed in the change" },
+  { by = "0165", kind = "amends", decisions = ["D6"], declared = false, note = "inside integration changes one change-level security review replaces per-ticket ones" },
+]
+
+[[adr]]
+id = "0045"
+in_place = ["2026-10-26 (beads-orch-56qk.5 plan): REQ index lines added before implementation; replaces the Docs paragraph rule"]
+links = [
+  { by = "0064", kind = "amends", decisions = ["D2"], declared = true, note = "machine.toml gains a [host] table with name; 0064 status says it amends 0045, 0045 does not list it" },
+  { by = "0067", kind = "amends", decisions = ["D3"], declared = true, note = "profile gets a notify table, reversing the rejected per-profile notification settings" },
+  { by = "0086", kind = "amends", decisions = ["D8"], declared = false, note = "Config.load reads machine.toml as a layer; schedule.py no longer the only reader" },
+]
+
+[[adr]]
+id = "0046"
+links = [
+  { by = "0049", kind = "amends", decisions = ["D5"], declared = true, note = "gate estimates prefer lines of the active gate profile" },
+  { by = "0052", kind = "amends", decisions = ["D2"], declared = true, note = "jobs claim target keys from inside; wanted keys refused by Pool.start" },
+  { by = "0072", kind = "amends", decisions = ["D6"], declared = true, note = "gate CPU check uses gate_cpu_target; only 0072's status says so, 0046 does not list it" },
+  { by = "0081", kind = "amends", decisions = ["D2"], declared = false, note = "adopts the rejected Beads claim (bd update --claim) for every ticket orch runs" },
+  { by = "0098", kind = "amends", decisions = ["D3", "D6", "D7"], declared = true, note = "a waiting start parks its job and gives its slot back; parked starts go first" },
+  { by = "0110", kind = "amends", decisions = ["D5", "D6"], declared = true, note = "unknown need falls back to wider history before 'waits until nothing else runs'" },
+  { by = "0138", kind = "amends", decisions = ["D3", "D6"], declared = true, note = "resource and count checks move into AdmissionManager, unchanged" },
+  { by = "0146", kind = "amends", decisions = ["D7"], declared = true, note = "a waiting release gate goes first and holds other gates; FIFO otherwise" },
+]
+
+[[adr]]
+id = "0047"
+links = []
+
+[[adr]]
+id = "0048"
+links = []
+
+[[adr]]
+id = "0049"
+links = [
+  { by = "0064", kind = "amends", decisions = ["D1", "D2", "D3", "D4", "D5", "D6"], declared = true, note = "profile becomes (host, effective workers, nice); 0049 status does not list it" },
+  { by = "0166", kind = "amends", decisions = ["D4"], declared = false, note = "gate debt now filed as a candidate via the debt framework; unverified overlap" },
+]
+
+[[adr]]
+id = "0050"
+links = [
+  { by = "0052", kind = "amends", decisions = [], declared = true, note = "rejected 'hold ticket merges during release' narrowed: steps 3-5 run under a claim" },
+  { by = "0103", kind = "amends", decisions = ["D1", "D2", "D3", "D4"], declared = true, note = "rules also apply to the release pipeline kind (body note only)" },
+]
+
+[[adr]]
+id = "0051"
+in_place = ["beads-orch-xz53: D2 scan regex and implementation regex changed to allow ids after a CSI sequence"]
+links = [
+  { by = "0055", kind = "amends", decisions = ["D2", "D3"], declared = true, note = "count up to first gap >100 with reservations; prune against base's counted top" },
+]
+
+[[adr]]
+id = "0052"
+links = []
+
+[[adr]]
+id = "0055"
+links = []
+
+[[adr]]
+id = "0056"
+links = []
+
+[[adr]]
+id = "0057"
+links = [
+  { by = "0132", kind = "amends", decisions = ["D7", "D8"], declared = false, note = "orch queue built from read model (dispatchable + order_ready), running-ancestor filter" },
+]
+
+[[adr]]
+id = "0058"
+in_place = ["2026-10-29 (beads-orch-ilyn): docs extra gains sphinxcontrib-mermaid; mermaid fences as directives"]
+links = [
+  { by = "0074", kind = "amends", decisions = ["D6"], declared = true, note = "toctree 'Ideas and decisions' no longer lists docs/decisions.md" },
+  { by = "0077", kind = "amends", decisions = ["D5"], declared = false, note = "'keyring stays the only runtime extra' false: completion extra added" },
+  { by = "0086", kind = "amends", decisions = ["D9"], declared = false, note = "rejected central key table now exists; config reference reads the catalog" },
+  { by = "0095", kind = "amends", decisions = ["D9"], declared = false, note = "generated references link to the mechanism guide (only 'extends')" },
+]
+
+[[adr]]
+id = "0061"
+in_place = ["2026-10-29 (beads-orch-1ojq): measured saving of the docs rule recorded", "2026-11-09: note that the code moved to services/adapters/app gate modules (ADR-0163)"]
+links = []
+
+[[adr]]
+id = "0062"
+links = [
+  { by = "0073", kind = "amends", decisions = ["D2"], declared = true, note = "follow-up filed at change merge as (unreleased); release check only when both listed" },
+  { by = "0103", kind = "amends", decisions = ["D1"], declared = false, note = "example steps put release in the change pipeline, now deprecated" },
+  { by = "0129", kind = "amends", decisions = ["D1", "D3"], declared = true, note = "follow-up filed by each pass from a request keyed to the change merge commit" },
+]
+
+[[adr]]
+id = "0063"
+links = [
+  { by = "0107", kind = "amends", decisions = ["D5"], declared = false, note = "show adds sizes, cuts, the budget and --tool (only 'builds on')" },
+]
+
+[[adr]]
+id = "0064"
+links = []
+
+[[adr]]
+id = "0065"
+links = [
+  { by = "0067", kind = "amends", decisions = ["D5"], declared = true, note = "notifications feature counts [notify] channels and checks channel names" },
+  { by = "0095", kind = "amends", decisions = ["D1", "D5", "D6"], declared = false, note = "default_on features, keys 0..8, every mechanism a feature, unit guard (0095 says 'extends')" },
+]
+
+[[adr]]
+id = "0067"
+links = [
+  { by = "0129", kind = "amends", decisions = ["D9"], declared = false, note = "merge and run info events sent by domain-event subscribers, not inline" },
+]
+
+[[adr]]
+id = "0068"
+links = [
+  { by = "0077", kind = "amends", decisions = ["D1", "D2", "D4"], declared = true, note = "eval loader replaced by three static argcomplete loaders; D3 kept" },
+]
+
+[[adr]]
+id = "0069"
+links = []
+
+[[adr]]
+id = "0071"
+links = []
+
+[[adr]]
+id = "0072"
+links = [
+  { by = "0098", kind = "amends", decisions = ["D2", "D4"], declared = true, note = "gate share counts only running gates; cpu_target also for gates; new reason texts" },
+]
+
+[[adr]]
+id = "0073"
+links = [
+  { by = "0103", kind = "amends", decisions = ["D3"], declared = true, note = "release versions only follow-ups whose commit the tag contains" },
+  { by = "0129", kind = "supersedes", decisions = ["D1", "D2", "D3", "D4"], declared = true, note = "filed by the pass at the change merge; unreleased -> follow_ups; only D5 survives" },
+]
+
+[[adr]]
+id = "0074"
+links = [
+  { by = "0076", kind = "amends", decisions = ["D2", "D8"], declared = true, note = "registry gains human writer and retired field; fourth command retire" },
+  { by = "0107", kind = "amends", decisions = ["D7"], declared = false, note = "prompt budget caps and cuts the decisions part per tool (layering unverified)" },
+]
+
+[[adr]]
+id = "0075"
+links = [
+  { by = "0111", kind = "amends", decisions = ["D4"], declared = true, note = "waiting plan of a non-expedited batch parks for an expedited one" },
+  { by = "0117", kind = "amends", decisions = ["D2", "D3"], declared = true, note = "change count holds bug batches and mini changes; slots granted by priority" },
+  { by = "0118", kind = "amends", decisions = ["D1", "D4", "D6"], declared = true, note = "propose only into a free slot; early runs and propose_early removed" },
+  { by = "0151", kind = "amends", decisions = ["D6"], declared = false, note = "propose_early refused at load instead of ignored" },
+]
+
+[[adr]]
+id = "0076"
+links = []
+
+[[adr]]
+id = "0077"
+links = []
+
+[[adr]]
+id = "0078"
+links = [
+  { by = "0082", kind = "amends", decisions = ["D1"], declared = false, note = "planner TEST: format line dropped; examples move to result field test_commands" },
+]
+
+[[adr]]
+id = "0079"
+links = []
+
+[[adr]]
+id = "0080"
+links = [
+  { by = "0139", kind = "amends", decisions = ["D1"], declared = true, note = "shadow flow engine reads the definition while the flow runs" },
+  { by = "0144", kind = "amends", decisions = ["D1", "D2"], declared = true, note = "engine runs ticket and review levels; drift check leaves them" },
+  { by = "0161", kind = "amends", decisions = ["D1", "D2"], declared = true, note = "engine runs change and archive levels; drift check leaves change level" },
+]
+
+[[adr]]
+id = "0081"
+links = [
+  { by = "0082", kind = "amends", decisions = ["D2"], declared = false, note = "orch writes and unsets a second metadata key `test`, against 'never another key'" },
+]
+
+[[adr]]
+id = "0082"
+links = []
+
+[[adr]]
+id = "0083"
+links = []
+
+[[adr]]
+id = "0084"
+links = [
+  { by = "0165", kind = "amends", decisions = ["D1"], declared = false, note = "change security review counts as a member review; threats land below the epic" },
+]
+
+[[adr]]
+id = "0085"
+links = [
+  { by = "0143", kind = "amends", decisions = ["D4", "D6"], declared = true, note = "graph renders from the read model; ready-to-merge step and queue positions changed" },
+]
+
+[[adr]]
+id = "0086"
+links = []
+
+[[adr]]
+id = "0088"
+links = []
+
+[[adr]]
+id = "0090"
+in_place = ["2026-11-01 (beads-orch-o5mg.24): approvals_at_head, GitLab per-tip approval baseline (D3, D5, D6)"]
+links = []
+
+[[adr]]
+id = "0091"
+links = [
+  { by = "0114", kind = "amends", decisions = ["D1"], declared = true, note = "template placeholders $SCHEMAS_CLAUSE/$FORMATS_SENTENCE; $SCHEMAS_DIR is (none) when unset" },
+]
+
+[[adr]]
+id = "0095"
+links = []
+
+[[adr]]
+id = "0096"
+links = []
+
+[[adr]]
+id = "0097"
+links = [
+  { by = "0109", kind = "amends", decisions = ["D2", "D4", "D9"], declared = true, note = "bug rows budgeted in a bug step; bug fields and fold from that step; batch bugs from folds" },
+  { by = "0117", kind = "amends", decisions = ["D8"], declared = true, note = "a bug batch takes a max_changes slot and can wait for one" },
+]
+
+[[adr]]
+id = "0098"
+links = [
+  { by = "0146", kind = "amends", decisions = ["D7"], declared = true, note = "FIFO except a waiting release gate, which goes first" },
+  { by = "0171", kind = "amends", decisions = [], declared = true, note = "lifts the non-goals on parked jobs in orch status and the pool.json shape" },
+]
+
+[[adr]]
+id = "0099"
+links = []
+
+[[adr]]
+id = "0100"
+in_place = ["beads-orch-vo030: only the last meaningful line of each stream is read (D1, D2)", "beads-orch-79b0: hook-trace lines skipped before the literal (D1)"]
+links = []
+
+[[adr]]
+id = "0102"
+links = []
+
+[[adr]]
+id = "0103"
+links = [
+  { by = "0129", kind = "amends", decisions = ["D6"], declared = true, note = "release-trigger subscriber is the one writer of the trigger, after the close" },
+  { by = "0140", kind = "amends", decisions = ["D4"], declared = true, note = "release sub-steps 3 and 5 run through the merge service; run records merged_back" },
+  { by = "0145", kind = "amends", decisions = ["D6"], declared = true, note = "orch also carries the release flag from candidates and bug-batch members" },
+  { by = "0118", kind = "amends", decisions = ["D7"], declared = false, note = "release after propose in the change pipeline no longer accepted (warning, then skip)" },
+  { by = "0151", kind = "amends", decisions = ["D7"], declared = false, note = "release after propose in the change pipeline refused at load" },
+]
+
+[[adr]]
+id = "0105"
+in_place = ["2026-11-09 (beads-orch-2813o): plans without an OpenSpec ref and 2+ tickets also open a mini change (against own non-goal)", "beads-orch-un39: ## Replanned scope section; replanner.md and reviewer.md changed (against D4 no prompt change)"]
+links = [
+  { by = "0117", kind = "amends", decisions = ["D1"], declared = true, note = "a mini change takes a change slot at once, also over max_changes" },
+  { by = "0137", kind = "amends", decisions = ["D3"], declared = true, note = "merge kind mini-change; merge service after-effect finishes it; _finish_replan removed" },
+]
+
+[[adr]]
+id = "0107"
+in_place = ["beads-orch-stse: budget clamped to an argv-safe 120 000 bytes for argv strategies (new decision, voids Known limit)"]
+links = []
+
+[[adr]]
+id = "0108"
+in_place = ["2026-11-05 (beads-orch-210c): a rerun with an estimate is stopped past max(60 s, factor x estimate) (D7)"]
+links = [
+  { by = "0166", kind = "amends", decisions = ["D6"], declared = false, note = "gate debt filed as P1 candidate without role; gate_debt_role ignored; REQ-537 modified" },
+]
+
+[[adr]]
+id = "0109"
+links = [
+  { by = "0120", kind = "amends", decisions = ["D1", "D2", "D3", "D5"], declared = true, note = "third shortlist step; final summaries cover the shortlist only; shortlist budget rule" },
+  { by = "0128", kind = "amends", decisions = ["D5"], declared = true, note = "final step trims context and previous before shortening summary titles" },
+]
+
+[[adr]]
+id = "0110"
+links = [
+  { by = "0117", kind = "amends", decisions = ["D1"], declared = true, note = "the ticket a running merge job merges does not count toward wip_limit" },
+]
+
+[[adr]]
+id = "0111"
+links = [
+  { by = "0118", kind = "amends", decisions = ["D4", "D7"], declared = true, note = "run after a park and run for a parked proposal are runs for a free slot" },
+  { by = "0117", kind = "amends", decisions = ["D4"], declared = false, note = "expedited batch plans at once over the limit instead of waiting at its plan" },
+  { by = "0145", kind = "amends", decisions = [], declared = true, note = "Context: _carry_expedite moved to app/propagation.apply worker" },
+]
+
+[[adr]]
+id = "0113"
+in_place = ["2026-11-09: new flaky ticket calls app.archreview.request_review (ADR-0164)"]
+links = [
+  { by = "0166", kind = "amends", decisions = ["D3"], declared = false, note = "filing via debt framework; state flaky_debt replaced by debt[flaky-debt]; REQ-558/560 modified" },
+  { by = "0164", kind = "amends", decisions = ["D3"], declared = true, note = "a newly filed flaky ticket also requests an architecture review" },
+]
+
+[[adr]]
+id = "0114"
+links = []
+
+[[adr]]
+id = "0115"
+links = []
+
+[[adr]]
+id = "0117"
+links = [
+  { by = "0138", kind = "amends", decisions = ["D8", "D10"], declared = false, note = "change-slot rules moved into the admission manager; in-place amendment of ADR-0138: gate waits count toward WIP" },
+]
+
+[[adr]]
+id = "0118"
+links = [
+  { by = "0151", kind = "amends", decisions = ["D5", "D6"], declared = true, note = "propose_early and release after propose refused at load instead of warned/ignored" },
+]
+
+[[adr]]
+id = "0119"
+links = [
+  { by = "0122", kind = "amends", decisions = ["D2"], declared = true, note = "provisional event version from the outbox until unit records exist" },
+  { by = "0133", kind = "amends", decisions = ["D2", "D3"], declared = true, note = "epilogue order close, transition, emit; ticket events take saved record version" },
+  { by = "0168", kind = "amends", decisions = ["D6", "D8"], declared = false, note = "platform layer added, legacy layer emptied by moves; rejected 'move modules first' reversed" },
+]
+
+[[adr]]
+id = "0120"
+links = []
+
+[[adr]]
+id = "0122"
+links = [
+  { by = "0129", kind = "amends", decisions = ["D6", "D7"], declared = true, note = "more reactions become subscribers; event fields data, change, target/commit, finished" },
+  { by = "0133", kind = "amends", decisions = ["D4"], declared = true, note = "ticket events carry the saved record version; outbox rule only for version 0" },
+]
+
+[[adr]]
+id = "0124"
+links = [
+  { by = "0133", kind = "amends", decisions = ["D6"], declared = true, note = "ticket events switch from the outbox rule to the saved record version" },
+  { by = "0144", kind = "amends", decisions = ["D3"], declared = true, note = "records store the flow node instead of constant state 'recorded'" },
+]
+
+[[adr]]
+id = "0125"
+links = [
+  { by = "0168", kind = "amends", decisions = ["D2"], declared = false, note = "beads.py moved into adapters/beads (was: stays, adapter wraps it); git adapter became a package" },
+]
+
+[[adr]]
+id = "0128"
+links = []
+
+[[adr]]
+id = "0129"
+links = [
+  { by = "0145", kind = "amends", decisions = ["D1"], declared = true, note = "subscriber flag-propagation added as row 6" },
+]
+
+[[adr]]
+id = "0131"
+links = [
+  { by = "0161", kind = "amends", decisions = ["D3"], declared = true, note = "flow engine checks change-level transitions; records store node" },
+]
+
+[[adr]]
+id = "0132"
+links = [
+  { by = "0138", kind = "amends", decisions = ["D4"], declared = false, note = "waiting reasons come from the admission manager; change-slot listed before sub-tickets" },
+]
+
+[[adr]]
+id = "0133"
+links = [
+  { by = "0137", kind = "amends", decisions = [], declared = true, note = "non-goal changed: bug batch merge moves in B2, not B3" },
+  { by = "0140", kind = "amends", decisions = ["D4"], declared = true, note = "finish_merged recovery replaced by MergeService.resume of a saved step" },
+  { by = "0163", kind = "amends", decisions = ["D3"], declared = false, note = "adapters/gate.py GitGateRunner replaced by app.gate.TicketGate" },
+]
+
+[[adr]]
+id = "0135"
+links = []
+
+[[adr]]
+id = "0136"
+links = []
+
+[[adr]]
+id = "0137"
+links = [
+  { by = "0140", kind = "amends", decisions = ["D6"], declared = true, note = "change_ready loses its merged case; resume of the saved merge step finishes it" },
+]
+
+[[adr]]
+id = "0138"
+in_place = ["2026-11-09 (beads-orch-7jlh8): gate waits behind a target's first gate count toward WIP; stage-3 starts held (changes D2, D4)"]
+links = [
+  { by = "0146", kind = "amends", decisions = [], declared = true, note = "context goal/non-goal: waiting release gate goes first and holds other gates" },
+]
+
+[[adr]]
+id = "0139"
+links = [
+  { by = "0144", kind = "amends", decisions = ["D3", "D4", "D5", "D6", "D8"], declared = true, note = "engine drives transitions, shadow removed; D1, D2, D7 survive" },
+  { by = "0148", kind = "amends", decisions = ["D5"], declared = true, note = "pre-gate failure and retry read as flow steps" },
+  { by = "0152", kind = "amends", decisions = ["D5"], declared = true, note = "approval in another process and retry after escalation read as flow steps" },
+  { by = "0161", kind = "amends", decisions = [], declared = true, note = "Migration plan: pipeline level stays a description" },
+]
+
+[[adr]]
+id = "0140"
+links = [
+  { by = "0155", kind = "amends", decisions = ["D5"], declared = true, note = "resume drops steps of unconfigured repos and mis-keyed entries" },
+]
+
+[[adr]]
+id = "0143"
+links = [
+  { by = "0144", kind = "amends", decisions = ["D4"], declared = false, note = "ticket/review rows with a record take their stored node; D4 table is only the fallback" },
+  { by = "0161", kind = "amends", decisions = ["D6"], declared = false, note = "change/archive rows with a record take their stored node; D6 rules only the fallback" },
+]
+
+[[adr]]
+id = "0144"
+links = [
+  { by = "0157", kind = "amends", decisions = ["D2", "D4"], declared = true, note = "conflict-sendbacks bound; release renews used-up send-back counters; conflict edges renamed" },
+  { by = "0161", kind = "amends", decisions = ["D3", "D5"], declared = true, note = "same effect order and refusal hold for change and archive levels in app/changeflow" },
+]
+
+[[adr]]
+id = "0145"
+links = [
+  { by = "0166", kind = "amends", decisions = ["D1"], declared = false, note = "test-debt candidate gets priority 1 unless the propagated priority is higher" },
+]
+
+[[adr]]
+id = "0146"
+links = []
+
+[[adr]]
+id = "0148"
+withdrawn = "stopgap for the flow shadow that ADR-0144 removed"
+links = [
+  { by = "0152", kind = "amends", decisions = ["D3"], declared = true, note = "retry rule also covers attempt-gate and replan" },
+]
+
+[[adr]]
+id = "0150"
+links = []
+
+[[adr]]
+id = "0151"
+links = []
+
+[[adr]]
+id = "0152"
+withdrawn = "stopgap for the flow shadow that ADR-0144 removed"
+links = []
+
+[[adr]]
+id = "0155"
+links = []
+
+[[adr]]
+id = "0157"
+links = []
+
+[[adr]]
+id = "0158"
+links = []
+
+[[adr]]
+id = "0160"
+links = []
+
+[[adr]]
+id = "0161"
+links = [
+  { by = "0165", kind = "amends", decisions = ["D3"], declared = true, note = "new node security-review, four edges, guards on tickets>archive and tickets>change-merge" },
+]
+
+[[adr]]
+id = "0163"
+links = [
+  { by = "0168", kind = "amends", decisions = ["D3"], declared = false, note = "gatebackends moved to adapters/ with no shim; D3 kept beads_orch.gatebackends public" },
+]
+
+[[adr]]
+id = "0164"
+links = [
+  { by = "0166", kind = "amends", decisions = ["D2"], declared = false, note = "request_review called once from the debt filing function, not from three checks" },
+]
+
+[[adr]]
+id = "0165"
+in_place = ["2026-11-09 (beads-orch-gu8ff.18): D1 due rule reads no label; every integration-branch change"]
+links = []
+
+[[adr]]
+id = "0166"
+links = []
+
+[[adr]]
+id = "0168"
+links = []
+
+[[adr]]
+id = "0169"
+links = []
+
+[[adr]]
+id = "0171"
+links = []

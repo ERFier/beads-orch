@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-30 · Ticket `beads-orch-qe0f` · Spec `openspec/changes/parallel-changes` · Amends ADR-0026 ("one run at a time per repo" stays; the `plan` step gets a slot limit; early runs) · Builds on ADR-0019 (integration branches, `merge_into`), ADR-0038 (`integration_conflict_role`) · Amended by [ADR-0111](0111-expedite-ranking.md) (Decision 4: a waiting plan of a non-expedited batch parks for an expedited batch; parked proposals go before the rest of the ranking) and [ADR-0117](0117-work-limits.md) (Decisions 2 and 3: the change count holds bug batches and mini changes; slots are granted by priority; expedited batches do not wait) · Amended by [ADR-0118](0118-propose-free-slot.md) (Decisions 1, 4 and 6: `propose` only into a free slot, runs for a free slot replace early runs, `propose_early` removed and ignored)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0111](0111-expedite-ranking.md) (D4): waiting plan of a non-expedited batch parks for an expedited one; [ADR-0117](0117-work-limits.md) (D2, D3): change count holds bug batches and mini changes; slots granted by priority; [ADR-0118](0118-propose-free-slot.md) (D1, D4, D6): propose only into a free slot; early runs and propose_early removed; [ADR-0151](0151-refuse-propose-early.md) (D6): propose_early refused at load instead of ignored.
+
 ## Context
 
 - **Agents mostly run one at a time.** The journal of 2026-10-29 (`max_parallel 2` since 2026-10-28) shows an average agent concurrency of 1.10: 5.8 h of agent time in 5.3 h of wall time with an agent running. Eight changes were merged that day, about one every 2 h.

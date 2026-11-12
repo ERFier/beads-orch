@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-20 · Builds on ADR-0004 (stdlib-only runtime package), ADR-0015 (agent strategies, `provider`, `family`, `model`), ADR-0016 (tool lists, `choose_tool`, paused providers), ADR-0019 (`merge_into`, compare-and-swap), ADR-0023 (doctor check registry), ADR-0026 (`propose_role`; format)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0088](0088-model-tiers.md) (D5): roles with tier pick tools by tier; D5 holds only for roles without tier; [ADR-0158](0158-more-impl-simple.md) (D1, D3): planner aims for smallest-scope role again; impl-simple default names files; [ADR-0165](0165-change-security-review.md) (D5): no per-ticket security swap in a change with one change security review. Edited in place: undated (beads-orch-o7qw): change merge also carries the epic's Reviewed-by trailer (D6); contradicts own rejected alternative.
+
 ## Context
 
 The bundled planner prompts name the workspace's roles from a fixed text, which tool runs a role is visible only in `orch.toml`, and reviews stay within one model family (`openspec/changes/role-routing/proposal.md`, "Why"):

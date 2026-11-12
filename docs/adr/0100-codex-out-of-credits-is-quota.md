@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-02 · Amends ADR-0016 Decision 4 (the `codex` strategy's classify); Decisions 1 and 2 amended by beads-orch-vo030 · Builds on ADR-0015 (strategies, providers, pauses) and ADR-0016 (Decision 4 "no message patterns" until a literal is observed)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Edited in place: beads-orch-vo030: only the last meaningful line of each stream is read (D1, D2); beads-orch-79b0: hook-trace lines skipped before the literal (D1).
+
 ## Context
 
 On 2026-11-02 from about 05:24 UTC the OpenAI workspace ran out of credits. `codex exec` printed `ERROR: Your workspace is out of credits. Ask your workspace owner to refill in order to continue.` and exited without a result file. The `codex` strategy had no `classify`, so orch counted every run as an `agent` failure. Ticket `pgif.5` escalated from `impl-simple` to `impl-complex`, and reviews `r32a.3`, `pgif.5.1` and `g6he.1` (cross-family, so codex only) went to needs-human. With the review cap held, orch sat idle for more than 40 minutes and gave no notice of the real cause.

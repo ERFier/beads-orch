@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-15 · Amended: 2026-10-29 (loop passes in integration tests; see the Amendment section at the end) · Builds on ADR-0004 (stdlib only at runtime, dev tools in the `dev` extra), ADR-0011 (merge gate), ADR-0013 (gate reuse by tree), ADR-0018 (failing test ids from `FAILED`/`ERROR` lines)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Edited in place: 2026-10-29 (beads-orch-cbds, test-harness-hygiene): integration tests may run single loop passes.
+
 ## Context
 
 orch's own test suite is the largest cost in this repo's loop (`openspec/changes/test-tiers/proposal.md`, "Why"):

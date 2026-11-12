@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-10-25 · Amends ADR-0032 Decisions 2 and 3 (who the missing-tool and environment-limit rules send the agent to) · Builds on ADR-0008 (`orch-agent ask` on stdin, idempotent replay), ADR-0015 (answer runs, continuation of a run without a result), ADR-0022 (run journal), ADR-0033 (third-question replan routing, deferred notifications) and the project decision of 2026-10-24 (orch supervises itself) · Amended by ADR-0048 (Decision 8, part 4: needs-human triage)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0048](0048-needs-human-triage.md) (D8): needs-human triage decided: limit stop goes to the triage answer role first; [ADR-0071](0071-gate-setup-placeholder.md): rejected alternative (b), a $GATE_SETUP placeholder, adopted.
+
 ## Context
 
 **Most questions to the human were about the test environment or the test scope.** From 2026-10-23 to 2026-10-24, 9 of the last 10 questions that agents addressed to the human were of this kind (question files in `.orchestra/questions/`):

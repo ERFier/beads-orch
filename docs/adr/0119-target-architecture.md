@@ -2,6 +2,8 @@
 
 Status: Accepted · Date: 2026-11-05 · Ticket `beads-orch-7eqh` (groundwork, by hand) · Builds on [ADR-0004](0004-stdlib-only-applies-to-the-runtime-package.md) (no runtime dependency), [ADR-0019](0019-integration-branches-and-merges-outside-the-checkout.md) (merges outside the checkout) and [ADR-0080](0080-flow-show.md) (the flow as data)
 
+> **Status today** (generated from later ADRs, see the [ADR index](index.md)): Amended by [ADR-0122](0122-events-outbox.md) (D2): provisional event version from the outbox until unit records exist; [ADR-0133](0133-merge-service.md) (D2, D3): epilogue order close, transition, emit; ticket events take saved record version; [ADR-0168](0168-legacy-dissolution.md) (D6, D8): platform layer added, legacy layer emptied by moves; rejected 'move modules first' reversed.
+
 ## Context
 
 The user approved a rework of orch's architecture on 2026-11-05 (~08:20 UTC). Facts behind it:
