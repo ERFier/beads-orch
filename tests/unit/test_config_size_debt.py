@@ -28,8 +28,9 @@ def test_req730_budget_path_outside_repo(tmp_path, value):
 
 
 @pytest.mark.parametrize("value", ["-1", "true", '"3"'], ids=["negative", "bool", "string"])
-def test_req730_target_not_non_negative_integer(tmp_path, value):
-    repo = f'size_budget = "size-budget.toml"\nsize_debt_target = {value}\n'
+@pytest.mark.parametrize("budget", ['size_budget = "size-budget.toml"\n', ""], ids=["set", "unset"])
+def test_req730_target_not_non_negative_integer(tmp_path, value, budget):
+    repo = f"{budget}size_debt_target = {value}\n"
     fails(tmp_path, "size_debt_target", repo=repo)
 
 

@@ -861,8 +861,6 @@ hooks.register_feature(
             "repos.*.gate_target_s",
             "repos.*.test_budget_s",
             "repos.*.flaky_debt_threshold",
-            "repos.*.size_budget",
-            "repos.*.size_debt_target",
         ),
     ),
     module=__name__,
