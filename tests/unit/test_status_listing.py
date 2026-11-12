@@ -50,7 +50,8 @@ def test_ticket_with_both_labels_is_listed_once(monkeypatch, capsys):
     )
     monkeypatch.setattr(status, "_inflight_lines", lambda *a: [])
     monkeypatch.setattr(status, "_pipeline_lines", lambda *a: [])
-    monkeypatch.setattr(status, "_job_lines", lambda s: ([], set()))
+    monkeypatch.setattr(status, "_job_snapshot", lambda s: {"rows": [], "waiting": []})
+    monkeypatch.setattr(status, "_job_lines", lambda *a: ([], set()))
     monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})
@@ -300,3 +301,184 @@ def test_req636_files_of_an_older_orch(tmp_path, monkeypatch, capsys):
     assert capsys.readouterr().out.strip() == OLDER_ALL
     questions.cmd_questions(SimpleNamespace(triaged=True, all=False))
     assert capsys.readouterr().out.strip() == OLDER_TRIAGED
+
+
+def _parked_state(monkeypatch, tmp_path, parked_at):
+    """Two counted jobs, a parked ticket job, a parked merge, a parked ticketless start and a
+    start refused for memory (parked too); the pool.json rows name the pool job of each."""
+    import json
+
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    rows = [
+        {"label": "t-3: attempt", "work": "attempt gate", "reason": "max_gates 0 reached"},
+        {"label": "app: merge", "work": "merge gate", "reason": "max_gates 0 reached"},
+        {
+            "label": "t-5: attempt",
+            "work": "attempt",
+            "reason": "memory: need 100 MB, free 50 MB above reserve 512 MB",
+        },
+    ]
+    pool_rows = [
+        r | {"mem_mb": 100, "cores": 1.5, "job": job, "parked": True, "parked_since": parked_at}
+        for r, job in zip(rows, ("3-1", "3-2", "3-3"), strict=True)
+    ]
+    (tmp_path / "pool.json").write_text(json.dumps(pool_rows))
+    runs = {
+        "1-1": {"kind": "ticket", "db": "app", "tid": "t-1", "started": parked_at},
+        "1-2": {"kind": "ticket", "db": "app", "tid": "t-2", "started": parked_at},
+        "3-1": {"kind": "ticket", "db": "app", "tid": "t-3", "started": parked_at},
+        "3-2": {"kind": "merge", "db": "app", "merging": "t-4", "started": parked_at},
+        "3-3": {"kind": "ticket", "db": "app", "tid": None, "started": parked_at},
+    }
+    return {"runs": runs}
+
+
+def test_parked_jobs_are_marked_and_counted(monkeypatch, tmp_path):
+    """Two counted jobs and three parked ones of three kinds: counts and marks follow the job."""
+    from datetime import datetime
+
+    parked_at = "2026-11-09T19:50:00Z"
+    s = _parked_state(monkeypatch, tmp_path, parked_at)
+    since = f"{datetime.fromisoformat(parked_at).astimezone():%H:%M}"
+
+    assert status._job_counts(status._job_snapshot(s)) == (2, 3)
+    assert status._jobs_heading(SimpleNamespace(max_parallel=4, max_gates=2), 2, 3) == (
+        "Jobs (2 of max_parallel 4 counted, 3 parked; max_gates 2):"
+    )
+    assert status._jobs_heading(SimpleNamespace(max_parallel=4, max_gates=2), 2, 0) == (
+        "Jobs (2 of max_parallel 4 counted, 0 parked; max_gates 2):"
+    )
+    lines, _ = status._job_lines(s, status._job_snapshot(s))
+    marked = [x for x in lines if "parked:" in x]
+    assert len(marked) == 3
+    (ticket,) = [x for x in marked if x.startswith("  3-1 ")]
+    assert ticket.endswith(f", parked: waiting for attempt gate capacity since {since}")
+    (merge,) = [x for x in marked if x.startswith("  3-2 ")]
+    assert merge.endswith(f", merging t-4, parked: waiting for merge gate capacity since {since}")
+    (ticketless,) = [x for x in marked if x.startswith("  3-3 ")]
+    assert ticketless.endswith(
+        f", parked: memory: need 100 MB, free 50 MB above reserve 512 MB since {since}"
+    )
+    assert not [x for x in lines if x.startswith("  1-") and "parked" in x]
+
+
+def _status_env(monkeypatch, s):
+    """cmd_status with the given job state and every other section stubbed out."""
+    monkeypatch.setattr(status, "load_state", lambda: s)
+    real_active = schedule.Active
+    monkeypatch.setattr(schedule, "Active", lambda: real_active(max_parallel=4, max_gates=2))
+    monkeypatch.setattr(readmodel, "build", lambda *a, **kw: project(Facts((), Need.CLOSED)))
+    monkeypatch.setattr(status, "_question_dicts", lambda: [])
+    monkeypatch.setattr("beads_orch.app.loop.recovery._orphaned_in_progress", lambda **kw: [])
+    monkeypatch.setattr("beads_orch.app.loop.recovery._claimed_in_progress", lambda o: [])
+    monkeypatch.setattr(status, "_inflight_lines", lambda *a: [])
+    monkeypatch.setattr(status, "_pipeline_lines", lambda *a: [])
+    monkeypatch.setattr(status, "_activity_lines", lambda now: [])
+    monkeypatch.setattr(status, "_refusal_line", lambda: None)
+    monkeypatch.setattr(status, "_merge_refusal_line", lambda: None)
+    monkeypatch.setattr(status, "_changes_lines", lambda m: [])
+    monkeypatch.setattr(schedule, "settings_path", lambda: Path("/nonexistent/schedule.json"))
+    monkeypatch.setattr(schedule, "load", lambda path: None)
+    monkeypatch.setattr(C, "tools", {}, raising=False)
+
+
+def test_status_prints_the_counts_heading_with_and_without_parked_jobs(
+    monkeypatch, tmp_path, capsys
+):
+    parked_at = "2026-11-09T19:50:00Z"
+    s = _parked_state(monkeypatch, tmp_path, parked_at)
+    _status_env(monkeypatch, s)
+
+    status.cmd_status(None)
+    out = capsys.readouterr().out
+    assert "Jobs (2 of max_parallel 4 counted, 3 parked; max_gates 2):" in out
+
+    (tmp_path / "pool.json").write_text("[]")
+    status.cmd_status(None)
+    out = capsys.readouterr().out
+    assert "Jobs (5 of max_parallel 4 counted, 0 parked; max_gates 2):" in out
+    assert "parked:" not in out
+
+
+def test_status_reads_pool_json_once_so_heading_and_marks_agree(monkeypatch, tmp_path, capsys):
+    """A job that resumes while status runs must not split the heading from the job lines."""
+    from beads_orch.app import pool
+
+    parked_at = "2026-11-09T19:50:00Z"
+    s = _parked_state(monkeypatch, tmp_path, parked_at)
+    _status_env(monkeypatch, s)
+    real_read = pool.read_waiting
+    reads = []
+
+    def resumed_between_reads(path):
+        reads.append(path)
+        rows = real_read(path)
+        (tmp_path / "pool.json").write_text("[]")  # the parked jobs get their slots now
+        return rows
+
+    monkeypatch.setattr(pool, "read_waiting", resumed_between_reads)
+    status.cmd_status(None)
+    text = capsys.readouterr().out
+
+    assert len(reads) == 1
+    assert "Jobs (2 of max_parallel 4 counted, 3 parked; max_gates 2):" in text
+    assert sum("parked: " in x for x in text.splitlines()) == 3
+    assert "Waiting:" in text
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        pytest.param({}, id="older-orch-rows-without-job-or-parked"),
+        pytest.param({"job": 7, "parked": "yes", "parked_since": 5}, id="malformed-types"),
+        pytest.param({"job": "", "parked": True}, id="empty-job"),
+    ],
+)
+def test_rows_that_are_not_valid_parked_rows_count_as_not_parked(monkeypatch, tmp_path, extra):
+    import json
+
+    row = {"label": "t-1: attempt gate", "work": "attempt gate", "reason": "max_gates 1 reached"}
+    (tmp_path / "pool.json").write_text(json.dumps([row | extra]))
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    s = {
+        "runs": {
+            "7": {"kind": "ticket", "db": "app", "tid": "t-1", "started": "2026-11-09T19:50:00Z"}
+        }
+    }
+
+    snap = status._job_snapshot(s)
+    assert status._job_counts(snap) == (1, 0)
+    lines, _ = status._job_lines(s, snap)
+    assert not [x for x in lines if "parked" in x]
+
+
+@pytest.mark.parametrize(
+    "since",
+    [
+        pytest.param(None, id="missing"),
+        "yesterday-ish",
+        pytest.param("0001-01-01T00:00:00+23:59", id="boundary"),
+    ],
+)
+def test_parked_job_without_a_readable_since_shows_a_question_mark(monkeypatch, tmp_path, since):
+    import json
+
+    row = {
+        "label": "t-1: attempt gate",
+        "work": "attempt gate",
+        "reason": "max_gates 1 reached",
+        "job": "7",
+        "parked": True,
+    }
+    if since is not None:
+        row["parked_since"] = since
+    (tmp_path / "pool.json").write_text(json.dumps([row]))
+    monkeypatch.setattr(C, "data", tmp_path, raising=False)
+    s = {
+        "runs": {
+            "7": {"kind": "ticket", "db": "app", "tid": "t-1", "started": "2026-11-09T19:50:00Z"}
+        }
+    }
+    snap = status._job_snapshot(s)
+    lines, _ = status._job_lines(s, snap)
+    assert [x for x in lines if "parked:" in x][0].endswith("since ?")
