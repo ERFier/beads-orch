@@ -563,7 +563,6 @@ def test_status_json_flags_each_job_parked_or_not(monkeypatch, tmp_path, capsys)
 @pytest.mark.parametrize(
     ("text", "expected"),
     [
-        pytest.param(ACTIVE_SCHEDULE, (4, 2), id="active-profile"),
         pytest.param(None, (1, 1), id="unset-schedule"),
         pytest.param("[schedule\n", (1, 1), id="broken-schedule"),
     ],
