@@ -73,7 +73,7 @@ Every step group is one branch off develop. It ends with the full gate, a merge 
 
   Verified by the layer and import tests (tests/unit).
 - [x] 9.5 Update `docs/architecture.md` (the module map), `docs/architecture-target.md` (phase 2 done), `docs/extending.md` and the bundled skills that name modules. Verified by executing every `extending.md` import, and by `test_docs_labels`.
-- [ ] 9.6 Integration: run the merge gate (`ruff check . && ruff format --check . && mypy && pytest`) and `openspec validate legacy-dissolution --strict`. Merge, and close `beads-orch-gvnro.13` and the epic `beads-orch-gvnro` with the checks named. Verified by the gate log, the validate output and `bd show`.
+- [x] 9.6 Integration: run the merge gate (`ruff check . && ruff format --check . && mypy && pytest`) and `openspec validate legacy-dissolution --strict`. Merge, and close `beads-orch-gvnro.13` and the epic `beads-orch-gvnro` with the checks named. Verified by the gate log, the validate output and `bd show`.
 
 ## Workflow follow-up
 
