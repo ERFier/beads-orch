@@ -5,8 +5,9 @@ from __future__ import annotations
 import threading
 from types import SimpleNamespace
 
-from beads_orch import cli
 from beads_orch.app import pool, readmodel
+from beads_orch.app.cli import common as cli
+from beads_orch.app.cli import status
 from beads_orch.app.loop import common as loop
 from beads_orch.app.loop import jobs
 from beads_orch.app.pipeline import run as pipeline
@@ -149,20 +150,48 @@ def test_dispatch_watchdog_stays_quiet_while_a_job_runs(monkeypatch, tmp_path):
 
 
 def test_merge_refusal_line_sanitizes_db_and_target_independently(monkeypatch, tmp_path):
-    monkeypatch.setattr(cli, "C", SimpleNamespace(data=tmp_path))
-    assert cli._merge_refusal_line() is None
+    _patched = SimpleNamespace(data=tmp_path)
+    monkeypatch.setattr("beads_orch.app.cli.main.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.parser.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.checks.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.show.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.control.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.metrics.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.status.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.approve.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.questions.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.work.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.setup.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.agent.C", _patched)
+    assert status._merge_refusal_line() is None
     pool.write_refusal(
         tmp_path / "merge-refusal.json",
         {"db": "d\nb" + "x" * 300, "target": "develop\n2", "reason": "key k owned by job j"},
     )
-    line = cli._merge_refusal_line()
+    line = status._merge_refusal_line()
     assert line is not None and "\n" not in line
     assert line == "Merge waiting: d -> develop: key k owned by job j"
 
 
 def test_dispatch_status_line_shows_the_refusal(monkeypatch, tmp_path):
-    monkeypatch.setattr(cli, "C", SimpleNamespace(data=tmp_path))
-    assert cli._refusal_line() is None
+    _patched = SimpleNamespace(data=tmp_path)
+    monkeypatch.setattr("beads_orch.app.cli.main.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.parser.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.checks.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.show.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.control.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.metrics.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.status.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.approve.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.questions.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.work.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.setup.C", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.agent.C", _patched)
+    assert status._refusal_line() is None
     pool.write_refusal(
         tmp_path / "dispatch-refusal.json", {"ticket": "t-1", "reason": "no free slot"}
     )
@@ -170,7 +199,7 @@ def test_dispatch_status_line_shows_the_refusal(monkeypatch, tmp_path):
         tmp_path / "merge-refusal.json",
         {"db": "db", "target": "develop", "reason": "key db:develop owned by job j-1"},
     )
-    line = cli._refusal_line()
+    line = status._refusal_line()
     assert line is not None and "t-1" in line and "no free slot" in line
 
 
@@ -217,19 +246,40 @@ def _stub_status(monkeypatch, tmp_path):
 
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
     monkeypatch.setattr(C, "tools", {}, raising=False)
-    monkeypatch.setattr(cli, "all_dbs", lambda: ["db"])
-    monkeypatch.setattr(cli, "open_issues", lambda d: [])
-    monkeypatch.setattr(cli, "has_label", lambda d, x, lb: False)
+    monkeypatch.setattr("beads_orch.app.cli.parser.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.checks.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.show.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.candidates.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.control.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.status.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.parser.open_issues", lambda d: [])
+    monkeypatch.setattr("beads_orch.app.cli.parser.has_label", lambda d, x, lb: False)
     monkeypatch.setattr(
         readmodel, "build", lambda s, need, **kw: project(Facts((RepoFacts("db"),), need))
     )
-    monkeypatch.setattr(cli, "load_state", lambda: {"reviews": {}})
+    monkeypatch.setattr("beads_orch.app.cli.parser.load_state", lambda: {"reviews": {}})
+    monkeypatch.setattr("beads_orch.app.cli.checks.load_state", lambda: {"reviews": {}})
+    monkeypatch.setattr("beads_orch.app.cli.show.load_state", lambda: {"reviews": {}})
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", lambda: {"reviews": {}})
+    monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", lambda: {"reviews": {}})
+    monkeypatch.setattr("beads_orch.app.cli.control.load_state", lambda: {"reviews": {}})
+    monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", lambda: {"reviews": {}})
+    monkeypatch.setattr("beads_orch.app.cli.status.load_state", lambda: {"reviews": {}})
+    monkeypatch.setattr("beads_orch.app.cli.approve.load_state", lambda: {"reviews": {}})
+    monkeypatch.setattr("beads_orch.app.cli.questions.load_state", lambda: {"reviews": {}})
+    monkeypatch.setattr("beads_orch.app.cli.work.load_state", lambda: {"reviews": {}})
     monkeypatch.setattr(
-        cli, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+        "beads_orch.app.cli.parser.question_repo",
+        lambda: SimpleNamespace(questions=lambda *a: iter(())),
     )
-    monkeypatch.setattr(cli, "_inflight_lines", lambda *a: [])
-    monkeypatch.setattr(cli, "_pipeline_lines", lambda *a: [])
-    monkeypatch.setattr(cli, "_job_lines", lambda s: ([], set()))
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.question_repo",
+        lambda: SimpleNamespace(questions=lambda *a: iter(())),
+    )
+    monkeypatch.setattr(status, "_inflight_lines", lambda *a: [])
+    monkeypatch.setattr(status, "_pipeline_lines", lambda *a: [])
+    monkeypatch.setattr(status, "_job_lines", lambda s: ([], set()))
     monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})
@@ -237,8 +287,8 @@ def _stub_status(monkeypatch, tmp_path):
     monkeypatch.setattr("beads_orch.app.loop.run._orphaned_in_progress", lambda **kw: [])
     monkeypatch.setattr("beads_orch.app.loop.recovery._claimed_in_progress", lambda o: [])
     monkeypatch.setattr("beads_orch.app.loop.run._claimed_in_progress", lambda o: [])
-    monkeypatch.setattr(cli, "_activity_lines", lambda now: [])
-    monkeypatch.setattr(cli, "_changes_lines", lambda m: [])
+    monkeypatch.setattr(status, "_activity_lines", lambda now: [])
+    monkeypatch.setattr(status, "_changes_lines", lambda m: [])
     monkeypatch.setattr(schedule, "settings_path", lambda: Path("/nonexistent/schedule.json"))
     monkeypatch.setattr(schedule, "load", lambda path: None)
     pool.write_refusal(
@@ -252,7 +302,7 @@ def _stub_status(monkeypatch, tmp_path):
 
 def test_dispatch_status_command_prints_the_refusal(monkeypatch, tmp_path, capsys):
     _stub_status(monkeypatch, tmp_path)
-    cli.cmd_status(None)
+    status.cmd_status(None)
     out = capsys.readouterr().out
     assert "Not starting: t-1 is dispatchable but refused: no free slot" in out
     assert "Merge waiting: db -> develop: key db:develop owned by job j-1" in out
@@ -266,13 +316,14 @@ def test_dispatch_queue_all_command_prints_the_refusal(monkeypatch, tmp_path, ca
     monkeypatch.setattr(cli, "ready", lambda db: [], raising=False)
     monkeypatch.setattr("beads_orch.adapters.beads.bd.ready", lambda db: [])
     monkeypatch.setattr("beads_orch.app.readmodel.ready", lambda db: [])
-    monkeypatch.setattr(cli, "dispatch_pause", lambda s, now: None)
+    monkeypatch.setattr("beads_orch.app.cli.control.dispatch_pause", lambda s, now: None)
+    monkeypatch.setattr("beads_orch.app.cli.status.dispatch_pause", lambda s, now: None)
     monkeypatch.setattr(C, "general", {}, raising=False)
     ns = SimpleNamespace(repo="db", all=True, json=False)
-    assert cli.cmd_queue(ns) == 0
+    assert status.cmd_queue(ns) == 0
     out = capsys.readouterr().out
     assert "Not starting: t-1 is dispatchable but refused: no free slot" in out
     assert "Merge waiting: db -> develop: key db:develop owned by job j-1" in out
     ns = SimpleNamespace(repo="db", all=False, json=False)
-    cli.cmd_queue(ns)
+    status.cmd_queue(ns)
     assert "Not starting" not in capsys.readouterr().out

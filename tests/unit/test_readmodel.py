@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import cli
+from beads_orch.app.cli import approve
 from beads_orch.services.readmodel import (
     ApprovalFacts,
     ChangeFacts,
@@ -228,7 +228,7 @@ def test_ungathered_fields_raise_lookup_error():
 def test_req617_marker_text_per_kind(kw, needs, text):
     v = approval_need(af(**kw))
     assert v.needs_human is needs
-    assert cli._marker_text("t-1", v) == text
+    assert approve._marker_text("t-1", v) == text
 
 
 def test_req615_project_keeps_the_slot_order_and_names_of_every_kind_of_unit():

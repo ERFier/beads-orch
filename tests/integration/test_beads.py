@@ -270,13 +270,15 @@ def _ask_args(tid, **kw):
 
 def _ask_with_loop_release(ws, monkeypatch, *, loop_before_claim: bool):
     """Run `cmd_ask` with the loop's release between the flag set and the claim."""
-    from beads_orch import cli
     from beads_orch.app import questions as app_questions
+    from beads_orch.app.cli import questions
     from beads_orch.services.questions import QuestionRouter
     from beads_orch.store.questions import question_from
 
     sent: list[str] = []
-    monkeypatch.setattr(cli, "notify_event", lambda name, text, **k: sent.append(text))
+    monkeypatch.setattr(
+        "beads_orch.app.cli.approve.notify_event", lambda name, text, **k: sent.append(text)
+    )
     monkeypatch.setattr(
         "beads_orch.app.kinds.common.notify_event", lambda name, text, **k: sent.append(text)
     )
@@ -293,7 +295,7 @@ def _ask_with_loop_release(ws, monkeypatch, *, loop_before_claim: bool):
         return done
 
     monkeypatch.setattr(QuestionRouter, "complete", complete)
-    cli.cmd_ask(_ask_args(tid))
+    questions.cmd_ask(_ask_args(tid))
     if not loop_before_claim:  # the loop's next pass holds a copy read before the ask claimed
         (path,) = C.qdir.glob("*.json")
         q = json.loads(path.read_text(encoding="utf-8"))

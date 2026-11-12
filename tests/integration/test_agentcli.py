@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch.app import agentcli
+from beads_orch.app.cli import agent as agentcli
 from tests.conftest import PROC_DEADLINE
 
 SRC = str(Path(__file__).resolve().parents[2] / "src")
@@ -25,7 +25,7 @@ def run_agentcli(cwd, *args, data=b"", config="unused.toml", db="csaf-toolkit", 
     else:
         env["ORCH_AGENT_CONFIG"] = str(config)
     return subprocess.run(
-        [sys.executable, "-m", "beads_orch.app.agentcli", *args],
+        [sys.executable, "-m", "beads_orch.app.cli.agent", *args],
         cwd=cwd,
         env=env,
         input=data,
@@ -424,7 +424,7 @@ def test_argument_form_never_reads_stdin(workspace, tmp_path, monkeypatch):
         [
             sys.executable,
             "-m",
-            "beads_orch.app.agentcli",
+            "beads_orch.app.cli.agent",
             "ask",
             "--blocks",
             tid,

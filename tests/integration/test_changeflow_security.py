@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.app import archive, changeflow, events, specs, ticketflow
+from beads_orch.app.cli import show
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
@@ -295,7 +295,7 @@ def test_req665_flow_drift_escapes_a_hostile_change_key(flow_env, capsys):
     for fmt in ("text", "json"):
         capsys.readouterr()
         args = SimpleNamespace(repo=None, format=fmt, action="drift")
-        rc = cli.cmd_flow_drift(args)
+        rc = show.cmd_flow_drift(args)
         out = capsys.readouterr().out
         assert rc == 1 and out
         assert not any(ch in out for ch in ESCAPES)

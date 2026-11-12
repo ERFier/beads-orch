@@ -57,7 +57,7 @@ def test_req659_same_document(workspace):
 
 
 def test_req660_change_member(env, monkeypatch, capsys):  # noqa: F811
-    from beads_orch import cli
+    from beads_orch.app.cli import main
     from beads_orch.store.tickets import tickets as ticket_repo
 
     eid, branch, _ = _change(env)
@@ -68,12 +68,22 @@ def test_req660_change_member(env, monkeypatch, capsys):  # noqa: F811
     repo.put(repo.ticket(DB, member).evolve(branch="feature/m"))
     monkeypatch.setattr("beads_orch.store.state.load_state", lambda: env.s)
     monkeypatch.setattr("beads_orch.app.state_text.load_state", lambda: env.s)
-    monkeypatch.setattr(cli, "load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.app.cli.parser.load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.app.cli.checks.load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.app.cli.show.load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.app.cli.control.load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.app.cli.status.load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.app.cli.approve.load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.app.cli.questions.load_state", lambda: env.s)
+    monkeypatch.setattr("beads_orch.app.cli.work.load_state", lambda: env.s)
 
-    cli.main(["--config", str(env.ws.sys / "orch.toml"), "graph", "--format", "json"])
+    main.main(["--config", str(env.ws.sys / "orch.toml"), "graph", "--format", "json"])
     doc = json.loads(capsys.readouterr().out)
     steps = {i["id"]: i["step"] for i in doc["instances"]}
     assert steps[f"{DB}:{member}"] == "ticket:merge"
 
-    cli.main(["--config", str(env.ws.sys / "orch.toml"), "pending"])
+    main.main(["--config", str(env.ws.sys / "orch.toml"), "pending"])
     assert "no approval needed: merges into its change branch" in capsys.readouterr().out

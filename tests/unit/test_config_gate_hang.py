@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from beads_orch import cli
+from beads_orch.app.cli import main
 from beads_orch.platform import config as config_mod
 from beads_orch.platform.config import Config, ConfigError
 from tests.unit.test_config import write
@@ -23,7 +23,20 @@ def isolated_layers(tmp_path, monkeypatch):
 def fresh_config(monkeypatch):
     """Swap the process-wide config singleton for a new one; `main` loads into it."""
     fresh = Config()
-    monkeypatch.setattr(cli, "C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.main.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.parser.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.checks.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.show.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.control.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.metrics.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.status.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.approve.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.questions.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.work.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.setup.C", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.agent.C", fresh)
     monkeypatch.setattr(config_mod, "C", fresh)
     return fresh
 
@@ -32,7 +45,7 @@ def test_req538_defaults(tmp_path, capsys, fresh_config):
     p = write(tmp_path)
     cfg = Config().load(p)
     assert (cfg.gate_hang_idle_s, cfg.gate_hang_factor) == (600, 2)
-    cli.main(["--config", str(p), "config", "show"])
+    main.main(["--config", str(p), "config", "show"])
     out = capsys.readouterr().out
     assert "general.gate_hang_idle_s" in out
     assert "general.gate_hang_factor" in out
@@ -58,7 +71,7 @@ def test_req538_stretch_out_of_range(tmp_path, capsys, fresh_config, key, value)
         Config().load(p)
     # a command that loads the config exits 2 and names the key
     with pytest.raises(SystemExit) as exc:
-        cli.main(["--config", str(p), "config", "show"])
+        main.main(["--config", str(p), "config", "show"])
     assert exc.value.code == 2
     assert key in capsys.readouterr().err
 

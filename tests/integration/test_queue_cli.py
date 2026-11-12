@@ -7,8 +7,9 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.adapters import notify as notify_module
+from beads_orch.app.cli import main
+from beads_orch.app.cli import parser as app_cli_parser
 from beads_orch.app.loop import common as loop
 from beads_orch.app.loop import order
 from beads_orch.app.loop import order as app_loop_order
@@ -172,7 +173,7 @@ def run_with_skips(ws, monkeypatch, capsys, skips, *args):
 
     monkeypatch.chdir(ws.sys)
     monkeypatch.setattr(order, "dispatchable", fake)
-    cli.main(["queue", "--repo", REPO, *args])
+    main.main(["queue", "--repo", REPO, *args])
     return capsys.readouterr().out
 
 
@@ -277,7 +278,7 @@ def test_queue_unknown_repo_exits_2(ws):
 
 def test_req300_queue_leaves_pool_and_memos_alone(ws, monkeypatch, capsys):
     """Threat-model RV8/RV9: in-process, no memo moves, pool.json is untouched, bd only reads."""
-    from beads_orch.cli import REFUSED_IN_AGENT_RUN
+    from beads_orch.app.cli.common import REFUSED_IN_AGENT_RUN
 
     assert "queue" not in REFUSED_IN_AGENT_RUN
     for _ in range(3):
@@ -294,7 +295,7 @@ def test_req300_queue_leaves_pool_and_memos_alone(ws, monkeypatch, capsys):
         patch_loop(monkeypatch, name, {("a", "b"): "memo"} if name != "_WAITING" else {})
     memos = (order._WIP, dict(loop._HELD), dict(loop._CHANGE_HELD), dict(loop._WAITING))
     ws.log.unlink(missing_ok=True)
-    cli.main(["queue", "--all"])
+    main.main(["queue", "--all"])
     capsys.readouterr()
     assert (order._WIP, loop._HELD, loop._CHANGE_HELD, loop._WAITING) == memos
     assert {p: p.read_bytes() for p in ws.sys.glob(".orchestra/**/*") if p.is_file()} == before
@@ -373,7 +374,7 @@ def test_req549_queue_same_count_as_the_loop(ws, monkeypatch, running_new):
     C.load(ws.sys / "orch.toml")
     s = load_state()
     rows = {REPO: app_loop_order.ready(REPO)}
-    opened = {REPO: cli.open_issues(REPO)}
+    opened = {REPO: app_cli_parser.open_issues(REPO)}
     picked = [
         c.issue["id"]
         for _db, c in order.dispatch_order(frozenset(), {}, s, rows, open_by_db=opened, quiet=True)

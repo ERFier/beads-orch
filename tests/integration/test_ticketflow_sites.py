@@ -11,11 +11,11 @@ import argparse
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.git import ops as adapters_git_ops
 from beads_orch.app import events, gitops, ticketflow
 from beads_orch.app.agents import run_agent as real_run_agent
+from beads_orch.app.cli import approve
 from beads_orch.app.kinds import common as kinds
 from beads_orch.app.loop import run as loop_run
 from beads_orch.app.pipeline import run as pipeline
@@ -84,7 +84,7 @@ def _set(ws, old, new):
 
 
 def _approve(tid):
-    cli.cmd_approve(argparse.Namespace(ids=[tid]))
+    approve.cmd_approve(argparse.Namespace(ids=[tid]))
 
 
 def _unique_runs(ws, tid, tmp_path):

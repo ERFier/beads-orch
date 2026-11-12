@@ -313,14 +313,14 @@ def test_command_install_requires_immediate_restart_self(tmp_path):
 
 
 def test_doctor_config_reports_command_install_without_restart(tmp_path, capsys):
-    from beads_orch import cli
+    from beads_orch.app.cli import main
 
     path = write(
         tmp_path,
         table('steps = ["command:install"]\ncommands = {install = "echo install"}'),
     )
     with pytest.raises(SystemExit) as exit_info:
-        cli.main(["--config", str(path), "doctor", "--only", "config"])
+        main.main(["--config", str(path), "doctor", "--only", "config"])
     assert exit_info.value.code == 1
     output = capsys.readouterr()
     assert "step 'command:install' must be directly followed by 'restart-self'" in output.out

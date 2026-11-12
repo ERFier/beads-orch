@@ -176,22 +176,24 @@ def test_q_display_cleans_every_free_text_field(qs):
 def test_orch_questions_prints_cleaned_text(qs, capsys):
     from argparse import Namespace
 
-    from beads_orch import cli
+    from beads_orch.app.cli import questions as cli_questions
 
     _evil_question()
-    cli.cmd_questions(Namespace(triaged=False, all=False))
+    cli_questions.cmd_questions(Namespace(triaged=False, all=False))
     _assert_clean(capsys.readouterr().out)
 
 
 def test_orch_notify_text_is_cleaned(qs, monkeypatch):
     from argparse import Namespace
 
-    from beads_orch import cli
+    from beads_orch.app.cli import approve
 
     _evil_question()
     sent = []
-    monkeypatch.setattr(cli, "notify_event", lambda name, text, **k: sent.append(text))
-    cli.cmd_notify(Namespace())
+    monkeypatch.setattr(
+        "beads_orch.app.cli.approve.notify_event", lambda name, text, **k: sent.append(text)
+    )
+    approve.cmd_notify(Namespace())
     head, body = sent[0].split("\n\n", 1)
     assert head == "1 open question(s)"
     _assert_clean(body)
@@ -246,7 +248,7 @@ def test_req280_record_answer_logs_cleaned_text(qs, monkeypatch):
 
 
 def test_req217_routed_to_replan_answer_is_listed_as_triaged(qs):
-    from beads_orch.cli import _triaged_answered
+    from beads_orch.app.cli.questions import _triaged_answered
 
     routed = _q(
         "q3", "Again?", "routed to replan: question 3 on this ticket", by="orch",
@@ -340,18 +342,18 @@ def test_req280_earlier_stop_file_uses_up_the_triage_at_the_limit(qs, monkeypatc
 def test_orch_questions_counts_agent_answered_questions(qs, capsys):
     from argparse import Namespace
 
-    from beads_orch import cli
+    from beads_orch.app.cli import questions as cli_questions
 
     _q("qa", "for the agent", answerer="opus")
-    cli.cmd_questions(Namespace(triaged=False, all=False))
+    cli_questions.cmd_questions(Namespace(triaged=False, all=False))
     assert "1 waiting for an answer agent" in capsys.readouterr().out
-    cli.cmd_questions(Namespace(triaged=False, all=True))
+    cli_questions.cmd_questions(Namespace(triaged=False, all=True))
     out = capsys.readouterr().out
     assert "[qa]" in out and "waiting for an answer agent" not in out
     # a question file without a supported answerer is not counted as an agent question
     _q("qb", "malformed")
     _save({**_all()[0], "id": "qc", "answerer": None})
-    cli.cmd_questions(Namespace(triaged=False, all=False))
+    cli_questions.cmd_questions(Namespace(triaged=False, all=False))
     assert "1 waiting for an answer agent" in capsys.readouterr().out
 
 
@@ -542,7 +544,7 @@ def test_req637_rules_unchanged(qs, monkeypatch, capsys):
     """
     from argparse import Namespace
 
-    from beads_orch import cli
+    from beads_orch.app.cli import questions as cli_questions
     from beads_orch.app.kinds import common as kinds
     from beads_orch.app.loop import housekeeping
 
@@ -571,9 +573,43 @@ def test_req637_rules_unchanged(qs, monkeypatch, capsys):
     monkeypatch.setattr(
         beads, "set_role", lambda db, t, old, new: calls.append(("role", t, old, new))
     )
-    monkeypatch.setattr(cli, "agent_db", lambda a: "r")
-    monkeypatch.setattr(cli, "issue", lambda db, tid: issues[tid])
-    monkeypatch.setattr(cli, "load_state", lambda: {"tickets": {}, "index": {}})
+    monkeypatch.setattr("beads_orch.app.cli.questions.agent_db", lambda a: "r")
+    monkeypatch.setattr("beads_orch.app.cli.setup.agent_db", lambda a: "r")
+    monkeypatch.setattr("beads_orch.app.cli.checks.issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr("beads_orch.app.cli.show.issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr("beads_orch.app.cli.candidates.issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr("beads_orch.app.cli.approve.issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr("beads_orch.app.cli.questions.issue", lambda db, tid: issues[tid])
+    monkeypatch.setattr(
+        "beads_orch.app.cli.parser.load_state", lambda: {"tickets": {}, "index": {}}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.checks.load_state", lambda: {"tickets": {}, "index": {}}
+    )
+    monkeypatch.setattr("beads_orch.app.cli.show.load_state", lambda: {"tickets": {}, "index": {}})
+    monkeypatch.setattr(
+        "beads_orch.app.cli.pipeline.load_state", lambda: {"tickets": {}, "index": {}}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.candidates.load_state", lambda: {"tickets": {}, "index": {}}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.control.load_state", lambda: {"tickets": {}, "index": {}}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.metrics.load_state", lambda: {"tickets": {}, "index": {}}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.status.load_state", lambda: {"tickets": {}, "index": {}}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.approve.load_state", lambda: {"tickets": {}, "index": {}}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.load_state", lambda: {"tickets": {}, "index": {}}
+    )
+    monkeypatch.setattr("beads_orch.app.cli.work.load_state", lambda: {"tickets": {}, "index": {}})
     monkeypatch.setattr("beads_orch.app.kinds.common.issue", lambda db, tid: issues[tid])
     monkeypatch.setattr("beads_orch.app.kinds.review.issue", lambda db, tid: issues[tid])
     monkeypatch.setattr("beads_orch.app.kinds.plan.issue", lambda db, tid: issues[tid])
@@ -593,7 +629,7 @@ def test_req637_rules_unchanged(qs, monkeypatch, capsys):
         args = Namespace(
             blocks=blocks, question=text, context=None, option=[], suggest=None, answerer="human"
         )
-        cli.cmd_ask(args)
+        cli_questions.cmd_ask(args)
         return capsys.readouterr().out.strip()
 
     # a human question of a triage role goes to the triage role, not to the human
@@ -602,7 +638,7 @@ def test_req637_rules_unchanged(qs, monkeypatch, capsys):
     assert made[0][1] == ["question", "role:answer-opus"]
     assert "q1: question for the human on t-1 triaged to answer-opus" in logs
     assert notified == []
-    cli.cmd_answer(Namespace(qid="q1", answer="yes", note=None, general=False))
+    cli_questions.cmd_answer(Namespace(qid="q1", answer="yes", note=None, general=False))
     assert logs[-1] == "q1 answered (human): yes" and closed == [("q1", "Answered (human): yes")]
 
     # a literal repeat is answered from the earlier answer

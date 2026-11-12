@@ -727,9 +727,9 @@ def test_req334_hj1_no_raw_host_value_in_journal_status_doctor_or_csv(
     import hashlib
     from datetime import UTC
 
-    from beads_orch import cli
     from beads_orch.adapters import agents as adapters_agents
     from beads_orch.app import doctor
+    from beads_orch.app.cli import status as cli_status
     from beads_orch.app.doctor import make_context
     from beads_orch.platform.config import C
 
@@ -751,7 +751,7 @@ def test_req334_hj1_no_raw_host_value_in_journal_status_doctor_or_csv(
         ticket=T, repo="csaf-toolkit", stage="merge", rerun_of=None, command="pytest", start=t,
         end=t, duration_s=1.0, outcome="passed", flaky=False, scope="full", cpus=4,
     )  # fmt: skip
-    cli.cmd_status(argparse.Namespace())
+    cli_status.cmd_status(argparse.Namespace())
     status = capsys.readouterr().out
     (check,) = doctor.run(make_context(C), only=["machine-settings"])
     assert (ws.sys / ".orchestra" / "runs.jsonl").is_file()

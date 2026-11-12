@@ -728,7 +728,7 @@ def test_req255_agentcli_does_not_import_schedule():
 
     src = os.path.dirname(next(iter(beads_orch.__path__)))
     code = (
-        "import sys; sys.path.insert(0, sys.argv[1]); import beads_orch.app.agentcli; "
+        "import sys; sys.path.insert(0, sys.argv[1]); import beads_orch.app.cli.agent; "
         "sys.exit(1 if 'beads_orch.platform.schedule' in sys.modules else 0)"
     )
     done = subprocess.run(

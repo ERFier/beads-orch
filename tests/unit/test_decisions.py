@@ -339,24 +339,40 @@ def test_req364_entries(tmp_path, monkeypatch, capsys, case):
 def test_req357_no_agent_command(st, monkeypatch, capsys, action):
     import argparse
 
-    from beads_orch import cli
-    from beads_orch.app import agentcli
+    from beads_orch.app.cli import agent as agentcli
+    from beads_orch.app.cli import main
+    from beads_orch.app.cli import parser as cli_parser
 
     if action is not None:
         before = '{"decisions": {"db": {}}}'
         (st / "state.json").write_text(before)
-        monkeypatch.setattr(cli, "find_config", lambda _: st / "orch.toml")
+        monkeypatch.setattr("beads_orch.app.cli.main.find_config", lambda _: st / "orch.toml")
+        monkeypatch.setattr("beads_orch.app.cli.parser.find_config", lambda _: st / "orch.toml")
+        monkeypatch.setattr("beads_orch.app.cli.checks.find_config", lambda _: st / "orch.toml")
+        monkeypatch.setattr("beads_orch.app.cli.show.find_config", lambda _: st / "orch.toml")
         monkeypatch.setattr(C, "load", lambda _: None)
         monkeypatch.setattr(C, "path", st / "orch.toml", raising=False)
-        monkeypatch.setattr(cli, "own_agent_workspace", lambda _: True)
+        monkeypatch.setattr("beads_orch.app.cli.main.own_agent_workspace", lambda _: True)
+        monkeypatch.setattr("beads_orch.app.cli.checks.own_agent_workspace", lambda _: True)
         calls = []
         monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", lambda *a, **kw: calls.append(a))
 
         def forbidden():
             pytest.fail("state or plugins accessed before agent refusal")
 
-        monkeypatch.setattr(cli, "load_state", forbidden)
-        monkeypatch.setattr(cli, "load_plugins", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.parser.load_state", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.checks.load_state", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.show.load_state", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.control.load_state", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.status.load_state", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.approve.load_state", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.questions.load_state", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.work.load_state", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.main.load_plugins", forbidden)
+        monkeypatch.setattr("beads_orch.app.cli.checks.load_plugins", forbidden)
         args = ["decisions", action, "--repo", "db"]
         extra = {
             "import": ["source.md"],
@@ -365,7 +381,7 @@ def test_req357_no_agent_command(st, monkeypatch, capsys, action):
         }
         args += extra.get(action, [])
         with pytest.raises(SystemExit) as error:
-            cli.main(args)
+            main.main(args)
         assert error.value.code == 2
         assert capsys.readouterr().err.strip() == (
             "orch decisions: dispatcher commands are not available inside an agent run"
@@ -380,7 +396,7 @@ def test_req357_no_agent_command(st, monkeypatch, capsys, action):
         parser.parse_args(["decisions", "import"])
     assert error.value.code == 2
     with pytest.raises(SystemExit) as error:
-        cli.build_parser().parse_args(["decisions", "--help"])
+        cli_parser.build_parser().parse_args(["decisions", "--help"])
     assert error.value.code == 0
     help_text = capsys.readouterr().out
     assert all(name in help_text for name in ("import", "list", "accept"))
@@ -396,24 +412,39 @@ def test_req357_no_agent_command(st, monkeypatch, capsys, action):
     ],
 )
 def test_req371_retire_refused_in_agent_run_for_every_shape(st, monkeypatch, capsys, tail):
-    from beads_orch import cli
+    from beads_orch.app.cli import main
 
     before = '{"decisions": {"db": {}}}'
     (st / "state.json").write_text(before)
-    monkeypatch.setattr(cli, "find_config", lambda _: st / "orch.toml")
+    monkeypatch.setattr("beads_orch.app.cli.main.find_config", lambda _: st / "orch.toml")
+    monkeypatch.setattr("beads_orch.app.cli.parser.find_config", lambda _: st / "orch.toml")
+    monkeypatch.setattr("beads_orch.app.cli.checks.find_config", lambda _: st / "orch.toml")
+    monkeypatch.setattr("beads_orch.app.cli.show.find_config", lambda _: st / "orch.toml")
     monkeypatch.setattr(C, "load", lambda _: None)
     monkeypatch.setattr(C, "path", st / "orch.toml", raising=False)
-    monkeypatch.setattr(cli, "own_agent_workspace", lambda _: True)
+    monkeypatch.setattr("beads_orch.app.cli.main.own_agent_workspace", lambda _: True)
+    monkeypatch.setattr("beads_orch.app.cli.checks.own_agent_workspace", lambda _: True)
     calls = []
     monkeypatch.setattr("beads_orch.adapters.beads.bd.bd", lambda *a, **kw: calls.append(a))
 
     def forbidden():
         pytest.fail("state or plugins accessed before agent refusal")
 
-    monkeypatch.setattr(cli, "load_state", forbidden)
-    monkeypatch.setattr(cli, "load_plugins", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.parser.load_state", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.checks.load_state", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.show.load_state", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.control.load_state", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.status.load_state", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.approve.load_state", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.questions.load_state", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.work.load_state", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.main.load_plugins", forbidden)
+    monkeypatch.setattr("beads_orch.app.cli.checks.load_plugins", forbidden)
     with pytest.raises(SystemExit) as error:
-        cli.main(["decisions", "retire", "--repo", "db", *tail])
+        main.main(["decisions", "retire", "--repo", "db", *tail])
     assert error.value.code == 2
     assert capsys.readouterr().err.strip() == (
         "orch decisions: dispatcher commands are not available inside an agent run"

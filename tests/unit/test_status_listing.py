@@ -7,8 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.app import readmodel
+from beads_orch.app.cli import pipeline as cli_pipeline
+from beads_orch.app.cli import questions, status
 from beads_orch.app.loop import order
 from beads_orch.platform import schedule
 from beads_orch.platform.config import C
@@ -28,13 +29,28 @@ def test_ticket_with_both_labels_is_listed_once(monkeypatch, capsys):
     )
     model = project(Facts((RepoFacts(db=db, tickets=tickets),), Need.CLOSED))
     monkeypatch.setattr(readmodel, "build", lambda s, need, **kw: model)
-    monkeypatch.setattr(cli, "load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.parser.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.checks.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.show.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.control.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.status.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.approve.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.questions.load_state", lambda: {})
+    monkeypatch.setattr("beads_orch.app.cli.work.load_state", lambda: {})
     monkeypatch.setattr(
-        cli, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+        "beads_orch.app.cli.parser.question_repo",
+        lambda: SimpleNamespace(questions=lambda *a: iter(())),
     )
-    monkeypatch.setattr(cli, "_inflight_lines", lambda *a: [])
-    monkeypatch.setattr(cli, "_pipeline_lines", lambda *a: [])
-    monkeypatch.setattr(cli, "_job_lines", lambda s: ([], set()))
+    monkeypatch.setattr(
+        "beads_orch.app.cli.questions.question_repo",
+        lambda: SimpleNamespace(questions=lambda *a: iter(())),
+    )
+    monkeypatch.setattr(status, "_inflight_lines", lambda *a: [])
+    monkeypatch.setattr(status, "_pipeline_lines", lambda *a: [])
+    monkeypatch.setattr(status, "_job_lines", lambda s: ([], set()))
     monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})
@@ -42,15 +58,15 @@ def test_ticket_with_both_labels_is_listed_once(monkeypatch, capsys):
     monkeypatch.setattr("beads_orch.app.loop.run._orphaned_in_progress", lambda **kw: [])
     monkeypatch.setattr("beads_orch.app.loop.recovery._claimed_in_progress", lambda o: [])
     monkeypatch.setattr("beads_orch.app.loop.run._claimed_in_progress", lambda o: [])
-    monkeypatch.setattr(cli, "_activity_lines", lambda now: [])
-    monkeypatch.setattr(cli, "_refusal_line", lambda: None)
-    monkeypatch.setattr(cli, "_merge_refusal_line", lambda: None)
-    monkeypatch.setattr(cli, "_changes_lines", lambda m: [])
+    monkeypatch.setattr(status, "_activity_lines", lambda now: [])
+    monkeypatch.setattr(status, "_refusal_line", lambda: None)
+    monkeypatch.setattr(status, "_merge_refusal_line", lambda: None)
+    monkeypatch.setattr(status, "_changes_lines", lambda m: [])
     monkeypatch.setattr(schedule, "settings_path", lambda: Path("/nonexistent/schedule.json"))
     monkeypatch.setattr(schedule, "load", lambda path: None)
     monkeypatch.setattr(C, "tools", {}, raising=False)
 
-    cli.cmd_status(None)
+    status.cmd_status(None)
     out = capsys.readouterr().out
 
     assert "1 need you, 2 human tasks" in out
@@ -93,7 +109,7 @@ def _flight_lines(monkeypatch, state, limit):
     monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
     monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})
     monkeypatch.setattr(order, "dispatchable", lambda *a, **kw: [])
-    return cli._pipeline_lines(readmodel.build(state, Need.NONE))
+    return status._pipeline_lines(readmodel.build(state, Need.NONE))
 
 
 @pytest.mark.parametrize(
@@ -145,12 +161,12 @@ def test_pipeline_shows_every_kind_and_the_waiting_unit(monkeypatch):
             "app:bug-batch/docs-fixes": BUGS_WAIT,
         },
     }
-    lines = cli._pl_table(state, "app", True)
+    lines = cli_pipeline._pl_table(state, "app", True)
     assert (
         "In flight (3 of 3): x (plan app-9), bugs-gate-output (bug batch), replan-r-7 (mini change)"
     ) in lines
     assert "Waiting for a slot: bugs-docs-fixes" in lines
-    doc = cli._pl_json(state, "app", True)
+    doc = cli_pipeline._pl_json(state, "app", True)
     assert [(u["name"], u["kind"]) for u in doc["in_flight"]] == [
         ("x", "change"),
         ("bugs-gate-output", "bugs"),
@@ -280,7 +296,7 @@ def test_req636_files_of_an_older_orch(tmp_path, monkeypatch, capsys):
     C.qdir.mkdir()
     for q in OLDER_QUESTIONS:
         (C.qdir / f"{q['db']}__{q['id']}.json").write_text(json.dumps(q), encoding="utf-8")
-    cli.cmd_questions(SimpleNamespace(triaged=False, all=True))
+    questions.cmd_questions(SimpleNamespace(triaged=False, all=True))
     assert capsys.readouterr().out.strip() == OLDER_ALL
-    cli.cmd_questions(SimpleNamespace(triaged=True, all=False))
+    questions.cmd_questions(SimpleNamespace(triaged=True, all=False))
     assert capsys.readouterr().out.strip() == OLDER_TRIAGED

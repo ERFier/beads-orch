@@ -11,9 +11,10 @@ from pathlib import Path
 
 import pytest
 
-CLI = Path(__file__).resolve().parents[2] / "src" / "beads_orch" / "cli.py"
-GRAPH = CLI.parent / "app" / "graph.py"
-DISPATCH = (CLI.parent / "app" / "dispatch.py", CLI.parent / "core" / "dispatch.py")
+SRC = Path(__file__).resolve().parents[2] / "src" / "beads_orch"
+CLI_FILES = sorted((SRC / "app" / "cli").glob("*.py"))  # cli.py until P2-13
+GRAPH = SRC / "app" / "graph.py"
+DISPATCH = (SRC / "app" / "dispatch.py", SRC / "core" / "dispatch.py")
 
 #: Functions that compute state; a view function must read the read model instead.
 COMPUTING = (
@@ -78,7 +79,7 @@ def _message(found: list[tuple[str, int, str]]) -> str:
 
 
 def test_req618_boundary_check_on_the_tree() -> None:
-    found = forbidden_calls(CLI.read_text(encoding="utf-8"))
+    found = [f for path in CLI_FILES for f in forbidden_calls(path.read_text(encoding="utf-8"))]
     assert not found, _message(found)
 
 
@@ -100,8 +101,8 @@ FORBIDDEN_MODULES = (
     "shared",
     "journal",
     "state",
-    "loop",
-    "cli",
+    "app.loop",
+    "app.cli",
     "app.gitops",
     "adapters.git.ops",
     "adapters.beads",
@@ -186,7 +187,10 @@ def graph_findings(source: str) -> list[str]:
 
 def removed_helpers() -> list[str]:
     """The removed helpers still defined at the top level of cli.py or the dispatch modules."""
-    gone = {CLI: "pause_inputs", **{path: "waiting" for path in DISPATCH}}
+    gone = {
+        **{path: "pause_inputs" for path in CLI_FILES},
+        **{path: "waiting" for path in DISPATCH},
+    }
     found: list[str] = []
     for path, name in gone.items():
         tree = ast.parse(path.read_text(encoding="utf-8"))

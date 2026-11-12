@@ -10,8 +10,9 @@ from importlib import resources
 
 import pytest
 
-from beads_orch.cli import cmd_init, detect_base_branch
+from beads_orch.app.cli.setup import cmd_init, detect_base_branch
 from beads_orch.platform.config import Config
+from tests.cli_modules import having as cli_having
 
 DENYLIST = ("csaf", "kunbus", "apt-inventory", "package_finder", "keycloak")
 
@@ -309,8 +310,8 @@ def _spec_context_outputs(tmp_path, monkeypatch) -> dict[str, str]:
     import contextlib
     import io
 
-    from beads_orch import cli
     from beads_orch.adapters import openspec, speckit
+    from beads_orch.app.cli import work as cli_work
     from beads_orch.platform import config
 
     d = tmp_path / "ctx"
@@ -318,13 +319,13 @@ def _spec_context_outputs(tmp_path, monkeypatch) -> dict[str, str]:
     _make_single_repo(d)
     _run_init(monkeypatch, d)
     cfg = Config().load(d / "orch.toml")
-    for mod in (config, cli, speckit, openspec):
+    for mod in (config, *cli_having("C"), speckit, openspec):
         monkeypatch.setattr(mod, "C", cfg)
     out = {}
     for fmt in ("speckit", "openspec"):
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
-            rc = cli.cmd_spec_context(types.SimpleNamespace(repo=None, format=fmt))
+            rc = cli_work.cmd_spec_context(types.SimpleNamespace(repo=None, format=fmt))
         assert rc == 0
         out[f"spec-context --format {fmt}"] = buf.getvalue()
     return out

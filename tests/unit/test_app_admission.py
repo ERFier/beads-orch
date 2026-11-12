@@ -327,8 +327,8 @@ def test_req571_repo_without_pipeline(pipes):
 
 
 def test_req571_repo_without_pipeline_members_dispatch_and_no_status_line(pipes, monkeypatch):
-    from beads_orch import cli
     from beads_orch.app import readmodel
+    from beads_orch.app.cli import status as cli_status
     from beads_orch.app.loop import order
     from beads_orch.app.pipeline import run as pipeline
     from beads_orch.services.readmodel import Need
@@ -366,7 +366,7 @@ def test_req571_repo_without_pipeline_members_dispatch_and_no_status_line(pipes,
     monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {"lib": rows})
     monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {"lib": rows})
     monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {"lib": rows})
-    lines = cli._pipeline_lines(readmodel.build(s, Need.NONE))
+    lines = cli_status._pipeline_lines(readmodel.build(s, Need.NONE))
     assert not [x for x in lines if x.startswith("Changes in flight")]
 
 

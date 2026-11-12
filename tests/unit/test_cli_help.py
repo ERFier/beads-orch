@@ -7,8 +7,9 @@ from collections.abc import Iterable
 
 import pytest
 
-from beads_orch import cli
-from beads_orch.cli import DESCRIPTION, HIDDEN_COMMANDS, build_parser
+from beads_orch.app.cli import parser as cli_parser
+from beads_orch.app.cli.common import DESCRIPTION, HIDDEN_COMMANDS
+from beads_orch.app.cli.parser import build_parser
 
 
 @pytest.fixture(autouse=True)
@@ -207,7 +208,7 @@ def test_gate_run_help_and_completion():
     assert [a.dest for a in run._actions if blank(a.help) and a.dest != "help"] == []
     assert {"--stage", "--backend"} <= {o for a in run._actions for o in a.option_strings}
     backend = next(a for a in run._actions if "--backend" in a.option_strings)
-    assert backend.completer is cli._COMPLETERS["backends"]  # type: ignore[attr-defined]
+    assert backend.completer is cli_parser._COMPLETERS["backends"]  # type: ignore[attr-defined]
 
 
 def test_req378_help_names_what_completion_leaves_out():

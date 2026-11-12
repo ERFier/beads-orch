@@ -199,7 +199,7 @@ def test_req634_no_production_caller_puts_or_catches_stale_record():
     # the scan really reaches the modules that use the store, whatever alias they import it by
     assert {
         "app/kinds/answer.py",
-        "cli.py",
+        "app/cli/questions.py",
         "app/agents.py",
         "app/loop/housekeeping.py",
         "app/gitops.py",

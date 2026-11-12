@@ -341,7 +341,7 @@ hooks.register_feature(
 @pytest.fixture
 def plugin_doctor(tmp_path, capsys):
     """Run `orch doctor --only config-coverage` with one plugin file; restore global state."""
-    from beads_orch import cli
+    from beads_orch.app.cli import main
     from beads_orch.platform.config import C
 
     saved = (list(hooks.FEATURES), hooks._loaded, dict(vars(C)))
@@ -353,7 +353,7 @@ def plugin_doctor(tmp_path, capsys):
         hooks._loaded = False
         code = 0
         try:
-            cli.main(["--config", str(path), "doctor", "--only", check])
+            main.main(["--config", str(path), "doctor", "--only", check])
         except SystemExit as e:
             code = e.code or 0
         return code, capsys.readouterr().out

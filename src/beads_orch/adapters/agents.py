@@ -237,12 +237,12 @@ def _check_install(tid: str, before: tuple, rf: Any) -> None:
 WRAPPER_NAMES = ("orch-agent", "orch-agent.cmd")
 
 
-POSIX_WRAPPER = "#!/bin/sh\nPYTHONPATH='{d}' exec '{py}' -P -m beads_orch.app.agentcli \"$@\"\n"
+POSIX_WRAPPER = "#!/bin/sh\nPYTHONPATH='{d}' exec '{py}' -P -m beads_orch.app.cli.agent \"$@\"\n"
 
 
 CMD_WRAPPER = (
     '@setlocal DisableDelayedExpansion\r\n@set "PYTHONPATH={d}"\r\n'
-    '@"{py}" -P -m beads_orch.app.agentcli %*\r\n'
+    '@"{py}" -P -m beads_orch.app.cli.agent %*\r\n'
 )
 
 

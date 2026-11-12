@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.cli import backlog_fields
+from beads_orch.app.cli.questions import backlog_fields
 
 
 @pytest.mark.parametrize(

@@ -17,12 +17,14 @@ from pathlib import Path
 import argcomplete
 import pytest
 
-from beads_orch import cli
-from beads_orch.cli import HIDDEN_COMMANDS
+import beads_orch
+from beads_orch.app.cli import common as cli
+from beads_orch.app.cli import parser as cli_parser
+from beads_orch.app.cli.common import HIDDEN_COMMANDS
 
 BASH = shutil.which("bash")
 needs_bash = pytest.mark.skipif(BASH is None, reason="bash not available")
-ROOT = Path(cli.__file__).resolve().parents[1]
+ROOT = Path(beads_orch.__file__).resolve().parents[1]  # src/
 
 
 def run_bash(script: str, tmp_path: Path, env_extra=None):
@@ -76,8 +78,10 @@ def test_req124_a_d_script_runs_only_orch_evals_no_value_and_offers_no_hidden_co
 def test_req124_d_hidden_commands_are_excluded_from_tab(monkeypatch):
     seen = {}
     monkeypatch.setattr(argcomplete, "autocomplete", lambda parser, **kw: seen.update(kw))
-    monkeypatch.setattr(cli, "HIDDEN_COMMANDS", frozenset({"secret", "other"}))
-    cli._complete_on_tab(cli.build_parser())
+    _patched = frozenset({"secret", "other"})
+    monkeypatch.setattr("beads_orch.app.cli.common.HIDDEN_COMMANDS", _patched)
+    monkeypatch.setattr("beads_orch.app.cli.parser.HIDDEN_COMMANDS", _patched)
+    cli_parser._complete_on_tab(cli_parser.build_parser())
     assert seen["exclude"] == ["other", "secret"]
 
 
@@ -345,7 +349,7 @@ def repo_option_paths():
                     (" ".join(path), o) for o in act.option_strings if o in ("--repo", "--db")
                 )
 
-    walk(cli.build_parser(), [])
+    walk(cli_parser.build_parser(), [])
     return found
 
 
@@ -484,7 +488,7 @@ def test_req125_d_preplanted_tmp_symlink_is_not_followed(cws, monkeypatch):
     monkeypatch.setattr(os, "getpid", lambda: 4242)
     (cws.data / "completion-approve.json.4242.tmp").symlink_to(target)
     monkeypatch.chdir(cws.sys)
-    assert list(cli._complete_approve(parsed_args=None)) == ids
+    assert list(cli_parser._complete_approve(parsed_args=None)) == ids
     assert target.read_text() == "keep"
     # the temp name is random now (mkstemp), so the preplanted name is never used
     assert cache_file(cws).is_file() and not cache_file(cws).is_symlink()
@@ -530,22 +534,28 @@ def test_req125_b_forged_cache_is_filtered_for_every_unsafe_value(cws):
 def test_req125_d_cache_within_ten_seconds_is_a_hit_and_older_is_a_miss(cws, monkeypatch):
     # In process with a pinned clock: process start-up delays cannot age the cache.
     now = time.time()
-    monkeypatch.setattr(cli.time, "time", lambda: now)
+    monkeypatch.setattr(time, "time", lambda: now)
     calls = []
 
     def fresh(db):
         calls.append(db)
         return [{"id": "new"}]
 
-    monkeypatch.setattr(cli, "open_issues", fresh)
-    monkeypatch.setattr(cli, "has_label", lambda db, x, label: True)
-    monkeypatch.setattr(cli, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.parser.open_issues", fresh)
+    monkeypatch.setattr("beads_orch.app.cli.parser.has_label", lambda db, x, label: True)
+    monkeypatch.setattr("beads_orch.app.cli.parser.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.checks.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.show.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.candidates.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.control.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.status.all_dbs", lambda: ["db"])
     monkeypatch.chdir(cws.sys)
     write_cache(cws, 2)
-    assert list(cli._complete_approve(parsed_args=None)) == ["old"]
+    assert list(cli_parser._complete_approve(parsed_args=None)) == ["old"]
     assert calls == []
     write_cache(cws, 11)
-    assert list(cli._complete_approve(parsed_args=None)) == ["new"]
+    assert list(cli_parser._complete_approve(parsed_args=None)) == ["new"]
     assert calls == ["db"]
 
 
@@ -557,11 +567,17 @@ def test_req125_d_cache_for_another_config_is_a_miss(cws):
 
 def test_req125_d_cache_is_cut_to_1000_ids(cws, monkeypatch):
     many = [{"id": f"t{i}"} for i in range(1001)]
-    monkeypatch.setattr(cli, "open_issues", lambda db: many)
-    monkeypatch.setattr(cli, "has_label", lambda db, x, label: True)
-    monkeypatch.setattr(cli, "all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.parser.open_issues", lambda db: many)
+    monkeypatch.setattr("beads_orch.app.cli.parser.has_label", lambda db, x, label: True)
+    monkeypatch.setattr("beads_orch.app.cli.parser.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.checks.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.show.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.pipeline.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.candidates.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.control.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.cli.status.all_dbs", lambda: ["db"])
     monkeypatch.chdir(cws.sys)
-    out = list(cli._complete_approve(parsed_args=None))
+    out = list(cli_parser._complete_approve(parsed_args=None))
     assert out == [f"t{i}" for i in range(20)]
     assert len(json.loads(cache_file(cws).read_text())["ids"]) == 1000
 
@@ -920,7 +936,7 @@ def write_stand_in(bin_dir: Path) -> Path:
     stand_in.write_text(
         "#!/bin/sh\n"
         f"PYTHONPATH={REPO_ROOT / 'src'} exec {sys.executable} "
-        '-c "import sys; from beads_orch.cli import main; sys.exit(main())" "$@"\n',
+        '-c "import sys; from beads_orch.app.cli.main import main; sys.exit(main())" "$@"\n',
         encoding="utf-8",
     )
     stand_in.chmod(0o755)

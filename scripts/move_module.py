@@ -522,7 +522,7 @@ def main() -> int:
         print("WARN", w)
     print(
         "next: ruff check --fix . && ruff format . && "
-        "python tests/unit/test_legacy_ratchet.py --write"
+        "python -m pytest -q tests/unit/test_layer_membership.py"
     )
     return 0
 

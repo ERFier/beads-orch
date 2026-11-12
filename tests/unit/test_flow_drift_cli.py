@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from beads_orch import cli
+from beads_orch.app.cli import main
 from beads_orch.platform import journal, util
 from beads_orch.platform.config import Config
 
@@ -54,7 +54,7 @@ def drift(repo="a", unit="a-1", to="merged", outcome="done", expected="review"):
 
 def run(capsys, ws, *args):
     try:
-        rc = cli.main(["--config", str(ws.path), "flow", "drift", *args])
+        rc = main.main(["--config", str(ws.path), "flow", "drift", *args])
     except SystemExit as e:
         rc = e.code
     out = capsys.readouterr()

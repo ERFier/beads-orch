@@ -38,7 +38,7 @@ os.execvp("agent", ["agent", *sys.argv[1:]])
 # exits, that no pool thread of orch is left alive.
 LAUNCHER = """\
 import sys, threading
-from beads_orch.cli import main
+from beads_orch.app.cli.main import main
 
 code = 0
 try:

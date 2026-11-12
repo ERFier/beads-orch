@@ -7,9 +7,9 @@ import sys
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import flowdef
+from beads_orch.app.cli import main
 from beads_orch.core import flowdef as core_flowdef
 from beads_orch.platform import util
 from beads_orch.platform.config import Config
@@ -73,7 +73,7 @@ def ws(tmp_path, monkeypatch):
 
 def graph(capsys, ws, *args):
     try:
-        cli.main(["--config", str(ws.path), "graph", *args])
+        main.main(["--config", str(ws.path), "graph", *args])
         rc = 0
     except SystemExit as e:
         rc = e.code

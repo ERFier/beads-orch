@@ -505,7 +505,7 @@ def test_req532_older_agent_lines_give_the_same_metrics_totals(tmp_path, monkeyp
     import json
     from argparse import Namespace
 
-    from beads_orch import cli
+    from beads_orch.app.cli import metrics
     from beads_orch.platform.config import C
 
     def agent_line(i, prompt):
@@ -519,11 +519,21 @@ def test_req532_older_agent_lines_give_the_same_metrics_totals(tmp_path, monkeyp
     def totals(with_prompt):
         p = tmp_path / "runs.jsonl"
         monkeypatch.setattr(journal, "path", lambda: p)
-        monkeypatch.setattr(cli, "load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.parser.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.checks.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.show.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.pipeline.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.candidates.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.control.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.metrics.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.status.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.approve.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.questions.load_state", lambda: {})
+        monkeypatch.setattr("beads_orch.app.cli.work.load_state", lambda: {})
         monkeypatch.setattr(C, "repos", {"r": {}}, raising=False)
         lines = [agent_line(i, with_prompt) for i in (1, 2, 3)]
         p.write_text("".join(json.dumps(e) + "\n" for e in lines), encoding="utf-8")
-        cli.cmd_metrics(Namespace(since=None, csv=None, tests=False))
+        metrics.cmd_metrics(Namespace(since=None, csv=None, tests=False))
         return capsys.readouterr().out
 
     old = totals(False)

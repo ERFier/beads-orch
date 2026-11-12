@@ -12,9 +12,9 @@ import subprocess
 
 import pytest
 
-from beads_orch import cli
 from beads_orch.app import ticketflow
 from beads_orch.app.agents import run_agent as real_run_agent
+from beads_orch.app.cli import show
 from beads_orch.app.kinds import common as kinds
 from beads_orch.app.loop import run as loop_run
 from beads_orch.platform import journal
@@ -302,7 +302,7 @@ def test_req665_flow_drift_escapes_a_tampered_journal_line(workspace, monkeypatc
     )
     for fmt in ("text", "json"):
         capsys.readouterr()
-        rc = cli.cmd_flow_drift(type("A", (), {"repo": None, "format": fmt, "action": "drift"})())
+        rc = show.cmd_flow_drift(type("A", (), {"repo": None, "format": fmt, "action": "drift"})())
         out = capsys.readouterr().out
         assert rc == 1 and out
         assert not any(ch in out for ch in "\x1b\x07\r\x00‮")

@@ -1,10 +1,11 @@
 """Import boundaries of the target architecture's layers (ADR-0119, docs/architecture-target.md).
 
 Every module of `src/beads_orch` belongs to a layer: a module in one of the packages of
-`LAYERS` belongs to that package's layer, every other module to `legacy`. A module may import
-only the layers its layer allows. `legacy` may import anything, so today's modules keep working
-while the candidates of the rework move code into the new packages (strangler). `platform` holds
-shared infrastructure (ADR-0168 Decision 2).
+`LAYERS` belongs to that package's layer; the only others are `beads_orch/__init__.py`
+(`package`: `__version__`, imports nothing) and `__main__.py` (`entry`: may import every layer,
+nothing imports it). A module may
+import only the layers its layer allows. The legacy layer of the rework was emptied by ADR-0168
+(phase 2); `platform` holds shared infrastructure (ADR-0168 Decision 2).
 """
 
 from __future__ import annotations
@@ -26,18 +27,18 @@ LAYERS: dict[str, frozenset[str]] = {
     "ports": frozenset({"core", "ports"}),
     "services": frozenset({"core", "ports", "services"}),
     "platform": frozenset({"core", "ports", "platform"}),
-    "store": frozenset({"core", "ports", "platform", "store", "legacy"}),
-    "adapters": frozenset({"core", "ports", "platform", "adapters", "legacy"}),
+    "store": frozenset({"core", "ports", "platform", "store"}),
+    "adapters": frozenset({"core", "ports", "platform", "adapters"}),
     "app": frozenset(
-        {"core", "ports", "services", "platform", "store", "adapters", "app", "legacy"}
+        {"core", "ports", "services", "platform", "store", "adapters", "app", "package"}
     ),
-    "legacy": frozenset(
-        {"core", "ports", "services", "platform", "store", "adapters", "app", "legacy"}
-    ),
+    # `beads_orch/__init__.py` (`__version__`, stdlib only) and `__main__.py` (the entry)
+    "package": frozenset(),
+    "entry": frozenset({"core", "ports", "services", "platform", "store", "adapters", "app"}),
 }
 #: Layers that import nothing outside the standard library and beads_orch.
 STDLIB_ONLY = frozenset({"core", "ports", "services"})
-PACKAGES = frozenset(LAYERS) - {"legacy"}
+PACKAGES = frozenset(LAYERS) - {"entry", "package"}
 
 
 def module_name(path: Path) -> str:
@@ -49,7 +50,9 @@ def module_name(path: Path) -> str:
 
 def layer_of(module: str) -> str:
     parts = module.split(".")
-    return parts[1] if len(parts) > 1 and parts[1] in PACKAGES else "legacy"
+    if module in ("beads_orch", "beads_orch.__version__"):  # the package root and its version
+        return "package"
+    return parts[1] if len(parts) > 1 and parts[1] in PACKAGES else "entry"
 
 
 def imported(module: str, is_package: bool, source: str) -> list[tuple[int, str]]:
@@ -113,7 +116,7 @@ def test_every_new_package_exists():
         ("beads_orch.services.merge", False, "from beads_orch import gitops\n", ["imports"]),
         ("beads_orch.services.merge", False, "def f():\n    from .. import loop\n", ["imports"]),
         ("beads_orch.services.merge", False, "import keyring\n", ["non-stdlib"]),
-        ("beads_orch.store.units", False, "from .. import state\n", []),
+        ("beads_orch.store.units", False, "from .. import state\n", ["store imports"]),
         ("beads_orch.store.units", False, "from ..platform import config\n", []),
         ("beads_orch.platform.config", False, "from ..core import units\n", []),
         ("beads_orch.platform.config", False, "from .. import gitops\n", ["platform imports"]),

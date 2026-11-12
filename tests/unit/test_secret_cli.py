@@ -11,7 +11,8 @@ import types
 
 import pytest
 
-from beads_orch import cli
+from beads_orch.app.cli import main, parser
+from beads_orch.platform import secrets as platform_secrets
 from tests.conftest import install_fakes
 
 BASE = """
@@ -50,7 +51,7 @@ def run(tmp_path, capsys, extra, *argv):
     cfg.write_text(BASE.format(extra=extra), encoding="utf-8")
     code = 0
     try:
-        cli.main(["--config", str(cfg), "secret", *argv])
+        main.main(["--config", str(cfg), "secret", *argv])
     except SystemExit as e:
         code = e.code
     out, err = capsys.readouterr()
@@ -162,7 +163,7 @@ def test_secret_in_completion(monkeypatch, safe_argcomplete_debug_stream):
         raise SystemExit(code)
 
     with pytest.raises(SystemExit):
-        finder(cli.build_parser(), exit_method=stop, output_stream=out)
+        finder(parser.build_parser(), exit_method=stop, output_stream=out)
     assert "secret" in out.getvalue().split()
 
 
@@ -238,7 +239,7 @@ def test_req201_b_missing_extra_leaves_stdin_unread(tmp_path, capsys, monkeypatc
     monkeypatch.setitem(sys.modules, "keyring", None)
     code, out, err = run(tmp_path, capsys, URL, "set", "ntfy-url")
     assert code == 2
-    assert err == f"orch secret set: {cli.secrets.EXTRA_HINT}\n"
+    assert err == f"orch secret set: {platform_secrets.EXTRA_HINT}\n"
     assert stdin.reads == 0
     assert stdin.tell() == 0
 

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import cli
+from beads_orch.app.cli import parser
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -51,7 +51,7 @@ def test_req353_build_mapping() -> None:
     ],
 )
 def test_req353_loader_text(shell: str, path: str, capsys: pytest.CaptureFixture[str]) -> None:
-    assert cli.cmd_completion(argparse.Namespace(shell=shell)) is None
+    assert parser.cmd_completion(argparse.Namespace(shell=shell)) is None
     rendered = capsys.readouterr().out
     loader = (ROOT / path).read_text()
     body = "".join(
