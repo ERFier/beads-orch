@@ -1553,7 +1553,9 @@ def test_replayed_change_and_proposal_requests_reuse_their_tickets(keyed, monkey
         lambda s: SimpleNamespace(ranking=lambda: record(ranking)),
     )
     monkeypatch.setattr(
-        propose, "_proposal_target", lambda ctx, b: ("openspec", "openspec/changes/b-1", "true")
+        propose,
+        "_proposal_target",
+        lambda ctx, b: ("openspec", "openspec/changes/b-1", "true", "b-1"),
     )
     monkeypatch.setattr("beads_orch.app.pipeline.propose.metadata_support", lambda db: False)
     monkeypatch.setattr("beads_orch.app.pipeline.propose.write_gate_command", lambda *a: None)
