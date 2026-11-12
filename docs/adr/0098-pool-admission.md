@@ -25,6 +25,8 @@ Goals:
 
 Non-goals: a share for agents; per-stage or per-repo shares; throttling a running process that grows beyond its estimate (`gate_workers` stays the tool for that); splitting the load average by kind of process; showing parked jobs separately in the `Jobs` block of `orch status` (the `Waiting` line already shows the start and its reason); new settings; a new `pool.json` shape.
 
+*Amendment 2026-11-12:* Amended by [ADR-0171](0171-status-parked-jobs.md) (status parked jobs): the Non-goals "showing parked jobs separately in the `Jobs` block of `orch status`" and "a new `pool.json` shape" are lifted. A parked `pool.json` row adds `job`, `parked` and `parked_since`; the `Jobs` heading counts counted and parked jobs; `orch status --json` is added. Older rows read as not parked.
+
 ### Requirement numbers
 
 Functional rules live in OpenSpec specs (ADR-0044 Decision 5): [`openspec/changes/pool-admission`](https://github.com/tommylehmann/beads-orch/tree/develop/openspec/changes/pool-admission). The ADDED requirements have the reserved ids REQ-508 and REQ-509, each with class `spec` in the Requirement index. The MODIFIED requirements keep their names, ids and every scenario name.
@@ -126,9 +128,11 @@ Rejected: merging admission into `Pool`. The pool owns keys and threads, admissi
 - A profile without `gate_cpu_target` and `max_parallel = 1` behaves exactly as before.
 - `pool.json` keeps its fields; `state.json` keeps `runs` as is.
 
+*Amendment 2026-11-12:* Amended by [ADR-0171](0171-status-parked-jobs.md) Decision 1: `pool.json` rows keep their five fields, and a parked row adds `job`, `parked` and `parked_since`. `state.json` `runs` is unchanged.
+
 ## Consequences and risks
 
-- **New:** the waiting reasons `cpu: gates <x> of <y> cores, need <x>, gate share <n> %` and `waiting for a job slot`; the module functions `pool.park`, `pool.unpark`, `pool.slot_for_parked`. No new `orch.toml` key, machine-settings key, state field, result-file field, journal field, hook event, kind, CLI command or dependency; `pool.json` keeps its shape; `tests/fakes/` unchanged.
+- **New:** the waiting reasons `cpu: gates <x> of <y> cores, need <x>, gate share <n> %` and `waiting for a job slot`; the module functions `pool.park`, `pool.unpark`, `pool.slot_for_parked`. No new `orch.toml` key, machine-settings key, state field, result-file field, journal field, hook event, kind, CLI command or dependency; `pool.json` keeps its shape; `tests/fakes/` unchanged. *Amendment 2026-11-12:* the `pool.json` shape and the `orch status` `Jobs` block change by [ADR-0171](0171-status-parked-jobs.md).
 - **Not breaking.** A profile without `gate_cpu_target` admits by the same checks as today. With `max_parallel = 1` no job parks. A profile with `gate_cpu_target` checks a gate against the new share and, when `cpu_target` is set, against `cpu_target`; this fixes the documented meaning of the key, so the fragments (docs ticket) are `fixed`.
 - **Security.** No new risk: the change only decides when work that would run anyway starts, and who holds a slot meanwhile. It grants no code execution, path or privilege, and falls under the existing threat row for parallel-dispatch limits (R-175, Accepted (band)), as ADR-0072 did. No new `R-` id.
 - **More tickets in progress.** Up to `max_parallel` parked jobs hold a ticket each. Mitigation: the bound of Decision 6; the `Waiting` lines show them.

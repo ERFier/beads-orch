@@ -191,6 +191,12 @@ class Pool:
             (j for j in self._jobs if j.thread.ident == ident and not j.done.is_set()), None
         )
 
+    def current_job_id(self) -> str | None:
+        """The id of the job the current thread runs, or None outside a job."""
+        with self._condition:
+            job = self._current_job()
+            return job.id if job is not None else None
+
     def park(self, *, behind_head: bool = False) -> bool:
         """Park the job run by the current thread so its slot is free (ADR-0098)."""
         with self._condition:
@@ -379,6 +385,8 @@ class _Start:
     thread_id: int
     reason: str = ""
     parked: bool = False
+    parked_at: str = ""  # the UTC time the start parked (pool.json `parked_since`)
+    job_id: str = ""  # the pool job the start belongs to (pool.json `job`, the `runs` key)
     slot_wait: bool = False
     first_logged: bool = False
 
@@ -511,6 +519,9 @@ class Admission:
                         behind = first is not None and first.slot_wait and not own
                         if behind or (not waited and own):
                             start.parked = park(behind_head=behind)
+                            if start.parked:
+                                start.parked_at = util.utc_z()
+                                start.job_id = current_job_id() or ""
                     self._write_waiting()
                     waited = True
                     deadline = self.clock() + (
@@ -546,16 +557,7 @@ class Admission:
     def write_waiting(self, path: Path) -> None:
         """Atomically publish the queue only when its contents change."""
         with self.condition:
-            rows = [
-                dict(
-                    label=s.label,
-                    work=s.need.work,
-                    reason=s.reason,
-                    mem_mb=s.need.mem_mb,
-                    cores=s.need.cores,
-                )
-                for s in self._waiting
-            ]
+            rows = [_waiting_row(s) for s in self._waiting]
             text = json.dumps(rows, indent=2) + "\n"
             try:
                 if path.read_text(encoding="utf-8") == text:
@@ -564,6 +566,20 @@ class Admission:
                 pass
             path.parent.mkdir(parents=True, exist_ok=True)
             util.atomic_write(path, text)
+
+
+def _waiting_row(s: _Start) -> dict:
+    """One pool.json row; a parked start also names its job and the time it parked."""
+    row = dict(
+        label=s.label,
+        work=s.need.work,
+        reason=s.reason,
+        mem_mb=s.need.mem_mb,
+        cores=s.need.cores,
+    )
+    if s.parked:
+        row |= dict(job=s.job_id or None, parked=True, parked_since=s.parked_at or None)
+    return row
 
 
 def read_waiting(path: Path) -> list[dict]:
@@ -645,6 +661,12 @@ def unpark() -> None:
 def slot_for_parked() -> bool:
     p = _pool
     return p.slot_for_parked() if p is not None else True
+
+
+def current_job_id() -> str | None:
+    """The id of the job run by the current thread in the installed pool, else None."""
+    p = _pool
+    return p.current_job_id() if p is not None else None
 
 
 def release_slot() -> None:
