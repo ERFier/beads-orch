@@ -16,6 +16,7 @@ import pytest
 from beads_orch import approval, loop
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.git import ops
+from beads_orch.adapters.git import ops as git_ops
 from beads_orch.app import gate as gates
 from beads_orch.app import gitops
 from beads_orch.platform.config import C
@@ -133,7 +134,8 @@ def _entry(env, tid):
 
 def _hook_once(monkeypatch, name, action):
     """Wrap `gitops.<name>` so the first call runs `action(args)` before the real function."""
-    real, fired = getattr(gitops, name), []
+    mods = [m for m in (gitops, git_ops) if hasattr(m, name)]  # both halves of P2-7
+    real, fired = getattr(mods[0], name), []
 
     def wrapper(*a, **k):
         if not fired:
@@ -141,7 +143,8 @@ def _hook_once(monkeypatch, name, action):
             action(a)
         return real(*a, **k)
 
-    monkeypatch.setattr(gitops, name, wrapper)
+    for mod in mods:
+        monkeypatch.setattr(mod, name, wrapper)
     return fired
 
 

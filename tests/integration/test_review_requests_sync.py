@@ -14,6 +14,7 @@ import pytest
 from beads_orch import loop
 from beads_orch.adapters import notify
 from beads_orch.adapters.beads.bd import label_add
+from beads_orch.adapters.git import ops as git_ops
 from beads_orch.adapters.reviewreq import Provider, quote_lines
 from beads_orch.app import gitops
 from beads_orch.platform import hooks
@@ -51,7 +52,7 @@ def rr(env, tmp_path, monkeypatch):
     monkeypatch.setattr(notify, "event", lambda *a, **k: notes.append((a, k)))
     holds = []
     monkeypatch.setattr(gitops, "emit", lambda name, **kw: holds.append((name, kw)))
-    real_sh = gitops.sh
+    real_sh = git_ops.sh
 
     def sh(cmd, *a, **k):
         cmds.append(list(cmd))

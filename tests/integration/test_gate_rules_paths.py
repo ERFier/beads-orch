@@ -108,7 +108,7 @@ def attempt(e, base="refs/heads/develop"):
 def spy_sh(e):
     """Record every `sh` call of the gate; return the list of (argv, extra_env)."""
     calls: list = []
-    real = gitops.sh
+    real = git_ops.sh
 
     def spy(cmd, *a, **k):
         calls.append((list(cmd), dict(k.get("extra_env") or {})))
@@ -208,7 +208,7 @@ def test_req31_f_attempt_diff_uses_full_ref(env):
         assert g(repo, "status", "--porcelain")
         return True, {"status": "done", "summary": "s"}, {"kind": "ok", "tool": "t"}
 
-    real = gitops.sh
+    real = git_ops.sh
 
     def spy(cmd, *a, **k):
         if list(cmd[:2]) == ["git", "diff"]:
