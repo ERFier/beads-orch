@@ -30,9 +30,22 @@ def _pausing(ws, made, release):
     _git(ws, "commit", "-qm", "Pause", repo="sys")
 
 
-def _waiting(ws):
+def _deps(ws, k):
+    """Ids the ticket depends on (open prerequisites)."""
+    return set(ws.issues(REPO)[k].get("deps") or [])
+
+
+def _queue(ws):
     doc = json.loads(ws.orch("queue", "--repo", REPO, "--all", "--json"))
-    return {r["id"]: (r["reason"], r["detail"]) for r in doc["repos"][0]["waiting"]}
+    return doc["repos"][0]
+
+
+def _waiting(ws):
+    return {r["id"]: (r["reason"], r["detail"]) for r in _queue(ws)["waiting"]}
+
+
+def _next(ws):
+    return [n["id"] for n in _queue(ws)["next"]]
 
 
 @pytest.mark.parametrize("replan", [False, True])
@@ -57,16 +70,28 @@ def test_tickets_of_a_running_run_start_after_its_result_is_applied(workspace, m
             if i.startswith((run if replan else run_parent) + ".") and i != run
         )
         assert kids
-        held = _waiting(ws)
-        assert "plan-running" in {
-            held[k][0] for k in kids
-        }  # a ticket with a dependency waits anyway
-        assert {held[k][1] for k in kids if held[k][0] == "plan-running"} == {run}
         assert all(ws.issues(REPO)[k]["status"] == "open" for k in kids)
-        # an unrelated ticket made during the pause is not held by the running plan
-        other = ws.bd(REPO, "create", "Other", "-t", "task", "-l", "role:implement")["id"]
+        held = _waiting(ws)
+        # every dependency-free child is held by the running run; a dependent one is blocked
+        free = [k for k in kids if not _deps(ws, k)]
+        dependent = [k for k in kids if _deps(ws, k)]
+        assert free
+        assert all(held[k] == ("plan-running", run) for k in free)
+        assert not replan or not dependent  # replan children are independent
+        if not replan:
+            assert dependent
+            for k in dependent:
+                # blocked by its prerequisite, which is itself held by the run
+                assert held[k] == ("blocked", next(iter(_deps(ws, k))))
+                assert _deps(ws, k) <= set(free)
+        # an unrelated dispatchable ticket made during the pause is not held
+        other = ws.bd(REPO, "create", "Other", "-t", "task", "-l", "role:impl-simple", "-d", "x")[
+            "id"
+        ]
         assert other not in kids
-        assert _waiting(ws).get(other, ("", ""))[0] != "plan-running"
+        assert other in _next(ws)
+        assert other not in _waiting(ws)
+        assert not any(k in _next(ws) for k in free)
     finally:
         release.touch()
         p.communicate(timeout=120)
@@ -82,4 +107,19 @@ def test_tickets_of_a_running_run_start_after_its_result_is_applied(workspace, m
         if (issues[k].get("metadata") or {}).get("test") or "TEST: true" in issues[k]["description"]
     ]
     assert tested
-    assert not any(r == "plan-running" for r, _ in _waiting(ws).values())
+    # the children became dispatchable: no hold left, free ones are next or already started
+    held = _waiting(ws)
+    assert not any(r == "plan-running" for r, _ in held.values())
+    ready = set(_next(ws))
+    started = {k for k in kids if any(f"{k} (" in x and "starting" in x for x in lines[done_at:])}
+    assert all(k in ready or k in started for k in free)
+    # dependencies survived: a dependent child still waits for its prerequisite
+    for k in dependent:
+        assert _deps(ws, k) <= set(free)
+        if k not in started:
+            assert k not in ready and k in held
+    # once its prerequisite is done, the dependent child becomes dispatchable
+    for k in dependent:
+        for d in _deps(ws, k):
+            ws.bd(REPO, "close", d)
+        assert k in _next(ws)
