@@ -234,14 +234,20 @@ def test_req734_name_rule(name, crosses):
     "src",
     [
         "from .... import _x\n",
-        "from ....z import _x\n",
+        pytest.param(
+            "from ....z import _x\n",
+            marks=pytest.mark.xfail(
+                strict=True,
+                reason="beads-orch-t0llp: beyond-root import resolves to top-level module z",
+            ),
+        ),
         "from .. import _x\n",
         "from ...... import _x as y\n",
         "from . import _x\n",
     ],
 )
 def test_req734_relative_import_beyond_root(src):
-    found = b.crossings({"p.a": src, "p.b": "_x = 1\n"})
+    found = b.crossings({"p.a": src, "p.b": "_x = 1\n", "z": "_x = 1\n"})
     assert found.crossings == frozenset()
     assert found.skipped == ()
 
