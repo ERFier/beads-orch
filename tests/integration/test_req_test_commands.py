@@ -564,7 +564,7 @@ def test_the_hold_lives_from_job_start_until_the_result_is_saved(env, monkeypatc
     """Drive the real job and processor: the hold is on disk before the agent runs, still holds
     the child after the plan was closed, and goes only with the job's final save."""
     from beads_orch.app.loop import jobs
-    from beads_orch.store.state import load_state
+    from beads_orch.store.state import load_state, plan_holds
 
     ws = env
     kind = "replan" if replan else "plan"
@@ -575,7 +575,7 @@ def test_the_hold_lives_from_job_start_until_the_result_is_saved(env, monkeypatc
     seen: dict[str, object] = {}
 
     def held():
-        return [e["tid"] for e in load_state().get("plan_holds", {}).values()]
+        return [e["tid"] for e in plan_holds(load_state())]
 
     def proc(db, i, role, rc, s):
         seen["start"] = held()

@@ -334,12 +334,15 @@ def _open_plan_changes(db, i, s, created, w) -> None:
 def plan_hold_anchors(db, tid, kind_name) -> list[str]:
     """The ids whose descendants a running plan or replan of `tid` may create (psvkl); mirrors
     `_created_ticket`: the run ticket, and for a plan also its change epic."""
-    epic = _change_epic(db, tid) if kind_name == "plan" else ""
+    # an unreadable parent still anchors: fail closed, siblings stay held
+    epic = _change_epic(db, tid, tid.rpartition(".")[0]) if kind_name == "plan" else ""
     return [tid, epic] if epic else [tid]
 
 
-def _change_epic(db, tid):
-    """The id of the change epic `tid` is a child of, else "" (a measure planning ticket)."""
+def _change_epic(db, tid, unreadable=""):
+    """The id of the change epic `tid` is a child of, else "" (a measure planning ticket).
+
+    `unreadable` is returned when the parent cannot be read."""
     parent = tid.rpartition(".")[0]
     if not parent:
         return ""
@@ -347,7 +350,7 @@ def _change_epic(db, tid):
         return parent if issue(db, parent).get("issue_type") == "epic" else ""
     except Exception as e:  # noqa: BLE001
         log(f"{tid}: parent {parent} not readable: {e}")
-        return ""
+        return unreadable
 
 
 def _created_ticket(db, tid, x, descendant, epic="", before=frozenset()):

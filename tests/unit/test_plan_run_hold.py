@@ -73,3 +73,27 @@ def test_a_minimum_date_hold_does_not_crash():
     state = {"plan_holds": {"d:d-e.1": RUN | {"since": "0001-01-01T00:00:00Z"}}}
     row = {"id": "d-e.2", "created_at": LATE}
     assert held_by_plan_run(row, "d", state, {"d-e.1"}) == "d-e.1"
+
+
+def test_a_released_hold_makes_the_dispatcher_recheck_readiness():
+    from beads_orch.app.loop.order import released_plan_run
+
+    s: dict = {}
+    add_plan_hold(s, "d", "d-e.1", SINCE, ["d-e.1", "d-e"])
+    row = {"id": "d-e.2", "created_at": LATE}
+    assert released_plan_run(row, "d", s) is None  # active hold: held_by_plan_run decides
+    remove_plan_hold(s, "d", "d-e.1")
+    assert released_plan_run(row, "d", s) == "d-e.1"
+    assert released_plan_run({"id": "d-x.2", "created_at": LATE}, "d", s) is None
+    s["plan_holds"]["d:d-e.1"]["released"] = "2020-01-01T00:00:00Z"  # long ago
+    assert released_plan_run(row, "d", s) is None
+
+
+def test_an_unreadable_parent_still_anchors_the_plan_hold(monkeypatch):
+    from beads_orch.app.kinds import plan
+
+    def boom(db, i):
+        raise RuntimeError("bd down")
+
+    monkeypatch.setattr(plan, "issue", boom)
+    assert plan.plan_hold_anchors("d", "d-e.1", "plan") == ["d-e.1", "d-e"]

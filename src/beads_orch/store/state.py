@@ -20,7 +20,7 @@ from ..platform.statelock import (
     _read_state_doc,
     _rewrite_state,
 )
-from ..platform.util import log
+from ..platform.util import log, parse_time, utc_z
 
 # ------------------------------------------------------------------ state
 
@@ -147,6 +147,9 @@ def remove_run(s, job_id: str) -> None:
         s["runs"].pop(job_id, None)
 
 
+RELEASED_KEEP_S = 600
+
+
 def add_plan_hold(s, db: str, tid: str, since: str, anchors: list[str]) -> None:
     """Hold the tickets a plan or replan of `tid` creates until its result is applied (psvkl).
 
@@ -166,20 +169,37 @@ def add_plan_hold(s, db: str, tid: str, since: str, anchors: list[str]) -> None:
 
 def remove_plan_hold(s, db: str, tid: str) -> None:
     """Release the hold of a plan or replan whose result orch applied; a missing hold is fine."""
-    if isinstance(s.get("plan_holds"), dict):
-        s["plan_holds"].pop(key(db, tid), None)
+    e = s["plan_holds"].get(key(db, tid)) if isinstance(s.get("plan_holds"), dict) else None
+    if isinstance(e, dict) and "released" not in e:
+        # kept for a while: a `bd ready` snapshot taken before the release may be stale
+        e["released"] = utc_z()
 
 
-def plan_holds(s) -> list[dict]:
-    """The well-formed `plan_holds` entries: str db, tid, since and a list of str anchors."""
-    return [
-        e
-        for e in _section(s, "plan_holds").values()
-        if isinstance(e, dict)
-        and all(isinstance(e.get(f), str) for f in ("db", "tid", "since"))
-        and isinstance(e.get("anchors"), list)
-        and all(isinstance(a, str) for a in e["anchors"])
-    ]
+def plan_holds(s, released: bool = False) -> list[dict]:
+    """The well-formed `plan_holds` entries: str db, tid, since and a list of str anchors.
+
+    Only the active holds; with `released` the holds released within `RELEASED_KEEP_S` s."""
+    out = []
+    for e in _section(s, "plan_holds").values():
+        if not (
+            isinstance(e, dict)
+            and all(isinstance(e.get(f), str) for f in ("db", "tid", "since"))
+            and isinstance(e.get("anchors"), list)
+            and all(isinstance(a, str) for a in e["anchors"])
+        ):
+            continue
+        if "released" not in e:
+            if not released:
+                out.append(e)
+            continue
+        at = parse_time(e["released"]) if isinstance(e["released"], str) else None
+        if (
+            released
+            and at is not None
+            and (datetime.now(UTC) - at).total_seconds() < RELEASED_KEEP_S
+        ):
+            out.append(e)
+    return out
 
 
 def is_new(entry: object) -> bool:

@@ -140,6 +140,25 @@ def held_by_plan_run(
     return None
 
 
+def released_plan_run(row: dict, db: str, state: dict) -> str | None:
+    """Id of a just-finished plan or replan run whose tickets `row` may belong to, else None.
+
+    A `bd ready` snapshot taken while the run was still adding dependencies may list `row`
+    as ready; the caller re-reads readiness before it starts such a row (psvkl)."""
+    tid = str(row.get("id", ""))
+    made = parse_time(row.get("created_at"))
+    for e in plan_holds(state, released=True):
+        if e["db"] != db or e["tid"] == tid:
+            continue
+        if not any(tid.startswith(a + ".") for a in e["anchors"]):
+            continue
+        since = parse_time(e["since"])
+        if made is not None and since is not None and _before(made, since):
+            continue
+        return e["tid"]
+    return None
+
+
 def dispatchable(
     db: str,
     rows: list[dict],
@@ -184,6 +203,13 @@ def dispatchable(
         for e in runs(hold_state).values()
         if e.get("db") == db and isinstance(e.get("tid"), str)
     }
+    fresh: list[set[str]] = []
+
+    def fresh_ready() -> set[str]:
+        if not fresh:
+            fresh.append({str(x.get("id")) for x in ready(db)})
+        return fresh[0]
+
     for index, r in enumerate(rows):
         i = _full(db, r)
         status = i.get("status", "open")
@@ -276,6 +302,12 @@ def dispatchable(
             if running is not None:
                 if skipped is not None:
                     skipped.append((i["id"], "plan-running", running))
+                continue
+            done = released_plan_run(i, db, hold_state)
+            if done is not None and str(i["id"]) not in fresh_ready():
+                # the snapshot predates the end of the run; its dependencies came after it
+                if skipped is not None:
+                    skipped.append((i["id"], "plan-running", done))
                 continue
             held = held_change(db, i["id"], s) if s is not None else None
             if held is not None:

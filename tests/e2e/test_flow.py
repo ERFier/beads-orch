@@ -4074,9 +4074,7 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
     # 58 (was 50): beads-orch-s624l.8, the merge transition saves each merged ticket's record
     # (REQ-585: history line and new version) via tickets.commit -> shared.write ->
     # beads.set_metadata, two bd show per ticket merge (4 merges)
-    # 59 (was 58): beads-orch-psvkl.4, the plan hold reads the plan ticket's parent
-    # (`_change_epic`) for its anchors, once per plan job
-    assert names.count("show") <= 59, names.count("show")
+    assert names.count("show") <= 59, names.count("show")  # was 58; psvkl.4 plan-hold parent
     # 287 (was 283): the one-time migration of ticket records (REQ-414) reads `bd list` once
     # for open and once for hold-labelled closed tickets in each database without the marker
     # the WIP hold reads the open tickets of every repo once per pass that has a stage-4 row
