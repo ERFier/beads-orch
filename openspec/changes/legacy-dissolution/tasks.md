@@ -15,7 +15,7 @@ Every step group is one branch off develop. It ends with the full gate, a merge 
 - [x] 2.3 Split `state` and `decisions` into store and app, as in design Decision 4. Bind the shared-record writer and the decision-map loader from app (design Decision 3), and make the store functions refuse loudly when unbound. Verified by a unit test of the binding and the unbound refusal (tests/unit), and by the full suite.
 - [x] 2.4 Break the adapter edges into `state`: pass `take_remote_run` into the gate backends from `app.gate`, move `OID_RE` to core, and move `_read_approval` to `app.reviewreq`. Verified by the import check.
 - [x] 2.5 Update the docs: `docs/architecture.md` rows, the `docs/extending.md` imports (`beads.bd_close` and others) and the changelog fragment. Update the ratchet with `python tests/unit/test_legacy_ratchet.py --write`. Verified by `test_docs_labels`, the ratchet test, and executing the `extending.md` imports (REQ-724).
-- [ ] 2.6 Run the full gate. Merge into develop by compare-and-swap, and close `beads-orch-gvnro.6` with the check named. Verified by the gate log (EXIT 0) and an identical tree on develop.
+- [x] 2.6 Run the full gate. Merge into develop by compare-and-swap, and close `beads-orch-gvnro.6` with the check named. Verified by the gate log (EXIT 0) and an identical tree on develop.
 
 ## 3. P2-7: gitops (beads-orch-gvnro.7)
 
