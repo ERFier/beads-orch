@@ -10,7 +10,7 @@ import types
 
 import pytest
 
-from beads_orch.pipeline import render
+from beads_orch.app.pipeline.run import render
 from beads_orch.platform import config as config_mod
 from beads_orch.platform.config import (
     DEFAULT_GATE_SHELL,

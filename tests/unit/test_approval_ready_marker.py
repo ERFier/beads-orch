@@ -87,7 +87,7 @@ def _patch_pending(monkeypatch, m, s):
 def _patch_build_readers(monkeypatch, issues, s):
     """`orch status` reads through one `build`: its readers live in app.readmodel."""
     from beads_orch import loop as loop_mod
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import run as pipeline
     from beads_orch.platform.config import C
 
     monkeypatch.setattr(pipeline, "pipeline_repos", lambda: [])

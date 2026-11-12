@@ -833,19 +833,37 @@ def test_triggers_collected_merges_sources_for_a_release_run():
 
 @pytest.fixture
 def legacy(monkeypatch):
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import propose
     from beads_orch.platform.config import C
 
-    monkeypatch.setattr(pipeline, "log", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline, "_run_event", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "main")
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run._run_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release._run_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: "/nowhere")
     monkeypatch.setattr(
-        pipeline, "git", lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n")
+        "beads_orch.app.pipeline.run.git",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.git",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.git",
+        lambda *a, **k: SimpleNamespace(returncode=0, stdout="a" * 40 + "\n"),
     )
     monkeypatch.setattr(C, "pipelines", {"db": {"steps": ["propose", "plan"]}}, raising=False)
     monkeypatch.setattr(C, "releases", {"db": {"steps": ["release"]}}, raising=False)
-    return pipeline
+    return propose  # the proposal steps, in their own module since P2-11
 
 
 @pytest.mark.parametrize("change", [None, "db:openspec/changes/one"])
@@ -1095,7 +1113,7 @@ def test_run_ref_and_to_unit():
 
 
 def test_run_record_caps_equal_the_readers_caps():
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import run as pipeline
     from beads_orch.core import candidates as core_candidates
     from beads_orch.core import units
     from beads_orch.store import runs as slots

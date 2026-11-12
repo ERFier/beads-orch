@@ -11,12 +11,13 @@ import argparse
 
 import pytest
 
-from beads_orch import cli, loop, pipeline
+from beads_orch import cli, loop
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.git import ops as adapters_git_ops
 from beads_orch.app import events, gitops, ticketflow
 from beads_orch.app.agents import run_agent as real_run_agent
 from beads_orch.app.kinds import common as kinds
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core.events import UnitClosed, UnitTransitioned
 from beads_orch.platform.config import C
 from beads_orch.store import shared
@@ -58,7 +59,9 @@ def _prepare(ws, monkeypatch, role="impl-simple", test="true"):
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
     monkeypatch.setattr(loop, "all_dbs", lambda: [DB])
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: [DB])
     monkeypatch.setattr(pipeline, "prune_agent_holds", lambda: None)
     beads._held.clear()
     return ws.bd(DB, "create", "Work", "-t", "task", "-l", f"role:{role}", "-d", f"TEST: {test}")[

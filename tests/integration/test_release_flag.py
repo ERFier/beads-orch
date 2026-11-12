@@ -10,12 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pipeline
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import events as app_events
 from beads_orch.app import gate as gates
 from beads_orch.app import gitops, reactions, specs
 from beads_orch.app import merge as app_merge
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform import hooks, statelock
 from beads_orch.platform.config import C
 from beads_orch.services.events import EventBus
@@ -88,13 +88,26 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("beads_orch.adapters.git.ops.log", e.logs.append)
     monkeypatch.setattr("beads_orch.app.gitops.log", e.logs.append)
     # the release tick
-    monkeypatch.setattr(pipeline, "log", e.logs.append)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
     monkeypatch.setattr(reactions.journal_log, "append_pipeline", lambda **kw: None)
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["app"])
-    monkeypatch.setattr(pipeline, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: repo)
-    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["app"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.human.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.release.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.notify_event", lambda *a, **k: None)
     monkeypatch.setattr(pipeline, "_agent_hold", set())
     monkeypatch.setattr(pipeline, "_agent_step", set())
     monkeypatch.setattr(hooks, "STEP_KINDS", {})

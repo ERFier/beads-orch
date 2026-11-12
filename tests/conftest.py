@@ -675,7 +675,7 @@ def _isolate_global_config():
 @pytest.fixture(autouse=True)
 def _isolate_pipeline_agent_hold(monkeypatch):
     """Reset the pipeline's process-global agent hold around every test (beads-orch-78uk.1.1)."""
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import run as pipeline
 
     monkeypatch.setattr(pipeline, "_install_changed", False)
     monkeypatch.setattr(pipeline, "_agent_hold", set())

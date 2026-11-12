@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import pipeline
+from beads_orch.app.pipeline import run as pipeline
 
 from .entry_ctx import EntryContext
 
@@ -61,7 +61,9 @@ def test_render_unknown_placeholder():
 
 
 def test_values_exact_keys(tmp_path, monkeypatch):
-    monkeypatch.setattr(pipeline, "repo_path", lambda db: tmp_path)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.repo_path", lambda db: tmp_path)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.repo_path", lambda db: tmp_path)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.repo_path", lambda db: tmp_path)
     ctx = EntryContext(
         "db", "command:x", "x", 0,
         {"version": "0.17.0", "tag": "v0.17.0", "name": "c", "title": "$(x)"},

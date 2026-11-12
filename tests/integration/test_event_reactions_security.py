@@ -6,9 +6,10 @@ import json
 
 import pytest
 
-from beads_orch import pipeline
 from beads_orch.app import events as app_events
 from beads_orch.app import reactions
+from beads_orch.app.pipeline import release as pipeline_release
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core.events import UnitMerged, UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.platform import hooks
@@ -28,6 +29,7 @@ from tests.integration.test_pipeline_follow_up import (  # noqa: F401 - fixtures
     tag,
     tickets,
 )
+from tests.pipeline_modules import having as pipeline_having
 
 env = fx.env  # the fixture of the follow-up tests: a temporary repo with the fake bd
 AT = "2026-11-06T10:00:00Z"
@@ -52,10 +54,18 @@ def bare(monkeypatch):
         return fn
 
     for name in ("git", "bd_create", "ensure_ticket", "title_set", "dep_add", "issue"):
-        monkeypatch.setattr(pipeline, name, trap(name))
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
-    monkeypatch.setattr(pipeline, "log", logs.append)
-    monkeypatch.setattr(pipeline, "_rewrite_state", lambda fn, who: doc.update(fn(doc)))
+        for mod in pipeline_having(name):
+            monkeypatch.setattr(mod, name, trap(name))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", logs.append)
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release._rewrite_state", lambda fn, who: doc.update(fn(doc))
+    )
     return doc, logs, calls
 
 
@@ -80,7 +90,7 @@ def bare(monkeypatch):
 def test_req604_hostile_record_is_dropped_and_logged(bare, rec):
     doc, logs, calls = bare
     doc["follow_ups"]["sys:k@bad"] = rec
-    pipeline.follow_ups(doc)
+    pipeline_release.follow_ups(doc)
     assert doc["follow_ups"] == {}
     assert calls == []
     assert logs == ["pipeline: follow-up: dropped a malformed record sys:k@bad"]
@@ -90,7 +100,7 @@ def test_req604_hostile_record_is_dropped_and_logged(bare, rec):
 def test_req604_one_hostile_record_does_not_stop_the_others(bare):
     doc, logs, _ = bare
     doc["follow_ups"].update({"a": "x", "b": {"db": "sys", "name": "x", "commit": COMMIT}})
-    pipeline.follow_ups(doc)  # `b` fails on the unconfigured repo path: caught per record
+    pipeline_release.follow_ups(doc)  # `b` fails on the unconfigured repo path: caught per record
     assert "pipeline: follow-up: dropped a malformed record a" in logs
     assert any("follow-up: x not filed: " in x and "retried next pass" in x for x in logs)
     assert list(doc["follow_ups"]) == ["b"]
@@ -247,7 +257,9 @@ def test_req605_no_subscriber_and_no_pass_moves_a_ref_or_creates_a_tag(env, monk
         calls.append(args)
         return real(*args, **kw)
 
-    monkeypatch.setattr(pipeline, "git", spy)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.git", spy)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.git", spy)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.git", spy)
     request(env)
     one_pass(env)  # filed: the commit is in no release tag yet
     release("v1.0.0")

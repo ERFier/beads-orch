@@ -10,10 +10,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import loop, pipeline
+from beads_orch import loop
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import admission as slots
 from beads_orch.app import events, reactions
+from beads_orch.app.pipeline import propose
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
 from tests.unit.test_loop_stalled_ticket import world  # noqa: F401 - the scheduler fixture
@@ -25,11 +27,20 @@ LATER = NOW + timedelta(minutes=5)
 @pytest.fixture
 def env(monkeypatch):
     out = SimpleNamespace(logs=[], journal=[], created=[], halts=[], cfg={"steps": []})
-    monkeypatch.setattr(pipeline, "C", SimpleNamespace(pipelines={"sys": out.cfg}))
+    _patched = SimpleNamespace(pipelines={"sys": out.cfg})
+    monkeypatch.setattr("beads_orch.app.pipeline.run.C", _patched)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.C", _patched)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.C", _patched)
     monkeypatch.setattr(slots, "C", pipeline.C)
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
     monkeypatch.setattr(
         reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
@@ -39,7 +50,7 @@ def env(monkeypatch):
     monkeypatch.setattr(
         hooks, "BUILTIN_STEP_KINDS", hooks.BUILTIN_STEP_KINDS | {"inst", "badinst", "slowinst"}
     )
-    hooks.step_kind("restart-self", builtin=True)(pipeline._restart_self)
+    hooks.step_kind("restart-self", builtin=True)(propose._restart_self)
 
     def bd_create(db, title, desc, lbls, prio=2, parent=None, itype="task"):
         out.created.append((title, desc, lbls))
@@ -47,7 +58,10 @@ def env(monkeypatch):
 
     for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
         monkeypatch.setattr(beads, lookup, lambda db: [])
-    monkeypatch.setattr(pipeline, "bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.bd_create", bd_create)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.bd_create", bd_create)
 
     @hooks.step_kind("inst", builtin=True)
     def inst(ctx):
@@ -187,7 +201,9 @@ def test_h_a_failed_install_step_halts(env):
 
 @pytest.mark.req("REQ-154")
 def test_c_a_halted_tick_never_restarts(env, monkeypatch):
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys", "sys2"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys", "sys2"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys", "sys2"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys", "sys2"])
     env.cfg["steps"] = ["inst", "other"]
     pipeline.C.pipelines["sys2"] = {"steps": ["restart-self"]}
     s = {

@@ -206,7 +206,7 @@ def test_req443_catalog_is_complete():
         "app.candidates",
         "adapters.notify",
         "app.gitops",
-        "pipeline",
+        "app.pipeline",
         "adapters.gatebackends",
     ):
         importlib.import_module(f"beads_orch.{name}")

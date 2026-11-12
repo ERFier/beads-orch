@@ -27,7 +27,7 @@ from importlib import resources
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from . import __version__, pipeline
+from . import __version__
 from .adapters import (
     containers,  # noqa: F401 -- importing it registers the container-engine feature
     openspec,
@@ -75,6 +75,7 @@ from .app.gitops import (  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 
 )
 from .app.kinds import common as kinds
 from .app.kinds import plan
+from .app.pipeline import run as pipeline
 from .app.readmodel import find_db
 from .core import approval as core_approval
 from .core import candidates as core_candidates

@@ -8,9 +8,10 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import loop, pipeline
+from beads_orch import loop
 from beads_orch.app import approval
 from beads_orch.app import preflight as pf
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
 
@@ -121,7 +122,10 @@ def test_tick_repo_never_raises(monkeypatch):
         raise RuntimeError("x")
 
     monkeypatch.setattr(pipeline, "_tick_repo", boom)
-    monkeypatch.setattr(pipeline, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", logs.append)
     monkeypatch.setattr(C, "pipelines", {}, raising=False)
     now = datetime.now(UTC)
     assert pipeline.tick_repo({}, "sys", now, started_at=now, halt=lambda: None) is None

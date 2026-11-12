@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch.pipeline import fragment_dir, fragment_types, last_release, next_version
+from beads_orch.app.pipeline.human import fragment_dir, fragment_types, last_release, next_version
 
 NO_CONFIG = "release needs a towncrier configuration (pyproject.toml or towncrier.toml)"
 

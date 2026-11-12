@@ -327,8 +327,9 @@ def test_req571_repo_without_pipeline(pipes):
 
 
 def test_req571_repo_without_pipeline_members_dispatch_and_no_status_line(pipes, monkeypatch):
-    from beads_orch import cli, loop, pipeline
+    from beads_orch import cli, loop
     from beads_orch.app import readmodel
+    from beads_orch.app.pipeline import run as pipeline
     from beads_orch.services.readmodel import Need
 
     monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)

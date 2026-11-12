@@ -6,10 +6,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pipeline
 from beads_orch.adapters.specs import change_group as real_change_group
 from beads_orch.app import candidates
 from beads_orch.app.candidates import build_bug_input, build_final_input, is_candidate
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core import candidates as core_candidates
 from beads_orch.core.candidates import CandidatesError, RankInput, input_text
 from beads_orch.platform.config import C
@@ -1068,8 +1068,14 @@ def test_trimmed_summaries_keep_each_candidates_full_database(world, monkeypatch
     env = SimpleNamespace(logs=[])
     monkeypatch.setattr(C, "candidates", {"autonomy": 3}, raising=False)
     monkeypatch.setattr(pipeline, "_batch_skips", set())
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: {"status": "open"})
-    monkeypatch.setattr(pipeline, "log", env.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", lambda db, tid: {"status": "open"})
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", lambda db, tid: {"status": "open"})
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", lambda db, tid: {"status": "open"})
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", lambda db, tid: {"status": "open"})
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", env.logs.append)
     s["pipeline"] = {"beads-orch": {"run": "run-1"}}
     run = runs(s).run("pipeline", "beads-orch")
     assert pipeline.next_batch(s, "beads-orch", run, live=False) == ("pin-1", [])

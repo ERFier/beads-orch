@@ -24,7 +24,6 @@ from urllib.parse import urlsplit
 from urllib.request import url2pathname
 
 from .. import __version__
-from .. import pipeline as _pipeline  # noqa: F401  (registers the built-in features)
 from ..adapters import containers, openspec, skills
 from ..adapters import gate as gate_adapter
 from ..adapters import strategies as _strategies  # noqa: F401  (registers the strategies)
@@ -65,6 +64,7 @@ from ..platform.util import (
     sh,
     temp_usage,
 )
+from .pipeline import run as _pipeline  # noqa: F401  (registers the built-in features)
 
 STATUSES = ("ok", "warn", "fail")
 SCOPES = ("host", "repo", "tool")

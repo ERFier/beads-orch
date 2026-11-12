@@ -14,15 +14,18 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import pipeline
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.git import ops as git_ops
 from beads_orch.app import events, gitops, pool, reactions
 from beads_orch.app import gate as gates
+from beads_orch.app.pipeline import human, propose, release
+from beads_orch.app.pipeline import release as app_pipeline_release
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform import config as config_module
 from beads_orch.platform import hooks
+from tests.pipeline_modules import having as pipeline_having
 
 NOW = datetime(2026, 11, 3, 12, 0, tzinfo=UTC)
 NEVER = {"started_at": NOW, "halt": lambda: None}
@@ -103,43 +106,73 @@ def env(tmp_path, monkeypatch):
         pipelines={},
         releases={"sys": out.release},
     )
-    for mod in (gitops, git_ops, pipeline, gate_adapter, config_module, gates):
+    for mod in (gitops, git_ops, *pipeline_having("C"), gate_adapter, config_module, gates):
         monkeypatch.setattr(mod, "C", config)
     out.config = config
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: repo)
-    for mod in (gitops, git_ops, pipeline):
+    for mod in (gitops, git_ops, *pipeline_having("repo_path", "base_of")):
         monkeypatch.setattr(mod, "repo_path", lambda db: repo)
         monkeypatch.setattr(mod, "base_of", lambda db: "develop")
-    monkeypatch.setattr(pipeline, "log", out.logs.append)
-    monkeypatch.setattr(pipeline, "save_state", lambda s: None)
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", out.logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: ["sys"])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: ["sys"])
     monkeypatch.setattr(events, "publish", lambda *evs: [reactions.journal(x) for x in evs])
     monkeypatch.setattr(
         reactions.journal_log, "append_pipeline", lambda **kw: out.journal.append(kw)
     )
-    monkeypatch.setattr(pipeline, "install_fingerprint", lambda: (("a", 1),))
+    monkeypatch.setattr("beads_orch.app.pipeline.human.install_fingerprint", lambda: (("a", 1),))
     monkeypatch.setattr(pipeline, "_agent_hold", set())
     monkeypatch.setattr(pipeline, "_agent_step", set())
     monkeypatch.setattr(gates, "journal_gate", lambda **kw: None)
-    monkeypatch.setattr(pipeline, "_write_log", lambda db, step, o: out.outputs.append(o))
+    monkeypatch.setattr(human, "_write_log", lambda db, step, o: out.outputs.append(o))
     monkeypatch.setattr(pipeline, "hold_human", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline, "notify_event", lambda *a, **k: None)
-    monkeypatch.setattr(pipeline, "bd_close", lambda db, tid, why: out.closed.append(tid))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.bd_close", lambda db, tid, why: out.closed.append(tid)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.bd_close", lambda db, tid, why: out.closed.append(tid)
+    )
     for lookup in ("open_issues", "all_issues"):  # the key lookup finds no ticket
         monkeypatch.setattr(beads, lookup, lambda db: [])
     monkeypatch.setattr(
-        pipeline,
-        "bd_create",
+        "beads_orch.app.pipeline.run.bd_create",
+        lambda db, title, desc, lbls, prio=2, parent=None, itype="task": (
+            out.created.append(title) or f"h-{len(out.created)}"
+        ),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.human.bd_create",
+        lambda db, title, desc, lbls, prio=2, parent=None, itype="task": (
+            out.created.append(title) or f"h-{len(out.created)}"
+        ),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.bd_create",
+        lambda db, title, desc, lbls, prio=2, parent=None, itype="task": (
+            out.created.append(title) or f"h-{len(out.created)}"
+        ),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.bd_create",
         lambda db, title, desc, lbls, prio=2, parent=None, itype="task": (
             out.created.append(title) or f"h-{len(out.created)}"
         ),
     )
     monkeypatch.setattr(hooks, "STEP_KINDS", {})
     for key, fn in (
-        ("release", pipeline._release),
-        ("command:", pipeline._command),
-        ("restart-self", pipeline._restart_self),
-        ("follow-up", pipeline._follow_up),
+        ("release", release._release),
+        ("command:", human._command),
+        ("restart-self", propose._restart_self),
+        ("follow-up", release._follow_up),
     ):
         hooks.step_kind(key, builtin=True)(fn)
 
@@ -165,7 +198,9 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
     monkeypatch.setattr("beads_orch.app.gitops.git", spy)
     monkeypatch.setattr(adapters_git, "git", spy)
-    monkeypatch.setattr(pipeline, "git", spy)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.git", spy)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.git", spy)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.git", spy)
     return out
 
 
@@ -208,7 +243,7 @@ def request(s, action, step=None):
 
 def move_after_tag(env, monkeypatch):
     """develop moves after the tag, so the merge back meets a moved base."""
-    real = pipeline.create_tag
+    real = app_pipeline_release.create_tag
 
     def tag_and_move(*a):
         real(*a)
@@ -216,7 +251,7 @@ def move_after_tag(env, monkeypatch):
         commit(env.repo, {"changelog.d/+c.added.md": "A changed feature.\n"}, "edits fragment")
         git(env.repo, "checkout", "-q", "--detach")
 
-    monkeypatch.setattr(pipeline, "create_tag", tag_and_move)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.create_tag", tag_and_move)
 
 
 @pytest.mark.req("REQ-512")

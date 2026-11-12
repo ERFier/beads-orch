@@ -237,9 +237,9 @@ def _release_ctx():
     ],
 )
 def test_req653_release_specs(monkeypatch, kind, source, target, rel, ancestor, sync):
-    from beads_orch import pipeline
+    from beads_orch.app.pipeline import release
 
-    monkeypatch.setattr(pipeline, "_is_ancestor", lambda db, old, new: ancestor)
+    monkeypatch.setattr(release, "_is_ancestor", lambda db, old, new: ancestor)
     spec = app_merge.release_spec(_release_ctx(), rel, kind, source, target)
     assert (spec.kind, spec.source, spec.target, spec.db) == (kind, source, target, DB)
     assert spec.gate_scope == "none" and spec.sync == sync and spec.checkout is None

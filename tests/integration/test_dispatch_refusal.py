@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 
-from beads_orch import cli, loop, pipeline
+from beads_orch import cli, loop
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform.config import C
 
 DB = "csaf-toolkit"
@@ -16,7 +17,9 @@ def _setup(workspace, monkeypatch):
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
     monkeypatch.setattr(loop, "all_dbs", lambda: [DB])
-    monkeypatch.setattr(pipeline, "all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: [DB])
     monkeypatch.setattr(pipeline, "prune_agent_holds", lambda: None)  # DB has a pipeline here
     tid = ws.bd(DB, "create", "Ready", "-t", "task", "-l", "role:impl-simple", "-d", "TEST: true")[
         "id"

@@ -982,7 +982,7 @@ KNOWN_SITES: KnownSites = {
     ("work", "_process_work"): (("change:",), "the children carry the change label of the ticket"),
     ("work", "_fx_request_review"): (("change:",), "the review carries the change label"),
     ("plan", "_process_meta_run"): (("change:",), "the label comes from specs.change_label"),
-    ("pipeline", "_create_proposal"): (("change:",), "the change ticket's `change:<batch>`"),
+    ("propose", "_create_proposal"): (("change:",), "the change ticket's `change:<batch>`"),
     ("specs", "label_change"): (("change:",), "the caller passes a `change:<name>` label"),
     ("specs", "_fx_file_archive"): (("change:",), "the archive ticket gets the change label"),
     ("specs", "_fx_file_security_review"): (

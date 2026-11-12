@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import pipeline
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core.units import PipelineRunRecord, RunHold, RunState
 
 
@@ -70,10 +70,24 @@ def test_req277_hold_ticket_closed_during_an_agent_run(monkeypatch, closed):
     from datetime import UTC, datetime
 
     logs, notes = [], []
-    monkeypatch.setattr(pipeline, "log", logs.append)
-    monkeypatch.setattr(pipeline, "notify_event", lambda name, text, **k: notes.append(text))
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", logs.append)
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.run.notify_event", lambda name, text, **k: notes.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.propose.notify_event", lambda name, text, **k: notes.append(text)
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.pipeline.release.notify_event", lambda name, text, **k: notes.append(text)
+    )
     monkeypatch.setattr(pipeline.agents, "ran_during", lambda t: True)
-    monkeypatch.setattr(pipeline, "issue", lambda db, tid: closed)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.issue", lambda db, tid: closed)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.issue", lambda db, tid: closed)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.issue", lambda db, tid: closed)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.issue", lambda db, tid: closed)
     e = PipelineRunRecord(db="sys").held(RunHold("h-1", "command:install", 0, "x", "r"))
     now = datetime(2026, 10, 19, 12, tzinfo=UTC)
     for _ in range(2):

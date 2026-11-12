@@ -4,11 +4,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, pipeline
+from beads_orch import cli
 from beads_orch.adapters import specs as adapters_specs
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import specs
 from beads_orch.app.kinds import plan as kinds_plan
+from beads_orch.app.pipeline import run as pipeline
 from beads_orch.core.units import PipelineRunRecord
 from beads_orch.platform.config import C
 from beads_orch.store.runs import runs, stored
@@ -344,7 +345,10 @@ def test_new_change_reusing_an_archived_name_is_in_flight_and_planned_against_ne
     env, monkeypatch
 ):
     logs: list[str] = []
-    monkeypatch.setattr(pipeline, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.run.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.human.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.propose.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.pipeline.release.log", logs.append)
     key = "r:openspec/changes/x"
     old = {
         "done": True,
