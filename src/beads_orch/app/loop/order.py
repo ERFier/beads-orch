@@ -162,9 +162,13 @@ def dispatchable(
 
     # Holds and runs are read from disk after the ready rows: a plan that registered after the
     # caller's snapshot is not missed (psvkl).
-    disk = load_state() if getattr(C, "state_file", None) else {}
+    # With a state file only the disk state counts: a snapshot may hold a hold or run that was
+    # already removed. Without one, the caller's snapshot is all there is.
+    hold_state = load_state() if getattr(C, "state_file", None) else (s or {})
     running_tids = {
-        e["tid"] for e in runs(disk).values() if e.get("db") == db and isinstance(e.get("tid"), str)
+        e["tid"]
+        for e in runs(hold_state).values()
+        if e.get("db") == db and isinstance(e.get("tid"), str)
     }
     for index, r in enumerate(rows):
         i = _full(db, r)
@@ -254,15 +258,7 @@ def dispatchable(
                     continue
                 if not quiet:
                     _HELD.pop((db, i["id"]), None)
-            running = held_by_plan_run(i, db, disk, running_tids, open_ids)
-            if running is None and s is not None:
-                running = held_by_plan_run(
-                    i,
-                    db,
-                    s,
-                    {e["tid"] for e in runs(s).values() if e.get("db") == db and e.get("tid")},
-                    open_ids,
-                )
+            running = held_by_plan_run(i, db, hold_state, running_tids, open_ids)
             if running is not None:
                 if skipped is not None:
                     skipped.append((i["id"], "plan-running", running))
