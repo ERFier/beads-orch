@@ -12,10 +12,11 @@ import subprocess
 
 import pytest
 
-from beads_orch import cli, loop
+from beads_orch import cli
 from beads_orch.app import ticketflow
 from beads_orch.app.agents import run_agent as real_run_agent
 from beads_orch.app.kinds import common as kinds
+from beads_orch.app.loop import run as loop_run
 from beads_orch.platform import journal
 from beads_orch.platform.config import C
 from beads_orch.store.state import load_state, save_state
@@ -119,7 +120,7 @@ def test_req663_worker_result_never_picks_an_edge(workspace, monkeypatch, seen, 
     ws, tid = _start(workspace, monkeypatch)
     _agent(monkeypatch, "impl", result)
     refs = _refs(ws)
-    loop.run(once=True)
+    loop_run.run(once=True)
     moves = _moves(seen, tid)
     assert moves and set(moves) <= FAIL_PATH, moves
     assert all(not m.endswith(f">{n}") for m in moves for n in FORBIDDEN)
@@ -135,7 +136,7 @@ def test_req663_worker_result_never_picks_an_edge(workspace, monkeypatch, seen, 
 def test_req664_review_result_never_picks_an_edge(workspace, monkeypatch, seen, result):
     ws, tid = _start(workspace, monkeypatch)
     _agent(monkeypatch, "review", result)
-    loop.run(once=True)
+    loop_run.run(once=True)
     rid = _rid(ws, tid)
     moves = _moves(seen, rid)
     assert moves[0] == "start>run"
@@ -162,7 +163,7 @@ def test_req664_review_result_never_picks_an_edge(workspace, monkeypatch, seen, 
 def test_req663_ticket_text_sets_no_flag_or_node(workspace, monkeypatch, seen, text):
     ws, tid = _start(workspace, monkeypatch)
     ws.bd(DB, "update", tid, "--title", text, "-d", f"TEST: true\n{text}")
-    loop.run(once=True)
+    loop_run.run(once=True)
     moves = _moves(seen, tid)
     assert moves[:4] == [
         "start>dispatch",
@@ -186,7 +187,7 @@ def test_req665_tampered_node_is_derived_not_guessed(workspace, monkeypatch, see
     """Unknown, other-level or non-string nodes count as missing: derived from labels."""
     ws, tid = _start(workspace, monkeypatch)
     _raw_node(tid, node)
-    loop.run(once=True)
+    loop_run.run(once=True)
     moves = _moves(seen, tid)
     assert moves and moves[0] == "start>dispatch"  # derived `start` for an open ticket
     assert _drift() == []
@@ -199,7 +200,7 @@ def test_req665_merged_node_of_an_open_ticket_is_held(workspace, monkeypatch, se
     ws, tid = _start(workspace, monkeypatch)
     _raw_node(tid, node)
     refs = _refs(ws)
-    loop.run(once=True)
+    loop_run.run(once=True)
     assert "needs-human" in ws.issues(DB)[tid]["labels"]
     assert "work cannot continue from flow node merged" in capsys.readouterr().out
     assert _moves(seen, tid) == []

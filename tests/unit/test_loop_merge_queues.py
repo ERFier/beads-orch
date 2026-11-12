@@ -8,12 +8,15 @@ from datetime import UTC, datetime
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.app import approval
 from beads_orch.app import preflight as pf
+from beads_orch.app.loop import common as loop
+from beads_orch.app.loop import merges, run
+from beads_orch.app.loop import run as app_loop_run
 from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform.config import C
 from beads_orch.store.changes import changes as change_repo
+from tests.loop_modules import patch_loop
 
 TIP = "a" * 40
 
@@ -25,10 +28,16 @@ def test_req264_merge_queues_per_target(monkeypatch):
         {"id": "t-3", "labels": ["ready-to-merge"]},
     ]
     targets = {"t-1": "feat/x", "t-2": "main", "t-3": "feat/x"}
-    monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
-    monkeypatch.setattr(loop, "open_issues", lambda db: rows)
-    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: targets[x["id"]])
-    queues = loop._merge_queues({"approvals": {}})
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.merges.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.merges.ticket_base", lambda db, x, s: targets[x["id"]])
+    queues = merges._merge_queues({"approvals": {}})
     assert [(db, t, [x["id"] for x in r]) for db, t, r in queues] == [
         ("a", "feat/x", ["t-1", "t-3"]),
         ("a", "main", ["t-2"]),
@@ -43,15 +52,21 @@ def test_merge_queue_orders_expedited_trees_first(monkeypatch):
         {"id": "t-3", "labels": ["ready-to-merge"]},
         {"id": "t-4", "labels": ["ready-to-merge"]},
     ]
-    monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
-    monkeypatch.setattr(loop, "open_issues", lambda db: rows)
-    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "main")
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.merges.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.merges.ticket_base", lambda db, x, s: "main")
     monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)
     marks = [
         {"db": "a", "kind": "ticket", "id": "t-4", "since": "x"},
         {"db": "a", "kind": "ticket", "id": "t-2", "since": "x"},
     ]
-    queues = loop._merge_queues({"approvals": {}, "expedited": marks})
+    queues = merges._merge_queues({"approvals": {}, "expedited": marks})
     assert [x["id"] for x in queues[0][2]] == ["t-4", "t-2.1", "t-1", "t-3"]
 
 
@@ -66,41 +81,97 @@ def world(monkeypatch, tmp_path):
     monkeypatch.setattr(C, "pipelines", {}, raising=False)
     monkeypatch.setattr(C, "raw", {}, raising=False)
     monkeypatch.setattr(C, "roles", {}, raising=False)
-    monkeypatch.setattr(loop, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", logs.append)
     monkeypatch.setattr(pf, "check", lambda c: None)
     monkeypatch.setattr(loop.secrets, "unresolved", lambda raw, service: [])
-    monkeypatch.setattr(loop, "write_agent_wrapper", lambda p: None)
-    monkeypatch.setattr(loop, "load_plugins", lambda: None)
-    monkeypatch.setattr(loop, "ensure_excludes", lambda: None)
-    monkeypatch.setattr(loop, "_orphaned_in_progress", lambda skip_tid=None: [])
-    monkeypatch.setattr(loop, "_claimed_in_progress", lambda open_by_db=None: [])
-    monkeypatch.setattr(loop, "load_state", lambda: st)
-    monkeypatch.setattr(loop, "save_state", lambda s: saved.append(copy.deepcopy(s)))
-    monkeypatch.setattr(loop, "_expire_pauses", lambda s, n: None)
-    monkeypatch.setattr(loop, "pause_entries", lambda s, n: {})
-    monkeypatch.setattr(loop, "_sync_review_requests", lambda s: False)
+    monkeypatch.setattr("beads_orch.app.loop.run.write_agent_wrapper", lambda p: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.load_plugins", lambda: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.ensure_excludes", lambda: None)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery._orphaned_in_progress", lambda skip_tid=None: []
+    )
+    monkeypatch.setattr("beads_orch.app.loop.run._orphaned_in_progress", lambda skip_tid=None: [])
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery._claimed_in_progress", lambda open_by_db=None: []
+    )
+    monkeypatch.setattr("beads_orch.app.loop.run._claimed_in_progress", lambda open_by_db=None: [])
+    monkeypatch.setattr("beads_orch.app.loop.order.load_state", lambda: st)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.load_state", lambda: st)
+    monkeypatch.setattr("beads_orch.app.loop.merges.load_state", lambda: st)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.load_state", lambda: st)
+    monkeypatch.setattr("beads_orch.app.loop.run.load_state", lambda: st)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.save_state", lambda s: saved.append(copy.deepcopy(s))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.save_state", lambda s: saved.append(copy.deepcopy(s))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.save_state", lambda s: saved.append(copy.deepcopy(s))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.save_state", lambda s: saved.append(copy.deepcopy(s))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.jobs.save_state", lambda s: saved.append(copy.deepcopy(s))
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.save_state", lambda s: saved.append(copy.deepcopy(s))
+    )
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping._expire_pauses", lambda s, n: None)
+    monkeypatch.setattr("beads_orch.app.loop.run._expire_pauses", lambda s, n: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.pause_entries", lambda s, n: {})
+    monkeypatch.setattr("beads_orch.app.loop.run.pause_entries", lambda s, n: {})
+    monkeypatch.setattr("beads_orch.app.loop.merges._sync_review_requests", lambda s: False)
+    monkeypatch.setattr("beads_orch.app.loop.run._sync_review_requests", lambda s: False)
     for name in ("sync_work_packages", "check_changes", "_prune_expedited"):
-        monkeypatch.setattr(loop, name, lambda *a, **k: None)
+        patch_loop(monkeypatch, name, lambda *a, **k: None)
     for name in ("_summarize_waiting", "_rank_triggers", "_log_dispatch_hold"):
-        monkeypatch.setattr(loop, name, lambda *a, **k: None)
+        patch_loop(monkeypatch, name, lambda *a, **k: None)
     monkeypatch.setattr("beads_orch.app.specs.sync_specs", lambda s: None)
-    monkeypatch.setattr(loop, "read_ready", lambda: {})
-    monkeypatch.setattr(loop, "notify_human_tasks", lambda *a: None)
-    monkeypatch.setattr(loop, "pick_ticket", lambda *a, **k: (None,) * 4)
+    monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.notify_human_tasks", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.notify_human_tasks", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.pick_ticket", lambda *a, **k: (None,) * 4)
+    monkeypatch.setattr("beads_orch.app.loop.run.pick_ticket", lambda *a, **k: (None,) * 4)
     monkeypatch.setattr(loop.pipeline, "pipeline_repos", lambda: [])
     monkeypatch.setattr(loop.pipeline, "note_start", lambda s: None)
-    monkeypatch.setattr(loop, "open_issues", lambda db: [dict(r) for r in rows])
-    monkeypatch.setattr(loop, "has_label", lambda db, x, lab: lab in x["labels"])
-    monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
-    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "main")
-    monkeypatch.setattr(loop, "base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", lambda db: [dict(r) for r in rows])
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.open_issues", lambda db: [dict(r) for r in rows]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.open_issues", lambda db: [dict(r) for r in rows]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.open_issues", lambda db: [dict(r) for r in rows]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.has_label", lambda db, x, lab: lab in x["labels"]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.has_label", lambda db, x, lab: lab in x["labels"]
+    )
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.merges.ticket_base", lambda db, x, s: "main")
+    monkeypatch.setattr("beads_orch.app.loop.merges.base_of", lambda db: "main")
     monkeypatch.setattr(approval, "mode", lambda db: True)
     monkeypatch.setattr(approval, "forced", lambda s, db, tid: False)
 
     def boom(*a, **k):
         raise AssertionError("must not merge")
 
-    monkeypatch.setattr(loop, "do_merge", boom)
+    monkeypatch.setattr("beads_orch.app.loop.merges.do_merge", boom)
     old = signal.getsignal(signal.SIGINT)
     yield st, saved, logs
     signal.signal(signal.SIGINT, old)
@@ -109,7 +180,7 @@ def world(monkeypatch, tmp_path):
 def test_approval_cleanup_saved_before_merges(world):
     st, saved, logs = world
     st["approvals"] = {"a:b-1": {"by": "me", "at": "2026-10-26T10:00:00Z", "tip": TIP}}
-    loop.run(once=True)
+    run.run(once=True)
     assert any("a:b-1" not in s["approvals"] for s in saved)
     assert "a:b-1" not in st["approvals"]
     assert logs.count("b-1: approval removed, no longer ready to merge") == 1
@@ -206,18 +277,56 @@ def test_req264_integration_sync_waits_while_the_change_merge_holds_the_key(monk
 
 def _merge_pass(monkeypatch, rows, s):
     merged: list[tuple[str, bool]] = []
-    monkeypatch.setattr(loop, "all_dbs", lambda: ["a"])
-    monkeypatch.setattr(loop, "open_issues", lambda db: rows)
-    monkeypatch.setattr(loop, "has_label", lambda db, x, lab: lab in x["labels"])
-    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "main")
-    monkeypatch.setattr(loop, "base_of", lambda db: "main")
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: ["a"])
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.open_issues", lambda db: rows)
+    monkeypatch.setattr("beads_orch.app.loop.merges.open_issues", lambda db: rows)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.has_label", lambda db, x, lab: lab in x["labels"]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.has_label", lambda db, x, lab: lab in x["labels"]
+    )
+    monkeypatch.setattr("beads_orch.app.loop.merges.ticket_base", lambda db, x, s: "main")
+    monkeypatch.setattr("beads_orch.app.loop.merges.base_of", lambda db: "main")
     monkeypatch.setattr("beads_orch.adapters.specs.spec_ref", lambda i, db: None)
-    monkeypatch.setattr(loop, "log", lambda m: None)
-    monkeypatch.setattr(loop, "save_state", lambda s: None)
-    monkeypatch.setattr(loop, "held_change", lambda db, tid, s: None)
-    monkeypatch.setattr(loop, "_merge_blocked", lambda db, i: False)
-    monkeypatch.setattr(loop, "issue", lambda db, tid: {"id": tid, "labels": []})
-    monkeypatch.setattr(loop, "labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.save_state", lambda s: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.held_change", lambda db, tid, s: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.held_change", lambda db, tid, s: None)
+    monkeypatch.setattr(merges, "_merge_blocked", lambda db, i: False)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.issue", lambda db, tid: {"id": tid, "labels": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.issue", lambda db, tid: {"id": tid, "labels": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.issue", lambda db, tid: {"id": tid, "labels": []}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.issue", lambda db, tid: {"id": tid, "labels": []}
+    )
+    monkeypatch.setattr("beads_orch.app.loop.run.issue", lambda db, tid: {"id": tid, "labels": []})
+    monkeypatch.setattr("beads_orch.app.loop.order.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.merges.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.run.labels", lambda i: [])
     monkeypatch.setattr(approval, "mode", lambda db: False)
     monkeypatch.setattr(approval, "forced", lambda s, db, tid: False)
 
@@ -225,8 +334,8 @@ def _merge_pass(monkeypatch, rows, s):
         merged.append((tid, approved))
         return True, "", "ok"
 
-    monkeypatch.setattr(loop, "do_merge", fake_merge)
-    loop._merge_pending_ready(s)
+    monkeypatch.setattr("beads_orch.app.loop.merges.do_merge", fake_merge)
+    merges._merge_pending_ready(s)
     return merged
 
 
@@ -270,11 +379,21 @@ def _two_target_world(monkeypatch, world):
         {"id": "a-m", "status": "open", "labels": ["ready-to-merge"], "issue_type": "task"},
         {"id": "a-1", "status": "open", "labels": ["ready-to-merge"], "issue_type": "task"},
     ]
-    monkeypatch.setattr(loop, "open_issues", lambda db: [dict(r) for r in rows])
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", lambda db: [dict(r) for r in rows])
     monkeypatch.setattr(
-        loop, "ticket_base", lambda db, x, s: "change/x" if x["id"] == "a-m" else "main"
+        "beads_orch.app.loop.housekeeping.open_issues", lambda db: [dict(r) for r in rows]
     )
-    monkeypatch.setattr(loop, "merge_keys", gitops.merge_keys)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.open_issues", lambda db: [dict(r) for r in rows]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.open_issues", lambda db: [dict(r) for r in rows]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.ticket_base",
+        lambda db, x, s: "change/x" if x["id"] == "a-m" else "main",
+    )
+    monkeypatch.setattr("beads_orch.app.loop.run.merge_keys", gitops.merge_keys)
     monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "main")
     monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "main")
     monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "main")
@@ -301,8 +420,9 @@ def test_base_merge_is_offered_while_a_member_merge_holds_its_integration_key(mo
         else:
             base_ran.set()
 
-    monkeypatch.setattr(loop, "_run_merge_job", fake_job)
-    loop.run(once=True)
+    monkeypatch.setattr("beads_orch.app.loop.jobs._run_merge_job", fake_job)
+    monkeypatch.setattr("beads_orch.app.loop.run._run_merge_job", fake_job)
+    run.run(once=True)
     assert seen == {"base_ran_while_member_held": True}
 
 
@@ -314,7 +434,12 @@ def test_capacity_only_merge_refusal_is_not_reported(monkeypatch, world, tmp_pat
     _two_target_world(monkeypatch, world)
     started: list[str] = []
     monkeypatch.setattr(
-        loop, "_run_merge_job", lambda db, target, rows, job: started.append(target)
+        "beads_orch.app.loop.jobs._run_merge_job",
+        lambda db, target, rows, job: started.append(target),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run._run_merge_job",
+        lambda db, target, rows, job: started.append(target),
     )
     real = pool.Pool.refusal
     reasons: list[str | None] = []
@@ -325,7 +450,7 @@ def test_capacity_only_merge_refusal_is_not_reported(monkeypatch, world, tmp_pat
         return why
 
     monkeypatch.setattr(pool.Pool, "refusal", full)
-    loop.run(once=True)
+    run.run(once=True)
     _, _, logs = world
     assert "no free slot" in reasons and not started
     assert not any("queue job waits" in m for m in logs)
@@ -349,12 +474,12 @@ def test_refused_merge_job_is_logged_once_and_published(monkeypatch, world, tmp_
             return
         release.wait(timeout=20)
 
-    monkeypatch.setattr(loop, "_run_merge_job", fake_job)
+    monkeypatch.setattr("beads_orch.app.loop.jobs._run_merge_job", fake_job)
+    monkeypatch.setattr("beads_orch.app.loop.run._run_merge_job", fake_job)
     # The member merge also names the base key again, as a pre-fix member did: base waits.
-    real = loop.merge_keys
+    real = app_loop_run.merge_keys
     monkeypatch.setattr(
-        loop,
-        "merge_keys",
+        "beads_orch.app.loop.run.merge_keys",
         lambda db, tid, target, s: (
             real(db, tid, target, s) | ({"a:main"} if tid == "a-m" else set())
         ),
@@ -374,7 +499,7 @@ def test_refused_merge_job_is_logged_once_and_published(monkeypatch, world, tmp_
         orig(path, row)
 
     monkeypatch.setattr(pool, "write_refusal", spy)
-    loop.run(once=True)
+    run.run(once=True)
     assert (
         published and published[0]["target"] == "main" and "owned by job" in published[0]["reason"]
     )

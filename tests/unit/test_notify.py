@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ast
 import json
+import signal
 import sys
 import types
 import urllib.error
@@ -9,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.adapters import notify as notify_module
 from beads_orch.app import questions as app_questions
+from beads_orch.app.loop import run as loop_run
 from beads_orch.platform import hooks as hooks_module
 from beads_orch.platform.config import C
 from beads_orch.store.questions import FileQuestions, question_from
@@ -159,14 +160,20 @@ def test_req206_unresolved_reference_logged_at_start_of_run(
     lines: list[str] = []
     monkeypatch.setattr(C, "raw", {"notify": {"ntfy_url": {"secret": "ntfy-url"}}}, raising=False)
     monkeypatch.setattr(C, "data", tmp_path, raising=False)
-    monkeypatch.setattr(loop, "log", lines.append)
-    monkeypatch.setattr(loop.signal, "signal", lambda *a: None)
-    monkeypatch.setattr(loop, "_acquire_lock", lambda path: lambda: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lines.append)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lines.append)
+    monkeypatch.setattr(signal, "signal", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery._acquire_lock", lambda path: lambda: None)
+    monkeypatch.setattr("beads_orch.app.loop.run._acquire_lock", lambda path: lambda: None)
     monkeypatch.setattr("beads_orch.app.preflight.check", lambda cfg: None)
-    monkeypatch.setattr(loop, "write_agent_wrapper", stop)
+    monkeypatch.setattr("beads_orch.app.loop.run.write_agent_wrapper", stop)
 
     with pytest.raises(Sentinel):
-        loop.run(once=True)
+        loop_run.run(once=True)
 
     assert len(lines) == 1
     assert "ntfy-url" in lines[0] and "[notify] ntfy_url" in lines[0]

@@ -16,7 +16,7 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import loop
+from beads_orch.app.loop import housekeeping
 from beads_orch.app.questions import LegacyQuestionEffects
 from beads_orch.core.units import StaleRecord
 from beads_orch.platform import util
@@ -197,7 +197,13 @@ def test_req634_no_production_caller_puts_or_catches_stale_record():
             checked.add(rel)
         offenders += _question_store_offenders(source, rel)
     # the scan really reaches the modules that use the store, whatever alias they import it by
-    assert {"app/kinds/answer.py", "cli.py", "app/agents.py", "loop.py", "app/gitops.py"} <= checked
+    assert {
+        "app/kinds/answer.py",
+        "cli.py",
+        "app/agents.py",
+        "app/loop/housekeeping.py",
+        "app/gitops.py",
+    } <= checked
     assert offenders == []
 
 
@@ -302,11 +308,24 @@ def test_req635_hostile_wps_entries_never_reach_a_bd_close(monkeypatch):
         }
     }
     calls: list = []
-    monkeypatch.setattr(loop, "open_issues", lambda db: [])
-    monkeypatch.setattr(loop, "bd_close", lambda db, tid, why: calls.append(("close", db, tid)))
-    monkeypatch.setattr(loop, "label_rm", lambda *a: calls.append(("rm", *a)))
-    monkeypatch.setattr(loop, "log", lambda m: None)
-    loop.sync_work_packages(s)
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.open_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.open_issues", lambda db: [])
+    monkeypatch.setattr("beads_orch.app.loop.merges.open_issues", lambda db: [])
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.bd_close",
+        lambda db, tid, why: calls.append(("close", db, tid)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.label_rm", lambda *a: calls.append(("rm", *a))
+    )
+    monkeypatch.setattr("beads_orch.app.loop.order.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", lambda m: None)
+    housekeeping.sync_work_packages(s)
     assert calls == [
         ("close", "app", "app-8"),
         ("rm", "sys", "sys-8", "awaiting-repo"),

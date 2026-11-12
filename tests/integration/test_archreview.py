@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.app import archreview, reactions
 from beads_orch.app import debt as app_debt
 from beads_orch.app import events as app_events
@@ -33,7 +32,12 @@ def gd(workspace, monkeypatch, tmp_path):
     C.repos[DB].pop("gate_setup", None)
     monkeypatch.setenv("FAKE_BD_LOG", str(tmp_path / "bd.log"))
     logs: list[str] = []
-    monkeypatch.setattr(loop, "log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.order.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", logs.append)
     monkeypatch.setattr(archreview, "log", logs.append)
     monkeypatch.setattr(app_debt, "_seen", {})
     ws.logs = logs

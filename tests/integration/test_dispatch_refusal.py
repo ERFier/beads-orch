@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 
-from beads_orch import cli, loop
+from beads_orch import cli
+from beads_orch.app.loop import run
 from beads_orch.app.pipeline import run as pipeline
 from beads_orch.platform.config import C
 
@@ -16,7 +17,10 @@ def _setup(workspace, monkeypatch):
     C.__init__()
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
-    monkeypatch.setattr(loop, "all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: [DB])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: [DB])
     monkeypatch.setattr("beads_orch.app.pipeline.run.all_dbs", lambda: [DB])
     monkeypatch.setattr("beads_orch.app.pipeline.propose.all_dbs", lambda: [DB])
     monkeypatch.setattr("beads_orch.app.pipeline.release.all_dbs", lambda: [DB])
@@ -31,7 +35,7 @@ def test_dispatch_stale_agent_hold_does_not_stop_a_ready_ticket(workspace, monke
     """Plan waited for a change slot (no `command:` step) but left a hold: the sweep drops it."""
     ws, tid = _setup(workspace, monkeypatch)
     pipeline._agent_hold.add((DB, pipeline.CHANGE))
-    loop.run(once=True)
+    run.run(once=True)
     out = capsys.readouterr().out
     assert "dispatch: dropped a stale agent block" in out
     assert pipeline.agent_block_reason() is None
@@ -45,7 +49,7 @@ def test_dispatch_live_hold_is_named_in_the_log_and_the_refusal_file(
     ws, tid = _setup(workspace, monkeypatch)
     monkeypatch.setattr(pipeline, "sweep_agent_holds", lambda s, owned: [])
     pipeline._agent_hold.add((DB, pipeline.CHANGE))
-    loop.run(once=True)
+    run.run(once=True)
     out = capsys.readouterr().out
     assert f"dispatch: {tid} not started: agent hold of pipeline {DB}" in out
     row = json.loads((C.data / "dispatch-refusal.json").read_text())
@@ -57,7 +61,7 @@ def test_dispatch_live_refusal_is_shown_by_status_and_queue_all(workspace, monke
     ws, tid = _setup(workspace, monkeypatch)
     monkeypatch.setattr(pipeline, "sweep_agent_holds", lambda s, owned: [])
     pipeline._agent_hold.add((DB, pipeline.CHANGE))
-    loop.run(once=True)
+    run.run(once=True)
     assert ws.issues(DB)[tid]["status"] == "open"
     line = f"Not starting: {tid} is dispatchable but refused: agent hold of pipeline {DB}"
     for argv in (["status"], ["queue", "--all"]):

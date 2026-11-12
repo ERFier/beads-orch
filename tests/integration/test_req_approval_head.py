@@ -13,12 +13,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.git import ops
 from beads_orch.adapters.git import ops as git_ops
 from beads_orch.app import approval, gitops
 from beads_orch.app import gate as gates
+from beads_orch.app.loop import merges as loop_merges
 from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gitops import patch_vcs
@@ -75,7 +75,7 @@ def env(workspace, tmp_path, monkeypatch):
 
     patch_vcs(monkeypatch, merge_into=merge_into)
     monkeypatch.setattr(gitops, "do_merge", do_merge)
-    monkeypatch.setattr(loop, "do_merge", do_merge)  # the merge queue calls its own import
+    monkeypatch.setattr("beads_orch.app.loop.merges.do_merge", do_merge)
     ran = []
 
     def run_gate(*a, **k):
@@ -125,7 +125,7 @@ def _change(env, readme="readme change\n"):
 
 def _pass(env, tid):
     gitops.merge_or_hold(DB, gitops.issue(DB, tid), env.s)
-    loop._merge_pending_ready(env.s)
+    loop_merges._merge_pending_ready(env.s)
 
 
 def _entry(env, tid):

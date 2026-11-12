@@ -16,7 +16,13 @@ FILES = (
         for m in ("common", "work", "review", "plan", "answer", "rank", "delegate", "summary")
     ),
     "app/gitops.py",
-    "loop.py",
+    "app/loop/common.py",
+    "app/loop/order.py",
+    "app/loop/housekeeping.py",
+    "app/loop/recovery.py",
+    "app/loop/merges.py",
+    "app/loop/jobs.py",
+    "app/loop/run.py",
     "cli.py",
     "app/merge.py",
 )
@@ -37,7 +43,7 @@ REMAINING = frozenset(
         ("app/gitops.py", "reopen_after_merge_failure"),
         ("app/gitops.py", "sync_integration"),
         ("app/gitops.py", "check_changes"),
-        ("loop.py", "_recover_review"),
+        ("app/loop/recovery.py", "_recover_review"),
     }
 )
 

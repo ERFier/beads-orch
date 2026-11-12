@@ -57,8 +57,8 @@ Every step group is one branch off develop. It ends with the full gate, a merge 
 
 ## 8. P2-12: loop (beads-orch-gvnro.12)
 
-- [ ] 8.1 Plan: write "Cut of P2-12", the `app/loop/` package. Make public the names `app.readmodel` uses (`_until_text` and others), and keep the lazy `preflight` import only if the cut shows a cycle. Verified by the cut section in design.md listing every top-level name; open questions go to the user.
-- [ ] 8.2 Move the code with the codemod. Update the docs and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.12` with the check named. Verified by the import check, the gate log and the identical tree.
+- [x] 8.1 Plan: write "Cut of P2-12", the `app/loop/` package. Make public the names `app.readmodel` uses (`_until_text` and others), and keep the lazy `preflight` import only if the cut shows a cycle. Verified by the cut section in design.md listing every top-level name; open questions go to the user.
+- [x] 8.2 Move the code with the codemod. Update the docs and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.12` with the check named. Verified by the import check, the gate log and the identical tree.
 
 ## 9. P2-13: cli and the end of the legacy layer (beads-orch-gvnro.13)
 

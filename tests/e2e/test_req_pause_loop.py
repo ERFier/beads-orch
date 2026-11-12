@@ -29,8 +29,9 @@ MALFORMED = "state: malformed pause entry for anthropic; treated as expired"
 FIXED_CLOCK = """
 import datetime as _dt
 
-from beads_orch import loop
 import importlib as _importlib
+
+_LM = [_importlib.import_module("beads_orch.app.loop." + _n) for _n in ("common", "order", "housekeeping", "recovery", "merges", "jobs", "run")]
 
 _KM = [_importlib.import_module("beads_orch.app.kinds." + _n)
        for _n in ("common", "work", "review", "plan", "answer", "rank", "delegate", "summary")]
@@ -60,7 +61,9 @@ class FixedDatetime(_dt.datetime, metaclass=_Meta):
 
 
 _kset("datetime", FixedDatetime)
-loop.datetime = FixedDatetime
+for _m in _LM:
+    if hasattr(_m, "datetime"):
+        _m.datetime = FixedDatetime
 strategies.now_utc = lambda: FIXED
 """
 

@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch import cli
-from beads_orch import loop as loop_mod
 from beads_orch.app import readmodel
+from beads_orch.app.loop import order
 from beads_orch.platform import schedule
 from beads_orch.platform.config import C
 from beads_orch.services.readmodel import Facts, Need, RepoFacts, TicketFacts, project
@@ -35,9 +35,13 @@ def test_ticket_with_both_labels_is_listed_once(monkeypatch, capsys):
     monkeypatch.setattr(cli, "_inflight_lines", lambda *a: [])
     monkeypatch.setattr(cli, "_pipeline_lines", lambda *a: [])
     monkeypatch.setattr(cli, "_job_lines", lambda s: ([], set()))
-    monkeypatch.setattr(loop_mod, "read_ready", lambda: {})
-    monkeypatch.setattr(loop_mod, "_orphaned_in_progress", lambda **kw: [])
-    monkeypatch.setattr(loop_mod, "_claimed_in_progress", lambda o: [])
+    monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.recovery._orphaned_in_progress", lambda **kw: [])
+    monkeypatch.setattr("beads_orch.app.loop.run._orphaned_in_progress", lambda **kw: [])
+    monkeypatch.setattr("beads_orch.app.loop.recovery._claimed_in_progress", lambda o: [])
+    monkeypatch.setattr("beads_orch.app.loop.run._claimed_in_progress", lambda o: [])
     monkeypatch.setattr(cli, "_activity_lines", lambda now: [])
     monkeypatch.setattr(cli, "_refusal_line", lambda: None)
     monkeypatch.setattr(cli, "_merge_refusal_line", lambda: None)
@@ -85,8 +89,10 @@ def _flight_lines(monkeypatch, state, limit):
     monkeypatch.setattr(readmodel, "all_dbs", lambda: ["app"])
     monkeypatch.setattr(readmodel, "open_issues", lambda db: [])
     monkeypatch.setattr(readmodel, "runs", lambda s: {})
-    monkeypatch.setattr(loop_mod, "read_ready", lambda: {})
-    monkeypatch.setattr(loop_mod, "dispatchable", lambda *a, **kw: [])
+    monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})
+    monkeypatch.setattr(order, "dispatchable", lambda *a, **kw: [])
     return cli._pipeline_lines(readmodel.build(state, Need.NONE))
 
 

@@ -7,8 +7,8 @@ import re
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.app.kinds import common as kinds
+from beads_orch.app.loop import housekeeping
 from beads_orch.platform.config import C
 from beads_orch.store.state import QUESTION_ROUTE_AT, load_state
 from tests.e2e.test_flow import _state_ticket
@@ -167,8 +167,8 @@ def test_deferred_question_of_an_interrupted_run_is_notified_once(env, monkeypat
         "beads_orch.app.kinds.rank.notify_event", lambda name, text, **k: calls.append(text)
     )
     s = load_state()
-    loop.notify_human_tasks(s, {})
-    loop.notify_human_tasks(s, {})
+    housekeeping.notify_human_tasks(s, {})
+    housekeeping.notify_human_tasks(s, {})
     assert len(calls) == 1 and "deferred-1" in calls[0]
     assert not json.loads((qfile.parent / f"{DB}__deferred-1.json").read_text())["notify_deferred"]
 
@@ -371,11 +371,11 @@ def test_deferred_triage_question_of_an_interrupted_run_is_triaged_once(env, tmp
         "beads_orch.app.kinds.rank.notify_event", lambda name, text, **k: calls.append(text)
     )
     s = load_state()
-    loop.notify_human_tasks(s, {})
+    housekeeping.notify_human_tasks(s, {})
     labels = ws.issues(DB)[third["id"]]["labels"]
     assert "role:answer-opus" in labels and "answer:human" not in labels
     q = next(q for q in questions(ws) if q["id"] == third["id"])
     assert q["answerer"] == "opus" and q["asked_for"] == "human" and not q["notify_deferred"]
-    loop.notify_human_tasks(s, {})
+    housekeeping.notify_human_tasks(s, {})
     assert calls == [] and sent(ws) == []
     assert ws.issues(DB)[third["id"]]["labels"] == labels

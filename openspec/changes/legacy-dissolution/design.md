@@ -268,6 +268,24 @@ Notes on the cut:
 - Each `hooks.step_kind(...)` registration moves next to its step. `app/pipeline/__init__.py` imports the step modules, so the built-in steps register when the package is imported, as they did when `pipeline` was imported.
 - `app.merge` keeps importing the private release helpers (`_is_ancestor`, `_merge_base_into_release`, `_keep_release` and others) by name from `app.pipeline.release`. Renaming them is not part of phase 2.
 
+## Cut of P2-12
+
+Written 2026-11-12 from `scripts/layer_cut.py` on develop 911a875a. `loop.py` has no section markers, so the modules follow what each function does:
+
+- `app/loop/common.py`: the pass constants and the log-once memos the other modules share. Names: `AGENTLESS_KINDS`, `BD_CALLS_EVERY_S`, `JOIN_S`, `SLICE_S`, `STALL_PASSES`, `_CHANGE_HELD`, `_DRAIN_SEEN`, `_HELD`, `_LOCK_OFFSET`, `_MERGE_BLOCKED`, `_NO_PROGRAM`, `_SLOT_WAIT`, `_SLOW_QUESTIONS`, `_TARGET_RED`, `_WAITING`.
+- `app/loop/order.py`: the dispatch order (`read_ready`, `dispatchable`, `order_ready`, `dispatch_order`, `pick_ticket`, `next_ticket`), its wait texts, the program check and the `_WIP` memo. Names: `_LazyRows`, `_OpenRows`, `_WIP`, `_admission_facts`, `_dispatch_until_text`, `_full`, `_held_stage`, `_missing_programs`, `_note_room`, `_prune_expedited`, `_until_text`, `dispatch_order`, `dispatchable`, `next_ticket`, `order_ready`, `pick_ticket`, `read_ready`.
+- `app/loop/housekeeping.py`: the per-pass work besides dispatch: work packages, human-task and slow-question notes, pauses, `bd gc` and call counting, the drain pass, rank triggers, the waiting summary, temp sweeps and the `_DISPATCH_HELD` memo. Names: `_DISPATCH_HELD`, `_bd_calls_tick`, `_bd_gc_due`, `_drain_pass`, `_expire_pauses`, `_flush_bd_calls`, `_log_dispatch_hold`, `_rank_triggers`, `_read_candidate`, `_run_bd_gc`, `_store_complete`, `_summarize_waiting`, `_sweep_temp`, `_unranked`, `log_slow_questions`, `notify_human_tasks`, `sync_work_packages`.
+- `app/loop/recovery.py`: the instance lock and the recovery of runs a crash or restart left: orphaned and claimed tickets, orphan reviews, interrupted tickets, the progress mark and `_exec_restart`. Names: `_acquire_lock`, `_claimed_in_progress`, `_created_after`, `_exec_restart`, `_interrupted_tickets`, `_orphan_reviews`, `_orphaned_in_progress`, `_pid_alive`, `_progress_mark`, `_recover_review`, `_unchanged`.
+- `app/loop/merges.py`: the merge queues and review-request sync. Names: `_clean_approvals`, `_expedite_first`, `_merge_approved`, `_merge_blocked`, `_merge_pending_ready`, `_merge_queue`, `_merge_queues`, `_merging`, `_sync_one_review_request`, `_sync_review_requests`.
+- `app/loop/jobs.py`: the pool jobs (`_run_ticket_job`, `_run_merge_job`, `_run_summary_job`, `_run_pipeline_job`) and `RefusalWatch`. Names: `RefusalWatch`, `_apply_flags`, `_file_follow_ups`, `_kind_arg`, `_run_merge_job`, `_run_pipeline_job`, `_run_summary_job`, `_run_ticket_fn`, `_run_ticket_job`.
+- `app/loop/run.py`: `run`, the loop itself. Names: `run`.
+
+Notes on the cut:
+
+- The imports go one way: `run → recovery → jobs → housekeeping, merges → order → common`. `_missing_programs` moved to `order`, the one module that reads it; with it, nothing imports back.
+- `_DISPATCH_HELD` and `_WIP` are reassigned with `global`, so each lives in the one module that reassigns and reads it. The other memos are mutated in place and shared through `common`.
+- `app.readmodel` keeps importing `_until_text` and the other private names by name, as P2-11 kept the release helpers. Renaming them is not part of phase 2.
+
 ## Risks / Trade-offs
 
 - **[Risk] A patch target misses after a split, and a test passes for the wrong reason.**

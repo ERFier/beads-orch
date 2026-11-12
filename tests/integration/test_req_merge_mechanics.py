@@ -14,10 +14,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.adapters import git as adapters_git
 from beads_orch.app import approval, gitops
 from beads_orch.app import gate as gates
+from beads_orch.app.loop import merges
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.e2e.test_flow import _state_ticket
 from tests.fakes.vcs import merge_into as _vcs_merge_into
@@ -167,15 +167,26 @@ def run_merge(env):
 def run_loop_merge(env, monkeypatch):
     """The loop's own pass with `require_approval = false`: it merges the ready unit itself."""
     ready = {**ISSUE, "labels": ["role:impl-simple", "ready-to-merge"]}
-    monkeypatch.setattr(loop, "all_dbs", lambda: ["db"])
-    monkeypatch.setattr(loop, "open_issues", lambda db: [ready])
-    monkeypatch.setattr(loop, "base_of", lambda db: "develop")
-    monkeypatch.setattr(loop, "ticket_base", lambda db, x, s: "develop")
-    monkeypatch.setattr(loop, "issue", lambda db, tid: ready)
-    monkeypatch.setattr(loop, "held_change", lambda db, tid, s: None)
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", lambda db: [ready])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.open_issues", lambda db: [ready])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.open_issues", lambda db: [ready])
+    monkeypatch.setattr("beads_orch.app.loop.merges.open_issues", lambda db: [ready])
+    monkeypatch.setattr("beads_orch.app.loop.merges.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.loop.merges.ticket_base", lambda db, x, s: "develop")
+    monkeypatch.setattr("beads_orch.app.loop.order.issue", lambda db, tid: ready)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.issue", lambda db, tid: ready)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.issue", lambda db, tid: ready)
+    monkeypatch.setattr("beads_orch.app.loop.merges.issue", lambda db, tid: ready)
+    monkeypatch.setattr("beads_orch.app.loop.run.issue", lambda db, tid: ready)
+    monkeypatch.setattr("beads_orch.app.loop.order.held_change", lambda db, tid, s: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.held_change", lambda db, tid, s: None)
     monkeypatch.setattr(approval, "mode", lambda db: False)
     monkeypatch.setattr(approval, "forced", lambda s, db, tid: None)
-    loop._merge_pending_ready(env.s)
+    merges._merge_pending_ready(env.s)
     return True, "", ""
 
 

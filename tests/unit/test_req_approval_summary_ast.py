@@ -62,7 +62,7 @@ def test_req133_b_approval_py_never_mentions_the_summary():
     ("module", "name"),
     [
         ("app/gitops", "merge_or_hold"),
-        ("loop", "_merge_pending_ready"),
+        ("app/loop/merges", "_merge_pending_ready"),
         ("app/gitops", "hold_for_approval"),
     ],
 )
@@ -97,7 +97,7 @@ def _is_get(call: ast.Call) -> bool:
         ("app/gitops", "_record_summary"),
         ("app/gitops", "notify_ready"),
         ("app/kinds/summary", "summarize"),
-        ("loop", "_summarize_waiting"),
+        ("app/loop/housekeeping", "_summarize_waiting"),
         ("cli", "_summary_lines"),
     ],
 )

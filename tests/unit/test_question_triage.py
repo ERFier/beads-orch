@@ -9,6 +9,7 @@ import pytest
 
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import questions as app_questions
+from beads_orch.app.loop import housekeeping
 from beads_orch.platform import util
 from beads_orch.platform.config import C
 from beads_orch.store import state as S
@@ -355,11 +356,18 @@ def test_orch_questions_counts_agent_answered_questions(qs, capsys):
 
 
 def _slow_setup(monkeypatch):
-    from beads_orch import loop
+    from beads_orch.app.loop import common as loop
 
     logs: list[str] = []
-    monkeypatch.setattr(loop, "log", logs.append)
-    monkeypatch.setattr(loop, "_SLOW_QUESTIONS", set())
+    monkeypatch.setattr("beads_orch.app.loop.order.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", logs.append)
+    _patched = set()
+    monkeypatch.setattr("beads_orch.app.loop.common._SLOW_QUESTIONS", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping._SLOW_QUESTIONS", _patched)
     monkeypatch.setattr(C, "general", {"question_wait_minutes": 60}, raising=False)
     return loop, logs
 
@@ -371,11 +379,11 @@ def test_slow_agent_question_is_logged_once(qs, monkeypatch):
     young = time.mktime(time.strptime("2026-10-25 10:30", "%Y-%m-%d %H:%M"))
     old = time.mktime(time.strptime("2026-10-25 11:30", "%Y-%m-%d %H:%M"))
     exact = time.mktime(time.strptime("2026-10-25 11:00", "%Y-%m-%d %H:%M"))
-    loop.log_slow_questions(_all(), young)
-    loop.log_slow_questions(_all(), exact)
+    housekeeping.log_slow_questions(_all(), young)
+    housekeeping.log_slow_questions(_all(), exact)
     assert logs == []
-    loop.log_slow_questions(_all(), old)
-    loop.log_slow_questions(_all(), old)
+    housekeeping.log_slow_questions(_all(), old)
+    housekeeping.log_slow_questions(_all(), old)
     assert len(logs) == 1 and "question qa for opus has waited 90 min for t-1" in logs[0]
 
 
@@ -386,8 +394,8 @@ def test_slow_question_same_id_in_two_dbs_logs_each_once(qs, monkeypatch):
     old = time.mktime(time.strptime("2026-10-25 11:30", "%Y-%m-%d %H:%M"))
     questions = [q for q in _all() if q["id"] == "qa"]
     assert sorted(q["db"] for q in questions) == ["r", "s"]
-    loop.log_slow_questions(questions, old)
-    loop.log_slow_questions(questions, old)
+    housekeeping.log_slow_questions(questions, old)
+    housekeeping.log_slow_questions(questions, old)
     assert len(logs) == 2
 
 
@@ -534,8 +542,9 @@ def test_req637_rules_unchanged(qs, monkeypatch, capsys):
     """
     from argparse import Namespace
 
-    from beads_orch import cli, loop
+    from beads_orch import cli
     from beads_orch.app.kinds import common as kinds
+    from beads_orch.app.loop import housekeeping
 
     calls, logs = qs
     rc = {"kind": "work", "question_triage": "answer-opus", "needs_human_triage": True}
@@ -625,7 +634,7 @@ def test_req637_rules_unchanged(qs, monkeypatch, capsys):
     _save({"id": "qd", "db": "r", "blocks": "t-2", "question": "Late?", "answerer": "human",
            "notify_deferred": True})  # fmt: skip
     for _ in range(2):
-        loop.notify_human_tasks({"notified": []}, {})
+        housekeeping.notify_human_tasks({"notified": []}, {})
     assert len(notified) == 2 and "Late?" in notified[1]
 
     # a limit stop of a needs-human-triage role asks the triage role once per cause

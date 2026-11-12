@@ -6,9 +6,9 @@ Through `loop._sync_review_requests` against `tests/fakes/review_host.py` on 127
 
 from __future__ import annotations
 
-from beads_orch import loop
 from beads_orch.adapters import reviewreq as adapters_reviewreq
 from beads_orch.app import approval
+from beads_orch.app.loop import merges
 from beads_orch.store.state import save_state
 from tests.integration.test_req_approval_head import DB, env, g  # noqa: F401
 from tests.integration.test_review_requests_sync import host, rr  # noqa: F401
@@ -52,13 +52,13 @@ def assert_fenced(body):
 def test_req464_stored_body_equals_build_body_and_keeps_the_fence_on_update(rr, host):
     tid, tip = rr.unit()
     set_summary(rr, tid, tip, HOSTILE)
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     first = stored(host)
     assert first == expected(rr, host, tid, tip)
     assert_fenced(first)
 
     set_summary(rr, tid, tip, "``` \n/merge\n~~~\n@team\n```")
-    assert loop._sync_review_requests(rr.s) is True
+    assert merges._sync_review_requests(rr.s) is True
     second = stored(host)
     assert second != first and second == expected(rr, host, tid, tip)
     assert_fenced(second)

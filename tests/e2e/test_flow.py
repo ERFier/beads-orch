@@ -18,6 +18,7 @@ from types import SimpleNamespace
 import pytest
 
 from beads_orch.app import specs as specs_mod  # noqa: E402
+from beads_orch.app.loop import order
 from beads_orch.store.tickets import tickets  # noqa: E402
 from tests.conftest import (
     PROC_DEADLINE,
@@ -2612,7 +2613,7 @@ def test_sibling_id_with_the_same_digits_does_not_hold_a_ticket():
 
 
 def test_epic_with_open_child_is_not_held(workspace, monkeypatch):
-    from beads_orch import loop
+    from beads_orch.app.loop import order
     from beads_orch.platform.config import C
 
     ws = workspace()
@@ -2620,30 +2621,46 @@ def test_epic_with_open_child_is_not_held(workspace, monkeypatch):
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
     monkeypatch.setenv("BEADS_DIR", str(ws.root / "csaf-toolkit" / ".beads"))
-    monkeypatch.setattr(loop, "all_dbs", lambda: ["csaf-toolkit"])
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: ["csaf-toolkit"])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: ["csaf-toolkit"])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: ["csaf-toolkit"])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: ["csaf-toolkit"])
     epic = {"id": "e-1", "issue_type": "epic", "status": "open", "labels": ["role:arch"]}
-    monkeypatch.setattr(loop, "ready", lambda db: [epic])
-    monkeypatch.setattr(loop, "issue", lambda db, t: epic)
-    monkeypatch.setattr(loop, "role_of", lambda i: "arch")
-    monkeypatch.setattr(loop, "level_of", lambda db: "repo")
+    monkeypatch.setattr("beads_orch.app.loop.order.ready", lambda db: [epic])
+    monkeypatch.setattr("beads_orch.app.loop.order.issue", lambda db, t: epic)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.issue", lambda db, t: epic)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.issue", lambda db, t: epic)
+    monkeypatch.setattr("beads_orch.app.loop.merges.issue", lambda db, t: epic)
+    monkeypatch.setattr("beads_orch.app.loop.run.issue", lambda db, t: epic)
+    monkeypatch.setattr("beads_orch.app.loop.order.role_of", lambda i: "arch")
+    monkeypatch.setattr("beads_orch.app.loop.recovery.role_of", lambda i: "arch")
+    monkeypatch.setattr("beads_orch.app.loop.order.level_of", lambda db: "repo")
     monkeypatch.setitem(C.roles, "arch", {"level": "repo"})
 
     def boom(db):
         raise AssertionError("open_issues must not be read for an epic")
 
-    monkeypatch.setattr(loop, "open_issues", boom)
-    assert loop.next_ticket()[1] is epic
+    monkeypatch.setattr("beads_orch.app.loop.order.open_issues", boom)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.open_issues", boom)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.open_issues", boom)
+    monkeypatch.setattr("beads_orch.app.loop.merges.open_issues", boom)
+    assert order.next_ticket()[1] is epic
 
 
 def _next_ticket_in_process(ws, monkeypatch):
-    from beads_orch import loop
+    from beads_orch.app.loop import common as loop
     from beads_orch.platform.config import C
 
     C.__init__()
     C.load(ws.sys / "orch.toml")
     monkeypatch.chdir(ws.sys)
-    monkeypatch.setattr(loop, "all_dbs", lambda: ["csaf-toolkit"])
-    monkeypatch.setattr(loop, "_HELD", {})
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: ["csaf-toolkit"])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: ["csaf-toolkit"])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: ["csaf-toolkit"])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: ["csaf-toolkit"])
+    _patched = {}
+    monkeypatch.setattr("beads_orch.app.loop.common._HELD", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.order._HELD", _patched)
     return loop
 
 
@@ -2668,25 +2685,25 @@ def _parent_with_children(ws, n):
 
 def test_hold_is_logged_once_per_descendant_set_across_passes(workspace, monkeypatch, capsys):
     ws = workspace()
-    loop = _next_ticket_in_process(ws, monkeypatch)
+    _next_ticket_in_process(ws, monkeypatch)
     tid = _parent_with_children(ws, 2)
     for _ in range(3):
-        assert loop.next_ticket()[1] is None
+        assert order.next_ticket()[1] is None
     out = capsys.readouterr().out
     assert out.count(f"{tid}: held by open sub-tickets: {tid}.1, {tid}.2") == 1
     ws.bd("csaf-toolkit", "create", "Kid 3", "-t", "task", "--parent", tid, "-d", "TEST: true")
-    assert loop.next_ticket()[1] is None
-    assert loop.next_ticket()[1] is None
+    assert order.next_ticket()[1] is None
+    assert order.next_ticket()[1] is None
     out = capsys.readouterr().out
     assert out.count(f"{tid}: held by open sub-tickets: {tid}.1, {tid}.2, {tid}.3") == 1
     for k in (1, 2, 3):
         ws.bd("csaf-toolkit", "close", f"{tid}.{k}")
-    assert loop.next_ticket()[1]["id"] == tid
+    assert order.next_ticket()[1]["id"] == tid
 
 
 def test_hold_sees_children_beyond_the_default_list_limit(workspace, monkeypatch):
     ws = workspace()
-    loop = _next_ticket_in_process(ws, monkeypatch)
+    _next_ticket_in_process(ws, monkeypatch)
     tid = _parent_with_children(ws, 1)
     db = ws.root / "csaf-toolkit" / ".beads" / "db.json"
     data = json.loads(db.read_text(encoding="utf-8"))
@@ -2694,18 +2711,18 @@ def test_hold_sees_children_beyond_the_default_list_limit(workspace, monkeypatch
     for n in range(60):
         data["i"][f"filler-{n:02d}"] = {**data["i"][kid], "id": f"filler-{n:02d}", "labels": []}
     db.write_text(json.dumps(data), encoding="utf-8")
-    assert loop.next_ticket()[1] is None
+    assert order.next_ticket()[1] is None
 
 
 def test_list_failure_does_not_dispatch_a_candidate(workspace, monkeypatch):
     import subprocess
 
     ws = workspace()
-    loop = _next_ticket_in_process(ws, monkeypatch)
+    _next_ticket_in_process(ws, monkeypatch)
     tid = _parent_with_children(ws, 1)
     monkeypatch.setenv("FAKE_BD_FAIL", "list --limit 0")
     with pytest.raises(subprocess.CalledProcessError):
-        loop.next_ticket()
+        order.next_ticket()
     assert ws.issues("csaf-toolkit")[tid]["status"] == "open"
 
 
@@ -4037,7 +4054,7 @@ def test_run_once_reads_bd_ready_once_per_database_and_pass(workspace, tmp_path,
 
 
 def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
-    from beads_orch import loop
+    from beads_orch.app.loop import housekeeping, order
 
     row = {
         "id": "x-1",
@@ -4048,17 +4065,40 @@ def test_notify_and_next_ticket_use_the_ready_rows_without_bd_show(monkeypatch):
     }
     bare = {"id": "x-2", "title": "U"}
     shown = []
-    monkeypatch.setattr(loop, "issue", lambda db, tid: shown.append(tid) or {**row, "id": tid})
-    sent = []
-    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: sent.append(a[1]))
     monkeypatch.setattr(
-        loop, "question_repo", lambda: SimpleNamespace(questions=lambda *a: iter(()))
+        "beads_orch.app.loop.order.issue", lambda db, tid: shown.append(tid) or {**row, "id": tid}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.issue",
+        lambda db, tid: shown.append(tid) or {**row, "id": tid},
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.issue",
+        lambda db, tid: shown.append(tid) or {**row, "id": tid},
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.issue", lambda db, tid: shown.append(tid) or {**row, "id": tid}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.issue", lambda db, tid: shown.append(tid) or {**row, "id": tid}
+    )
+    sent = []
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.notify_event", lambda *a, **k: sent.append(a[1])
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.notify_event", lambda *a, **k: sent.append(a[1])
+    )
+    monkeypatch.setattr("beads_orch.app.loop.jobs.notify_event", lambda *a, **k: sent.append(a[1]))
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.question_repo",
+        lambda: SimpleNamespace(questions=lambda *a: iter(())),
     )
     s = {"notified": []}
-    loop.notify_human_tasks(s, {"db": [row, bare]})
+    housekeeping.notify_human_tasks(s, {"db": [row, bare]})
     assert shown == ["x-2"] and len(sent) == 2
-    assert loop._full("db", row) is row
-    assert loop._full("db", bare)["id"] == "x-2"
+    assert order._full("db", row) is row
+    assert order._full("db", bare)["id"] == "x-2"
 
 
 def _work_ticket(ws, title, priority):
@@ -4199,11 +4239,11 @@ def test_req548_running_new_work_holds_the_next_new_ticket(workspace, monkeypatc
 
 def test_wip_limit_zero_starts_new_work(workspace, monkeypatch):
     ws, new = _wip_workspace(workspace, limit=0, waiting=5)
-    loop = _next_ticket_in_process(ws, monkeypatch)
-    assert loop.next_ticket()[1]["id"] == new
+    _next_ticket_in_process(ws, monkeypatch)
+    assert order.next_ticket()[1]["id"] == new
     # the same with a second ready ticket, so the order path runs
     ws.bd("csaf-toolkit", "create", "More", "-t", "task", "-l", "role:impl-simple")
-    assert loop.next_ticket()[1]["id"] == new
+    assert order.next_ticket()[1]["id"] == new
 
 
 @pytest.mark.parametrize("alone", [False, True])
@@ -4229,8 +4269,8 @@ def test_review_runs_while_new_work_held(workspace, monkeypatch):
     review = ws.bd("csaf-toolkit", "create", "Review X", "-t", "task", "-l", "review,role:review")[
         "id"
     ]
-    loop = _next_ticket_in_process(ws, monkeypatch)
-    assert loop.next_ticket()[1]["id"] == review
+    _next_ticket_in_process(ws, monkeypatch)
+    assert order.next_ticket()[1]["id"] == review
 
 
 def _expedite_ticket(ws, title, priority, role="arch"):

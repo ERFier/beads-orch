@@ -105,7 +105,7 @@ def test_req41_d_epic_with_open_children_is_not_skipped(workspace, monkeypatch):
     epic = ws.bd(DB, "create", "Epic", "-t", "epic", "-l", "role:arch", "-d", "TEST: true")["id"]
     _create(ws, "Kid", "--parent", epic)
     # the fake `bd ready` never lists epics (like a bd that hides them): offer it explicitly
-    monkeypatch.setattr(loop, "ready", lambda db: [{"id": epic}])
+    monkeypatch.setattr("beads_orch.app.loop.order.ready", lambda db: [{"id": epic}])
     assert epic in [x["id"] for x in loop.open_issues(DB)]
     got = loop.next_ticket()[1]
     assert got is not None and got["id"] == epic

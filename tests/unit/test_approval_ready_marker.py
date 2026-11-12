@@ -86,7 +86,6 @@ def _patch_pending(monkeypatch, m, s):
 
 def _patch_build_readers(monkeypatch, issues, s):
     """`orch status` reads through one `build`: its readers live in app.readmodel."""
-    from beads_orch import loop as loop_mod
     from beads_orch.app.pipeline import run as pipeline
     from beads_orch.platform.config import C
 
@@ -96,7 +95,9 @@ def _patch_build_readers(monkeypatch, issues, s):
     monkeypatch.setattr(readmodel, "all_dbs", lambda: [DB])
     monkeypatch.setattr(readmodel, "open_issues", lambda d: issues)
     monkeypatch.setattr(readmodel, "closed_with_labels", lambda d: [])
-    monkeypatch.setattr(loop_mod, "read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})
     monkeypatch.setattr(cli, "load_state", lambda: s)
 
 
@@ -149,7 +150,6 @@ def test_stale_approval_is_still_shown_but_never_promises_a_merge(monkeypatch, c
 def _quiet_status(monkeypatch):
     from pathlib import Path
 
-    from beads_orch import loop as loop_mod
     from beads_orch.platform import schedule
     from beads_orch.platform.config import C
 
@@ -158,9 +158,13 @@ def _quiet_status(monkeypatch):
     )
     monkeypatch.setattr(cli, "_pipeline_lines", lambda *a: [])
     monkeypatch.setattr(cli, "_job_lines", lambda s: ([], set()))
-    monkeypatch.setattr(loop_mod, "read_ready", lambda: {})
-    monkeypatch.setattr(loop_mod, "_orphaned_in_progress", lambda **kw: [])
-    monkeypatch.setattr(loop_mod, "_claimed_in_progress", lambda o: [])
+    monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {})
+    monkeypatch.setattr("beads_orch.app.loop.recovery._orphaned_in_progress", lambda **kw: [])
+    monkeypatch.setattr("beads_orch.app.loop.run._orphaned_in_progress", lambda **kw: [])
+    monkeypatch.setattr("beads_orch.app.loop.recovery._claimed_in_progress", lambda o: [])
+    monkeypatch.setattr("beads_orch.app.loop.run._claimed_in_progress", lambda o: [])
     monkeypatch.setattr(cli, "_activity_lines", lambda now: [])
     monkeypatch.setattr(cli, "_refusal_line", lambda: None)
     monkeypatch.setattr(cli, "_merge_refusal_line", lambda: None)

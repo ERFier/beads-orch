@@ -6,8 +6,8 @@ import copy
 
 import pytest
 
-from beads_orch import loop
 from beads_orch.app.kinds import delegate
+from beads_orch.app.loop import housekeeping
 from beads_orch.core.units import StaleRecord, WorkPackageRecord
 from beads_orch.platform.config import C
 from beads_orch.store import _fields
@@ -144,13 +144,34 @@ def test_req633_work_package_finished(monkeypatch):
     s = {"wps": {"sys-1": {"db": "app", "epic": "app-7"}, "sys-2": {"db": "app", "epic": "app-8"}}}
     calls: list = []
     logs: list = []
-    monkeypatch.setattr(loop, "open_issues", lambda db: [{"id": "app-8.1"}, {"id": "app-70"}])
     monkeypatch.setattr(
-        loop, "bd_close", lambda db, tid, why: calls.append(("close", db, tid, why))
+        "beads_orch.app.loop.order.open_issues", lambda db: [{"id": "app-8.1"}, {"id": "app-70"}]
     )
-    monkeypatch.setattr(loop, "label_rm", lambda db, tid, lab: calls.append(("rm", db, tid, lab)))
-    monkeypatch.setattr(loop, "log", logs.append)
-    loop.sync_work_packages(s)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.open_issues",
+        lambda db: [{"id": "app-8.1"}, {"id": "app-70"}],
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.open_issues", lambda db: [{"id": "app-8.1"}, {"id": "app-70"}]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.open_issues", lambda db: [{"id": "app-8.1"}, {"id": "app-70"}]
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.bd_close",
+        lambda db, tid, why: calls.append(("close", db, tid, why)),
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.label_rm",
+        lambda db, tid, lab: calls.append(("rm", db, tid, lab)),
+    )
+    monkeypatch.setattr("beads_orch.app.loop.order.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.recovery.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.merges.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.log", logs.append)
+    monkeypatch.setattr("beads_orch.app.loop.run.log", logs.append)
+    housekeeping.sync_work_packages(s)
     assert calls == [
         ("close", "app", "app-7", "All tickets done"),
         ("rm", "sys", "sys-1", "awaiting-repo"),

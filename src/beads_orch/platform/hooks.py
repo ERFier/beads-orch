@@ -92,7 +92,7 @@ BUILTIN_FEATURE_MODULES: tuple[str, ...] = (
     "beads_orch.app.gitops",
     "beads_orch.app.pool",
     "beads_orch.platform.schedule",
-    "beads_orch.loop",
+    "beads_orch.app.loop.common",
     "beads_orch.app.flakydebt",
     "beads_orch.store.decisions",
     "beads_orch.store.state",

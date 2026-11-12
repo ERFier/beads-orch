@@ -13,6 +13,7 @@ import pytest
 from beads_orch.app.kinds import answer, plan, review, work
 from beads_orch.app.kinds import common as kinds
 from beads_orch.app.kinds.common import choose_tool, paused_providers, pick_tool
+from beads_orch.app.loop import housekeeping, order
 from beads_orch.core.units import QuestionRecord
 from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets
@@ -200,21 +201,50 @@ def test_processors_open_the_ticket_when_every_tool_is_paused(monkeypatch, capsy
 @pytest.fixture
 def _loop(monkeypatch):
     """`loop.next_ticket` over one ready ticket of role `r`, with no bd and no config file."""
-    from beads_orch import loop
+    from beads_orch.app.loop import common as loop
 
     role = {"level": "repo", "kind": "work", "tools": ["a", "b"]}
     monkeypatch.setattr(C, "roles", {"r": role}, raising=False)
-    monkeypatch.setattr(loop, "all_dbs", lambda: ["db"])
-    monkeypatch.setattr(loop, "ready", lambda db: [{"id": "t1"}])
-    monkeypatch.setattr(loop, "issue", lambda db, tid: {"id": tid, "status": "open"})
-    monkeypatch.setattr(loop, "role_of", lambda i: "r")
-    monkeypatch.setattr(loop, "labels", lambda i: [])
-    monkeypatch.setattr(loop, "level_of", lambda db: "repo")
-    monkeypatch.setattr(loop, "is_epic", lambda i: True)  # skip the open-descendant hold
-    monkeypatch.setattr(loop, "provider_of", lambda name: TOOLS[name]["provider"])
-    monkeypatch.setattr(loop, "_WAITING", {})
+    monkeypatch.setattr("beads_orch.app.loop.order.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.loop.merges.all_dbs", lambda: ["db"])
+    monkeypatch.setattr("beads_orch.app.loop.order.ready", lambda db: [{"id": "t1"}])
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.issue", lambda db, tid: {"id": tid, "status": "open"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.housekeeping.issue", lambda db, tid: {"id": tid, "status": "open"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.recovery.issue", lambda db, tid: {"id": tid, "status": "open"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges.issue", lambda db, tid: {"id": tid, "status": "open"}
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.loop.run.issue", lambda db, tid: {"id": tid, "status": "open"}
+    )
+    monkeypatch.setattr("beads_orch.app.loop.order.role_of", lambda i: "r")
+    monkeypatch.setattr("beads_orch.app.loop.recovery.role_of", lambda i: "r")
+    monkeypatch.setattr("beads_orch.app.loop.order.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.recovery.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.merges.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.run.labels", lambda i: [])
+    monkeypatch.setattr("beads_orch.app.loop.order.level_of", lambda db: "repo")
+    monkeypatch.setattr("beads_orch.app.loop.order.is_epic", lambda i: True)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.order.provider_of", lambda name: TOOLS[name]["provider"]
+    )
+    _patched = {}
+    monkeypatch.setattr("beads_orch.app.loop.common._WAITING", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.order._WAITING", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping._WAITING", _patched)
     # The notifications of _expire_pauses depend on C.notify, which other test files set.
-    monkeypatch.setattr(loop, "notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.merges.notify_event", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.loop.jobs.notify_event", lambda *a, **k: None)
     return loop, role
 
 
@@ -223,7 +253,7 @@ def test_an_agentless_ticket_dispatches_with_every_provider_paused(_loop, kind):
     loop, role = _loop
     role["kind"] = kind
     paused = frozenset({"pa", "pb"})
-    db, i, name = loop.next_ticket(paused, {"pa": "10:00", "pb": "11:00"})
+    db, i, name = order.next_ticket(paused, {"pa": "10:00", "pb": "11:00"})
     assert (db, i["id"], name) == ("db", "t1", "r")
     assert loop._WAITING == {}
 
@@ -236,15 +266,15 @@ def test_the_waiting_line_is_logged_again_only_after_the_provider_set_changes(_l
     def lines():
         return (capsys.readouterr().out).count(line)
 
-    assert loop.next_ticket(both, untils)[1] is None
+    assert order.next_ticket(both, untils)[1] is None
     assert lines() == 1
-    assert loop.next_ticket(both, untils)[1] is None
+    assert order.next_ticket(both, untils)[1] is None
     assert lines() == 0  # same set, same times: silent
 
     # `pa` expires: the entry for the pair is dropped, the ticket can run on `a`
     now = datetime.now(UTC)
     s = {"paused": {"pa": {"until": (now - timedelta(minutes=1)).isoformat(), "expired": False}}}
-    loop._expire_pauses(s, now)
+    housekeeping._expire_pauses(s, now)
     assert s["paused"]["pa"]["expired"] is True and loop._WAITING == {}
     resumed_output = capsys.readouterr().out
     assert (
@@ -254,28 +284,28 @@ def test_the_waiting_line_is_logged_again_only_after_the_provider_set_changes(_l
         )
         == 1
     )
-    assert loop.next_ticket(frozenset({"pb"}), {"pb": "11:00"})[1]["id"] == "t1"
+    assert order.next_ticket(frozenset({"pb"}), {"pb": "11:00"})[1]["id"] == "t1"
     assert lines() == 0
 
     # `pa` is paused again: the set changed in between, so the line comes back once
-    assert loop.next_ticket(both, untils)[1] is None
+    assert order.next_ticket(both, untils)[1] is None
     assert lines() == 1
-    assert loop.next_ticket(both, untils)[1] is None
+    assert order.next_ticket(both, untils)[1] is None
     assert lines() == 0
     # a different end time of one provider is a change as well
-    loop.next_ticket(both, {"pa": "10:00", "pb": "12:00"})
+    order.next_ticket(both, {"pa": "10:00", "pb": "12:00"})
     assert capsys.readouterr().out.count("pa until 10:00, pb until 12:00") == 1
 
 
 def test_an_unrelated_expiry_keeps_the_waiting_line_quiet(_loop, capsys):
     loop, _ = _loop
     both, untils = frozenset({"pa", "pb"}), {"pa": "10:00", "pb": "11:00"}
-    loop.next_ticket(both, untils)
+    order.next_ticket(both, untils)
     capsys.readouterr()
     now = datetime.now(UTC)
     s = {"paused": {"pz": {"until": (now - timedelta(minutes=1)).isoformat(), "expired": False}}}
-    loop._expire_pauses(s, now)
-    loop.next_ticket(both, untils)
+    housekeeping._expire_pauses(s, now)
+    order.next_ticket(both, untils)
     assert "waiting for" not in capsys.readouterr().out
 
 
@@ -388,15 +418,17 @@ def test_req456_a_role_with_no_usable_tool_waits_until_the_program_appears(
     only = {"a": {"cmd": ["opencode"], "provider": "pa", "tier": "small"}}
     monkeypatch.setattr(C, "tools", {**TOOLS, **only}, raising=False)
     monkeypatch.setattr(util, "program_path", lambda p: f"/bin/{p}" if p in present else None)
-    monkeypatch.setattr(loop, "_NO_PROGRAM", set())
+    _patched = set()
+    monkeypatch.setattr("beads_orch.app.loop.common._NO_PROGRAM", _patched)
+    monkeypatch.setattr("beads_orch.app.loop.order._NO_PROGRAM", _patched)
     role.pop("tools", None)
     role.update({"kind": "work", "tier": "small"})
-    assert loop.next_ticket(frozenset(), {})[1] is None
+    assert order.next_ticket(frozenset(), {})[1] is None
     assert capsys.readouterr().out.count("waiting for a program of role r: opencode") == 1
-    assert loop.next_ticket(frozenset(), {})[1] is None
+    assert order.next_ticket(frozenset(), {})[1] is None
     assert "waiting for a program" not in capsys.readouterr().out
     present.add("opencode")  # installed now, no reload
-    assert loop.next_ticket(frozenset(), {})[1]["id"] == "t1"
+    assert order.next_ticket(frozenset(), {})[1]["id"] == "t1"
 
 
 # ---- budget in the tool choice (ADR-0107 Decision 6) ----

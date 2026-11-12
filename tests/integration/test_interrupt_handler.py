@@ -15,11 +15,15 @@ pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX SIGINT")
 # main thread is inside print/flush; the first interrupt must only be logged and exit 0 follows.
 SCRIPT = textwrap.dedent(
     """
-    import pathlib, sys, time, types
-    from beads_orch import loop
+    import importlib, pathlib, sys, time, types
+    from beads_orch.app.loop import run as loop
     from beads_orch.platform import util
-    loop.C = types.SimpleNamespace(data=pathlib.Path(sys.argv[1]), raw={})
-    loop.log = util.log
+    _c = types.SimpleNamespace(data=pathlib.Path(sys.argv[1]), raw={})
+    for _n in ("common", "order", "housekeeping", "recovery", "merges", "jobs", "run"):
+        _m = importlib.import_module("beads_orch.app.loop." + _n)
+        for _k, _v in (("C", _c), ("log", util.log)):
+            if hasattr(_m, _k):
+                setattr(_m, _k, _v)
 
     def spam(_c):
         print("ready", flush=True)

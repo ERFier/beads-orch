@@ -674,7 +674,7 @@ def test_req229_a_running_merge_job_does_not_starve_the_resolution_ticket(
     key. The ready resolution ticket below the epic is still offered to dispatch in that pass."""
     import threading
 
-    from beads_orch import loop
+    from beads_orch.app.loop import run as loop_run
     from beads_orch.platform import schedule
 
     st, _saved, _logs = loop_world
@@ -699,9 +699,16 @@ def test_req229_a_running_merge_job_does_not_starve_the_resolution_ticket(
     monkeypatch.setattr(C, "system", {}, raising=False)
     monkeypatch.setattr(schedule, "_CURRENT", schedule.Active(max_parallel=3))
     monkeypatch.setattr(schedule, "update", lambda now: schedule.current())
-    monkeypatch.setattr(loop, "_merge_queues", lambda s: [("a", "main", [epic])])
-    monkeypatch.setattr(loop, "_run_merge_job", merge_job)
-    monkeypatch.setattr(loop, "read_ready", lambda: {"a": [resolution]})
-    monkeypatch.setattr(loop, "pick_ticket", pick)
-    loop.run(once=True)
+    monkeypatch.setattr(
+        "beads_orch.app.loop.merges._merge_queues", lambda s: [("a", "main", [epic])]
+    )
+    monkeypatch.setattr("beads_orch.app.loop.run._merge_queues", lambda s: [("a", "main", [epic])])
+    monkeypatch.setattr("beads_orch.app.loop.jobs._run_merge_job", merge_job)
+    monkeypatch.setattr("beads_orch.app.loop.run._run_merge_job", merge_job)
+    monkeypatch.setattr("beads_orch.app.loop.order.read_ready", lambda: {"a": [resolution]})
+    monkeypatch.setattr("beads_orch.app.loop.housekeeping.read_ready", lambda: {"a": [resolution]})
+    monkeypatch.setattr("beads_orch.app.loop.run.read_ready", lambda: {"a": [resolution]})
+    monkeypatch.setattr("beads_orch.app.loop.order.pick_ticket", pick)
+    monkeypatch.setattr("beads_orch.app.loop.run.pick_ticket", pick)
+    loop_run.run(once=True)
     assert seen and seen[0] == ["a-1.1"]
