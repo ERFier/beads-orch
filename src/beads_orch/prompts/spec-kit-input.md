@@ -8,7 +8,7 @@ Task IDs in tasks.md: $SPEC_TASKS
 Use it like this:
 
 1. **spec.md is the requirement**: user stories with priorities, acceptance scenarios, functional requirements (FR-*), success criteria. An unresolved `[NEEDS CLARIFICATION]` marker is an open question: ask it (`--answerer human`) and stop. Never plan around it.
-2. **plan.md, research.md, data-model.md and quickstart.md are this feature's design.** Anything that must still hold after the feature ships — a module boundary, a dependency, a data format, a security decision — needs an ADR. Create an `arch` or `security-arch` ticket for it, unless an existing ADR already covers it.
+2. **plan.md, research.md, data-model.md and quickstart.md are this feature's design.** A decision that must still hold after the feature ships and changes the structure, a dependency, a contract incompatibly, the security model or an accepted ADR needs an ADR. Create an `arch` or `security-arch` ticket for it, unless an existing ADR already covers it. Other design decisions need no ADR.
 3. **contracts/ are drafts.** The authoritative interfaces are the repo's schemas ($SCHEMAS_DIR) and the system contract registry. A new or changed contract needs an `arch` ticket that writes the real schema with tested examples.
 4. **tasks.md is a checklist of what must be covered, not the ticket list.** Build tickets in the mandatory format and size them for the roles; one task may become several tickets, several small tasks one ticket. Every ticket description gets two extra lines:
    `Spec: $SPEC_REF`
