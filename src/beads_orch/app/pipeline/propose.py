@@ -266,14 +266,15 @@ def _reserved_names(rec: RunRecord) -> set[str]:
 def _change_name(db: str, fmt: str, batch: str, *, reused: bool, reserved: set[str]) -> str | None:
     """The change name of a batch: the batch name, or, for a batch proposed before, the first
     `<batch>-<n>` with no folder on base, no dated archive entry (OpenSpec) and no holder among
-    `reserved`. A batch never proposed keeps its name and fails when the folder exists."""
+    `reserved`. Every name is checked the same way, so a batch never proposed before cannot
+    take a name another proposal holds: it keeps its name when that is free and fails otherwise."""
     for n in range(1, 100 if reused else 2):
         suffix = "" if n == 1 else f"-{n}"
         name = batch[: 40 - len(suffix)] + suffix
         folder = f"openspec/changes/{name}" if fmt == "openspec" else f"specs/{name}"
         if _folder_exists(db, folder):
             continue
-        if reused and (name in reserved or (fmt == "openspec" and change_archived(db, name))):
+        if name in reserved or (fmt == "openspec" and change_archived(db, name)):
             continue
         return name
     return None

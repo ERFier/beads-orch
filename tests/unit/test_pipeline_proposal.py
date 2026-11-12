@@ -622,6 +622,22 @@ def test_change_name_of_a_reused_batch_collides_with_nothing(
     )
 
 
+@pytest.mark.parametrize(
+    ("holders", "archived"),
+    [
+        (_holders(parked=["again-2"]), set()),  # held by a parked proposal of another batch
+        (_holders(history=["again-2"]), set()),
+        (_holders(), {"again-2"}),  # a dated archive entry (OpenSpec)
+    ],
+)
+def test_a_new_batch_never_takes_a_name_another_batch_holds(monkeypatch, holders, archived):
+    monkeypatch.setattr(propose, "_folder_exists", lambda db, f: False)
+    monkeypatch.setattr(propose, "change_archived", lambda db, n: n in archived)
+    reserved = propose._reserved_names(holders)
+    got = propose._change_name("sys", "openspec", "again-2", reused=False, reserved=reserved)
+    assert got is None  # the propose step fails safely instead of sharing the name
+
+
 def test_reserved_names_cover_every_holder():
     rec = _holders(["h"], ["p"], ["f"], "cur")
     assert propose._reserved_names(rec) == {"h", "p", "f", "cur"}

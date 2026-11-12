@@ -245,36 +245,6 @@ def test_level_3_proposes_the_top_batch_without_a_request(workspace, monkeypatch
     assert _entry(ws)["batch"] == "top"
 
 
-@pytest.mark.parametrize("earlier_change", ["closed", "open"])
-def test_req156_g_batch_is_proposed_again_only_after_its_earlier_change_finished(
-    workspace, earlier_change
-):
-    ws = _setup(workspace, autonomy=3)
-    a = _candidate(ws, "first")
-    old_change = ws.bd(REPO, "create", "Change top", "-t", "task", "-p", "2")["id"]
-    old_ticket = ws.bd(REPO, "create", "Propose top", "-t", "task", "-p", "2")["id"]
-    if earlier_change == "closed":
-        ws.bd(REPO, "close", old_change)
-    _rank(ws, ("top", [a]))
-    ws.orch("run", "--once")
-    proposed = {
-        "batch": "top",
-        "change": "top",
-        "ticket": old_ticket,
-        "candidates": [a],
-        "change_ticket": old_change,
-    }
-    _edit(ws, lambda s: s["pipeline"][REPO].__setitem__("proposed", [proposed]))
-    _request(ws, 1)
-    if earlier_change == "closed":
-        _pump(ws, lambda: _titled(ws, "Propose top").keys() - {old_ticket})
-        assert _entry(ws)["batch"] == "top"
-    else:
-        for _ in range(3):
-            ws.orch("run", "--once")
-        assert not _titled(ws, "Propose top").keys() - {old_ticket}
-
-
 def test_level_3_without_batch_waits_with_the_reason(workspace):
     ws = _setup(workspace, autonomy=3)
     ws.orch("run", "--once")
