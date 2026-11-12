@@ -8,8 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
-from beads_orch.app import admission
+from beads_orch.app import admission, gitops
 from beads_orch.app import admission as adm
 from beads_orch.core.admission import StartRequest
 from beads_orch.core.units import BugBatchRecord, ChangeState, UnitKind, UnitRef

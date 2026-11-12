@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import cli, gitops
+from beads_orch import cli
 from beads_orch.app import gate as gates
 from beads_orch.platform.config import C
 
@@ -127,7 +127,7 @@ def test_req394_dash_name_refused_before_git(ws, monkeypatch, capsys, dashed):
 
     monkeypatch.setattr(cli, "git", no_call)
     monkeypatch.setattr(cli, "find_db", no_call)
-    monkeypatch.setattr(gitops, "sh", no_call)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.sh", no_call)
     if dashed == "target":
         args = cli.build_parser().parse_args(["gate", "run", "--stage", "base", "--", "-x"])
     else:

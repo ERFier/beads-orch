@@ -1016,7 +1016,7 @@ def test_req503_injected_tr_key_out_of_range_or_malformed_writes_nothing(env):
 
 def _ensure(key, rec):
     """`ensure_integration` over the stored entry `rec`; every write reaches `rec` itself."""
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     s = {"specs": {key: rec}}
     return gitops.ensure_integration(DB, change_repo(s).get(DB, key.partition(":")[2]), s)
@@ -1082,7 +1082,7 @@ def test_req506_held_member_of_a_recorded_batch_is_not_reparented(python_bd, env
 
 
 def _repo_of(env):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     return gitops.repo_path(DB)
 
@@ -1096,7 +1096,7 @@ def _git(repo, *args):
 
 
 def test_req506_foreign_fix_branch_blocks_the_record_and_is_not_reset(python_bd, env, monkeypatch):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     monkeypatch.setitem(C.repos[DB], "integration_branches", True)
     a, b = two_bugs(env)
@@ -1148,7 +1148,7 @@ def test_req506_bad_batch_name_blocks_the_record_and_creates_no_branch(
 
 
 def test_req506_bug_batch_merge_never_pushes_or_tags(python_bd, env, monkeypatch):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     a, b = two_bugs(env)
     epic = env.bd(DB, "create", "Bug batch x", "-t", "epic")["id"]
@@ -1163,7 +1163,9 @@ def test_req506_bug_batch_merge_never_pushes_or_tags(python_bd, env, monkeypatch
         seen.append(args)
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", spy)
+    monkeypatch.setattr("beads_orch.app.gitops.git", spy)
     assert _ensure(key, rec) is True
     assert rec["integration_branch"] == "fix/bugs-gate-bugs"
     _git(repo, "checkout", "-q", "fix/bugs-gate-bugs")

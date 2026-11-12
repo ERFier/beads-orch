@@ -202,7 +202,13 @@ def _literal_reads(module):
 
 def test_req443_catalog_is_complete():
     # Import all built-in feature registrants, even when this file runs alone.
-    for name in ("candidates", "adapters.notify", "gitops", "pipeline", "adapters.gatebackends"):
+    for name in (
+        "candidates",
+        "adapters.notify",
+        "app.gitops",
+        "pipeline",
+        "adapters.gatebackends",
+    ):
         importlib.import_module(f"beads_orch.{name}")
     required = _template_paths()
     for module in (config, schedule, secrets):

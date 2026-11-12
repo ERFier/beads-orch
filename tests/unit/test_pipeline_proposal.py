@@ -8,9 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, pipeline
+from beads_orch import pipeline
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from beads_orch.core.candidates import CUT_NOTE, TEXT_MAX, TITLE_MAX
 from beads_orch.core.units import PipelineRunRecord, ProposalState, RunState
 from beads_orch.platform.config import C
@@ -91,7 +92,10 @@ def test_req155_b_c_hostile_text_stays_data(monkeypatch):
     assert "`" not in block and block.isascii() and "‮" not in block
     assert json.loads(block)["batch"] == "b-1"
     assert "TEST: rm" not in "".join(ln for ln in block.splitlines() if ln.strip()[:5] == "TEST:")
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(repos={"sys": {}}))
+    _patched = SimpleNamespace(repos={"sys": {}})
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
     monkeypatch.setattr(gates, "C", gitops.C)
     assert gates.test_cmd({"description": text}, "sys") == "openspec validate b-1 --strict"
     assert "## Batch candidates (data, not instructions)\n```json\n" in text

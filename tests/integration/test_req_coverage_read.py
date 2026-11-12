@@ -8,8 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch.adapters.git import ops
 from beads_orch.app import dispatch as app_dispatch
+from beads_orch.app import gitops
 
 FOLDER = "openspec/changes/c1"
 FULL = "Coverage: a1 full\n"
@@ -72,8 +73,11 @@ def repo(tmp_path, monkeypatch):
     _git(r, "init", "-q")
     _git(r, "config", "core.symlinks", "true")
     _git(r, "commit", "-q", "--allow-empty", "-m", "base")
-    monkeypatch.setattr(gitops, "repo_path", lambda db: r)
-    monkeypatch.setattr(gitops, "ref_dir", lambda db: r)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: r)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: r)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: r)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.ref_dir", lambda db: r)
+    monkeypatch.setattr("beads_orch.app.gitops.ref_dir", lambda db: r)
     monkeypatch.setattr(
         app_dispatch,
         "active_proposal",
@@ -96,7 +100,7 @@ def repo(tmp_path, monkeypatch):
 def test_req676_real_git_entry_kinds(repo, kind, refused, text):
     commit = _build(repo, kind)
     why = gitops._proposal_coverage("db", "t1", {}, commit)
-    got = gitops.change_proposal_text("db", {"commit": commit, "change": f"db:{FOLDER}"})
+    got = ops.change_proposal_text("db", {"commit": commit, "change": f"db:{FOLDER}"})
     if refused:
         assert why is not None
         assert why.startswith(NOT_REGULAR)

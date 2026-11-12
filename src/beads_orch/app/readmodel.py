@@ -34,7 +34,6 @@ from ..adapters.beads.bd import issue as bd_issue
 from ..core import dispatch
 from ..core.text import one_line
 from ..core.units import UnitKind, UnitRef
-from ..gitops import _ID_OK, approval_tip, change_epic, integration_branch, ticket_base
 from ..platform import journal
 from ..platform.config import (
     C,
@@ -70,6 +69,7 @@ from ..store.tickets import tickets as ticket_repo
 from ..store.work_packages import StateWorkPackages
 from . import dispatch as app_dispatch
 from . import flowdef
+from .gitops import _ID_OK, approval_tip, change_epic, integration_branch, ticket_base
 
 _READ_ERRORS = (ConfigError, OSError, subprocess.SubprocessError)
 _BD_ERRORS = (RuntimeError, OSError, ValueError, subprocess.SubprocessError)

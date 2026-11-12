@@ -10,7 +10,7 @@ import pytest
 import beads_orch
 
 SRC = Path(beads_orch.__file__).parent
-FILES = ("kinds.py", "gitops.py", "loop.py", "cli.py", "app/merge.py")
+FILES = ("kinds.py", "app/gitops.py", "loop.py", "cli.py", "app/merge.py")
 LABELS = ("awaiting-review", "ready-to-merge", "needs-human")
 
 
@@ -22,12 +22,12 @@ HOLDS = frozenset({"hold_human", "needs_human", "hold_after_env_fault", "cmd_app
 REMAINING = frozenset(
     {
         ("kinds.py", "_process_review"),
-        ("gitops.py", "merge_or_hold"),
-        ("gitops.py", "route_merge_failure"),
-        ("gitops.py", "apply_send_back"),
-        ("gitops.py", "reopen_after_merge_failure"),
-        ("gitops.py", "sync_integration"),
-        ("gitops.py", "check_changes"),
+        ("app/gitops.py", "merge_or_hold"),
+        ("app/gitops.py", "route_merge_failure"),
+        ("app/gitops.py", "apply_send_back"),
+        ("app/gitops.py", "reopen_after_merge_failure"),
+        ("app/gitops.py", "sync_integration"),
+        ("app/gitops.py", "check_changes"),
         ("loop.py", "_recover_review"),
     }
 )

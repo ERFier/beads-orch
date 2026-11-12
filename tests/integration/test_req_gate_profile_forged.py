@@ -12,8 +12,8 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from beads_orch import gitops, loop
-from beads_orch.app import debt
+from beads_orch import loop
+from beads_orch.app import debt, gitops
 from beads_orch.app import gate as gates
 from beads_orch.platform import journal, schedule
 from beads_orch.platform.config import C

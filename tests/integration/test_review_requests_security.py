@@ -14,11 +14,12 @@ import stat
 
 import pytest
 
-from beads_orch import gitops, loop
+from beads_orch import loop
 from beads_orch.adapters import reviewreq as adapters_reviewreq
 from beads_orch.adapters.beads.bd import label_add
+from beads_orch.adapters.git import ops
 from beads_orch.adapters.reviewreq import Approval, Provider, Request
-from beads_orch.app import reviewreq
+from beads_orch.app import gitops, reviewreq
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
 from beads_orch.store.state import approval_of, load_state, save_state
@@ -80,7 +81,7 @@ def test_req465_push_failed_after_local_send_back_records_nothing(rr, monkeypatc
         assert new_tip != tip
         # the push of the new tip fails; the host still shows a head and an approval at new_tip
         monkeypatch.setattr(
-            gitops, "push_review_branch", lambda *a, **k: gitops.PushResult(False, "push failed")
+            ops, "push_review_branch", lambda *a, **k: ops.PushResult(False, "push failed")
         )
         host.set_head(1, new_tip)
         review(host, "alice", new_tip)

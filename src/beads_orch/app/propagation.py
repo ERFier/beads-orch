@@ -134,7 +134,7 @@ def merge_parent(
     the worker lets the error through so the request is retried. `reader` is the caller's
     `issue` (a site reads through its own module); the worker uses this module's.
     """
-    from ..gitops import change_expedited  # inside: gitops imports app
+    from .gitops import change_expedited  # inside: gitops imports app
 
     def read(tid: str | None) -> dict | None:
         try:

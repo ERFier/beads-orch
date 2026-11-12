@@ -11,10 +11,10 @@ import argparse
 
 import pytest
 
-from beads_orch import cli, gitops, kinds, loop, pipeline
+from beads_orch import cli, kinds, loop, pipeline
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.agents import run_agent as real_run_agent
-from beads_orch.app import events, ticketflow
+from beads_orch.app import events, gitops, ticketflow
 from beads_orch.core.events import UnitClosed, UnitTransitioned
 from beads_orch.platform.config import C
 from beads_orch.store import shared

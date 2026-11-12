@@ -13,8 +13,8 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.adapters import notify as notify_module
+from beads_orch.app import gitops
 from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets as ticket_repo
 

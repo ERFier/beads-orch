@@ -7,8 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, loop
+from beads_orch import loop
 from beads_orch.adapters import gate as gate_adapter
+from beads_orch.app import gitops
 from beads_orch.platform import config as config_module
 from beads_orch.services import gate as gate_policy
 
@@ -46,12 +47,18 @@ def env(tmp_path, monkeypatch):
         gate_shell=["bash", "-c"],
         tmp_root=None,
     )
-    monkeypatch.setattr(gitops, "C", config)
+    monkeypatch.setattr("beads_orch.app.gitops.C", config)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", config)
+    monkeypatch.setattr("beads_orch.app.gitops.C", config)
     monkeypatch.setattr(gate_adapter, "C", config)
     # gatebackends reads config.C, the real object
     monkeypatch.setattr(config_module.C, "gate_shell", config.gate_shell, raising=False)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     monkeypatch.setattr(gitops, "change_of", lambda db, tid, s: None)
     monkeypatch.setattr(gate_adapter, "run_root", lambda: tmp_path / "run")
     return repo

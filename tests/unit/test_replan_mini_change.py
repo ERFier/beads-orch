@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch.app import gitops
 from beads_orch.platform.config import C
 from beads_orch.platform.util import change_name_of, replan_of
 
@@ -48,7 +48,9 @@ def env(monkeypatch):
 
     monkeypatch.setattr(gitops, "open_issues", open_issues)
     monkeypatch.setattr(gitops, "issue", no_show)
-    monkeypatch.setattr(gitops, "log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", e.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", e.logs.append)
     return e
 
 

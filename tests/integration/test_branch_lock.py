@@ -14,8 +14,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.adapters import git as adapters_git
+from beads_orch.app import gitops
 from beads_orch.store.changes import changes as change_repo
 from tests.fakes.vcs import merge_into as _vcs_merge_into
 from tests.integration.test_gitops import patch_vcs
@@ -47,11 +47,20 @@ def repo(tmp_path, monkeypatch):
     g(r, "checkout", "-qb", "feature/x")
     commit(r, "added", "feature\n")
     g(r, "checkout", "-qb", "human", "develop")  # no target is checked out
-    monkeypatch.setattr(gitops, "repo_path", lambda db: r)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: r)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: r)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: r)
     monkeypatch.setattr(adapters_git, "repo_path", lambda db: r)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(wt_root=tmp_path / "worktrees"))
-    monkeypatch.setattr(gitops, "log", lambda msg: None)
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    _patched = SimpleNamespace(wt_root=tmp_path / "worktrees")
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda msg: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda msg: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda msg: None)
     return r
 
 
@@ -64,7 +73,9 @@ class Hold:
         self.release = threading.Event()
         self.who, self.when, self.held = who, when, False
         self.real = gitops.git
-        monkeypatch.setattr(gitops, "git", self.git)
+        monkeypatch.setattr("beads_orch.app.gitops.git", self.git)
+        monkeypatch.setattr("beads_orch.adapters.git.ops.git", self.git)
+        monkeypatch.setattr("beads_orch.app.gitops.git", self.git)
         monkeypatch.setattr(adapters_git, "git", self.git)
 
     def git(self, *args, **kw):
@@ -205,13 +216,17 @@ def test_req270_target_moved_by_another_process_still_fails_the_swap(repo, monke
             g(repo, "update-ref", "refs/heads/develop", other, old)
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
     monkeypatch.setattr(adapters_git, "git", git)
     ok, kind, why = _vcs_merge_into("db", "feature/x", "develop", allowed=lambda _b: True)
     assert (ok, kind) == (False, "conflict") and why.startswith("target moved:")
     assert g(repo, "rev-parse", "develop") == other
     # the failed move released the branch lock: the next call is not blocked
-    monkeypatch.setattr(gitops, "git", real)
+    monkeypatch.setattr("beads_orch.app.gitops.git", real)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", real)
+    monkeypatch.setattr("beads_orch.app.gitops.git", real)
     monkeypatch.setattr(adapters_git, "git", real)
     done = []
     t = threading.Thread(

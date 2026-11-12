@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, pipeline
+from beads_orch import pipeline
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.app import events, reactions
 from beads_orch.core.units import PipelineRunRecord, ReleaseRunRecord
@@ -1226,9 +1226,15 @@ def test_change_candidates_reads_the_candidates_line_at_the_record_commit(
             return SimpleNamespace(returncode=1, stdout="")
         return SimpleNamespace(returncode=0, stdout=shown)
 
-    monkeypatch.setattr(gitops, "git", git)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
-    monkeypatch.setattr(gitops, "log", env.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", env.logs.append)
+    monkeypatch.setattr("beads_orch.app.gitops.log", env.logs.append)
     key = "sys:openspec/changes/chg"
     e = {"name": "chg", "proposed": [], "change": key}
     assert pipeline.change_candidates({"specs": {key: rec}}, "sys", e) == want
@@ -1247,8 +1253,12 @@ def test_change_candidates_refuses_unsafe_folders_and_git_errors(env, monkeypatc
     def git(*a, **k):
         raise OSError("no git")
 
-    monkeypatch.setattr(gitops, "git", git)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", git)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
     e = {"name": None, "change": "sys:f"}
     assert pipeline.change_candidates({"specs": {"sys:f": rec}}, "sys", e) == []
 

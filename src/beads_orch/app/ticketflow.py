@@ -174,7 +174,7 @@ def refuse(db: str, kind: UnitKind, key: str, node: str, outcome: str, *, hold: 
 
     The signature set and the limit of 20 are shared by all levels (`app/changeflow` too).
     """
-    from .. import gitops  # lazy: app.ticketflow imports no legacy effect module
+    from . import gitops  # lazy: app.ticketflow imports no legacy effect module
 
     unit = f"{kind.value}:{db}:{key}"
     signature = (kind.value, node, outcome)

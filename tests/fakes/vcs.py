@@ -207,7 +207,7 @@ class MemoryVcs:
 
 def merge_into(db, branch, target, *, allowed, trailers=()):
     """Merge through the Vcs of `gitops` as a (ok, kind, why) tuple (the removed gitops mover)."""
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     out = gitops.vcs(db).merge_into(branch, target, allowed=allowed, trailers=trailers)
     return out.ok, out.kind, out.why
@@ -215,13 +215,13 @@ def merge_into(db, branch, target, *, allowed, trailers=()):
 
 def move_branch(db, target, new, old, *, allowed, msg=""):
     """Move a branch through the Vcs of `gitops` as a (ok, kind, why) tuple."""
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     out = gitops.vcs(db).move_branch(target, new, old, allowed=allowed, message=msg)
     return out.ok, out.kind, out.why
 
 
 def checkouts_of(db, target):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     return list(gitops.vcs(db).checkouts(target))

@@ -12,7 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch.adapters.git import ops
+from beads_orch.app import gitops
 
 REPO = "csaf-toolkit"
 
@@ -110,7 +111,9 @@ def repo(tmp_path, monkeypatch):
     _g(r, "config", "commit.gpgsign", "false")
     _commit(r, "README.md", "one\n", "init")
     _g(r, "checkout", "-q", "-b", "feature/x")
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     return r
 
 
@@ -126,7 +129,9 @@ def _spy(monkeypatch, override=None):
                 return res
         return real(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", wrapper)
+    monkeypatch.setattr("beads_orch.app.gitops.git", wrapper)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", wrapper)
+    monkeypatch.setattr("beads_orch.app.gitops.git", wrapper)
     return calls
 
 
@@ -140,7 +145,7 @@ def test_req98_e_is_ancestor_error_never_reports_ok(repo, monkeypatch):
             return subprocess.CompletedProcess(args, 128, "", "fatal: boom")
 
     calls = _spy(monkeypatch, fail_check)
-    assert gitops.ensure_base("db", str(repo)) == ("merged", [])
+    assert ops.ensure_base("db", str(repo)) == ("merged", [])
     assert any("merge" in a and "--abort" not in a for a in calls)
     assert _g(repo, "merge-base", "--is-ancestor", "develop", "HEAD").returncode == 0
 
@@ -151,15 +156,17 @@ def test_req98_e_is_ancestor_error_on_a_contained_base_still_attempts_a_merge(re
             return subprocess.CompletedProcess(args, 128, "", "fatal: boom")
 
     calls = _spy(monkeypatch, fail_check)
-    state, _ = gitops.ensure_base("db", str(repo))
+    state, _ = ops.ensure_base("db", str(repo))
     assert state != "ok"
     assert any("merge" in a for a in calls)
 
 
 def test_req98_f_failed_merge_without_unmerged_paths_is_a_pathless_conflict(repo, monkeypatch):
-    monkeypatch.setattr(gitops, "base_of", lambda db: "no-such-branch")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "no-such-branch")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "no-such-branch")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "no-such-branch")
     calls = _spy(monkeypatch)
-    state, paths = gitops.ensure_base("db", str(repo))
+    state, paths = ops.ensure_base("db", str(repo))
     assert (state, paths) == ("conflict", [])
     assert gitops.paths_text(paths) == "(no paths reported)"
     assert ("merge", "--abort") not in calls
@@ -174,6 +181,6 @@ def test_req98_g_a_tag_named_like_the_base_does_not_fool_ensure_base(repo):
     _g(repo, "checkout", "-q", "develop")
     _commit(repo, "b.txt", "b\n", "develop change")
     _g(repo, "checkout", "-q", "feature/x")
-    assert gitops.ensure_base("db", str(repo)) == ("merged", [])
+    assert ops.ensure_base("db", str(repo)) == ("merged", [])
     assert _g(repo, "merge-base", "--is-ancestor", "refs/heads/develop", "HEAD").returncode == 0
     assert _g(repo, "merge-base", "--is-ancestor", "refs/tags/develop", "HEAD").returncode != 0

@@ -102,8 +102,8 @@ def _hung_gate(monkeypatch, tmp_path, *, hang=True):
     """Run an attempt gate of `app-7` whose process is reported hung by a stubbed `sh`."""
     import subprocess
 
-    from beads_orch import gitops
     from beads_orch.adapters import gate as gate_adapter
+    from beads_orch.app import gitops
 
     monkeypatch.setattr(gitops.C, "repos", {"app": {}}, raising=False)
     monkeypatch.setattr(gitops.C, "general", {"timeout_s": 1800}, raising=False)

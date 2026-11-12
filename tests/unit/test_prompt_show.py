@@ -9,7 +9,8 @@ from types import SimpleNamespace
 import pytest
 
 import beads_orch
-from beads_orch import agents, cli, gitops, kinds
+from beads_orch import agents, cli, kinds
+from beads_orch.app import gitops
 from beads_orch.platform.config import Config
 
 TOML = """

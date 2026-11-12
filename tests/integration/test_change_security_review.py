@@ -217,7 +217,9 @@ def test_req706_decoy_with_the_key_is_not_the_review(review, adopt, role):
 
 def _holds(monkeypatch, e, labels=()):
     holds = []
-    monkeypatch.setattr(specs.gitops, "needs_human", lambda db, tid, why: holds.append((tid, why)))
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.needs_human", lambda db, tid, why: holds.append((tid, why))
+    )
     base = specs.issue
 
     def issue(db, tid):

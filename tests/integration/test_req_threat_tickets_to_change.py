@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops, kinds
-from beads_orch.app import specs
+from beads_orch import kinds
+from beads_orch.app import gitops, specs
 from beads_orch.platform.config import C, base_of
 from tests.e2e.test_flow_change_integration import _configure
 from tests.e2e.test_req_single_repo_followups import _threat_tickets

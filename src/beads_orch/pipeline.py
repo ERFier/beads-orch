@@ -43,12 +43,33 @@ from .adapters.beads.bd import (
 )
 from .adapters.gate import run_command
 from .adapters.git import vcs
+from .adapters.git.ops import (  # noqa: F401 - re-exported  # noqa: F401 - re-exported  # noqa: F401 - re-exported
+    change_proposal_text,
+    create_tag,
+    merge_base_into,
+    ref_dir,
+    release_worktree,
+    tag_exists,
+    throwaway_clone,
+)
 from .adapters.notify import event as notify_event
 from .adapters.notify import safe
 from .adapters.specs import PlanError, Ref, on_base, repo_format
 from .agents import install_fingerprint
 from .app import admission
 from .app import gate as gates
+from .app.gitops import (  # noqa: F401 - re-exported  # noqa: F401 - re-exported  # noqa: F401 - re-exported
+    _ID_OK,
+    CANDIDATES_LINE_RE,
+    CANDIDATES_MAX,
+    candidate_coverage,
+    change_candidates,
+    change_expedited,
+    hold_human,
+    parse_candidates_line,
+    release_movable,
+    slug,
+)
 from .app.specs import plan_change
 from .approval import clean
 from .candidates import is_candidate
@@ -72,25 +93,6 @@ from .core.units import (
     StaleRecord,
     UnitKind,
     UnitRef,
-)
-from .gitops import (
-    _ID_OK,
-    CANDIDATES_LINE_RE,  # noqa: F401 - re-exported
-    CANDIDATES_MAX,  # noqa: F401 - re-exported
-    candidate_coverage,
-    change_candidates,
-    change_expedited,
-    change_proposal_text,
-    create_tag,
-    hold_human,
-    merge_base_into,
-    parse_candidates_line,  # noqa: F401 - re-exported
-    ref_dir,
-    release_movable,
-    release_worktree,
-    slug,
-    tag_exists,
-    throwaway_clone,
 )
 from .platform import config, confkeys, hooks
 from .platform.config import (

@@ -261,16 +261,18 @@ def imports_of(module: str, source: str, target: str) -> list[str]:
 
 def test_req692_backend_imports_gitops():
     real = (SOURCE / "adapters" / "gatebackends.py").read_text(encoding="utf-8")
-    assert imports_of("adapters.gatebackends", real, "gitops") == []
-    snippet = "def f():\n    x = 1\n    from .. import gitops\n    return gitops\n"
-    assert imports_of("adapters.gatebackends", snippet, "gitops") == ["adapters.gatebackends:3"]
-    snippet = "def f():\n    from .. import gitops as g\n    from beads_orch.gitops import x\n"
-    assert imports_of("adapters.gatebackends", snippet, "gitops") == [
+    assert imports_of("adapters.gatebackends", real, "app.gitops") == []
+    snippet = "def f():\n    x = 1\n    from ..app import gitops\n    return gitops\n"
+    assert imports_of("adapters.gatebackends", snippet, "app.gitops") == ["adapters.gatebackends:3"]
+    snippet = (
+        "def f():\n    from ..app import gitops as g\n    from beads_orch.app.gitops import x\n"
+    )
+    assert imports_of("adapters.gatebackends", snippet, "app.gitops") == [
         "adapters.gatebackends:2",
         "adapters.gatebackends:3",
     ]
     sibling = "from . import gitops\n"  # adapters.gitops, another module: not counted
-    assert imports_of("adapters.gatebackends", sibling, "gitops") == []
+    assert imports_of("adapters.gatebackends", sibling, "app.gitops") == []
 
 
 def test_req692_adapter_copies_equal_services_gate():
@@ -295,7 +297,8 @@ def test_req692_adapter_copies_equal_services_gate():
 
 def test_req694_re_export_found():
     """gitops neither defines nor imports a moved or old gate name (REQ-694)."""
-    assert gitops_failures(sources()["gitops"]) == []
+    modules = sources()
+    assert gitops_failures(modules["app.gitops"] + modules["adapters.git.ops"]) == []
     snippet = "from .app.gate import run_gate\n"
     failures = gitops_failures(snippet)
     assert len(failures) == 1
@@ -316,9 +319,10 @@ def test_req694_name_defined_twice():
 def test_req694_tree_clean():
     """The real tree passes all REQ-692 and REQ-694 checks."""
     modules = sources()
-    assert gitops_failures(modules["gitops"]) == []
+    assert gitops_failures(modules["app.gitops"]) == []
+    assert gitops_failures(modules["adapters.git.ops"]) == []
     assert owner_failures(modules) == []
-    assert imports_of("adapters.gatebackends", modules["adapters.gatebackends"], "gitops") == []
+    assert imports_of("adapters.gatebackends", modules["adapters.gatebackends"], "app.gitops") == []
 
 
 # --- REQ-692 / REQ-693 / REQ-32 / REQ-416: where the gate shell and the TEST: line are used ---

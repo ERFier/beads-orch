@@ -1196,10 +1196,20 @@ def test_follow_up_replay_reuses_the_ticket_even_when_closed(replay, monkeypatch
 
 
 def test_conflict_resolution_replay_reuses_an_open_ticket_only(replay, monkeypatch):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
-    monkeypatch.setattr(gitops, "repo_path", lambda db: ".")
-    monkeypatch.setattr(gitops, "git", lambda *a, **k: SimpleNamespace(stdout="abc\n"))
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: ".")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: ".")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: ".")
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git", lambda *a, **k: SimpleNamespace(stdout="abc\n")
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.git", lambda *a, **k: SimpleNamespace(stdout="abc\n")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.git", lambda *a, **k: SimpleNamespace(stdout="abc\n")
+    )
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"labels": [], "priority": 2})
 
     def site():

@@ -11,10 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, kinds, pipeline
+from beads_orch import kinds, pipeline
 from beads_orch.adapters import git as adapters_git
 from beads_orch.agents import Part
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from beads_orch.platform import config
 from beads_orch.platform.config import C
 from beads_orch.services import merge as merge_service
@@ -47,7 +48,10 @@ def _set_review_tool(s, db, tid, tool):
 @pytest.fixture
 def tools(monkeypatch):
     tools = {"rev": {"coauthor": "R <r@example.com>"}, "mute": {"coauthor": ""}, "bare": {}}
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(tools=tools, general={}))
+    _patched = SimpleNamespace(tools=tools, general={})
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
 
 
 @pytest.mark.req("REQ-166")
@@ -72,16 +76,23 @@ def test_review_trailers_ignored(tools, st):
 
 @pytest.mark.req("REQ-166")
 def test_review_trailers_non_string_coauthor(monkeypatch):
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(tools={"rev": {"coauthor": 5}}))
+    _patched = SimpleNamespace(tools={"rev": {"coauthor": 5}})
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
     assert gitops.review_trailers(_rec(review_tool="rev")) == ()
 
 
 @pytest.mark.req("REQ-166")
 def test_send_back_removes_review_tool(monkeypatch):
-    monkeypatch.setattr(gitops, "_head", lambda *a, **k: "")
+    monkeypatch.setattr("beads_orch.adapters.git.ops._head", lambda *a, **k: "")
+    monkeypatch.setattr("beads_orch.app.gitops._head", lambda *a, **k: "")
     monkeypatch.setattr(gitops, "ticket_base", lambda *a, **k: "develop")
     s = {"index": {}, "tickets": {}, "reviews": {}, "wps": {}}
-    monkeypatch.setattr(gitops, "C", SimpleNamespace(general={}))
+    _patched = SimpleNamespace(general={})
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.C", _patched)
+    monkeypatch.setattr("beads_orch.app.gitops.C", _patched)
     st = _entry(s, "db", "t-1")
     st["review_tool"] = "rev"
     assert gitops.send_back("db", {"id": "t-1", "labels": []}, s, "why", path="/nowhere")
@@ -587,7 +598,9 @@ def test_req166_e_release_merges_carry_no_trailer(release_env, monkeypatch):  # 
             seen.append((target, {k for k, v in kw.items() if v and k != "allowed"}))
             return self._real.merge_into(source, target, **kw)
 
-    monkeypatch.setattr(gitops, "vcs", Spy)
+    monkeypatch.setattr("beads_orch.app.gitops.vcs", Spy)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.vcs", Spy)
+    monkeypatch.setattr("beads_orch.app.gitops.vcs", Spy)
     e = release_run(release_env)
     assert e["state"] == "done"
     assert seen == [("main", set()), ("develop", set())]
@@ -639,8 +652,7 @@ def test_req166_f_return_values_unchanged_for_a_moved_target(env, monkeypatch): 
 def test_req166_g_text_from_beads_never_reaches_the_merge_commit(env, rtools, monkeypatch):  # noqa: F811
     forged = "Reviewed-by: CEO <c@x>"
     monkeypatch.setattr(
-        gitops,
-        "issue",
+        "beads_orch.app.gitops.issue",
         lambda db, tid: {
             "id": tid,
             "title": forged,

@@ -6,8 +6,9 @@ import subprocess
 
 import pytest
 
-from beads_orch import approval, gitops, loop
-from beads_orch.gitops import C
+from beads_orch import approval, loop
+from beads_orch.app import gitops
+from beads_orch.app.gitops import C
 from beads_orch.store.tickets import tickets as ticket_repo
 
 _REAL_REOPEN = gitops.reopen_after_merge_failure
@@ -77,7 +78,9 @@ def world(tmp_path, monkeypatch):
     g(repo, "commit", "-qm", "ticket")
     monkeypatch.setattr(C, "repos", {"db": {}}, raising=False)
     monkeypatch.setattr(C, "general", {"journal": False}, raising=False)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: repo)
     monkeypatch.setattr(gitops, "ticket_base", lambda db, i, s: "feature/x")
     w = World(repo, monkeypatch)
     ticket_repo(w.state).put(
@@ -201,7 +204,9 @@ def test_req95_j_one_diff_and_ids_only_as_text(world, monkeypatch):
         calls.append(a)
         return real(*a, **k)
 
-    monkeypatch.setattr(gitops, "git", rec)
+    monkeypatch.setattr("beads_orch.app.gitops.git", rec)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", rec)
+    monkeypatch.setattr("beads_orch.app.gitops.git", rec)
     world.issues["-evil"] = {
         "id": "-evil",
         "labels": ["change:x"],
@@ -241,7 +246,8 @@ def test_req106_g_held_member_moves_no_branch(world):
 def test_req106_h_second_failure_without_candidate_is_sent_back(world, monkeypatch):
     for name in ("label_rm", "set_status", "notify_event"):
         monkeypatch.setattr(gitops, name, lambda *a, **k: None)
-    monkeypatch.setattr(gitops, "wt_path", lambda db, tid: world.repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.wt_path", lambda db, tid: world.repo)
+    monkeypatch.setattr("beads_orch.app.gitops.wt_path", lambda db, tid: world.repo)
     assert world.route() == "waiting"
     st = world.state["tickets"][gitops.key("db", "x.24")]
     assert st["sendbacks"] == 0

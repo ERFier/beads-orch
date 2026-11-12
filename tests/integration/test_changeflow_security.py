@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import archive, cli, gitops
+from beads_orch import archive, cli
 from beads_orch.app import changeflow, events, specs, ticketflow
 from beads_orch.core.units import UnitKind, UnitRef
 from beads_orch.platform import journal
@@ -43,7 +43,7 @@ def _refs(repo):
 def held(monkeypatch):
     """The holds `gitops.hold_human` would put on tickets (a `bd` stand-in)."""
     out: list = []
-    monkeypatch.setattr(gitops, "hold_human", lambda *a, **k: out.append(a))
+    monkeypatch.setattr("beads_orch.app.gitops.hold_human", lambda *a, **k: out.append(a))
     return out
 
 
@@ -81,7 +81,9 @@ def test_req665_change_merge_node_with_open_tickets_merges_nothing(folder, monke
     e.rec.update(node="change-merge", integration=True, integration_branch="feature/x")
     e.rec["change_merge"] = "pending"
     monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: False)
-    monkeypatch.setattr(gitops, "merge_or_hold", lambda *a: pytest.fail("a merge was started"))
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.merge_or_hold", lambda *a: pytest.fail("a merge was started")
+    )
     base, refs = g(e.repo, "rev-parse", "develop"), _refs(e.repo)
     specs.sync_specs(e.s)  # waits: change-merge is not a node `sync_specs` advances
     assert _moves(e.published) == [] and _unit(e).node == "change-merge"
@@ -187,7 +189,9 @@ def test_req665_text_with_outcome_names_sets_no_flag_or_node(folder, monkeypatch
     monkeypatch.setattr(
         "beads_orch.adapters.specs.issue", lambda db, tid: {"id": tid, "priority": 1, **tricks}
     )
-    monkeypatch.setattr(gitops, "merge_or_hold", lambda *a: pytest.fail("a merge was started"))
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.merge_or_hold", lambda *a: pytest.fail("a merge was started")
+    )
     base = g(e.repo, "rev-parse", "develop")
     specs.sync_specs(e.s)
     assert _moves(e.published, key) == ["tickets>done"]

@@ -7,8 +7,9 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch.adapters.git import ops
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from tests.integration.test_change_merge import env as change_env  # noqa: F401
 from tests.integration.test_gitops import patch_vcs
 from tests.integration.test_req_merge_mechanics import (  # noqa: F401
@@ -143,17 +144,17 @@ def dag(tmp_path):
 
 def test_base_merge_on_accepts_a_merge_of_the_base_on_an_accepted_head(dag):
     repo, c = dag
-    assert gitops._base_merge_on(str(repo), c["merged"], {c["topic"]}, "develop") is True
+    assert ops._base_merge_on(str(repo), c["merged"], {c["topic"]}, "develop") is True
 
 
 def test_base_merge_on_rejects_other_shapes(dag):
     repo, c = dag
     rp = str(repo)
-    assert gitops._base_merge_on(rp, c["topic"], {c["root"]}, "develop") is False  # one parent
-    assert gitops._base_merge_on(rp, c["octo"], {c["topic"]}, "develop") is False  # octopus
-    assert gitops._base_merge_on(rp, c["foreign"], {c["topic"]}, "develop") is False  # p2 off base
-    assert gitops._base_merge_on(rp, c["merged"], {c["base"]}, "develop") is False  # p1 unknown
-    assert gitops._base_merge_on(rp, "not-a-commit", {c["topic"]}, "develop") is False
+    assert ops._base_merge_on(rp, c["topic"], {c["root"]}, "develop") is False  # one parent
+    assert ops._base_merge_on(rp, c["octo"], {c["topic"]}, "develop") is False  # octopus
+    assert ops._base_merge_on(rp, c["foreign"], {c["topic"]}, "develop") is False  # p2 off base
+    assert ops._base_merge_on(rp, c["merged"], {c["base"]}, "develop") is False  # p1 unknown
+    assert ops._base_merge_on(rp, "not-a-commit", {c["topic"]}, "develop") is False
 
 
 def test_base_merge_on_fails_closed_on_git_errors(dag, monkeypatch):
@@ -162,8 +163,10 @@ def test_base_merge_on_fails_closed_on_git_errors(dag, monkeypatch):
     def boom(*a, **k):
         raise subprocess.SubprocessError("x")
 
-    monkeypatch.setattr(gitops, "git", boom)
-    assert gitops._base_merge_on(str(repo), c["merged"], {c["topic"]}, "develop") is False
+    monkeypatch.setattr("beads_orch.app.gitops.git", boom)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", boom)
+    monkeypatch.setattr("beads_orch.app.gitops.git", boom)
+    assert ops._base_merge_on(str(repo), c["merged"], {c["topic"]}, "develop") is False
 
 
 def test_decided_tip_reads_the_stored_fingerprint(monkeypatch):

@@ -9,7 +9,7 @@ import copy
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch.app import gitops
 from beads_orch.core.units import StaleRecord
 from beads_orch.store._fields import _LOGGED
 from beads_orch.store.changes import changes
@@ -22,7 +22,9 @@ KEY = f"db:{CHANGE}"
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
     _LOGGED.clear()
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
 
 
 def _state(**fields):

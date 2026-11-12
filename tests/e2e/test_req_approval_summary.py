@@ -65,7 +65,8 @@ if "**change summarizer**" in p.splitlines()[0]:
 """
 
 SPY_PLUGIN = """
-from beads_orch import gitops
+from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import gitops
 
 _vcs = gitops.vcs
 
@@ -84,6 +85,7 @@ class _Spy:
 
 
 gitops.vcs = _Spy
+git_ops.vcs = _Spy
 """
 
 RAISE_PLUGIN = """
@@ -272,7 +274,8 @@ PLANT_PLUGIN = """
 import contextlib
 import os
 
-from beads_orch import gitops, kinds
+from beads_orch import kinds
+from beads_orch.app import gitops
 from beads_orch.platform import config
 
 _worktree = kinds.summary_worktree
@@ -306,7 +309,8 @@ import contextlib
 import os
 from pathlib import Path
 
-from beads_orch import gitops, kinds
+from beads_orch import kinds
+from beads_orch.app import gitops
 from beads_orch.platform import config
 
 _worktree = kinds.summary_worktree

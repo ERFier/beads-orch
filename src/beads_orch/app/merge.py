@@ -12,8 +12,9 @@ from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from .. import gitops, pool
+from .. import pool
 from ..adapters.beads import BeadsTracker
+from ..adapters.git import ops
 from ..core.events import ChangeArchived, Event
 from ..core.merge import (
     AfterEffects,
@@ -39,7 +40,7 @@ from ..store.merges import steps as merge_steps
 from ..store.runs import set_release_commit
 from ..store.state import load_state, save_state
 from ..store.tickets import tickets
-from . import changeflow, ticketflow
+from . import changeflow, gitops, ticketflow
 from . import decisions as app_decisions
 from . import events as app_events
 from . import gate as gates
@@ -369,7 +370,7 @@ class GitMergeEffects:
             found = gitops.replan_record_of(db, self.tid, s, held=True)
             if found is not None:
                 _report(s, found, "merged", "tickets", _fx_mini_merged)
-        gitops.remove_worktree(db, self.tid, spec.source)
+        ops.remove_worktree(db, self.tid, spec.source)
 
     def extra_events(self, spec: MergeSpec, commit: str) -> tuple[Event, ...]:
         key = spec.after.change_key

@@ -345,10 +345,10 @@ def test_req609_change_merge_finished(st):
 def test_req687_entry_nodes(monkeypatch):
     from types import SimpleNamespace
 
-    from beads_orch import candidates, gitops
+    from beads_orch import candidates
     from beads_orch.adapters.beads import bd as beads
     from beads_orch.app import events as app_events
-    from beads_orch.app import specs
+    from beads_orch.app import gitops, specs
     from beads_orch.core.units import RankingRecord
 
     published: list = []
@@ -400,8 +400,10 @@ def test_req687_entry_nodes(monkeypatch):
     monkeypatch.setattr(C, "general", {"branch_prefixes": {"bug": "fix"}}, raising=False)
     monkeypatch.setattr(C, "roles", {"impl": {"kind": "work"}}, raising=False)
     subs = [{"id": f"p-1.{i}", "status": "open", "labels": ["role:impl"]} for i in (1, 2)]
-    monkeypatch.setattr(gitops, "open_issues", lambda db: subs)
-    monkeypatch.setattr(gitops, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.open_issues", lambda db: subs)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: None)
     parent = {"id": "p-1", "title": "P", "issue_type": "bug", "labels": []}
     assert gitops.open_replan_change("r", parent, s) == "r:replan/p-1"
     assert s["specs"]["r:replan/p-1"]["node"] == "tickets"

@@ -18,10 +18,11 @@ from types import SimpleNamespace
 
 from .adapters import openspec
 from .adapters.beads.bd import claimed, set_status
+from .adapters.git.ops import commit_all, wt_path
 from .adapters.specs import spec_ref
 from .app import changeflow
+from .app.gitops import merge_or_hold, repo_path, ticket_worktree
 from .core.units import UnitRef
-from .gitops import commit_all, merge_or_hold, repo_path, ticket_worktree, wt_path
 from .kinds import needs_human
 from .platform import confkeys
 from .platform.config import C

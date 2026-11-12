@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.app import events, ticketflow
 from beads_orch.core.events import UnitTransitioned
 from beads_orch.core.units import UnitKind, UnitRef
@@ -23,7 +22,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(C, "general", {}, raising=False)
     ticketflow.reset()
     monkeypatch.setattr(events, "publish", lambda *e: published.extend(e))
-    monkeypatch.setattr(gitops, "hold_human", lambda *a, **k: held.append(a))
+    monkeypatch.setattr("beads_orch.app.gitops.hold_human", lambda *a, **k: held.append(a))
     published.clear()
     held.clear()
     yield tmp_path
@@ -190,7 +189,7 @@ def test_req663_every_edge_has_an_effect():
     from beads_orch.core import flowdef as core_flowdef
 
     importlib.import_module("beads_orch.kinds")  # effects register when their module is imported
-    importlib.import_module("beads_orch.gitops")
+    importlib.import_module("beads_orch.app.gitops")
     ids = {
         f"{e.frm}>{e.to}:{e.label}"
         for level in (core_flowdef.TICKET, core_flowdef.REVIEW)

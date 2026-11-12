@@ -65,6 +65,12 @@ from .app import (
 )
 from .app import gate as gates
 from .app import readmodel as _read_model
+from .app.gitops import (  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
+    _ID_OK,
+    approval_branch,
+    approval_tip,
+    paths_text,
+)
 from .app.readmodel import find_db
 from .core import candidates as core_candidates
 from .core import (
@@ -76,12 +82,6 @@ from .core import text as core_text
 from .core.dispatch import check_change_name
 from .core.text import change_value_ok, clean_reason, one_line
 from .core.units import RankingRecord, RankOpen, RunRequest
-from .gitops import (
-    _ID_OK,  # the ticket id rule of ADR-0021 Decision 4 (REQ-107 (a))
-    approval_branch,
-    approval_tip,
-    paths_text,
-)
 from .platform import (
     hooks,
     journal,
@@ -498,7 +498,7 @@ def cmd_backlog(a):
 
 
 def cmd_ids(a: argparse.Namespace) -> None:
-    from . import gitops
+    from .app import gitops
     from .store import state
 
     cmd = "orch-agent ids" if getattr(a, "owner", None) else "orch ids"
@@ -3268,7 +3268,7 @@ def cmd_prompts_show(a):
         tid = ticket["id"]
         try:
             if kind == "work":
-                from .gitops import ticket_base
+                from .app.gitops import ticket_base
 
                 parts = kinds.work_prompt_parts(
                     db,
@@ -3366,7 +3366,7 @@ def _config_names(what: str, given: str, known) -> str:
 def _config_ticket_paths(db: str, i: dict, s: dict) -> tuple[list[str], str | None]:
     """The changed paths of the ticket's branch against its target (read-only git), or the
     reason none is known. The branch name is orch's own (state or `branch_name`)."""
-    from . import gitops
+    from .app import gitops
 
     held = ticket_repo(s).get(db, i["id"])
     branch = (held.branch if held is not None else None) or gitops.branch_name(i)
@@ -4274,8 +4274,9 @@ def _replay_worktree(rp: Path, ref: str):
 
 def cmd_gate_run(a):
     """Replay a stage's gate for a ticket or branch; moves nothing (ADR-0079 Decision 10)."""
-    from . import gitops
     from .adapters.gatebackends import RemoteBackend
+    from .adapters.git import ops
+    from .app import gitops
     from .platform.hooks import GATE_BACKENDS
 
     names = list(a.backend or [])
@@ -4293,8 +4294,8 @@ def cmd_gate_run(a):
         ticket, item = a.target, issue(db, a.target)
         held = ticket_repo(load_state()).get(db, ticket)
         branch = (held.branch if held is not None else None) or gitops.branch_name(item)
-        if gitops.wt_path(db, ticket).is_dir():
-            path = gitops.wt_path(db, ticket)
+        if ops.wt_path(db, ticket).is_dir():
+            path = ops.wt_path(db, ticket)
     else:
         db = a.repo or (next(iter(C.repos)) if len(C.repos) == 1 else None)
         if db is None or db not in C.repos:

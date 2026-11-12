@@ -796,7 +796,7 @@ def gate_waits() -> list[tuple[str, str]]:
 
 def gate_waits_with_targets(s: dict) -> list[tuple[str, str, str]]:
     """`(db, ticket, target)` of the waiting gates; an unreadable target is the base."""
-    from .gitops import ticket_base
+    from .app.gitops import ticket_base
     from .platform.config import (
         base_of,  # lazy, as `pool_need`: the pool stays free of the repo layers
     )

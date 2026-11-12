@@ -6,7 +6,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops, pipeline
+from beads_orch import pipeline
+from beads_orch.adapters.git import ops
+from beads_orch.app import gitops
 from beads_orch.store.runs import runs, stored
 
 from .entry_ctx import EntryContext
@@ -296,16 +298,20 @@ def test_close_candidates_reads_the_proposal_from_the_archive_folder(monkeypatch
             return SimpleNamespace(returncode=0, stdout="\n".join(dirs) + "\n")
         return _tree_answer(tree, {}, args)
 
-    monkeypatch.setattr(gitops, "git", fake_git)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake_git)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", fake_git)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake_git)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
     entry = {"commit": "a" * 40, "change": "db:openspec/changes/z"}
-    assert gitops.change_proposal_text("db", entry) == "Coverage: X full\n"
+    assert ops.change_proposal_text("db", entry) == "Coverage: X full\n"
 
     closed = []
     monkeypatch.setattr(pipeline, "log", lambda m: None)
     monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["X"])
     monkeypatch.setattr(
-        pipeline, "change_proposal_text", lambda *a: gitops.change_proposal_text("db", entry)
+        pipeline, "change_proposal_text", lambda *a: ops.change_proposal_text("db", entry)
     )
     monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
     monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)
@@ -416,8 +422,11 @@ class _Git:
 
 def _proposal_problem(monkeypatch, folder, files, ids=("a1",), odd=None):
     g = _Git(files, odd)
-    monkeypatch.setattr(gitops, "git", g)
-    monkeypatch.setattr(gitops, "ref_dir", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.git", g)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", g)
+    monkeypatch.setattr("beads_orch.app.gitops.git", g)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.ref_dir", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.ref_dir", lambda db: "/nowhere")
     monkeypatch.setattr(
         gitops.app_dispatch,
         "active_proposal",
@@ -482,8 +491,10 @@ def test_req676_entry_kinds(monkeypatch, record, expect, cat):
             return SimpleNamespace(returncode=0, stdout=record.format(o="b" * 40))
         return SimpleNamespace(returncode=0, stdout="body")
 
-    monkeypatch.setattr(gitops, "git", fake)
-    assert gitops._tree_file("/nowhere", "c" * 40, "p.md") == expect
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", fake)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
+    assert ops._tree_file("/nowhere", "c" * 40, "p.md") == expect
     assert ("cat-file" in calls) is cat
 
 
@@ -511,17 +522,21 @@ def test_req676_close_candidates_counts_partial(monkeypatch):
             listed.append(args)
         return g(*args, **kw)
 
-    monkeypatch.setattr(gitops, "git", fake)
-    monkeypatch.setattr(gitops, "repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", fake)
+    monkeypatch.setattr("beads_orch.app.gitops.git", fake)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: "/nowhere")
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: "/nowhere")
     entry = {"commit": "a" * 40, "change": "db:openspec/changes/z"}
-    assert gitops.change_proposal_text("db", entry) is None
+    assert ops.change_proposal_text("db", entry) is None
     assert listed == []
 
     closed = []
     monkeypatch.setattr(pipeline, "log", lambda m: None)
     monkeypatch.setattr(pipeline, "change_candidates", lambda *a: ["X"])
     monkeypatch.setattr(
-        pipeline, "change_proposal_text", lambda *a: gitops.change_proposal_text("db", entry)
+        pipeline, "change_proposal_text", lambda *a: ops.change_proposal_text("db", entry)
     )
     monkeypatch.setattr(pipeline, "issue", lambda db, tid: {})
     monkeypatch.setattr(pipeline, "is_candidate", lambda i: True)

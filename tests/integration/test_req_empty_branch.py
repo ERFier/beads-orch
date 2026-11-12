@@ -19,7 +19,9 @@ import json
 from pathlib import Path
 from beads_orch.platform.hooks import on
 
-from beads_orch import gitops, kinds
+from beads_orch import kinds
+from beads_orch.adapters.git import ops as git_ops
+from beads_orch.app import gitops
 from beads_orch.platform import util
 from beads_orch.adapters import git as agit
 
@@ -41,7 +43,7 @@ def _wrap(orig):
 
 
 util.sh = _wrap(util.sh)
-gitops.sh = _wrap(gitops.sh)
+git_ops.sh = _wrap(git_ops.sh)
 agit.sh = _wrap(agit.sh)
 
 if Path(__file__).with_name("blind").exists():

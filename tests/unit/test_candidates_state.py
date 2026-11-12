@@ -7,7 +7,7 @@ import json
 import pytest
 
 from beads_orch import candidates as cand
-from beads_orch import gitops
+from beads_orch.app import gitops
 from beads_orch.core import candidates
 from beads_orch.platform.config import C
 from beads_orch.store import ranking

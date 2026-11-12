@@ -9,7 +9,7 @@ import sys
 
 import pytest
 
-from beads_orch import gitops
+from beads_orch.app import gitops
 from beads_orch.platform.config import C
 from beads_orch.platform.util import git
 from beads_orch.store.state import IdNumber
@@ -37,7 +37,9 @@ def repo(tmp_path, monkeypatch):
         },
         raising=False,
     )
-    monkeypatch.setattr(gitops, "repo_path", lambda db: tmp_path)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: tmp_path)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: tmp_path)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: tmp_path)
     return tmp_path
 
 
@@ -79,7 +81,9 @@ def test_scan_no_match_anywhere(repo):
 def test_req290_unreadable_branches(repo, monkeypatch):
     non_repo = repo.with_name(repo.name + "-not-a-repo")
     non_repo.mkdir()
-    monkeypatch.setattr(gitops, "repo_path", lambda db: non_repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: non_repo)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.repo_path", lambda db: non_repo)
+    monkeypatch.setattr("beads_orch.app.gitops.repo_path", lambda db: non_repo)
     with pytest.raises(RuntimeError) as error:
         gitops.id_scan("db", "REQ-")
     message = str(error.value)

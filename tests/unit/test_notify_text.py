@@ -11,10 +11,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import cli, gitops, kinds, loop, pipeline
+from beads_orch import cli, kinds, loop, pipeline
 from beads_orch.adapters import notify as notify_module
 from beads_orch.adapters.notify import Notification
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from beads_orch.core.units import PipelineRunRecord
 from beads_orch.platform import schedule
 from beads_orch.platform.config import C
@@ -56,7 +57,9 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[Notification]:
     monkeypatch.setattr(gitops, "label_rm", lambda *a: None)
     monkeypatch.setattr(gitops, "set_status", lambda *a: None)
     monkeypatch.setattr(gitops, "emit", lambda *a, **k: None)
-    monkeypatch.setattr(gitops, "log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.log", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.gitops.log", lambda *a: None)
     monkeypatch.setattr(gitops, "send_back", lambda *a, **k: True)
     monkeypatch.setattr(gitops, "issue", lambda db, tid: {"id": tid, "title": "Fix login"})
     return out

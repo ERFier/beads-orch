@@ -13,9 +13,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import approval, gitops, loop
+from beads_orch import approval, loop
 from beads_orch.adapters import git as adapters_git
+from beads_orch.adapters.git import ops
+from beads_orch.adapters.git import ops as git_ops
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from beads_orch.platform.config import C
 from beads_orch.store.tickets import tickets as ticket_repo
 from tests.integration.test_gitops import patch_vcs
@@ -53,7 +56,9 @@ def env(workspace, tmp_path, monkeypatch):
     g(repo, "config", "commit.gpgsign", "false")
     g(repo, "checkout", "-qb", "docs/human")  # develop has no checkout: update-ref path
     rec = Recorder(gitops.git)
-    monkeypatch.setattr(gitops, "git", rec)
+    monkeypatch.setattr("beads_orch.app.gitops.git", rec)
+    monkeypatch.setattr("beads_orch.adapters.git.ops.git", rec)
+    monkeypatch.setattr("beads_orch.app.gitops.git", rec)
     monkeypatch.setattr(adapters_git, "git", rec)
     monkeypatch.setattr(approval, "git", rec)
     merges, outcomes = [], []
@@ -129,7 +134,8 @@ def _entry(env, tid):
 
 def _hook_once(monkeypatch, name, action):
     """Wrap `gitops.<name>` so the first call runs `action(args)` before the real function."""
-    real, fired = getattr(gitops, name), []
+    mods = [m for m in (gitops, git_ops) if hasattr(m, name)]  # both halves of P2-7
+    real, fired = getattr(mods[0], name), []
 
     def wrapper(*a, **k):
         if not fired:
@@ -137,7 +143,8 @@ def _hook_once(monkeypatch, name, action):
             action(a)
         return real(*a, **k)
 
-    monkeypatch.setattr(gitops, name, wrapper)
+    for mod in mods:
+        monkeypatch.setattr(mod, name, wrapper)
     return fired
 
 
@@ -149,7 +156,7 @@ def _updates(env):
 
 
 def _path_of(env, tid):
-    return gitops.wt_path(DB, tid)
+    return ops.wt_path(DB, tid)
 
 
 def test_req130_a_adr_commit_on_the_branch_after_the_decision_is_not_merged(

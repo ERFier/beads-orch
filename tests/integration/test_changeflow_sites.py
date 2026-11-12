@@ -11,8 +11,7 @@ import itertools
 
 import pytest
 
-from beads_orch import gitops
-from beads_orch.app import changeflow, specs, ticketflow
+from beads_orch.app import changeflow, gitops, specs, ticketflow
 from beads_orch.app import propagation as flag_worker
 from beads_orch.core import flowdef as core_flowdef
 from beads_orch.core.flow import FlowState, Transition
@@ -115,7 +114,9 @@ def test_req688_archived_change_with_an_integration_branch(folder, monkeypatch):
         "beads_orch.app.specs._closed", lambda repo, tid: tid not in ("epic", "epic.9")
     )
     started = []
-    monkeypatch.setattr(gitops, "merge_or_hold", lambda db, i, s: started.append(i["id"]))
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.merge_or_hold", lambda db, i, s: started.append(i["id"])
+    )
     specs.sync_specs(e.s)
     assert started == ["epic"] and _moves(e.published) == ["archive>change-merge"]
     assert _unit(e).node == "change-merge" and e.rec["change_merge"] == "pending"

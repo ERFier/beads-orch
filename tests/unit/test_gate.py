@@ -8,6 +8,7 @@ import pytest
 
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters.gate import gate_script
+from beads_orch.adapters.git import ops as git_ops
 from beads_orch.app import gate as gates
 from beads_orch.services import gate as gate_policy
 from beads_orch.services.gate import gate_test_ids
@@ -44,7 +45,7 @@ def test_exact_script():
 
 import tempfile  # noqa: E402
 
-from beads_orch import gitops  # noqa: E402
+from beads_orch.app import gitops  # noqa: E402
 from beads_orch.platform import util  # noqa: E402
 
 
@@ -166,7 +167,7 @@ def test_remove_status_symlink_keeps_target(tmp_path):
 
 
 def test_test_cmd_merge_prefers_test_command(monkeypatch):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     monkeypatch.setattr(gitops.C, "repos", {"r": {"test_command": "full"}}, raising=False)
     i = {"description": "x\nTEST: narrow"}
@@ -176,7 +177,7 @@ def test_test_cmd_merge_prefers_test_command(monkeypatch):
 
 
 def test_test_cmd_merge_falls_back_to_test_line(monkeypatch):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     monkeypatch.setattr(gitops.C, "repos", {"r": {"test_command": ""}}, raising=False)
     assert gates.test_cmd({"description": "TEST: `narrow`"}, "r", merge=True) == "narrow"
@@ -231,8 +232,7 @@ def test_no_orch_variable_is_inherited():
 
 
 def _tc(monkeypatch, repo):
-    from beads_orch import gitops
-    from beads_orch.app import gate
+    from beads_orch.app import gate, gitops
 
     monkeypatch.setattr(gitops.C, "repos", {"r": repo}, raising=False)
     return gate
@@ -338,7 +338,7 @@ def _setup_gate(monkeypatch, replies, setup="", rerun="RERUN", shell=("bash", "-
             r = r(kw)
         return r
 
-    for mod in (util, gate_adapter, gitops):  # the gate shell, the tree reading, the rest
+    for mod in (util, gate_adapter, git_ops):  # the gate shell, the tree reading, the rest
         monkeypatch.setattr(mod, "sh", fake)
     return calls
 

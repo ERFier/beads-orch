@@ -6,7 +6,7 @@ import pytest
 
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import gate as gates
-from beads_orch.gitops import C
+from beads_orch.app.gitops import C
 
 
 @pytest.fixture

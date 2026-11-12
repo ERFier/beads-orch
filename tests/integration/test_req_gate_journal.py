@@ -6,9 +6,9 @@ import json
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.app import gate as gates
+from beads_orch.app import gitops
 from beads_orch.platform import journal, schedule
 from tests.integration.test_gate import cfg, jr, repo  # noqa: F401 - fixtures
 

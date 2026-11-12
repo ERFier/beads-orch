@@ -317,7 +317,7 @@ def test_req332_replan_with_change_section_equals_run_parts(ws, inproc):
 
 
 def test_req332_work_with_kept_ancestor_refs_equals_run_parts(ws, inproc):
-    from beads_orch import gitops as g
+    from beads_orch.app import gitops as g
 
     parent = _ticket(ws, "noter")
     kid = ws.bd(

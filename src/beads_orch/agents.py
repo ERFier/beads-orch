@@ -40,16 +40,13 @@ from .adapters.beads.bd import (
     unset_metadata,
 )
 from .adapters.gate import run_root
+from .adapters.git.ops import RESULT_NAME
 from .adapters.strategies import Strategy
 from .app import gate as gates
+from .app.gitops import files_paths, id_order
 from .app.state_text import decisions_text, memories_text
 from .core.failures import classify_agent
 from .core.text import change_value_ok, one_line
-from .gitops import (
-    RESULT_NAME,
-    files_paths,
-    id_order,
-)
 from .platform import agent_env, confkeys, hooks, journal, util
 from .platform.config import (
     C,

@@ -172,6 +172,24 @@ Edges broken in this step:
 - `adapters.reviewreq` → `state`: `_read_approval` goes to `app.reviewreq`, `OID_RE` to core, and `key` is imported from `platform.config`.
 - `beads` → `shared`: through `platform.instance`.
 
+## Cut of P2-7
+
+Written 2026-11-12 from `scripts/layer_cut.py` on develop 32a5f132. `gitops` (2,804 lines) splits in two:
+
+- → `adapters/git/ops.py` (42 names): every name the classifier puts in `adapters` (it runs git and reaches only core and platform), the names `adapters/git/__init__.py` and `adapters/gate.py` use (`_head`, `ensure_base`, `_base_merge_on`, `merge_base_into`, `_change_worktree`), and every top-level name these reach inside `gitops`: `KeepError`, `PushResult`, `REPLANNED_REFS`, `RESULT_NAME`, `_DEFAULT_PREFIXES`, `_MARKER_LINE`, `_MERGE_C`, `_NO_PROMPT`, `_base_merge_on`, `_base_moved_since`, `_change_worktree`, `_common_git_dir`, `_err`, `_head`, `_marker_files`, `_review_branch_allowed`, `_tree_file`, `change_proposal_text`, `commit_all`, `commit_subject`, `create_tag`, `dirty_paths`, `ensure_base`, `ensure_excludes`, `is_clean`, `keep_replanned`, `merge_base_into`, `prune_replanned`, `push_review_branch`, `ref_dir`, `reference_dbs`, `reference_dirs`, `refresh_snapshot`, `release_worktree`, `remove_worktree`, `replanned_refs`, `sync_with_base`, `tag_exists`, `throwaway_clone`, `unmerged_paths`, `unresolved_merge`, `wt_path`.
+- → `app/gitops.py`: every other name (113 names, about 1,750 lines): holds, merges, approval routing, send-backs, candidate coverage, ticket worktrees, ids, review-branch pushes. The module keeps its name, so the alias `gitops` in code and tests stays.
+
+The adapter is a package: `adapters/git.py` becomes `adapters/git/__init__.py` (`GitVcs`, `vcs`), and its lazy `from .. import gitops` imports read `ops` instead.
+
+Edges broken in this step:
+
+- `adapters.specs` → `gitops.needs_human`: `_hold_epic_once` moves to `app.specs`, its only caller.
+- `adapters.specs` → `gitops._ID_OK`: the name comes from `adapters.gatebackends`, where it is defined.
+- `adapters.reviewreq` → `gitops.approval_tip`: already broken in P2-6 (`_read_approval` is in `app.reviewreq`).
+- `adapters.git` and `adapters.gate` → `gitops`: the names they use are in `adapters/git/ops.py`.
+
+`store/runs.py` names `gitops.change_candidates` only in a comment and has its own `_ID_OK`. The REQ-596 test (no `update-ref` or `commit-tree` outside the git adapter) names the package.
+
 ## Risks / Trade-offs
 
 - **[Risk] A patch target misses after a split, and a test passes for the wrong reason.**

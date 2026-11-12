@@ -6,7 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import gitops
 from beads_orch.adapters import specs as adapters_specs
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.specs import (
@@ -16,9 +15,9 @@ from beads_orch.adapters.specs import (
     recorded_tasks,
     tasks_line,
 )
+from beads_orch.app import gitops, specs
 from beads_orch.app import merge as app_merge
 from beads_orch.app import propagation as flag_worker
-from beads_orch.app import specs
 from beads_orch.core.units import ChangeRecord, UnitKind, UnitRef
 from beads_orch.platform.config import C as config_C
 from beads_orch.services import propagation as carry_policy
@@ -500,11 +499,21 @@ def _finishing(monkeypatch, rec):
     monkeypatch.setattr("beads_orch.app.specs.log", lambda m: None)
     monkeypatch.setattr("beads_orch.adapters.specs.log", lambda m: None)
     monkeypatch.setattr(
-        specs.gitops, "merge_or_hold", lambda repo, i, s: calls.append(("merge", i["id"]))
+        gitops, "merge_or_hold", lambda repo, i, s: calls.append(("merge", i["id"]))
     )
-    monkeypatch.setattr(specs.gitops, "issue", lambda repo, tid: {"id": tid})
-    monkeypatch.setattr(specs.gitops, "base_of", lambda repo: "develop")
-    monkeypatch.setattr(specs.gitops, "vcs", lambda repo: SimpleNamespace(head=lambda rev: "c0"))
+    monkeypatch.setattr(gitops, "issue", lambda repo, tid: {"id": tid})
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda repo: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda repo: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda repo: "develop")
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.vcs", lambda repo: SimpleNamespace(head=lambda rev: "c0")
+    )
+    monkeypatch.setattr(
+        "beads_orch.adapters.git.ops.vcs", lambda repo: SimpleNamespace(head=lambda rev: "c0")
+    )
+    monkeypatch.setattr(
+        "beads_orch.app.gitops.vcs", lambda repo: SimpleNamespace(head=lambda rev: "c0")
+    )
 
     class Service:  # the epilogue of a change merge that is merged already
         def finish(self, unit, spec, commit):
@@ -743,7 +752,7 @@ def test_req245_a_outside_tree_makes_no_bd_call(monkeypatch):
 
 
 def test_bug_batch_branch_names(monkeypatch):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
     from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "general", {}, raising=False)
@@ -810,7 +819,7 @@ def _bugs_rec(**extra):
 
 
 def test_req506_held_member_keeps_the_bug_batch_from_merging(monkeypatch):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
 
     merged = []
     monkeypatch.setattr("beads_orch.app.specs._closed", lambda repo, tid: tid == "a")
@@ -827,7 +836,9 @@ def test_req506_held_member_keeps_the_bug_batch_from_merging(monkeypatch):
     assert merged == [] and "change_merge" not in rec and "done" not in rec
     assert "e" not in s["tickets"] and "db:e" not in s["tickets"]
     # the closed member merged into the integration branch only, never into the base branch
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     for tid in ("a", "b"):
         assert gitops.ticket_base("db", {"id": tid}, s) == "fix/bugs-x"
 
@@ -839,7 +850,7 @@ def test_req506_late_child_below_the_bug_batch_epic_waits_and_is_logged(monkeypa
     monkeypatch.setattr("beads_orch.adapters.specs.open_descendants", lambda epic, rows: ["e.9"])
     monkeypatch.setattr("beads_orch.app.specs.log", logs.append)
     monkeypatch.setattr("beads_orch.adapters.specs.log", logs.append)
-    monkeypatch.setattr(specs.gitops, "merge_or_hold", lambda *a: merged.append(a))
+    monkeypatch.setattr(gitops, "merge_or_hold", lambda *a: merged.append(a))
     rec = _bugs_rec()
     s = {"specs": {"db:bug-batch/x": rec}, "tickets": {}}
     specs.sync_specs(s)
@@ -877,11 +888,13 @@ def test_req505_malformed_bug_batch_record_does_not_stop_sync_specs(monkeypatch,
 def test_req505_malformed_bug_batch_record_does_not_stop_the_branch_lookup(
     monkeypatch, bad, with_epic
 ):
-    from beads_orch import gitops
+    from beads_orch.app import gitops
     from beads_orch.platform.config import C
 
     monkeypatch.setattr(C, "general", {}, raising=False)
-    monkeypatch.setattr(gitops, "base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.adapters.git.ops.base_of", lambda db: "develop")
+    monkeypatch.setattr("beads_orch.app.gitops.base_of", lambda db: "develop")
     _, s = _malformed(bad, with_epic)
     gitops.ticket_base("db", {"id": "a"}, s)
     gitops.held_change("db", "a", s)
