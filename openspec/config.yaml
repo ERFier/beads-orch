@@ -27,12 +27,15 @@ rules:
     - Scenarios state observable behaviour, never wall-clock durations.
   design:
     - Number the decisions; each names the rejected alternative.
+    - 'Put "Amends: ADR-NNNN D<n>, ..." (or "Amends: none") at the top,
+      naming every accepted ADR decision the change changes or narrows.'
     - Say which existing invariant (no push, branch moves only through
       merge_into, hooks never stop the loop) the change touches and how.
     - A change that adds an opt-in orch.toml setting, without which a function
       of orch stays off, registers a Feature in the module that implements it.
   tasks:
-    - Start with "1. Decision record" (the ADR) and end with an
+    - Start with "1. Decision record" (an ADR) only when design.md has a
+      decision that outlives the change (ADR-0174 Decision 1); end with an
       integration task that runs the merge gate and
       openspec validate <change> --strict.
     - Every task says how it is verified, with the test tier.
