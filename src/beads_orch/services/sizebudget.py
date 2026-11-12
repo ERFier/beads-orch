@@ -1,4 +1,4 @@
-"""The size budget service: parse and count lines (ADR-0169, REQ-727).
+"""The size budget service: parse, count, check and excess (ADR-0169, REQ-727, REQ-728).
 
 Pure: standard library only, no process, no file, no `bd`, no git (ADR-0119). The budget file
 is agent-written repo content, so `parse` accepts only known keys within fixed bounds and a
@@ -162,3 +162,121 @@ def group_of(path: str, budget: Budget) -> Group | None:
 def count_lines(data: bytes) -> int:
     """Physical lines: newlines, plus one when the content does not end with one."""
     return data.count(b"\n") + (1 if data and not data.endswith(b"\n") else 0)
+
+
+def check(sizes: Mapping[str, int], budget: Budget) -> list[Violation]:
+    """The findings of REQ-728, sorted by path then kind.
+
+    A file is measured when it is in `sizes` and a group matches it; only measured files
+    can be over, loose or lack a reason, and an entry is stale unless it is measured and
+    above its group limit with an entry above that limit.
+    """
+    found: list[Violation] = []
+    for path, lines in sizes.items():
+        group = group_of(path, budget)
+        if group is None:
+            continue
+        entry = budget.files.get(path)
+        if entry is None:
+            if lines > group.lines:
+                found.append(
+                    Violation(
+                        "over",
+                        path,
+                        lines,
+                        group.lines,
+                        f"{path} has {lines} lines, above the limit of {group.lines}: "
+                        f"shrink the file or add a files entry with a reason",
+                    )
+                )
+        elif lines > entry.lines:
+            found.append(
+                Violation(
+                    "over",
+                    path,
+                    lines,
+                    entry.lines,
+                    f"{path} has {lines} lines, above its entry of {entry.lines}: "
+                    f"shrink the file or raise the entry",
+                )
+            )
+    for path, entry in budget.files.items():
+        group = group_of(path, budget)
+        measured = group is not None and path in sizes
+        size: int | None = sizes[path] if measured else None
+        if group is None or size is None:
+            found.append(
+                Violation(
+                    "stale",
+                    path,
+                    None,
+                    entry.lines,
+                    f"{path} is not measured, but has an entry of {entry.lines}: remove the entry",
+                )
+            )
+        elif size <= group.lines:
+            found.append(
+                Violation(
+                    "stale",
+                    path,
+                    size,
+                    entry.lines,
+                    f"{path} has {size} lines, not above its limit of {group.lines}, "
+                    f"but has an entry of {entry.lines}: remove the entry",
+                )
+            )
+        elif entry.lines <= group.lines:
+            found.append(
+                Violation(
+                    "stale",
+                    path,
+                    size,
+                    entry.lines,
+                    f"{path} has {size} lines, but its entry of {entry.lines} is not above "
+                    f"its limit of {group.lines}: remove the entry",
+                )
+            )
+        if size is not None and entry.lines - size > budget.slack:
+            found.append(
+                Violation(
+                    "loose",
+                    path,
+                    size,
+                    entry.lines,
+                    f"{path} has {size} lines, {entry.lines - size} below its entry of "
+                    f"{entry.lines} (slack {budget.slack}): lower the entry to {size}",
+                )
+            )
+        if not entry.reason.strip():
+            if size is None:
+                reason_text = (
+                    f"{path} is not measured and has an entry of {entry.lines} without a reason: "
+                    f"add a one-line reason"
+                )
+            else:
+                reason_text = (
+                    f"{path} has {size} lines and an entry of {entry.lines} without a reason: "
+                    f"add a one-line reason"
+                )
+            found.append(Violation("reason", path, size, entry.lines, reason_text))
+    return sorted(found, key=lambda v: (v.path, v.kind))
+
+
+def excess(sizes: Mapping[str, int], budget: Budget) -> list[FileExcess]:
+    """Measured files above their group limit, largest excess first, then by path."""
+    out: list[FileExcess] = []
+    for path, size in sizes.items():
+        group = group_of(path, budget)
+        if group is None or size <= group.lines:
+            continue
+        entry = budget.files.get(path)
+        out.append(
+            FileExcess(
+                path,
+                size,
+                group.lines,
+                entry.lines if entry else None,
+                entry.reason if entry else None,
+            )
+        )
+    return sorted(out, key=lambda f: (-f.excess, f.path))
