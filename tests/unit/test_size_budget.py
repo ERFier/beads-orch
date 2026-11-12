@@ -5,7 +5,6 @@ The check runs in-process over the working tree: no process starts, no `bd`, no 
 
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -44,22 +43,23 @@ def test_req729_size_budget_holds() -> None:
     ],
 )
 def test_req729_budget_scenarios(delta: int, kind: str) -> None:
-    sizes = measure(ROOT)
-    path = "src/beads_orch/app/agents.py"
-    budget = sb.parse(BUDGET_FILE.read_text(encoding="utf-8"))
-    entry = budget.files[path]
-    assert entry.lines == sizes[path]
-    entries = dict(budget.files)
-    entries[path] = sb.Entry(path, sizes[path] + delta, entry.reason)
-    copied = replace(budget, files=entries)
+    # Controlled sizes and budget, independent of the real tree, so the scenarios hold
+    # however the real files change size.
+    path = "src/beads_orch/example.py"
+    size = 1100
+    budget = sb.Budget(
+        groups=(sb.Group(("src/*.py",), 1000),),
+        slack=50,
+        files={path: sb.Entry(path, size + delta, "scenario entry")},
+    )
 
-    (violation,) = sb.check(sizes, copied)
+    (violation,) = sb.check({path: size}, budget)
 
     assert violation.kind == kind
     assert violation.path == path
-    assert violation.lines == sizes[path]
-    assert violation.budget == sizes[path] + delta
+    assert violation.lines == size
+    assert violation.budget == size + delta
     if kind == "over":
         assert path in violation.message
-        assert str(sizes[path]) in violation.message
-        assert str(sizes[path] + delta) in violation.message
+        assert str(size) in violation.message
+        assert str(size + delta) in violation.message
