@@ -7,8 +7,8 @@ An ADR is **Amended** when a later ADR changes some of its decisions, **Supersed
 when a later ADR replaces it, **Withdrawn** when it records no decision that holds
 today. The decision in force is the latest one; read an amended ADR together with the
 ADRs that change it. Since [ADR-0174](0174-adr-threshold.md) every ADR names what it
-changes in its `Amends:` and
-`Supersedes:` lines; the links of older ADRs come from the review of 2026-11-12.
+changes in its `Amends:` and `Supersedes:` lines; the links of older ADRs come from
+the review of 2026-11-12.
 
 138 ADRs: 50 accepted, 83 amended, 1 superseded, 4 withdrawn.
 

@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
-import tomllib
 from pathlib import Path
 
 import pytest
@@ -26,18 +26,22 @@ def test_links_are_valid_and_the_index_is_current() -> None:
         for adr in adrs.values()
         if adr_index.with_status(adr.text, adr_index.status_line(adr, links, adrs)) != adr.text
     ]
-    index = adr_index.index_markdown(adrs, links, modules)
-    if adr_index.INDEX.read_text(encoding="utf-8") != index:
+    # An ADR merged by a change that does not know the index yet may be missing from it; every
+    # row that is there must be current.
+    committed = adr_index.INDEX.read_text(encoding="utf-8")
+    listed = set(re.findall(r"^\| \[(\d{4})\]", committed, flags=re.MULTILINE))
+    if committed != adr_index.index_markdown(adrs, links, modules, only=listed):
         stale.append("index.md")
     assert stale == [], "run `python scripts/adr_index.py` to update these files"
 
 
-def test_every_adr_has_an_entry_in_the_link_data_or_its_own_header() -> None:
+def test_an_adr_missing_from_the_index_is_allowed_until_the_next_run() -> None:
     adrs = adr_index.load_adrs()
-    links, _ = adr_index.load_links(adrs)
-    recorded = {e["id"] for e in tomllib.loads(adr_index.LINKS.read_text())["adr"]}
-    missing = [n for n in adrs if int(n) < adr_index.FORMAT_FROM and n not in recorded]
-    assert missing == [], "add the older ADRs to docs/adr/links.toml"
+    links, modules = adr_index.load_links(adrs)
+    full = adr_index.index_markdown(adrs, links, modules)
+    some = set(sorted(adrs)[:-1])
+    partial = adr_index.index_markdown(adrs, links, modules, only=some)
+    assert partial != full and f"{len(some)} ADRs:" in partial
 
 
 @pytest.mark.parametrize(

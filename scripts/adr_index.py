@@ -213,10 +213,18 @@ def with_status(text: str, line: str) -> str:
     return "\n".join([*cleaned[: end + 1], "", line, *cleaned[end + 1 :]])
 
 
-def index_markdown(adrs: dict[str, Adr], links: list[Link], modules: dict[str, str]) -> str:
+def index_markdown(
+    adrs: dict[str, Adr],
+    links: list[Link],
+    modules: dict[str, str],
+    only: set[str] | None = None,
+) -> str:
+    """The index; `only` limits the rows to these ADRs (the check of an index that a newer
+    ADR is not in yet)."""
     counts: dict[str, int] = {}
     rows = []
-    for number, adr in sorted(adrs.items()):
+    listed = {n: a for n, a in adrs.items() if only is None or n in only}
+    for number, adr in sorted(listed.items()):
         status = status_of(adr, links)
         counts[status] = counts.get(status, 0) + 1
         mine = sorted((x for x in links if x.target == number), key=lambda x: (x.by, x.kind))
@@ -240,10 +248,10 @@ def index_markdown(adrs: dict[str, Adr], links: list[Link], modules: dict[str, s
         "when a later ADR replaces it, **Withdrawn** when it records no decision that holds",
         "today. The decision in force is the latest one; read an amended ADR together with the",
         "ADRs that change it. Since [ADR-0174](0174-adr-threshold.md) every ADR names what it",
-        "changes in its `Amends:` and",
-        "`Supersedes:` lines; the links of older ADRs come from the review of 2026-11-12.",
+        "changes in its `Amends:` and `Supersedes:` lines; the links of older ADRs come from",
+        "the review of 2026-11-12.",
         "",
-        f"{len(adrs)} ADRs: {summary}.",
+        f"{len(listed)} ADRs: {summary}.",
         "",
         "| ADR | Title | Status | Changed by |",
         "| --- | --- | --- | --- |",
