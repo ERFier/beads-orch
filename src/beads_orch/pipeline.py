@@ -23,7 +23,8 @@ from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import TypeGuard
 
-from . import __version__, agents, candidates, pool, progress
+from . import __version__, candidates, pool, progress
+from .adapters.agents import install_fingerprint
 from .adapters.beads.bd import (
     all_issues,
     bd_close,
@@ -55,8 +56,7 @@ from .adapters.git.ops import (  # noqa: F401 - re-exported  # noqa: F401 - re-e
 from .adapters.notify import event as notify_event
 from .adapters.notify import safe
 from .adapters.specs import PlanError, Ref, on_base, repo_format
-from .agents import install_fingerprint
-from .app import admission
+from .app import admission, agents
 from .app import gate as gates
 from .app.gitops import (  # noqa: F401 - re-exported  # noqa: F401 - re-exported  # noqa: F401 - re-exported
     _ID_OK,

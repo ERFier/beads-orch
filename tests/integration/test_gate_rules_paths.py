@@ -10,9 +10,9 @@ import pytest
 from beads_orch import kinds
 from beads_orch.adapters import gate as gate_adapter
 from beads_orch.adapters.git import ops as git_ops
-from beads_orch.agents import Part
 from beads_orch.app import gate as gates
 from beads_orch.app import gitops
+from beads_orch.app.agents import Part
 from beads_orch.app.gitops import C
 from beads_orch.platform import util
 

@@ -190,6 +190,17 @@ Edges broken in this step:
 
 `store/runs.py` names `gitops.change_candidates` only in a comment and has its own `_ID_OK`. The REQ-596 test (no `update-ref` or `commit-tree` outside the git adapter) names the package.
 
+## Cut of P2-8
+
+Written 2026-11-12 from `scripts/layer_cut.py` on develop 021bcbe6. P2-8 fixed one rule of the classifier first: a name that reaches an adapter is at least `adapters`, even without a process; before, it was suggested `platform`, which may not import an adapter.
+
+- `agents` (1,324 lines) splits in two:
+  - → `adapters/agents.py` (22 names): the process mechanics of an agent run and every top-level name they reach: `CMD_WRAPPER`, `GIT_CHECK_TIMEOUT_S`, `InstallChanged`, `POSIX_WRAPPER`, `WRAPPER_NAMES`, `_REQ76_KEYS`, `_check_install`, `_check_wrapper_part`, `_engine_snapshot`, `_engine_sweep`, `_ignored_env_keys`, `_journal_run`, `_package_files`, `_safe_classify`, `_starting`, `_strategy_call`, `_strategy_env`, `_tool_available`, `agent_wrapper_files`, `install_fingerprint`, `worktree_changed`, `write_agent_wrapper`. These cover the strategy call and environment, run classification, the run journal line, the install check and fingerprint, the wrapper files, the container-engine snapshot and sweep, and the worktree change check.
+  - → `app/agents.py`: everything else, including `run_agent` and its run loop, the guarded labels (`guarded_state`, `restore_ticket`), the ticket context and the prompt assembly (`render`, `render_parts`, `role_catalog`, `repos_overview`). The classifier puts the prompt assembly in `adapters` because it reads the strategy registry, but it builds text for the app and belongs with `ticket_context` (Decision 4 of this design).
+- `agentcli` → `app/agentcli.py` (whole move). It calls `cli` command functions (design Decision 4).
+
+`ports.agent_runner` is not a fit for this cut. `run_agent` holds the labels, the approval policy and the pool admission, which are orchestration, and the adapter half has no single entry point. The port stays as it is.
+
 ## Risks / Trade-offs
 
 - **[Risk] A patch target misses after a split, and a test passes for the wrong reason.**

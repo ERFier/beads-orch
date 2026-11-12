@@ -230,9 +230,10 @@ def test_req426_sweep_after_a_timeout(run):
 
 
 def test_req426_sweep_before_an_interrupt_propagates(run, monkeypatch):
-    from beads_orch import agents
+    from beads_orch.app import agents
 
-    monkeypatch.setattr(agents, "C", run.cfg)
+    monkeypatch.setattr("beads_orch.app.agents.C", run.cfg)
+    monkeypatch.setattr("beads_orch.adapters.agents.C", run.cfg)
     swept = []
     monkeypatch.setattr(containers, "snapshot", lambda cfg: {"container": set()})
     monkeypatch.setattr(containers, "sweep", lambda cfg, before, tid: swept.append(tid))
@@ -324,7 +325,7 @@ def test_req426_object_name_is_one_line_cut_to_80(run, tmp_path, name, kept):
 
 
 def test_req426_history_line_cuts_after_twenty_objects(run):
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     before = containers.snapshot(run.cfg)
     assert before is not None

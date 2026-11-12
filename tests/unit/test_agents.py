@@ -9,8 +9,9 @@ from pathlib import Path
 import pytest
 
 import beads_orch
-from beads_orch import agents
+from beads_orch.adapters import agents as adapters_agents
 from beads_orch.adapters.beads import bd as beads
+from beads_orch.app import agents
 from beads_orch.platform import config
 from beads_orch.platform.config import Config
 
@@ -100,7 +101,8 @@ def cfg(tmp_path, monkeypatch):
     (tmp_path / "orch.toml").write_text(TOML)
     (tmp_path / "p").mkdir()
     c = Config().load(tmp_path / "orch.toml")
-    monkeypatch.setattr(agents, "C", c)
+    monkeypatch.setattr("beads_orch.app.agents.C", c)
+    monkeypatch.setattr("beads_orch.adapters.agents.C", c)
     monkeypatch.setattr(config, "C", c)
     return c
 
@@ -249,8 +251,8 @@ def test_worktree_changed_fails_closed(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(a, 128, "", "fatal")
 
     for fake in (boom_os, boom_timeout, exit128):
-        monkeypatch.setattr(agents, "git", fake)
-        assert agents.worktree_changed(tmp_path) is False
+        monkeypatch.setattr("beads_orch.adapters.agents.git", fake)
+        assert adapters_agents.worktree_changed(tmp_path) is False
 
 
 def test_worktree_changed_status_failure_is_not_changed(tmp_path, monkeypatch):
@@ -261,8 +263,8 @@ def test_worktree_changed_status_failure_is_not_changed(tmp_path, monkeypatch):
             return subprocess.CompletedProcess(args, 0, f"{tmp_path}\n", "")
         return subprocess.CompletedProcess(args, 1, "M x\n", "")
 
-    monkeypatch.setattr(agents, "git", fake)
-    assert agents.worktree_changed(tmp_path) is False
+    monkeypatch.setattr("beads_orch.adapters.agents.git", fake)
+    assert adapters_agents.worktree_changed(tmp_path) is False
 
 
 def test_worktree_changed_calls_are_bounded(tmp_path, monkeypatch):
@@ -275,12 +277,12 @@ def test_worktree_changed_calls_are_bounded(tmp_path, monkeypatch):
         out = f"{tmp_path}\n" if args[0] == "rev-parse" else " M x\n"
         return subprocess.CompletedProcess(args, 0, out, "")
 
-    monkeypatch.setattr(agents, "git", spy)
-    assert agents.worktree_changed(tmp_path) is True
+    monkeypatch.setattr("beads_orch.adapters.agents.git", spy)
+    assert adapters_agents.worktree_changed(tmp_path) is True
     assert [c[0][0] for c in calls] == ["rev-parse", "status"]
     for _, k in calls:
         assert k["cwd"] == tmp_path
-        assert k["timeout"] == agents.GIT_CHECK_TIMEOUT_S
+        assert k["timeout"] == adapters_agents.GIT_CHECK_TIMEOUT_S
 
 
 class _S:
@@ -299,10 +301,12 @@ class _S:
     ],
 )
 def test_starting_label_and_session(monkeypatch, family, model, label, sessions):
-    monkeypatch.setattr("beads_orch.agents.tool_tier", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.app.agents.tool_tier", lambda *a, **k: None)
+    monkeypatch.setattr("beads_orch.adapters.agents.tool_tier", lambda *a, **k: None)
     monkeypatch.setattr(agents.strategies, "family_of", lambda tool: family)
-    monkeypatch.setattr(agents, "tool_model", lambda tool: model)
-    out = agents._starting("t", _S(sessions), "sid")
+    monkeypatch.setattr("beads_orch.app.agents.tool_model", lambda tool: model)
+    monkeypatch.setattr("beads_orch.adapters.agents.tool_model", lambda tool: model)
+    out = adapters_agents._starting("t", _S(sessions), "sid")
     assert out == f"starting t{label}" + (" (session sid)" if sessions else "")
 
 
@@ -358,21 +362,26 @@ def lines(cfg, monkeypatch):
     got = []
     monkeypatch.setattr(agents.journal, "append_agent", lambda **kw: got.append(kw) or True)
     monkeypatch.setattr(agents.journal, "enabled", lambda: True)
-    monkeypatch.setattr(agents, "tool_model", lambda tool: "m")
+    monkeypatch.setattr("beads_orch.app.agents.tool_model", lambda tool: "m")
+    monkeypatch.setattr("beads_orch.adapters.agents.tool_model", lambda tool: "m")
     monkeypatch.setattr(agents.strategies, "provider_of", lambda tool: "prov")
     return got
 
 
 def _journal(strat, run=None, kind="agent", tmp_path=None):
-    agents._journal_run(
+    adapters_agents._journal_run(
         "r", "r-1", "t", strat, "impl", 1, "sess", tmp_path, run or _run(), kind, False
     )
 
 
 def test_strategy_call_contains_a_failing_strategy(cfg, monkeypatch):
     logged = []
-    monkeypatch.setattr(agents, "log", logged.append)
-    assert agents._strategy_call(_Strat(boom=True), "transcript", "r-1", "s", None, 1, 2) is None
+    monkeypatch.setattr("beads_orch.app.agents.log", logged.append)
+    monkeypatch.setattr("beads_orch.adapters.agents.log", logged.append)
+    assert (
+        adapters_agents._strategy_call(_Strat(boom=True), "transcript", "r-1", "s", None, 1, 2)
+        is None
+    )
     assert logged == ["r-1: strategy spy failed: RuntimeError"]
 
 
@@ -405,7 +414,8 @@ def test_class_and_exit_for_timeout_and_failure(lines):
 
 def test_journal_step_failure_is_logged_not_raised(lines, monkeypatch):
     logged = []
-    monkeypatch.setattr(agents, "log", logged.append)
+    monkeypatch.setattr("beads_orch.app.agents.log", logged.append)
+    monkeypatch.setattr("beads_orch.adapters.agents.log", logged.append)
 
     def boom(**kw):
         raise OSError("x")
@@ -565,14 +575,18 @@ def _snapshot_run(tmp_path, monkeypatch, extra, labels, kinds=("agent",), fail=N
 
     queue = list(kinds)
     monkeypatch.setattr(agents, "issue", fake_issue)
-    monkeypatch.setattr(agents, "_strategy_env", lambda strategy: {})
-    monkeypatch.setattr(agents, "_starting", lambda *a: None)
+    monkeypatch.setattr("beads_orch.adapters.agents._strategy_env", lambda strategy: {})
+    monkeypatch.setattr("beads_orch.app.agents._strategy_env", lambda strategy: {})
+    monkeypatch.setattr("beads_orch.adapters.agents._starting", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.agents._starting", lambda *a: None)
     monkeypatch.setattr(
         agents, "_run_once", lambda *a: _run(result_error=None, leftovers=[], restored="", ok=True)
     )
     monkeypatch.setattr(agents, "_classify_run", lambda *a: (queue.pop(0), None, None))
-    monkeypatch.setattr(agents, "_journal_run", lambda *a: None)
-    monkeypatch.setattr(agents, "log", lambda m: None)
+    monkeypatch.setattr("beads_orch.adapters.agents._journal_run", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.agents._journal_run", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.agents.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.adapters.agents.log", lambda m: None)
 
 
 POLICY = 'require_approval = "policy"'

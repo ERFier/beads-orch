@@ -93,7 +93,7 @@ TICKET = Level(
             "agent",
             "implement (stays when the provider is unavailable, an answer or fix is awaited, "
             "or a run was interrupted)",
-            "agents.run_agent",
+            "app.agents.run_agent",
         ),
         Node("post-run-checks", "task", "orch", "post-run checks", "kinds.process_work"),
         Node("attempt-gate", "gate", "orch", "attempt gate", "app.gate.run_gate"),

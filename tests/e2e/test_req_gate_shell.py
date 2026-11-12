@@ -77,7 +77,7 @@ def run_agentcli(cwd, *args, config):
         "ORCH_AGENT_CONFIG": str(config),
     }
     return subprocess.run(
-        [sys.executable, "-m", "beads_orch.agentcli", *args],
+        [sys.executable, "-m", "beads_orch.app.agentcli", *args],
         cwd=cwd, env=env, input=b"", capture_output=True,
     )  # fmt: skip
 

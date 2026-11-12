@@ -14,7 +14,8 @@ from pathlib import Path
 
 import pytest
 
-from beads_orch import agents
+from beads_orch.adapters import agents as adapters_agents
+from beads_orch.app import agents
 
 LINUX = sys.platform.startswith("linux")
 LIMIT = "You've hit your session limit \u00b7 resets 3pm (Europe/Berlin)"
@@ -325,7 +326,8 @@ def test_req72_b_each_run_has_its_own_run_id_log_and_a_deleted_result_file(works
 FINGERPRINT_PLUGIN = """
 import os
 
-from beads_orch import agents
+from beads_orch.adapters import agents as _adapter_agents
+from beads_orch.app import agents
 
 _orig = agents.install_fingerprint
 
@@ -338,6 +340,7 @@ def _changed(*a, **k):
 
 
 agents.install_fingerprint = _changed
+_adapter_agents.install_fingerprint = _changed
 """
 
 
@@ -368,9 +371,10 @@ GIT_SPY = """
 import json
 import subprocess
 
-from beads_orch import agents
+from beads_orch.adapters import agents as _adapter_agents
+from beads_orch.app import agents
 
-_git = agents.git
+_git = _adapter_agents.git  # worktree_changed lives in the adapter (P2-8)
 _Popen = subprocess.Popen
 
 
@@ -398,7 +402,7 @@ class Popen(_Popen):
         super().__init__(args, *a, **k)
 
 
-agents.git = git
+_adapter_agents.git = git
 subprocess.Popen = Popen
 """
 
@@ -496,7 +500,8 @@ def test_req73_e_both_git_calls_are_argument_lists_with_the_run_cwd_and_a_timeou
     for r in gits:
         assert os.path.realpath(r["cwd"]) == os.path.realpath(cwd)
         assert (
-            isinstance(r["timeout"], int | float) and 0 < r["timeout"] <= agents.GIT_CHECK_TIMEOUT_S
+            isinstance(r["timeout"], int | float)
+            and 0 < r["timeout"] <= adapters_agents.GIT_CHECK_TIMEOUT_S
         )
     pops = [r for r in rows if r["kind"] == "popen"]
     assert pops

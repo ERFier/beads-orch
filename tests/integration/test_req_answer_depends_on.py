@@ -10,7 +10,7 @@ import pytest
 
 from beads_orch import kinds
 from beads_orch.adapters.beads import bd as beads
-from beads_orch.agents import Part
+from beads_orch.app.agents import Part
 from beads_orch.core.units import QuestionRecord
 from beads_orch.platform.config import C
 from beads_orch.services.questions import QuestionRouter

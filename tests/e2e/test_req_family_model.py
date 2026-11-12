@@ -196,7 +196,8 @@ NAMES = {"family", "model", "family_of", "tool_family", "tool_model"}
 ALLOWED = {
     "platform/config.py",
     "adapters/strategies.py",
-    "agents.py",
+    "adapters/agents.py",
+    "app/agents.py",  # with adapters/agents.py, the two halves of agents (P2-8)
     "cli.py",
     "platform/journal.py",
 }
@@ -241,7 +242,7 @@ def _refs(path):
     return hits
 
 
-def test_req89_c_the_names_are_referenced_only_in_the_four_modules():
+def test_req89_c_the_names_are_referenced_only_in_the_allowed_modules():
     offenders = {
         p.relative_to(SRC).as_posix(): _refs(p)
         for p in _modules()
@@ -252,7 +253,7 @@ def test_req89_c_the_names_are_referenced_only_in_the_four_modules():
 
 def test_req89_c_the_ast_walk_sees_the_allowed_modules():
     """Guards the walk itself: it must find the names where they are known to live."""
-    for name in ("platform/config.py", "adapters/strategies.py", "agents.py", "cli.py"):
+    for name in ("platform/config.py", "adapters/strategies.py", "adapters/agents.py", "cli.py"):
         assert _refs(SRC / name), name
 
 

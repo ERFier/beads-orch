@@ -383,17 +383,19 @@ def test_changed_cli_closure_selects_e2e_files_that_drive_the_cli(tmp_path):
     files = {
         "src/beads_orch/cli.py": "from beads_orch import util\n",
         "src/beads_orch/util.py": "",
-        "src/beads_orch/agentcli.py": "",
+        "src/beads_orch/app/__init__.py": "",
+        "src/beads_orch/app/agentcli.py": "",
         "tests/e2e/test_drive.py": "def test_x(workspace):\n    workspace.orch('unpause')\n",
         "tests/e2e/test_sub.py": "import subprocess\n",
         "tests/e2e/test_plain.py": "import json\n",
     }
     for name, text in files.items():
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text)
     for changed in (
         "src/beads_orch/cli.py",
         "src/beads_orch/util.py",
-        "src/beads_orch/agentcli.py",
+        "src/beads_orch/app/agentcli.py",
     ):
         got = _names(select_affected([changed], tmp_path))
         assert {"tests/e2e/test_drive.py", "tests/e2e/test_sub.py"} <= got

@@ -788,7 +788,7 @@ def orch_agent_on_path(tmp_path, monkeypatch):
     result` would otherwise find whatever orch-agent the ambient PATH holds. Opt-in only: not
     autouse, so other tests keep their PATH.
     """
-    from beads_orch.agents import write_agent_wrapper
+    from beads_orch.adapters.agents import write_agent_wrapper
 
     bin_dir = tmp_path / "orch-agent-bin"
     write_agent_wrapper(bin_dir)

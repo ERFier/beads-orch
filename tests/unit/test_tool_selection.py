@@ -316,7 +316,7 @@ def test_a_listed_tool_with_a_missing_program_is_still_returned(_tiers):
 
 
 def test_req456_tier_in_the_start_line(_tiers, monkeypatch):
-    from beads_orch import agents
+    from beads_orch.adapters import agents as adapters_agents
     from beads_orch.adapters import strategies
 
     monkeypatch.setattr(strategies, "family_of", lambda t: TIER_TOOLS[t].get("family"))
@@ -324,9 +324,9 @@ def test_req456_tier_in_the_start_line(_tiers, monkeypatch):
     class S:
         sessions = False
 
-    text = agents._starting("claude-haiku", S, "")
+    text = adapters_agents._starting("claude-haiku", S, "")
     assert "claude-haiku" in text and "haiku" in text and "tier small" in text
-    assert agents._starting("codex-luna", S, "") == "starting codex-luna tier small"
+    assert adapters_agents._starting("codex-luna", S, "") == "starting codex-luna tier small"
 
 
 def test_req456_a_role_with_no_usable_tool_waits_until_the_program_appears(

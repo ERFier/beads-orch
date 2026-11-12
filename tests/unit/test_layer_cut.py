@@ -81,6 +81,12 @@ def configured():
     return C
 
 
+def wraps_an_adapter():
+    from .adapters import containers
+
+    return containers.engine
+
+
 class Box:
     def m(self):
         return reads_ticket(1)
@@ -112,6 +118,7 @@ def test_suggested_targets(root):
         "sh_run": "adapters",  # util.sh through the module alias
         "via_helper": "adapters",  # through another top-level name
         "configured": "platform",  # platform without a process
+        "wraps_an_adapter": "adapters",  # an adapter, even without a process
         "reads_ticket": "adapters/beads",
         "Box": "adapters/beads",  # a method calling a top-level function
         "saves": "app",  # state marks orchestration

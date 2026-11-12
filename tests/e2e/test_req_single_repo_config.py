@@ -91,7 +91,7 @@ def test_req55_d_agent_ask_exits_2(workspace, tmp_path):
         [
             sys.executable,
             "-m",
-            "beads_orch.agentcli",
+            "beads_orch.app.agentcli",
             "ask",
             "--blocks",
             "t",

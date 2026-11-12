@@ -26,9 +26,9 @@ Every step group is one branch off develop. It ends with the full gate, a merge 
 
 ## 4. P2-8: agents and agentcli (beads-orch-gvnro.8)
 
-- [ ] 4.1 Plan: write "Cut of P2-8". The process part of `agents` (wrapper files, install check, strategy environment and call, run classification) goes to adapters, conforming to `ports.agent_runner` where it fits. Prompt assembly, `ticket_context` and `run_agent` go to `app/agents.py`. `agentcli` goes to `app/agentcli.py`. Verified by the cut section in design.md listing every top-level name; open questions go to the user.
-- [ ] 4.2 Move the code with the codemod. Verified by the import check, mypy (port conformance), and prompts rendered byte-identical for the fake tickets (REQ-726, tests/integration).
-- [ ] 4.3 Update the docs and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.8` with the check named. Verified by the gate log and the identical tree.
+- [x] 4.1 Plan: write "Cut of P2-8". The process part of `agents` (wrapper files, install check, strategy environment and call, run classification) goes to adapters, conforming to `ports.agent_runner` where it fits. Prompt assembly, `ticket_context` and `run_agent` go to `app/agents.py`. `agentcli` goes to `app/agentcli.py`. Verified by the cut section in design.md listing every top-level name; open questions go to the user.
+- [x] 4.2 Move the code with the codemod. Verified by the import check, mypy (port conformance), and prompts rendered byte-identical for the fake tickets (REQ-726, tests/integration).
+- [x] 4.3 Update the docs and the ratchet. Run the full gate, merge, and close `beads-orch-gvnro.8` with the check named. Verified by the gate log and the identical tree.
 
 ## 5. P2-9: approval, candidates, archive, pool, progress, doctor, preflight, graph (beads-orch-gvnro.9)
 

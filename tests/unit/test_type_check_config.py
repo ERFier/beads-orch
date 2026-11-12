@@ -16,8 +16,8 @@ SOURCE = ROOT / "src" / "beads_orch"
 
 UNTYPED_BASELINE: frozenset[str] = frozenset(
     {
-        "beads_orch.agentcli",
-        "beads_orch.agents",
+        "beads_orch.app.agentcli",
+        "beads_orch.app.agents",
         "beads_orch.archive",
         "beads_orch.adapters.beads.bd",
         "beads_orch.cli",

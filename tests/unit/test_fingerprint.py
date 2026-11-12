@@ -8,8 +8,8 @@ import os
 
 import pytest
 
-from beads_orch import agents
-from beads_orch.agents import install_fingerprint
+from beads_orch.adapters import agents as adapters_agents
+from beads_orch.adapters.agents import install_fingerprint
 
 EDITABLE = json.dumps({"url": "file:///x", "dir_info": {"editable": True}})
 
@@ -93,7 +93,7 @@ def test_pycache_ignored(pkg):
 
 
 def test_files_are_relative_posix_sorted(pkg):
-    files = agents._package_files(pkg)
+    files = adapters_agents._package_files(pkg)
     assert [f[0] for f in files] == ["a.py", "sub/b.txt"]
     assert files[0][1] == len("x = 1\n")
 
@@ -101,13 +101,13 @@ def test_files_are_relative_posix_sorted(pkg):
 def test_broken_and_directory_symlinks_skipped(pkg):
     (pkg / "link").symlink_to(pkg / "missing")
     (pkg / "dirlink").symlink_to(pkg / "sub")
-    assert [f[0] for f in agents._package_files(pkg)] == ["a.py", "sub/b.txt"]
+    assert [f[0] for f in adapters_agents._package_files(pkg)] == ["a.py", "sub/b.txt"]
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs mkfifo")
 def test_non_regular_file_skipped(pkg):
     os.mkfifo(pkg / "fifo")
-    assert [f[0] for f in agents._package_files(pkg)] == ["a.py", "sub/b.txt"]
+    assert [f[0] for f in adapters_agents._package_files(pkg)] == ["a.py", "sub/b.txt"]
 
 
 def test_hashable_and_stable(pkg):

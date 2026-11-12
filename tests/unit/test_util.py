@@ -457,7 +457,7 @@ def test_req260_agent_env_has_no_worker_count(monkeypatch, tmp_path):
     """`run_agent` under a gate_workers=2, nice=10 profile: nice yes, ORCH_GATE_WORKERS never."""
     from types import SimpleNamespace
 
-    from beads_orch import agents
+    from beads_orch.app import agents
     from beads_orch.platform import config, schedule
 
     class Strat:
@@ -479,19 +479,24 @@ def test_req260_agent_env_has_no_worker_count(monkeypatch, tmp_path):
         tmp_root=tmp_path / "tmp",
         orch_cmd="orch",
     )
-    monkeypatch.setattr(agents, "C", cfg)
+    monkeypatch.setattr("beads_orch.app.agents.C", cfg)
+    monkeypatch.setattr("beads_orch.adapters.agents.C", cfg)
     monkeypatch.setattr(config, "C", cfg)
     monkeypatch.setitem(agents.hooks.STRATEGIES, "spy", Strat())
     monkeypatch.setattr(agents, "tool_strategy", lambda tool: "spy")
     monkeypatch.setattr(agents, "issue", lambda db, tid: {})
     monkeypatch.setattr(agents, "guarded_state", lambda *a: ("s", "s", frozenset(), ""))
     monkeypatch.setattr(agents, "restore_ticket", lambda *a: None)
-    monkeypatch.setattr(agents, "_starting", lambda *a: "starting")
-    monkeypatch.setattr(agents, "install_fingerprint", lambda: "fp")
+    monkeypatch.setattr("beads_orch.adapters.agents._starting", lambda *a: "starting")
+    monkeypatch.setattr("beads_orch.app.agents._starting", lambda *a: "starting")
+    monkeypatch.setattr("beads_orch.adapters.agents.install_fingerprint", lambda: "fp")
+    monkeypatch.setattr("beads_orch.app.agents.install_fingerprint", lambda: "fp")
     monkeypatch.setattr(agents, "bd_env", lambda db: {})
     monkeypatch.setattr(agents, "_classify_run", lambda *a: ("done", None, None))
-    monkeypatch.setattr(agents, "_journal_run", lambda *a: None)
-    monkeypatch.setattr(agents, "log", lambda m: None)
+    monkeypatch.setattr("beads_orch.adapters.agents._journal_run", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.agents._journal_run", lambda *a: None)
+    monkeypatch.setattr("beads_orch.app.agents.log", lambda m: None)
+    monkeypatch.setattr("beads_orch.adapters.agents.log", lambda m: None)
     monkeypatch.setattr(schedule, "current", lambda: schedule.Active(gate_workers=2, nice=10))
     seen = []
     done = subprocess.CompletedProcess(["a"], 0, "", "")

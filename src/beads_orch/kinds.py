@@ -23,6 +23,7 @@ from typing import Any
 from . import approval, candidates
 from .adapters import specs as adapters_specs
 from .adapters import strategies as _strategies
+from .adapters.agents import InstallChanged  # noqa: F401  (kept: tests and plugins patch it here)
 from .adapters.beads.bd import (
     HOLD_LABELS,
     ORCH_KEY_PREFIX,
@@ -68,21 +69,20 @@ from .adapters.git.ops import (
 from .adapters.notify import event as notify_event
 from .adapters.notify import safe, ticket_text
 from .adapters.strategies import effective_family, provider_of
-from .agents import (
-    InstallChanged,
-    Part,
-    render,
-    render_parts,
-    result_path,
-    run_agent,
-    ticket_context,  # noqa: F401  (kept: tests and plugins patch it here)
-    ticket_context_parts,
-)
 from .app import budget, specs, ticketflow
 from .app import decisions as app_decisions
 from .app import gate as gates
 from .app import gitops as _gitops
 from .app import shared as app_shared
+from .app.agents import (  # noqa: F401  (kept: tests and plugins patch it here)
+    Part,
+    render,
+    render_parts,
+    result_path,
+    run_agent,
+    ticket_context,
+    ticket_context_parts,
+)
 from .app.gitops import (
     apply_send_back,
     change_candidate_ids,

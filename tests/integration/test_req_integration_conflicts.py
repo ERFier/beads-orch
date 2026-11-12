@@ -20,10 +20,10 @@ from beads_orch import kinds
 from beads_orch.adapters import git as adapters_git
 from beads_orch.adapters.beads import bd as beads
 from beads_orch.adapters.git import ops
-from beads_orch.agents import Part
 from beads_orch.app import gate as gates
 from beads_orch.app import gitops
 from beads_orch.app import merge as app_merge
+from beads_orch.app.agents import Part
 from beads_orch.core.units import ResolutionState
 from beads_orch.platform import config
 from beads_orch.store.changes import changes as change_repo

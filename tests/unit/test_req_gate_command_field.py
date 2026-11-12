@@ -157,7 +157,7 @@ def test_req416_merge_gate_ignores_the_ticket_field(monkeypatch):
 
 
 def test_req416_replanner_open_tickets_show_the_field(monkeypatch):
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     row = {
         "id": "t-2",

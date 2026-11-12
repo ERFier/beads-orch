@@ -11,6 +11,7 @@ suggest:
 - reaches only core (or nothing) and starts no process -> core
 - reaches only core, ports and platform:
   with a process -> adapters, without -> platform
+- reaches an adapter (without anything that says app) -> adapters
 - reaches Beads (the legacy `beads`/`shared` or `adapters.beads`) and nothing that says app
   -> adapters/beads
 - reaches state, approval, decisions, hooks, pool, kinds, another legacy module, services,
@@ -198,10 +199,10 @@ def suggest(r: Reach) -> str:
         return "app"
     if r.modules & BEADS:
         return "adapters/beads"
-    if layers <= {"core"} and not r.process:
-        return "core"
-    if r.process:
+    if r.process or "adapters" in layers:  # platform and core may not import an adapter
         return "adapters"
+    if layers <= {"core"}:
+        return "core"
     return "platform"
 
 

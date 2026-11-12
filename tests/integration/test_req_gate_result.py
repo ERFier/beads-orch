@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from beads_orch.agents import render
+from beads_orch.app.agents import render
 from beads_orch.app.gate import gate_result
 from beads_orch.platform.config import C
 

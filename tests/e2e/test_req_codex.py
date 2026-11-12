@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import re
 
-from beads_orch import agents
+from beads_orch.app import agents
 from tests.e2e.test_req_free_rerun import _prompt, _runs, _setup, _state, _ticket
 
 OTHER = "0f8c1a2b-1111-4222-8333-444455556666"

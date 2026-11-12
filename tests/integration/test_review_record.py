@@ -13,9 +13,9 @@ import pytest
 
 from beads_orch import kinds, pipeline
 from beads_orch.adapters import git as adapters_git
-from beads_orch.agents import Part
 from beads_orch.app import gate as gates
 from beads_orch.app import gitops
+from beads_orch.app.agents import Part
 from beads_orch.platform import config
 from beads_orch.platform.config import C
 from beads_orch.services import merge as merge_service

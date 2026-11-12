@@ -113,7 +113,7 @@ def test_catalog_roles_rules():
 
 import pytest  # noqa: E402
 
-from beads_orch import agents  # noqa: E402
+from beads_orch.app import agents  # noqa: E402
 from beads_orch.platform import config  # noqa: E402
 from beads_orch.platform.config import Config  # noqa: E402
 
@@ -162,7 +162,8 @@ def cfg(tmp_path, monkeypatch):
     (tmp_path / "orch.toml").write_text(CATALOG_TOML)
     (tmp_path / "p").mkdir()
     c = Config().load(tmp_path / "orch.toml")
-    monkeypatch.setattr(agents, "C", c)
+    monkeypatch.setattr("beads_orch.app.agents.C", c)
+    monkeypatch.setattr("beads_orch.adapters.agents.C", c)
     monkeypatch.setattr(config, "C", c)
     return c
 
@@ -174,7 +175,7 @@ def _programs(monkeypatch, present):
         calls.append(prog)
         return f"/bin/{prog}" if prog in present else None
 
-    monkeypatch.setattr(agents, "program_path", fake)
+    monkeypatch.setattr("beads_orch.adapters.agents.program_path", fake)
     return calls
 
 
@@ -255,7 +256,7 @@ def test_lookup_raising_counts_as_missing(cfg, monkeypatch):
     def boom(prog):
         raise ValueError("bad")
 
-    monkeypatch.setattr(agents, "program_path", boom)
+    monkeypatch.setattr("beads_orch.adapters.agents.program_path", boom)
     assert agents.role_catalog("r").splitlines() == ["- `role:plain` – No cmd (tools: nocmd)"]
     out = agents.render({"prompt": "worker.md"}, "r", TICKET="r-1")
     assert out
@@ -432,7 +433,7 @@ def test_req162_d_no_process_raising_lookup_and_cmdless_tool(cfg, monkeypatch, t
     def raising(prog):
         raise ValueError("embedded null byte")
 
-    monkeypatch.setattr(agents, "program_path", raising)
+    monkeypatch.setattr("beads_orch.adapters.agents.program_path", raising)
     out = agents.render({"prompt": "y.md"}, "r", TICKET="r-1")
     assert out.startswith("- `role:plain`")
     assert "role:impl-simple" not in out and "role:gone" not in out

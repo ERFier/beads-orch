@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from beads_orch import agents as _agents
+from beads_orch.app import agents as _agents
 from beads_orch.app import events, reactions
 from beads_orch.platform import hooks
 from beads_orch.platform.config import C
@@ -156,7 +156,7 @@ class _Pl:
     ],
 )
 def test_req277_close_during_an_agent_run(monkeypatch, ran, closed_at, waits):
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     p = _Pl(monkeypatch, bool(ran))
     if ran is None:
@@ -181,7 +181,7 @@ def test_req277_close_during_an_agent_run(monkeypatch, ran, closed_at, waits):
 def test_req277_close_before_orch_started_waits(monkeypatch):
     from datetime import timedelta
 
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     p = _Pl(monkeypatch, False)
     monkeypatch.setattr(p.pl.agents, "ran_during", _REAL_RAN_DURING)
@@ -242,7 +242,7 @@ def test_req277_closed_at_spellings_parse(closed_at):
     "row", [{"closed_at": ""}, {"closed_at": "yesterday"}, {"closed_at": 5}, {}]
 )
 def test_req277_unreadable_closed_at_waits(monkeypatch, row):
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     p = _Pl(monkeypatch, False)
     agents._reset_runs(p.now, [])
@@ -259,7 +259,7 @@ def test_req277_unreadable_closed_at_waits(monkeypatch, row):
 def test_req277_agent_written_closed_at_far_future_or_past(monkeypatch, offset_days, waits):
     from datetime import timedelta
 
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     p = _Pl(monkeypatch, False)
     agents._reset_runs(p.now, [])  # no run: a far future time is outside every interval

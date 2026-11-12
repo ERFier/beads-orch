@@ -161,7 +161,9 @@ INSTALL_PLUGIN = """
 import contextlib
 import os
 
-from beads_orch import agents, kinds
+from beads_orch import kinds
+from beads_orch.adapters import agents as _adapter_agents
+from beads_orch.app import agents
 
 _orig = agents.install_fingerprint
 _wt = kinds.summary_worktree
@@ -185,6 +187,7 @@ def _mark(*a, **k):
 
 
 agents.install_fingerprint = _changed
+_adapter_agents.install_fingerprint = _changed
 kinds.summary_worktree = _mark
 """
 

@@ -170,7 +170,7 @@ def test_req521_replan_key_names(key, replanned, name):
 
 def test_replanned_scope_lists_closed_sub_tickets(monkeypatch):
     """The integrating run and its review see the sub-tickets' goals (ADR-0105)."""
-    from beads_orch import agents
+    from beads_orch.app import agents
 
     monkeypatch.setattr(
         C,

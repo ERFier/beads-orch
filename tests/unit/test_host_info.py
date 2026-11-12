@@ -364,4 +364,4 @@ def test_req337_hj5_only_journal_writes_and_estimates_read_the_host():
     # agent line writer (agents), admission estimate (pool) and gate line writer (app/gate): reports only
     assert users["app/gate.py"] == {"journal_gate"}
     assert users["pool.py"] == {"pool_need"}
-    assert set(users) == {"agents.py", "app/gate.py", "pool.py"}
+    assert set(users) == {"adapters/agents.py", "app/gate.py", "pool.py"}

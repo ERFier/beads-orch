@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from beads_orch import kinds
-from beads_orch.agents import Part
+from beads_orch.app.agents import Part
 from beads_orch.platform.config import C
 from tests.integration.test_prompts import FIRST_LINES
 from tests.unit.test_prompts import _render_in_process

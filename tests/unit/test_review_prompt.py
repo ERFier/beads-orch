@@ -6,7 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from beads_orch import agents, kinds
+from beads_orch import kinds
+from beads_orch.app import agents
 from beads_orch.platform.config import C
 from tests.conftest import CONFIG, roles_toml
 

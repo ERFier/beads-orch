@@ -6,8 +6,8 @@ import time
 
 import pytest
 
-from beads_orch.agents import Part
 from beads_orch.app import budget
+from beads_orch.app.agents import Part
 from beads_orch.core import budget as core_budget
 from beads_orch.platform import config
 
