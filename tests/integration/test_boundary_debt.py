@@ -57,6 +57,10 @@ def test_req737_no_match_is_empty(repo: Path) -> None:
     assert ops.tree_sources(repo, "HEAD", ["nowhere"]) == ({}, [])
 
 
+def test_req737_empty_roots_read_nothing(repo: Path) -> None:
+    assert ops.tree_sources(repo, "HEAD", []) == ({}, [])
+
+
 def test_req737_bad_rev_and_root(repo: Path) -> None:
     with pytest.raises(RuntimeError, match="ls-tree"):
         ops.tree_sources(repo, "no-such-rev", ["src"])

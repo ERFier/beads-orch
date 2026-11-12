@@ -453,6 +453,8 @@ def tree_sources(
     failure raises RuntimeError naming the command."""
     if rev.startswith("-") or any(root.startswith("-") for root in roots):
         raise ValueError(f"invalid revision or root: {rev!r} {list(roots)!r}")
+    if not roots:
+        return {}, []  # no pathspec would list the whole tree
     ls_cmd = ["git", "ls-tree", "-r", "-z", "-l", "--full-tree", rev, "--", *roots]
     r = git("ls-tree", "-r", "-z", "-l", "--full-tree", rev, "--", *roots,
             cwd=cwd, check=False, binary=True)  # fmt: skip
